@@ -22,6 +22,15 @@ volume=${MUTATION_SANDBOX_VOLUME:-$image}
 
 if [[ "${1:-}" == "--inside" ]]; then
   shift
+  # The container starts as root and runs everything below as `node`. A volume made by an older
+  # sandbox that ran as root is root-owned; hand it to `node` once.
+  if ((EUID == 0)); then
+    if [[ $(stat -c %U /sandbox) != node ]]; then
+      chown -R node:node /sandbox
+    fi
+    exec setpriv --reuid=node --regid=node --init-groups env HOME=/home/node USER=node \
+      bash "$0" --inside "$@"
+  fi
   # Runs share one volume; a second run waits here instead of syncing over the first one's copy.
   exec 9>/sandbox/.lock
   flock 9
