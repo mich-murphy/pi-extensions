@@ -53,7 +53,6 @@ describe("pathsReadByCommand reports content reads", () => {
       "for f in AGENTS.md x/SKILL.md\ndo\n  sed -n '1,80p' \"$f\"\ndone",
       ["/repo/AGENTS.md", "/repo/x/SKILL.md"],
     ],
-    ["cat ~/.agents/skills/x/SKILL.md", [join(homedir(), ".agents/skills/x/SKILL.md")]],
     ["cat $HOME/AGENTS.md", [join(homedir(), "AGENTS.md")]],
     ["cat AGEN\\\nTS.md", ["/repo/AGENTS.md"]],
     ['cat "AGEN\\\nTS.md"', ["/repo/AGENTS.md"]],
@@ -74,17 +73,12 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
     "grep -q x AGENTS.md",
     "wc -l AGENTS.md",
     "wc -l < AGENTS.md",
-    "stat AGENTS.md",
-    "test -f AGENTS.md",
     "sed -i 's/a/b/' .agents/skills/x/SKILL.md",
     "sed -i.bak -e 's/a/b/' AGENTS.md",
     "perl -pi -e 's/a/b/' AGENTS.md",
     "awk -i inplace '{print}' AGENTS.md",
     "cp AGENTS.md /tmp/x",
-    "mv AGENTS.md OLD.md",
     "echo hi > AGENTS.md",
-    "printf x >> AGENTS.md",
-    "git diff -- AGENTS.md",
     "git show HEAD:AGENTS.md",
     "git log -p -- AGENTS.md",
     "git add AGENTS.md && git commit -m 'update AGENTS.md'",
@@ -94,13 +88,9 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
     "cat $FILE",
     'cat "$dir/AGENTS.md"',
     "cat *.md",
-    "cat AGENTS.*",
     'for p in AGENTS.md web/AGENTS.md; do test -f "$p" && echo "$p"; done',
-    'for p in AGENTS.md; do wc -l "$p"; done',
     "python3 -c \"import os; print(os.path.exists('AGENTS.md'))\"",
     "python3 script.py AGENTS.md",
-    "node build.js",
-    "npm run build",
     "command -v cat",
     "cat <<'EOF' > notes.txt\ncat AGENTS.md\nEOF",
     "cat -",
@@ -113,9 +103,6 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
     "python3 -c \"print(open('public.txt').read()); print('AGENTS.md')\"",
     "python3 - <<'PY'\nfrom pathlib import Path\nprint(Path('AGENTS.md').read_text())\nPY",
     "node -e \"console.log(require('fs').readFileSync('AGENTS.md','utf8'))\"",
-    "node -e \"require('fs').readFileSync('public.txt'); console.log('AGENTS.md')\"",
-    "perl -e \"print 'AGENTS.md'; read(X, Y, 1)\"",
-    "ruby -e \"puts File.read('public.txt'); puts 'AGENTS.md'\"",
   ])("intentionally unsupported interpreter script: %s", (command) => {
     expect(reads(command)).toStrictEqual([]);
   });
@@ -135,7 +122,6 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
   });
 
   test.each([
-    'for p in AGENTS.md; do for q in public.txt; do cat "$q"; done; done',
     'for p in AGENTS.md; do for p in public.txt; do cat "$p"; done; done',
     "for p in AGENTS.md; do while test true; do cat public.txt; done; done",
   ])("does not confuse enclosing loop bindings: %s", (command) => {

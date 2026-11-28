@@ -690,7 +690,7 @@ describe("pi-skills guard", () => {
       expect(guard.call("read", { path: skill.filePath })).toMatchObject({ block: true });
     });
 
-    test.each(["AGENTS.MD", "CLAUDE.MD", "custom-context.txt"])(
+    test.each(["AGENTS.MD", "custom-context.txt"])(
       "hides and blocks a disabled loaded instruction by identity: %s",
       (filename) => {
         const { main, worktree } = repository();

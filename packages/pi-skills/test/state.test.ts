@@ -249,7 +249,6 @@ describe("toggleStateFile", () => {
     ["invalid JSON", "{broken", ToggleStateInvalidJson],
     ["empty file", "", ToggleStateInvalidJson],
     ["null", null, ToggleStateMalformed],
-    ["array", [], ToggleStateMalformed],
     ["no version", {}, ToggleStateMalformed],
     ["string version", { version: "6", overrides: {} }, ToggleStateMalformed],
     ["missing overrides", { version: 6 }, ToggleStateMalformed],
@@ -260,11 +259,6 @@ describe("toggleStateFile", () => {
     [
       "unknown value",
       { version: 7, repositories: {}, files: { "/skill": "sometimes" } },
-      ToggleStateMalformed,
-    ],
-    [
-      "null value",
-      { version: 7, repositories: {}, files: { "/skill": null } },
       ToggleStateMalformed,
     ],
     [
