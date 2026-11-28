@@ -58,7 +58,13 @@ impl Gateway {
             child: None,
             bound: None,
         };
-        gateway.file("tailscale", SCRIPT);
+        gateway.file("tailscale.body", SCRIPT);
+        let copied = Command::new("/bin/cp")
+            .arg(gateway.path("tailscale.body"))
+            .arg(gateway.path("tailscale"))
+            .status()
+            .expect("cp the fake CLI");
+        assert!(copied.success(), "cp the fake CLI");
         fs::set_permissions(gateway.path("tailscale"), fs::Permissions::from_mode(0o700))
             .expect("owner-only fake CLI");
         gateway.file(
