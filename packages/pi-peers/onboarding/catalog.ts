@@ -41,14 +41,14 @@ export const GATEWAY_REMOTE_SETUP_CAPABILITIES = [
 
 export const gatewayCatalog: GatewayCatalog = {
   nix: {
-    sourceRevision: "a41f2bcecbc5e35da0383e5db162e8b733a1549f",
-    version: "0.4.0",
-    narHash: "sha256-92AiLvXj9OU7VI2aE8Hs66Qj53PQ0UmR+26cIgZfARQ=",
+    sourceRevision: "448f6d5753c8350fbfc4eecbec18001253df8b55",
+    version: "0.4.1",
+    narHash: "sha256-t3HFDpe732cbUZGdjR0dsCgGsskb1lJ99/xtyE3xxoQ=",
   },
   native: {
-    sourceRevision: "a41f2bcecbc5e35da0383e5db162e8b733a1549f",
-    version: "0.4.0",
-    manifestSha256: "cb949acc05ca29590c689330297fdf928dd9e8a56894b73318847bebd1f35ea0",
+    sourceRevision: "448f6d5753c8350fbfc4eecbec18001253df8b55",
+    version: "0.4.1",
+    manifestSha256: "379623098efe561a2064728a263388e5715e445f6b31630749da0bc3b1acaa15",
   },
 };
 
