@@ -1,5 +1,7 @@
 # The container of scripts/mutation-sandbox.sh: Node, the pinned Rust toolchain for the pi-peers
-# gateway, tmux for the pi-scrollback journey and Python for the end-to-end helpers.
+# gateway, tmux for the pi-scrollback journey and Python for the end-to-end helpers. Tests run
+# as the image's `node` user: as root, tests that remove write permission to make a write fail
+# could still write.
 FROM rust:1.98.0-slim-bookworm@sha256:1469a27c125cb5a3aebfa4f4e4665d935b02fb72cc093b2c974b3d740e43f157 AS rust
 
 FROM node:26-bookworm@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49
@@ -13,7 +15,11 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 rsync tmux \
   && rm -rf /var/lib/apt/lists/*
-RUN git config --global user.email sandbox@localhost \
-  && git config --global user.name sandbox \
-  && git config --global init.defaultBranch main
+RUN git config --system user.email sandbox@localhost \
+  && git config --system user.name sandbox \
+  && git config --system init.defaultBranch main
+# Cargo writes its registry cache under CARGO_HOME. A new, empty volume copies the owner of
+# /sandbox.
+RUN chown -R node:node /usr/local/cargo /usr/local/rustup \
+  && mkdir /sandbox && chown node:node /sandbox
 WORKDIR /sandbox
