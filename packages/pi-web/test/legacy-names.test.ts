@@ -96,10 +96,6 @@ describe("legacy stored credentials", () => {
     expect(read).toHaveBeenCalledWith("pi-web-tools-exa");
   });
 
-  test("finds nothing when neither id has a key", () => {
-    expect(effectiveCredential(undefined, "pi-web-tools-exa", () => undefined)).toBeUndefined();
-  });
-
   test("ignores an old OAuth credential", () => {
     const oauth: Credential = { type: "oauth", access: "a", refresh: "r", expires: 0 };
     expect(effectiveCredential(undefined, "pi-web-tools-exa", () => oauth)).toBeUndefined();

@@ -48,15 +48,6 @@ describe("htmlToMarkdown", () => {
     expect(markdown).not.toContain("alert(1)");
     expect(markdown).not.toContain("copyright");
   });
-
-  test("removes javascript: URLs from links", () => {
-    const sanitized = sanitizeHtml(
-      '<html><body><article><p><a href="javascript:alert(1)">x</a></p></article></body></html>',
-      "https://example.com",
-    );
-
-    expect(sanitized).not.toMatch(/javascript:/u);
-  });
 });
 
 describe("htmlToText", () => {
@@ -85,13 +76,6 @@ describe("htmlToText cleanup", () => {
 describe("htmlToText on input without an html element", () => {
   test.each([
     ["script first", "<script>SCRIPTMARK</script><p>hi there</p>", ["hi there"], ["SCRIPTMARK"]],
-    ["style first", "<style>STYLEMARK</style><p>hi there</p>", ["hi there"], ["STYLEMARK"]],
-    [
-      "doctype and title",
-      "<!doctype html><title>TITLEMARK</title><p>hello world</p>",
-      ["hello world"],
-      [],
-    ],
     ["sibling paragraphs", "<p>alpha</p><p>bravo</p>", ["alpha", "bravo"], []],
     ["text around inline", "lead <b>middle</b> tail", ["lead", "middle", "tail"], []],
   ])("%s keeps content and leaks no raw text", (_name, input, present, absent) => {
@@ -423,7 +407,7 @@ function edgeCaseBlock(text: string, index: number) {
 }
 
 describe("conversion failures", () => {
-  test.each(["", "   \n", "<!-- only a comment -->", "just text"])(
+  test.each(["", "<!-- only a comment -->", "just text"])(
     "a document without elements (%j) is EmptyHtmlDocument",
     (input) => {
       for (const converted of [

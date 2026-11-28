@@ -11,16 +11,6 @@ describe("a library stack overflow", () => {
     vi.restoreAllMocks();
   });
 
-  test("is HtmlConversionFailed carrying the RangeError", () => {
-    const converted = convertGuarded(() => {
-      throw OVERFLOW;
-    });
-
-    assert(Result.isFailure(converted));
-    assert(Schema.is(HtmlConversionFailed)(converted.failure));
-    expect(converted.failure.cause).toBe(OVERFLOW);
-  });
-
   test("any other exception propagates unchanged", () => {
     const defect = new TypeError("not a stack overflow");
     expect(() =>

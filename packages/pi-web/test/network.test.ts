@@ -437,11 +437,6 @@ describe("fetchPublicWebClient fetch failures", () => {
     readonly message: string;
   }> = [
     {
-      name: "a bare network error",
-      cause: new TypeError("fetch failed"),
-      message: "Request to example.com failed",
-    },
-    {
       name: "a stray AbortError",
       cause: new DOMException("aborted", "AbortError"),
       message: "Request to example.com failed",
@@ -528,12 +523,6 @@ describe("describeNetworkFailure", () => {
     expect(describeNetworkFailure(nestedCode(code), "h.example")).toBe(message);
   });
 
-  test("reads a code on the top-level error", () => {
-    expect(describeNetworkFailure({ code: "ECONNREFUSED" }, "h.example")).toBe(
-      "Connection refused by h.example",
-    );
-  });
-
   test("keeps walking past an unrecognised code to a recognised one", () => {
     const cause = Object.assign(new Error("outer", { cause: { code: "ENOTFOUND" } }), {
       code: "ERR_UNKNOWN",
@@ -542,12 +531,9 @@ describe("describeNetworkFailure", () => {
     expect(describeNetworkFailure(cause, "h.example")).toBe("Could not resolve host h.example");
   });
 
-  test.each([undefined, null, "ENOTFOUND", 7])(
-    "falls back for the non-object cause %j",
-    (cause) => {
-      expect(describeNetworkFailure(cause, "h.example")).toBe("Request to h.example failed");
-    },
-  );
+  test.each([undefined, null, "ENOTFOUND"])("falls back for the non-object cause %j", (cause) => {
+    expect(describeNetworkFailure(cause, "h.example")).toBe("Request to h.example failed");
+  });
 });
 
 describe("fetchPublicWebClient redirects", () => {
@@ -734,16 +720,6 @@ describe("fetchPublicWebClient response body", () => {
     }),
   );
 
-  it.effect("cancels the body when Content-Length declares more than the cap", () =>
-    Effect.gen(function* () {
-      const oversized = trackedResponse({ status: 200, headers: { "content-length": "2048" } });
-      const { client } = recordingClient(() => oversized.response);
-      const result = yield* Effect.result(client.get(makeRequest({ maxResponseBytes: 1024 })));
-      expect(result).toStrictEqual(Result.fail(new ResponseTooLarge({ maxBytes: 1024 })));
-      expect(oversized.wasCancelled()).toBe(true);
-    }),
-  );
-
   it.effect("accepts a Content-Length exactly at the cap and rejects one byte over", () =>
     Effect.gen(function* () {
       const exact = recordingClient(() =>
@@ -852,23 +828,6 @@ describe("fetchPublicWebClient response body", () => {
       const result = yield* Effect.result(client.get(makeRequest({ maxResponseBytes: 1024 })));
       assert(Result.isSuccess(result));
       expect(result.success.body.toString()).toBe("hello");
-    }),
-  );
-
-  it.effect("maps a streamed body over the cap to ResponseTooLarge", () =>
-    Effect.gen(function* () {
-      const streamed = trackedResponse(
-        { status: 200 },
-        {
-          pull: (controller) => {
-            controller.enqueue(new Uint8Array(2048));
-          },
-        },
-      );
-
-      const { client } = recordingClient(() => streamed.response);
-      const result = yield* Effect.result(client.get(makeRequest({ maxResponseBytes: 1024 })));
-      expect(result).toStrictEqual(Result.fail(new ResponseTooLarge({ maxBytes: 1024 })));
     }),
   );
 

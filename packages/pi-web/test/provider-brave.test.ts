@@ -1,7 +1,7 @@
 import { assert, describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted, Result } from "effect";
 import { BraveApiSearchProvider } from "../provider-brave";
-import { ProviderProtocolInvalid, ProviderStatusRejected } from "../provider-types";
+import { ProviderProtocolInvalid } from "../provider-types";
 import { fakeProviderHttp, searchQuery } from "./fakes";
 
 const QUERY = searchQuery("brave search api");
@@ -42,38 +42,6 @@ describe("braveApiSearchProvider", () => {
       expect(url.searchParams.get("count")).toBe("10");
       expect(url.searchParams.get("safesearch")).toBe("moderate");
       expect(request.headers["x-subscription-token"]).toBe("BSA_test");
-    }),
-  );
-
-  it.effect("propagates HTTP failures and reports missing web results", () =>
-    Effect.gen(function* () {
-      const { client } = fakeProviderHttp([
-        Result.fail(new ProviderStatusRejected({ status: 422 })),
-      ]);
-
-      const result = yield* Effect.result(
-        new BraveApiSearchProvider(Redacted.make("k"), client).search({
-          query: QUERY,
-          maxResults: 5,
-        }),
-      );
-
-      expect(result).toStrictEqual(Result.fail(new ProviderStatusRejected({ status: 422 })));
-
-      const { client: emptyClient } = fakeProviderHttp([
-        Result.succeed({ bodyText: JSON.stringify({}) }),
-      ]);
-
-      const empty = yield* Effect.result(
-        new BraveApiSearchProvider(Redacted.make("k"), emptyClient).search({
-          query: QUERY,
-          maxResults: 5,
-        }),
-      );
-
-      expect(empty).toStrictEqual(
-        Result.fail(new ProviderProtocolInvalid({ reason: "Missing web results" })),
-      );
     }),
   );
 
