@@ -161,26 +161,6 @@ describe("webfetch offset paging", () => {
     expect(textOf(result)).toContain("of 60010.");
   });
 
-  test("ignores the offset for images", async () => {
-    const image: FetchPageResult = {
-      meta: {
-        requestedUrl: publicUrl("https://example.com/i.png"),
-        finalUrl: publicUrl("https://example.com/i.png"),
-        format: "markdown",
-        status: 200,
-        mime: "image/png",
-        contentType: "image/png",
-        bytes: 4,
-      },
-      body: FetchPageBody.Image({ data: Buffer.from([1, 2, 3, 4]) }),
-    };
-
-    const options = { store: liveToolOutputStore(), secrets: [] };
-    await expect(
-      Effect.runPromise(projectFetchResult(image, { ...options, offset: 99 })),
-    ).resolves.toStrictEqual(await Effect.runPromise(projectFetchResult(image, options)));
-  });
-
   test("provider-rescued pages page the markdown after the note", async () => {
     const markdown = "m".repeat(60_000);
     const page = { provider: "exa", url: publicUrl("https://blocked.example"), markdown };

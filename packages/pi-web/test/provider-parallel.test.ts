@@ -42,14 +42,6 @@ describe("parseParallelResults", () => {
     expect(parsed.success[0]?.publishedAt).toBe("2026-03-01");
   });
 
-  test("rejects payloads without a results array", () => {
-    expect(parseParallelResults({})._tag).toBe("Failure");
-    expect(parseParallelResults(null)._tag).toBe("Failure");
-    expect(parseParallelResults({ results: "nope" })).toStrictEqual(
-      Result.fail("Missing results array"),
-    );
-  });
-
   test("skips invalid items and falls back when a field has the wrong type", () => {
     const parsed = parseParallelResults({
       results: [

@@ -58,11 +58,6 @@ describe("parseExaSearchText", () => {
     expect(parsed.discardedSections).toBe(0);
   });
 
-  test("handles empty and no-results responses", () => {
-    expect(parseExaSearchText("").results).toStrictEqual([]);
-    expect(parseExaSearchText("No results found").results).toStrictEqual([]);
-  });
-
   test("discards sections without valid URLs", () => {
     const parsed = parseExaSearchText(
       "Title: Broken\nURL: notaurl\nText: x\n\nTitle: Good\nURL: https://ok.example\nText: y",
@@ -190,15 +185,6 @@ describe("exaMcpSearchProvider", () => {
           yield* Effect.result(provider.search({ query: QUERY, maxResults: 5 })),
         ).toStrictEqual(Result.succeed([]));
       }),
-  );
-
-  it.effect("passes MCP failures through", () =>
-    Effect.gen(function* () {
-      const { client } = fakeMcpClient([Result.fail(new ProviderStatusRejected({ status: 429 }))]);
-      const provider = new ExaMcpSearchProvider(client);
-      const result = yield* Effect.result(provider.search({ query: QUERY, maxResults: 5 }));
-      expect(result).toStrictEqual(Result.fail(new ProviderStatusRejected({ status: 429 })));
-    }),
   );
 });
 

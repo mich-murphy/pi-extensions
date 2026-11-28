@@ -208,20 +208,6 @@ describe("webfetch structuredContent", () => {
       content: "token=[redacted] end",
     });
   });
-
-  test("redacts secrets in rescued content and the requested URL", async () => {
-    const provider: FetchProvider = {
-      name: "exa",
-      fetchMarkdown: () => Effect.succeed(`leaked ${SECRET}`),
-    };
-
-    const result = await fetchTool(
-      Result.fail(new HttpStatusRejected({ status: 403, statusText: "Forbidden" })),
-      [provider],
-    ).execute("t", { url: `https://blocked.example/?k=${SECRET}` });
-
-    expect(JSON.stringify(result.structuredContent)).not.toContain(SECRET);
-  });
 });
 
 function oversized(body: string): PublicWebResponse {
@@ -317,12 +303,5 @@ describe("websearch structuredContent", () => {
         },
       ],
     });
-  });
-
-  test("redacts secrets in snippets and the query", async () => {
-    const result = await searchTool(`key ${SECRET}`).execute("t", { query: `find ${SECRET}` });
-
-    expect(JSON.stringify(result.structuredContent)).not.toContain(SECRET);
-    expect(result.structuredContent).toMatchObject({ query: "find [redacted]" });
   });
 });

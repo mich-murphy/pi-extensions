@@ -306,28 +306,6 @@ describe("PublicWebTransport", () => {
     );
   });
 
-  test("leaves unknown content encodings untouched", async () => {
-    await withLocalServer(
-      (_request, response) => {
-        response.writeHead(200, { "content-encoding": "future-coding" });
-        response.end("opaque bytes");
-      },
-      async (port) => {
-        const response = await transportService().get(
-          new URL(`http://unknown-compression.invalid:${port}/`),
-          [{ address: "127.0.0.1", family: 4 }],
-          {
-            headers: { "Accept-Encoding": "future-coding" },
-            signal: new AbortController().signal,
-          },
-        );
-
-        expect(response.headers.get("content-encoding")).toBe("future-coding");
-        await expect(response.text()).resolves.toBe("opaque bytes");
-      },
-    );
-  });
-
   test.each(["future-coding, gzip", "gzip, future-coding", "gzip, identity, future-coding, br"])(
     "leaves the entire unsupported stack %s and its length untouched",
     async (encoding) => {

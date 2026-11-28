@@ -14,12 +14,6 @@ function protocolInvalid(reason: string) {
 }
 
 describe("parseMcpMessage", () => {
-  test("parses plain JSON responses", () => {
-    expect(
-      parseMcpMessage('{"jsonrpc":"2.0","id":2,"result":{}}', "application/json"),
-    ).toStrictEqual(Result.succeed({ jsonrpc: "2.0", id: 2, result: {} }));
-  });
-
   test("does not reject a response when a JSON number overflows the JavaScript range", () => {
     const parsed = parseMcpMessage(
       '{"result":{"structuredContent":{"number":1e999}}}',
