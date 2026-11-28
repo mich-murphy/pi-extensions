@@ -152,12 +152,12 @@ Until these gates pass, report fallback unavailable; do not ship fabricated
 hashes, treat nonexistent URLs as working acquisition, or send users to Cargo.
 A usable pinned Nix build remains an independent acquisition path. The shipped
 `onboarding/catalog.ts` pins the reviewed Nix source revision
-`a41f2bcecbc5e35da0383e5db162e8b733a1549f`, version `0.4.0`,
-`sha256-92AiLvXj9OU7VI2aE8Hs66Qj53PQ0UmR+26cIgZfARQ=`. It also pins the
+`448f6d5753c8350fbfc4eecbec18001253df8b55`, version `0.4.1`,
+`sha256-t3HFDpe732cbUZGdjR0dsCgGsskb1lJ99/xtyE3xxoQ=`. It also pins the
 published native release
-[`pi-gateway-v0.4.0`](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.0)
+[`pi-gateway-v0.4.1`](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.1)
 from the same revision, with manifest SHA-256
-`cb949acc05ca29590c689330297fdf928dd9e8a56894b73318847bebd1f35ea0`. That digest
+`379623098efe561a2064728a263388e5715e445f6b31630749da0bc3b1acaa15`. That digest
 was reviewed against the published asset and an independent authentication of
 the original CI-built archives, not taken from the adjacent `manifest.sha256`.
 On the three supported targets, hosts without usable Nix use this native
