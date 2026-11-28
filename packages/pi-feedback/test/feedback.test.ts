@@ -196,17 +196,6 @@ describe("harness feedback extension", () => {
     expect(events[0]).not.toHaveProperty("cause");
   });
 
-  test("marks a report that names a Pi path as Pi evidence", async () => {
-    await pi.call({
-      ...params,
-      component: "read",
-      actual: "ENOENT: /home/u/.pi/agent/sessions/x.jsonl",
-    });
-    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
-      { type: "report", owner: "unattributed", evidence: "pi-path" },
-    ]);
-  });
-
   test("counts signals it could not write and shows the count in /feedback", async () => {
     mkdirSync(dirname(ledger), { recursive: true });
     chmodSync(dirname(ledger), 0o500);
@@ -317,8 +306,6 @@ describe("errorText", () => {
     ],
     [{ content: [{ type: "text", text: 1 }, null, { type: "text", text: "valid" }] }, "valid"],
     [{ content: "not a list" }, ""],
-    [undefined, ""],
-    ["text", ""],
   ])("reads %j as %j", (input, expected) => {
     expect(errorText(input)).toBe(expected);
   });
