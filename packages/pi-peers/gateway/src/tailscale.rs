@@ -492,7 +492,8 @@ exit 1
             std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
                 .expect("owner-only fake directory");
             let fake = Self(directory);
-            fake.write("tailscale", script);
+            fake.write("tailscale.body", script);
+            copy(&fake.path("tailscale.body"), &fake.program());
             fake.mode("tailscale", 0o700);
             fake
         }
@@ -526,6 +527,17 @@ exit 1
     pub(crate) fn whois(name: &str, id: &str, address: &str, caps: &serde_json::Value) -> String {
         let prefix = if address.contains(':') { 128 } else { 32 };
         serde_json::json!({"Node":{"ID":7,"StableID":id,"Name":format!("{name}.example.ts.net."),"Addresses":[format!("{address}/{prefix}")],"Tags":["tag:dev"],"KeyExpiry":"0001-01-01T00:00:00Z"},"UserProfile":{"LoginName":"tagged-devices"},"CapMap":{"github.com/mich-murphy/cap/pi-peers":caps,"other/cap":[{"x":1.5}]}}).to_string()
+    }
+    /// Creates `to` from `from` in a child `cp`, so no thread here ever holds `to` open for
+    /// writing: a write handle a concurrent fork inherited would make its first exec fail with
+    /// `ETXTBSY` on Linux.
+    pub(crate) fn copy(from: &Path, to: &Path) {
+        let copied = std::process::Command::new("/bin/cp")
+            .arg(from)
+            .arg(to)
+            .status()
+            .expect("cp the fake CLI");
+        assert!(copied.success(), "cp the fake CLI");
     }
     pub(crate) fn exists(path: &Path) -> bool {
         path.exists()
@@ -738,6 +750,34 @@ mod tests {
         assert!(
             trusted(&fake.path("wrapper"), uid, 0).is_err(),
             "bounded script"
+        );
+    }
+
+    #[test]
+    fn a_fresh_fake_runs_at_once_while_other_threads_spawn() {
+        let busy: usize = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..50)
+                        .filter(|_| {
+                            let fake = Fake::new(SCRIPT);
+                            std::process::Command::new(fake.program())
+                                .arg("x")
+                                .output()
+                                .is_err_and(|error| {
+                                    error.kind() == io::ErrorKind::ExecutableFileBusy
+                                })
+                        })
+                        .count()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|thread| thread.join().expect("spawning thread"))
+            .sum();
+        assert_eq!(
+            busy, 0,
+            "no first exec meets a write handle a concurrent fork inherited"
         );
     }
 
