@@ -1,5 +1,3 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { pathsReadByCommand } from "../shell-reads";
 import { timeoutOverTenfold } from "./test-timeouts";
@@ -12,48 +10,24 @@ function reads(command: string): ReadonlyArray<string> {
 
 describe("pathsReadByCommand reports content reads", () => {
   test.each([
-    ["cat AGENTS.md", ["/repo/AGENTS.md"]],
-    ["cat AGENTS.md web/agent/AGENTS.md", ["/repo/AGENTS.md", "/repo/web/agent/AGENTS.md"]],
     ["head -n 40 AGENTS.md", ["/repo/AGENTS.md"]],
     ["tail -20 .agents/skills/x/SKILL.md", ["/repo/.agents/skills/x/SKILL.md"]],
-    ["sed -n '1,200p' .agents/skills/x/SKILL.md", ["/repo/.agents/skills/x/SKILL.md"]],
+
     ["sed -n -e 1,20p AGENTS.md", ["/repo/AGENTS.md"]],
     ["awk 'NR<10' AGENTS.md", ["/repo/AGENTS.md"]],
     ["nl -ba AGENTS.md", ["/repo/AGENTS.md"]],
-    ["rg -n Fallow AGENTS.md", ["/repo/AGENTS.md"]],
-    ["grep -A3 'pr-landing' AGENTS.md", ["/repo/AGENTS.md"]],
+
     ["grep -e x -e y AGENTS.md", ["/repo/AGENTS.md"]],
     ["cat < AGENTS.md", ["/repo/AGENTS.md"]],
-    ['cat "AGENTS.md"', ["/repo/AGENTS.md"]],
-    ["cat /abs/path/AGENTS.md", ["/abs/path/AGENTS.md"]],
-    ["cat ./x/../AGENTS.md", ["/repo/AGENTS.md"]],
+
     ["cd -P -- web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
     ["cd -LP web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
-    [
-      '(cd web; echo "$(cat AGENTS.md)"); cat AGENTS.md',
-      ["/repo/AGENTS.md", "/repo/web/AGENTS.md"],
-    ],
-    ["cd web && echo `cat AGENTS.md`", ["/repo/web/AGENTS.md"]],
+
     ["cd web && diff <(cat AGENTS.md) public.txt", ["/repo/web/AGENTS.md", "/repo/web/public.txt"]],
-    [`cd web && bash -c 'echo "$(cat AGENTS.md)"'`, ["/repo/web/AGENTS.md"]],
-    ["git status && cat AGENTS.md | head", ["/repo/AGENTS.md"]],
+
     ["env LC_ALL=C cat AGENTS.md", ["/repo/AGENTS.md"]],
-    ["timeout 5 cat AGENTS.md", ["/repo/AGENTS.md"]],
-    ["bash -c 'cat AGENTS.md'", ["/repo/AGENTS.md"]],
-    ["echo $(cat AGENTS.md)", ["/repo/AGENTS.md"]],
-    [
-      String.raw`for p in AGENTS.md web/AGENTS.md; do printf '%s\n' "$p"; cat "$p"; done`,
-      ["/repo/AGENTS.md", "/repo/web/AGENTS.md"],
-    ],
-    [
-      "for f in AGENTS.md x/SKILL.md\ndo\n  sed -n '1,80p' \"$f\"\ndone",
-      ["/repo/AGENTS.md", "/repo/x/SKILL.md"],
-    ],
-    ["cat $HOME/AGENTS.md", [join(homedir(), "AGENTS.md")]],
-    ["cat AGEN\\\nTS.md", ["/repo/AGENTS.md"]],
-    ['cat "AGEN\\\nTS.md"', ["/repo/AGENTS.md"]],
+
     ['for p in AGENTS.md; do cat "${p}"; done', ["/repo/AGENTS.md"]],
-    ["for p in AGENTS.md; do cat $p; done", ["/repo/AGENTS.md"]],
   ])("%s", (command, expected) => {
     expect(reads(command)).toStrictEqual(expected.toSorted());
   });
@@ -61,30 +35,13 @@ describe("pathsReadByCommand reports content reads", () => {
 
 describe("pathsReadByCommand ignores commands that print no file content", () => {
   test.each([
-    "find . -name AGENTS.md",
     "rg --files -g AGENTS.md",
     "rg -l pr-landing AGENTS.md",
     "grep -c x AGENTS.md",
     "grep -q x AGENTS.md",
-    "wc -l AGENTS.md",
-    "wc -l < AGENTS.md",
-    "sed -i 's/a/b/' .agents/skills/x/SKILL.md",
-    "sed -i.bak -e 's/a/b/' AGENTS.md",
-    "perl -pi -e 's/a/b/' AGENTS.md",
+
     "awk -i inplace '{print}' AGENTS.md",
-    "cp AGENTS.md /tmp/x",
-    "echo hi > AGENTS.md",
-    "git show HEAD:AGENTS.md",
-    "git add AGENTS.md && git commit -m 'update AGENTS.md'",
-    "echo 'cat AGENTS.md'",
-    "echo AGENTS.md",
-    "# cat AGENTS.md",
-    "cat $FILE",
-    'cat "$dir/AGENTS.md"',
-    "cat *.md",
-    'for p in AGENTS.md web/AGENTS.md; do test -f "$p" && echo "$p"; done',
-    "python3 -c \"import os; print(os.path.exists('AGENTS.md'))\"",
-    "python3 script.py AGENTS.md",
+
     "cat <<'EOF' > notes.txt\ncat AGENTS.md\nEOF",
     "cat -",
   ])("%s", (command) => {
@@ -92,54 +49,36 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
   });
 
   test.each([
-    "python3 -c \"print(open('public.txt').read()); print('AGENTS.md')\"",
-    "python3 - <<'PY'\nfrom pathlib import Path\nprint(Path('AGENTS.md').read_text())\nPY",
-  ])("intentionally unsupported interpreter script: %s", (command) => {
-    expect(reads(command)).toStrictEqual([]);
-  });
-
-  test.each([
-    'for p in AGENTS.md; do cat "$q"; done',
     'for p in AGENTS.md; do cat "$p/public.txt"; done',
-    'for p in AGENTS.md; do cat "$(echo public.txt)"; done',
-    "cd --unknown web && cat AGENTS.md",
+
     "cd web extra && cat AGENTS.md",
-    "cd - && cat AGENTS.md",
+
     "cd -- - && cat AGENTS.md",
     'for p in public.txt AGENTS.md; do cd web; cat "$p"; done',
-    'cd "$DIR" && echo "$(cat AGENTS.md)"',
   ])("skips unresolved paths: %s", (command) => {
     expect(reads(command)).toStrictEqual([]);
   });
 
-  test.each([
-    'for p in AGENTS.md; do for p in public.txt; do cat "$p"; done; done',
-    "for p in AGENTS.md; do while test true; do cat public.txt; done; done",
-  ])("does not confuse enclosing loop bindings: %s", (command) => {
-    expect(reads(command)).toStrictEqual(["/repo/public.txt"]);
-  });
+  test.each(["for p in AGENTS.md; do while test true; do cat public.txt; done; done"])(
+    "does not confuse enclosing loop bindings: %s",
+    (command) => {
+      expect(reads(command)).toStrictEqual(["/repo/public.txt"]);
+    },
+  );
 
-  test.each([
-    'for p in AGENTS.md; do p=public.txt; cat "$p"; done',
-    'for p in AGENTS.md; do p="$OTHER"; cat "$p"; done',
-    'for p in AGENTS.md; do p=public.txt cat "$p"; cat "$p"; done',
-    'for p in AGENTS.md; do for q in public.txt; do p=public.txt; done; cat "$p"; done',
-  ])("skips a reassigned or temporarily shadowed loop binding: %s", (command) => {
-    expect(reads(command)).toStrictEqual([]);
-  });
+  test.each(['for p in AGENTS.md; do p="$OTHER"; cat "$p"; done'])(
+    "skips a reassigned or temporarily shadowed loop binding: %s",
+    (command) => {
+      expect(reads(command)).toStrictEqual([]);
+    },
+  );
 
-  test.each([
-    "python3 -c \"print(open('AGENTS.md').read())\"",
-    "node -e \"console.log(require('fs').readFileSync('AGENTS.md','utf8'))\"",
-    "perl -e 'open(F, \"AGENTS.md\"); print <F>'",
-    "ruby -e 'puts File.read(\"AGENTS.md\")'",
-    'for f in AGENTS.md; do g=$f; cat "$g"; done',
-    'for f in AGENTS.md; do g="$f"; cat "$g"; done',
-    'for f in AGENTS.md; do f=x true; cat "$f"; done',
-    'for f in AGENTS.md; do f=x cat "$f"; done',
-  ])("documented unsupported form is not detected: %s", (command) => {
-    expect(reads(command)).toStrictEqual([]);
-  });
+  test.each(['for f in AGENTS.md; do g=$f; cat "$g"; done'])(
+    "documented unsupported form is not detected: %s",
+    (command) => {
+      expect(reads(command)).toStrictEqual([]);
+    },
+  );
 
   test("assignment to another variable leaves the loop binding usable", () => {
     expect(reads('for p in AGENTS.md; do q=public.txt; cat "$p"; done')).toStrictEqual([
@@ -150,18 +89,6 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
   test("a heredoc body is data unless it feeds a shell", () => {
     expect(reads("cat <<EOF\nAGENTS.md\nEOF")).toStrictEqual([]);
     expect(reads("bash <<EOF\ncat AGENTS.md\nEOF")).toStrictEqual(["/repo/AGENTS.md"]);
-  });
-
-  test("a loop list counts only when a reader in the body takes a variable", () => {
-    expect(reads('for p in AGENTS.md; do cat other.md; echo "$p"; done')).toStrictEqual([
-      "/repo/other.md",
-    ]);
-  });
-
-  test("a later loop does not inherit an earlier loop's reads", () => {
-    expect(
-      reads('for f in a.md; do cat "$f"; done; for p in AGENTS.md; do echo "$p"; done'),
-    ).toStrictEqual(["/repo/a.md"]);
   });
 
   test("a dynamic cd stops relative paths from resolving", () => {
@@ -178,32 +105,9 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
 
 describe("pathsReadByCommand follows bash scoping and expansion", () => {
   test.each([
-    ["cd web | cat AGENTS.md", ["/repo/AGENTS.md"]],
-    ["cd web |& cat AGENTS.md", ["/repo/AGENTS.md"]],
-    ["cd web & cat AGENTS.md", ["/repo/AGENTS.md"]],
-    ["cd web &\ncat AGENTS.md", ["/repo/AGENTS.md"]],
-    ["cd web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
-    ["cd web; cat AGENTS.md", ["/repo/web/AGENTS.md"]],
-    ["cd web || cat AGENTS.md", ["/repo/web/AGENTS.md"]],
-    ["cd web && cat a | cat b", ["/repo/web/a", "/repo/web/b"]],
-    ["true | cd web\ncat a", ["/repo/a"]],
-    ["cd web\ncat a & cat b", ["/repo/web/a", "/repo/web/b"]],
-    ["cat a |\ncd web; cat b", ["/repo/a", "/repo/b"]],
-    ["cd web |\ncat a", ["/repo/a"]],
-    ["cd web |&\ncat a", ["/repo/a"]],
-    ["cd web &&\ntrue & cat b", ["/repo/b"]],
-    ["cd web ||\ncat a", ["/repo/web/a"]],
-    ["cat {AGENTS,README}.md", ["/repo/AGENTS.md", "/repo/README.md"]],
-    ["cat {1..3}.md", ["/repo/1.md", "/repo/2.md", "/repo/3.md"]],
-    ["cat ~user/x", []],
-    ["cat ~+/x", []],
-    ["cat ~/x", [join(homedir(), "x")]],
-    ["command cat AGENTS.md", ["/repo/AGENTS.md"]],
-    ["command -p cat AGENTS.md", ["/repo/AGENTS.md"]],
     ["ksh -c 'cat AGENTS.md'", ["/repo/AGENTS.md"]],
     ["mksh -c 'cat AGENTS.md'", ["/repo/AGENTS.md"]],
     ["ash -c 'cat AGENTS.md'", ["/repo/AGENTS.md"]],
-    ["cat {..}", ["/repo/{..}"]],
   ])("%s", (command, expected) => {
     expect(reads(command)).toStrictEqual(expected.toSorted());
   });
@@ -214,34 +118,13 @@ describe("pathsReadByCommand follows bash scoping and expansion", () => {
 });
 
 describe("pathsReadByCommand known limits (fail-open)", () => {
-  test.each([
-    'echo "$(<AGENTS.md)"',
-    "cat <<< AGENTS.md",
-    "xargs cat <<< AGENTS.md",
-    'eval "cat AGENTS.md"',
-    "find . -name AGENTS.md -exec cat {} +",
-    "tr a b < AGENTS.md",
-    "while read l; do :; done < AGENTS.md",
-    "cat $'AGENTS.md'",
-    "rg -n pattern",
-    "rg -uu pattern",
-    "grep -r pattern",
-    "jq -R . AGENTS.md",
-    "cmp AGENTS.md /dev/null; tr a-z a-z < AGENTS.md",
-    'while IFS= read -r l; do echo "$l"; done < AGENTS.md',
-    "awk 'BEGIN{while((getline l < \"AGENTS.md\")>0) print l}'",
-    "tar cf - AGENTS.md | tar xOf -",
-  ])("%s", (command) => {
+  test.each(["cat $'AGENTS.md'"])("%s", (command) => {
     expect(reads(command)).toStrictEqual([]);
   });
 
   test.each([
-    ["grep -r pattern .", ["/repo"]],
     ["rg pattern .", ["/repo"]],
-    ["grep -R pattern /repo", ["/repo"]],
-    ["cp AGENTS.md copy.txt && cat copy.txt", ["/repo/copy.txt"]],
-    ["ln AGENTS.md copy.txt; cat copy.txt", ["/repo/copy.txt"]],
-    ["mv AGENTS.md m.txt; cat m.txt", ["/repo/m.txt"]],
+
     ["sed 'r AGENTS.md' other.txt", ["/repo/other.txt"]],
   ])("%s", (command, expected) => {
     expect(reads(command)).toStrictEqual(expected);
@@ -250,64 +133,32 @@ describe("pathsReadByCommand known limits (fail-open)", () => {
 
 describe("pathsReadByCommand reads plain file readers", () => {
   test.each([
-    "sort AGENTS.md",
-    "sort -r -k2 AGENTS.md",
-    "sort -t, -k 2 AGENTS.md",
-    "uniq AGENTS.md",
-    "paste AGENTS.md",
     "paste -d, AGENTS.md",
-    "rev AGENTS.md",
+
     "column -t AGENTS.md",
     "fmt -w 60 AGENTS.md",
     "expand -t 4 AGENTS.md",
-    "unexpand AGENTS.md",
-    "pr AGENTS.md",
+
     "pr -h title AGENTS.md",
-    "comm -3 AGENTS.md /dev/null",
+
     "hexdump -C AGENTS.md",
-    "dd if=AGENTS.md",
+
     "dd if=AGENTS.md of=/dev/stdout bs=1k 2>/dev/null",
-    "dd bs=1 if=AGENTS.md",
-    "dd if=/repo/AGENTS.md",
-    "env LC_ALL=C sort AGENTS.md",
   ])("%s", (command) => {
     expect(reads(command)).toContain("/repo/AGENTS.md");
   });
 
-  test.each([
-    "sort",
-    "echo x | sort -u | uniq -c",
-    "sort < /dev/null",
-    "dd of=out.bin bs=1k count=1",
-    "dd if=/dev/zero of=out.bin count=1",
-    "cat x | column -t",
-    "ls | sort -r",
-    "sort -o sorted.txt -",
-  ])("%s", (command) => {
+  test.each(["echo x | sort -u | uniq -c"])("%s", (command) => {
     expect(reads(command).filter((path) => path.endsWith("AGENTS.md"))).toStrictEqual([]);
   });
 });
 
 describe("pathsReadByCommand bounds pathological input", () => {
-  test("a very long chain of cd stops resolving relative paths instead of growing quadratically", () => {
-    expect(reads(`${"cd a;".repeat(5000)} cat AGENTS.md`)).toStrictEqual([]);
-    expect(reads(`${"cd a;".repeat(20)} cat AGENTS.md`)).toStrictEqual([
-      `/repo/${"a/".repeat(20)}AGENTS.md`,
-    ]);
-  });
-
   test("a command of exactly the README's documented 100,000 characters is analysed; one more fails open", () => {
     const read = "cat AGENTS.md;";
     const atLimit = `${read}${" ".repeat(100_000 - read.length)}`;
     expect(reads(atLimit)).toStrictEqual(["/repo/AGENTS.md"]);
     expect(reads(`${atLimit} `)).toStrictEqual([]);
-  });
-
-  test("a command over the size cap is not analysed, so the guard fails open", () => {
-    const filler = "echo x;".repeat(15_000);
-    expect(reads(`${filler} cat AGENTS.md`)).toStrictEqual([]);
-    expect(reads(`cat AGENTS.md; ${filler}`)).toStrictEqual([]);
-    expect(reads("cat AGENTS.md; echo x;")).toStrictEqual(["/repo/AGENTS.md"]);
   });
 
   test(

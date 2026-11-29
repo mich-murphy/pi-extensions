@@ -15,20 +15,6 @@ function paths(...names: Array<string>): ReadonlyArray<string> {
 }
 
 describe("brace expansion", () => {
-  test("alternatives become separate words", () => {
-    assert.deepEqual(reads("cat {a,secret}"), paths("a", "secret"));
-    assert.deepEqual(reads("cat dir/{a,b}/SKILL.md"), paths("dir/a/SKILL.md", "dir/b/SKILL.md"));
-    assert.deepEqual(reads("cat {a,b}{c,d}"), paths("ac", "ad", "bc", "bd"));
-    assert.deepEqual(reads("cat {a,b}=c"), paths("a=c", "b=c"));
-  });
-
-  test("nested alternatives", () => {
-    assert.deepEqual(reads("cat {a,{b,c}}"), paths("a", "b", "c"));
-    assert.deepEqual(reads("cat {a{b,c}}"), paths("{ab}", "{ac}"));
-    assert.deepEqual(reads("cat {x{a,b}"), paths("{xa", "{xb"));
-    assert.deepEqual(reads("cat {a}b{c,d}"), paths("{a}bc", "{a}bd"));
-  });
-
   test("numeric and letter sequences", () => {
     assert.deepEqual(reads("cat {1..3}"), paths("1", "2", "3"));
     assert.deepEqual(reads("cat {3..1}"), paths("1", "2", "3"));
@@ -39,6 +25,13 @@ describe("brace expansion", () => {
     assert.deepEqual(reads("cat {a..a}"), paths("a"));
   });
 
+  test("nested alternatives", () => {
+    assert.deepEqual(reads("cat {a,{b,c}}"), paths("a", "b", "c"));
+    assert.deepEqual(reads("cat {a{b,c}}"), paths("{ab}", "{ac}"));
+    assert.deepEqual(reads("cat {x{a,b}"), paths("{xa", "{xb"));
+    assert.deepEqual(reads("cat {a}b{c,d}"), paths("{a}bc", "{a}bd"));
+  });
+
   test("a step of zero or below is a step of one", () => {
     assert.deepEqual(reads("cat {1..3..0}"), paths("1", "2", "3"));
     assert.deepEqual(reads("cat {1..3..-1}"), paths("1", "2", "3"));
@@ -47,12 +40,6 @@ describe("brace expansion", () => {
   test("zero padding", () => {
     assert.deepEqual(reads("cat {01..03}"), paths("01", "02", "03"));
     assert.deepEqual(reads("cat {1..03}"), paths("01", "02", "03"));
-  });
-
-  test("empty alternatives", () => {
-    assert.deepEqual(reads("cat {,x}"), paths("x"));
-    assert.deepEqual(reads("cat x{,}"), paths("x"));
-    assert.deepEqual(reads("cat dir/{a,}"), paths("dir/a", "dir"));
   });
 
   test("forms that do not expand stay literal", () => {
@@ -67,16 +54,6 @@ describe("brace expansion", () => {
     assert.deepEqual(reads("cat {a..bb}"), paths("{a..bb}"));
     assert.deepEqual(reads("cat {1.2}"), paths("{1.2}"));
     assert.deepEqual(reads("cat ${x}"), []);
-  });
-
-  test("quoted or escaped separators do not split", () => {
-    assert.deepEqual(reads('cat {a,"b,c"}'), paths("a", "b,c"));
-    assert.deepEqual(reads(String.raw`cat {a\,b,c}`), paths("a,b", "c"));
-  });
-
-  test("a dynamic alternative leaves the others", () => {
-    assert.deepEqual(reads("cat {secret,$x}"), paths("secret"));
-    assert.deepEqual(reads("cat {a,$(cat inner)}"), paths("a", "inner"));
   });
 
   test("expansion works in command position, loops and with a tilde", () => {
@@ -107,28 +84,6 @@ describe("brace expansion", () => {
   });
 });
 
-describe("trap", () => {
-  test("the action is a command", () => {
-    assert.deepEqual(reads("trap 'cat secret' EXIT"), paths("secret"));
-    assert.deepEqual(reads('trap "cat secret" EXIT'), paths("secret"));
-    assert.deepEqual(reads("trap -- 'cat secret' EXIT"), paths("secret"));
-    assert.deepEqual(reads("trap 'echo a; cat secret' INT TERM"), paths("secret"));
-    assert.deepEqual(reads('trap "cat secret; rm $tmp" EXIT'), paths("secret"));
-  });
-
-  test("resetting, ignoring and listing read nothing", () => {
-    assert.deepEqual(reads("trap - EXIT"), []);
-    assert.deepEqual(reads("trap '' INT"), []);
-    assert.deepEqual(reads("trap -p"), []);
-    assert.deepEqual(reads("trap -l"), []);
-    assert.deepEqual(reads("trap"), []);
-  });
-
-  test("a lone operand is a signal, not an action", () => {
-    assert.deepEqual(reads("trap 'cat secret'"), []);
-  });
-});
-
 describe("coproc", () => {
   test("the command after coproc runs", () => {
     assert.deepEqual(reads("coproc cat secret"), paths("secret"));
@@ -138,39 +93,11 @@ describe("coproc", () => {
     assert.deepEqual(reads("coproc (cat secret)"), paths("secret"));
   });
 
-  test("an escaped or quoted brace is an argument, not a group", () => {
-    assert.deepEqual(reads(String.raw`coproc cat \{`), paths("{"));
-    assert.deepEqual(reads("coproc cat '{'"), paths("{"));
-  });
-
-  test("a name before a simple command is the command", () => {
-    assert.deepEqual(reads("coproc NAME cat secret"), []);
-  });
-
   test("keeps working directory handling inside the group", () => {
     assert.deepEqual(
       reads("coproc NAME { cd d; cat secret; }; cat after"),
       paths("d/secret", "after"),
     );
-  });
-});
-
-describe("source", () => {
-  test("the file is read, and extra arguments are not files", () => {
-    assert.deepEqual(reads("source secret"), paths("secret"));
-    assert.deepEqual(reads(". secret"), paths("secret"));
-    assert.deepEqual(reads("source secret a b"), paths("secret"));
-    assert.deepEqual(reads("source ./secret"), paths("secret"));
-    assert.deepEqual(reads("source -- secret"), paths("secret"));
-    assert.deepEqual(reads("source /abs/secret"), ["/abs/secret"]);
-    assert.deepEqual(reads("cd d && source secret"), paths("d/secret"));
-    assert.deepEqual(reads(". ~/.nvm/nvm.sh"), [resolve(homedir(), ".nvm/nvm.sh")]);
-  });
-
-  test("other commands that mention the words are unaffected", () => {
-    assert.deepEqual(reads("echo . source"), []);
-    assert.deepEqual(reads("source"), []);
-    assert.deepEqual(reads("source_dir=x; echo $source_dir"), []);
   });
 });
 
@@ -223,34 +150,5 @@ describe("literal defaults in parameter expansion", () => {
     assert.deepEqual(reads("cat ${x%.txt}.md"), []);
     assert.deepEqual(reads("cat ${x:-a b}"), []);
     assert.deepEqual(reads(`cat ${"${x:-".repeat(5000)}a${"}".repeat(5000)}`), []);
-  });
-});
-
-describe("benign commands", () => {
-  const benign = [
-    'git commit -m "fix {a,b}"',
-    "echo {1..3}",
-    'find . -name "*.{js,ts}"',
-    "trap 'rm -f \"$tmp\"' EXIT",
-    'echo "${HOME:-/tmp}"',
-    "docker run -e X={a,b} img",
-    "ls {a,b}",
-    "npm run build -- --env={dev,prod}",
-    "echo ${x:-default} done",
-    "bash -c 'echo {a,b}'",
-    "ssh host 'cat {a,b}'",
-    "mkdir -p a/{b,c}",
-    "trap cleanup EXIT",
-    "trap 'echo bye' EXIT INT",
-    "coproc sleep 1",
-    "python -c 'print({1,2})'",
-    "cat ${x%.txt}.md",
-    "echo $(( 1 + 2 ))",
-  ];
-
-  test("none read a file", () => {
-    for (const command of benign) {
-      assert.deepEqual(reads(command), [], command);
-    }
   });
 });

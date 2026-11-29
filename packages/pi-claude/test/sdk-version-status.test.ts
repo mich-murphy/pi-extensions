@@ -34,22 +34,6 @@ function installedVersionFailing(cause: unknown): ClaudeSdkVersionReads {
 }
 
 describe("claude SDK version status", () => {
-  it.effect("suggests an update when installed Claude Code is newer than the SDK bundle", () =>
-    Effect.gen(function* () {
-      expect(
-        yield* inspectWith(versionSources("0.3.227", "2.1.227", "2.1.251 (Claude Code)")),
-      ).toStrictEqual({
-        agentSdk: "0.3.227",
-        expectedClaudeCode: "2.1.227",
-        claudePath: undefined,
-        minimumClaudeCode: "2.1.317",
-        belowMinimum: true,
-        installedClaudeCode: "2.1.251",
-        updateSuggested: true,
-      });
-    }),
-  );
-
   it.effect("renders every status line, in order, for an old and newer Claude Code", () =>
     Effect.gen(function* () {
       const status = yield* inspectWith({

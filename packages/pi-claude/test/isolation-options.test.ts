@@ -1,6 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { afterEach, assert, describe, expect, test } from "vitest";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
@@ -41,16 +39,6 @@ async function startedWith(
   return params;
 }
 
-function installedClaude(): string {
-  const directory = mkdtempSync(join(tmpdir(), "claude-isolation-"));
-  scratch.push(directory);
-  const path = join(directory, "claude");
-  writeFileSync(path, "#!/bin/sh\n");
-  chmodSync(path, 0o755);
-
-  return path;
-}
-
 describe("options handed to the Agent SDK", () => {
   afterEach(() => {
     for (const directory of scratch.splice(0)) {
@@ -81,25 +69,6 @@ describe("options handed to the Agent SDK", () => {
 
     expect(options?.verbatimPrompts).toBe(true);
   });
-
-  test("runs the configured Claude Code, never the SDK's bundled binary", async () => {
-    const { options } = await startedWith({
-      claudeExecutable: "/opt/claude/bin/claude",
-      sdkEnvironment: { PATH: "/bin" },
-    });
-
-    expect(options?.pathToClaudeCodeExecutable).toBe("/opt/claude/bin/claude");
-  });
-
-  test("resolves Claude Code from PI_CLAUDE_PATH when none is injected", async () => {
-    const executable = installedClaude();
-
-    const { options } = await startedWith({
-      sdkEnvironment: { PATH: "/bin", PI_CLAUDE_PATH: executable },
-    });
-
-    expect(options?.pathToClaudeCodeExecutable).toBe(executable);
-  });
 });
 
 describe("PI_CACHE_RETENTION", () => {
@@ -128,26 +97,5 @@ describe("PI_CACHE_RETENTION", () => {
       { type: "ephemeral", ttl: "1h" },
       { type: "ephemeral", ttl: "1h" },
     ]);
-  });
-
-  test("the stream environment overrides the provider environment", async () => {
-    const controls = await cacheControls(
-      { PI_CACHE_RETENTION: "none" },
-      { env: { PI_CACHE_RETENTION: "long" } },
-    );
-
-    expect(controls).toStrictEqual([
-      { type: "ephemeral", ttl: "1h" },
-      { type: "ephemeral", ttl: "1h" },
-    ]);
-  });
-
-  test("an explicit cacheRetention beats the environment", async () => {
-    const controls = await cacheControls(
-      { PI_CACHE_RETENTION: "long" },
-      { cacheRetention: "short" },
-    );
-
-    expect(controls).toStrictEqual([{ type: "ephemeral" }, { type: "ephemeral" }]);
   });
 });

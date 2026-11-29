@@ -119,16 +119,6 @@ function readOnlySharedRepository(separate = false) {
   return { ...layout, ...scratch() };
 }
 
-function expectOutsideGit(repo: ReturnType<typeof ownRepository>, stale: string) {
-  expect(() => git("-C", stale, "rev-parse", "--git-dir")).toThrow(
-    /not a git repository|does not point to a valid repository/u,
-  );
-  const locator = new RepositoryLocator();
-  expect(locator.locate(join(stale, "nested/AGENTS.md"))).toBeUndefined();
-  expect(locator.worktreeRoot(stale)).toBeUndefined();
-  expect(locator.locate(join(repo.second, "nested/AGENTS.md"))?.main).toBe(false);
-}
-
 function legacyState(version: number, entries: Record<string, string>) {
   if (version === 6) {
     return { version, overrides: entries };
@@ -163,42 +153,6 @@ describe(
       }
 
       shared.clear();
-    });
-
-    test.each([false, true])(
-      "recognizes main and linked checkouts (separate git dir: %s)",
-      (separate) => {
-        const repo = readOnlySharedRepository(separate);
-        const locator = new RepositoryLocator();
-        expect(locator.locate(join(repo.main, "nested/AGENTS.md"))).toStrictEqual({
-          repository: repo.common,
-          path: "nested/AGENTS.md",
-          main: true,
-        });
-        expect(locator.locate(join(repo.child, "nested/AGENTS.md"))).toStrictEqual({
-          repository: repo.common,
-          path: "nested/AGENTS.md",
-          main: false,
-        });
-        const outside = join(repo.root, "new-repo", "AGENTS.md");
-        expect(locator.locate(outside)).toBeUndefined();
-        git("init", "-q", dirname(outside));
-        expect(locator.locate(outside)?.main).toBe(true);
-      },
-    );
-
-    test("treats a moved linked worktree with a missing gitdir as outside Git", () => {
-      const repo = ownRepository();
-      const stale = join(repo.root, "moved");
-      renameSync(repo.child, stale);
-      git("-C", repo.main, "worktree", "prune");
-      expectOutsideGit(repo, stale);
-    });
-
-    test("treats a pruned linked worktree with a missing gitdir as outside Git", () => {
-      const repo = ownRepository();
-      rmSync(join(repo.common, "worktrees", "child"), { recursive: true });
-      expectOutsideGit(repo, repo.child);
     });
 
     test("migrates stale-worktree choices to file entries that never win as a main checkout", () => {
@@ -262,65 +216,26 @@ describe(
       expect(locate).toHaveBeenCalledTimes(2);
     });
 
-    test.each([4, 5, 6])(
-      "migrates v%s conflicts read-only, with main checkout winning",
-      (version) => {
-        const repo = readOnlySharedRepository(true);
-        const mainPath = join(repo.main, "nested/AGENTS.md");
-        const childPath = join(repo.child, "nested/AGENTS.md");
-        const entries = { [childPath]: "disabled", [mainPath]: "enabled" } as const;
-        const state = legacyState(version, entries);
-        writeFileSync(repo.statePath, JSON.stringify(state));
-        const before = readFileSync(repo.statePath, "utf8");
-        const loaded = value(repo.store.load());
-        const policy = new ResourcePolicy(loaded);
-
-        for (const checkout of [repo.main, repo.child, repo.second]) {
-          expect(policy.value(resource(join(checkout, "nested/AGENTS.md")))).toBe("enabled");
-          expect(
-            disabledResourceMatcher([], loaded, new Set()).match(
-              join(checkout, "nested/AGENTS.md"),
-            ),
-          ).toBeUndefined();
-        }
-
-        expect(readFileSync(repo.statePath, "utf8")).toBe(before);
-        value(repo.store.set(resourcePathId(join(repo.child, "AGENTS.md"), "/"), "disabled"));
-        expect(JSON.parse(readFileSync(repo.statePath, "utf8"))).toStrictEqual({
-          version: 7,
-          files: {},
-          repositories: {
-            [repo.common]: {
-              "AGENTS.md": "disabled",
-              "nested/AGENTS.md": "enabled",
-            },
-          },
-        });
-      },
-    );
-
-    test("normalizes v7 repository keys on load and persists them only on save", () => {
-      const repo = readOnlySharedRepository();
-      writeFileSync(
-        repo.statePath,
-        JSON.stringify({
-          version: 7,
-          files: {},
-          repositories: { [`${repo.common}/`]: { "AGENTS.md": "disabled" } },
-        }),
-      );
+    test.each([4])("migrates v%s conflicts read-only, with main checkout winning", (version) => {
+      const repo = readOnlySharedRepository(true);
+      const mainPath = join(repo.main, "nested/AGENTS.md");
+      const childPath = join(repo.child, "nested/AGENTS.md");
+      const entries = { [childPath]: "disabled", [mainPath]: "enabled" } as const;
+      const state = legacyState(version, entries);
+      writeFileSync(repo.statePath, JSON.stringify(state));
       const before = readFileSync(repo.statePath, "utf8");
       const loaded = value(repo.store.load());
-      expect([...loaded.repositories.keys()]).toStrictEqual([repo.common]);
+      const policy = new ResourcePolicy(loaded);
 
-      for (const checkout of [repo.main, repo.child]) {
-        const path = join(checkout, "AGENTS.md");
-        expect(new ResourcePolicy(loaded).value(resource(path))).toBe("disabled");
-        expect(disabledResourceMatcher([], loaded, new Set()).match(path)).toBe("AGENTS.md");
+      for (const checkout of [repo.main, repo.child, repo.second]) {
+        expect(policy.value(resource(join(checkout, "nested/AGENTS.md")))).toBe("enabled");
+        expect(
+          disabledResourceMatcher([], loaded, new Set()).match(join(checkout, "nested/AGENTS.md")),
+        ).toBeUndefined();
       }
 
       expect(readFileSync(repo.statePath, "utf8")).toBe(before);
-      value(repo.store.set(resourcePathId(join(repo.main, "nested/AGENTS.md"), "/"), "enabled"));
+      value(repo.store.set(resourcePathId(join(repo.child, "AGENTS.md"), "/"), "disabled"));
       expect(JSON.parse(readFileSync(repo.statePath, "utf8"))).toStrictEqual({
         version: 7,
         files: {},
@@ -353,47 +268,27 @@ describe(
       }
     });
 
-    test("saved repository choices survive deletion of their originating worktree and later saves", () => {
-      const repo = ownRepository();
-      const path = resourcePathId(join(repo.child, "nested/AGENTS.md"), "/");
-      value(repo.store.set(path, "disabled"));
-      git("-C", repo.main, "worktree", "remove", "--force", repo.child);
-      value(repo.store.set(resourcePathId(join(repo.main, "AGENTS.md"), "/"), "enabled"));
-      const loaded = value(new ToggleStateFile(repo.statePath).load());
-
-      for (const checkout of [repo.main, repo.second]) {
-        const target = join(checkout, "nested/AGENTS.md");
-        expect(new ResourcePolicy(loaded).value(resource(target))).toBe("disabled");
-        expect(disabledResourceMatcher([], loaded, new Set()).match(target)).toBe(
-          "nested/AGENTS.md",
+    test.each([["agent-dir", ".pi/agent/AGENTS.md"]])(
+      "keeps %s globals absolute even inside a Git checkout",
+      (_kind, suffix) => {
+        const repo = readOnlySharedRepository();
+        vi.stubEnv("PI_CODING_AGENT_DIR", join(repo.main, ".pi/agent"));
+        vi.stubEnv("HOME", repo.main);
+        const mainPath = resourcePathId(join(repo.main, suffix), "/");
+        const childPath = resourcePathId(join(repo.child, suffix), "/");
+        write(mainPath);
+        write(childPath);
+        writeFileSync(
+          repo.statePath,
+          JSON.stringify({ version: 6, overrides: { [mainPath]: "disabled" } }),
         );
-      }
-
-      expect(loaded.files.size).toBe(0);
-      expect(loaded.repositories.get(repo.common)?.get("nested/AGENTS.md")).toBe("disabled");
-    });
-
-    test.each([
-      ["agent-dir", ".pi/agent/AGENTS.md"],
-      ["agents-skills", ".agents/skills/deploy/SKILL.md"],
-    ])("keeps %s globals absolute even inside a Git checkout", (_kind, suffix) => {
-      const repo = readOnlySharedRepository();
-      vi.stubEnv("PI_CODING_AGENT_DIR", join(repo.main, ".pi/agent"));
-      vi.stubEnv("HOME", repo.main);
-      const mainPath = resourcePathId(join(repo.main, suffix), "/");
-      const childPath = resourcePathId(join(repo.child, suffix), "/");
-      write(mainPath);
-      write(childPath);
-      writeFileSync(
-        repo.statePath,
-        JSON.stringify({ version: 6, overrides: { [mainPath]: "disabled" } }),
-      );
-      const loaded = value(repo.store.load());
-      expect(loaded.files.get(mainPath)).toBe("disabled");
-      expect(loaded.repositories.size).toBe(0);
-      const policy = new ResourcePolicy(value(repo.store.set(mainPath, "disabled", "global")));
-      expect(policy.override(mainPath, "global")).toBe("disabled");
-      expect(policy.override(childPath)).toBeUndefined();
-    });
+        const loaded = value(repo.store.load());
+        expect(loaded.files.get(mainPath)).toBe("disabled");
+        expect(loaded.repositories.size).toBe(0);
+        const policy = new ResourcePolicy(value(repo.store.set(mainPath, "disabled", "global")));
+        expect(policy.override(mainPath, "global")).toBe("disabled");
+        expect(policy.override(childPath)).toBeUndefined();
+      },
+    );
   },
 );

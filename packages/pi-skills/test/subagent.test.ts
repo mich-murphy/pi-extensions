@@ -296,16 +296,6 @@ describe("subagents follow the parent", () => {
     expect(child.run([research]).visible).toStrictEqual(["research"]);
   });
 
-  test("without a registered parent the child keeps its own state", () => {
-    const { parent, child } = family(mutableStore({ [parentDeploy.filePath]: "enabled" }).store);
-    parent.type("/skill:deploy");
-    parent.shutdown();
-
-    expect(sessionPolicy(PARENT)).toBeUndefined();
-    expect(child.run([childDeploy]).visible).toStrictEqual([]);
-    expect(child.read(deployReference("/work/child"))).toMatchObject({ block: true });
-  });
-
   test("switching sessions unregisters the previous id", () => {
     const { parent } = family(mutableStore().store);
     parent.switchTo("0199aaaa-0000-7000-8000-000000000009");

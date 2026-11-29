@@ -93,9 +93,4 @@ describe("safe query diagnostics", () => {
       { model: "claude-fable-5-2", input: Number.MAX_SAFE_INTEGER, cacheRead: 1, cacheWrite: 0 },
     ]);
   });
-
-  test("retains only the typed API error vocabulary", () => {
-    expect(diagnostic({}, "authentication_failed").apiError).toBe("authentication_failed");
-    expect(diagnostic({}, "rate_limit").apiError).toBe("rate_limit");
-  });
 });

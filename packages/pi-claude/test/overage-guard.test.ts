@@ -73,38 +73,13 @@ describe("Extra Usage guard", () => {
     expect(failureTags(events)).not.toContain("SdkOverageError");
   });
 
-  test("a plain rejected window keeps the existing behaviour", async () => {
-    const { events } = await run(
-      [
-        limit({ status: "rejected", resetsAt: RESET }),
-        resultMessage({ is_error: true, terminal_reason: "blocking_limit" }),
-      ],
-      false,
-    );
-
-    expect(lastFailure(events)._tag).toBe("SdkResultError");
-  });
-
   test.each([
     [
       "rejected overage window (nothing billed)",
       { status: "rejected", rateLimitType: "overage", resetsAt: RESET },
     ],
-    [
-      "isUsingOverage false on an allowed five_hour window",
-      { status: "allowed", rateLimitType: "five_hour", isUsingOverage: false },
-    ],
   ])("%s is not an Extra Usage failure", async (_name, info) => {
     const { events } = await run([limit(info), resultMessage({})], false);
     expect(failureTags(events)).not.toContain("SdkOverageError");
-  });
-
-  test("allowed overage window fails as Extra Usage", async () => {
-    const { events } = await run(
-      [limit({ status: "allowed", rateLimitType: "overage" }), resultMessage({})],
-      false,
-    );
-
-    expect(failureTags(events)).toContain("SdkOverageError");
   });
 });

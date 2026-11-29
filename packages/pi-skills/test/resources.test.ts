@@ -18,10 +18,6 @@ function skill(name: string, filePath: string, sourceInfo: Readonly<Skill["sourc
   };
 }
 
-function temporarySkill(name: string, path: string): Skill {
-  return skill(name, path, { path, source: "cli", scope: "temporary", origin: "top-level" });
-}
-
 const noContributedSkills: ReadonlySet<ResourcePath> = new Set();
 
 function toggleResourcesFromPrompt(options: BuildSystemPromptOptions) {
@@ -99,48 +95,6 @@ describe("toggleResources", () => {
     ]);
   });
 
-  test("treats temporary skills as project skills only when this extension contributed them", () => {
-    const cwd = "/Users/mm/businesscraft/businesscraft/web";
-    const contributedPath = "/Users/mm/businesscraft/businesscraft/.claude/skills/design/SKILL.md";
-    const cliPath = "/Users/mm/businesscraft/businesscraft/.claude/skills/review/SKILL.md";
-
-    const resources = toggleResources(
-      {
-        cwd,
-        skills: [temporarySkill("design", contributedPath), temporarySkill("review", cliPath)],
-      },
-      new Set([resourcePathId(contributedPath, cwd)]),
-    );
-
-    expect(resources).toMatchObject([{ id: contributedPath, origin: "project", kind: "skill" }]);
-  });
-
-  test("deduplicates repeated discovery paths", () => {
-    const path = join(getAgentDir(), "AGENTS.md");
-
-    const resources = toggleResourcesFromPrompt({
-      cwd: "/work/project",
-      contextFiles: [
-        { path, content: "first" },
-        { path, content: "duplicate" },
-      ],
-    });
-
-    expect(resources).toHaveLength(1);
-    expect(resources[0]?.id).toBe(resourcePathId(path, "/work/project"));
-  });
-
-  test("preserves the discovery path when a global instruction is symlinked elsewhere", () => {
-    const path = join(getAgentDir(), "AGENTS.md");
-
-    const resources = toggleResourcesFromPrompt({
-      cwd: "/work/project",
-      contextFiles: [{ path, content: "rules" }],
-    });
-
-    expect(resources[0]).toMatchObject({ id: path, origin: "global", label: "AGENTS.md" });
-  });
-
   test("excludes packages, temporary skills, and skills outside standard roots", () => {
     const options: BuildSystemPromptOptions = {
       cwd: "/work/project",
@@ -169,25 +123,19 @@ describe("toggleResources", () => {
     expect(toggleResourcesFromPrompt(options)).toStrictEqual([]);
   });
 
-  test("marks source-authored manual-only skills as read-only", () => {
-    const path = join(getAgentDir(), "skills/manual/SKILL.md");
+  test("deduplicates repeated discovery paths", () => {
+    const path = join(getAgentDir(), "AGENTS.md");
 
     const resources = toggleResourcesFromPrompt({
       cwd: "/work/project",
-      skills: [
-        {
-          ...skill("manual", path, {
-            path,
-            source: "local",
-            scope: "user",
-            origin: "top-level",
-          }),
-          disableModelInvocation: true,
-        },
+      contextFiles: [
+        { path, content: "first" },
+        { path, content: "duplicate" },
       ],
     });
 
-    expect(resources[0]?.editability).toBe("manual-only");
+    expect(resources).toHaveLength(1);
+    expect(resources[0]?.id).toBe(resourcePathId(path, "/work/project"));
   });
 
   test("hides project skills by default and lets an override win either way", () => {

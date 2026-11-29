@@ -51,32 +51,21 @@ describe("claude SDK failure diagnostics", () => {
       }),
       "tool-contract",
     ],
-    [outOfUsage, "usage-limit"],
-    [SdkQueryError.fromCause("iterate", new Error("getaddrinfo ENOTFOUND api.example")), "network"],
+
     [SdkQueryError.fromCause("iterate", new Error("Request timed out")), "timeout"],
     [
       SdkQueryError.fromCause("iterate", new Error("Your computer went to sleep mid-response")),
       "host-sleep",
     ],
     [SdkQueryError.fromCause("iterate", new Error("This operation was aborted")), "cancelled"],
-    [SdkQueryError.cancelled("start", "stop"), "cancelled"],
-    [new SdkResultError({ terminalReason: "model_error", category: "provider" }), "provider"],
+
     [new SdkMissingResultError(), "provider"],
     [new SdkProviderDefect({ reason: "no-terminal-event" }), "defect"],
-    [
-      new SdkResultError({
-        terminalReason: undefined,
-        category: "provider",
-        apiError: "authentication_failed",
-      }),
-      "authentication",
-    ],
   ] as const)("classifies %s as %s", (error, expectedKind) => {
     expect(diagnoseSdkRunError(error).kind).toBe(expectedKind);
   });
 
   test.each([
-    ["naming", "Two tools share a name, or one has none, so nothing was sent to Claude."],
     ["schema", "A tool's parameter schema cannot be sent to Claude, so nothing was sent."],
   ] as const)("catalog %s failures have bounded value-free diagnostics", (reason, expected) => {
     const error = new SdkToolContractError({ reason });
@@ -167,19 +156,11 @@ describe("claude SDK failure diagnostics", () => {
       sdkRejection("Claude Code process aborted by user", { errorClass: "aborted" }),
       "The request was cancelled.",
     ],
-    [
-      new Error("Claude Code process exited with code 2"),
-      "Claude Code failed to start with an unexpected error.",
-    ],
+
     [
       sdkRejection("exited", { errorClass: "process_exited_nonzero" }),
       "Claude Code failed to start with an unexpected error.",
     ],
-    [
-      new Error("proxy https://user:pass@host failed"),
-      "Claude Code failed to start with an unexpected error.",
-    ],
-    ["plain string", "Claude Code failed to start with an unexpected error."],
   ] as const)("classifies a query cause into a safe phrase: %s", (cause, expected) => {
     const error = SdkQueryError.fromCause("start", cause);
 

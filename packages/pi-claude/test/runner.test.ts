@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import type { Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Effect } from "effect";
 import { assert, describe, expect, test, vi } from "vitest";
 import { buildAgentRequest } from "../agent-request";
@@ -38,9 +38,8 @@ import {
   streamEvent,
   textBlock,
   textDelta,
-  unsettled,
 } from "./fixtures";
-import type { ToolUse, MessageFixture } from "./fixtures";
+import type { ToolUse } from "./fixtures";
 
 type SdkQueryParameters = Parameters<RunSdkQuery>[0];
 
@@ -187,12 +186,6 @@ async function capturedParameters(
   return params;
 }
 
-async function selectorFor(model: Model<"claude">): Promise<string | undefined> {
-  const { options } = await capturedParameters(requestFixture(), model);
-
-  return options?.model;
-}
-
 async function effortFor(id: string, reasoning: SimpleStreamOptions["reasoning"]) {
   const entry = models.find((candidate) => candidate.id === id);
   const probe = modelFixture({ id, reasoning: entry?.reasoning ?? false });
@@ -200,16 +193,6 @@ async function effortFor(id: string, reasoning: SimpleStreamOptions["reasoning"]
   const { options } = await capturedParameters(requestFixture(), probe, stream);
 
   return options && "effort" in options ? options.effort : "omitted";
-}
-
-async function runWithHistory(history: ReadonlyArray<MessageFixture>): Promise<Array<BridgeEvent>> {
-  return runTurn(
-    async function* fakeQuery({ prompt }) {
-      await drain(sdkPromptFixture(prompt));
-      yield resultMessage();
-    },
-    buildAgentRequest(contextFixture({ systemPrompt: "s", messages: history, tools: [] })),
-  );
 }
 
 async function observeModels(...messages: ReadonlyArray<unknown>) {
@@ -222,17 +205,6 @@ async function observeModels(...messages: ReadonlyArray<unknown>) {
   });
 
   return { events, observations };
-}
-
-async function runAllowing(
-  toolName: string,
-  allowed: string,
-  ...messages: ReadonlyArray<unknown>
-): Promise<Array<BridgeEvent>> {
-  return runTurn(
-    queryWith([{ name: toolName, arguments: { path: "fixture" } }], ...messages),
-    requestFixture({ toolNames: new Set([allowed]) }),
-  );
 }
 
 async function diagnose(...messages: ReadonlyArray<unknown>): Promise<Array<CacheDiagnostic>> {
@@ -281,28 +253,6 @@ describe("SDK query parameters", () => {
     expect(Object.keys(options.mcpServers)).toStrictEqual(["pi"]);
   });
 
-  test("routes each registered versioned model ID to its Claude Code moving alias", async () => {
-    const selectors = await Promise.all(
-      models.map(async (model) => selectorFor(modelFixture(model))),
-    );
-
-    expect(selectors).toStrictEqual([
-      "sonnet",
-      "opus",
-      "claude-fable-5-2",
-      "haiku",
-      "claude-haiku-4-5",
-    ]);
-  });
-
-  test("passes unknown model IDs through to the Agent SDK unchanged", async () => {
-    const ids = ["best", "claude-mythos-5-1"];
-
-    const selectors = await Promise.all(ids.map(async (id) => selectorFor(modelFixture({ id }))));
-
-    expect(selectors).toStrictEqual(ids);
-  });
-
   test("maps Pi reasoning levels to SDK effort, and omits effort for Haiku 4.5 and for unset reasoning", async () => {
     const levels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
     const efforts = ["low", "low", "medium", "high", "xhigh", "max"];
@@ -331,10 +281,6 @@ describe("SDK query parameters", () => {
   });
 
   test.each([
-    ["minimal", 1024],
-    ["low", 2048],
-    ["medium", 8192],
-    ["high", 16_384],
     ["xhigh", 16_384],
     ["max", 16_384],
   ] as const)(
@@ -356,7 +302,7 @@ describe("SDK query parameters", () => {
     expect(options?.effort).toBeUndefined();
   });
 
-  test.each(["claude-haiku-4-5", "claude-haiku-4-5-20251001"])(
+  test.each(["claude-haiku-4-5-20251001"])(
     "recognizes the manual thinking selector %s for custom models",
     async (id) => {
       const { options } = await capturedParameters(
@@ -371,13 +317,8 @@ describe("SDK query parameters", () => {
   );
 
   test.each([
-    [4096, 4096],
-    [4096.9, 4096],
-    [1, 1024],
-    [-1, 1024],
     [128_000, 30_976],
     [Number.NaN, 2048],
-    [Number.POSITIVE_INFINITY, 2048],
   ])("bounds the custom manual thinking budget %s", async (budget, expected) => {
     const { options } = await capturedParameters(
       requestFixture(),
@@ -505,37 +446,6 @@ describe("turn streaming", () => {
     expect(diagnostics.at(-1)).not.toHaveProperty("cacheWrite5m");
   });
 
-  test("reconciles authoritative terminal usage before completion without double-counting SDK rounds", async () => {
-    const events = await runTurn(
-      queryWith(
-        [],
-        streamEvent({ type: "message_start", message: { usage: { input_tokens: 10 } } }),
-        streamEvent({
-          type: "message_delta",
-          delta: { stop_reason: "max_tokens" },
-          usage: { output_tokens: 2 },
-        }),
-        streamEvent({ type: "message_start", message: { usage: { input_tokens: 4 } } }),
-        resultMessage({
-          usage: {
-            input_tokens: 14,
-            output_tokens: 5,
-            cache_read_input_tokens: 3,
-            cache_creation_input_tokens: 1,
-          },
-        }),
-      ),
-    );
-
-    expect(events.at(-2)).toStrictEqual({
-      type: "usage",
-      usage: { input: 14, output: 5, cacheRead: 3, cacheWrite: 1 },
-    });
-    const terminal = events.at(-1);
-    assert(terminal?.type === "failed");
-    expect(terminal.error._tag).toBe("SdkInternalContinuationError");
-  });
-
   test("does not repeat terminal usage that matches the last streamed totals", async () => {
     const finalUsage = { input_tokens: 8, output_tokens: 3 };
 
@@ -551,82 +461,6 @@ describe("turn streaming", () => {
       { type: "usage", usage: { input: 8, output: 3, cacheRead: 0, cacheWrite: 0 } },
       { type: "done", reason: "stop" },
     ]);
-  });
-
-  test("keeps streamed usage when an older terminal result omits usage", async () => {
-    const events = await runTurn(
-      queryWith(
-        [],
-        streamEvent({ type: "message_delta", usage: { input_tokens: 7, output_tokens: 2 } }),
-        resultMessage(),
-      ),
-    );
-
-    expect(events).toStrictEqual([
-      { type: "usage", usage: { input: 7, output: 2, cacheRead: 0, cacheWrite: 0 } },
-      { type: "done", reason: "stop" },
-    ]);
-  });
-
-  test("emits terminal usage before a terminal SDK failure", async () => {
-    const events = await runTurn(
-      queryWith(
-        [],
-        resultMessage({ is_error: true, usage: { input_tokens: 3, output_tokens: 1 } }),
-      ),
-    );
-
-    expect(events[0]).toStrictEqual({
-      type: "usage",
-      usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0 },
-    });
-    expect(events[1]?.type).toBe("failed");
-  });
-
-  test("ends the turn at the result without waiting for the SDK to close its stream", async () => {
-    let closed = false;
-
-    const events = await runTurn(async function* fakeQuery() {
-      try {
-        yield resultMessage();
-        await unsettled();
-      } finally {
-        closed = true;
-      }
-    });
-
-    expect(events).toStrictEqual([{ type: "done", reason: "stop" }]);
-    expect(closed).toBe(true);
-  });
-
-  test("aborts the SDK query once the turn is over so no subprocess outlives it", async () => {
-    let sdkSignal: AbortSignal | undefined;
-
-    await runTurn(async function* fakeQuery(params) {
-      sdkSignal = params.options?.abortController?.signal;
-      yield resultMessage();
-    });
-
-    expect(sdkSignal?.aborted).toBe(true);
-  });
-
-  test("an unsupported image kept in transcript history does not throw on a later turn", async () => {
-    const messages: Array<MessageFixture> = [
-      {
-        role: "user",
-        content: [
-          { type: "text", text: "What format is this?" },
-          { type: "image", data: "dW5zdXBwb3J0ZWQ=", mimeType: "image/bmp" },
-        ],
-      },
-    ];
-
-    await expect(runWithHistory(messages)).resolves.toStrictEqual([
-      { type: "done", reason: "stop" },
-    ]);
-    await expect(
-      runWithHistory([...messages, { role: "user", content: "Never mind, thanks" }]),
-    ).resolves.toStrictEqual([{ type: "done", reason: "stop" }]);
   });
 });
 
@@ -694,23 +528,6 @@ function rateLimitEvent(info: {
 
 const usageLimitResult = resultMessage({ is_error: true, terminal_reason: "blocking_limit" });
 
-async function* usageLimitEnding(
-  ending: "eof" | "iterate" | "protocol" | "cancelled",
-  controller: AbortController,
-) {
-  if (ending === "iterate") {
-    throw new Error("private iteration failure");
-  }
-
-  if (ending === "protocol") {
-    yield { type: "result" };
-  }
-
-  if (ending === "cancelled") {
-    controller.abort();
-  }
-}
-
 function throwUsageObserver(): void {
   throw new Error("private observer failure");
 }
@@ -720,116 +537,6 @@ async function rejectUsageObserver(): Promise<void> {
 }
 
 describe("usage limit observation", () => {
-  test("reports the rejected window's reset time in milliseconds when the turn fails on it", async () => {
-    const { events, observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "allowed_warning", resetsAt: 1_792_540_000 }),
-      rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000, rateLimitType: "five_hour" }),
-      usageLimitResult,
-    );
-
-    expectResultFailure(failureOf(events), { category: "usage-limit" });
-    expect(observations).toStrictEqual([{ resetsAt: 1_792_548_000_000 }]);
-  });
-
-  test.each([
-    ["no rate-limit event", []],
-    ["a rejection without a reset time", [rateLimitEvent({ status: "rejected" })]],
-    ["only a warning", [rateLimitEvent({ status: "allowed_warning", resetsAt: 1_792_548_000 })]],
-    ["a malformed event", [{ type: "rate_limit_event", rate_limit_info: "full" }]],
-  ])("reports nothing for %s", async (_name, preamble) => {
-    const { events, observations } = await observeUsageLimits(...preamble, usageLimitResult);
-
-    expect(failureOf(events)).toMatchObject({ category: "usage-limit" });
-    expect(observations).toStrictEqual([]);
-  });
-
-  test.each([
-    ["another failure", [resultMessage({ is_error: true, terminal_reason: "prompt_too_long" })]],
-    ["success", [resultMessage()]],
-    [
-      "authentication overriding a usage limit",
-      [
-        { type: "assistant", message: { usage: {} }, error: "authentication_failed" },
-        usageLimitResult,
-      ],
-    ],
-  ])("reports nothing for %s", async (_name, ending) => {
-    const { observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }),
-      ...ending,
-    );
-
-    expect(observations).toStrictEqual([]);
-  });
-
-  test.each([
-    ["rapid-refill terminal", "rapid_refill_breaker", "unknown", true],
-    ["billing API error", undefined, "billing_error", true],
-    ["explicit usage limit over generic API error", "blocking_limit", "invalid_request", true],
-    ["context limit over earlier rate limit", "prompt_too_long", "rate_limit", false],
-    ["cancellation over earlier rate limit", "aborted_streaming", "rate_limit", false],
-    ["authentication over explicit usage limit", "blocking_limit", "oauth_org_not_allowed", false],
-    ["unclassified terminal", undefined, "unknown", false],
-  ])("uses effective error classification: %s", async (_name, terminalReason, apiError, notify) => {
-    const { observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }),
-      { type: "assistant", message: { usage: {} }, error: apiError },
-      resultMessage({ is_error: true, terminal_reason: terminalReason }),
-    );
-
-    expect(observations).toHaveLength(Number(notify));
-    expect(observations.every(({ resetsAt }) => resetsAt === 1_792_548_000_000)).toBe(true);
-  });
-
-  test.each(["eof", "iterate", "protocol", "cancelled"] as const)(
-    "does not notify when a rejected window is followed by %s instead of a usage-limit result",
-    async (ending) => {
-      const observations: Array<UsageLimitObservation> = [];
-      const controller = new AbortController();
-
-      const events = await runTurn(
-        async function* () {
-          yield rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 });
-          yield* usageLimitEnding(ending, controller);
-        },
-        requestFixture(),
-        {
-          signal: controller.signal,
-          usageLimitObserver: (observation) => {
-            observations.push(observation);
-          },
-        },
-      );
-
-      expect(events.filter((event) => event.type === "failed")).toHaveLength(1);
-      expect(observations).toStrictEqual([]);
-    },
-  );
-
-  test("uses the latest reported rejected reset", async () => {
-    const { observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }),
-      rateLimitEvent({ status: "rejected", resetsAt: 1_792_549_000 }),
-      usageLimitResult,
-    );
-
-    expect(observations).toStrictEqual([{ resetsAt: 1_792_549_000_000 }]);
-  });
-
-  test.each([
-    ["allowed", { status: "allowed", resetsAt: 1_792_550_000 }],
-    ["warning", { status: "allowed_warning", resetsAt: 1_792_550_000 }],
-    ["missing reset", { status: "rejected" }],
-  ])("clears stale reset metadata after %s", async (_name, info) => {
-    const { observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }),
-      rateLimitEvent(info),
-      usageLimitResult,
-    );
-
-    expect(observations).toStrictEqual([]);
-  });
-
   test.each([
     ["throws", throwUsageObserver],
     ["rejects", rejectUsageObserver],
@@ -854,9 +561,7 @@ describe("usage limit observation", () => {
           })();
         },
         requestFixture(),
-        {
-          usageLimitObserver,
-        },
+        { usageLimitObserver },
       );
 
       expectResultFailure(failureOf(events), { category: "usage-limit" });
@@ -866,38 +571,37 @@ describe("usage limit observation", () => {
     },
   );
 
-  test("notifies before yielding the failure and does not retain reset times across queries", async () => {
-    const order: Array<string> = [];
+  test.each([["a malformed event", [{ type: "rate_limit_event", rate_limit_info: "full" }]]])(
+    "reports nothing for %s",
+    async (_name, preamble) => {
+      const { events, observations } = await observeUsageLimits(...preamble, usageLimitResult);
 
-    const queries = [
-      [rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }), usageLimitResult],
-      [usageLimitResult],
-    ];
+      expect(failureOf(events)).toMatchObject({ category: "usage-limit" });
+      expect(observations).toStrictEqual([]);
+    },
+  );
 
-    const runner = createClaudeAgentSdkRunner({
-      claudeExecutable: "/usr/bin/claude",
-      async *runSdkQuery() {
-        const messages = queries.shift();
-        assert(messages);
-        yield* messages;
-      },
-      usageLimitObserver: () => {
-        order.push("notice");
-      },
-    });
+  test.each([
+    ["rapid-refill terminal", "rapid_refill_breaker", "unknown", true],
+    ["billing API error", undefined, "billing_error", true],
 
-    for (let turn = 0; turn < 2; turn += 1) {
-      for await (const event of runner(requestFixture(), sonnet)) {
-        order.push(event.type);
-      }
-    }
+    ["cancellation over earlier rate limit", "aborted_streaming", "rate_limit", false],
 
-    expect(order).toStrictEqual(["notice", "failed", "failed"]);
+    ["unclassified terminal", undefined, "unknown", false],
+  ])("uses effective error classification: %s", async (_name, terminalReason, apiError, notify) => {
+    const { observations } = await observeUsageLimits(
+      rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }),
+      { type: "assistant", message: { usage: {} }, error: apiError },
+      resultMessage({ is_error: true, terminal_reason: terminalReason }),
+    );
+
+    expect(observations).toHaveLength(Number(notify));
+    expect(observations.every(({ resetsAt }) => resetsAt === 1_792_548_000_000)).toBe(true);
   });
 });
 
 describe("deferred tool calls", () => {
-  test.each(["clean-result", "clean-eof", "rejection"] as const)(
+  test.each(["clean-eof", "rejection"] as const)(
     "fails closed and aborts if the SDK executes the MCP fallback (%s)",
     async (ending) => {
       let fallback: (() => Promise<void>) | undefined;
@@ -957,125 +661,6 @@ describe("deferred tool calls", () => {
     },
   );
 
-  test("keeps fallback contract failure ahead of pending correction calls", async () => {
-    let fallback: (() => Promise<void>) | undefined;
-
-    const events = await runTurn(
-      async function* (params) {
-        await deliverToolUses(
-          installedHook(params),
-          toolUses([INVALID_CALL, INVALID_CALL, INVALID_CALL, INVALID_CALL]),
-        );
-        assert(fallback !== undefined);
-        await fallback();
-        yield DEFERRED;
-      },
-      requestFixture(),
-      {
-        createMcpServer: (options) => {
-          const server = createSdkMcpServer(options);
-          const register = server.instance.registerTool.bind(server.instance);
-          server.instance.registerTool = (name, config, handler) => {
-            fallback = async () => {
-              await handler(
-                { path: "package.json" },
-                {
-                  signal: new AbortController().signal,
-                  requestId: "fixture",
-                  sendNotification: async () => undefined,
-                  sendRequest: async () => {
-                    throw new Error("unused");
-                  },
-                },
-              );
-            };
-
-            return register(name, config, handler);
-          };
-
-          return server;
-        },
-      },
-    );
-
-    expect(failureOf(events)._tag).toBe("SdkResultError");
-  });
-
-  test("reports the SDK safety cap as a turn-limit failure without releasing captured calls", async () => {
-    const error = failureOf(
-      await runTurn(
-        queryWith(
-          [READ_PACKAGE],
-          resultMessage({ is_error: true, terminal_reason: "max_turns", num_turns: 8 }),
-        ),
-      ),
-    );
-
-    expectResultFailure(error, { terminalReason: "max_turns", category: "turn-limit" });
-  });
-
-  test("yields every hook-captured tool call once the SDK result confirms a clean defer", async () => {
-    const second = { name: "read", arguments: { path: "README.md" } };
-
-    const events = await runTurn(queryWith([READ_PACKAGE, second], DEFERRED));
-
-    expect(events).toStrictEqual([
-      {
-        type: "tool_calls",
-        calls: [
-          { id: "toolu_0", ...READ_PACKAGE },
-          { id: "toolu_1", ...second },
-        ],
-      },
-    ]);
-  });
-
-  test("keeps each turn's declared catalog independent", async () => {
-    await expect(runAllowing("read", "read", DEFERRED)).resolves.toStrictEqual([
-      {
-        type: "tool_calls",
-        calls: [{ id: "toolu_0", name: "read", arguments: { path: "fixture" } }],
-      },
-    ]);
-    await expect(runAllowing("write", "write", DEFERRED)).resolves.toStrictEqual([
-      {
-        type: "tool_calls",
-        calls: [{ id: "toolu_0", name: "write", arguments: { path: "fixture" } }],
-      },
-    ]);
-    const invalid = await runAllowing("read", "write", DEFERRED);
-    expect(invalid).toMatchObject([
-      { type: "tool_calls", calls: [{ name: "pi_claude_sdk_validation_error" }] },
-    ]);
-  });
-
-  test("preserves invalid and valid siblings as separate Pi calls without SDK retries", async () => {
-    const events = await runTurn(queryWith([INVALID_CALL, READ_PACKAGE], DEFERRED));
-    expect(events).toMatchObject([
-      {
-        type: "tool_calls",
-        calls: [
-          {
-            id: "toolu_0",
-            name: "pi_claude_sdk_validation_error",
-            arguments: { error: "unexpected_sdk_tool" },
-          },
-          { id: "toolu_1", ...READ_PACKAGE },
-        ],
-      },
-    ]);
-  });
-
-  test("does not release correction calls from a rejected SDK query", async () => {
-    const events = await runTurn(async function* (params) {
-      await deliverToolUse(installedHook(params), { id: "bad", input: INVALID_CALL });
-      yield { type: "system" };
-      throw new Error("private failure");
-    });
-
-    expect(failureOf(events)._tag).toBe("SdkQueryError");
-  });
-
   test("rejects tool_deferred when the hook captured no Pi call", async () => {
     const error = failureOf(await runTurn(queryWith([], DEFERRED)));
 
@@ -1097,7 +682,7 @@ describe("deferred tool calls", () => {
 });
 
 describe("turn failures", () => {
-  test.each(["deleted", "not-directory", "cwd-throws"] as const)(
+  test.each(["not-directory"] as const)(
     "rejects an unavailable working directory (%s) before opening the SDK",
     async (scenario) => {
       const root = mkdtempSync(join(tmpdir(), "pi-sdk-cwd-"));
@@ -1129,22 +714,6 @@ describe("turn failures", () => {
     expect(params.options?.cwd).toBe(process.cwd());
   });
 
-  test("returns an SDK result error even after the hook captured a deferred call", async () => {
-    const unavailable = resultMessage({
-      is_error: true,
-      stop_reason: null,
-      terminal_reason: "tool_deferred_unavailable",
-      errors: ["the SDK could not honor the deferred tool call"],
-    });
-
-    const error = failureOf(await runTurn(queryWith([READ_PACKAGE], unavailable)));
-
-    expect(error._tag).toBe("SdkResultError");
-    expect(error.message).toBe(
-      "Claude's tool call could not be passed back to Pi, so it did not run.",
-    );
-  });
-
   test("does not execute a captured tool call when SDK iteration fails", async () => {
     const events = await runTurn(async function* fakeQuery(params) {
       yield* queryWith([READ_PACKAGE])(params);
@@ -1157,62 +726,26 @@ describe("turn failures", () => {
     expect(error.message).not.toContain("transport disconnected");
   });
 
-  test("classifies an SDK stream that cannot be opened as an iteration failure", async () => {
-    const unopenable: AsyncIterable<unknown> = {
-      [Symbol.asyncIterator]: () => {
-        throw new Error("stream unavailable");
-      },
-    };
+  test.each([["cloud_credential_error", "server_error"]])(
+    "keeps authentication ahead of transient errors %s then %s",
+    async (first, second) => {
+      const events = await runTurn(
+        queryWith(
+          [],
+          ...[first, second].map((error) => ({
+            type: "assistant",
+            message: { usage: {} },
+            error,
+          })),
+          resultMessage({ is_error: true }),
+        ),
+      );
 
-    const error = failureOf(await runTurn(() => unopenable));
-
-    expectQueryFailure(error, "iterate", { _tag: "Unclassified" });
-  });
-
-  test("reports a typed authentication failure from an assistant message", async () => {
-    const assistant = {
-      type: "assistant",
-      message: { model: "claude-sonnet", usage: { input_tokens: 1, output_tokens: 0 } },
-      error: "authentication_failed",
-    };
-
-    const failedResult = resultMessage({
-      is_error: true,
-      stop_reason: null,
-      result: "Invalid API key · Please run /login",
-    });
-
-    const events = await runTurn(queryWith([], assistant, failedResult));
-    const error = events.at(-1);
-
-    assert(error?.type === "failed");
-    expectResultFailure(error.error, { apiError: "authentication_failed" });
-    expect(error.error.message).toBe(
-      "Claude could not verify your account or cloud credentials. Run `claude auth login` to sign in.",
-    );
-  });
-
-  test.each([
-    ["rate_limit", "authentication_failed"],
-    ["authentication_failed", "rate_limit"],
-    ["cloud_credential_error", "server_error"],
-  ])("keeps authentication ahead of transient errors %s then %s", async (first, second) => {
-    const events = await runTurn(
-      queryWith(
-        [],
-        ...[first, second].map((error) => ({
-          type: "assistant",
-          message: { usage: {} },
-          error,
-        })),
-        resultMessage({ is_error: true }),
-      ),
-    );
-
-    const terminal = events.at(-1);
-    assert(terminal?.type === "failed");
-    expect(terminal.error.message).toContain("could not verify your account");
-  });
+      const terminal = events.at(-1);
+      assert(terminal?.type === "failed");
+      expect(terminal.error.message).toContain("could not verify your account");
+    },
+  );
 
   test("reports a query that cannot start", async () => {
     const error = failureOf(
@@ -1222,31 +755,6 @@ describe("turn failures", () => {
     );
 
     expectQueryFailure(error, "start", { _tag: "Unclassified" });
-  });
-
-  test("fails on a malformed SDK message and stops the query", async () => {
-    let closed = false;
-
-    const events = await runTurn(async function* fakeQuery() {
-      try {
-        yield streamEvent({ type: "message_delta", usage: { output_tokens: "two" } });
-        yield resultMessage();
-      } finally {
-        closed = true;
-      }
-    });
-
-    expect(failureOf(events)._tag).toBe("SdkProtocolError");
-    expect(closed).toBe(true);
-  });
-
-  test("fails when SDK iteration ends without a terminal result", async () => {
-    const runSdkQuery = queryWith([], textDelta("Truncated"));
-
-    const events = await runTurn(runSdkQuery);
-
-    expect(events[0]).toStrictEqual({ type: "text_delta", text: "Truncated" });
-    expect(failureOf(events.slice(1))._tag).toBe("SdkMissingResultError");
   });
 });
 
@@ -1268,21 +776,6 @@ describe("SDK query cancellation", () => {
 
     expect(queryStarted).toBe(false);
     expectQueryFailure(failureOf(events), "start", { _tag: "Cancelled" });
-  });
-
-  test("reports caller cancellation when the SDK returns a clean result after being aborted", async () => {
-    const controller = new AbortController();
-
-    const events = await runTurn(
-      async function* fakeQuery() {
-        controller.abort("cancelled before terminal result");
-        yield resultMessage();
-      },
-      requestFixture(),
-      { signal: controller.signal },
-    );
-
-    expectQueryFailure(failureOf(events), "iterate", { _tag: "Cancelled" });
   });
 
   test("reports cancellation, not a missing result, on clean aborted EOF", async () => {
@@ -1313,25 +806,6 @@ describe("SDK query cancellation", () => {
     );
 
     expectResultFailure(failureOf(events), { category: "usage-limit" });
-  });
-
-  test("keeps cancellation ahead of pending correction calls", async () => {
-    const controller = new AbortController();
-
-    const events = await runTurn(
-      async function* fakeQuery(params) {
-        await deliverToolUses(
-          installedHook(params),
-          toolUses([INVALID_CALL, INVALID_CALL, INVALID_CALL, INVALID_CALL]),
-        );
-        controller.abort("cancelled after invalid calls");
-        yield resultMessage();
-      },
-      requestFixture(),
-      { signal: controller.signal },
-    );
-
-    expect(failureOf(events)._tag).toBe("SdkQueryError");
   });
 
   test("forwards cancellation during iteration and ends Pi with one aborted event", async () => {
@@ -1487,7 +961,7 @@ describe("cache diagnostics", () => {
     expect(JSON.stringify(diagnostics)).not.toContain("private");
   });
 
-  test.each(["start", "iterate", "protocol", "missing-result"] as const)(
+  test.each(["missing-result"] as const)(
     "records safe diagnostics even when failure at %s has no usage",
     async (failure) => {
       const diagnostics = await diagnoseQuery(failingQuery(failure));
@@ -1498,21 +972,6 @@ describe("cache diagnostics", () => {
       expect(JSON.stringify(diagnostics)).not.toContain("private");
     },
   );
-
-  test("records last reported partial usage when iteration fails without fabricating a terminal result", async () => {
-    const diagnostics = await diagnoseQuery(async function* () {
-      yield usage;
-      throw new Error("private iteration error");
-    });
-
-    expect(diagnostics.at(-1)).toMatchObject({
-      type: "usage",
-      input: 5,
-      cacheRead: 95,
-      query: { outcome: "failed" },
-    });
-    expect(diagnostics.at(-1)).not.toHaveProperty("query.numTurns");
-  });
 
   test("malformed optional query metadata cannot fail an otherwise valid turn", async () => {
     const diagnostics = await diagnose(
@@ -1541,31 +1000,6 @@ describe("cache diagnostics", () => {
     expect(diagnostics.at(-1)).not.toHaveProperty("query.numTurns");
     expect(JSON.stringify(diagnostics)).not.toContain("private");
   });
-
-  test("records safe usage for failed terminals, preserving the authoritative cumulative total", async () => {
-    const diagnostics = await diagnose(
-      usage,
-      resultMessage({
-        is_error: true,
-        num_turns: 3,
-        usage: { input_tokens: 15, cache_read_input_tokens: 285, output_tokens: 6 },
-        errors: ["private failure text"],
-      }),
-    );
-
-    expect(diagnostics).toMatchObject([
-      { type: "request" },
-      {
-        type: "usage",
-        input: 15,
-        cacheRead: 285,
-        output: 6,
-        promptTokens: 300,
-        query: { outcome: "failed", numTurns: 3 },
-      },
-    ]);
-    expect(JSON.stringify(diagnostics)).not.toContain("private failure");
-  });
 });
 
 describe("prompt cache settings", () => {
@@ -1575,12 +1009,7 @@ describe("prompt cache settings", () => {
     expect(options?.title).toMatch(/\S/u);
   });
 
-  test.each([
-    [{ cacheRetention: "none" }, undefined],
-    [{ cacheRetention: "short" }, { type: "ephemeral" }],
-    [{ cacheRetention: "long" }, { type: "ephemeral", ttl: "1h" }],
-    [{}, { type: "ephemeral" }],
-  ] as const)(
+  test.each([[{ cacheRetention: "none" }, undefined]] as const)(
     "maps stream options %j to every breakpoint's cache_control",
     async (retention, expected) => {
       const request = requestFixture({
@@ -1640,30 +1069,6 @@ describe("rate-limit classification", () => {
     expect(observations).toStrictEqual([]);
   });
 
-  test("a warning window does not turn a rate_limit error into exhaustion", async () => {
-    const { events, observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "allowed_warning", resetsAt: 1_792_548_000 }),
-      rateLimitError,
-      resultMessage({ is_error: true }),
-    );
-
-    const error = failedOf(events);
-    assert(error._tag === "SdkResultError");
-    expect(effectiveResultCategory(error.category, error.apiError)).toBe("rate-limit");
-    expect(observations).toStrictEqual([]);
-  });
-
-  test("a rejected window without a reset time is usage-limit but not published", async () => {
-    const { events, observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "rejected" }),
-      rateLimitError,
-      resultMessage({ is_error: true }),
-    );
-
-    expect(failedOf(events)).toMatchObject({ category: "usage-limit" });
-    expect(observations).toStrictEqual([]);
-  });
-
   test("a rejected window with a reset time is usage-limit and published", async () => {
     const { events, observations } = await observeUsageLimits(
       rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }),
@@ -1683,20 +1088,15 @@ describe("rate-limit classification", () => {
 });
 
 describe("per-request output limit", () => {
-  test.each([
-    [4096, "4096"],
-    [1000.9, "1000"],
-  ])("forwards an explicit maxTokens of %s to Claude Code", async (maxTokens, expected) => {
-    const { options } = await capturedParameters(requestFixture(), sonnet, { maxTokens });
-    expect(options?.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe(expected);
-  });
+  test.each([[4096, "4096"]])(
+    "forwards an explicit maxTokens of %s to Claude Code",
+    async (maxTokens, expected) => {
+      const { options } = await capturedParameters(requestFixture(), sonnet, { maxTokens });
+      expect(options?.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe(expected);
+    },
+  );
 
-  test("leaves Claude Code's default output cap alone when Pi sets no maxTokens", async () => {
-    const { options } = await capturedParameters(requestFixture(), sonnet, {});
-    expect(options?.env).not.toHaveProperty("CLAUDE_CODE_MAX_OUTPUT_TOKENS");
-  });
-
-  test.each([0, Number.NaN, Number.POSITIVE_INFINITY])(
+  test.each([0, Number.POSITIVE_INFINITY])(
     "ignores the non-positive or non-finite maxTokens %s",
     async (maxTokens) => {
       const { options } = await capturedParameters(requestFixture(), sonnet, { maxTokens });

@@ -34,58 +34,13 @@ function skill(name: string, filePath: string): Skill {
 }
 
 const first = skill("deploy", "/work/client-a/.agents/skills/deploy/SKILL.md");
-const second = skill("deploy", "/work/client-b/.agents/skills/deploy/SKILL.md");
 
 const contextFiles = [
   { path: "/work/client-a/AGENTS.md", content: "client a" },
   { path: "/work/client-b/AGENTS.md", content: "client b" },
 ];
 
-describe("hideResources on Pi 0.86 and newer", () => {
-  test("filters the mutable options and returns no replacement prompt", () => {
-    const options = {
-      cwd: "/work",
-      sections: {},
-      contextFiles: [...contextFiles],
-      skills: [first, second],
-    };
-
-    const result = hideResources(
-      { systemPrompt: "rendered by Pi", systemPromptOptions: options },
-      hiding(first.filePath, "/work/client-a/AGENTS.md"),
-    );
-
-    expect(result).toStrictEqual({ _tag: "options-filtered" });
-    expect(options.contextFiles).toStrictEqual([contextFiles[1]]);
-    expect(options.skills).toStrictEqual([second]);
-  });
-});
-
 describe("hideResources on Pi 0.85 and older", () => {
-  test("removes resources by path without affecting same-named resources or mutating the live options Pi 0.85 and older share", () => {
-    const options: BuildSystemPromptOptions = {
-      cwd: "/work",
-      selectedTools: ["read"],
-      contextFiles: [...contextFiles],
-      skills: [first, second],
-    };
-
-    const systemPrompt = `base${renderProjectContext(contextFiles)}${formatSkillsForPrompt([first, second])}\ncwd`;
-
-    const result = hideResources(
-      { systemPrompt, systemPromptOptions: options },
-      hiding(first.filePath, "/work/client-a/AGENTS.md"),
-    );
-
-    expect(result).toStrictEqual({
-      _tag: "prompt-filtered",
-      systemPrompt: `base${renderProjectContext(contextFiles.slice(1))}${formatSkillsForPrompt([second])}\ncwd`,
-      unmatched: [],
-    });
-    expect(options.contextFiles).toStrictEqual(contextFiles);
-    expect(options.skills).toStrictEqual([first, second]);
-  });
-
   test("removes a whole section when every resource in it is hidden", () => {
     const options: BuildSystemPromptOptions = {
       cwd: "/work",

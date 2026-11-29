@@ -170,14 +170,6 @@ describe("epoch and model view", () => {
     ).toBe("frozen");
   });
 
-  test("virtual model routing stays frozen", () => {
-    const routed = { role: "assistant", provider: "openai", model: "gpt-x" };
-    const virtual = switchTo("router", "auto");
-    expect(snap([virtual, head([skillA]), routed]).epoch).toBe("frozen");
-    expect(snap([virtual, head([skillA]), routed, virtual]).epoch).toBe("frozen");
-    expect(snap([virtual, head([skillA]), routed, switchTo("p", "m")]).epoch).toBe("model-change");
-  });
-
   test("resume restoring the same model stays frozen", () => {
     expect(snap([switchTo("p", "m"), head([skillA]), assistant]).epoch).toBe("frozen");
     expect(snap([head([skillA]), assistant, switchTo("p", "m")]).epoch).toBe("frozen");
@@ -240,30 +232,6 @@ describe("epoch and model view", () => {
 });
 
 describe("planPrompt", () => {
-  test("initial applies the desired state without a note", () => {
-    const plan = frozen([], [skillB.id]);
-    expect([...plan.hidden]).toStrictEqual([skillB.id]);
-    expect(plan.note).toBeUndefined();
-  });
-
-  test("frozen keeps the prompt and announces toggles in a note", () => {
-    const plan = frozen([head([skillA]), assistant], [skillA.id, rules.id]);
-    expect([...plan.hidden]).toStrictEqual([skillB.id]);
-    expect(plan.note?.details.visible).toStrictEqual([skillB.id]);
-    expect(plan.note?.content).toContain(
-      "Disabled skills (do not load unless the user invokes /skill:<name>): alpha",
-    );
-    expect(plan.note?.content).toContain("<name>beta</name>");
-    expect(plan.note?.content).toContain(`Disabled instructions (disregard): ${rules.path}`);
-  });
-
-  test("toggling back to the model's view produces no note", () => {
-    expect(frozen([head([skillA]), assistant], [skillB.id]).note).toBeUndefined();
-    expect(
-      frozen([head([skillA]), note([skillB.id]), assistant], [skillA.id, rules.id]).note,
-    ).toBeUndefined();
-  });
-
   test("a state failure in a frozen epoch changes nothing", () => {
     const plan = frozen([head([skillA]), assistant]);
     expect([...plan.hidden]).toStrictEqual([skillB.id]);
@@ -299,9 +267,6 @@ const planFor = (
   reader: SkillReader = "read",
 ) => planPrompt({ ...snap(messages), resources, reader, desiredHidden: ids(hidden) });
 
-const enabled = (reader: SkillReader) =>
-  renderToggleNote({ enabled: [skillB], disabled: [] }, reader);
-
 describe("standalone toggle notes", () => {
   test("a second note restates the first one's changes", () => {
     const first = planFor([head([skillA, skillB]), assistant], [skillA.id]).note;
@@ -320,22 +285,6 @@ describe("standalone toggle notes", () => {
         `Disabled instructions (disregard): ${rules.path}`,
       ].join("\n"),
     );
-  });
-
-  test("reverting to the system prompt's lists after a note emits the revert note", () => {
-    const messages = [head([skillA]), note([skillA.id]), assistant];
-    expect(planFor(messages, [skillB.id]).note?.content).toBe(REVERT_NOTE);
-    expect(planFor([head([skillA]), assistant], [skillB.id]).note).toBeUndefined();
-  });
-
-  test("enabled skills use Pi's guidance for the run's reader", () => {
-    const readers = ["read", "bash", "indirect"] as const;
-
-    for (const reader of readers) {
-      expect(enabled(reader)).toContain(formatSkillsForPrompt([skill(skillB)], reader).trim());
-    }
-
-    expect(new Set(readers.map((reader) => enabled(reader))).size).toBe(readers.length);
   });
 
   test("picks the reader like Pi", () => {

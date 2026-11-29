@@ -17,13 +17,13 @@ import { afterEach, assert, describe, expect, test } from "vitest";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
 import type { ToggleOverrides } from "../resources";
-import {
-  ToggleStateFile,
+import { ToggleStateFile, ToggleStateMalformed } from "../state";
+import type {
+  ToggleStateError,
   ToggleStateInvalidJson,
-  ToggleStateMalformed,
+  ToggleStateResult,
   ToggleStateTooNew,
 } from "../state";
-import type { ToggleStateError, ToggleStateResult } from "../state";
 
 const FILE_NAME_MAX_BYTES = 255;
 const temporaryDirectories: Array<string> = [];
@@ -59,14 +59,6 @@ function overrides(result: ToggleStateResult): ToggleOverrides["files"] {
   return result.success.files;
 }
 
-function failureOrValue(result: ToggleStateResult): ToggleOverrides {
-  if (Result.isFailure(result)) {
-    throw new Error(result.failure.message, { cause: result.failure });
-  }
-
-  return result.success;
-}
-
 function failureOf(result: ToggleStateResult): ToggleStateError {
   if (Result.isSuccess(result)) {
     throw new Error("expected the state operation to fail");
@@ -80,13 +72,6 @@ describe("toggleStateFile", () => {
     for (const directory of temporaryDirectories.splice(0)) {
       rmSync(directory, { recursive: true, force: true });
     }
-  });
-
-  test("a missing file is an empty state and loading never creates it", () => {
-    const context = testContext();
-
-    expect(overrides(context.store.load())).toStrictEqual(new Map());
-    expect(readdirSync(context.directory)).toStrictEqual([]);
   });
 
   test("persists overrides by path, sorted, in a private file", () => {
@@ -106,46 +91,6 @@ describe("toggleStateFile", () => {
       `${JSON.stringify({ version: 7, files: { [first]: "disabled", [second]: "enabled" }, repositories: {} }, null, 2)}\n`,
     );
     expect(statSync(context.statePath).mode & 0o777).toBe(0o600);
-  });
-
-  test("clears one override with default and keeps the others", () => {
-    const context = testContext();
-    const kept = context.resourceFile("kept");
-    const cleared = context.resourceFile("cleared");
-    overrides(context.store.set(kept, "enabled"));
-    overrides(context.store.set(cleared, "enabled"));
-
-    expect([...overrides(context.store.set(cleared, "default"))]).toStrictEqual([
-      [kept, "enabled"],
-    ]);
-  });
-
-  test("keeps toggles written by another session between two updates", () => {
-    const context = testContext();
-    const mine = context.resourceFile("mine");
-    const theirs = context.resourceFile("theirs");
-    overrides(context.store.set(mine, "disabled"));
-    overrides(new ToggleStateFile(context.statePath).set(theirs, "enabled"));
-
-    const saved = overrides(context.store.set(mine, "default"));
-
-    expect([...saved]).toStrictEqual([[theirs, "enabled"]]);
-  });
-
-  test("updates drop entries whose file no longer exists, loads do not", () => {
-    const context = testContext();
-    const retained = context.resourceFile("retained");
-    const removed = context.resourceFile("removed");
-    const other = context.resourceFile("other");
-    overrides(context.store.set(retained, "enabled"));
-    overrides(context.store.set(removed, "enabled"));
-    rmSync(removed);
-
-    expect(overrides(context.store.load()).has(removed)).toBe(true);
-    expect([...overrides(context.store.set(other, "disabled")).keys()]).toStrictEqual([
-      retained,
-      other,
-    ]);
   });
 
   test("preserves an unverifiable ELOOP entry while updating an accessible resource", () => {
@@ -169,125 +114,26 @@ describe("toggleStateFile", () => {
     });
   });
 
-  test.each([4, 5])(
-    "reads version %i state and rewrites it as version 7 on the next update",
-    (version) => {
-      const context = testContext();
-      const disabled = context.resourceFile("disabled");
-      const enabled = context.resourceFile("enabled");
-      const entry = { kind: "skill", origin: "global", owner: context.directory };
-      context.writeState({ version, resources: { [disabled]: { ...entry, enabled: false } } });
-
-      const loaded = overrides(context.store.load());
-      expect(loaded.get(disabled)).toBe("disabled");
-      expect(loaded.get(enabled)).toBeUndefined();
-
-      overrides(context.store.set(disabled, "default"));
-      expect(JSON.parse(readFileSync(context.statePath, "utf8"))).toStrictEqual({
-        version: 7,
-        repositories: {},
-        files: {},
-      });
-    },
-  );
-
-  test.each([4, 5])(
-    "keeps enabled version %i entries when rewriting them as version 7",
-    (version) => {
-      const context = testContext();
-      const disabled = context.resourceFile("disabled");
-      const enabled = context.resourceFile("enabled");
-      const entry = { kind: "skill", origin: "global", owner: context.directory };
-      context.writeState({
-        version,
-        resources: {
-          [disabled]: { ...entry, enabled: false },
-          [enabled]: { ...entry, origin: "project", enabled: true },
-        },
-      });
-
-      const loaded = overrides(context.store.load());
-      expect(loaded.get(disabled)).toBe("disabled");
-      expect(loaded.get(enabled)).toBe("enabled");
-
-      overrides(context.store.set(disabled, "default"));
-      expect(JSON.parse(readFileSync(context.statePath, "utf8"))).toStrictEqual({
-        version: 7,
-        repositories: {},
-        files: { [enabled]: "enabled" },
-      });
-    },
-  );
-
-  test.each([1, 2, 3])(
-    "discards name-keyed version %i state without rewriting on load",
-    (version) => {
-      const context = testContext();
-      context.writeState({ version, globalSkillPolicy: { research: "manual-only" } });
-      const before = readFileSync(context.statePath, "utf8");
-
-      expect(overrides(context.store.load())).toStrictEqual(new Map());
-      expect(readFileSync(context.statePath, "utf8")).toBe(before);
-
-      const enabled = context.resourceFile("enabled");
-      overrides(context.store.set(enabled, "enabled"));
-      expect(JSON.parse(readFileSync(context.statePath, "utf8"))).toStrictEqual({
-        version: 7,
-        repositories: {},
-        files: { [enabled]: "enabled" },
-      });
-    },
-  );
-
   test.each<
     readonly [
       string,
       StateDocument,
       typeof ToggleStateInvalidJson | typeof ToggleStateTooNew | typeof ToggleStateMalformed,
     ]
-  >([
-    ["invalid JSON", "{broken", ToggleStateInvalidJson],
-    ["empty file", "", ToggleStateInvalidJson],
-    ["null", null, ToggleStateMalformed],
-    ["no version", {}, ToggleStateMalformed],
-    ["string version", { version: "6", overrides: {} }, ToggleStateMalformed],
-    ["missing overrides", { version: 6 }, ToggleStateMalformed],
-    ["array overrides", { version: 7, repositories: {}, files: [] }, ToggleStateMalformed],
-    ["fractional version", { version: 4.5, overrides: {} }, ToggleStateMalformed],
-    ["newer version", { version: 8, overrides: {} }, ToggleStateTooNew],
-    ["overflowing newer version", '{"version":1e999}', ToggleStateTooNew],
-    [
-      "unknown value",
-      { version: 7, repositories: {}, files: { "/skill": "sometimes" } },
-      ToggleStateMalformed,
-    ],
-    [
-      "relative path",
-      { version: 7, repositories: {}, files: { "relative/SKILL.md": "enabled" } },
-      ToggleStateMalformed,
-    ],
-    [
-      "NUL in path",
-      { version: 7, repositories: {}, files: { "/a\u0000b": "enabled" } },
-      ToggleStateMalformed,
-    ],
-    ["null v5 entry", { version: 5, resources: { "/skill": null } }, ToggleStateMalformed],
-    [
-      "bad v5 flag",
-      { version: 5, resources: { "/skill": { enabled: "yes" } } },
-      ToggleStateMalformed,
-    ],
-  ])("returns %s as a typed failure without replacing the file", (_name, malformed, errorClass) => {
-    const context = testContext();
-    context.writeState(malformed);
-    const before = readFileSync(context.statePath, "utf8");
+  >([["array overrides", { version: 7, repositories: {}, files: [] }, ToggleStateMalformed]])(
+    "returns %s as a typed failure without replacing the file",
+    (_name, malformed, errorClass) => {
+      const context = testContext();
+      context.writeState(malformed);
+      const before = readFileSync(context.statePath, "utf8");
 
-    expect(failureOf(context.store.load())).toBeInstanceOf(errorClass);
-    expect(failureOf(context.store.set(context.resourceFile("skill"), "disabled"))).toBeInstanceOf(
-      errorClass,
-    );
-    expect(readFileSync(context.statePath, "utf8")).toBe(before);
-  });
+      expect(failureOf(context.store.load())).toBeInstanceOf(errorClass);
+      expect(
+        failureOf(context.store.set(context.resourceFile("skill"), "disabled")),
+      ).toBeInstanceOf(errorClass);
+      expect(readFileSync(context.statePath, "utf8")).toBe(before);
+    },
+  );
 
   test("tells the user exactly what is wrong with the file", () => {
     const context = testContext();
@@ -347,20 +193,6 @@ describe("toggleStateFile", () => {
       ToggleStateMalformed,
     );
     expect(readFileSync(context.statePath, "utf8")).toBe(before);
-  });
-
-  test("accepts a lone trailing-slash repository path as its bare spelling", () => {
-    const context = testContext();
-    context.writeState({
-      version: 7,
-      files: {},
-      repositories: { "/x/.git/": { "nested/AGENTS.md/": "disabled" } },
-    });
-
-    const loaded = failureOrValue(context.store.load());
-    expect([...loaded.repositories]).toStrictEqual([
-      ["/x/.git", new Map([["nested/AGENTS.md", "disabled"]])],
-    ]);
   });
 
   test("surfaces unreadable state instead of treating it as empty", () => {

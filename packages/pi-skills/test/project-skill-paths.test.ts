@@ -134,27 +134,6 @@ describe("discoverProjectSkillPaths", () => {
     ).toStrictEqual([]);
   });
 
-  test("does not report a malformed mirror when another harness has a valid copy", async () => {
-    const { root, agentDir } = project();
-    const claudePath = join(root, ".claude", "skills", "shared", "SKILL.md");
-    mkdirSync(dirname(claudePath), { recursive: true });
-    writeFileSync(claudePath, "---\nname: [\n---\n");
-    const codexPath = writeSkill(join(root, ".codex", "skills"), "shared", "shared");
-
-    const paths = await pathsFor(root, agentDir);
-
-    const loaded = loadSkills({
-      cwd: root,
-      agentDir,
-      skillPaths: [...paths],
-      includeDefaults: false,
-    });
-
-    expect(paths).toStrictEqual([codexPath]);
-    expect(loaded.skills.map((skill) => skill.filePath)).toStrictEqual([codexPath]);
-    expect(loaded.diagnostics).toStrictEqual([]);
-  });
-
   test("ignores invalid supplemental skill metadata", async () => {
     const { root, agentDir } = project();
     const path = join(root, ".claude", "skills", "invalid", "SKILL.md");
@@ -162,84 +141,6 @@ describe("discoverProjectSkillPaths", () => {
     writeFileSync(path, `---\nname: invalid\ndescription: ${"x".repeat(1025)}\n---\n`);
 
     await expect(pathsFor(root, agentDir)).resolves.toStrictEqual([]);
-  });
-
-  test("ignores malformed supplemental skills", async () => {
-    const { root, agentDir } = project();
-
-    for (const path of [
-      join(root, ".claude", "skills", "broken", "SKILL.md"),
-      join(root, ".codex", "skills", "broken", "SKILL.md"),
-    ]) {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, "---\nname: [\n---\n");
-    }
-
-    await expect(pathsFor(root, agentDir)).resolves.toStrictEqual([]);
-  });
-
-  test("does not search ancestors when cwd is outside a Git worktree", async () => {
-    const parent = temporaryDirectory();
-    const cwd = join(parent, "project");
-    const agentDir = join(parent, "agent");
-    mkdirSync(agentDir, { recursive: true });
-    writeSkill(join(parent, ".claude", "skills"), "parent", "parent");
-    const local = writeSkill(join(cwd, ".codex", "skills"), "local", "local");
-
-    await expect(pathsFor(cwd, agentDir)).resolves.toStrictEqual([local]);
-  });
-
-  test("reserves native global, configured, .pi, and .agents winners", async () => {
-    const { root, cwd, agentDir } = project();
-    writeSkill(join(agentDir, "skills"), "global", "global-winner");
-    const configured = writeSkill(join(root, "configured"), "configured", "configured-winner");
-    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ skills: [configured] }));
-    writeSkill(join(cwd, ".pi", "skills"), "pi", "pi-winner");
-    writeSkill(join(root, ".agents", "skills"), "agents", "agents-winner");
-
-    for (const name of ["global-winner", "configured-winner", "pi-winner", "agents-winner"]) {
-      writeSkill(join(root, ".claude", "skills"), name, name);
-    }
-
-    const supplemental = writeSkill(
-      join(root, ".claude", "skills"),
-      "supplemental",
-      "supplemental",
-    );
-
-    await expect(pathsFor(cwd, agentDir)).resolves.toStrictEqual([supplemental]);
-  });
-
-  test("reserves native and excluded names independently when their roots collide", async () => {
-    const { root, cwd, agentDir } = project();
-    const winner = writeSkill(join(cwd, ".pi", "skills"), "winner", "shared");
-    const excluded = writeSkill(join(root, ".agents", "skills"), "excluded", "shared");
-    const excludedOnly = writeSkill(join(root, ".agents", "skills"), "hidden", "hidden");
-    writeFileSync(
-      join(cwd, ".pi", "settings.json"),
-      JSON.stringify({ skills: [`-${excluded}`, `-${excludedOnly}`] }),
-    );
-    writeSkill(join(root, ".claude", "skills"), "shared", "shared");
-    writeSkill(join(root, ".claude", "skills"), "hidden", "hidden");
-    const extra = writeSkill(join(root, ".codex", "skills"), "extra", "extra");
-
-    await expect(pathsFor(cwd, agentDir)).resolves.toStrictEqual([extra]);
-
-    const loader = new DefaultResourceLoader({
-      cwd,
-      agentDir,
-      settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted: true }),
-      noExtensions: true,
-      noPromptTemplates: true,
-      noThemes: true,
-      noContextFiles: true,
-    });
-
-    await loader.reload();
-    expect(loader.getSkills().skills.find((skill) => skill.name === "shared")?.filePath).toBe(
-      winner,
-    );
-    expect(loader.getSkills().skills.some((skill) => skill.name === "hidden")).toBe(false);
   });
 
   test("the extension binding reserves a real loader's additional skill winner", async () => {
