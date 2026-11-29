@@ -4,6 +4,8 @@ import {
   discoverGateway,
   gatewayCatalog,
   gatewayTarget,
+  olderGatewayVersion,
+  pinnedGatewayVersion,
   validatePin,
 } from "../onboarding/catalog.js";
 
@@ -130,5 +132,32 @@ describe("gateway trusted catalog", () => {
     expect(() => {
       validatePin({ sourceRevision: "a".repeat(40), version: "0.1.0", manifestSha256: "adjacent" });
     }).toThrow("Invalid trusted gateway pin");
+  });
+  test.each([
+    ["0.4.0", "0.4.1", true],
+    ["0.4.1", "0.4.1", false],
+    ["0.4.2", "0.4.1", false],
+    ["0.3.9", "0.4.0", true],
+    ["0.10.0", "0.9.9", false],
+    ["0.9.9", "0.10.0", true],
+    ["1.0.0", "0.99.99", false],
+    ["0.4.0-rc.1", "0.4.0", false],
+    ["unknown", "0.4.1", false],
+  ] as const)("installed %s is older than pinned %s: %s", (installed, pinned, older) => {
+    expect(olderGatewayVersion(installed, pinned)).toBe(older);
+  });
+  test("the pinned version comes from Nix, then native, else none", () => {
+    expect(pinnedGatewayVersion(gatewayCatalog)).toBe("0.4.1");
+    expect(
+      pinnedGatewayVersion({
+        nix: null,
+        native: {
+          sourceRevision: "a".repeat(40),
+          version: "0.5.0",
+          manifestSha256: "b".repeat(64),
+        },
+      }),
+    ).toBe("0.5.0");
+    expect(pinnedGatewayVersion({ nix: null, native: null })).toBeUndefined();
   });
 });

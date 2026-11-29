@@ -1,7 +1,7 @@
 import { spawn, execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open, readdir, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { isAbsolute, dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -9,7 +9,11 @@ import { Schema } from "effect";
 import type { Types } from "effect";
 import { errnoCode } from "../../shared/errno.js";
 import type { EnsureGateway } from "../adapter/client.js";
-import { GATEWAY_LOCAL_SETUP_CAPABILITIES, GATEWAY_WIRE_VERSION } from "./catalog.js";
+import {
+  GATEWAY_LOCAL_SETUP_CAPABILITIES,
+  GATEWAY_WIRE_VERSION,
+  isGatewayVersion,
+} from "./catalog.js";
 import { digest, regularBytes, privateDirectory } from "./files.js";
 import { RefusalError } from "./refusal.js";
 import { decodeRecord, parseJson } from "./schema.js";
@@ -133,10 +137,7 @@ export function gatewayEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
-export async function validateExecutable(
-  executable: string,
-  requiredCapabilities: ReadonlyArray<string> = GATEWAY_LOCAL_SETUP_CAPABILITIES,
-): Promise<void> {
+async function versionRecord(executable: string) {
   if (!isAbsolute(executable)) {
     throw new Error("Gateway executable must be absolute");
   }
@@ -147,7 +148,20 @@ export async function validateExecutable(
     env: gatewayEnvironment(),
   });
 
-  const version = decodeRecord(parseJson(stdout));
+  return decodeRecord(parseJson(stdout));
+}
+
+export async function gatewayVersion(executable: string): Promise<string | undefined> {
+  const { version } = await versionRecord(executable);
+
+  return typeof version === "string" && isGatewayVersion(version) ? version : undefined;
+}
+
+export async function validateExecutable(
+  executable: string,
+  requiredCapabilities: ReadonlyArray<string> = GATEWAY_LOCAL_SETUP_CAPABILITIES,
+): Promise<void> {
+  const version = await versionRecord(executable);
   const capabilities = version.capabilities;
 
   if (
@@ -230,6 +244,8 @@ export function managedLauncher(
     startupDemand(deadline, signal);
     await privateDirectory(dirname(current.gatewayPath));
     startupDemand(deadline, signal);
+    await pruneStartupLogs(dirname(current.gatewayPath));
+    startupDemand(deadline, signal);
 
     const log = await open(
       join(dirname(current.gatewayPath), `startup-${randomBytes(12).toString("hex")}.log`),
@@ -264,6 +280,52 @@ export function managedLauncher(
 
     return { gatewaySha256: current.gatewaySha256 };
   };
+}
+
+const STARTUP_LOG = /^startup-[0-9a-f]{24}\.log$/u;
+
+export const STARTUP_LOGS_KEPT = 20;
+
+export const STARTUP_LOG_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+type StartupLog = { readonly path: string; readonly modified: number };
+
+async function startupLog(directory: string, file: string): Promise<StartupLog | undefined> {
+  const path = join(directory, file);
+
+  try {
+    const stat = await lstat(path);
+
+    return stat.isFile() && stat.uid === process.getuid?.()
+      ? { path, modified: stat.mtimeMs }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function pruneStartupLogs(directory: string, now = Date.now()): Promise<number> {
+  try {
+    const entries = await readdir(directory);
+    const files = entries.filter((file) => STARTUP_LOG.test(file));
+    const found = await Promise.all(files.map(async (file) => startupLog(directory, file)));
+
+    const newestFirst = found
+      .filter((log): log is StartupLog => log !== undefined)
+      .toSorted((a, b) => b.modified - a.modified);
+
+    const stale = newestFirst.filter(
+      (log, index) =>
+        index >= STARTUP_LOGS_KEPT - 1 ||
+        (index > 0 && now - log.modified > STARTUP_LOG_MAX_AGE_MS),
+    );
+
+    await Promise.all(stale.map(async (log) => rm(log.path, { force: true })));
+
+    return stale.length;
+  } catch {
+    return 0;
+  }
 }
 
 function startupDemand(deadline: number, signal: AbortSignal): void {

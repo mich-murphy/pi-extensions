@@ -15,6 +15,7 @@ import {
   gatewayCatalog,
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
+  pinnedGatewayVersion,
 } from "./catalog.js";
 import { requireAttendedUI } from "./dialog.js";
 import { requestManagedRestart } from "./managed.js";
@@ -41,7 +42,7 @@ import {
 import { localReview } from "./plan.js";
 import type { LocalPlan } from "./plan.js";
 import { RefusalError, UnsafeFolderError } from "./refusal.js";
-import { repairRoute } from "./repair.js";
+import { repairRoute, updateRoute } from "./repair.js";
 import type { Acquisition, ActivatePlan, Notice, Reconnect, Restart, SetupRoute } from "./route.js";
 import { NO_CHANGES, SETUP_STEPS } from "./route.js";
 import { manageRoute } from "./upgrade.js";
@@ -274,19 +275,36 @@ async function existingRoute(
     true,
   );
 
+  const restart = supplied?.restart ?? requestManagedRestart;
+
+  const update =
+    upgrade === undefined
+      ? await updateRoute(
+          agentDir,
+          pinnedGatewayVersion(catalog),
+          async (remote) => supplied ?? (await productionBackend(agentDir, remote, true, catalog)),
+          restart,
+          reconnect,
+        )
+      : undefined;
+
   const screen = await manageRoute(
     agentDir,
     activate,
     reconnect,
-    supplied?.restart ?? requestManagedRestart,
+    restart,
     upgrade?.screen,
     supplied?.tailscale,
+    update,
   );
 
   if (screen !== undefined) {
     return {
-      value: "Manage",
-      description: "View or change the saved setup.",
+      value: update === undefined ? "Manage" : "Update available",
+      description:
+        update === undefined
+          ? "View or change the saved setup."
+          : `Gateway ${update.pinned} is available; ${update.installed} is installed.`,
       configured: true,
       screen,
       cancelled: () => NO_CHANGES,
@@ -486,7 +504,7 @@ function effectReview(
     `Platform: ${state.platform}; account UID ${process.getuid?.() ?? "unknown"} (not cross-user/root isolation).`,
     acquisition.description,
     `Private files: ${state.paths.gateway}; ${state.paths.metadata}; ${state.paths.adapter}; ${state.paths.journal}; ${state.paths.prepared}; ${state.paths.installed}; ${state.paths.lock}.`,
-    `Owned directory ${state.paths.directory}: create-only install-* staging, startup-*.log (bounded native startup output), reset.json recovery ledger, reversible .previous-*/.disabled-* snapshots. No existing directory is chmodded; unknown artifacts are not removed.`,
+    `Owned directory ${state.paths.directory}: create-only install-* staging, startup-*.log (gateway output; each start keeps the newest 20 and deletes others older than 14 days), reset.json recovery ledger, reversible .previous-*/.disabled-* snapshots. No existing directory is chmodded; unknown artifacts are not removed.`,
     `Socket: ${socketPath}. Detached shared process, no OS service definition: the first participating Pi starts it and the last closes it.`,
     shared
       ? "A pre-existing shared socket is present (read-only observation, not live readiness). Apply saves configuration then sends exactly ONE machine-bound shared restart request. Other sessions may retain old trust until the old gateway exits. Uncertain restart or generation mismatch means configuration saved; activation pending. No control replay."

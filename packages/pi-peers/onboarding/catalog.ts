@@ -66,6 +66,31 @@ export const isGatewayVersion = Schema.is(
   Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u)),
 );
 
+const RELEASE = /^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)/u;
+
+function release(version: string): Array<number> | undefined {
+  const groups = RELEASE.exec(version)?.groups;
+
+  return groups === undefined ? undefined : [groups.major, groups.minor, groups.patch].map(Number);
+}
+
+export function olderGatewayVersion(installed: string, pinned: string): boolean {
+  const have = release(installed);
+  const want = release(pinned);
+
+  if (have === undefined || want === undefined) {
+    return false;
+  }
+
+  const index = have.findIndex((part, position) => part !== want[position]);
+
+  return index !== -1 && (have[index] ?? 0) < (want[index] ?? 0);
+}
+
+export function pinnedGatewayVersion(catalog: GatewayCatalog): string | undefined {
+  return catalog.nix?.version ?? catalog.native?.version;
+}
+
 export function validatePin(
   pin: Pick<GatewayReleasePin, "sourceRevision" | "version"> & {
     manifestSha256?: string;

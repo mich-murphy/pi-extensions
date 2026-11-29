@@ -39,7 +39,7 @@ import {
   unlinkedPlan,
 } from "./remote.js";
 import type { Endpoint, RemoteIntent } from "./remote.js";
-import type { ActivatePlan, Reconnect, Restart } from "./route.js";
+import type { ActivatePlan, Reconnect, Restart, UpdateOffer } from "./route.js";
 import {
   findTailscale,
   listenAddress,
@@ -77,6 +77,7 @@ type Manage = {
   readonly saved: LocalPlan | undefined;
   readonly tailscale: string | undefined;
   readonly upgrade: ((progress: Progress) => Screen) | undefined;
+  readonly update: UpdateOffer | undefined;
   shared: boolean;
 };
 
@@ -466,9 +467,19 @@ function linkRows(manage: Manage, progress: Progress): Array<Row> {
 }
 
 function actionRows(manage: Manage, progress: Progress): Array<Row> {
-  const { setup, reconnect } = manage;
+  const { setup, reconnect, update } = manage;
 
   return [
+    ...(update === undefined
+      ? []
+      : [
+          opener(
+            "update",
+            "Update gateway",
+            `Gateway ${update.installed} is installed; ${update.pinned} is available.`,
+            () => update.screen(progress),
+          ),
+        ]),
     {
       id: "keep",
       label: "Keep and reconnect",
@@ -515,6 +526,7 @@ export async function manageRoute(
   restart: Restart = requestManagedRestart,
   upgrade?: (progress: Progress) => Screen,
   tailscale?: string,
+  update?: UpdateOffer,
 ): Promise<((progress: Progress) => Screen) | undefined> {
   const config = await loadConfiguration(agentDir);
 
@@ -540,6 +552,7 @@ export async function manageRoute(
     saved: await savedPlan(agentDir, config),
     tailscale,
     upgrade,
+    update,
     shared: observed.sharedInstance,
   };
 

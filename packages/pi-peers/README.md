@@ -384,7 +384,7 @@ ledger. The native permanent flock releases on holder EOF/crash and is never
 removed as a stale PID file.
 
 If a setup-owned executable disappears (including Nix GC) or its bytes/type change,
-`/peers setup` offers an explicit **installation repair**, not an automatic update.
+`/peers setup` offers an explicit **installation repair**.
 Inspection never executes the broken file: symlinks, FIFOs/devices and oversized
 files fail promptly. Cancel does not acquire or write. Reviewed Apply uses a fresh
 trusted acquisition route, then the verified new helper's native lock and CAS to
@@ -394,6 +394,18 @@ metadata update has a resumable repair ledger; finish it with setup before reset
 Externally changed adapter/gateway bytes refuse repair. With no trusted
 catalog pin, repair is honestly blocked just like a fresh install; it never falls
 back to executing the broken file or choosing a project/PATH binary.
+
+When a working setup-owned gateway reports an older version than the one this
+extension pins, setup shows **Update available** and Manage offers **Update gateway**.
+It is never automatic: Update reuses repair's acquisition and resumable ledger, then
+sends one restart request through the old, hash-verified program and reconnects this
+Pi, so the next start runs the new program. An uncertain restart is never replayed.
+
+Each gateway start writes its output to a new `startup-*.log` in the `pi-peers`
+folder. Before it does, the launcher keeps the newest 20 such logs and deletes
+the others not written to in 14 days, in the manner of logrotate's `rotate` and
+`maxage`. The newest log is always kept. Only regular files with the exact
+`startup-<24 hex>.log` name and your ownership are touched.
 
 A local connected result does not claim a remote link. An unusable key or a
 retired certificate link degrades the remote side while leaving local

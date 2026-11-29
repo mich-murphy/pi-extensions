@@ -16,6 +16,12 @@ export type Restart = (setup: ManagedSetup) => Promise<RestartOutcome>;
 
 export type Reconnect = (fresh?: boolean) => Promise<void>;
 
+export type UpdateOffer = {
+  readonly installed: string;
+  readonly pinned: string;
+  readonly screen: (progress: Progress) => Screen;
+};
+
 export type Acquisition = {
   readonly backend?: SetupBackend;
   readonly description: string;
