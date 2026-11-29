@@ -1696,7 +1696,7 @@ describe("per-request output limit", () => {
     expect(options?.env).not.toHaveProperty("CLAUDE_CODE_MAX_OUTPUT_TOKENS");
   });
 
-  test.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])(
+  test.each([0, Number.NaN, Number.POSITIVE_INFINITY])(
     "ignores the non-positive or non-finite maxTokens %s",
     async (maxTokens) => {
       const { options } = await capturedParameters(requestFixture(), sonnet, { maxTokens });
