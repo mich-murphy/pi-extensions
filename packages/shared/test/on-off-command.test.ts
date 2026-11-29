@@ -1,13 +1,16 @@
+import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import { onOffCommand } from "../on-off-command";
+import type { OnOffContext, OnOffOptions } from "../on-off-command";
 
 type Notice = readonly [string, "info" | "warning"];
 
 function harness(note?: (enabled: boolean) => string) {
-  const notices: Notice[] = [];
-  const applied: boolean[] = [];
+  const notices: Array<Notice> = [];
+  const applied: Array<boolean> = [];
   let state = true;
-  const command = onOffCommand({
+
+  const options: Types.Mutable<OnOffOptions<OnOffContext>> = {
     name: "demo",
     label: "Demo",
     description: "Turn demo on or off",
@@ -16,11 +19,18 @@ function harness(note?: (enabled: boolean) => string) {
       state = enabled;
       applied.push(enabled);
     },
-    ...(note === undefined ? {} : { note }),
-  });
+  };
+
+  if (note !== undefined) {
+    options.note = note;
+  }
+
+  const command = onOffCommand(options);
+
   const ctx = {
     ui: { notify: (message: string, type: "info" | "warning") => notices.push([message, type]) },
   };
+
   return { command, notices, applied, run: async (args: string) => command.handler(args, ctx) };
 }
 
@@ -62,7 +72,8 @@ describe("onOffCommand", () => {
   });
 
   test("applies the new state before showing its confirmation", async () => {
-    const order: string[] = [];
+    const order: Array<string> = [];
+
     const command = onOffCommand({
       name: "demo",
       label: "Demo",
@@ -71,9 +82,11 @@ describe("onOffCommand", () => {
       apply: () => order.push("apply"),
       note: () => {
         order.push("note");
+
         return "";
       },
     });
+
     await command.handler("off", { ui: { notify: () => order.push("notify") } });
     expect(order).toStrictEqual(["apply", "note", "notify"]);
   });

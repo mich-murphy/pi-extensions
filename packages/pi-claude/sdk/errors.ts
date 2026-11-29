@@ -1,6 +1,6 @@
 import { AbortError } from "@anthropic-ai/claude-agent-sdk";
-import { Option, Predicate, Schema } from "effect";
-import { absurd } from "effect/Function";
+import { Match, Option, Schema } from "effect";
+import { errnoCode } from "../../shared/errno";
 import { MIN_CLAUDE_CODE_VERSION } from "./claude-executable";
 import { lenientOptional } from "./lenient-schema";
 import {
@@ -97,28 +97,36 @@ function classifyQueryCause(cause: unknown): SdkQueryFailureReason {
   if (cause instanceof AbortError || (cause instanceof Error && cause.name === "AbortError")) {
     return { _tag: "Cancelled" };
   }
-  if (cause instanceof Error && Predicate.hasProperty(cause, "code") && cause.code === "ENOENT") {
+
+  if (errnoCode(cause) === "ENOENT") {
     return { _tag: "ExecutableNotFound" };
   }
+
   const tagged = Option.getOrUndefined(decodeSdkRejection(cause));
+
   if (tagged === undefined) {
     return { _tag: "Unclassified" };
   }
+
   switch (tagged.errorClass) {
     case "aborted": {
       return { _tag: "Cancelled" };
     }
+
     case "executable_not_found": {
       return { _tag: "ExecutableNotFound" };
     }
+
     case "executable_launch_failed": {
       return { _tag: "ExecutableLaunchFailed" };
     }
+
     case "process_exited_nonzero": {
       return tagged.exitCode === undefined
         ? { _tag: "Unclassified" }
         : { _tag: "ProcessExited", exitCode: tagged.exitCode };
     }
+
     case "process_killed_by_signal": {
       return tagged.signal === undefined ||
         !/^SIG(?:ABRT|ALRM|BUS|CHLD|CONT|FPE|HUP|ILL|INT|KILL|PIPE|QUIT|SEGV|STOP|TERM|TRAP|TSTP|TTIN|TTOU|URG|USR1|USR2|VTALRM|WINCH|XCPU|XFSZ)$/u.test(
@@ -127,6 +135,7 @@ function classifyQueryCause(cause: unknown): SdkQueryFailureReason {
         ? { _tag: "Unclassified" }
         : { _tag: "ProcessKilled", signal: tagged.signal };
     }
+
     default: {
       return { _tag: "Unclassified" };
     }
@@ -137,37 +146,24 @@ function describeQueryFailure(
   reason: SdkQueryFailureReason,
   operation: "start" | "iterate",
 ): string {
-  switch (reason._tag) {
-    case "Cancelled": {
-      return "The request was cancelled.";
-    }
-    case "ExecutableNotFound": {
-      return "Claude Code (`claude`) was not found. Install it or set `PI_CLAUDE_PATH`.";
-    }
-    case "ClaudeCodeTooOld": {
-      return `Claude Code ${reason.version} is too old; ${MIN_CLAUDE_CODE_VERSION} or newer is required. Run \`claude update\`.`;
-    }
-    case "ExecutableLaunchFailed": {
-      return "Claude Code is installed but would not launch. Check `claude` or `PI_CLAUDE_PATH`.";
-    }
-    case "WorkingDirectoryUnavailable": {
-      return "This session's folder is missing or unreadable. Restart Pi from an existing folder and resume it.";
-    }
-    case "ProcessExited": {
-      return `Claude Code quit unexpectedly (exit code ${reason.exitCode}). Run \`/claude status\` to check it.`;
-    }
-    case "ProcessKilled": {
-      return `Claude Code was stopped by signal ${reason.signal}.`;
-    }
-    case "Unclassified": {
-      return operation === "start"
+  return Match.valueTags(reason, {
+    Cancelled: () => "The request was cancelled.",
+    ExecutableNotFound: () =>
+      "Claude Code (`claude`) was not found. Install it or set `PI_CLAUDE_PATH`.",
+    ClaudeCodeTooOld: ({ version }) =>
+      `Claude Code ${version} is too old; ${MIN_CLAUDE_CODE_VERSION} or newer is required. Run \`claude update\`.`,
+    ExecutableLaunchFailed: () =>
+      "Claude Code is installed but would not launch. Check `claude` or `PI_CLAUDE_PATH`.",
+    WorkingDirectoryUnavailable: () =>
+      "This session's folder is missing or unreadable. Restart Pi from an existing folder and resume it.",
+    ProcessExited: ({ exitCode }) =>
+      `Claude Code quit unexpectedly (exit code ${exitCode}). Run \`/claude status\` to check it.`,
+    ProcessKilled: ({ signal }) => `Claude Code was stopped by signal ${signal}.`,
+    Unclassified: () =>
+      operation === "start"
         ? "Claude Code failed to start with an unexpected error."
-        : "Claude Code stopped mid-turn with an unexpected error.";
-    }
-    default: {
-      return absurd(reason);
-    }
-  }
+        : "Claude Code stopped mid-turn with an unexpected error.",
+  });
 }
 
 export class SdkQueryError extends Schema.TaggedError<SdkQueryError>()("SdkQueryError", {
@@ -180,7 +176,11 @@ export class SdkQueryError extends Schema.TaggedError<SdkQueryError>()("SdkQuery
   }
 
   static cancelled(operation: "start" | "iterate", cause: unknown): SdkQueryError {
-    return new SdkQueryError({ operation, reason: { _tag: "Cancelled" }, cause });
+    return new SdkQueryError({
+      operation,
+      reason: { _tag: "Cancelled" },
+      cause,
+    });
   }
 
   override get message(): string {
@@ -227,6 +227,7 @@ export class SdkOverageError extends Schema.TaggedError<SdkOverageError>()("SdkO
       this.resetsAt === undefined
         ? "it resets"
         : `${new Date(this.resetsAt).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
     return `Plan limit hit until ${until}; stopped to avoid Extra Usage. To allow it, set \`PI_CLAUDE_ALLOW_EXTRA_USAGE=1\` and restart Pi.`;
   }
 }

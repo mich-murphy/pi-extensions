@@ -13,8 +13,10 @@ async function reconnectedOnceWithoutReplay(reconnect: Reconnect | undefined): P
   if (reconnect === undefined) {
     return false;
   }
+
   try {
     await reconnect(true);
+
     return true;
   } catch {
     return false;
@@ -30,22 +32,24 @@ async function activateSaved(
   const restart = await requestManagedRestart(setup);
   step(STEPS[1]);
   const connected = await reconnectedOnceWithoutReplay(reconnect);
-  if (restart === "acknowledged" && connected) {
+
+  if (restart !== "uncertain" && connected) {
     return {
       ok: true,
       headline: "✓ Saved configuration activated",
       facts: [],
       next: "This Pi kept its identity and state. Choose Doctor to check the remote link.",
       technical: [
-        "Saved configuration activated with guarded local registration. Same Pi nonce/state retained; remote link readiness remains unverified. One restart request sent, no application requests replayed.",
+        `Saved configuration activated with guarded local registration. Same Pi nonce/state retained; remote link readiness remains unverified. ${restart === "not-running" ? "No gateway was running, so none was restarted" : "One restart request sent"}; no application requests replayed.`,
       ],
     };
   }
+
   return failed(
     "Activation failed",
-    restart === "acknowledged"
-      ? "this Pi could not reconnect"
-      : "the gateway did not confirm the restart",
+    restart === "uncertain"
+      ? "the gateway did not confirm the restart"
+      : "this Pi could not reconnect",
     "Your settings are saved. Choose Reconnect in a minute, or close other Pi sessions first.",
     [`Restart ${restart}.`],
   );
@@ -66,7 +70,7 @@ export function activationScreen(
           "Nothing is written, and keys and settings are not changed.",
         ],
         [
-          `Saved configuration ${setup.gatewayPath}, expected SHA256 ${setup.gatewaySha256}. This checks the saved file, not whether remote links work. An unconfirmed restart is never retried. Other sessions may keep the old trust until the old gateway exits. An older gateway may refuse this Pi; it never connects without the check. Keys, revocation records and settings are unchanged; nothing is resent.`,
+          `Saved configuration ${setup.gatewayPath}, expected SHA256 ${setup.gatewaySha256}. This checks the saved file, not whether remote links work. An unconfirmed restart is never retried. Other sessions may keep the old trust until the old gateway exits. An older gateway may refuse this Pi; it never connects without the check. Keys and settings are unchanged; nothing is resent.`,
         ],
       ),
     detailsDescription: "What activating restarts and keeps.",

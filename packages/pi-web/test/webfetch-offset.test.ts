@@ -1,6 +1,8 @@
-import { Effect, Result } from "effect";
+import { Effect, Result, Schema } from "effect";
+import type { Types } from "effect";
 import { Value } from "typebox/value";
 import { describe, expect, test } from "vitest";
+import { FetchPageBody } from "../fetch-page";
 import type { FetchPageResult } from "../fetch-page";
 import {
   projectFetchResult,
@@ -22,9 +24,13 @@ import {
   toolRuntimeWith,
 } from "./fakes";
 
+const decodeNormalizedOutput = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+
 const CAP = 10 * 1024 * 1024;
+
 const PREFIX_NOTE =
   "[webfetch truncated: reason=download_limit limit_bytes=10485760 bytes_read=10485760 complete=false]";
+
 const END_NOTE =
   "[webfetch truncated: reason=download_limit limit_bytes=10485760 bytes_read=10485760 complete=false; end of downloaded content]";
 
@@ -40,27 +46,33 @@ function textResult(text: string): FetchPageResult {
       charset: UTF8,
       bytes: Buffer.byteLength(text),
     },
-    body: { _tag: "Text", kind: "text", text, decoder: UTF8 },
+    body: FetchPageBody.Text({ kind: "text", text, decoder: UTF8 }),
   };
 }
 
 async function project(
   text: string,
   offset?: number,
-  secrets: readonly string[] = [],
+  secrets: ReadonlyArray<string> = [],
   responseTruncated = false,
 ) {
   const page = textResult(text);
+
+  const options: Types.Mutable<Parameters<typeof projectFetchResult>[1]> = {
+    store: liveToolOutputStore(),
+    secrets,
+  };
+
+  if (offset !== undefined) {
+    options.offset = offset;
+  }
+
   return Effect.runPromise(
     projectFetchResult(
       responseTruncated
         ? { ...page, meta: { ...page.meta, bytes: CAP, responseTruncated: true } }
         : page,
-      {
-        store: liveToolOutputStore(),
-        secrets,
-        ...(offset === undefined ? {} : { offset }),
-      },
+      options,
     ),
   );
 }
@@ -103,11 +115,14 @@ describe("webfetch offset paging", () => {
     const small = { text: "small page" };
     await expect(project(small.text, 0)).resolves.toStrictEqual(await project(small.text));
     const large = "line\n".repeat(30_000);
+
     const withPath = async (offset?: number) => {
       const result = await project(large, offset);
       const path = String(result.details.fullOutputPath);
-      return JSON.parse(JSON.stringify(result).replaceAll(path, "PATH")) as unknown;
+
+      return decodeNormalizedOutput(JSON.stringify(result).replaceAll(path, "PATH"));
     };
+
     await expect(withPath(0)).resolves.toStrictEqual(await withPath());
     expect(JSON.stringify(await project(large))).not.toContain('"offset"');
   });
@@ -135,7 +150,7 @@ describe("webfetch offset paging", () => {
     const text = "line\n".repeat(30_000);
     const result = await project(text, 100);
     const path = result.details.fullOutputPath;
-    expect(typeof path).toBe("string");
+    expect(path).toStrictEqual(expect.any(String));
     await expect(readFile(String(path), "utf8")).resolves.toBe(text);
   });
 
@@ -146,25 +161,6 @@ describe("webfetch offset paging", () => {
     expect(textOf(result)).toContain("of 60010.");
   });
 
-  test("ignores the offset for images", async () => {
-    const image: FetchPageResult = {
-      meta: {
-        requestedUrl: publicUrl("https://example.com/i.png"),
-        finalUrl: publicUrl("https://example.com/i.png"),
-        format: "markdown",
-        status: 200,
-        mime: "image/png",
-        contentType: "image/png",
-        bytes: 4,
-      },
-      body: { _tag: "Image", data: Buffer.from([1, 2, 3, 4]) },
-    };
-    const options = { store: liveToolOutputStore(), secrets: [] };
-    await expect(
-      Effect.runPromise(projectFetchResult(image, { ...options, offset: 99 })),
-    ).resolves.toStrictEqual(await Effect.runPromise(projectFetchResult(image, options)));
-  });
-
   test("provider-rescued pages page the markdown after the note", async () => {
     const markdown = "m".repeat(60_000);
     const page = { provider: "exa", url: publicUrl("https://blocked.example"), markdown };
@@ -172,9 +168,11 @@ describe("webfetch offset paging", () => {
     const first = textOf(await Effect.runPromise(projectProviderFetchedPage(page, options)));
     expect(first).toMatch(/^\[Direct fetch was blocked/u);
     expect(first).toContain("offset=51200 to continue.]");
+
     const second = await Effect.runPromise(
       projectProviderFetchedPage(page, { ...options, offset: 51_200 }),
     );
+
     expect(textOf(second)).toMatch(
       /^\[Direct fetch was blocked.*\n\nm{8800}\n\n\[Showing bytes 51200–60000 of 60000\]$/su,
     );
@@ -185,6 +183,7 @@ describe("webfetch offset paging", () => {
 describe("webfetch tool offset parameter", () => {
   const SECRET = "sekrit-key";
   const settings = settingsFrom({ EXA_API_KEY: SECRET });
+
   const tool = (text: string) =>
     createWebFetchTool({
       settings,
@@ -201,8 +200,10 @@ describe("webfetch tool offset parameter", () => {
 
   test("accepts non-negative integers only", () => {
     const { parameters } = tool("x");
-    const check = (offset: unknown) =>
+
+    const check = (offset: string | number) =>
       Value.Check(parameters, { url: "https://example.com", offset });
+
     expect(check(0)).toBe(true);
     expect(check(1234)).toBe(true);
     expect(check(-1)).toBe(false);

@@ -2,18 +2,19 @@ import assert from "node:assert/strict";
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { BuildSystemPromptOptions, Skill } from "@earendil-works/pi-coding-agent";
 import type { TestCase } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { arrays, booleans, text as textGen } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { hideResources } from "../prompt-filter";
 import { assertProperty } from "./hegel-property";
 
 type ContextFile = { readonly path: string; readonly content: string };
 
-const text = gs.text({ alphabet: "ab \n<>&\"'", maxSize: 10 });
-const outside = gs.text({ alphabet: "xy \n", maxSize: 6 });
+const text = textGen({ alphabet: "ab \n<>&\"'", maxSize: 10 });
+const outside = textGen({ alphabet: "xy \n", maxSize: 6 });
 
 function skillAt(index: number, description: string): Skill {
   const filePath = `/s/${index}/SKILL.md`;
+
   return {
     name: `skill${index}`,
     description,
@@ -24,24 +25,26 @@ function skillAt(index: number, description: string): Skill {
   };
 }
 
-function renderContext(files: readonly ContextFile[]): string {
+function renderContext(files: ReadonlyArray<ContextFile>): string {
   if (files.length === 0) {
     return "";
   }
+
   const blocks = files.map(
     ({ path, content }) =>
       `<project_instructions path="${path}">\n${content}\n</project_instructions>\n\n`,
   );
+
   return `\n\n<project_context>\n\nProject-specific instructions and guidelines:\n\n${blocks.join("")}</project_context>\n`;
 }
 
-function renderSkills(skills: readonly Skill[]): string {
+function renderSkills(skills: ReadonlyArray<Skill>): string {
   return formatSkillsForPrompt([...skills], "read");
 }
 
 type Scenario = {
-  readonly files: readonly ContextFile[];
-  readonly skills: readonly Skill[];
+  readonly files: ReadonlyArray<ContextFile>;
+  readonly skills: ReadonlyArray<Skill>;
   readonly head: string;
   readonly middle: string;
   readonly tail: string;
@@ -50,12 +53,13 @@ type Scenario = {
 };
 
 function drawScenario(tc: TestCase): Scenario {
-  const contents = tc.draw(gs.arrays(text, { maxSize: 4 }));
-  const descriptions = tc.draw(gs.arrays(text, { maxSize: 4 }));
+  const contents = tc.draw(arrays(text, { maxSize: 4 }));
+  const descriptions = tc.draw(arrays(text, { maxSize: 4 }));
   const files = contents.map((content, index) => ({ path: `/work/${index}/AGENTS.md`, content }));
   const skills = descriptions.map((description, index) => skillAt(index, description));
   const paths = [...files.map(({ path }) => path), ...skills.map(({ filePath }) => filePath)];
-  const subset = (): Set<string> => new Set(paths.filter(() => tc.draw(gs.booleans())));
+  const subset = (): Set<string> => new Set(paths.filter(() => tc.draw(booleans())));
+
   return {
     files,
     skills,
@@ -67,17 +71,22 @@ function drawScenario(tc: TestCase): Scenario {
   };
 }
 
-function promptOf(scenario: Scenario, files: readonly ContextFile[], skills: readonly Skill[]) {
+function promptOf(
+  scenario: Scenario,
+  files: ReadonlyArray<ContextFile>,
+  skills: ReadonlyArray<Skill>,
+) {
   return `${scenario.head}${renderContext(files)}${scenario.middle}${renderSkills(skills)}${scenario.tail}`;
 }
 
-function legacyOptions(files: readonly ContextFile[], skills: readonly Skill[]) {
+function legacyOptions(files: ReadonlyArray<ContextFile>, skills: ReadonlyArray<Skill>) {
   const options: BuildSystemPromptOptions = {
     cwd: "/work",
     contextFiles: [...files],
     skills: [...skills],
     selectedTools: ["read"],
   };
+
   return options;
 }
 
@@ -91,19 +100,22 @@ function shown(scenario: Scenario, hidden: ReadonlySet<string>) {
 function legacyPrompt(
   scenario: Scenario,
   systemPrompt: string,
-  files: readonly ContextFile[],
-  skills: readonly Skill[],
+  files: ReadonlyArray<ContextFile>,
+  skills: ReadonlyArray<Skill>,
   hidden: ReadonlySet<string>,
 ): string {
   const options = legacyOptions(files, skills);
   const before = structuredClone(options);
+
   const result = hideResources({ systemPrompt, systemPromptOptions: options }, (path) =>
     hidden.has(path),
   );
+
   assert.deepEqual(options, before, "legacy options are not mutated");
-  assert.equal(result._tag, "prompt-filtered");
-  assert.deepEqual(result._tag === "prompt-filtered" ? result.unmatched : [], []);
-  return result._tag === "prompt-filtered" ? result.systemPrompt : "";
+  assert.ok(result._tag === "prompt-filtered");
+  assert.deepEqual(result.unmatched, []);
+
+  return result.systemPrompt;
 }
 
 function assertLegacy(scenario: Scenario): void {
@@ -123,6 +135,7 @@ function assertComposition(scenario: Scenario): void {
   const original = promptOf(scenario, scenario.files, scenario.skills);
   const union = new Set([...scenario.hiddenA, ...scenario.hiddenB]);
   const afterA = shown(scenario, scenario.hiddenA);
+
   const promptA = legacyPrompt(
     scenario,
     original,
@@ -130,6 +143,7 @@ function assertComposition(scenario: Scenario): void {
     scenario.skills,
     scenario.hiddenA,
   );
+
   const stepwise = legacyPrompt(scenario, promptA, afterA.files, afterA.skills, scenario.hiddenB);
   const direct = legacyPrompt(scenario, original, scenario.files, scenario.skills, union);
   assert.equal(stepwise, direct, "hiding A then B equals hiding A∪B");
@@ -140,9 +154,11 @@ function assertModern(scenario: Scenario): void {
     ...legacyOptions(scenario.files, scenario.skills),
     sections: {},
   };
+
   const result = hideResources({ systemPrompt: "kept", systemPromptOptions: options }, (path) =>
     scenario.hiddenA.has(path),
   );
+
   const expected = shown(scenario, scenario.hiddenA);
   assert.deepEqual(result, { _tag: "options-filtered" });
   assert.deepEqual(options.contextFiles, expected.files);

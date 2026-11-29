@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { fileURLToPath } from "node:url";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { runAgentLoop } from "@earendil-works/pi-agent-core";
 import type { AgentEvent, AgentMessage, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import type { Schema } from "effect";
 import { Type } from "typebox";
 import { z } from "zod";
 import { createAgentSdkStream } from "../bridge";
@@ -17,23 +17,26 @@ import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunSdkQuery } from "../sdk/runner";
 import {
   blockValidationRecovery,
+  decodeValidationInput,
   VALIDATION_ERROR_TOOL,
   validationRecoveryTool,
 } from "../validation-recovery";
 import { testClaudeExecutable } from "./claude-cli";
 import { modelFixture } from "./fixtures";
 
-export const offlineContractPath = fileURLToPath(import.meta.url);
+export const offlineContractPath = import.meta.filename;
 
 const scenarioSchema = z.enum(["siblings", "schema", "malformed", "cancelled", "invalid-terminal"]);
+
 type Scenario = z.infer<typeof scenarioSchema>;
+
 type Proof = {
   readonly scenario: Scenario;
   readonly session: SessionManager;
   readonly controller: AbortController;
-  readonly executions: string[];
-  readonly terminals: number[];
-  readonly released: string[][];
+  readonly executions: Array<string>;
+  readonly terminals: Array<number>;
+  readonly released: Array<Array<string>>;
   requests: number;
   queries: number;
   preHooks: number;
@@ -42,15 +45,25 @@ type Proof = {
   reservedExecutions: number;
   durableBeforeCorrection: boolean;
 };
-type Emit = (type: string, data: Record<string, unknown>) => void;
+
+type StreamEventFields = {
+  readonly index?: number;
+  readonly message?: Schema.JsonObject;
+  readonly content_block?: Schema.JsonObject;
+  readonly delta?: Schema.JsonObject;
+  readonly usage?: Schema.JsonObject;
+};
+
+type Emit = (type: string, data: StreamEventFields) => void;
 
 function isMessage(message: AgentMessage): message is Message {
   return ["system", "user", "assistant", "toolResult"].includes(message.role);
 }
 
-function persisted(session: SessionManager): Message[] {
+function persisted(session: SessionManager): Array<Message> {
   const file = session.getSessionFile();
   assert(file !== undefined);
+
   return SessionManager.open(file)
     .getEntries()
     .flatMap((entry) =>
@@ -62,7 +75,7 @@ function recovering(scenario: Scenario): boolean {
   return scenario === "schema" || scenario === "malformed";
 }
 
-function assertAdvertised(chunks: readonly Buffer[]): void {
+function assertAdvertised(chunks: ReadonlyArray<Buffer>): void {
   const payload = z
     .object({
       tools: z.array(
@@ -83,6 +96,7 @@ function assertAdvertised(chunks: readonly Buffer[]): void {
     })
     .loose()
     .parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+
   const advertised = payload.tools.find((tool) => tool.name === "mcp__pi__probe");
   assert(advertised !== undefined);
   assert.deepEqual(advertised.input_schema.properties.value, { type: "string" });
@@ -94,14 +108,17 @@ function fixtureInput(scenario: Scenario, request: number, index: number): strin
   if (request === 1 && scenario === "malformed") {
     return '{"value":INVALID_JSON}';
   }
+
   if (request === 1 && scenario === "schema") {
     return "{}";
   }
+
   return JSON.stringify({ value: recovering(scenario) ? "corrected" : `sibling-${index}` });
 }
 
 function emitCalls(emit: Emit, proof: Proof): void {
   const count = proof.scenario === "siblings" ? 2 : 1;
+
   for (let index = 0; index < count; index += 1) {
     emit("content_block_start", {
       index,
@@ -137,6 +154,7 @@ function emitResponse(emit: Emit, proof: Proof): void {
     },
   });
   const callTurn = proof.requests === 1 || (recovering(proof.scenario) && proof.requests === 2);
+
   if (callTurn) {
     emitCalls(emit, proof);
   } else {
@@ -144,10 +162,13 @@ function emitResponse(emit: Emit, proof: Proof): void {
     emit("content_block_delta", { index: 0, delta: { type: "text_delta", text: "OFFLINE_OK" } });
     emit("content_block_stop", { index: 0 });
   }
+
   let stopReason = callTurn ? "tool_use" : "end_turn";
+
   if (proof.scenario === "invalid-terminal") {
     stopReason = "max_tokens";
   }
+
   emit("message_delta", {
     delta: { stop_reason: stopReason, stop_sequence: null },
     usage: { output_tokens: 20 },
@@ -158,10 +179,11 @@ function emitResponse(emit: Emit, proof: Proof): void {
 async function startTransport(proof: Proof) {
   const server = createServer((request, response) => {
     let bytes = 0;
-    const chunks: Buffer[] = [];
+    const chunks: Array<Buffer> = [];
     request.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       chunks.push(chunk);
+
       if (bytes > 1_048_576) {
         request.destroy();
       }
@@ -175,8 +197,10 @@ async function startTransport(proof: Proof) {
         proof.requests >= 3
       ) {
         response.writeHead(400).end();
+
         return;
       }
+
       assertAdvertised(chunks);
       proof.requests += 1;
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -186,13 +210,15 @@ async function startTransport(proof: Proof) {
       response.end();
     });
   });
+
   server.requestTimeout = 5000;
   server.headersTimeout = 5000;
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", resolve);
   });
   const address = server.address();
-  assert(address !== null && typeof address === "object");
+  assert(address !== null && typeof address !== "string");
+
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     async close() {
@@ -214,6 +240,7 @@ function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof) {
   const pre = params.options?.hooks?.PreToolUse?.[0]?.hooks?.[0];
   const batch = params.options?.hooks?.PostToolBatch?.[0]?.hooks?.[0];
   assert(pre && batch);
+
   return {
     PreToolUse: [
       {
@@ -221,6 +248,7 @@ function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof) {
         hooks: [
           async (...args: Parameters<typeof pre>) => {
             proof.preHooks += 1;
+
             return pre(...args);
           },
         ],
@@ -232,6 +260,7 @@ function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof) {
         hooks: [
           async (...args: Parameters<typeof batch>) => {
             proof.batches += 1;
+
             return batch(...args);
           },
         ],
@@ -240,16 +269,21 @@ function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof) {
   };
 }
 
-function terminalFixture(message: SDKMessage, proof: Proof): unknown {
+function terminalFixture(message: SDKMessage, proof: Proof) {
   if (message.type !== "result") {
     return message;
   }
+
   if (proof.scenario === "cancelled") {
     proof.controller.abort();
   }
+
   if (proof.scenario === "invalid-terminal") {
-    return { ...message, stop_reason: "max_tokens", terminal_reason: "completed" };
+    const invalid = { ...message, stop_reason: "max_tokens", terminal_reason: "completed" };
+
+    return invalid;
   }
+
   return message;
 }
 
@@ -257,6 +291,7 @@ function observedQuery(proof: Proof): RunSdkQuery {
   return async function* (params) {
     proof.queries += 1;
     assert(proof.queries <= 3);
+
     if (recovering(proof.scenario) && proof.queries === 2) {
       proof.durableBeforeCorrection = persisted(proof.session).some(
         (message) =>
@@ -267,6 +302,7 @@ function observedQuery(proof: Proof): RunSdkQuery {
       assert(proof.durableBeforeCorrection);
       assert.equal(proof.executions.length, 0);
     }
+
     for await (const message of query({
       ...params,
       options: { ...params.options, hooks: observeHooks(params, proof) },
@@ -276,7 +312,7 @@ function observedQuery(proof: Proof): RunSdkQuery {
   };
 }
 
-function toolsFor(proof: Proof): AgentTool[] {
+function toolsFor(proof: Proof): Array<AgentTool> {
   return [
     {
       name: "probe",
@@ -285,6 +321,7 @@ function toolsFor(proof: Proof): AgentTool[] {
       parameters: Type.Object({ value: Type.String() }),
       async execute(_id, input) {
         proof.executions.push(z.object({ value: z.string() }).parse(input).value);
+
         return { content: [{ type: "text", text: "OFFLINE_OK" }], details: undefined };
       },
     },
@@ -314,9 +351,11 @@ function observedStream(proof: Proof, run: AgentSdkRun): StreamFn {
             content.type === "toolCall" ? [content.name] : [],
           );
         }
+
         yield event;
       }
     };
+
     return stream;
   };
 }
@@ -325,6 +364,7 @@ function assertRecovery(proof: Proof): void {
   assert.deepEqual(proof.executions, ["corrected"]);
   assert(proof.durableBeforeCorrection);
   assert.deepEqual(proof.released[0], [VALIDATION_ERROR_TOOL]);
+
   const firstError = persisted(proof.session).find(
     (message) =>
       message.role === "assistant" &&
@@ -332,6 +372,7 @@ function assertRecovery(proof: Proof): void {
         (content) => content.type === "toolCall" && content.name === VALIDATION_ERROR_TOOL,
       ),
   );
+
   assert(firstError?.role === "assistant");
   const call = firstError.content.find((content) => content.type === "toolCall");
   assert(call?.type === "toolCall");
@@ -346,6 +387,7 @@ function assertProof(proof: Proof): void {
   assert(proof.terminals.length > 0 && proof.terminals.every((count) => count === 1));
   assert.equal(proof.fallbackCalls, 0);
   assert.equal(proof.reservedExecutions, 0);
+
   if (proof.scenario === "siblings") {
     assert.deepEqual(proof.executions.toSorted(), ["sibling-0", "sibling-1"]);
     assert.equal(proof.preHooks, 2);
@@ -368,6 +410,7 @@ function persistEvent(session: SessionManager, event: AgentEvent): void {
 
 async function runContract(): Promise<void> {
   const home = z.string().includes("pi-sdk-contract-").parse(process.env.HOME);
+
   const proof: Proof = {
     scenario: scenarioSchema.parse(process.env.PI_SDK_OFFLINE_CASE),
     session: SessionManager.create(home, home),
@@ -383,7 +426,9 @@ async function runContract(): Promise<void> {
     reservedExecutions: 0,
     durableBeforeCorrection: false,
   };
+
   const transport = await startTransport(proof);
+
   const run = createClaudeAgentSdkRunner({
     claudeExecutable: testClaudeExecutable(),
     validationRecovery: "pi-tool-loop",
@@ -405,9 +450,11 @@ async function runContract(): Promise<void> {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     },
   });
+
   const timer = setTimeout(() => {
     proof.controller.abort();
   }, 30_000);
+
   try {
     await runAgentLoop(
       [{ role: "user", content: "Offline fixture", timestamp: 0 }],
@@ -415,7 +462,11 @@ async function runContract(): Promise<void> {
       {
         model: modelFixture({ id: "claude-4.5-haiku", reasoning: false }),
         convertToLlm: (messages) => messages.filter((message) => isMessage(message)),
-        beforeToolCall: async ({ toolCall, args }) => blockValidationRecovery(toolCall.name, args),
+        beforeToolCall: async ({ toolCall, args }) =>
+          blockValidationRecovery(
+            toolCall.name,
+            Option.getOrUndefined(decodeValidationInput(args)),
+          ),
       },
       (event) => {
         persistEvent(proof.session, event);

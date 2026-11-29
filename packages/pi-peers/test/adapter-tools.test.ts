@@ -1,47 +1,61 @@
+import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import { MessageAliases } from "../adapter/aliases.js";
+import type { Configuration } from "../adapter/config.js";
 import { Handles, sessionHandle, TakenIndex } from "../adapter/handles.js";
 import { UnsureSends } from "../adapter/retries.js";
+import type { Waited } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
+import type { ToolArguments, ToolResult, ToolSession } from "../adapter/tools.js";
+import type { Message, PeerRef } from "../protocol/schema.js";
 import { defaults } from "../state/shared.js";
+import { toolRecorder } from "./adapter-tool-fixture.js";
 
 const self = { machineId: "alpha", sessionId: "me", runtimeNonce: "a".repeat(32) };
 const beta = { machineId: "beta", sessionId: "them", runtimeNonce: "b".repeat(32) };
 const restarted = { ...beta, runtimeNonce: "c".repeat(32) };
-type Incoming = {
-  from: typeof beta;
-  to: typeof self;
-  scopeId: string;
-  message: Record<string, unknown> & { id: string };
-};
-type Sent = { to: unknown; scopeId: string; message: Record<string, unknown> };
-type Result = {
-  content: { text: string }[];
-  details: { value: Record<string, unknown> };
-  structuredContent?: unknown;
-  isError?: boolean;
-};
+const neighbour = { machineId: "alpha", sessionId: "next", runtimeNonce: "d".repeat(32) };
 
-function fixture(initial: { peer: typeof beta; label: string }[], maxWaitSeconds?: number) {
+type Incoming = { from: PeerRef; to: PeerRef; scopeId: string; message: Message };
+
+type Sent = { to: PeerRef; scopeId: string; message: Message };
+
+function fixtureConfig(maxWaitSeconds: number | undefined): Configuration {
+  const config: Types.Mutable<Configuration> = {
+    machineId: "alpha",
+    socketPath: "/tmp/pi-peers-test.sock",
+    label: "Pi",
+    scopeIds: ["team"],
+    policies: [
+      { machineId: "alpha", scopeId: "team", permissions: ["discover"] },
+      { machineId: "beta", scopeId: "team", permissions: ["discover", "push"] },
+    ],
+  };
+
+  if (maxWaitSeconds !== undefined) {
+    config.maxWaitSeconds = maxWaitSeconds;
+  }
+
+  return config;
+}
+
+function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSeconds?: number) {
   let roster = initial.map((entry) => ({ ...entry, scopeIds: ["team"] }));
-  const waits: number[] = [];
-  let waited = "timed_out";
+  const waits: Array<number> = [];
+  let waited: Waited = "timed_out";
   let clock = 0;
-  const outcomes: string[] = [];
-  const sent: Sent[] = [];
-  const inbox: Incoming[] = [];
+  const outcomes: Array<"unknown"> = [];
+  const sent: Array<Sent> = [];
+  const inbox: Array<Incoming> = [];
   const taken = new TakenIndex();
   const down = new Set<string>();
-  const session = {
+
+  const session: ToolSession = {
     peer: self,
-    config: {
-      machineId: "alpha",
-      scopeIds: ["team"],
-      policies: [{ machineId: "beta", scopeId: "team", permissions: ["discover", "push"] }],
-      ...(maxWaitSeconds === undefined ? {} : { maxWaitSeconds }),
-    },
+    config: fixtureConfig(maxWaitSeconds),
     waitForMessage: async (seconds: number) => {
       waits.push(seconds);
+
       return waited;
     },
     handles: new Handles(),
@@ -54,41 +68,36 @@ function fixture(initial: { peer: typeof beta; label: string }[], maxWaitSeconds
       effectiveScopes: () => new Set(["team"]),
       linkDown: (machineId: string) => down.has(machineId),
       discover: async () => ({
+        v: 2,
+        op: "result",
+        rid: "0".repeat(32),
         forOp: "discover",
         outcome: { tag: "ok", value: { peers: roster, watching: false } },
       }),
     },
-    send: async (to: unknown, scopeId: string, message: Record<string, unknown>) => {
+    send: async (to, scopeId, message) => {
       sent.push({ to, scopeId, message });
       const tag = outcomes.shift() ?? "admitted";
+
       return tag === "admitted"
-        ? { tag, binding: {}, correlation: "none" }
-        : { tag, binding: {}, code: "unavailable" };
+        ? { tag, messageId: message.id, correlation: "none", durable: false }
+        : { tag, messageId: message.id, code: "unavailable" };
     },
     take: () => {
       const messages = inbox.splice(0);
+
       for (const delivery of messages) {
         taken.record(delivery.message.id, { peer: delivery.from, scopeId: delivery.scopeId });
       }
+
       return { messages };
     },
   };
-  const tools = new Map<string, (args: unknown) => Promise<Result>>();
-  Reflect.apply(registerTools, undefined, [
-    {
-      registerTool: (tool: { name: string; execute: (...args: unknown[]) => Promise<Result> }) => {
-        tools.set(tool.name, async (args) => tool.execute("id", args, undefined));
-      },
-    },
-    () => session,
-  ]);
-  const call = async (name: string, args: unknown = {}): Promise<Result> => {
-    const tool = tools.get(name);
-    if (tool === undefined) {
-      throw new Error(name);
-    }
-    return tool(args);
-  };
+
+  const tools = toolRecorder();
+  registerTools(tools, () => session);
+  const call = async (name: string, args: ToolArguments = {}) => tools.run(name, args);
+
   return {
     call,
     sent,
@@ -105,24 +114,29 @@ function fixture(initial: { peer: typeof beta; label: string }[], maxWaitSeconds
         down.delete(machineId);
       }
     },
-    setWaited: (next: string) => {
+    setWaited: (next: Waited) => {
       waited = next;
     },
-    setRoster: (next: { peer: typeof beta; label: string }[]) => {
+    setRoster: (next: Array<{ peer: typeof beta; label: string }>) => {
       roster = next.map((entry) => ({ ...entry, scopeIds: ["team"] }));
     },
   };
 }
+
 async function listedFixture() {
   const fx = fixture([{ peer: beta, label: "Beta" }]);
   await fx.call("peers_list");
+
   return fx;
 }
-function textOf(result: Result): string {
+
+function textOf(result: ToolResult): string {
   return result.content[0]?.text ?? "";
 }
+
 const handle = sessionHandle("beta", "them");
 const mine = sessionHandle("alpha", "me");
+const local = sessionHandle("alpha", "next");
 
 describe("peers_list", () => {
   test("self is decided by PeerRef, never by a label that claims it", async () => {
@@ -130,15 +144,18 @@ describe("peers_list", () => {
       { peer: self, label: "Pi · repo" },
       { peer: beta, label: "Pi (you)" },
     ]);
+
     const result = await fx.call("peers_list");
     expect(result.structuredContent).toStrictEqual({
       ok: true,
       peers: [
-        { handle: mine, label: "Pi · repo", self: true, restarted: false },
-        { handle, label: "Pi (you)", self: false, restarted: false },
+        { handle: mine, machine: "alpha", label: "Pi · repo", self: true, restarted: false },
+        { handle, machine: "beta", label: "Pi (you)", self: false, restarted: false },
       ],
     });
-    expect(result.content[0]?.text).toBe(`${mine} (you) · Pi · repo\n${handle} · Pi (you)`);
+    expect(result.content[0]?.text).toBe(
+      `${mine} (you) · alpha · Pi · repo\n${handle} · beta · Pi (you)`,
+    );
   });
   test("a restarted session is marked in prose and structured output", async () => {
     const fx = fixture([{ peer: beta, label: "Pi" }]);
@@ -147,7 +164,7 @@ describe("peers_list", () => {
     const result = await fx.call("peers_list");
     expect(result.structuredContent).toMatchObject({ peers: [{ handle, restarted: true }] });
     expect(result.content[0]?.text).toBe(
-      `${handle} (restarted: unread inbox and receipts reset) · Pi`,
+      `${handle} (restarted: unread inbox and receipts reset) · beta · Pi`,
     );
   });
   test("a peer behind a down link is marked, and the mark clears when the link is up", async () => {
@@ -155,13 +172,41 @@ describe("peers_list", () => {
       { peer: self, label: "Me" },
       { peer: beta, label: "Pi" },
     ]);
+
     fx.setLinkDown("beta", true);
     fx.setLinkDown("alpha", true);
     const down = await fx.call("peers_list");
-    expect(down.content[0]?.text).toBe(`${mine} (you) · Me\n${handle} (link down) · Pi`);
+    expect(down.content[0]?.text).toBe(
+      `${mine} (you) · alpha · Me\n${handle} (link down) · beta · Pi`,
+    );
     fx.setLinkDown("beta", false);
     const up = await fx.call("peers_list");
-    expect(up.content[0]?.text).toBe(`${mine} (you) · Me\n${handle} · Pi`);
+    expect(up.content[0]?.text).toBe(`${mine} (you) · alpha · Me\n${handle} · beta · Pi`);
+  });
+  test("self, local and remote entries show their machine before the label", async () => {
+    const fx = fixture([
+      { peer: self, label: "Me" },
+      { peer: neighbour, label: "dev-01 reviewer" },
+      { peer: beta, label: "api" },
+    ]);
+
+    fx.setLinkDown("beta", true);
+    const result = await fx.call("peers_list");
+    expect(result.content[0]?.text).toBe(
+      [
+        `${mine} (you) · alpha · Me`,
+        `${local} · alpha · dev-01 reviewer`,
+        `${handle} (link down) · beta · api`,
+      ].join("\n"),
+    );
+    expect(result.structuredContent).toMatchObject({
+      peers: [{ machine: "alpha" }, { machine: "alpha" }, { machine: "beta" }],
+    });
+  });
+  test("the label budget counts the machine in the head", async () => {
+    const result = await fixture([{ peer: beta, label: "x".repeat(100) }]).call("peers_list");
+    const [line = ""] = textOf(result).split("\n");
+    expect(line).toBe(`${handle} · beta · ${"x".repeat(80 - handle.length - 10 - 1)}…`);
   });
   test("an empty listing says so", async () => {
     const empty = await fixture([]).call("peers_list");
@@ -196,6 +241,7 @@ describe("peers_send", () => {
       kind: "update",
       content: "x",
     });
+
     expect(result).toMatchObject({
       isError: true,
       content: [{ text: "Unknown handle; call peers_list." }],
@@ -214,21 +260,25 @@ describe("peers_send", () => {
   });
   test("limits dropped from the schema are still enforced in code", async () => {
     const fx = await listedFixture();
+
     const large = await fx.call("peers_send", {
       to: handle,
       kind: "update",
       content: "é".repeat(12_289),
     });
+
     expect(large).toMatchObject({
       isError: true,
       details: { value: { code: "delivery_too_large" } },
     });
+
     const scoped = await fx.call("peers_send", {
       to: handle,
       kind: "update",
       content: "x",
       scope: "bad scope",
     });
+
     expect(scoped).toMatchObject({ isError: true, details: { value: { code: "invalid_input" } } });
     expect(fx.sent).toHaveLength(0);
   });
@@ -250,12 +300,14 @@ describe("peers_send", () => {
   test("replyTo resolves sender and scope from taken messages; unknown ids are refused", async () => {
     const fx = fixture([{ peer: beta, label: "Pi" }]);
     await fx.call("peers_list");
+
     const unknown = await fx.call("peers_send", {
       to: handle,
       kind: "reply",
       content: "x",
       replyTo: "d".repeat(32),
     });
+
     expect(unknown.content[0]?.text).toBe(
       "replyTo does not match a message you took; check its id.",
     );
@@ -275,12 +327,14 @@ describe("peers_send", () => {
     expect(fx.sent[0]?.message.replyTo).toStrictEqual({ sender: beta, messageId: "e".repeat(32) });
     fx.setRoster([{ peer: restarted, label: "Pi" }]);
     await fx.call("peers_list");
+
     const stale = await fx.call("peers_send", {
       to: handle,
       kind: "reply",
       content: "late",
       replyTo: "e".repeat(32),
     });
+
     expect(stale.isError).toBe(true);
     expect(stale.content[0]?.text).toContain("has restarted");
     expect(fx.sent).toHaveLength(1);
@@ -316,10 +370,10 @@ describe("peers_take", () => {
     const result = await fx.call("peers_take");
     expect(result.content[0]?.text).toBe(
       [
-        `from ${handle} · request · id m-1111`,
+        `from ${handle} on machine beta (remote) · request · id m-1111`,
         "first",
         "",
-        `from ${handle} · reply · id m-2222 · reply to m-3333 · status completed`,
+        `from ${handle} on machine beta (remote) · reply · id m-2222 · reply to m-3333 · status completed`,
         "second",
       ].join("\n"),
     );
@@ -328,6 +382,7 @@ describe("peers_take", () => {
     expect(fx.sent[0]?.to).toStrictEqual(beta);
   });
 });
+
 describe("peers_take waitSeconds", () => {
   test("waits only when asked, capped by maxWaitSeconds, and says how long it waited", async () => {
     const fx = fixture([], 60);
@@ -344,7 +399,7 @@ describe("peers_take waitSeconds", () => {
     ["busy", "overloaded", /already waiting/u],
     ["disconnected", "unavailable", /no message can arrive/u],
     ["cancelled", "cancelled", /cancelled/u],
-  ])("a %s wait is an error with its own note", async (waited, code, note) => {
+  ] as const)("a %s wait is an error with its own note", async (waited, code, note) => {
     const fx = fixture([]);
     fx.setWaited(waited);
     const result = await fx.call("peers_take", { waitSeconds: 30 });
@@ -362,9 +417,12 @@ describe("peers_take waitSeconds", () => {
       message: { id: "1".repeat(32), kind: "update", content: "done", format: "text" },
     });
     const result = await fx.call("peers_take", { waitSeconds: 30 });
-    expect(textOf(result)).toBe(`from ${handle} · update · id m-1111\ndone`);
+    expect(textOf(result)).toBe(
+      `from ${handle} on machine beta (remote) · update · id m-1111\ndone`,
+    );
   });
 });
+
 describe("peers_send retryOf", () => {
   const args = { to: handle, kind: "update", content: "hello" };
   test("resends an unsure message with the same id and bytes to the same runtime", async () => {

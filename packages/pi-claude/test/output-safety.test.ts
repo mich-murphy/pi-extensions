@@ -1,9 +1,10 @@
+import type { ContextEvent } from "@earendil-works/pi-coding-agent";
 import { assert, describe, expect, test } from "vitest";
 import { inspectBashCommand, sanitizeBashContent, sanitizeContextMessages } from "../output-safety";
 
 function bashResult(
   toolCallId: string,
-  content: readonly { readonly type: "text"; readonly text: string }[],
+  content: ReadonlyArray<{ readonly type: "text"; readonly text: string }>,
 ) {
   return {
     role: "toolResult" as const,
@@ -15,16 +16,20 @@ function bashResult(
   };
 }
 
-function sanitizedText(messages: Parameters<typeof sanitizeContextMessages>[0], index: number) {
+function sanitizedText(messages: ContextEvent["messages"], index: number) {
   const message = sanitizeContextMessages(messages)[index];
+
   if (message?.role !== "toolResult") {
     throw new Error("test setup: expected a tool result");
   }
+
   expect(message.content).toHaveLength(1);
   const [block] = message.content;
+
   if (block?.type !== "text") {
     throw new Error("test setup: expected a text notice");
   }
+
   return block.text;
 }
 

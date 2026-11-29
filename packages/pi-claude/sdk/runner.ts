@@ -3,12 +3,12 @@ import process from "node:process";
 import { createSdkMcpServer, query } from "@anthropic-ai/claude-agent-sdk";
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { Effect, Result, Stream } from "effect";
-import type { Scope } from "effect";
+import { Data, Effect, Result, Stream } from "effect";
+import type { Scope, Types } from "effect";
 import { absurd } from "effect/Function";
 import type { AgentRequest } from "../agent-request";
 import type { AgentSdkRun, BridgeEvent, DeferredCall, TokenUsage } from "../bridge";
-import type { CacheDiagnosticTracker } from "../cache-tracker";
+import type { CacheDiagnosticTracker, CacheUsageMetadata } from "../cache-tracker";
 import { sdkModelSelectorFor, undatedModelId } from "../models";
 import { resolveClaudeExecutable, tooOldClaudeCode } from "./claude-executable";
 import { createDeferredCallCapture, createDeferredPiTools } from "./deferred-tools";
@@ -60,6 +60,7 @@ export type UsageLimitObservation = {
 };
 
 type SdkQueryParameters = Parameters<RunSdkQuery>[0];
+
 type Collaborators = RunnerOptions &
   Required<Pick<RunnerOptions, "runSdkQuery" | "sdkEnvironment" | "createMcpServer">>;
 
@@ -83,7 +84,7 @@ type QueryWiring = {
   readonly ttl: CacheTtl;
   readonly onFallback: () => void;
   readonly createMcpServer: typeof createSdkMcpServer;
-  readonly catalog: readonly CatalogTool[];
+  readonly catalog: ReadonlyArray<CatalogTool>;
 };
 
 type QueryCapture = {
@@ -94,13 +95,14 @@ type QueryCapture = {
 };
 
 function createQueryCapture(
-  catalog: readonly CatalogTool[],
+  catalog: ReadonlyArray<CatalogTool>,
   controller: AbortController,
   validationRecovery: RunnerOptions["validationRecovery"],
 ): QueryCapture {
   const deferred = createDeferredCallCapture(catalog);
   let fallbackCalls = 0;
   let fallbackError: SdkResultError | undefined;
+
   return {
     deferred,
     get fallbackCalls() {
@@ -149,15 +151,20 @@ function reasoningOptions({
   if (!model.reasoning) {
     return {};
   }
+
   const reasoning = options?.reasoning;
+
   if (usesManualThinkingBudget(model)) {
     if (!reasoning) {
       return { thinking: { type: "disabled" } };
     }
+
     const level = reasoning === "xhigh" || reasoning === "max" ? "high" : reasoning;
     const requested = options?.thinkingBudgets?.[level];
+
     const budget =
       requested !== undefined && Number.isFinite(requested) ? requested : thinkingBudgets[level];
+
     return {
       thinking: {
         type: "enabled",
@@ -165,6 +172,7 @@ function reasoningOptions({
       },
     };
   }
+
   return reasoning ? { effort: reasoning === "minimal" ? "low" : reasoning } : {};
 }
 
@@ -173,6 +181,11 @@ function claudeCodeRetries(requested: number | undefined): number {
     ? Math.floor(requested)
     : 0;
 }
+
+type QueryEnvironment = QueryWiring["env"] & {
+  CLAUDE_CODE_MAX_RETRIES: string;
+  CLAUDE_CODE_MAX_OUTPUT_TOKENS?: string;
+};
 
 function queryParameters(
   turn: Turn,
@@ -191,12 +204,14 @@ function queryParameters(
 ): SdkQueryParameters {
   const { request, model, options: streamOptions } = turn;
   const maxTokens = streamOptions?.maxTokens;
+
   const server = createMcpServer({
     name: "pi",
     version: "0.1.0",
     tools: [],
     alwaysLoad: true,
   });
+
   for (const definition of createDeferredPiTools(catalog, onFallback)) {
     server.instance.registerTool(
       definition.name,
@@ -208,6 +223,16 @@ function queryParameters(
       definition.handler,
     );
   }
+
+  const queryEnv: QueryEnvironment = {
+    ...env,
+    CLAUDE_CODE_MAX_RETRIES: String(claudeCodeRetries(streamOptions?.maxRetries)),
+  };
+
+  if (maxTokens !== undefined && Number.isFinite(maxTokens) && maxTokens >= 1) {
+    queryEnv.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(Math.floor(maxTokens));
+  }
+
   return {
     prompt: buildPromptStream(request.promptBlocks, request.cacheBreakpoints, ttl),
     options: {
@@ -229,13 +254,7 @@ function queryParameters(
       strictMcpConfig: true,
       skills: [],
       mcpServers: { pi: server },
-      env: {
-        ...env,
-        CLAUDE_CODE_MAX_RETRIES: String(claudeCodeRetries(streamOptions?.maxRetries)),
-        ...(maxTokens !== undefined && Number.isFinite(maxTokens) && maxTokens >= 1
-          ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.floor(maxTokens)) }
-          : {}),
-      },
+      env: queryEnv,
       hooks: {
         PreToolUse: [{ hooks: [hook], onFailure: "block" }],
         PostToolBatch: [{ hooks: [batchHook], onFailure: "block" }],
@@ -252,14 +271,16 @@ function failedResultEvent(
   if (apiError === undefined) {
     return failed(error);
   }
+
   const exhausted = rejectedWindow && apiError === "rate_limit" && error.category === "provider";
   const category = exhausted ? "usage-limit" : error.category;
+
   return failed(new SdkResultError({ terminalReason: error.terminalReason, category, apiError }));
 }
 
 function terminalEvent(
   result: TurnResult | undefined,
-  calls: readonly DeferredCall[],
+  calls: ReadonlyArray<DeferredCall>,
   apiError: string | undefined,
   batchStopped = false,
   rejectedWindow = false,
@@ -267,9 +288,11 @@ function terminalEvent(
   if (!result) {
     return failed(new SdkMissingResultError());
   }
+
   if (result._tag === "failed") {
     return failedResultEvent(result.error, apiError, rejectedWindow);
   }
+
   if (batchStopped && calls.length === 0) {
     return failed(
       new SdkProtocolError({
@@ -278,18 +301,24 @@ function terminalEvent(
       }),
     );
   }
+
   const deferred =
     result.stopReason === "stop" &&
     (result.terminalReason === "tool_deferred" ||
       (batchStopped && result.terminalReason === "hook_stopped"));
+
   if (deferred && calls.length === 0) {
     const detail = "tool handoff terminal result captured no calls";
+
     return failed(new SdkProtocolError({ messageType: "result", detail }));
   }
+
   if (!deferred && calls.length > 0) {
     const detail = `captured deferred calls but terminal_reason was ${result.terminalReason ?? "missing"}`;
+
     return failed(new SdkProtocolError({ messageType: "result", detail }));
   }
+
   return deferred ? { type: "tool_calls", calls } : { type: "done", reason: result.stopReason };
 }
 
@@ -314,6 +343,7 @@ type RequestStart = Extract<SdkMessage, { type: "usage" }>["modelRequestStart"];
 
 function startsNewRequest(progress: QueryProgress, start: RequestStart): boolean {
   const id = start?.id;
+
   return start !== undefined && (id === undefined || !progress.modelRequestIds.has(id));
 }
 
@@ -324,9 +354,11 @@ function modelRequestProgress(
   const id = start?.id;
   const started = startsNewRequest(progress, start);
   const ids = new Set(progress.modelRequestIds);
+
   if (id !== undefined) {
     ids.add(id);
   }
+
   return { modelRequests: progress.modelRequests + (started ? 1 : 0), modelRequestIds: ids };
 }
 
@@ -337,12 +369,15 @@ function advanceUsage(
   message: Extract<SdkMessage, { type: "usage" }>,
 ): Advanced {
   const usage = applyUsage(progress.usage, message.usage);
+
   const apiError =
     effectiveResultCategory("provider", message.apiError) === "authentication"
       ? message.apiError
       : (progress.apiError ?? message.apiError);
+
   const started = startsNewRequest(progress, message.modelRequestStart);
   const toolUses = message.assistantToolUses ?? 0;
+
   return {
     progress: {
       ...progress,
@@ -364,14 +399,18 @@ function advance(progress: QueryProgress, message: SdkMessage): Advanced {
     case "thinking_delta": {
       return { progress, event: message };
     }
+
     case "usage": {
       return advanceUsage(progress, message);
     }
+
     case "result": {
       if (message.usage === undefined) {
         return { progress: { ...progress, result: message }, event: undefined };
       }
+
       const usage = applyUsage(progress.usage, message.usage, "turn");
+
       const unchanged =
         progress.usage !== undefined &&
         progress.usage.input === usage.input &&
@@ -379,11 +418,13 @@ function advance(progress: QueryProgress, message: SdkMessage): Advanced {
         progress.usage.cacheRead === usage.cacheRead &&
         progress.usage.cacheWrite === usage.cacheWrite &&
         progress.usage.cacheWrite1h === usage.cacheWrite1h;
+
       return {
         progress: { ...progress, usage, result: message },
         event: unchanged ? undefined : { type: "usage", usage },
       };
     }
+
     case "tool_results": {
       return {
         progress: {
@@ -393,6 +434,7 @@ function advance(progress: QueryProgress, message: SdkMessage): Advanced {
         event: undefined,
       };
     }
+
     case "usage_limit": {
       return {
         progress: {
@@ -403,19 +445,24 @@ function advance(progress: QueryProgress, message: SdkMessage): Advanced {
         event: undefined,
       };
     }
+
     case "api_retry":
     case "ignored": {
       return { progress, event: undefined };
     }
+
     default: {
       return absurd(message);
     }
   }
 }
 
-type QueryStep =
-  | { readonly _tag: "event"; readonly event: BridgeEvent }
-  | { readonly _tag: "end"; readonly outcome: QueryOutcome; readonly progress: QueryProgress };
+type QueryStep = Data.TaggedEnum<{
+  event: { readonly event: BridgeEvent };
+  end: { readonly outcome: QueryOutcome; readonly progress: QueryProgress };
+}>;
+
+const QueryStep = Data.taggedEnum<QueryStep>();
 
 const initialProgress = (): QueryProgress => ({
   usage: undefined,
@@ -439,16 +486,18 @@ function interruption(
   if (!progress.requestOpen) {
     return undefined;
   }
+
   if (message.type === "api_retry") {
     return new SdkStreamInterruptedError({ evidence: "api-retry" });
   }
+
   return message.type === "usage" && startsNewRequest(progress, message.modelRequestStart)
     ? new SdkStreamInterruptedError({ evidence: "new-attempt" })
     : undefined;
 }
 
 function ended(outcome: QueryOutcome, progress: QueryProgress): QueryStep {
-  return { _tag: "end", outcome, progress };
+  return QueryStep.end({ outcome, progress });
 }
 
 function settle(
@@ -459,9 +508,11 @@ function settle(
   if (capture.error) {
     return ended(Result.fail(capture.error), progress);
   }
+
   if (callerSignal?.aborted === true && progress.result?.result._tag !== "failed") {
     return ended(Result.fail(SdkQueryError.cancelled("iterate", callerSignal.reason)), progress);
   }
+
   return ended(Result.succeed(progress), progress);
 }
 
@@ -477,6 +528,7 @@ function stopBeforeAdvance(
   if (message.type === "usage_limit" && message.overage && !extraUsage) {
     return new SdkOverageError({ resetsAt: message.overage.resetsAt });
   }
+
   return interruption(progress, message);
 }
 
@@ -484,36 +536,50 @@ function step(
   capture: QueryCapture,
   callerSignal: AbortSignal | undefined,
   extraUsage: boolean,
-): (progress: QueryProgress, item: QueryItem) => readonly [QueryProgress, readonly QueryStep[]] {
+): (
+  progress: QueryProgress,
+  item: QueryItem,
+) => readonly [QueryProgress, ReadonlyArray<QueryStep>] {
   return (progress, item) => {
     if (item._tag === "Halted") {
       return [progress, [settle(capture, progress, callerSignal)]];
     }
+
     if (capture.error) {
       return [progress, [ended(Result.fail(capture.error), progress)]];
     }
+
     if (Result.isFailure(item)) {
       return [progress, [ended(Result.fail(item.failure), progress)]];
     }
+
     const tooOld = tooOldClaudeCode(item.success);
+
     if (tooOld !== undefined) {
       const failure = new SdkQueryError({
         operation: "iterate",
         reason: { _tag: "ClaudeCodeTooOld", version: tooOld },
         cause: new Error("Claude Code is older than the supported minimum"),
       });
+
       return [progress, [ended(Result.fail(failure), progress)]];
     }
+
     const parsed = parseSdkMessage(item.success);
+
     if (Result.isFailure(parsed)) {
       return [progress, [ended(Result.fail(parsed.failure), progress)]];
     }
+
     const stopped = stopBeforeAdvance(progress, parsed.success, extraUsage);
+
     if (stopped !== undefined) {
       return [progress, [ended(Result.fail(stopped), progress)]];
     }
+
     const { progress: next, event } = advance(progress, parsed.success);
-    const steps: QueryStep[] = event ? [{ _tag: "event", event }] : [];
+    const steps = event ? [QueryStep.event({ event })] : [];
+
     return [next, next.result ? [...steps, settle(capture, next, callerSignal)] : steps];
   };
 }
@@ -525,18 +591,22 @@ function abortOnClose(
   return {
     [Symbol.asyncIterator]: () => {
       let iterator: AsyncIterator<unknown> | undefined;
+
       return {
         next: async () => {
           iterator ??= messages[Symbol.asyncIterator]();
+
           return iterator.next();
         },
         return: async () => {
           abortController.abort();
+
           try {
             await iterator?.return?.();
           } catch {
             return { done: true, value: undefined };
           }
+
           return { done: true, value: undefined };
         },
       };
@@ -554,23 +624,30 @@ function querySteps(
   return Stream.fromAsyncIterable(abortOnClose(messages, abortController), (error) =>
     iterationFailure(capture, abortController.signal, error),
   ).pipe(
-    Stream.mapEffect((event) =>
-      instrumentEvent(event, turn.model, turn.options, abortController.signal),
-    ),
+    Stream.mapEffect((event) => {
+      const onEvent = turn.options?.onProviderStreamEvent;
+
+      return (
+        onEvent === undefined
+          ? Effect.void
+          : instrumentEvent(abortController.signal, async () => onEvent(event, turn.model))
+      ).pipe(Effect.as(event));
+    }),
     Stream.result,
     Stream.concat(Stream.succeed(HALTED)),
     Stream.mapAccum(initialProgress, step(capture, turn.options?.signal, extraUsage)),
-    Stream.takeUntil((queryStep) => queryStep._tag === "end"),
+    Stream.takeUntil(QueryStep.$is("end")),
   );
 }
 
-function iterationFailure(capture: QueryCapture, signal: AbortSignal, error: unknown): SdkRunError {
+function iterationFailure(capture: QueryCapture, signal: AbortSignal, cause: unknown): SdkRunError {
   if (capture.error) {
     return capture.error;
   }
+
   return signal.aborted
-    ? SdkQueryError.cancelled("iterate", error)
-    : SdkQueryError.fromCause("iterate", error);
+    ? SdkQueryError.cancelled("iterate", cause)
+    : SdkQueryError.fromCause("iterate", cause);
 }
 
 function turnAbortController(
@@ -579,10 +656,13 @@ function turnAbortController(
   return Effect.acquireRelease(
     Effect.sync(() => {
       const controller = new AbortController();
+
       const forwardAbort = (): void => {
         controller.abort(signal?.reason);
       };
+
       signal?.addEventListener("abort", forwardAbort, { once: true });
+
       return { controller, forwardAbort };
     }),
     ({ controller, forwardAbort }) =>
@@ -607,6 +687,7 @@ function conclude(
   { selector, modelObserver, usageLimitObserver, recordUsage }: TurnObservers,
 ): BridgeEvent {
   const { usage, observedModel, result, apiError } = progress;
+
   if (result !== undefined && observedModel !== undefined) {
     modelObserver?.({
       selector,
@@ -615,6 +696,7 @@ function conclude(
       maxOutputTokens: maxOutputTokensFor(result.modelUsage, observedModel),
     });
   }
+
   const terminal = Result.isFailure(outcome)
     ? failed(outcome.failure)
     : terminalEvent(
@@ -624,30 +706,53 @@ function conclude(
         capture.deferred.batchStopped,
         progress.usageLimitRejected,
       );
+
   const checkedTerminal =
     terminal.type !== "failed" && progress.modelRequests > 1
       ? failed(new SdkInternalContinuationError())
       : startedApiFailure(terminal, progress);
+
   reportUsageLimit(checkedTerminal, progress.usageLimitResetsAt, usageLimitObserver);
-  recordUsage?.(usage, {
-    ...(observedModel === undefined ? {} : { observedModel }),
-    query: queryDiagnostics({
-      outcome: checkedTerminal.type === "failed" ? "failed" : "completed",
-      ...(result?.numTurns === undefined ? {} : { numTurns: result.numTurns }),
-      modelUsage: result?.modelUsage ?? {},
-      ...(apiError === undefined ? {} : { apiError }),
-      modelRequests: progress.modelRequests,
-      assistantToolUses: progress.assistantToolUses,
-      maxAssistantToolUses: progress.maxAssistantToolUses,
-      errorToolResults: progress.errorToolResults,
-      invalidGatewayCalls: capture.deferred.invalidGatewayCalls,
-      unexpectedToolCalls: capture.deferred.unexpectedToolCalls,
-      uncapturedBatchCalls: capture.deferred.uncapturedBatchCalls,
-      sdkRejectedCalls: capture.deferred.sdkRejectedCalls,
-      fallbackCalls: capture.fallbackCalls,
-    }),
-  });
+  recordUsage?.(usage, queryUsageMetadata(checkedTerminal, progress, capture));
+
   return checkedTerminal;
+}
+
+function queryUsageMetadata(
+  terminal: BridgeEvent,
+  progress: QueryProgress,
+  capture: QueryCapture,
+): CacheUsageMetadata {
+  const { observedModel, result, apiError } = progress;
+  const queryInput: Types.Mutable<Parameters<typeof queryDiagnostics>[0]> = {
+    outcome: terminal.type === "failed" ? "failed" : "completed",
+    modelUsage: result?.modelUsage ?? {},
+    modelRequests: progress.modelRequests,
+    assistantToolUses: progress.assistantToolUses,
+    maxAssistantToolUses: progress.maxAssistantToolUses,
+    errorToolResults: progress.errorToolResults,
+    invalidGatewayCalls: capture.deferred.invalidGatewayCalls,
+    unexpectedToolCalls: capture.deferred.unexpectedToolCalls,
+    uncapturedBatchCalls: capture.deferred.uncapturedBatchCalls,
+    sdkRejectedCalls: capture.deferred.sdkRejectedCalls,
+    fallbackCalls: capture.fallbackCalls,
+  };
+
+  if (result?.numTurns !== undefined) {
+    queryInput.numTurns = result.numTurns;
+  }
+
+  if (apiError !== undefined) {
+    queryInput.apiError = apiError;
+  }
+
+  const metadata: Types.Mutable<CacheUsageMetadata> = { query: queryDiagnostics(queryInput) };
+
+  if (observedModel !== undefined) {
+    metadata.observedModel = observedModel;
+  }
+
+  return metadata;
 }
 
 function startedApiFailure(terminal: BridgeEvent, progress: QueryProgress): BridgeEvent {
@@ -681,9 +786,11 @@ function queryWorkingDirectory(): Result.Result<string, SdkQueryError> {
   return Result.try({
     try: () => {
       const cwd = process.cwd();
+
       if (!statSync(cwd).isDirectory()) {
         throw new Error("Session working directory is not a directory");
       }
+
       return cwd;
     },
     catch: (cause) =>
@@ -710,21 +817,28 @@ const runTurn = Effect.fnUntraced(function* (
 ): Effect.fn.Return<Stream.Stream<BridgeEvent>, never, Scope.Scope> {
   const { model, options } = turn;
   const signal = options?.signal;
+
   if (signal?.aborted === true) {
     return Stream.succeed(failed(SdkQueryError.cancelled("start", signal.reason)));
   }
+
   const abortController = yield* turnAbortController(signal);
+
   const applied = yield* Effect.result(
     instrumentRequest(turn.request, model, options, abortController.signal),
   );
+
   if (Result.isFailure(applied)) {
     return Stream.succeed(failed(applied.failure));
   }
+
   if (abortController.signal.aborted) {
     return Stream.succeed(failed(SdkQueryError.cancelled("start", undefined)));
   }
+
   const request = applied.success;
   const appliedTurn = { ...turn, request };
+
   const compiled = Result.try({
     try: () => compileToolCatalog(request.tools),
     catch: (error) =>
@@ -732,14 +846,19 @@ const runTurn = Effect.fnUntraced(function* (
         ? error
         : new SdkToolContractError({ reason: "schema" }),
   });
+
   if (Result.isFailure(compiled)) {
     return Stream.succeed(failed(compiled.failure));
   }
+
   const directory = queryWorkingDirectory();
+
   if (Result.isFailure(directory)) {
     return Stream.succeed(failed(directory.failure));
   }
+
   const executable = claudeExecutable ?? resolveClaudeExecutable(sdkEnvironment);
+
   if (executable === undefined) {
     return Stream.succeed(
       failed(
@@ -751,16 +870,20 @@ const runTurn = Effect.fnUntraced(function* (
       ),
     );
   }
+
   const catalog = compiled.success;
   const capture = createQueryCapture(catalog, abortController, validationRecovery);
+
   const ttl = cacheTtlFor(
     options?.cacheRetention,
     options?.env?.PI_CACHE_RETENTION ?? sdkEnvironment.PI_CACHE_RETENTION,
   );
+
   const recordUsage = cacheDiagnostics?.(`${model.provider}/${model.id}`, request, {
     ttl,
     reasoning: options?.reasoning,
   });
+
   const started = Result.try({
     try: () =>
       runSdkQuery(
@@ -779,12 +902,14 @@ const runTurn = Effect.fnUntraced(function* (
       ),
     catch: (error) => SdkQueryError.fromCause("start", error),
   });
+
   const observers = {
     selector: sdkModelSelectorFor(model.id),
     modelObserver,
     usageLimitObserver,
     recordUsage,
   };
+
   if (Result.isFailure(started)) {
     return Stream.succeed(
       conclude(
@@ -795,6 +920,7 @@ const runTurn = Effect.fnUntraced(function* (
       ),
     );
   }
+
   return querySteps(
     started.success,
     capture,
@@ -802,10 +928,11 @@ const runTurn = Effect.fnUntraced(function* (
     appliedTurn,
     extraUsageAllowed(sdkEnvironment),
   ).pipe(
-    Stream.map((queryStep) =>
-      queryStep._tag === "event"
-        ? queryStep.event
-        : conclude(queryStep.outcome, queryStep.progress, capture, observers),
+    Stream.map(
+      QueryStep.$match({
+        event: ({ event }) => event,
+        end: ({ outcome, progress }) => conclude(outcome, progress, capture, observers),
+      }),
     ),
   );
 });
@@ -817,6 +944,7 @@ export function createClaudeAgentSdkRunner(options: RunnerOptions = {}): AgentSd
     sdkEnvironment: subscriptionEnvironment(),
     ...options,
   };
+
   return (request, model, streamOptions) =>
     Stream.toAsyncIterable(
       Stream.unwrap(runTurn(collaborators, { request, model, options: streamOptions })),

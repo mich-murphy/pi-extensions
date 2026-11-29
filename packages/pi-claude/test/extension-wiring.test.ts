@@ -32,21 +32,24 @@ function loadExtension() {
     },
     events: { emit: () => undefined },
   });
+
   return { commands, handlers, providers };
 }
 
-async function notices(command: Command | undefined, args = ""): Promise<string[]> {
+async function notices(command: Command | undefined, args = ""): Promise<Array<string>> {
   assert(command !== undefined, "test setup: command not registered");
-  const texts: string[] = [];
+  const texts: Array<string> = [];
   await command(args, { hasUI: true, ui: { notify: (text) => texts.push(text) } });
+
   return texts;
 }
 
 describe("extension wiring", () => {
-  const scratch: string[] = [];
+  const scratch: Array<string> = [];
 
   afterEach(() => {
     vi.unstubAllEnvs();
+
     for (const directory of scratch.splice(0)) {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -103,10 +106,13 @@ describe("extension wiring", () => {
       const { commands, handlers } = loadExtension();
 
       const running = notices(commands.get("claude"), "usage");
-      await handlers.session_shutdown?.(undefined, {
-        hasUI: false,
-        ui: { notify: () => undefined },
-      });
+      await handlers.session_shutdown?.(
+        { type: "session_shutdown", reason: "quit" },
+        {
+          hasUI: false,
+          ui: { notify: () => undefined },
+        },
+      );
 
       await expect(running).resolves.toStrictEqual([]);
     },

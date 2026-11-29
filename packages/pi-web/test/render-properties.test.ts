@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { initTheme, keyHint } from "@earendil-works/pi-coding-agent";
 import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { arrays, booleans, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { displayText } from "../render";
@@ -11,14 +11,17 @@ import { createWebSearchTool } from "../websearch";
 import { redactorFor, renderText, settingsFrom, toolRuntimeWith } from "./fakes";
 
 initTheme("dark");
+
 const settings = propertySettings(200);
 const SETTINGS = settingsFrom();
 const theme = { fg: (_name: string, value: string) => value, bold: (value: string) => value };
+
 const fetchTool = createWebFetchTool({
   settings: SETTINGS,
   redactText: redactorFor(),
   runtime: toolRuntimeWith({ settings: SETTINGS }),
 });
+
 const searchTool = createWebSearchTool({
   settings: SETTINGS,
   redactText: redactorFor(),
@@ -42,11 +45,13 @@ const FRAGMENTS = [
   "漢字",
   "é",
 ];
+
 const UNSAFE = /(?!\n)[\p{Cc}\p{Bidi_Control}]/u;
 
 function hostile(tc: TestCase, label: string): string {
-  const fragments = tc.draw(gs.arrays(gs.sampledFrom(FRAGMENTS), { maxSize: 8 }), label);
-  return fragments.join("") + tc.draw(gs.text({ maxSize: 20 }), `${label}-text`);
+  const fragments = tc.draw(arrays(sampledFrom(FRAGMENTS), { maxSize: 8 }), label);
+
+  return fragments.join("") + tc.draw(text({ maxSize: 20 }), `${label}-text`);
 }
 
 const EXPAND_HINT = keyHint("app.tools.expand", "for details");
@@ -72,7 +77,8 @@ describe("untrusted text reaches the terminal without control or bidi characters
   test("webfetch call and result rendering", () => {
     new Hegel((tc) => {
       const body = hostile(tc, "body");
-      const options = { expanded: tc.draw(gs.booleans(), "expanded"), isPartial: false };
+      const options = { expanded: tc.draw(booleans(), "expanded"), isPartial: false };
+
       const details = {
         requestedUrl: "https://example.com/",
         finalUrl: `https://example.com/${hostile(tc, "url")}`,
@@ -81,11 +87,20 @@ describe("untrusted text reaches the terminal without control or bidi characters
         mime: hostile(tc, "mime"),
         contentType: "text/html",
         bytes: 10,
-        image: tc.draw(gs.booleans(), "image"),
+        image: tc.draw(booleans(), "image"),
       };
+
       const content = [{ type: "text", text: body }];
-      assertSafe(renderText(fetchTool.renderResult({ content, details }, options, theme)));
-      assertSafe(renderText(fetchTool.renderResult({ content, isError: true }, options, theme)));
+      assertSafe(
+        renderText(
+          fetchTool.renderResult({ content, details }, options, theme, { isError: false }),
+        ),
+      );
+      const error = renderText(
+        fetchTool.renderResult({ content }, options, theme, { isError: true }),
+      );
+      assert.match(error, /^✗/u);
+      assertSafe(error);
       assertSafe(renderText(fetchTool.renderCall({ url: `https://example.com/${body}` }, theme)));
     })
       .settings(settings)
@@ -95,7 +110,8 @@ describe("untrusted text reaches the terminal without control or bidi characters
   test("websearch call and result rendering", () => {
     new Hegel((tc) => {
       const body = hostile(tc, "body");
-      const options = { expanded: tc.draw(gs.booleans(), "expanded"), isPartial: false };
+      const options = { expanded: tc.draw(booleans(), "expanded"), isPartial: false };
+
       const details = {
         query: "q",
         maxResults: 8,
@@ -104,9 +120,18 @@ describe("untrusted text reaches the terminal without control or bidi characters
         attemptedProviders: ["exa" as const],
         truncated: false,
       };
+
       const content = [{ type: "text", text: body }];
-      assertSafe(renderText(searchTool.renderResult({ content, details }, options, theme)));
-      assertSafe(renderText(searchTool.renderResult({ content, isError: true }, options, theme)));
+      assertSafe(
+        renderText(
+          searchTool.renderResult({ content, details }, options, theme, { isError: false }),
+        ),
+      );
+      const error = renderText(
+        searchTool.renderResult({ content }, options, theme, { isError: true }),
+      );
+      assert.match(error, /^✗/u);
+      assertSafe(error);
       assertSafe(renderText(searchTool.renderCall({ query: body }, theme)));
     })
       .settings(settings)

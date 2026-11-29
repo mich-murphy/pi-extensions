@@ -1,23 +1,22 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { Option, Predicate, Schema } from "effect";
 import type { BombadilFixture, BombadilLaunch, BombadilRoot } from "../test-support/bombadil.ts";
+import { readManifest } from "../test-support/pi-manifest.ts";
 
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repo = resolve(import.meta.dirname, "..");
 const host = join(repo, "node_modules/@earendil-works/pi-coding-agent");
-const manifest: unknown = JSON.parse(readFileSync(join(host, "package.json"), "utf8"));
-const bin =
-  typeof manifest === "object" && manifest !== null && "bin" in manifest ? manifest.bin : undefined;
-if (typeof bin !== "object" || bin === null || !("pi" in bin) || typeof bin.pi !== "string") {
-  throw new Error("Missing Pi executable in the pinned pi-coding-agent package");
-}
+const { bin } = readManifest(join(host, "package.json"));
 
-const extensions: string[] = [];
+const extensions: Array<string> = [];
 let fixturePath: string | undefined;
 const argv = process.argv.slice(2);
+
 for (let index = 0; index < argv.length; index++) {
   const value = argv[index] ?? "";
+
   if (value === "--fixture") {
     index++;
     fixturePath = argv[index];
@@ -25,12 +24,14 @@ for (let index = 0; index < argv.length; index++) {
     extensions.push(value);
   }
 }
+
 if (extensions.length === 0 || (argv.includes("--fixture") && fixturePath === undefined)) {
   throw new Error("Usage: bombadil-pi.ts [--fixture <file.ts>] <extension.ts>...");
 }
 
 const SHORT_TMP_PREFIX_KEEPING_SOCKETS_UNDER_UNIX_PATH_LIMIT = "/tmp/pi-bombadil-";
 const base = mkdtempSync(SHORT_TMP_PREFIX_KEEPING_SOCKETS_UNDER_UNIX_PATH_LIMIT);
+
 const root: BombadilRoot = {
   root: base,
   home: join(base, "home"),
@@ -39,30 +40,35 @@ const root: BombadilRoot = {
   cwd: join(base, "cwd"),
   tmp: join(base, "tmp"),
 };
+
 for (const path of [root.home, root.agent, root.sessions, root.cwd, root.tmp]) {
   mkdirSync(path);
 }
 
-function isFixture(value: unknown): value is BombadilFixture {
-  return typeof value === "function";
-}
+const decodeFixture = Schema.decodeUnknownOption(
+  Schema.Struct({
+    default: Schema.declare<BombadilFixture>((value): value is BombadilFixture =>
+      Predicate.isFunction(value),
+    ),
+  }),
+);
 
 async function loadFixture(path: string | undefined): Promise<BombadilLaunch> {
   if (path === undefined) {
     return {};
   }
-  const module: unknown = await import(pathToFileURL(resolve(repo, path)).href);
-  const run: unknown =
-    typeof module === "object" && module !== null && "default" in module
-      ? module.default
-      : undefined;
-  if (!isFixture(run)) {
+
+  const fixture = decodeFixture(await import(pathToFileURL(resolve(repo, path)).href));
+
+  if (Option.isNone(fixture)) {
     throw new TypeError(`Fixture ${path} has no default export function`);
   }
-  return run(root);
+
+  return fixture.value.default(root);
 }
 
 let launch: BombadilLaunch;
+
 try {
   launch = await loadFixture(fixturePath);
 } catch (error) {
@@ -88,6 +94,7 @@ writeFileSync(
 );
 
 const omitted = new Set(launch.omitDefaults);
+
 const defaults = [
   "--offline",
   "--no-extensions",
@@ -100,9 +107,33 @@ const defaults = [
 ].filter((flag) => !omitted.has(flag));
 
 const writeLog = process.env.PI_TUI_WRITE_LOG;
+
+const childEnv: NodeJS.ProcessEnv = {
+  PATH: process.env.PATH,
+  HOME: root.home,
+  TMPDIR: root.tmp,
+  TERM: process.env.TERM ?? "xterm-256color",
+  SHELL: "/bin/sh",
+  PI_CODING_AGENT_DIR: root.agent,
+  PI_CODING_AGENT_SESSION_DIR: root.sessions,
+  PI_OFFLINE: "1",
+  PI_SKIP_VERSION_CHECK: "1",
+  PI_TELEMETRY: "0",
+};
+
+if (writeLog !== undefined && writeLog !== "") {
+  childEnv.PI_TUI_WRITE_LOG = writeLog;
+}
+
+const BOMBADIL_0_8_SAMPLES_AT_EACH_SYNCHRONIZED_REDRAW_SO_PI_SENDS_NONE = pathToFileURL(
+  join(repo, "scripts/bombadil-synchronized-output.ts"),
+).href;
+
 const child = spawn(
   process.execPath,
   [
+    "--import",
+    BOMBADIL_0_8_SAMPLES_AT_EACH_SYNCHRONIZED_REDRAW_SO_PI_SENDS_NONE,
     resolve(host, bin.pi),
     ...defaults,
     ...(launch.session === undefined ? ["--no-session"] : ["--session", launch.session]),
@@ -112,26 +143,16 @@ const child = spawn(
   {
     cwd: root.cwd,
     stdio: "inherit",
-    env: {
-      PATH: process.env.PATH,
-      HOME: root.home,
-      TMPDIR: root.tmp,
-      TERM: process.env.TERM ?? "xterm-256color",
-      SHELL: "/bin/sh",
-      PI_CODING_AGENT_DIR: root.agent,
-      PI_CODING_AGENT_SESSION_DIR: root.sessions,
-      PI_OFFLINE: "1",
-      PI_SKIP_VERSION_CHECK: "1",
-      PI_TELEMETRY: "0",
-      ...(writeLog === undefined || writeLog === "" ? {} : { PI_TUI_WRITE_LOG: writeLog }),
-      ...launch.env,
-    },
+    env: { ...childEnv, ...launch.env },
   },
 );
+
 const TERMINATION_SIGNALS_A_SHARED_TERMINAL_DOES_NOT_DELIVER = ["SIGTERM", "SIGHUP"] as const;
+
 for (const signal of TERMINATION_SIGNALS_A_SHARED_TERMINAL_DOES_NOT_DELIVER) {
   process.on(signal, () => child.kill(signal));
 }
+
 child.on("exit", (code, signal) => {
   void (async () => {
     try {
@@ -139,10 +160,13 @@ child.on("exit", (code, signal) => {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+
     if (signal !== null) {
       process.kill(process.pid, signal);
+
       return;
     }
+
     process.exitCode = code ?? 1;
   })();
 });

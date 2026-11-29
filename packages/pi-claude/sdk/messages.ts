@@ -1,4 +1,5 @@
 import { Option, Result, Schema, SchemaIssue } from "effect";
+import type { Types } from "effect";
 import type { TokenUsage } from "../bridge";
 import { undatedModelId } from "../models";
 import { SdkProtocolError, SdkResultError } from "./errors";
@@ -8,6 +9,7 @@ import { resultFailureCategory, safeApiError, safeTerminalReason } from "./resul
 const tokenCountSchema = Schema.optional(
   Schema.NullOr(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 );
+
 const usageSchema = Schema.Struct({
   input_tokens: tokenCountSchema,
   output_tokens: tokenCountSchema,
@@ -20,12 +22,14 @@ const usageSchema = Schema.Struct({
     }),
   ),
 });
+
 const modelCallSchema = Schema.Struct({
   model: lenientOptional(Schema.NonEmptyString),
   usage: usageSchema,
 });
 
 const diagnosticTokenCount = lenientOptional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)));
+
 const modelUsageEntrySchema = withFallback(
   Schema.Struct({
     inputTokens: diagnosticTokenCount,
@@ -37,6 +41,7 @@ const modelUsageEntrySchema = withFallback(
   }),
   {},
 );
+
 const modelUsageSchema = withFallback(Schema.Record(Schema.String, modelUsageEntrySchema), {});
 
 const resultSchema = Schema.Struct({
@@ -59,7 +64,7 @@ export type TurnResult =
       readonly stopReason: "stop" | "length";
       readonly terminalReason: string | undefined;
     }
-  | { readonly _tag: "failed"; readonly error: Readonly<SdkResultError> };
+  | { readonly _tag: "failed"; readonly error: SdkResultError };
 
 export type SdkMessage =
   | { readonly type: "text_delta" | "thinking_delta"; readonly text: string }
@@ -102,10 +107,13 @@ const STOP_REASONS: ReadonlyMap<string, "stop" | "length" | "refusal"> = new Map
 
 function turnResult(result: typeof resultSchema.Type): TurnResult | undefined {
   const stop = STOP_REASONS.get(result.stop_reason ?? "end_turn");
+
   const terminalReason =
     safeTerminalReason(result.terminal_reason) ??
     (result.stop_reason === "tool_deferred" ? "tool_deferred" : undefined);
+
   let failure: "tool-contract" | "provider" | "refusal" | undefined;
+
   if (terminalReason === "tool_deferred_unavailable") {
     failure = "tool-contract";
   } else if (result.is_error) {
@@ -117,11 +125,17 @@ function turnResult(result: typeof resultSchema.Type): TurnResult | undefined {
   if (failure) {
     const category =
       failure === "provider" ? resultFailureCategory(terminalReason, result.subtype) : failure;
-    return { _tag: "failed", error: new SdkResultError({ terminalReason, category }) };
+
+    return {
+      _tag: "failed",
+      error: new SdkResultError({ terminalReason, category }),
+    };
   }
+
   if (stop === "stop" || stop === "length") {
     return { _tag: "completed", stopReason: stop, terminalReason };
   }
+
   return undefined;
 }
 
@@ -142,6 +156,7 @@ function messageParser<S extends Schema.ConstraintDecoder<unknown>>(
   toMessage: (value: S["Type"]) => Result.Result<SdkMessage, string>,
 ): MessageParser {
   const decode = Schema.decodeUnknownResult(schema);
+
   return (input) =>
     Result.flatMap(
       Result.mapError(decode(input), (error) => describeIssue(error.issue)),
@@ -149,28 +164,38 @@ function messageParser<S extends Schema.ConstraintDecoder<unknown>>(
     );
 }
 
+type ObservedUsage = Extract<SdkMessage, { type: "usage" }>;
+
 function usageMessage(
   { model, usage }: typeof modelCallSchema.Type,
   apiError: string | undefined,
-): Result.Result<SdkMessage, string> {
+): Types.Mutable<ObservedUsage> {
   const safeError = safeApiError(apiError);
-  return Result.succeed({
-    type: "usage",
-    usage,
-    ...(model === undefined ? {} : { model }),
-    ...(safeError === undefined ? {} : { apiError: safeError }),
-  });
+  const message: Types.Mutable<ObservedUsage> = { type: "usage", usage };
+
+  if (model !== undefined) {
+    message.model = model;
+  }
+
+  if (safeError !== undefined) {
+    message.apiError = safeError;
+  }
+
+  return message;
 }
 
-function countBlocks(blocks: readonly unknown[], type: string, errorsOnly = false): number {
-  return blocks.filter(
-    (block) =>
-      typeof block === "object" &&
-      block !== null &&
-      "type" in block &&
-      block.type === type &&
-      (!errorsOnly || ("is_error" in block && block.is_error === true)),
-  ).length;
+const blockSchema = withFallback(
+  Schema.UndefinedOr(
+    Schema.Struct({ type: Schema.String, is_error: lenientOptional(Schema.Boolean) }),
+  ),
+  undefined,
+);
+
+type WireBlock = typeof blockSchema.Type;
+
+function countBlocks(blocks: ReadonlyArray<WireBlock>, type: string, errorsOnly = false): number {
+  return blocks.filter((block) => block?.type === type && (!errorsOnly || block.is_error === true))
+    .length;
 }
 
 const MILLISECONDS_PER_SECOND = 1000;
@@ -196,25 +221,26 @@ const decodeRateLimit = Schema.decodeUnknownOption(
 function rateLimitMessage(input: unknown): Result.Result<SdkMessage, string> {
   const info = Option.getOrUndefined(decodeRateLimit(input))?.rate_limit_info;
   const overageReset = info?.overageResetsAt ?? info?.resetsAt;
-  const overage =
-    info?.isUsingOverage === true ||
-    (info?.rateLimitType === "overage" && info.status !== "rejected")
-      ? {
-          overage: {
-            resetsAt:
-              overageReset === undefined ? undefined : overageReset * MILLISECONDS_PER_SECOND,
-          },
-        }
-      : {};
-  return Result.succeed({
+
+  const message: Types.Mutable<Extract<SdkMessage, { type: "usage_limit" }>> = {
     type: "usage_limit",
     rejected: info?.status === "rejected",
     resetsAt:
       info?.status === "rejected" && info.resetsAt !== undefined
         ? info.resetsAt * MILLISECONDS_PER_SECOND
         : undefined,
-    ...overage,
-  });
+  };
+
+  if (
+    info?.isUsingOverage === true ||
+    (info?.rateLimitType === "overage" && info.status !== "rejected")
+  ) {
+    message.overage = {
+      resetsAt: overageReset === undefined ? undefined : overageReset * MILLISECONDS_PER_SECOND,
+    };
+  }
+
+  return Result.succeed(message);
 }
 
 const MESSAGE_PARSERS: ReadonlyMap<string, MessageParser> = new Map<string, MessageParser>([
@@ -244,11 +270,12 @@ const MESSAGE_PARSERS: ReadonlyMap<string, MessageParser> = new Map<string, Mess
           message: Schema.Struct({ ...modelCallSchema.fields, id: lenientOptional(Schema.String) }),
         }),
       }),
-      ({ event }) =>
-        Result.map(usageMessage(event.message, undefined), (message) => ({
-          ...message,
-          modelRequestStart: event.message.id === undefined ? {} : { id: event.message.id },
-        })),
+      ({ event }) => {
+        const message = usageMessage(event.message, undefined);
+        message.modelRequestStart = event.message.id === undefined ? {} : { id: event.message.id };
+
+        return Result.succeed(message);
+      },
     ),
   ],
   [
@@ -262,14 +289,16 @@ const MESSAGE_PARSERS: ReadonlyMap<string, MessageParser> = new Map<string, Mess
           ),
         }),
       }),
-      ({ event }) =>
-        Result.succeed({
-          type: "usage",
-          usage: event.usage,
-          ...(typeof event.delta?.stop_reason === "string" && event.delta.stop_reason !== ""
-            ? { requestStopped: true as const }
-            : {}),
-        }),
+      ({ event }) => {
+        const message: Types.Mutable<ObservedUsage> = { type: "usage", usage: event.usage };
+        const stopReason = event.delta?.stop_reason;
+
+        if (stopReason !== undefined && stopReason !== null && stopReason !== "") {
+          message.requestStopped = true;
+        }
+
+        return Result.succeed(message);
+      },
     ),
   ],
   [
@@ -278,17 +307,19 @@ const MESSAGE_PARSERS: ReadonlyMap<string, MessageParser> = new Map<string, Mess
       Schema.Struct({
         message: Schema.Struct({
           ...modelCallSchema.fields,
-          content: lenientOptional(Schema.Array(Schema.Unknown)),
+          content: lenientOptional(Schema.Array(blockSchema)),
         }),
         error: lenientOptional(Schema.String),
       }),
-      ({ message, error }) =>
-        Result.map(usageMessage(message, error), (parsed) => ({
-          ...parsed,
-          ...(message.content === undefined
-            ? {}
-            : { assistantToolUses: countBlocks(message.content, "tool_use") }),
-        })),
+      ({ message, error }) => {
+        const parsed = usageMessage(message, error);
+
+        if (message.content !== undefined) {
+          parsed.assistantToolUses = countBlocks(message.content, "tool_use");
+        }
+
+        return Result.succeed(parsed);
+      },
     ),
   ],
   [
@@ -296,11 +327,12 @@ const MESSAGE_PARSERS: ReadonlyMap<string, MessageParser> = new Map<string, Mess
     messageParser(
       Schema.Struct({
         message: lenientOptional(
-          Schema.Struct({ content: lenientOptional(Schema.Array(Schema.Unknown)) }),
+          Schema.Struct({ content: lenientOptional(Schema.Array(blockSchema)) }),
         ),
       }),
       ({ message }) => {
         const errorToolResults = countBlocks(message?.content ?? [], "tool_result", true);
+
         return Result.succeed(
           errorToolResults === 0 ? { type: "ignored" } : { type: "tool_results", errorToolResults },
         );
@@ -313,54 +345,79 @@ const MESSAGE_PARSERS: ReadonlyMap<string, MessageParser> = new Map<string, Mess
     "result",
     messageParser(resultSchema, (result) => {
       const turn = turnResult(result);
-      return turn === undefined
-        ? Result.fail("unsupported stop_reason")
-        : Result.succeed({
-            type: "result",
-            result: turn,
-            ...(result.usage === undefined ? {} : { usage: result.usage }),
-            modelUsage: result.modelUsage ?? {},
-            ...(result.num_turns === undefined ? {} : { numTurns: result.num_turns }),
-          });
+
+      if (turn === undefined) {
+        return Result.fail("unsupported stop_reason");
+      }
+
+      const message: Types.Mutable<Extract<SdkMessage, { type: "result" }>> = {
+        type: "result",
+        result: turn,
+        modelUsage: result.modelUsage ?? {},
+      };
+
+      if (result.usage !== undefined) {
+        message.usage = result.usage;
+      }
+
+      if (result.num_turns !== undefined) {
+        message.numTurns = result.num_turns;
+      }
+
+      return Result.succeed(message);
     }),
   ],
 ]);
 
+const messageKind = Schema.Struct({
+  type: Schema.String,
+  subtype: lenientOptional(Schema.String),
+  event: Schema.optional(Schema.Unknown),
+});
+
+const decodeMessageKind = Schema.decodeUnknownOption(messageKind);
+
 const decodeNode = Schema.decodeUnknownOption(
   Schema.Struct({
     type: Schema.String,
-    subtype: Schema.optional(Schema.Unknown),
-    event: Schema.optional(Schema.Unknown),
     delta: Schema.optional(Schema.Unknown),
   }),
 );
 
-function kindOf(input: unknown): string | undefined {
-  const message = Option.getOrUndefined(decodeNode(input));
-  if (message?.type === "system") {
-    return typeof message.subtype === "string" ? `system.${message.subtype}` : "system";
+function kindOf(message: typeof messageKind.Type): string {
+  if (message.type === "system") {
+    return message.subtype === undefined ? "system" : `system.${message.subtype}`;
   }
-  if (message?.type !== "stream_event") {
-    return message?.type;
+
+  if (message.type !== "stream_event") {
+    return message.type;
   }
+
   const event = Option.getOrUndefined(decodeNode(message.event));
+
   if (event?.type !== "content_block_delta") {
     return `stream_event.${event?.type}`;
   }
+
   return `stream_event.content_block_delta.${Option.getOrUndefined(decodeNode(event.delta))?.type}`;
 }
 
 export function parseSdkMessage(input: unknown): Result.Result<SdkMessage, SdkProtocolError> {
-  const kind = kindOf(input);
-  if (kind === undefined) {
+  const decoded = decodeMessageKind(input);
+
+  if (Option.isNone(decoded)) {
     return Result.fail(
       new SdkProtocolError({ messageType: "message", detail: "type must be a string" }),
     );
   }
+
+  const kind = kindOf(decoded.value);
   const parse = MESSAGE_PARSERS.get(kind);
+
   if (parse === undefined) {
     return Result.succeed({ type: "ignored" });
   }
+
   return Result.mapError(
     parse(input),
     (detail) => new SdkProtocolError({ messageType: kind, detail }),
@@ -373,28 +430,32 @@ export function applyUsage(
   scope: "call" | "turn" = "call",
 ): TokenUsage {
   const prior = previous ?? NO_USAGE;
-  return {
+
+  const usage: Types.Mutable<TokenUsage> = {
     input: reported.input_tokens ?? prior.input,
     output: reported.output_tokens ?? prior.output,
     cacheRead: reported.cache_read_input_tokens ?? prior.cacheRead,
     cacheWrite: reported.cache_creation_input_tokens ?? prior.cacheWrite,
-    ...cacheWriteSplit(reported.cache_creation ?? {}, scope === "turn" ? NO_USAGE : prior),
   };
+
+  const priorSplit = scope === "turn" ? NO_USAGE : prior;
+  const cacheWrite1h =
+    reported.cache_creation?.ephemeral_1h_input_tokens ?? priorSplit.cacheWrite1h;
+  const cacheWrite5m =
+    reported.cache_creation?.ephemeral_5m_input_tokens ?? priorSplit.cacheWrite5m;
+
+  if (cacheWrite1h !== undefined) {
+    usage.cacheWrite1h = cacheWrite1h;
+  }
+
+  if (cacheWrite5m !== undefined) {
+    usage.cacheWrite5m = cacheWrite5m;
+  }
+
+  return usage;
 }
 
 const NO_USAGE: TokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-
-function cacheWriteSplit(
-  creation: NonNullable<ReportedUsage["cache_creation"]>,
-  prior: TokenUsage,
-): Pick<TokenUsage, "cacheWrite1h" | "cacheWrite5m"> {
-  const cacheWrite1h = creation.ephemeral_1h_input_tokens ?? prior.cacheWrite1h;
-  const cacheWrite5m = creation.ephemeral_5m_input_tokens ?? prior.cacheWrite5m;
-  return {
-    ...(cacheWrite1h === undefined ? {} : { cacheWrite1h }),
-    ...(cacheWrite5m === undefined ? {} : { cacheWrite5m }),
-  };
-}
 
 function modelLimitFor(
   modelUsage: ModelUsage,
@@ -402,6 +463,7 @@ function modelLimitFor(
   field: "contextWindow" | "maxOutputTokens",
 ): number | undefined {
   const wanted = undatedModelId(model);
+
   return Object.entries(modelUsage).find(
     ([key, entry]) =>
       (undatedModelId(key) === wanted ||

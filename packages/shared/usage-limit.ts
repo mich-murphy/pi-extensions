@@ -13,11 +13,15 @@ export function readUsageLimitNotice(data: unknown): UsageLimitNotice | undefine
   if (typeof data !== "object" || data === null || !("resetsAt" in data)) {
     return undefined;
   }
+
   const { resetsAt } = data;
+
   if (!isValidEpoch(resetsAt)) {
     return undefined;
   }
+
   const provider =
     "provider" in data && typeof data.provider === "string" ? data.provider : undefined;
+
   return { provider, resetsAt };
 }

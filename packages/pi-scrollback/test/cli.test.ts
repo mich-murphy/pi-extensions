@@ -2,34 +2,26 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
+import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
+import { readManifest } from "../../../test-support/pi-manifest";
 
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const repo = resolve(import.meta.dirname, "../../..");
 const host = join(repo, "node_modules/@earendil-works/pi-coding-agent");
-function jsonObject(path: string): Record<string, unknown> {
-  const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error("Expected manifest object");
-  }
-  return Object.fromEntries(Object.entries(value));
-}
-const manifest = jsonObject(join(host, "package.json"));
-const bin = manifest.bin;
-if (typeof bin !== "object" || bin === null || !("pi" in bin) || typeof bin.pi !== "string") {
-  throw new Error("Missing Pi executable");
-}
-const cli = resolve(host, bin.pi);
-const dependencies = jsonObject(join(repo, "package.json")).devDependencies;
-if (
-  typeof dependencies !== "object" ||
-  dependencies === null ||
-  !("@earendil-works/pi-coding-agent" in dependencies)
-) {
-  throw new Error("Missing Pi pin");
-}
-const pinned = dependencies["@earendil-works/pi-coding-agent"];
+const manifest = readManifest(join(host, "package.json"));
+const cli = resolve(host, manifest.bin.pi);
+
+const decodeDependencies = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      devDependencies: Schema.Struct({ "@earendil-works/pi-coding-agent": Schema.String }),
+    }),
+  ),
+);
+
+const { devDependencies } = decodeDependencies(readFileSync(join(repo, "package.json"), "utf8"));
+const pinned = devDependencies["@earendil-works/pi-coding-agent"];
 const tmuxAvailable = spawnSync("tmux", ["-V"], { encoding: "utf8" }).status === 0;
 const skipJourney = !tmuxAvailable && process.env.CI !== "true";
 
@@ -39,6 +31,7 @@ describe("real isolated Pi CLI", () => {
     const agent = join(root, "agent");
     mkdirSync(agent);
     writeFileSync(join(agent, "settings.json"), JSON.stringify({ enableInstallTelemetry: false }));
+
     const env = {
       PATH: process.env.PATH,
       HOME: root,
@@ -48,8 +41,10 @@ describe("real isolated Pi CLI", () => {
       PI_SKIP_VERSION_CHECK: "1",
       PI_TELEMETRY: "0",
     };
+
     try {
       expect(manifest.version).toBe(pinned);
+
       const result = spawnSync(
         process.execPath,
         [
@@ -66,6 +61,7 @@ describe("real isolated Pi CLI", () => {
         ],
         { cwd: root, env, encoding: "utf8", timeout: 30_000 },
       );
+
       expect(result.error).toBeUndefined();
       assert.equal(result.status, 0, result.stderr + result.stdout);
       expect(result.stderr + result.stdout).not.toMatch(
@@ -81,11 +77,13 @@ describe("real isolated Pi CLI", () => {
       skipJourney,
       "tmux is not installed; the native PTY journey needs it (mandatory on CI)",
     );
+
     const result = spawnSync(
       process.execPath,
       [join(repo, "packages/pi-scrollback/test/fixtures/native-journey.ts"), host],
       { cwd: repo, encoding: "utf8", timeout: 300_000 },
     );
+
     expect(result.error).toBeUndefined();
     assert.equal(result.status, 0, result.stderr + result.stdout);
     expect(result.stdout).toContain('"providerSafety"');

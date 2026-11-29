@@ -1,5 +1,6 @@
 import { lstat, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { Schema } from "effect";
+import { errnoCode } from "../../shared/errno.js";
 import {
   configurationKeys,
   decodeConfiguration,
@@ -14,7 +15,9 @@ import type { StateSet } from "../adapter/locations.js";
 import { readManaged } from "./backend.js";
 import { regularBytes } from "./files.js";
 import { managedSnapshot } from "./managed.js";
-import { decodePairing, parseJson } from "./schema.js";
+import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
+import { decodeGateway, isRetiredRemote, parseJson } from "./schema.js";
+import { degradedText } from "./tailscale.js";
 
 type Inspection =
   | {
@@ -24,13 +27,14 @@ type Inspection =
   | {
       readonly kind: "invalid-fields";
       readonly path: string;
-      readonly fields: readonly string[];
+      readonly fields: ReadonlyArray<string>;
     }
   | {
       readonly kind: "valid";
       readonly path: string;
       readonly config: Configuration;
     };
+
 const baseline = {
   machineId: "machine",
   socketPath: "/tmp/pi-peers.sock",
@@ -38,98 +42,136 @@ const baseline = {
   label: "Pi",
   policies: [],
 };
+
 const keys = Object.keys(baseline);
 const optionalKeys = configurationKeys.filter((key) => !keys.includes(key));
-export function invalidFields(value: unknown): string[] {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+const isJsonObject = Schema.is(Schema.JsonObject);
+
+export function invalidFields(value: Schema.Json): Array<string> {
+  if (!isJsonObject(value)) {
     return ["root (expected an object)"];
   }
-  const fields: string[] = [];
+
+  const fields: Array<string> = [];
+
   for (const key of keys) {
     try {
-      const field: unknown = Reflect.get(value, key);
+      const field = value[key];
+
+      if (field === undefined) {
+        fields.push(key);
+        continue;
+      }
+
       decodeConfiguration({ ...baseline, [key]: field });
     } catch {
       fields.push(key);
     }
   }
+
   for (const key of optionalKeys.filter((name) => Object.hasOwn(value, name))) {
-    const field: unknown = Reflect.get(value, key);
+    const field = value[key];
+
+    if (field === undefined) {
+      continue;
+    }
+
     try {
       decodeConfiguration({ ...baseline, [key]: field });
     } catch {
       fields.push(key);
     }
   }
+
   if (Object.keys(value).some((key) => !keys.includes(key) && !optionalKeys.includes(key))) {
     fields.push("unknown keys (remove unsupported fields)");
   }
+
   return fields;
 }
 
 async function inspectConfiguration(agentDir: string): Promise<Inspection> {
   const path = stateLocations(agentDir).active.config;
+
   try {
     const target = await stat(path);
+
     if (target.isFile() && target.size > 32_768) {
       return { kind: "too-large", path };
     }
+
     const bytes = await regularBytes(path, true);
+
     if (bytes === undefined) {
       return { kind: "missing", path };
     }
-    let value: unknown;
+
+    let value: Schema.Json;
+
     try {
-      value = JSON.parse(bytes.toString("utf8"));
+      value = parseJson(bytes);
     } catch {
       return { kind: "invalid-json", path };
     }
+
     const fields = invalidFields(value);
+
     if (fields.length > 0) {
       return { kind: "invalid-fields", path, fields };
     }
+
     return { kind: "valid", path, config: decodeConfiguration(value) };
   } catch (error) {
     return {
-      kind:
-        typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
-          ? "missing"
-          : "unreadable",
+      kind: errnoCode(error) === "ENOENT" ? "missing" : "unreadable",
       path,
     };
   }
 }
 
 export type DoctorLevel = "ok" | "warn" | "error";
+
 export type DoctorRow = {
   readonly label: string;
   readonly value: string;
   readonly level: DoctorLevel;
 };
+
 export type DoctorReport = {
   readonly ok: boolean;
-  readonly rows: DoctorRow[];
+  readonly rows: Array<DoctorRow>;
   readonly next?: string;
-  readonly technical: string[];
+  readonly technical: Array<string>;
 };
+
 type Check = { readonly row?: DoctorRow; readonly detail: string };
+
 function line(label: string, value: string, level: DoctorLevel = "ok"): DoctorRow {
   return { label, value, level };
 }
+
 export type DoctorOptions = {
   readonly inMenu?: boolean;
-  readonly liveLinks?: readonly { readonly machineId: string; readonly state: string }[];
+  readonly liveLinks?: ReadonlyArray<{
+    readonly machineId: string;
+    readonly state: string;
+  }>;
 };
+
 function liveLinkText(options: DoctorOptions): string | undefined {
   const links = options.liveLinks;
+
   if (links === undefined || links.length === 0) {
     return undefined;
   }
+
   return `Live link: ${links.map((link) => `${visibleText(link.machineId)} ${visibleText(link.state)}`).join(", ")} (from this session)`;
 }
+
 function setupStep(options: DoctorOptions): string {
   return options.inMenu === true ? "Choose Setup" : "Run /peers setup";
 }
+
 function setupClause(options: DoctorOptions): string {
   return options.inMenu === true ? "choose Setup" : "run /peers setup";
 }
@@ -143,7 +185,8 @@ export async function doctorReport(
   const { active, ignored } = stateLocations(agentDir);
   const path = visibleText(inspection.path);
   const technical = [`User-agent config: ${path}`, ...stateSetLines(active, ignored)];
-  const rows: DoctorRow[] = [];
+  const rows: Array<DoctorRow> = [];
+
   switch (inspection.kind) {
     case "missing": {
       rows.push(line("Config file", `Not found at ${path}. ${SETUP} to create it.`, "warn"));
@@ -152,6 +195,7 @@ export async function doctorReport(
       );
       break;
     }
+
     case "unreadable": {
       rows.push(
         line(
@@ -165,6 +209,7 @@ export async function doctorReport(
       );
       break;
     }
+
     case "too-large": {
       rows.push(
         line(
@@ -178,6 +223,7 @@ export async function doctorReport(
       );
       break;
     }
+
     case "invalid-json": {
       rows.push(
         line(
@@ -191,6 +237,7 @@ export async function doctorReport(
       );
       break;
     }
+
     case "invalid-fields": {
       rows.push(
         line(
@@ -205,6 +252,7 @@ export async function doctorReport(
       );
       break;
     }
+
     case "valid": {
       rows.push(line("Config file", path));
       const valid = await describeValid(inspection.config, agentDir, options);
@@ -213,9 +261,11 @@ export async function doctorReport(
       break;
     }
   }
+
   rows.push(stateSetRow(active, ignored));
   const ok = rows.every((row) => row.level !== "error");
   const clean = rows.every((row) => row.level === "ok");
+
   return {
     ok,
     rows,
@@ -227,11 +277,14 @@ export async function doctorReport(
 }
 
 const MARK: Record<DoctorLevel, string> = { ok: "✓", warn: "!", error: "✗" };
+
 export function doctorRowText(row: DoctorRow): string {
   return `${MARK[row.level]} ${row.label}: ${row.value}`;
 }
+
 export async function doctor(agentDir: string, options: DoctorOptions = {}): Promise<string> {
   const report = await doctorReport(agentDir, options);
+
   return [
     "Peers doctor (read-only)",
     ...report.rows.map((row) => doctorRowText(row)),
@@ -250,6 +303,7 @@ function stateSetRow(active: StateSet, ignored: StateSet | undefined): DoctorRow
       "warn",
     );
   }
+
   return ignored === undefined
     ? line("Saved files", "Current (pi-peers.json)")
     : line(
@@ -259,13 +313,14 @@ function stateSetRow(active: StateSet, ignored: StateSet | undefined): DoctorRow
       );
 }
 
-function stateSetLines(active: StateSet, ignored: StateSet | undefined): string[] {
+function stateSetLines(active: StateSet, ignored: StateSet | undefined): Array<string> {
   if (active.kind === "legacy") {
     return [
       `State set: legacy (session-communication.json, ${visibleText(active.directory)}, ~/.pi/comms). It keeps working as a whole and is never moved, rewritten or deleted.`,
-      "To migrate: run /peers reset, move the legacy config and directory aside yourself (the directory keeps credentials and revocation records), then /peers setup writes pi-peers.json, pi-peers/ and ~/.pi/pi-peers.",
+      "To migrate: run /peers reset, move the legacy config and directory aside yourself (the directory keeps keys), then /peers setup writes pi-peers.json, pi-peers/ and ~/.pi/pi-peers.",
     ];
   }
+
   return [
     "State set: current (pi-peers.json, pi-peers/, ~/.pi/pi-peers).",
     ...(ignored === undefined
@@ -279,6 +334,7 @@ function stateSetLines(active: StateSet, ignored: StateSet | undefined): string[
 async function socketCheck(socketPath: string): Promise<Check> {
   try {
     const entry = await lstat(socketPath);
+
     return entry.isSocket()
       ? {
           row: line("Gateway", "Socket found. Run /peers status to see the live connection."),
@@ -310,34 +366,38 @@ async function describeValid(
   config: Configuration,
   agentDir: string,
   options: DoctorOptions,
-): Promise<{ rows: DoctorRow[]; technical: string[] }> {
+): Promise<{ rows: Array<DoctorRow>; technical: Array<string> }> {
   const technical = [
     "Configuration: valid (on disk; a running session may still use an earlier copy).",
     `Socket: ${visibleText(config.socketPath)}`,
     `Requested scopes: ${config.scopeIds.map((scope) => visibleText(scope)).join(", ")}`,
   ];
+
   const rows = [
     line("Machine", visibleText(config.machineId)),
     line("Scopes", config.scopeIds.map((scope) => visibleText(scope)).join(", ")),
   ];
+
   const socket = await socketCheck(config.socketPath);
   technical.push(socket.detail);
-  const actions: readonly Permission[] = ["discover", "push"];
+  const actions: ReadonlyArray<Permission> = ["discover", "push"];
+
   const missing = config.scopeIds.filter(
     (scope) => !actions.every((action) => permits(config, config.machineId, scope, action)),
   );
+
   if (missing.length > 0) {
     technical.push(
       "Some actions are off for this machine; this may be intentional. Doctor never widens them.",
     );
   }
+
   const remote = await remoteCheck(agentDir, options);
-  const pairing = await pairingCheck(agentDir, options);
   technical.push(
     remote.detail,
-    pairing.detail,
     "Reconnect keeps this session's state and does not reread pi-peers.json. /reload loads changed settings but clears this session's inbox and receipts.",
   );
+
   return {
     rows: [
       ...rows,
@@ -350,7 +410,6 @@ async function describeValid(
             "warn",
           ),
       ...(remote.row === undefined ? [] : [remote.row]),
-      ...(pairing.row === undefined ? [] : [pairing.row]),
     ],
     technical,
   };
@@ -358,8 +417,10 @@ async function describeValid(
 
 async function remoteCheck(agentDir: string, options: DoctorOptions = {}): Promise<Check> {
   const SETUP = setupStep(options);
+
   try {
     const config = await loadConfiguration(agentDir);
+
     if (config === undefined) {
       return {
         row: line("Remote link", `No saved settings to check. ${SETUP} first.`, "warn"),
@@ -367,7 +428,9 @@ async function remoteCheck(agentDir: string, options: DoctorOptions = {}): Promi
           "Remote config snapshot: pi-peers.json is missing; a running session may still use it.",
       };
     }
+
     const setup = await readManaged(agentDir, config);
+
     if (setup === undefined) {
       return {
         row: line("Remote link", "Not managed by setup (you run the gateway yourself)"),
@@ -375,33 +438,19 @@ async function remoteCheck(agentDir: string, options: DoctorOptions = {}): Promi
           "Remote config snapshot: you run the gateway yourself, so doctor does not check it.",
       };
     }
-    const { state, text: detail } = await managedSnapshot(setup);
-    if (state === "disabled") {
-      return { row: line("Remote link", "None (this machine only)"), detail };
-    }
-    if (state === "configured") {
-      const live = liveLinkText(options);
-      return {
-        row: line(
-          "Remote link",
-          live === undefined
-            ? "Credentials look valid; the live link is not checked here"
-            : `Credentials look valid. ${live}`,
-          live === undefined || options.liveLinks?.every((link) => link.state === "up") === true
-            ? "ok"
-            : "warn",
-        ),
-        detail,
-      };
-    }
-    return {
-      row: line(
-        "Remote link",
-        `Credentials need attention. ${SETUP} to renew or pair again; this machine still works locally.`,
-        "error",
-      ),
-      detail,
-    };
+
+    const gateway = await regularBytes(setup.gatewayPath);
+    const remote = gateway === undefined ? undefined : decodeGateway(parseJson(gateway)).remote;
+
+    const snapshot =
+      remote === undefined || !isRetiredRemote(remote)
+        ? await managedSnapshot(setup)
+        : {
+            state: "retired-certificates",
+            text: "Remote config snapshot: retired-certificates (read from gateway.json; the gateway was not asked).",
+          };
+
+    return snapshotCheck(snapshot, options);
   } catch {
     return {
       row: line(
@@ -415,46 +464,97 @@ async function remoteCheck(agentDir: string, options: DoctorOptions = {}): Promi
   }
 }
 
-const WEEK = 7 * 86_400_000;
-async function pairingCheck(agentDir: string, options: DoctorOptions): Promise<Check> {
+function grantText(allow: ReadonlyArray<RemoteGrant>): string {
+  return allow
+    .map((grant) => `${grant.actions.join(", ")} in ${visibleText(grant.scope)}`)
+    .join("; ");
+}
+
+function peerText(peer: NonNullable<ManagedSnapshot["peer"]>): string {
+  const tags =
+    peer.tags.length === 0
+      ? "no tags"
+      : `tags ${peer.tags.map((tag) => visibleText(tag)).join(", ")}`;
+
+  return `Peer ${visibleText(peer.name)} (StableID ${visibleText(peer.stableId)}, ${tags})`;
+}
+
+function configuredText(snapshot: ManagedSnapshot, options: DoctorOptions): string {
+  const live = liveLinkText(options);
+  const endpoint = snapshot.endpoint;
+
+  return [
+    `Tailscale: this computer is ${visibleText(snapshot.self ?? "unknown")}`,
+    ...(endpoint === undefined
+      ? []
+      : [
+          endpoint.mode === "listen"
+            ? `Listening on ${visibleText(endpoint.address)}`
+            : `Connecting to ${visibleText(endpoint.address)}`,
+        ]),
+    ...(snapshot.peer === undefined
+      ? []
+      : [
+          snapshot.peer.allow.length === 0
+            ? `${peerText(snapshot.peer)} may do nothing here yet; add a grant for it to your tailnet policy`
+            : `${peerText(snapshot.peer)} may ${grantText(snapshot.peer.allow)} here`,
+        ]),
+    live ?? "The live link is not checked here",
+  ].join(". ");
+}
+
+function snapshotCheck(snapshot: ManagedSnapshot, options: DoctorOptions): Check {
   const SETUP = setupStep(options);
-  try {
-    const { setupPaths } = await import("./backend.js");
-    const bytes = await regularBytes(join(setupPaths(agentDir).directory, "pairing.json"));
-    if (bytes === undefined) {
-      return { detail: "Pair expiry: no pairing saved by setup." };
-    }
-    const value = decodePairing(parseJson(bytes));
-    const deadlines = ["rootExpiresAt", "leafExpiresAt", "crlExpiresAt"].flatMap((key) =>
-      typeof value.inspection?.[key] === "number" ? [[key, value.inspection[key]] as const] : [],
-    );
-    if (deadlines.length === 0) {
-      return {
-        row: line("Pairing", "No expiry dates saved yet"),
-        detail: "Pair expiry: no saved expiry dates yet (pairing pending).",
-      };
-    }
-    const now = Date.now();
-    const detail = `Pair expiry (saved native inspection): ${deadlines.map(([key, time]) => `${key} ${new Date(time * 1000).toISOString()}${time * 1000 - now <= WEEK ? " — renew or re-pair now" : ""}`).join("; ")}. Use /peers setup to renew or import; old revocation records are kept.`;
-    const earliest = Math.min(...deadlines.map(([, time]) => time * 1000));
-    const date = new Date(earliest).toISOString().slice(0, 10);
-    if (earliest <= now) {
-      return {
-        row: line("Pairing", `Expired on ${date}. ${SETUP} to renew or pair again.`, "error"),
-        detail,
-      };
-    }
+  const detail = snapshot.text;
+
+  if (snapshot.state === "disabled") {
+    return { row: line("Remote link", "None (this machine only)"), detail };
+  }
+
+  if (snapshot.state === "configured") {
+    const live = liveLinkText(options);
+    const up =
+      live === undefined || options.liveLinks?.every((link) => link.state === "up") === true;
+    const granted = snapshot.peer === undefined || snapshot.peer.allow.length > 0;
+
     return {
-      row:
-        earliest - now <= WEEK
-          ? line("Pairing", `Expires on ${date}. ${SETUP} to renew it soon.`, "warn")
-          : line("Pairing", `Valid until ${date}`),
+      row: line(
+        "Remote link",
+        `${configuredText(snapshot, options)}.`,
+        up && granted ? "ok" : "warn",
+      ),
       detail,
     };
-  } catch {
+  }
+
+  if (snapshot.state === "retired-certificates") {
     return {
-      row: line("Pairing", `Couldn't read the pairing details. ${SETUP} to review them.`, "warn"),
-      detail: "Pair expiry: could not read the saved dates; credentials were kept.",
+      row: line(
+        "Remote link",
+        `This link uses retired certificates or keys. Link again over Tailscale: ${SETUP} › Link a remote computer. This machine still works locally.`,
+        "error",
+      ),
+      detail,
     };
   }
+
+  const reason = snapshot.reason ?? snapshot.state;
+  const known = degradedText(reason);
+
+  return {
+    row: line(
+      "Remote link",
+      known === undefined
+        ? `Needs attention (${visibleText(reason)}). ${SETUP} › Link a remote computer to check it; this machine still works locally.`
+        : `${known}. This machine still works locally.`,
+      "error",
+    ),
+    detail,
+  };
+}
+
+export async function remoteStatus(agentDir: string): Promise<string | undefined> {
+  const check = await remoteCheck(agentDir);
+
+  return check.row === undefined ? undefined : doctorRowText(check.row);
 }

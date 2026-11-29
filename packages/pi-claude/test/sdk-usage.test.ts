@@ -1,30 +1,38 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
-import type { Duration } from "effect";
+import type { Duration, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { ClaudeUsageQueries, formatClaudeUsageStatus, inspectClaudeUsage } from "../sdk-usage";
+import {
+  ClaudeUsageQueries,
+  decodeUsageResponse,
+  formatClaudeUsageStatus,
+  inspectClaudeUsage,
+} from "../sdk-usage";
 import type { ClaudeUsageQuery, StartClaudeUsageQuery } from "../sdk-usage";
 import { unsettled } from "./fixtures";
 
 const withStart = (start: StartClaudeUsageQuery, timeout?: number) =>
   inspectClaudeUsage(timeout).pipe(Effect.provide(ClaudeUsageQueries.fromStart(start)));
+
 const failureOf = (start: StartClaudeUsageQuery, timeout?: number) =>
   Effect.flip(withStart(start, timeout));
 
 const afterAdvancing = Effect.fnUntraced(function* <A, E>(
   effect: Effect.Effect<A, E>,
-  steps: readonly Duration.Input[],
+  steps: ReadonlyArray<Duration.Input>,
 ) {
   const fiber = yield* Effect.forkChild(effect);
+
   for (const step of steps) {
     yield* TestClock.adjust(step);
   }
+
   return yield* Fiber.join(fiber);
 });
 
-function usageQuery(response: unknown): ClaudeUsageQuery {
+function usageQuery(response: Schema.Json): ClaudeUsageQuery {
   return {
-    readUsage: async () => response,
+    readUsage: async () => decodeUsageResponse(response),
     close: async () => undefined,
   };
 }
@@ -120,7 +128,8 @@ describe("claude SDK usage", () => {
         }),
       );
 
-      expect(error).toMatchObject({ _tag: "ClaudeUsageInspectionError", operation: "parse" });
+      expect(error._tag).toBe("ClaudeUsageInspectionError");
+      expect(error).toMatchObject({ operation: "parse" });
       expect(error.message).toBe(
         "Claude returned usage data in a format pi-claude does not recognize.",
       );
@@ -132,14 +141,16 @@ describe("claude SDK usage", () => {
       const startup = yield* failureOf(() => {
         throw new Error("spawn failed");
       });
+
       const read = yield* failureOf(() => ({
         readUsage: async () => {
           throw new Error("request failed");
         },
         close: async () => undefined,
       }));
+
       const close = yield* failureOf(() => ({
-        readUsage: async () => usageResponse,
+        readUsage: async () => decodeUsageResponse(usageResponse),
         close: async () => {
           throw new Error("close failed");
         },
@@ -196,7 +207,7 @@ describe("claude SDK usage", () => {
           [
             failureOf(
               () => ({
-                readUsage: async () => usageResponse,
+                readUsage: async () => decodeUsageResponse(usageResponse),
                 close: async () => unsettled(),
               }),
               10,
@@ -222,8 +233,10 @@ describe("claude SDK usage", () => {
   it.effect("aborts the idle SDK query after reading usage", () =>
     Effect.gen(function* () {
       let observedSignal: AbortSignal | undefined;
+
       const start: StartClaudeUsageQuery = (abortController) => {
         observedSignal = abortController.signal;
+
         return usageQuery(usageResponse);
       };
 

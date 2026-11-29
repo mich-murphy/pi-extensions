@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { booleans, integers, oneOf } from "@hegeldev/hegel/generators";
 import { Effect } from "effect";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { ClaudeSdkVersionSources, inspectClaudeSdkVersions } from "../sdk-version-status";
 
 const settings = propertySettings(200);
-const NOISE: readonly ((version: string) => string)[] = [
+
+const NOISE: ReadonlyArray<(version: string) => string> = [
   (version) => version,
   (version) => `${version} (Claude Code)`,
   (version) => `v${version}`,
@@ -16,14 +17,12 @@ const NOISE: readonly ((version: string) => string)[] = [
 ];
 
 type Triple = readonly [number, number, number];
+
 type Scenario = { readonly bundled: Triple; readonly installed: Triple; readonly noise: number };
 
 function drawPart(tc: TestCase): number {
   return tc.draw(
-    gs.oneOf(
-      gs.integers({ minValue: 0, maxValue: 2 }),
-      gs.integers({ minValue: 0, maxValue: 3000 }),
-    ),
+    oneOf(integers({ minValue: 0, maxValue: 2 }), integers({ minValue: 0, maxValue: 3000 })),
   );
 }
 
@@ -48,10 +47,12 @@ function inspect(expected: string, installed: string) {
 function lexicographicallyGreater(left: Triple, right: Triple): boolean {
   for (const [index, part] of left.entries()) {
     const other = right[index] ?? 0;
+
     if (part !== other) {
       return part > other;
     }
   }
+
   return false;
 }
 
@@ -72,8 +73,9 @@ async function assertScenario(scenario: Scenario): Promise<void> {
 
 function drawScenario(tc: TestCase): Scenario {
   const bundled = drawTriple(tc);
-  const installed = tc.draw(gs.booleans()) ? bundled : drawTriple(tc);
-  return { bundled, installed, noise: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })) };
+  const installed = tc.draw(booleans()) ? bundled : drawTriple(tc);
+
+  return { bundled, installed, noise: tc.draw(integers({ minValue: 0, maxValue: 3 })) };
 }
 
 const UNSAFE = ["9007199254740992", "9007199254740993", "99999999999999999999"];

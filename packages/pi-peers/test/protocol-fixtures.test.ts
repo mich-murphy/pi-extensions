@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
-import { sameMessage, samePeer, scopedMessageKey } from "../protocol/identity.js";
+import { sameMessage, samePeer, scopedMessageKey, stableValue } from "../protocol/identity.js";
 import { decodeJson, ProtocolError } from "../protocol/json.js";
 import { decodeFrame } from "../protocol/wire.js";
 
@@ -21,23 +21,29 @@ const fixtureSchema = Schema.Struct({
     }),
   ),
 });
+
 const manifest: unknown = JSON.parse(
   readFileSync(new URL("../fixtures/manifest.json", import.meta.url), "utf8"),
 );
+
 const fixtures = Schema.decodeUnknownSync(fixtureSchema)(manifest).cases;
+
 function bytes(file: string): Uint8Array {
   return Buffer.from(
     readFileSync(new URL(`../fixtures/${file}`, import.meta.url), "utf8").trim(),
     "hex",
   );
 }
+
 const accepted = fixtures.flatMap((fixture) =>
   fixture.expected.tag === "accepted" ? [{ ...fixture, value: fixture.expected.value }] : [],
 );
+
 const rejected = fixtures.filter((fixture) => fixture.expected.tag === "rejected");
 
-function decodeFixture(fixture: (typeof fixtures)[number]): unknown {
+function decodeFixture(fixture: (typeof fixtures)[number]) {
   const raw = bytes(fixture.hexFile);
+
   return fixture.boundary === "json" ? decodeJson(raw) : decodeFrame(raw, fixture.role);
 }
 
@@ -73,5 +79,13 @@ describe("v16 shared exact-byte conformance", () => {
     expect(sameMessage({ ...message, content: "é" }, { ...message, content: "e\u0301" })).toBe(
       false,
     );
+  });
+
+  test("stable key order does not depend on insertion order for keys that collate as equal", () => {
+    const forward = JSON.stringify(stableValue({ é: 1, é: 2, a: 3, B: 4 }));
+    const backward = JSON.stringify(stableValue({ B: 4, a: 3, é: 2, é: 1 }));
+
+    expect(forward).toBe(backward);
+    expect(forward).toBe('{"B":4,"a":3,"e\u0301":2,"\u00e9":1}');
   });
 });

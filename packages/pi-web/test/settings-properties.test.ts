@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import * as gs from "@hegeldev/hegel/generators";
-import { Result } from "effect";
+import { arrays, booleans, floats, sampledFrom, text, tuples } from "@hegeldev/hegel/generators";
+import { Result, Schema } from "effect";
 import { describe, expect, test } from "vitest";
 import { propertySettings, assertHegel } from "../../../test-support/hegel-settings";
 import {
@@ -19,10 +19,10 @@ const ALLOW_ENV = "PI_WEB_FETCH_ALLOW_DOMAINS";
 const DENY_ENV = "PI_WEB_FETCH_DENY_DOMAINS";
 
 const LABELS = ["a", "evil", "Com", "x-y", "1", "xn--p1ai", "Mixed-Case"];
-const entryLabels = gs.arrays(gs.sampledFrom(LABELS), { minSize: 1, maxSize: 4 });
-const entry = gs.tuples(entryLabels, gs.booleans(), gs.sampledFrom(["", " ", "\t "]));
+const entryLabels = arrays(sampledFrom(LABELS), { minSize: 1, maxSize: 4 });
+const entry = tuples(entryLabels, booleans(), sampledFrom(["", " ", "\t "]));
 
-const DEFECTS: readonly (readonly [string, (name: string) => string])[] = [
+const DEFECTS: ReadonlyArray<readonly [string, (name: string) => string]> = [
   ["wildcard", (name) => `*.${name}`],
   ["leading dot", (name) => `.${name}`],
   ["scheme", (name) => `https://${name}`],
@@ -37,20 +37,22 @@ const DEFECTS: readonly (readonly [string, (name: string) => string])[] = [
 
 type Defect = (typeof DEFECTS)[number];
 
-function checkKeysIgnored(keys: string[], base: Record<string, string>): void {
+function checkKeysIgnored(keys: Array<string>, base: Record<string, string>): void {
   const withKeys = {
     ...base,
     [EXA_API_KEY_ENV]: keys[0],
     [PARALLEL_API_KEY_ENV]: keys[1],
     [BRAVE_API_KEY_ENV]: keys[2],
   };
+
   assert.deepStrictEqual(parseSettings(withKeys), parseSettings(base));
 }
 
-function checkNormalized(entries: [string[], boolean, string][]): void {
+function checkNormalized(entries: Array<[Array<string>, boolean, string]>): void {
   const raw = entries
     .map(([labels, dot, pad]) => `${pad}${labels.join(".")}${dot ? "." : ""}${pad}`)
     .join(",");
+
   const expected = [...new Set(entries.map(([labels]) => labels.join(".").toLowerCase()))];
   const parsed = parseSettings({ [ALLOW_ENV]: raw, [DENY_ENV]: raw });
   assert.ok(Result.isSuccess(parsed));
@@ -61,11 +63,12 @@ function checkNormalized(entries: [string[], boolean, string][]): void {
 function failureMessage(envName: string, value: string): string {
   const parsed = parseSettings({ [envName]: value });
   assert.ok(Result.isFailure(parsed), `${value} must be rejected`);
-  assert.ok(parsed.failure instanceof InvalidSetting);
+  assert.ok(Schema.is(InvalidSetting)(parsed.failure));
+
   return parsed.failure.message;
 }
 
-function checkMalformed(labels: string[], defect: Defect, neighbour: string, envName: string) {
+function checkMalformed(labels: Array<string>, defect: Defect, neighbour: string, envName: string) {
   const bad = defect[1](labels.join("."));
   const message = failureMessage(envName, `${neighbour}, ${bad}`);
   assert.ok(message.includes(envName));
@@ -75,6 +78,7 @@ function checkMalformed(labels: string[], defect: Defect, neighbour: string, env
 function checkNearest(value: number): void {
   const { min, max } = FETCH_TIMEOUT_SECONDS;
   const clamped = clampInteger(value, FETCH_TIMEOUT_SECONDS);
+
   if (value <= min) {
     assert.equal(clamped, min);
   } else if (value >= max) {
@@ -100,15 +104,15 @@ describe("parseSettings properties", () => {
   test("API keys never influence the parsed settings", () => {
     assertHegel(settings, (tc) => {
       checkKeysIgnored(
-        tc.draw(gs.arrays(gs.text({ maxSize: 24 }), { minSize: 3, maxSize: 3 }), "keys"),
-        tc.draw(gs.sampledFrom([{}, { [PROVIDERS_ENV]: "parallel, exa" }]), "base"),
+        tc.draw(arrays(text({ maxSize: 24 }), { minSize: 3, maxSize: 3 }), "keys"),
+        tc.draw(sampledFrom([{}, { [PROVIDERS_ENV]: "parallel, exa" }]), "base"),
       );
     });
   });
 
   test("domain entries normalize to lowercase names without a trailing dot", () => {
     assertHegel(settings, (tc) => {
-      checkNormalized(tc.draw(gs.arrays(entry, { maxSize: 5 }), "entries"));
+      checkNormalized(tc.draw(arrays(entry, { maxSize: 5 }), "entries"));
     });
   });
 
@@ -116,9 +120,9 @@ describe("parseSettings properties", () => {
     assertHegel(settings, (tc) => {
       checkMalformed(
         tc.draw(entryLabels, "labels"),
-        tc.draw(gs.sampledFrom(DEFECTS), "defect"),
+        tc.draw(sampledFrom(DEFECTS), "defect"),
         tc.draw(entryLabels, "neighbour").join("."),
-        tc.draw(gs.sampledFrom([ALLOW_ENV, DENY_ENV]), "env"),
+        tc.draw(sampledFrom([ALLOW_ENV, DENY_ENV]), "env"),
       );
     });
   });
@@ -129,8 +133,8 @@ describe("clampInteger properties", () => {
   test("stays in bounds, is idempotent and monotonic", () => {
     assertHegel(settings, (tc) => {
       checkClamp(
-        tc.draw(gs.floats({ minValue: -5, maxValue: 130 }), "a"),
-        tc.draw(gs.floats({ minValue: -1e6, maxValue: 1e6 }), "b"),
+        tc.draw(floats({ minValue: -5, maxValue: 130 }), "a"),
+        tc.draw(floats({ minValue: -1e6, maxValue: 1e6 }), "b"),
       );
     });
   });

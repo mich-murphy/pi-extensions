@@ -6,11 +6,11 @@ import { pathsReadByCommand } from "../shell-reads";
 
 const cwd = "/repo";
 
-function reads(command: string): readonly string[] {
+function reads(command: string): ReadonlyArray<string> {
   return pathsReadByCommand(command, cwd).toSorted();
 }
 
-function paths(...names: string[]): readonly string[] {
+function paths(...names: Array<string>): ReadonlyArray<string> {
   return names.map((name) => resolve(cwd, name)).toSorted();
 }
 
@@ -99,6 +99,7 @@ describe("brace expansion", () => {
       { length: 20 },
       (_, index) => `${String.fromCodePoint(97 + index)}x{1..256}`,
     ).join(" ");
+
     const found = reads(`cat ${words}`);
     assert.equal(found.length, 16 * 256);
     assert.ok(found.includes(resolve(cwd, "px256")));

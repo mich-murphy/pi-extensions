@@ -1,4 +1,5 @@
-import { absurd } from "effect/Function";
+import { Match } from "effect";
+import type { Types } from "effect";
 import { writeRedirectedDiagnostic } from "../diagnostic-output";
 import type {
   SdkQueryError,
@@ -34,7 +35,7 @@ export type SdkFailureDiagnostic = {
   readonly streamInterruption?: SdkStreamInterruptedError["evidence"];
 };
 
-const TEXT_KINDS: readonly (readonly [kind: SdkFailureKind, pattern: RegExp])[] = [
+const TEXT_KINDS: ReadonlyArray<readonly [kind: SdkFailureKind, pattern: RegExp]> = [
   [
     "usage-limit",
     /(?:credits_required|extra usage|individual spend limit|out of (?:extra )?usage|usage limit)/iu,
@@ -56,6 +57,7 @@ function queryFailureKind({ cause, reason }: SdkQueryError): SdkFailureKind {
   if (reason._tag === "WorkingDirectoryUnavailable") {
     return "provider";
   }
+
   return reason._tag === "Cancelled"
     ? "cancelled"
     : textKind(cause instanceof Error ? cause.message : String(cause));
@@ -84,60 +86,51 @@ function isResultKind(category: string): category is ResultKind {
 
 function resultFailureKind(error: SdkResultError): SdkFailureKind {
   const category = effectiveResultCategory(error.category, error.apiError);
+
   return isResultKind(category) ? category : "provider";
 }
 
-function failureKind(error: SdkTurnFailure): SdkFailureKind {
-  switch (error._tag) {
-    case "SdkInstrumentationError": {
-      return "provider";
-    }
-    case "SdkProviderDefect": {
-      return "defect";
-    }
-    case "SdkInternalContinuationError": {
-      return "internal-continuation";
-    }
-    case "SdkStreamInterruptedError": {
-      return "stream-interrupted";
-    }
-    case "SdkProtocolError": {
-      return "protocol";
-    }
-    case "SdkToolContractError":
-    case "InvalidDeferredCallLimitError": {
-      return "tool-contract";
-    }
-    case "SdkQueryError": {
-      return queryFailureKind(error);
-    }
-    case "SdkResultError": {
-      return resultFailureKind(error);
-    }
-    case "SdkOverageError": {
-      return "usage-limit";
-    }
-    case "SdkMissingResultError": {
-      return "provider";
-    }
-    default: {
-      return absurd(error);
-    }
-  }
-}
+const failureKind = Match.type<SdkTurnFailure>().pipe(
+  Match.withReturnType<SdkFailureKind>(),
+  Match.tagsExhaustive({
+    SdkInstrumentationError: () => "provider",
+    SdkProviderDefect: () => "defect",
+    SdkInternalContinuationError: () => "internal-continuation",
+    SdkStreamInterruptedError: () => "stream-interrupted",
+    SdkProtocolError: () => "protocol",
+    SdkToolContractError: () => "tool-contract",
+    InvalidDeferredCallLimitError: () => "tool-contract",
+    SdkQueryError: queryFailureKind,
+    SdkResultError: resultFailureKind,
+    SdkOverageError: () => "usage-limit",
+    SdkMissingResultError: () => "provider",
+  }),
+);
 
 export function diagnoseSdkRunError(error: SdkTurnFailure): SdkFailureDiagnostic {
-  return {
+  const diagnostic: Types.Mutable<SdkFailureDiagnostic> = {
     schemaVersion: 1,
     kind: failureKind(error),
     errorTag: error._tag,
-    ...(error._tag === "SdkToolContractError" ? { toolContract: error.reason } : {}),
-    ...(error._tag === "SdkQueryError" ? { operation: error.operation } : {}),
-    ...(error._tag === "SdkStreamInterruptedError" ? { streamInterruption: error.evidence } : {}),
-    ...(error._tag === "SdkResultError" && error.terminalReason !== undefined
-      ? { terminalReason: safeTerminalReason(error.terminalReason) }
-      : {}),
   };
+
+  if (error._tag === "SdkToolContractError") {
+    diagnostic.toolContract = error.reason;
+  }
+
+  if (error._tag === "SdkQueryError") {
+    diagnostic.operation = error.operation;
+  }
+
+  if (error._tag === "SdkStreamInterruptedError") {
+    diagnostic.streamInterruption = error.evidence;
+  }
+
+  if (error._tag === "SdkResultError" && error.terminalReason !== undefined) {
+    diagnostic.terminalReason = safeTerminalReason(error.terminalReason);
+  }
+
+  return diagnostic;
 }
 
 export function formatSdkRunError(error: SdkTurnFailure): string {

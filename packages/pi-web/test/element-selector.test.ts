@@ -50,14 +50,11 @@ const SELECTORS = [
 
 const elements = () => [...parseHTML(DOCUMENT).document.querySelectorAll("*")];
 
-describe("compileSelector", () => {
-  test.each(SELECTORS)("matches %s exactly as linkedom does", (selector) => {
-    const matches = compileSelector(selector);
-    expect(elements().map((element) => [element.outerHTML, matches(element)])).toStrictEqual(
-      elements().map((element) => [element.outerHTML, element.matches(selector)]),
-    );
-  });
+function matchingSelectorIndexes(element: Element): Array<number> {
+  return SELECTORS.flatMap((selector, index) => (element.matches(selector) ? [index] : []));
+}
 
+describe("compileSelector", () => {
   test.each(["div > p", "*", ":not(p)", "[class='x']", "[href^='x']", "DIV", ""])(
     "rejects the unsupported selector %j",
     (selector) => {
@@ -69,20 +66,18 @@ describe("compileSelector", () => {
 describe("compileSelectorSet", () => {
   test("reports every matching list once, as linkedom's matches would", () => {
     const match = compileSelectorSet(SELECTORS);
+
     const reportedFor = (element: Element) => {
-      const reported: number[] = [];
+      const reported: Array<number> = [];
       match(element, (index) => {
         reported.push(index);
       });
+
       return [element.outerHTML, reported.toSorted((a, b) => a - b)];
     };
+
     expect(elements().map((element) => reportedFor(element))).toStrictEqual(
-      elements().map((element) => [
-        element.outerHTML,
-        SELECTORS.map((selector, index) => ({ selector, index }))
-          .filter(({ selector }) => element.matches(selector))
-          .map(({ index }) => index),
-      ]),
+      elements().map((element) => [element.outerHTML, matchingSelectorIndexes(element)]),
     );
   });
 });

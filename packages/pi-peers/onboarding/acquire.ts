@@ -1,9 +1,22 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import type { Stats } from "node:fs";
-import * as fs from "node:fs/promises";
+import {
+  access,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { errnoCode } from "../../shared/errno.js";
 import {
   MAX_ARCHIVE,
   MAX_BINARY,
@@ -22,7 +35,8 @@ import {
   wireMismatch,
 } from "./catalog.js";
 import type { GatewayCatalog, GatewayNixPin, GatewayReleasePin } from "./catalog.js";
-import { foreignFolder, linkedFolder, openFolder, Refusal, sharedFolder } from "./refusal.js";
+import { foreignFolder, linkedFolder, openFolder, RefusalError, sharedFolder } from "./refusal.js";
+import { parseJson } from "./schema.js";
 
 export type AcquisitionPlanCommon = Readonly<{
   approved: true;
@@ -30,27 +44,44 @@ export type AcquisitionPlanCommon = Readonly<{
   installRoot: string;
   deadlineMs: number;
   nixExecutable?: string;
-  requiredCapabilities?: readonly string[];
+  requiredCapabilities?: ReadonlyArray<string>;
 }>;
+
 export type AcquisitionPlanNix = AcquisitionPlanCommon &
   Readonly<GatewayNixPin & { method: "nix" }>;
+
 export type AcquisitionPlanNative = AcquisitionPlanCommon &
   Readonly<GatewayReleasePin & { method: "native" }>;
+
 export type AcquisitionPlan = AcquisitionPlanNix | AcquisitionPlanNative;
+
 export type AcquisitionResult = {
   executable: string;
-  ownedPaths: string[];
-  recoveryEffects: string[];
+  ownedPaths: Array<string>;
+  recoveryEffects: Array<string>;
   sourceRevision: string;
   version: string;
 };
+
 export type AcquisitionSeams = {
-  fs: Omit<typeof fs, "realpath"> & { realpath: (filename: string) => Promise<string> };
-  fetch: typeof globalThis.fetch;
-  exec: (file: string, args: string[], signal: AbortSignal) => Promise<string>;
+  fs: {
+    lstat: typeof lstat;
+    mkdir: typeof mkdir;
+    mkdtemp: typeof mkdtemp;
+    open: typeof open;
+    readlink: typeof readlink;
+    realpath: (filename: string) => Promise<string>;
+    rename: typeof rename;
+    rm: typeof rm;
+    symlink: typeof symlink;
+    writeFile: typeof writeFile;
+  };
+  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  exec: (file: string, args: Array<string>, signal: AbortSignal) => Promise<string>;
 };
+
 const production: AcquisitionSeams = {
-  fs,
+  fs: { lstat, mkdir, mkdtemp, open, readlink, realpath, rename, rm, symlink, writeFile },
   fetch: globalThis.fetch,
   exec: async (file, args, signal) =>
     new Promise((resolve, reject) => {
@@ -79,6 +110,7 @@ const production: AcquisitionSeams = {
       );
     }),
 };
+
 export async function discoverNixExecutable(): Promise<string | undefined> {
   const candidates = [
     "/nix/var/nix/profiles/default/bin/nix",
@@ -86,49 +118,60 @@ export async function discoverNixExecutable(): Promise<string | undefined> {
     "/usr/bin/nix",
     "/usr/local/bin/nix",
   ];
+
   const results = await Promise.all(
     candidates.map(async (candidate) => {
       try {
-        await fs.access(candidate, 1);
-        const absolute = await fs.realpath(candidate);
+        await access(candidate, 1);
+        const absolute = await realpath(candidate);
         const version = await production.exec(absolute, ["--version"], AbortSignal.timeout(3000));
+
         return /^nix \([^\n)]+\) \d/u.test(version) ? absolute : undefined;
       } catch {
         return undefined;
       }
     }),
   );
+
   return results.find((result) => result !== undefined);
 }
+
 async function download(
   url: string,
   maximum: number,
   signal: AbortSignal,
-  fetcher: typeof fetch,
+  fetcher: AcquisitionSeams["fetch"],
 ): Promise<Buffer> {
   let current = url;
+
   for (let redirects = 0; redirects <= 3; redirects++) {
     validateDownloadOrigin(current);
     // eslint-disable-next-line no-await-in-loop -- Ordered redirect/stream/ancestor steps cannot run concurrently.
     const response = await fetchOnce(current, signal, fetcher);
+
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       // eslint-disable-next-line no-await-in-loop -- Ordered redirect/stream/ancestor steps cannot run concurrently.
       await response.body?.cancel();
       const location = response.headers.get("location");
+
       if (location === null || location.length === 0) {
         throw new Error("The gateway release page did not redirect to a download");
       }
+
       current = new URL(location, current).href;
       continue;
     }
+
     return readBoundedResponse(response, maximum, signal);
   }
+
   throw new Error("The gateway download redirected too many times");
 }
+
 async function fetchOnce(
   url: string,
   signal: AbortSignal,
-  fetcher: typeof fetch,
+  fetcher: AcquisitionSeams["fetch"],
 ): Promise<Response> {
   try {
     return await fetcher(url, { signal, redirect: "manual", credentials: "omit" });
@@ -137,16 +180,21 @@ async function fetchOnce(
     throw downloadFailed(error);
   }
 }
-function downloadFailed(cause: unknown): Refusal {
-  const refusal = new Refusal(
+
+function downloadFailed(cause: unknown): RefusalError {
+  const refusal = new RefusalError(
     "the gateway download failed",
     "Check your internet connection, then try again",
   );
+
   refusal.cause = cause;
+
   return refusal;
 }
+
 function validateDownloadOrigin(url: string): void {
   const parsed = new URL(url);
+
   if (
     parsed.protocol !== "https:" ||
     parsed.username ||
@@ -161,6 +209,7 @@ function validateDownloadOrigin(url: string): void {
     throw new Error("The gateway download redirected to an untrusted origin");
   }
 }
+
 async function readBoundedResponse(
   response: Response,
   maximum: number,
@@ -170,57 +219,73 @@ async function readBoundedResponse(
     await response.body?.cancel();
     throw downloadFailed(undefined);
   }
+
   const reader = response.body.getReader();
-  const parts: Uint8Array[] = [];
+  const parts: Array<Uint8Array> = [];
   let size = 0;
+
   try {
     for (;;) {
       signal.throwIfAborted();
       // eslint-disable-next-line no-await-in-loop -- Ordered redirect/stream/ancestor steps cannot run concurrently.
       const item = await reader.read();
+
       if (item.done) {
         break;
       }
+
       size += item.value.length;
+
       if (size > maximum) {
         throw new Error("The gateway download is larger than expected");
       }
+
       parts.push(item.value);
     }
   } finally {
     await reader.cancel();
   }
+
   return Buffer.concat(parts);
 }
+
 async function privateRoot(root: string, io: AcquisitionSeams["fs"]): Promise<void> {
   if (!path.isAbsolute(root) || path.normalize(root) !== root || root === path.parse(root).root) {
     throw new Error("The gateway install folder must be a private absolute path");
   }
+
   let current = path.parse(root).root;
+
   for (const component of root.slice(current.length).split(path.sep)) {
     current = path.join(current, component);
     // eslint-disable-next-line no-await-in-loop -- Validate ancestors in path order before descending.
     await ensureSafeAncestor(current, io);
   }
+
   const stat = await io.lstat(root);
+
   if (stat.uid !== process.getuid?.()) {
     throw foreignFolder(root);
   }
+
   if ((stat.mode & 0o077) !== 0) {
     throw openFolder(root);
   }
 }
+
 async function ensureSafeAncestor(current: string, io: AcquisitionSeams["fs"]): Promise<void> {
   try {
     const stat = await io.lstat(current);
     validateAncestorStat(current, stat);
   } catch (error) {
-    if (errorCode(error) !== "ENOENT") {
+    if (errnoCode(error) !== "ENOENT") {
       throw error;
     }
+
     await io.mkdir(current, { mode: 0o700 });
   }
 }
+
 async function boundedOwnedFile(
   filename: string,
   maximum: number,
@@ -230,16 +295,21 @@ async function boundedOwnedFile(
     filename,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
+
   try {
     const stat = await handle.stat();
+
     if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > maximum) {
       throw new Error("An installed gateway file is not a private regular file");
     }
+
     const buffer = Buffer.alloc(stat.size + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+
     if (bytesRead !== stat.size) {
       throw new Error("An installed gateway file changed while it was checked");
     }
+
     return buffer.subarray(0, bytesRead);
   } finally {
     await handle.close();
@@ -261,30 +331,39 @@ export async function acquireGateway(
     ...approvedPlan,
     requiredCapabilities: Object.freeze([...(approvedPlan.requiredCapabilities ?? [])]),
   });
+
   const io = { ...production, ...options.seams };
   const catalog = options.catalog ?? gatewayCatalog;
   validateAcquisitionPlan(plan, catalog);
   const signal = acquisitionSignal(plan, options.signal);
   options.onProgress?.("Preparing private gateway installation");
   await privateRoot(plan.installRoot, io.fs);
+
   if (plan.method === "native" && (await entryExists(nativeDestination(plan), io.fs))) {
     options.onProgress?.("Reauthenticating existing pinned native gateway");
+
     return reuseNative(plan, io, signal);
   }
+
   const installation = await prepareAttempt(plan, io.fs);
+
   try {
     signal.throwIfAborted();
+
     const executable =
       plan.method === "nix"
         ? await acquireNix(plan, installation.installDirectory, io, signal, options.onProgress)
         : await acquireNative(plan, installation.installDirectory, io, signal, options.onProgress);
+
     signal.throwIfAborted();
     await probeGateway(executable, plan, io, signal);
+
     return await publishInstallation(plan, installation, executable, io, signal);
   } catch (error) {
     if (!installation.retained) {
       await io.fs.rm(installation.installDirectory, { recursive: true, force: true });
     }
+
     throw error;
   }
 }
@@ -292,9 +371,11 @@ export async function acquireGateway(
 function validateAcquisitionPlan(plan: AcquisitionPlan, catalog: GatewayCatalog): void {
   validatePin(plan);
   const trusted = plan.method === "nix" ? catalog.nix : catalog.native;
+
   if (!plan.approved || !trusted || plan.target !== gatewayTarget()) {
     throw new Error("Acquisition plan does not match trusted catalog/host");
   }
+
   if (
     trusted.sourceRevision !== plan.sourceRevision ||
     trusted.version !== plan.version ||
@@ -303,10 +384,12 @@ function validateAcquisitionPlan(plan: AcquisitionPlan, catalog: GatewayCatalog)
     throw new Error("Acquisition plan does not match trusted catalog/host");
   }
 }
+
 function matchesContentPin(plan: AcquisitionPlan, catalog: GatewayCatalog): boolean {
   if (plan.method === "native") {
     return catalog.native?.manifestSha256 === plan.manifestSha256;
   }
+
   return typeof plan.narHash === "string" && catalog.nix?.narHash === plan.narHash;
 }
 
@@ -318,11 +401,14 @@ function acquisitionSignal(plan: AcquisitionPlan, externalSignal?: AbortSignal):
   ) {
     throw new Error("Invalid acquisition deadline");
   }
+
   const signal = AbortSignal.any([
     AbortSignal.timeout(plan.deadlineMs - Date.now()),
     ...(externalSignal ? [externalSignal] : []),
   ]);
+
   signal.throwIfAborted();
+
   return signal;
 }
 
@@ -330,27 +416,35 @@ type Installation = {
   installDirectory: string;
   retained: boolean;
 };
+
 function nativeDestination(plan: AcquisitionPlanNative): string {
   return path.join(plan.installRoot, `${plan.version}-${plan.sourceRevision}-native`);
 }
+
 function nativeAttemptPrefix(plan: AcquisitionPlanNative): string {
   return `.gateway-${plan.version}-${plan.sourceRevision}-native-`;
 }
+
 function isNativeAttemptName(plan: AcquisitionPlanNative, name: string): boolean {
   const prefix = nativeAttemptPrefix(plan);
+
   return name.startsWith(prefix) && /^[A-Za-z0-9]{6}$/u.test(name.slice(prefix.length));
 }
+
 async function entryExists(filename: string, io: AcquisitionSeams["fs"]): Promise<boolean> {
   try {
     await io.lstat(filename);
+
     return true;
   } catch (error) {
-    if (errorCode(error) === "ENOENT") {
+    if (errnoCode(error) === "ENOENT") {
       return false;
     }
+
     throw error;
   }
 }
+
 async function prepareAttempt(
   plan: AcquisitionPlan,
   io: AcquisitionSeams["fs"],
@@ -359,9 +453,12 @@ async function prepareAttempt(
     plan.method === "nix"
       ? `${plan.version}-${plan.sourceRevision}-nix-`
       : nativeAttemptPrefix(plan);
+
   const installDirectory = await io.mkdtemp(path.join(plan.installRoot, prefix));
+
   return { installDirectory, retained: false };
 }
+
 function validatePrivateDirectory(stat: Stats): void {
   if (
     !stat.isDirectory() ||
@@ -372,29 +469,43 @@ function validatePrivateDirectory(stat: Stats): void {
     throw new Error("Unsafe existing installation");
   }
 }
+
 async function installedPayload(
   plan: AcquisitionPlanNative,
   destination: string,
   io: AcquisitionSeams["fs"],
 ): Promise<string> {
   const stat = await io.lstat(destination);
+
   if (!stat.isSymbolicLink()) {
     validatePrivateDirectory(stat);
+
     return destination;
   }
+
   const target = await io.readlink(destination);
+
   if (!isNativeAttemptName(plan, target)) {
     throw new Error("Unsafe existing installation");
   }
+
   const payload = path.join(plan.installRoot, target);
-  const payloadStat = await io.lstat(payload).catch((error: unknown) => {
+
+  let payloadStat: Stats;
+
+  try {
+    payloadStat = await io.lstat(payload);
+  } catch (error) {
     throw new Error("Unsafe existing installation: its gateway files are missing", {
       cause: error,
     });
-  });
+  }
+
   validatePrivateDirectory(payloadStat);
+
   return payload;
 }
+
 async function verifyCompletionMarker(
   plan: AcquisitionPlanNative,
   payload: string,
@@ -402,17 +513,21 @@ async function verifyCompletionMarker(
   io: AcquisitionSeams["fs"],
 ): Promise<void> {
   const markerBytes = await boundedOwnedFile(path.join(payload, "installed.json"), 16_384, io);
-  const marker = jsonObject(JSON.parse(markerBytes.toString("utf8")));
+  const marker = jsonObject(parseJson(markerBytes));
+
   if (marker.sourceRevision !== plan.sourceRevision || marker.version !== plan.version) {
     throw new Error("The installed gateway does not match its record; it was kept");
   }
+
   if (typeof marker.executable !== "string") {
     throw new TypeError("Invalid completion marker");
   }
+
   if (marker.executable !== executable) {
     throw new Error("The recorded gateway path does not match; it was not run");
   }
 }
+
 async function reuseNative(
   plan: AcquisitionPlanNative,
   io: AcquisitionSeams,
@@ -422,6 +537,7 @@ async function reuseNative(
   const payload = await installedPayload(plan, destination, io.fs);
   const executable = path.join(payload, "pi-gateway");
   await verifyCompletionMarker(plan, payload, executable, io.fs);
+
   const { record } = verifyManifest(
     await boundedOwnedFile(path.join(payload, "manifest.json"), 65_536, io.fs),
     {
@@ -431,12 +547,16 @@ async function reuseNative(
     },
     plan.target,
   );
+
   const binary = await boundedOwnedFile(executable, MAX_BINARY, io.fs);
+
   if (binary.length !== record.binarySize || sha256(binary) !== record.binarySha256) {
     throw new Error("Existing binary integrity mismatch");
   }
+
   signal.throwIfAborted();
   await probeGateway(executable, plan, io, signal);
+
   return completedAcquisition(
     plan,
     executable,
@@ -478,11 +598,14 @@ async function acquireNix(
     signal,
   );
   const executable = await io.fs.realpath(path.join(link, "bin/pi-gateway"));
+
   if (!executable.startsWith("/nix/store/") || !executable.endsWith("/bin/pi-gateway")) {
     throw new Error("Nix built the gateway at an unexpected path");
   }
+
   return executable;
 }
+
 async function acquireNative(
   plan: AcquisitionPlanNative,
   installDirectory: string,
@@ -493,6 +616,7 @@ async function acquireNative(
   const origin = `https://github.com/mich-murphy/pi-extensions/releases/download/${gatewayReleaseTag(plan.version)}/`;
   onProgress?.("Downloading and authenticating pinned native gateway");
   const bytes = await download(`${origin}manifest.json`, 65_536, signal, io.fetch);
+
   const { record } = verifyManifest(
     bytes,
     {
@@ -502,6 +626,7 @@ async function acquireNative(
     },
     plan.target,
   );
+
   const executable = path.join(installDirectory, "pi-gateway");
   const archive = await download(`${origin}${record.file}`, MAX_ARCHIVE, signal, io.fetch);
   const binary = verifyArtifact(archive, record);
@@ -510,6 +635,7 @@ async function acquireNative(
     flag: "wx",
     mode: 0o400,
   });
+
   return executable;
 }
 
@@ -519,17 +645,17 @@ async function probeGateway(
   io: AcquisitionSeams,
   signal: AbortSignal,
 ): Promise<void> {
-  const version = jsonObject(
-    JSON.parse(await io.exec(executable, ["--version", "--json"], signal)),
-  );
+  const version = jsonObject(parseJson(await io.exec(executable, ["--version", "--json"], signal)));
   const capabilities = version.capabilities;
   const wires = version.wireVersions;
+
   if (
     version.name === "pi-gateway" &&
     !(Array.isArray(wires) && wires.includes(GATEWAY_WIRE_VERSION))
   ) {
     throw new Error(`The gateway program is too old: ${wireMismatch("The", plan.version, wires)}`);
   }
+
   if (
     version.name !== "pi-gateway" ||
     version.version !== plan.version ||
@@ -542,18 +668,17 @@ async function probeGateway(
   }
 }
 
-function errorCode(error: unknown): unknown {
-  return error instanceof Error && "code" in error ? error.code : undefined;
-}
-
 function validateAncestorStat(folder: string, stat: Stats): void {
   const uid = process.getuid?.();
+
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw linkedFolder(folder);
   }
+
   if (stat.uid !== 0 && stat.uid !== uid) {
     throw foreignFolder(folder);
   }
+
   if ((stat.mode & 0o022) !== 0 && !(stat.uid === 0 && (stat.mode & 0o1000) !== 0)) {
     throw sharedFolder(folder);
   }
@@ -577,6 +702,7 @@ function trustedNixExecutable(nix: string | undefined): string {
   ) {
     throw new Error("No trusted Nix install was found");
   }
+
   return nix;
 }
 
@@ -598,13 +724,17 @@ async function publishInstallation(
     }),
     { flag: "wx", mode: 0o400 },
   );
+
   if (plan.method === "nix") {
     return completedAcquisition(plan, executable, [installDirectory]);
   }
+
   const name = path.basename(installDirectory);
+
   if (!isNativeAttemptName(plan, name)) {
     throw new Error("Unexpected gateway staging folder name");
   }
+
   await Promise.all(
     [executable, path.join(installDirectory, "manifest.json"), marker].map(async (file) =>
       syncPath(file, "file", io.fs),
@@ -613,12 +743,14 @@ async function publishInstallation(
   await syncPath(installDirectory, "directory", io.fs);
   signal.throwIfAborted();
   const destination = nativeDestination(plan);
+
   try {
     await io.fs.symlink(name, destination);
     installation.retained = true;
   } catch (error) {
     return publicationCollision(plan, installation, error, io, signal);
   }
+
   try {
     await syncPath(plan.installRoot, "directory", io.fs);
   } catch (error) {
@@ -626,6 +758,7 @@ async function publishInstallation(
       cause: error,
     });
   }
+
   return completedAcquisition(plan, executable, [destination, installDirectory]);
 }
 
@@ -638,13 +771,17 @@ async function syncPath(
     filename,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
+
   try {
     const stat = await handle.stat();
+
     const expected =
       kind === "file" ? stat.isFile() : stat.isDirectory() && (stat.mode & 0o077) === 0;
+
     if (!expected || stat.uid !== process.getuid?.()) {
       throw new Error(`Unexpected staged ${kind} type or ownership`);
     }
+
     await handle.sync();
   } finally {
     await handle.close();
@@ -659,54 +796,65 @@ async function isOwnLink(
   if (!(await entryExists(destination, io))) {
     return false;
   }
+
   const stat = await io.lstat(destination);
+
   return stat.isSymbolicLink() && (await io.readlink(destination)) === name;
 }
 
 async function publicationCollision(
   plan: AcquisitionPlanNative,
   installation: Installation,
-  error: unknown,
+  cause: unknown,
   io: AcquisitionSeams,
   signal: AbortSignal,
 ): Promise<AcquisitionResult> {
   const destination = nativeDestination(plan);
   let own: boolean;
+
   try {
     own = await isOwnLink(destination, path.basename(installation.installDirectory), io.fs);
-  } catch (inspection) {
+  } catch (error) {
     installation.retained = true;
     throw new AggregateError(
-      [error, inspection],
+      [cause, error],
       "The gateway install could not be confirmed; it was kept",
       {
-        cause: inspection,
+        cause: error,
       },
     );
   }
+
   if (own) {
     installation.retained = true;
     throw new Error("The gateway install could not be confirmed; it was kept for reuse", {
-      cause: error,
+      cause,
     });
   }
-  if (errorCode(error) !== "EEXIST") {
-    throw error;
+
+  if (errnoCode(cause) !== "EEXIST") {
+    throw cause;
   }
+
   let winner: AcquisitionResult;
+
   try {
     winner = await reuseNative(plan, io, signal);
-  } catch (cause) {
-    throw new Error("Another gateway install has the same name; nothing was replaced", { cause });
+  } catch (reuseError) {
+    throw new Error("Another gateway install has the same name; nothing was replaced", {
+      cause: reuseError,
+    });
   }
+
   await io.fs.rm(installation.installDirectory, { recursive: true, force: true });
+
   return winner;
 }
 
 function completedAcquisition(
   plan: AcquisitionPlan,
   executable: string,
-  ownedPaths: string[],
+  ownedPaths: Array<string>,
 ): AcquisitionResult {
   return {
     executable,

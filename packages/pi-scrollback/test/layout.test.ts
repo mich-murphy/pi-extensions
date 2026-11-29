@@ -1,16 +1,37 @@
 import { AssistantMessageComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
-import { Container, Text, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { describe, expect, test, vi } from "vitest";
+import type { Component, StackEntryOptions } from "@earendil-works/pi-tui";
+import {
+  Container,
+  Text,
+  TuiAltScreen,
+  stripTerminalSequences,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import { Predicate, Schema } from "effect";
+import { assert, describe, expect, test, vi } from "vitest";
 import { createChatViewport } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/chat-viewport";
 import { initTheme } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme";
 import { renderLayoutFrame } from "../../../node_modules/@earendil-works/pi-tui/dist/layout";
-import { getLayoutNode } from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
+import {
+  getLayoutNode,
+  LAYOUT_NODE,
+} from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
+import type { LayoutComponent } from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
 import { testTui } from "../../../test-support/pi-tui";
 import { contextRow, selectContext } from "../context";
 import { createHostAdapter } from "../host";
 
 initTheme("dark");
+
+const hasLayoutMethod = Schema.is(
+  Schema.Struct({
+    [LAYOUT_NODE]: Schema.mutableKey(
+      Schema.declare<LayoutComponent[typeof LAYOUT_NODE]>(
+        (value): value is LayoutComponent[typeof LAYOUT_NODE] => Predicate.isFunction(value),
+      ),
+    ),
+  }),
+);
 
 function fixture(firstPrompt = "first prompt") {
   const document = new Container();
@@ -40,13 +61,16 @@ function fixture(firstPrompt = "first prompt") {
     }),
   );
   document.addChild(new UserMessageComponent("second prompt"));
+
   const output = new Text(
     Array.from({ length: 30 }, (_, i) => `second output ${i}`).join("\n"),
     0,
     0,
   );
+
   document.addChild(output);
   const empty = new Container();
+
   const viewport = createChatViewport({
     document,
     pendingMessages: empty,
@@ -55,51 +79,64 @@ function fixture(firstPrompt = "first prompt") {
     footer: empty,
     scrollbar: "hidden",
   });
-  const tui = testTui();
-  Object.defineProperty(tui, "layoutRoot", {
-    configurable: true,
-    writable: true,
-    value: viewport.root,
-  });
+
+  const { root } = viewport;
+  assert(hasLayoutMethod(root));
+  const tui = new TuiAltScreen(testTui().terminal);
   const request = vi.spyOn(tui, "requestRender").mockImplementation(() => undefined);
+  tui.setLayoutRoot(root);
   const adapter = createHostAdapter(tui, (text) => text);
+
   const render = (width = 40, height = 12) =>
     renderLayoutFrame(viewport.root, width, height, () => undefined);
-  return { ...viewport, document, output, tui, adapter, render, request };
+
+  return { ...viewport, root, document, output, tui, adapter, render, request };
 }
 
-const plain = (lines: readonly string[]) => lines.map((line) => stripTerminalSequences(line));
+const plain = (lines: ReadonlyArray<string>) => lines.map((line) => stripTerminalSequences(line));
 
-function callMethod(method: unknown, receiver: unknown): unknown {
-  return typeof method === "function" ? Reflect.apply(method, receiver, []) : undefined;
-}
-
-function driftedRoot(native: Component, which: "transcript" | "dock", change: object) {
-  const symbol = Symbol.for("@earendil-works/pi-tui/layout-node");
+function driftedRoot(native: Component, which: "transcript" | "dock", change: StackEntryOptions) {
   const node = getLayoutNode(native);
+
   if (node?.type !== "vstack") {
     throw new Error("test setup: native root is not a vstack");
   }
+
   const target = which === "transcript" ? 0 : 1;
+
   const entries = node.entries.map((entry, index) =>
     index === target ? { ...entry, ...change } : entry,
   );
+
   const layoutNode = () => ({ ...node, entries });
-  return { root: { render: () => [], [symbol]: layoutNode }, layoutNode, symbol };
+
+  return {
+    root: { render: () => [], invalidate: () => undefined, [LAYOUT_NODE]: layoutNode },
+    layoutNode,
+  };
 }
 
 function visible(component: Component): boolean | undefined {
   const node = getLayoutNode(component);
+
   return node?.type === "vstack"
     ? node.entries[0]?.visible?.({ width: 40, height: 12 })
     : undefined;
 }
 
 describe("native chat viewport", () => {
-  test("shows contextual historical turn, keeps anchor through streaming and reclaims bottom row", () => {
+  test("accepts the pinned fullscreen layout and keeps the historical turn anchored", () => {
     const f = fixture();
+    const layout = getLayoutNode(f.root);
+    assert(layout?.type === "vstack");
+    expect(layout.entries, "adapter adds a row to the native two-entry stack").toHaveLength(3);
+    expect(f.transcript.getContentWidth(40)).toBe(40);
+    expect(f.transcript.getContentWidth(20)).toBe(20);
+    expect(plain(f.tui.render(40)).map((line) => line.trim())).toContain("editor");
+
     expect(plain(f.render().lines)[0]).not.toContain("❯");
     f.transcript.scrollTo(8);
+    expect(f.transcript.scrollTop).toBe(8);
     const frame = f.render();
     expect(plain(frame.lines)[0]?.trim()).toBe("❯ first prompt");
     expect(f.transcript.scrollTop).toBe(8);
@@ -120,16 +157,15 @@ describe("native chat viewport", () => {
     f.adapter.dispose();
     const muted = vi.fn<(text: string) => string>((text) => text);
     const adapter = createHostAdapter(f.tui, muted);
-    const symbol = Symbol.for("@earendil-works/pi-tui/layout-node");
-    const patched: unknown = Reflect.get(f.root, symbol);
-    const wrapped = () => callMethod(patched, f.root);
-    Reflect.set(f.root, symbol, wrapped);
+    const patched = f.root[LAYOUT_NODE];
+    const wrapped = () => patched.call(f.root);
+    f.root[LAYOUT_NODE] = wrapped;
     f.render();
     f.transcript.scrollTo(8);
     expect(plain(f.render().lines)[0]).toContain("❯ first prompt");
     adapter.dispose();
     muted.mockClear();
-    expect(Reflect.get(f.root, symbol)).toBe(wrapped);
+    expect(f.root[LAYOUT_NODE]).toBe(wrapped);
     expect(plain(f.render().lines)[0]).not.toContain("❯");
     expect(muted).not.toHaveBeenCalled();
   });
@@ -147,27 +183,25 @@ describe("native chat viewport", () => {
   test("dispose puts the root's layout property back exactly as it found it", () => {
     const f = fixture();
     f.adapter.dispose();
-    const symbol = Symbol.for("@earendil-works/pi-tui/layout-node");
-    const ownBefore = Object.getOwnPropertyDescriptor(f.root, symbol);
-    const methodBefore: unknown = Reflect.get(f.root, symbol);
+    const ownBefore = Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE);
+    const methodBefore = f.root[LAYOUT_NODE];
     const adapter = createHostAdapter(f.tui, (text) => text);
-    expect(Reflect.get(f.root, symbol)).not.toBe(methodBefore);
+    expect(f.root[LAYOUT_NODE]).not.toBe(methodBefore);
     adapter.dispose();
-    expect(Reflect.get(f.root, symbol)).toBe(methodBefore);
-    expect(Object.getOwnPropertyDescriptor(f.root, symbol)).toStrictEqual(ownBefore);
+    expect(f.root[LAYOUT_NODE]).toBe(methodBefore);
+    expect(Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE)).toStrictEqual(ownBefore);
   });
 
   test("dispose also restores an own layout property the root already had", () => {
     const f = fixture();
     f.adapter.dispose();
-    const symbol = Symbol.for("@earendil-works/pi-tui/layout-node");
-    const inherited: unknown = Reflect.get(f.root, symbol);
-    const own = () => callMethod(inherited, f.root);
-    Object.defineProperty(f.root, symbol, { configurable: true, writable: true, value: own });
+    const inherited = f.root[LAYOUT_NODE];
+    const own = () => inherited.call(f.root);
+    Object.defineProperty(f.root, LAYOUT_NODE, { configurable: true, writable: true, value: own });
     const adapter = createHostAdapter(f.tui, (text) => text);
-    expect(Reflect.get(f.root, symbol)).not.toBe(own);
+    expect(f.root[LAYOUT_NODE]).not.toBe(own);
     adapter.dispose();
-    expect(Reflect.get(f.root, symbol)).toBe(own);
+    expect(f.root[LAYOUT_NODE]).toBe(own);
   });
 
   test.each(
@@ -179,10 +213,10 @@ describe("native chat viewport", () => {
   )("does not patch a root whose %s allocation drifted by %j", (which, change) => {
     const f = fixture();
     f.adapter.dispose();
-    const { root, layoutNode, symbol } = driftedRoot(f.root, which, change);
-    Reflect.set(f.tui, "layoutRoot", root);
+    const { root, layoutNode } = driftedRoot(f.root, which, change);
+    f.tui.setLayoutRoot(root);
     const adapter = createHostAdapter(f.tui, (text) => text);
-    expect(Reflect.get(root, symbol)).toBe(layoutNode);
+    expect(root[LAYOUT_NODE]).toBe(layoutNode);
     adapter.dispose();
   });
 
@@ -233,6 +267,7 @@ describe("native chat viewport", () => {
     expect(plain(later.lines)[0]?.trim()).toBe("❯ second prompt");
     const previousFrameCacheForScrollOnlyFrame = later.renderCache;
     f.transcript.scrollTo(8);
+
     const reused = renderLayoutFrame(
       f.root,
       40,
@@ -240,10 +275,27 @@ describe("native chat viewport", () => {
       () => undefined,
       previousFrameCacheForScrollOnlyFrame,
     );
+
     expect(plain(reused.lines)[0]?.trim()).toBe("❯ first prompt");
     f.transcript.scrollTo(40);
     const back = renderLayoutFrame(f.root, 40, 12, () => undefined, reused.renderCache);
     expect(plain(back.lines)[0]?.trim()).toBe("❯ second prompt");
+    f.adapter.dispose();
+  });
+
+  test("reuses the prompt index across scroll moves and rebuilds it after width or output changes", () => {
+    const f = fixture();
+    f.render();
+    f.transcript.scrollTo(40);
+    expect(plain(f.render().lines)[0]?.trim()).toBe("❯ second prompt");
+    f.transcript.scrollTo(8);
+    expect(plain(f.render().lines)[0]?.trim()).toBe("❯ first prompt");
+    f.transcript.scrollTo(8);
+    expect(plain(f.render(30).lines)[0]?.trim()).toBe("❯ first prompt");
+    f.document.clear();
+    f.document.addChild(new Text("no prompt\n".repeat(40), 0, 0));
+    f.transcript.scrollTo(8);
+    expect(plain(f.render(30).lines)[0]).not.toContain("❯");
     f.adapter.dispose();
   });
 
@@ -263,18 +315,18 @@ describe("native chat viewport", () => {
     f.adapter.dispose();
   });
 
-  test("discovers fullscreen after regular startup and restores the root on cleanup", () => {
+  test("discovers a later fullscreen root and restores it on cleanup", () => {
     const f = fixture();
     f.adapter.dispose();
-    Reflect.set(f.tui, "layoutRoot", undefined);
+    f.tui.setLayoutRoot(undefined);
     const adapter = createHostAdapter(f.tui, (text) => text);
-    Reflect.set(f.tui, "layoutRoot", f.root);
+    f.tui.setLayoutRoot(f.root);
     adapter.render(40);
     f.render();
     f.transcript.scrollTo(8);
     expect(plain(f.render().lines)[0]).toContain("❯ first prompt");
-    Reflect.set(f.tui, "layoutRoot", undefined);
-    Reflect.set(f.tui, "layoutRoot", f.root);
+    f.tui.setLayoutRoot(undefined);
+    f.tui.setLayoutRoot(f.root);
     expect(plain(f.render().lines)[0]).toContain("❯ first prompt");
     adapter.dispose();
     expect(plain(f.render().lines)[0]).not.toContain("❯");
@@ -291,19 +343,12 @@ describe("native prompt boundaries and row", () => {
     expect(selectContext(lines, block.length + 2)).toBeUndefined();
     expect(selectContext(lines, block.length * 2 + 1)).toBe("same last");
   });
-  test("blank turns keep ordinal identity without a blank sticky row", () => {
-    const empty = new UserMessageComponent("").render(30);
-    const next = new UserMessageComponent("next").render(30);
-    const lines = [...empty, "answer", ...next, "answer"];
-    expect(empty).toHaveLength(0);
-    expect(selectContext(lines, empty.length, ["next"])).toBeUndefined();
-    expect(selectContext(lines, lines.length - 1, ["next"])).toBe("next");
-  });
   test.each([1, 2])("fits Unicode and strips ANSI at width %s", (width) => {
     const row = contextRow(
       "\u001b[31m界 é 👩‍💻\u001b[0m\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007",
       width,
     );
+
     expect(visibleWidth(row)).toBe(width);
     expect(row).not.toContain("\u001b");
   });

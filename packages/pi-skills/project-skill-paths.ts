@@ -8,7 +8,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 
-function supplementalSkillDirectories(cwd: string): readonly string[] {
+function supplementalSkillDirectories(cwd: string): ReadonlyArray<string> {
   return directoriesThroughGitRoot(cwd).flatMap((directory) => [
     ...(directory === cwd ? [] : [join(directory, CONFIG_DIR_NAME, "skills")]),
     join(directory, ".claude", "skills"),
@@ -24,7 +24,7 @@ type NativeSkillReservations = {
 function skillNamesAtPaths(
   cwd: string,
   agentDir: string,
-  skillPaths: string[],
+  skillPaths: Array<string>,
 ): ReadonlySet<string> {
   return new Set(
     loadSkills({ cwd, agentDir, skillPaths, includeDefaults: false }).skills.map(
@@ -41,6 +41,7 @@ async function reservedNativeSkillNames(
   await settingsManager.reload();
   const packageManager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
   const resolved = await packageManager.resolve(async () => "skip");
+
   return {
     collisionWinnerNames: skillNamesAtPaths(
       cwd,
@@ -59,8 +60,9 @@ export async function discoverProjectSkillPaths(
   cwd: string,
   agentDir = getAgentDir(),
   loadedNativeNames: ReadonlySet<string> = new Set(),
-): Promise<readonly string[]> {
+): Promise<ReadonlyArray<string>> {
   const roots = supplementalSkillDirectories(cwd).filter((path) => existsSync(path));
+
   if (roots.length === 0) {
     return [];
   }
@@ -71,12 +73,15 @@ export async function discoverProjectSkillPaths(
     skillPaths: roots,
     includeDefaults: false,
   });
+
   const reservations = await reservedNativeSkillNames(cwd, agentDir);
+
   const nativeNames = new Set([
     ...reservations.collisionWinnerNames,
     ...reservations.excludedSkillNames,
     ...loadedNativeNames,
   ]);
+
   const invalidPaths = new Set(
     result.diagnostics.flatMap((diagnostic) =>
       diagnostic.type !== "collision" && diagnostic.path !== undefined && diagnostic.path !== ""
@@ -84,18 +89,22 @@ export async function discoverProjectSkillPaths(
         : [],
     ),
   );
+
   return result.skills
     .filter((skill) => !invalidPaths.has(skill.filePath) && !nativeNames.has(skill.name))
     .map((skill) => skill.filePath);
 }
 
-function directoriesThroughGitRoot(cwd: string): readonly string[] {
-  const directories: string[] = [];
+function directoriesThroughGitRoot(cwd: string): ReadonlyArray<string> {
+  const directories: Array<string> = [];
+
   for (let directory = cwd; ; directory = dirname(directory)) {
     directories.push(directory);
+
     if (existsSync(join(directory, ".git"))) {
       return directories;
     }
+
     if (dirname(directory) === directory) {
       return [cwd];
     }

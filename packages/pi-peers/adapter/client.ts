@@ -1,4 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { Schema } from "effect";
+import type { Types } from "effect";
 import type { Frame, Message, PeerRef } from "../protocol/schema.js";
 import type { Configuration } from "./config.js";
 import { LinkTable } from "./links.js";
@@ -6,7 +8,7 @@ import type { LinkState } from "./links.js";
 import { validateBoundReply } from "./replies.js";
 import { remainingBudget, sendWithRetries } from "./send.js";
 import type { SendOutcome } from "./send.js";
-import { connectTransport, ConnectionFailure, freshId } from "./transport.js";
+import { connectTransport, ConnectionFailureError, freshId } from "./transport.js";
 import type { Connection, LinkFrame, Reply, Request } from "./transport.js";
 import { waitFor } from "./wait.js";
 
@@ -14,17 +16,20 @@ type Descriptor = Extract<
   Extract<Frame, { op: "result"; forOp: "discover" }>["outcome"],
   { tag: "ok" }
 >["value"]["peers"][number];
+
+const validGatewaySnapshot = Schema.is(
+  Schema.Struct({ gatewaySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)) }),
+);
+
 export type EnsureGateway = (
   deadline: number,
   signal: AbortSignal,
-) => Promise<{ gatewaySha256: string }>;
+) => Promise<{ gatewaySha256?: string | number | undefined } | null | undefined>;
+
 export type { LinkState } from "./links.js";
-function outdated(error: unknown): boolean {
-  return (
-    error instanceof ConnectionFailure &&
-    error.possible &&
-    (error.peerClosed || error.code === "protocol_error")
-  );
+
+function outdated(error: ConnectionFailureError): boolean {
+  return error.possible && (error.peerClosed || error.code === "protocol_error");
 }
 
 export type ClientOptions = {
@@ -35,6 +40,7 @@ export type ClientOptions = {
   linkChanged?: () => void;
   ensureGateway?: EnsureGateway;
 };
+
 export class GatewayClient {
   private connection: Connection | undefined;
   private connecting: Promise<Connection> | undefined;
@@ -57,7 +63,7 @@ export class GatewayClient {
       await this.reconnect(this.lifetime.signal);
     }
   }
-  links(): readonly LinkState[] {
+  links(): ReadonlyArray<LinkState> {
     return this.linkTable.list();
   }
   linkDown(machineId: string): boolean {
@@ -65,8 +71,9 @@ export class GatewayClient {
   }
   private link(frame: LinkFrame): void {
     if (frame.rid !== this.registerRid) {
-      throw new ConnectionFailure("protocol_error", false);
+      throw new ConnectionFailureError("protocol_error", false);
     }
+
     if (this.linkTable.apply(frame)) {
       this.options.linkChanged?.();
     }
@@ -93,6 +100,7 @@ export class GatewayClient {
   }
   private validateReply(request: Request, reply: Reply): void {
     validateBoundReply(request, reply, this.options.peer);
+
     if (
       request.op !== "discover" ||
       !request.watch ||
@@ -102,8 +110,10 @@ export class GatewayClient {
     ) {
       return;
     }
+
     this.watch.ready = true;
     this.peers.clear();
+
     for (const descriptor of reply.outcome.value.peers) {
       this.peers.set(JSON.stringify(descriptor.peer), descriptor);
     }
@@ -112,23 +122,32 @@ export class GatewayClient {
     if (this.watch?.rid !== event.rid) {
       return;
     }
+
     if (event.event.tag === "invalidated") {
       this.watch = undefined;
       this.peers.clear();
+
       return;
     }
+
     if (event.event.tag === "remove") {
       this.peers.delete(JSON.stringify(event.event.peer));
+
       return;
     }
+
     const descriptor = event.event.peer;
+
     if (descriptor.scopeIds.some((scope) => this.watch?.scopes.has(scope) !== true)) {
       throw new Error("Roster scope mismatch");
     }
+
     const key = JSON.stringify(descriptor.peer);
+
     if (!this.peers.has(key) && this.peers.size >= 60) {
       throw new Error("Roster bound exceeded");
     }
+
     this.peers.set(key, descriptor);
   }
   private async connect(deadline: number, callerSignal?: AbortSignal): Promise<Connection> {
@@ -136,15 +155,19 @@ export class GatewayClient {
       callerSignal === undefined
         ? this.lifetime.signal
         : AbortSignal.any([callerSignal, this.lifetime.signal]);
+
     if (this.closed || signal.aborted) {
-      throw new ConnectionFailure("cancelled", false);
+      throw new ConnectionFailureError("cancelled", false);
     }
+
     if (deadline <= performance.now()) {
-      throw new ConnectionFailure("unavailable", false);
+      throw new ConnectionFailureError("unavailable", false);
     }
+
     if (this.connection !== undefined) {
       return this.connection;
     }
+
     if (this.connecting === undefined) {
       const pending = this.initialize();
       this.connecting = pending;
@@ -156,6 +179,7 @@ export class GatewayClient {
         })
         .catch(() => undefined);
     }
+
     return waitFor(
       this.connecting,
       deadline,
@@ -170,26 +194,25 @@ export class GatewayClient {
     current: () => boolean,
   ): Promise<string | undefined> {
     const ensure = this.options.ensureGateway;
+
     if (ensure === undefined) {
       return undefined;
     }
+
     try {
-      const snapshot: unknown = await ensure(deadline, signal);
-      if (
-        typeof snapshot !== "object" ||
-        snapshot === null ||
-        !("gatewaySha256" in snapshot) ||
-        typeof snapshot.gatewaySha256 !== "string" ||
-        !/^[a-f0-9]{64}$/u.test(snapshot.gatewaySha256)
-      ) {
-        throw new ConnectionFailure("protocol_error", false);
+      const snapshot = await ensure(deadline, signal);
+
+      if (!validGatewaySnapshot(snapshot)) {
+        throw new ConnectionFailureError("protocol_error", false);
       }
+
       return snapshot.gatewaySha256;
     } catch (error) {
       if (current()) {
         this.diagnostic = "activation_unconfirmed";
         this.options.statusChanged();
       }
+
       throw error;
     }
   }
@@ -202,11 +225,31 @@ export class GatewayClient {
     this.clearLinks();
     this.diagnostic = this.generationPending ? "activation_pending" : code;
     this.options.statusChanged();
+
     if (established && this.options.ensureGateway !== undefined && !this.closed) {
       queueMicrotask(() => {
         void this.reconnect(this.lifetime.signal).catch(() => undefined);
       });
     }
+  }
+  private registration(rid: string, expected: string | undefined): Request {
+    type Registration = Extract<Request, { op: "register" }>;
+
+    const request: Types.Mutable<Registration> = {
+      v: 2,
+      op: "register",
+      rid,
+      sessionId: this.options.peer.sessionId,
+      runtimeNonce: this.options.peer.runtimeNonce,
+      scopeIds: this.options.config.scopeIds,
+      label: this.options.config.label,
+    };
+
+    if (expected !== undefined) {
+      request.expectedConfigSha256 = expected;
+    }
+
+    return request;
   }
   private async register(
     connection: Connection,
@@ -218,34 +261,29 @@ export class GatewayClient {
     },
   ): Promise<Connection> {
     const { expected, deadline, signal, current } = attempt;
+
     const abort = () => {
       connection.close();
     };
+
     signal.addEventListener("abort", abort, { once: true });
     const rid = freshId();
     this.registerRid = rid;
+
     try {
-      const reply = await connection.request(
-        {
-          v: 2,
-          op: "register",
-          rid,
-          sessionId: this.options.peer.sessionId,
-          runtimeNonce: this.options.peer.runtimeNonce,
-          scopeIds: this.options.config.scopeIds,
-          label: this.options.config.label,
-          ...(expected === undefined ? {} : { expectedConfigSha256: expected }),
-        },
-        deadline,
-        signal,
-      );
+      const reply = await connection.request(this.registration(rid, expected), deadline, signal);
+
       if (!current()) {
-        throw new ConnectionFailure("cancelled", false);
+        throw new ConnectionFailureError("cancelled", false);
       }
+
       return this.registered(connection, reply);
     } catch (error) {
       connection.close();
-      this.registrationFailed(current() && expected !== undefined, current() && outdated(error));
+      this.registrationFailed(
+        current() && expected !== undefined,
+        current() && error instanceof ConnectionFailureError && outdated(error),
+      );
       throw error;
     } finally {
       signal.removeEventListener("abort", abort);
@@ -254,24 +292,29 @@ export class GatewayClient {
   private registered(connection: Connection, reply: Reply): Connection {
     if (reply.outcome.tag === "error" && reply.outcome.code === "config_mismatch") {
       this.generationPending = true;
-      throw new ConnectionFailure("unavailable", false);
+      throw new ConnectionFailureError("unavailable", false);
     }
+
     if (reply.forOp !== "register" || reply.outcome.tag !== "ok") {
-      throw new ConnectionFailure("unavailable", false);
+      throw new ConnectionFailureError("unavailable", false);
     }
+
     this.scopes = new Set(reply.outcome.value.scopeIds);
     this.connection = connection;
     this.generationPending = false;
     this.diagnostic = "connected";
     this.options.statusChanged();
+
     return connection;
   }
   private registrationFailed(activation: boolean, olderGateway: boolean): void {
     if (olderGateway && !this.generationPending) {
       this.diagnostic = "gateway_outdated";
       this.options.statusChanged();
+
       return;
     }
+
     if (activation) {
       this.diagnostic = this.generationPending ? "activation_pending" : "activation_unconfirmed";
       this.options.statusChanged();
@@ -284,11 +327,14 @@ export class GatewayClient {
     const signal = AbortSignal.any([this.lifetime.signal, controller.signal]);
     const generation = ++this.generation;
     const current = () => !this.closed && generation === this.generation && !signal.aborted;
+
     const pending = (async () => {
       const expected = await this.expectedConfiguration(deadline, signal, current);
+
       if (!current()) {
-        throw new ConnectionFailure("cancelled", false);
+        throw new ConnectionFailureError("cancelled", false);
       }
+
       const connection = await connectTransport({
         socketPath: this.options.config.socketPath,
         deadline,
@@ -315,12 +361,15 @@ export class GatewayClient {
           }
         },
       });
+
       if (!current()) {
         connection.close();
-        throw new ConnectionFailure("cancelled", false);
+        throw new ConnectionFailureError("cancelled", false);
       }
+
       return this.register(connection, { expected, deadline, signal, current });
     })();
+
     try {
       return await pending;
     } finally {
@@ -331,9 +380,11 @@ export class GatewayClient {
   }
   async operation<A>(run: () => Promise<A>): Promise<A> {
     if (this.closed || this.active >= 8) {
-      throw new ConnectionFailure(this.closed ? "cancelled" : "overloaded", false);
+      throw new ConnectionFailureError(this.closed ? "cancelled" : "overloaded", false);
     }
+
     this.active += 1;
+
     try {
       return await run();
     } finally {
@@ -346,12 +397,14 @@ export class GatewayClient {
     deadline = performance.now() + 15_000,
   ): Promise<Reply> {
     const connection = await this.connect(deadline, signal);
+
     return connection.request(request, deadline, signal);
   }
   async reconnect(signal?: AbortSignal, fresh = false): Promise<void> {
     if (this.closed || signal?.aborted === true) {
-      throw new ConnectionFailure("cancelled", false);
+      throw new ConnectionFailureError("cancelled", false);
     }
+
     if (this.episode !== undefined && !fresh) {
       return waitFor(
         this.episode.promise,
@@ -359,43 +412,52 @@ export class GatewayClient {
         signal ?? this.lifetime.signal,
       );
     }
+
     if (fresh) {
       this.episode?.controller.abort();
       this.fenceTransport();
     }
+
     const controller = new AbortController();
+
     const episodeSignal = AbortSignal.any([
       this.lifetime.signal,
       controller.signal,
       ...(signal === undefined ? [] : [signal]),
     ]);
+
     const promise = this.operation(async () => {
       const deadline = performance.now() + 60_000;
+
       for (let attempt = 0; attempt < 6; attempt += 1) {
         try {
           // eslint-disable-next-line eslint/no-await-in-loop -- One bounded reconnect episode; attempts must be sequential.
           await this.connect(deadline, episodeSignal);
+
           return;
         } catch (error) {
           if (
-            !(error instanceof ConnectionFailure) ||
+            !(error instanceof ConnectionFailureError) ||
             error.code !== "unavailable" ||
             attempt === 5 ||
             performance.now() >= deadline
           ) {
             throw error;
           }
+
           try {
             // eslint-disable-next-line eslint/no-await-in-loop -- Retry backoff is sequential and consumes the same deadline.
             await delay(Math.min(4000, 100 * 2 ** attempt), undefined, { signal: episodeSignal });
           } catch {
-            throw new ConnectionFailure("cancelled", false);
+            throw new ConnectionFailureError("cancelled", false);
           }
         }
       }
     });
+
     const episode = { promise, controller };
     this.episode = episode;
+
     try {
       await promise;
     } finally {
@@ -425,8 +487,10 @@ export class GatewayClient {
     signal?: AbortSignal,
   ): Promise<SendOutcome> {
     const messageId = message.id;
+
     const combined =
       signal === undefined ? this.lifetime.signal : AbortSignal.any([signal, this.lifetime.signal]);
+
     const run = async () =>
       sendWithRetries({
         sender: this.options.peer,
@@ -441,10 +505,11 @@ export class GatewayClient {
             deadline,
           ),
       });
+
     try {
       return await this.operation(run);
     } catch (error) {
-      if (error instanceof ConnectionFailure && error.code === "overloaded") {
+      if (error instanceof ConnectionFailureError && error.code === "overloaded") {
         return {
           tag: "not_admitted",
           messageId,
@@ -452,11 +517,12 @@ export class GatewayClient {
           resource: "operations",
         };
       }
+
       return { tag: "not_admitted", messageId, code: "cancelled" };
     }
   }
   async discover(
-    scopeIds: readonly string[],
+    scopeIds: ReadonlyArray<string>,
     watch: boolean,
     signal?: AbortSignal,
   ): Promise<Reply> {
@@ -465,6 +531,7 @@ export class GatewayClient {
         const scopesMatch =
           scopeIds.length === this.watch.scopes.size &&
           scopeIds.every((scope) => this.watch?.scopes.has(scope) === true);
+
         if (!this.watch.ready || !scopesMatch) {
           return {
             v: 2,
@@ -474,6 +541,7 @@ export class GatewayClient {
             outcome: { tag: "error", code: "overloaded", resource: "watch" },
           };
         }
+
         return {
           v: 2,
           op: "result",
@@ -485,20 +553,26 @@ export class GatewayClient {
           },
         };
       }
+
       const rid = freshId();
+
       if (watch) {
         this.watch = { rid, scopes: new Set(scopeIds), ready: false };
       }
+
       try {
         const reply = await this.request({ v: 2, op: "discover", rid, scopeIds, watch }, signal);
+
         if (watch && (reply.forOp !== "discover" || reply.outcome.tag !== "ok")) {
           this.clearWatch(rid);
         }
+
         return reply;
       } catch (error) {
         if (watch) {
           this.clearWatch(rid);
         }
+
         throw error;
       }
     });

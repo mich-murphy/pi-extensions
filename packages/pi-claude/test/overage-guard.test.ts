@@ -6,18 +6,28 @@ import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunSdkQuery } from "../sdk/runner";
 import { drain, requestFixture, resultMessage, sonnet } from "./fixtures";
 
+type RateLimitInfo = {
+  readonly status: string;
+  readonly resetsAt?: number;
+  readonly isUsingOverage?: boolean;
+  readonly rateLimitType?: string;
+  readonly overageResetsAt?: number;
+};
+
 const RESET = 1_792_548_000;
 
-function limit(info: unknown) {
+function limit(info: RateLimitInfo) {
   return { type: "rate_limit_event", rate_limit_info: info, uuid: "u", session_id: "s" };
 }
 
-async function run(messages: readonly unknown[], allow: boolean) {
+async function run(messages: ReadonlyArray<unknown>, allow: boolean) {
   let signal: AbortSignal | undefined;
+
   async function* query(params: Parameters<RunSdkQuery>[0]) {
     signal = params.options?.abortController?.signal;
     yield* messages;
   }
+
   const events = await drain(
     createClaudeAgentSdkRunner({
       runSdkQuery: query,
@@ -25,18 +35,21 @@ async function run(messages: readonly unknown[], allow: boolean) {
       sdkEnvironment: allow ? { PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" } : {},
     })(requestFixture(), sonnet, {}),
   );
+
   return { events, signal };
 }
 
-function lastFailure(events: readonly BridgeEvent[]) {
+function lastFailure(events: ReadonlyArray<BridgeEvent>) {
   const last = events.at(-1);
+
   if (last?.type !== "failed") {
     throw new Error("test setup: expected a failed event");
   }
+
   return last.error;
 }
 
-function failureTags(events: readonly BridgeEvent[]): string[] {
+function failureTags(events: ReadonlyArray<BridgeEvent>): Array<string> {
   return events.flatMap((event) => (event.type === "failed" ? [event.error._tag] : []));
 }
 
@@ -68,6 +81,7 @@ describe("Extra Usage guard", () => {
       ],
       false,
     );
+
     expect(lastFailure(events)._tag).toBe("SdkResultError");
   });
 
@@ -90,6 +104,7 @@ describe("Extra Usage guard", () => {
       [limit({ status: "allowed", rateLimitType: "overage" }), resultMessage({})],
       false,
     );
+
     expect(failureTags(events)).toContain("SdkOverageError");
   });
 });

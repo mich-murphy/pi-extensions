@@ -1,3 +1,4 @@
+import { Option, Predicate, Schema } from "effect";
 import type { ToggleResource } from "./resources";
 
 const REGISTRY = Symbol.for("pi-skills.sessions");
@@ -14,21 +15,39 @@ export type SessionPolicy = {
   readonly desiredVisible: (resource: SessionResource) => boolean | undefined;
 };
 
-type Callable = (...args: readonly unknown[]) => unknown;
+const RegistryMap = Schema.instanceOf(Map<string, SessionPolicy>);
 
-function isCallable(value: unknown): value is Callable {
-  return typeof value === "function";
-}
+const decodeRegistry = Schema.decodeUnknownOption(
+  Schema.Struct({ [REGISTRY]: Schema.optional(RegistryMap) }),
+);
 
-function sessions(create: boolean): Map<unknown, unknown> | undefined {
-  const existing: unknown = Reflect.get(globalThis, REGISTRY);
-  if (existing instanceof Map) {
-    return existing;
-  }
-  if (existing !== undefined || !create) {
+const Policy = Schema.Struct({
+  version: Schema.Literal(1),
+  match: Schema.declare<SessionPolicy["match"]>((value): value is SessionPolicy["match"] =>
+    Predicate.isFunction(value),
+  ),
+  desiredVisible: Schema.declare<SessionPolicy["desiredVisible"]>(
+    (value): value is SessionPolicy["desiredVisible"] => Predicate.isFunction(value),
+  ),
+});
+
+const decodePolicy = Schema.decodeUnknownOption(Policy);
+
+function sessions(create: boolean): typeof RegistryMap.Type | undefined {
+  const registry = decodeRegistry(globalThis);
+
+  if (Option.isNone(registry)) {
     return undefined;
   }
-  const map = new Map<unknown, unknown>();
+
+  const existing = registry.value[REGISTRY];
+
+  if (existing !== undefined || !create) {
+    return existing;
+  }
+
+  const map = new Map<string, SessionPolicy>();
+
   return Reflect.set(globalThis, REGISTRY, map) ? map : undefined;
 }
 
@@ -43,6 +62,7 @@ export function registerSession(id: string, policy: SessionPolicy): boolean {
 export function unregisterSession(id: string, policy: SessionPolicy): boolean {
   try {
     const map = sessions(false);
+
     return map?.get(id) === policy && map.delete(id);
   } catch {
     return false;
@@ -51,27 +71,21 @@ export function unregisterSession(id: string, policy: SessionPolicy): boolean {
 
 export function sessionPolicy(id: string): SessionPolicy | undefined {
   try {
-    const entry: unknown = sessions(false)?.get(id);
-    if (typeof entry !== "object" || entry === null) {
-      return undefined;
-    }
-    const version: unknown = Reflect.get(entry, "version");
-    const match: unknown = Reflect.get(entry, "match");
-    const desiredVisible: unknown = Reflect.get(entry, "desiredVisible");
-    return version === 1 && isCallable(match) && isCallable(desiredVisible)
-      ? safePolicy(match, desiredVisible)
-      : undefined;
+    const decoded = decodePolicy(sessions(false)?.get(id));
+
+    return Option.isSome(decoded) ? safePolicy(decoded.value) : undefined;
   } catch {
     return undefined;
   }
 }
 
-function safePolicy(match: Callable, desiredVisible: Callable): SessionPolicy {
+function safePolicy({ match, desiredVisible }: SessionPolicy): SessionPolicy {
   return {
     version: 1,
     match: (path) => {
       try {
         const result = match(path);
+
         return typeof result === "string" ? result : undefined;
       } catch {
         return path;
@@ -80,6 +94,7 @@ function safePolicy(match: Callable, desiredVisible: Callable): SessionPolicy {
     desiredVisible: (resource) => {
       try {
         const result = desiredVisible(resource);
+
         return typeof result === "boolean" ? result : undefined;
       } catch {
         return undefined;

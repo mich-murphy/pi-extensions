@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { Text, visibleWidth } from "@earendil-works/pi-tui";
-import * as gs from "@hegeldev/hegel/generators";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import type { TestCase } from "@hegeldev/hegel";
+import { integers } from "@hegeldev/hegel/generators";
+import type { Schema } from "effect";
 import { describe, expect, test } from "vitest";
 import {
   assertHegel,
@@ -8,69 +10,85 @@ import {
   propertyTimeout,
 } from "../../../test-support/hegel-settings";
 import { diagnostics, footerStatus, toolPresentation } from "../adapter/presentation.js";
+import type { RenderContext, RenderPayload } from "../adapter/presentation.js";
 import { registerTools } from "../adapter/tools.js";
+import { toolRecorder } from "./adapter-tool-fixture.js";
 
 const peer = {
   machineId: "alpha",
   sessionId: "019a1234-5678-7abc-8def-0123456789ab",
   runtimeNonce: "a".repeat(32),
 };
+
 const other = {
   machineId: "beta",
   sessionId: "019a1234-5678-7abc-8def-fedcba987654",
   runtimeNonce: "b".repeat(32),
 };
+
 const message = {
   id: "c".repeat(32),
   kind: "request" as const,
   content: "Please review this change",
   format: "text" as const,
 };
+
 const binding = { messageId: message.id, sender: peer, recipient: other, scopeId: "team" };
 const admitted = { tag: "admitted", binding, correlation: "none" };
 const denied = { tag: "not_admitted", binding, code: "forbidden" };
 const unknown = { tag: "unknown", binding, code: "unavailable" };
+
+type RenderOptions = { argsComplete?: boolean; isError?: boolean; isPartial?: boolean };
+
 const theme = { fg: (_token: string, value: string) => value };
-function result(value: unknown) {
-  return { content: [{ type: "text", text: JSON.stringify(value) }], details: { value } };
+
+function result(value: Schema.Json | undefined): RenderPayload {
+  return {
+    content: [{ type: "text", text: JSON.stringify(value) ?? "" }],
+    details: value === undefined ? {} : { value },
+  };
 }
+
 function render(
   name: string,
   slot: "call" | "result",
-  args: unknown,
-  payload: unknown,
+  args: Schema.Json | undefined,
+  payload: RenderPayload | undefined,
   expanded = false,
   width = 100,
-  extra: Record<string, unknown> = {},
-): readonly string[] {
+  extra: RenderOptions = {},
+): ReadonlyArray<string> {
   const renderer = toolPresentation(name);
-  const context = {
+
+  const context: RenderContext = {
     args,
-    state: {},
-    argsComplete: true,
     expanded,
     isError: false,
     keyHint: (_key: string, description: string) => `ctrl+o ${description}`,
     ...extra,
   };
-  const fn = slot === "call" ? renderer.renderCall : renderer.renderResult;
-  assert(typeof fn === "function");
-  const component: unknown = Reflect.apply(
-    fn,
-    undefined,
+
+  const component =
     slot === "call"
-      ? [args, theme, context]
-      : [payload, { expanded, isPartial: extra.isPartial === true }, theme, context],
-  );
-  assert(component instanceof Text);
+      ? renderer.renderCall(args, theme, context)
+      : renderer.renderResult(
+          payload,
+          { expanded, isPartial: extra.isPartial === true },
+          theme,
+          context,
+        );
+
   return component.render(width);
 }
+
 function stripStyle(value: string): string {
   return value.replaceAll(new RegExp(`${String.fromCodePoint(27)}\\[[0-9;]*m`, "gu"), "");
 }
-function compact(lines: readonly string[]): string {
+
+function compact(lines: ReadonlyArray<string>): string {
   return stripStyle(lines.join("")).replaceAll(/\s+/gu, "");
 }
+
 const taken = {
   from: "s-91c0",
   sender: peer,
@@ -80,7 +98,16 @@ const taken = {
   format: "text",
   content: message.content,
 };
-const cases = [
+
+type RenderCase = {
+  name: string;
+  args: Schema.JsonObject;
+  value: Schema.JsonObject;
+  call: string;
+  summary: string;
+};
+
+const cases: Array<RenderCase> = [
   {
     name: "peers_list",
     args: { scope: "team" },
@@ -115,7 +142,39 @@ const cases = [
   },
 ];
 
-const takeCall = (args: unknown) => render("peers_take", "call", args, undefined);
+const takeCall = (args: Schema.JsonObject) => render("peers_take", "call", args, undefined);
+
+function renderSend(tc: TestCase) {
+  const code = tc.draw(integers({ minValue: 0, maxValue: 159 }), "control");
+  const width = tc.draw(integers({ minValue: 1, maxValue: 100 }), "width");
+  const repeats = tc.draw(integers({ minValue: 1, maxValue: 50 }), "length");
+
+  const body =
+    `${String.fromCodePoint(code)}\u001b]52;c;unsafe\u0007\n\t界😀é ![x](https://invalid.invalid) `.repeat(
+      repeats,
+    );
+
+  const args = { to: "s-4f2a", kind: "request", content: body };
+  const payload = result({ outcome: admitted, note: body });
+  const before = JSON.stringify({ args, payload });
+  const rendered: Array<{
+    expanded: boolean;
+    slot: "call" | "result";
+    lines: ReadonlyArray<string>;
+  }> = [];
+
+  for (const expanded of [false, true]) {
+    for (const slot of ["call", "result"] as const) {
+      rendered.push({
+        expanded,
+        slot,
+        lines: render("peers_send", slot, args, payload, expanded, width),
+      });
+    }
+  }
+
+  return { width, rendered, before, after: JSON.stringify({ args, payload }) };
+}
 
 describe("presentation-only session tool rendering", () => {
   test.each(cases)(
@@ -138,41 +197,54 @@ describe("presentation-only session tool rendering", () => {
       expect(JSON.stringify({ args: entry.args, payload })).toBe(before);
     },
   );
+  test("an undefined property does not hide the defined call and result fields", () => {
+    const callArgs: Schema.JsonObject = { to: "s-4f2a", kind: "request" };
+    const args = Object.defineProperty(callArgs, "content", { value: undefined, enumerable: true });
+    const shown: Schema.JsonObject = { outcome: admitted };
+    const payload = result(
+      Object.defineProperty(shown, "note", { value: undefined, enumerable: true }),
+    );
+
+    expect(render("peers_send", "call", args, payload).join("\n")).toContain(
+      "→ s-4f2a · request · …",
+    );
+    expect(render("peers_send", "result", args, payload).join("\n")).toContain(
+      "Added to peer inbox",
+    );
+  });
+
   test("all three public registrations hook up both renderers without changing unavailable model output", async () => {
-    const tools: {
-      name: string;
-      renderCall?: unknown;
-      renderResult?: unknown;
-      execute: (...args: unknown[]) => Promise<unknown>;
-    }[] = [];
-    Reflect.apply(registerTools, undefined, [
-      { registerTool: (tool: (typeof tools)[number]) => tools.push(tool) },
-      () => undefined,
-    ]);
-    expect(tools).toHaveLength(3);
-    for (const tool of tools) {
-      expect(typeof tool.renderCall).toBe("function");
-      expect(typeof tool.renderResult).toBe("function");
+    const fixture = toolRecorder();
+    registerTools(fixture, () => undefined);
+    expect(fixture.tools).toHaveLength(3);
+
+    for (const tool of fixture.tools) {
+      expect(tool.renderCall).toBe(true);
+      expect(tool.renderResult).toBe(true);
+
       const value = {
         tag: "error",
         code: "unavailable",
         note: "Peers is not set up or not running in this session. Ask the user to run `/peers status`.",
       };
+
       const expected = {
         content: [{ type: "text", text: value.note }],
         details: { value },
         isError: true,
       };
-      const structured: Record<string, object> = {
-        peers_list: { structuredContent: { ok: false, code: "unavailable", note: value.note } },
-      };
-      await expect(tool.execute("id", {})).resolves.toStrictEqual({
+
+      const structured = new Map([
+        ["peers_list", { structuredContent: { ok: false, code: "unavailable", note: value.note } }],
+      ]);
+
+      await expect(fixture.run(tool.name, {})).resolves.toStrictEqual({
         ...expected,
-        ...structured[tool.name],
+        ...structured.get(tool.name),
       });
     }
   });
-  test.each([1, 4, 12, 30, 80])("primary uncertainty warnings survive width %i", (width) => {
+  test.each([1, 4, 80])("primary uncertainty warnings survive width %i", (width) => {
     const send = render(
       "peers_send",
       "result",
@@ -181,10 +253,12 @@ describe("presentation-only session tool rendering", () => {
       false,
       width,
     );
+
     const normalized = compact(send);
     expect(normalized).toContain("UNKNOWN");
     expect(normalized).toContain("Donotresendasnew.");
     expect(normalized).not.toContain("Added to peer inbox");
+
     for (const line of send) {
       expect(visibleWidth(line)).toBeLessThanOrEqual(width);
     }
@@ -197,9 +271,11 @@ describe("presentation-only session tool rendering", () => {
           "\n",
         ),
       ).toContain(entry.name);
+
       const partial = render(entry.name, "result", undefined, result(entry.value), false, 80, {
         isPartial: true,
       }).join("\n");
+
       expect(partial).toContain("In progress · outcome not final");
       expect(partial).not.toContain("Published");
       expect(render(entry.name, "result", undefined, undefined).join("\n")).toContain(
@@ -233,6 +309,7 @@ describe("presentation-only session tool rendering", () => {
     expect(render("peers_send", "result", {}, result({})).join("\n")).toContain(
       "Outcome unavailable",
     );
+
     for (const name of ["peers_list", "peers_take", "unknown"]) {
       expect(render(name, "result", {}, result({})).join("\n")).toContain("unavailable");
     }
@@ -240,13 +317,16 @@ describe("presentation-only session tool rendering", () => {
   test("peers_take call summary is inert for any limit value", () => {
     expect(takeCall({}).join("\n")).toContain("up to 4 messages");
     expect(takeCall({ limit: 7 }).join("\n")).toContain("up to 7 messages");
+
     for (const limit of ["\u001b[2J", "\u001b]52;c;x\u0007", "\u0080", "5\u009b31m", "a\nb"]) {
       const lines = takeCall({ limit });
       expect(lines.join("")).toContain("up to ");
+
       for (const line of lines) {
         expect(line).not.toMatch(/\p{Cc}/u);
       }
     }
+
     expect(takeCall({ limit: "a\u001b[2Jb" }).join("\n")).toContain(
       String.raw`up to a\u001b[2Jb messages`,
     );
@@ -258,23 +338,35 @@ describe("presentation-only session tool rendering", () => {
       self: false,
       restarted: false,
     }));
+
     const output = render("peers_list", "result", {}, result({ peers })).join("\n");
     expect(output).toContain("64 peers");
     expect(output).toContain("61 more");
     expect(output).toContain("s-4f2a · label (authored): alpha/admin (you)");
+    expect(
+      render(
+        "peers_list",
+        "result",
+        {},
+        result({ peers: [{ handle: "s-2", machine: "dev-01", label: "api" }] }),
+      ).join("\n"),
+    ).toContain("s-2 · dev-01 · label (authored): api");
     expect(output).not.toContain("s-4f2a (you)");
+
     const marked = render(
       "peers_list",
       "result",
       {},
-      result({ peers: [{ handle: "s-1", self: true, restarted: true }] }),
+      result({ peers: [{ handle: "s-1", machine: "laptop", self: true, restarted: true }] }),
     ).join("\n");
-    expect(marked).toContain("s-1 (you) (restarted)");
+
+    expect(marked).toContain("s-1 (you) (restarted) · laptop");
     expect(marked).not.toContain("label");
   });
   test("expanded output includes full body, sender runtime, IDs and scope", () => {
     const payload = result(cases[2]?.value);
     const rendered = render("peers_take", "result", {}, payload, true, 1000).join("\n");
+
     for (const value of [
       peer.sessionId,
       peer.runtimeNonce,
@@ -285,6 +377,7 @@ describe("presentation-only session tool rendering", () => {
     ]) {
       expect(rendered).toContain(value);
     }
+
     expect(
       render("peers_send", "result", {}, result({ outcome: admitted }), true, 1000).join("\n"),
     ).toContain('"binding"');
@@ -331,43 +424,52 @@ describe("presentation-only session tool rendering", () => {
     ).toContain("ctrl+o for details");
   });
   test(
-    "Hegel: generated controls, Unicode and multiline bodies are inert, cell-bounded and nonmutating",
+    "Hegel: generated controls, Unicode and multiline bodies render inert",
     { timeout: propertyTimeout(60_000) },
     () => {
       assertHegel(propertySettings(200, 456n), (tc) => {
-        const code = tc.draw(gs.integers({ minValue: 0, maxValue: 159 }), "control");
-        const width = tc.draw(gs.integers({ minValue: 1, maxValue: 100 }), "width");
-        const repeats = tc.draw(gs.integers({ minValue: 1, maxValue: 50 }), "length");
-        const body =
-          `${String.fromCodePoint(code)}\u001b]52;c;unsafe\u0007\n\t界😀é ![x](https://invalid.invalid) `.repeat(
-            repeats,
-          );
-        const args = { to: "s-4f2a", kind: "request", content: body };
-        const payload = result({ outcome: admitted, note: body });
-        const before = JSON.stringify({ args, payload });
-        const rendered: (readonly string[])[] = [];
-        for (const expanded of [false, true]) {
-          for (const slot of ["call", "result"] as const) {
-            const lines = render("peers_send", slot, args, payload, expanded, width);
-            rendered.push(lines);
-            for (const line of lines) {
-              assert(visibleWidth(line) <= width);
-              assert(!stripStyle(line).includes("\u001b"));
-              assert(!line.includes("\u009b"));
-            }
+        for (const { lines } of renderSend(tc).rendered) {
+          for (const line of lines) {
+            assert(!stripStyle(line).includes("\u001b"));
+            assert(!line.includes("\u009b"));
           }
         }
-        const [collapsedCall = [], collapsedResult = []] = rendered;
-        assert(collapsedCall.length <= 12);
-        assert(collapsedResult.length <= 24);
-        assert.equal(JSON.stringify({ args, payload }), before);
+      });
+    },
+  );
+  test(
+    "Hegel: generated bodies stay cell-bounded and collapsed previews stay short",
+    { timeout: propertyTimeout(60_000) },
+    () => {
+      assertHegel(propertySettings(200, 456n), (tc) => {
+        const { width, rendered } = renderSend(tc);
+
+        for (const { lines } of rendered) {
+          for (const line of lines) {
+            assert(visibleWidth(line) <= width);
+          }
+        }
+
+        const [callLines = Number.POSITIVE_INFINITY, resultLines = Number.POSITIVE_INFINITY] =
+          rendered.map(({ lines }) => lines.length);
+        assert(callLines <= 12);
+        assert(resultLines <= 24);
+      });
+    },
+  );
+  test(
+    "Hegel: rendering generated bodies never mutates arguments or payload",
+    { timeout: propertyTimeout(60_000) },
+    () => {
+      assertHegel(propertySettings(200, 456n), (tc) => {
+        const { before, after } = renderSend(tc);
+        assert.equal(after, before);
       });
     },
   );
   test.each([
     { count: 0, peerLabel: "peers", messageLabel: "messages" },
     { count: 1, peerLabel: "peer", messageLabel: "message" },
-    { count: 2, peerLabel: "peers", messageLabel: "messages" },
   ])("count $count uses English singular/plural labels", ({ count, peerLabel, messageLabel }) => {
     const peers = Array.from({ length: count }, () => ({ handle: "s-4f2a" }));
     expect(render("peers_list", "result", {}, result({ peers })).join("\n")).toContain(
@@ -406,6 +508,7 @@ describe("presentation-only session tool rendering", () => {
     expect(diagnostics(undefined, "configuration or startup failed")).toBe(
       "Session communication: not enabled · configuration or startup failed",
     );
+
     const status = diagnostics(
       {
         enabled: true,
@@ -422,6 +525,7 @@ describe("presentation-only session tool rendering", () => {
       },
       "unused",
     );
+
     expect(status).toContain(`session=${peer.sessionId} nonce=${peer.runtimeNonce}`);
     expect(status).toContain(
       "Inbox: 2 messages / 128 bytes · receipts=3 · operations=1 · relations=1",

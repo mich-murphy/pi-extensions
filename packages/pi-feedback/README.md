@@ -11,10 +11,23 @@ Run `pi install git:github.com/mich-murphy/pi-extensions`, or [load only some ex
 | Command | Effect |
 | --- | --- |
 | `/feedback` | Toggles recording for this session. |
-| `/feedback on` | Turns recording on and makes the `harness_feedback` tool available. |
-| `/feedback off` | Turns recording off and hides the tool from the model. |
+| `/feedback on` | Turns recording on and asks Pi to make the `harness_feedback` tool available. |
+| `/feedback off` | Turns recording off and hides the tool from the model at once. |
 
 The command confirms each change with `Harness feedback is on for this session.` or `Harness feedback is off for this session.`, followed by the ledger's path. Any other argument shows `Usage: /feedback [on|off]` and changes nothing.
+
+The recording setting is saved in the session file, so it applies to the whole session:
+
+| After | Recording |
+| --- | --- |
+| Reopening the session, `/reload` or compaction | Kept |
+| `/tree`, to any point, including one before the command | Kept |
+| `/new`, a fork or a clone | Starts on, because it is a new session |
+| Turning it off before the first message | Pi has no session file yet. The setting is written with the first message; if Pi exits before then, nothing persists |
+
+Recording and tool visibility are separate. While recording is off, the `harness_feedback` tool is hidden and nothing else in Pi's tool list changes. While it is on, the tool is visible only when Pi's tool list includes it. That list comes from the session's history and your `--tools`, `--no-tools` and `--exclude-tools` choices. A fork or clone of a session with recording off therefore starts recording on, but it may keep the tool hidden if the tool was hidden in the history Pi restores or you passed `--tools -harness_feedback`. `/feedback on` asks Pi to show the tool again, unless `--no-tools`, a `--tools` allowlist or `--exclude-tools` keeps it out.
+
+If the setting cannot be saved, the command still applies it until Pi reloads or reopens the session and warns that it was not saved instead of confirming it. The saved setting is never sent to the model. Sessions from before this setting was saved start on. Two Pi processes that have the same session file open do not see each other's changes until the session is reopened.
 
 ## What it records
 
@@ -28,39 +41,38 @@ Each record carries the session ID, the model and Pi's version.
 Code decides which extension owns each record:
 
 - the extension in this repository that registered the failing tool, from Pi's `sourceInfo`;
-- for a report, the extension it names first, or the extension that registered the command or tool it names;
+- for a report, the extension it names first, the extension that registered the tool it names, or the extension that registered the slash command it names. A command counts only when the component starts with `/`, and only its first word is matched, so `/claude usage` belongs to pi-claude while a bare `retry` or `skills` stays `unattributed`, because Pi has a retry setting and skill loading of its own;
 - pi-claude, when the error names a Claude SDK scratch directory (`/tmp/claude-<uid>/…`) or a Claude project directory name;
 - otherwise `unattributed`, including Pi's built-in tools.
 
-A failure of a Pi built-in tool whose error names Pi's sessions directory or a Pi session directory name is marked as Pi path evidence. It stays `unattributed`.
+A failure of a Pi built-in tool whose error names Pi's sessions directory or a Pi session directory name is marked as Pi path evidence. It stays `unattributed`. When the failure is recorded, code also checks on disk whether every Pi path the error names exists, and stores the answer as `pathExisted`.
 
 ## Calls in the same batch
 
 Pi runs the tool calls of one assistant message at the same time. When a call fails because a path is missing, and another call in the same message that can write names that path or its directory, the failure is marked `parallel-batch`: the agent ordered its calls badly. Such records do not count towards a group.
 
+## Codemode
+
+`harness_feedback` declares an output schema, so a codemode script that calls it gets `{ status, group, owner }` instead of text. `status` is `recorded`, `duplicate`, `limit`, `off` or `failed`, and `group` and `owner` are set when it is `recorded`. A call that fails still resolves to this value.
+
+Calls a script makes are checked the same way as calls in one message: a failed call's batch is the script's other calls that were running at the same time. When a call inside a script fails, that call is recorded once. The script's own failure is not recorded again when its error repeats the failed call's error text, for example when the script lets the rejection through or rethrows it. A script failure with a different error is recorded as well. A failed `harness_feedback` call is not recorded, so it does not stop the script's own failure from being recorded.
+
 ## Pi core
 
 Pi core problems are recorded but never queued for a fix here. The queue shows a group as `pi-core` only when all of these hold, and `unattributed` otherwise:
 
-- every record is a Pi built-in tool failure that names a Pi path;
+- every record is a Pi built-in tool failure that names a Pi path, and every Pi path it names existed when it was recorded;
 - no record was marked `parallel-batch`;
-- records come from at least two sessions;
-- a stored classifier verdict for the fingerprint says the harness created the path (≥ 0.7), the path existed (≥ 0.7) and no outside service failed (< 0.3).
+- no record is an outside-service failure;
+- records come from at least two sessions.
 
-A verdict that an outside service failed (≥ 0.9) also stops its records from counting towards a group.
+## Outside services
+
+A failed `webfetch` or `websearch` call whose error says an outside service failed does not count towards a group. Code matches the error text: an HTTP status (`Request failed (404 Not Found)`, `HTTP 503`, `429`), a refused or reset connection, an unresolved host, a TLS certificate error, a timeout or a rate limit. A `websearch` failure counts as outside only when every provider it tried failed this way, so a provider's invalid response or a rejected key still counts. Failures of other tools are never treated as outside, because `bash` prints the same words for its own timeouts and for commands run against local services.
 
 ## Ledger
 
-Records are appended to `~/.pi/agent/harness-feedback/ledger.jsonl` (or under `PI_CODING_AGENT_DIR`). The directory is readable only by you. Common token formats and values assigned to key, token, secret or password names are replaced with `<secret>`, and each text field is cut to 2,000 characters. Only the classifier calls below leave the machine.
-
-## Classification
-
-When Pi has a TypeSafe key, each new record is classified in the background with TypeSafe's Jev model, pinned to `jev-1.14.0`. Without a key nothing is sent and records stay unclassified. Records from batch-ordered calls, and `unattributed` records without Pi path evidence, are not sent.
-
-- **Verdict.** Once per fingerprint, Jev is asked whether the error involves a path the harness created, whether that path existed, and whether an outside service caused it. It sees the tool name, the error text (at most 600 characters) and the call's arguments (redacted, at most 400 characters). For a report it sees the component, the kind and what happened.
-- **Same cause.** Once per pair, a new fingerprint is compared with up to 12 open groups that have the same owner. Groups whose answer is 0.7 or more merge, under the earliest fingerprint. A resolve or reopen that names a merged group's old ID still applies.
-
-Answers are stored in the ledger as `verdict` and `same_cause` events, so no question is asked twice, and ledgers from several machines merge the same way. `/feedback` shows how many classifier calls failed. The questions and thresholds are in `jev.ts`.
+Records are appended to `~/.pi/agent/harness-feedback/ledger.jsonl` (or under `PI_CODING_AGENT_DIR`). The directory is readable only by you. Secrets are replaced with `<secret>` whatever their length: common token formats (OpenAI, Anthropic, GitHub, GitLab, Slack, AWS, Google, npm, Stripe, Hugging Face, JWTs, private keys and Slack webhook URLs), the password in a URL such as `postgres://user:pass@host`, the credential after `Authorization:` or `Bearer`, `Cookie:` and `Set-Cookie:` values, the password in `curl -u user:pass`, and values given to names containing key, secret, password, pwd, token, credential, auth, session ID or cookie. A value counts when it follows `=`, `:=`, a quoted key with `:`, `--name` or `--name=`, or an unquoted `name:` that ends its line. The user name, host, label and scheme are kept. Placeholders such as `${API_KEY}`, `<your-key>`, `$TOKEN`, `***` and `process.env.X` are kept, and so are names such as `max_tokens`, `api_key_file` and `secret_name`. A password in plain prose, such as `the password is hunter2`, is not found. Each text field is cut to 2,000 characters. Nothing leaves the machine.
 
 ## Queue
 
@@ -76,4 +88,4 @@ node --experimental-strip-types packages/pi-feedback/cli.ts queue
 | `resolve <group> <commit> <architecture\|types\|lint\|test\|docs>` | Marks a group fixed by a commit, at the layer the fix changed. |
 | `reopen <group> <reason>` | Reopens a resolved group. |
 
-Records with the same owner and fingerprint form a group. A fingerprint is the tool and its error text with paths, URLs, IDs and numbers removed, or for a report, its component and kind. A group is ready when it is open, owned by an extension in this repository and has counted records from at least two sessions. Ready groups rank by sessions × records, doubled when a report says the problem blocked work. A new record in a resolved group reopens it.
+Records with the same owner and fingerprint form a group. Ledgers written by older versions can hold `verdict`, `owner` and `same_cause` classifier events; they are read and ignored. A fingerprint is the tool and its error text with paths, URLs, IDs and numbers removed, or for a report, its component and kind. A group is ready when it is open, owned by an extension in this repository and has counted records from at least two sessions. Ready groups rank by sessions × records, doubled when a report says the problem blocked work. A new record in a resolved group reopens it.

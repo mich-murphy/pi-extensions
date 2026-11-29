@@ -1,9 +1,12 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { SessionHeader, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import type { BombadilFixture } from "../../../../test-support/bombadil.ts";
 import { PROMPTS, replyText } from "./scroll-prompts.ts";
 
 const TIMESTAMP = 1_700_000_000_000;
+
 const USAGE = {
   input: 0,
   output: 0,
@@ -13,13 +16,18 @@ const USAGE = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-function sessionLines(cwd: string): string[] {
+function sessionLines(cwd: string): Array<string> {
   const time = new Date(TIMESTAMP).toISOString();
-  const entries: unknown[] = [
+
+  const entries: Array<SessionHeader | SessionMessageEntry> = [
     { type: "session", version: 3, id: "scroll-bombadil", timestamp: time, cwd },
   ];
+
   let parentId: string | null = null;
-  const message = (value: Record<string, unknown>): void => {
+
+  const message = (
+    value: Omit<UserMessage, "timestamp"> | Omit<AssistantMessage, "timestamp">,
+  ): void => {
     const id = String(entries.length).padStart(8, "0");
     entries.push({
       type: "message",
@@ -30,6 +38,7 @@ function sessionLines(cwd: string): string[] {
     });
     parentId = id;
   };
+
   for (const [index, prompt] of PROMPTS.entries()) {
     message({ role: "user", content: prompt });
     message({
@@ -42,6 +51,7 @@ function sessionLines(cwd: string): string[] {
       usage: USAGE,
     });
   }
+
   return entries.map((entry) => JSON.stringify(entry));
 }
 
@@ -59,6 +69,8 @@ const fixture: BombadilFixture = (root) => {
       "tui.altScreen.halfPageDown": "f11",
     }),
   );
+
   return { session, settings: { tuiMode: "fullscreen", fullscreenScrollbar: "hidden" } };
 };
+
 export default fixture;

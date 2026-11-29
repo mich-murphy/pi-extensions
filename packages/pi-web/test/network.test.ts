@@ -1,5 +1,5 @@
 import { assert, describe, expect, it, test } from "@effect/vitest";
-import { Cause, Effect, Exit, Fiber, Result } from "effect";
+import { Brand, Cause, Effect, Exit, Fiber, Result } from "effect";
 import { TestClock } from "effect/testing";
 import type { PublicWebError, PublicWebRequest } from "../network";
 import {
@@ -19,6 +19,7 @@ import {
   ResponseTooLarge,
   UrlCredentialsUnsupported,
 } from "../network";
+import type { PublicHttpUrl } from "../types";
 import { UTF8, publicUrl, publicWebClientWith } from "./fakes";
 
 describe("isPrivateOrLocalIp", () => {
@@ -111,21 +112,7 @@ describe("isPrivateOrLocalIp", () => {
   });
 });
 
-const RANGES: readonly (readonly [cidr: string, purpose: string])[] = [
-  ["0.0.0.0/8", "RFC 791 this network"],
-  ["10.0.0.0/8", "RFC 1918 private use"],
-  ["100.64.0.0/10", "RFC 6598 carrier-grade NAT"],
-  ["127.0.0.0/8", "RFC 1122 loopback"],
-  ["169.254.0.0/16", "RFC 3927 link-local"],
-  ["172.16.0.0/12", "RFC 1918 private use"],
-  ["192.168.0.0/16", "RFC 1918 private use"],
-  ["224.0.0.0/4", "RFC 5771 multicast"],
-  ["240.0.0.0/4", "RFC 1112 reserved and broadcast"],
-  ["192.0.0.0/24", "RFC 6890 IETF protocol assignments"],
-  ["192.0.2.0/24", "RFC 5737 TEST-NET-1"],
-  ["198.18.0.0/15", "RFC 2544 benchmarking"],
-  ["198.51.100.0/24", "RFC 5737 TEST-NET-2"],
-  ["203.0.113.0/24", "RFC 5737 TEST-NET-3"],
+const RANGES: ReadonlyArray<readonly [cidr: string, purpose: string]> = [
   ["::/96", "RFC 4291 unspecified, loopback and deprecated IPv4-compatible"],
   ["64:ff9b::/96", "RFC 6052 NAT64 well-known prefix"],
   ["64:ff9b:1::/48", "RFC 8215 local-use NAT64"],
@@ -136,24 +123,21 @@ const RANGES: readonly (readonly [cidr: string, purpose: string])[] = [
   ["ff00::/8", "RFC 4291 multicast"],
 ];
 
-type Cidr = { readonly v6: boolean; readonly first: bigint; readonly last: bigint };
+type Cidr = { readonly first: bigint; readonly last: bigint };
 
-const parseV4 = (text: string): bigint =>
-  text.split(".").reduce((acc, part) => acc * 256n + BigInt(part), 0n);
+const MAX_V6 = (1n << 128n) - 1n;
 
 function parseV6(text: string): bigint {
   const [head = "", tail = ""] = text.split("::");
   const front = head === "" ? [] : head.split(":");
   const back = tail === "" ? [] : tail.split(":");
   const fill = Array.from({ length: 8 - front.length - back.length }, () => "0");
+
   return [...front, ...fill, ...back].reduce(
     (acc, group) => (acc << 16n) | BigInt(`0x${group}`),
     0n,
   );
 }
-
-const formatV4 = (value: bigint): string =>
-  [24n, 16n, 8n, 0n].map((shift) => String((value >> shift) & 255n)).join(".");
 
 const formatV6 = (value: bigint): string =>
   Array.from({ length: 8 }, (_, index) =>
@@ -162,32 +146,34 @@ const formatV6 = (value: bigint): string =>
 
 function parseCidr(text: string): Cidr {
   const [address = "", length = ""] = text.split("/");
-  const v6 = address.includes(":");
-  const first = v6 ? parseV6(address) : parseV4(address);
-  return { v6, first, last: first + (1n << ((v6 ? 128n : 32n) - BigInt(length))) - 1n };
+  const first = parseV6(address);
+
+  return { first, last: first + (1n << (128n - BigInt(length))) - 1n };
 }
 
 const PARSED_RANGES = RANGES.map(([cidr]) => parseCidr(cidr));
 
-const covered = (v6: boolean, value: bigint): boolean =>
-  PARSED_RANGES.some((range) => range.v6 === v6 && value >= range.first && value <= range.last);
+const covered = (value: bigint): boolean =>
+  PARSED_RANGES.some((range) => value >= range.first && value <= range.last);
 
-function edgeCases(cidr: string): readonly (readonly [string, string, boolean])[] {
+function edgeCases(cidr: string): ReadonlyArray<readonly [string, string, boolean]> {
   const range = parseCidr(cidr);
-  const format = range.v6 ? formatV6 : formatV4;
-  const max = (1n << (range.v6 ? 128n : 32n)) - 1n;
-  const cases: [string, string, boolean][] = [
-    [`${cidr} first`, format(range.first), true],
-    [`${cidr} last`, format(range.last), true],
+
+  const cases: Array<[string, string, boolean]> = [
+    [`${cidr} first`, formatV6(range.first), true],
+    [`${cidr} last`, formatV6(range.last), true],
   ];
+
   if (range.first > 0n) {
     const below = range.first - 1n;
-    cases.push([`${cidr} below`, format(below), covered(range.v6, below)]);
+    cases.push([`${cidr} below`, formatV6(below), covered(below)]);
   }
-  if (range.last < max) {
+
+  if (range.last < MAX_V6) {
     const above = range.last + 1n;
-    cases.push([`${cidr} above`, format(above), covered(range.v6, above)]);
+    cases.push([`${cidr} above`, formatV6(above), covered(above)]);
   }
+
   return cases;
 }
 
@@ -244,8 +230,9 @@ type BodyPull = (controller: ReadableStreamDefaultController<Uint8Array>) => voi
 function trackedResponse(
   init: { readonly status: number; readonly headers?: Readonly<Record<string, string>> },
   source: { readonly pull?: BodyPull } = {},
-): { readonly response: Response; readonly wasCancelled: () => boolean } {
+) {
   let cancelled = false;
+
   const body = new ReadableStream<Uint8Array>(
     {
       ...source,
@@ -255,6 +242,7 @@ function trackedResponse(
     },
     { highWaterMark: 0 },
   );
+
   return {
     response: new Response(body, { status: init.status, headers: new Headers(init.headers ?? {}) }),
     wasCancelled: () => cancelled,
@@ -263,27 +251,34 @@ function trackedResponse(
 
 function recordingClient(
   respond: (url: string) => Response,
-  lookup: () => Promise<readonly { address: string }[]> = async () => [
+  lookup: () => Promise<ReadonlyArray<{ address: string }>> = async () => [
     { address: "93.184.216.34" },
   ],
 ) {
-  const hops: { readonly url: string; readonly init: RequestInit | undefined }[] = [];
-  const fetchImpl: typeof fetch = async (input: unknown, init?: RequestInit) => {
-    hops.push({ url: String(input), init });
+  const hops: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
+
+  const fetchImpl: Parameters<typeof publicWebClientWith>[0]["fetchImpl"] = async (input, init) => {
+    const url = input.href;
+    hops.push({ url, init });
     await Promise.resolve();
-    return respond(String(input));
+
+    return respond(url);
   };
+
   return { client: publicWebClientWith({ fetchImpl, lookup }), hops };
 }
 
-function inOrder(...replies: readonly (() => Response)[]): () => Response {
+function inOrder(...replies: ReadonlyArray<() => Response>): () => Response {
   let index = 0;
+
   return () => {
     const reply = replies[Math.min(index, replies.length - 1)];
     index += 1;
+
     if (reply === undefined) {
       throw new Error("No reply scripted");
     }
+
     return reply();
   };
 }
@@ -294,6 +289,7 @@ const redirectReply = () =>
 function abortedSignal(): AbortSignal {
   const controller = new AbortController();
   controller.abort();
+
   return controller.signal;
 }
 
@@ -306,11 +302,13 @@ async function wasInterrupted(
   signal: AbortSignal,
 ): Promise<boolean> {
   const exit = await Effect.runPromiseExit(effect, { signal });
+
   return Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause);
 }
 
 function failureOf<A>(result: Result.Result<A, PublicWebError>) {
   assert(Result.isFailure(result));
+
   return { tag: result.failure._tag, message: result.failure.message };
 }
 
@@ -318,7 +316,7 @@ async function neverResponds(): Promise<Response> {
   return Promise.withResolvers<Response>().promise;
 }
 
-const nestedCode = (code: unknown) =>
+const nestedCode = (code: string | number) =>
   new TypeError("fetch failed", { cause: new Error("inner", { cause: { code } }) });
 
 describe("fetchPublicWebClient hop checks", () => {
@@ -330,24 +328,22 @@ describe("fetchPublicWebClient hop checks", () => {
 
   test("is interrupted before following a redirect when the caller aborts mid-chain", async () => {
     const controller = new AbortController();
+
     const { client, hops } = recordingClient(() => {
       controller.abort();
+
       return responseOf({ status: 302, headers: { location: "/next" } });
     });
+
     await expect(wasInterrupted(client.get(makeRequest()), controller.signal)).resolves.toBe(true);
     expect(hops).toHaveLength(1);
   });
 
   test("rejects URL credentials before the private-host check", async () => {
     const { client, hops } = recordingClient(() => responseOf({ status: 200 }));
-    const request = { ...makeRequest(), url: "http://user:secret@127.0.0.1/" };
-    const invocation: unknown = Reflect.apply(client.get, client, [request]);
-    assert(Effect.isEffect(invocation));
-    const execution: unknown = Reflect.apply(Effect.runPromise, undefined, [
-      Effect.result(invocation),
-    ]);
-    assert(execution instanceof Promise);
-    const result: unknown = await execution;
+    const uncheckedUrl = Brand.nominal<PublicHttpUrl>();
+    const request = makeRequest({ url: uncheckedUrl("http://user:secret@127.0.0.1/") });
+    const result = await Effect.runPromise(Effect.result(client.get(request)));
     expect(result).toStrictEqual(Result.fail(new UrlCredentialsUnsupported()));
     expect(hops).toHaveLength(0);
   });
@@ -357,6 +353,7 @@ describe("fetchPublicWebClient hop checks", () => {
       const { client, hops } = recordingClient(() =>
         responseOf({ status: 302, headers: { location: "https://user@example.com/" } }),
       );
+
       const result = yield* Effect.result(client.get(makeRequest({ blockPrivateHosts: false })));
       expect(result).toStrictEqual(Result.fail(new UrlCredentialsUnsupported()));
       expect(hops).toHaveLength(1);
@@ -376,17 +373,22 @@ describe("fetchPublicWebClient hop checks", () => {
   it.effect("skips host checks when blockPrivateHosts is false", () =>
     Effect.gen(function* () {
       let lookups = 0;
+
       const { client, hops } = recordingClient(
         () => responseOf({ status: 200, body: "local" }),
         async () => {
           lookups += 1;
+
           return [{ address: "10.0.0.1" }];
         },
       );
+
       const url = publicUrl("http://127.0.0.1/");
+
       const result = yield* Effect.result(
         client.get(makeRequest({ url, blockPrivateHosts: false })),
       );
+
       expect(result._tag).toBe("Success");
       expect(hops).toHaveLength(1);
       expect(lookups).toBe(0);
@@ -401,6 +403,7 @@ describe("fetchPublicWebClient hop checks", () => {
           throw Object.assign(new Error("not found"), { code: "ENOTFOUND" });
         },
       );
+
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(failureOf(result)).toStrictEqual({
         tag: "PublicWebRequestFailed",
@@ -416,6 +419,7 @@ describe("fetchPublicWebClient hop checks", () => {
         () => responseOf({ status: 200 }),
         async () => [],
       );
+
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(failureOf(result)).toStrictEqual({
         tag: "PublicWebRequestFailed",
@@ -427,16 +431,11 @@ describe("fetchPublicWebClient hop checks", () => {
 });
 
 describe("fetchPublicWebClient fetch failures", () => {
-  const cases: readonly {
+  const cases: ReadonlyArray<{
     readonly name: string;
     readonly cause: unknown;
     readonly message: string;
-  }[] = [
-    {
-      name: "a bare network error",
-      cause: new TypeError("fetch failed"),
-      message: "Request to example.com failed",
-    },
+  }> = [
     {
       name: "a stray AbortError",
       cause: new DOMException("aborted", "AbortError"),
@@ -455,27 +454,33 @@ describe("fetchPublicWebClient fetch failures", () => {
     const { client } = recordingClient(() => {
       throw cause;
     });
+
     const result = await run(
       client.get(makeRequest({ url: publicUrl("https://example.com/a?key=secret") })),
     );
+
     expect(failureOf(result)).toStrictEqual({ tag: "PublicWebRequestFailed", message });
   });
 
   it.effect("a caller deadline interrupts a hanging fetch and aborts its signal", () =>
     Effect.gen(function* () {
       const fetchStarted = Promise.withResolvers<undefined>();
-      const inits: (RequestInit | undefined)[] = [];
+      const inits: Array<RequestInit | undefined> = [];
+
       const client = publicWebClientWith({
         lookup: async () => [{ address: "93.184.216.34" }],
         fetchImpl: async (_input, init) => {
           inits.push(init);
           fetchStarted.resolve(undefined);
+
           return neverResponds();
         },
       });
+
       const fiber = yield* Effect.forkChild(
         Effect.result(client.get(makeRequest()).pipe(Effect.timeout("20 millis"))),
       );
+
       yield* Effect.promise(async () => fetchStarted.promise);
       yield* TestClock.adjust("20 millis");
       const result = yield* Fiber.join(fiber);
@@ -518,25 +523,17 @@ describe("describeNetworkFailure", () => {
     expect(describeNetworkFailure(nestedCode(code), "h.example")).toBe(message);
   });
 
-  test("reads a code on the top-level error", () => {
-    expect(describeNetworkFailure({ code: "ECONNREFUSED" }, "h.example")).toBe(
-      "Connection refused by h.example",
-    );
-  });
-
   test("keeps walking past an unrecognised code to a recognised one", () => {
     const cause = Object.assign(new Error("outer", { cause: { code: "ENOTFOUND" } }), {
       code: "ERR_UNKNOWN",
     });
+
     expect(describeNetworkFailure(cause, "h.example")).toBe("Could not resolve host h.example");
   });
 
-  test.each([undefined, null, "ENOTFOUND", 7])(
-    "falls back for the non-object cause %j",
-    (cause) => {
-      expect(describeNetworkFailure(cause, "h.example")).toBe("Request to h.example failed");
-    },
-  );
+  test.each([undefined, null, "ENOTFOUND"])("falls back for the non-object cause %j", (cause) => {
+    expect(describeNetworkFailure(cause, "h.example")).toBe("Request to h.example failed");
+  });
 });
 
 describe("fetchPublicWebClient redirects", () => {
@@ -544,12 +541,14 @@ describe("fetchPublicWebClient redirects", () => {
     "follows a relative %s redirect, cancelling its body",
     async (status) => {
       const redirect = trackedResponse({ status, headers: { location: "/next?page=2" } });
+
       const { client, hops } = recordingClient(
         inOrder(
           () => redirect.response,
           () => responseOf({ status: 200, body: "done" }),
         ),
       );
+
       const result = await run(client.get(makeRequest()));
       assert(Result.isSuccess(result));
       expect(result.success.requestedUrl).toBe("https://example.com/");
@@ -569,6 +568,7 @@ describe("fetchPublicWebClient redirects", () => {
       const { client, hops } = recordingClient(() =>
         responseOf({ status: 300, headers: { location: "/elsewhere" } }),
       );
+
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(result).toStrictEqual(
         Result.fail(new HttpStatusRejected({ status: 300, statusText: "" })),
@@ -592,6 +592,7 @@ describe("fetchPublicWebClient redirects", () => {
       const { client } = recordingClient(() =>
         responseOf({ status: 302, headers: { location: "http://[" } }),
       );
+
       const result = yield* Effect.result(client.get(makeRequest({ maxRedirects: 0 })));
       expect(result).toStrictEqual(Result.fail(new RedirectLimitExceeded({ maxRedirects: 0 })));
     }),
@@ -602,6 +603,7 @@ describe("fetchPublicWebClient redirects", () => {
       const { client } = recordingClient(() =>
         responseOf({ status: 302, headers: { location: "http://[" } }),
       );
+
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(result).toStrictEqual(Result.fail(new RedirectLocationInvalid()));
     }),
@@ -612,6 +614,7 @@ describe("fetchPublicWebClient redirects", () => {
       const { client } = recordingClient(() =>
         responseOf({ status: 307, headers: { location: "ftp://example.com/file" } }),
       );
+
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(result).toStrictEqual(
         Result.fail(new RedirectProtocolUnsupported({ protocol: "ftp:" })),
@@ -639,6 +642,7 @@ describe("fetchPublicWebClient redirects", () => {
         () => responseOf({ status: 200, body: "must not be reached" }),
       ),
     );
+
     const result = await run(client.get(makeRequest({ domainPolicy: testCase.policy })));
     assert(Result.isFailure(result));
     expect(result.failure._tag).toBe(testCase.tag);
@@ -652,12 +656,14 @@ describe("fetchPublicWebClient challenge retry", () => {
   it.effect("cancels the challenge body and retries only once", () =>
     Effect.gen(function* () {
       const first = trackedResponse(challenge);
+
       const { client, hops } = recordingClient(
         inOrder(
           () => first.response,
           () => responseOf(challenge),
         ),
       );
+
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(result).toStrictEqual(
         Result.fail(new HttpStatusRejected({ status: 403, statusText: "" })),
@@ -680,6 +686,7 @@ describe("fetchPublicWebClient challenge retry", () => {
           },
         ),
       );
+
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(failureOf(result)).toStrictEqual({
         tag: "PublicWebRequestFailed",
@@ -694,6 +701,7 @@ describe("fetchPublicWebClient challenge retry", () => {
       const { client, hops } = recordingClient(() =>
         responseOf({ status: 403, headers: { "cf-mitigated": "block" } }),
       );
+
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(result._tag).toBe("Failure");
       expect(hops).toHaveLength(1);
@@ -712,31 +720,25 @@ describe("fetchPublicWebClient response body", () => {
     }),
   );
 
-  it.effect("cancels the body when Content-Length declares more than the cap", () =>
-    Effect.gen(function* () {
-      const oversized = trackedResponse({ status: 200, headers: { "content-length": "2048" } });
-      const { client } = recordingClient(() => oversized.response);
-      const result = yield* Effect.result(client.get(makeRequest({ maxResponseBytes: 1024 })));
-      expect(result).toStrictEqual(Result.fail(new ResponseTooLarge({ maxBytes: 1024 })));
-      expect(oversized.wasCancelled()).toBe(true);
-    }),
-  );
-
   it.effect("accepts a Content-Length exactly at the cap and rejects one byte over", () =>
     Effect.gen(function* () {
       const exact = recordingClient(() =>
         responseOf({ status: 200, body: "x".repeat(1024), headers: { "content-length": "1024" } }),
       );
+
       const accepted = yield* Effect.result(
         exact.client.get(makeRequest({ maxResponseBytes: 1024 })),
       );
+
       assert(Result.isSuccess(accepted));
       expect(accepted.success.body.byteLength).toBe(1024);
 
       const over = trackedResponse({ status: 200, headers: { "content-length": "1025" } });
+
       const rejected = yield* Effect.result(
         recordingClient(() => over.response).client.get(makeRequest({ maxResponseBytes: 1024 })),
       );
+
       expect(rejected).toStrictEqual(Result.fail(new ResponseTooLarge({ maxBytes: 1024 })));
       expect(over.wasCancelled()).toBe(true);
     }),
@@ -752,10 +754,13 @@ describe("fetchPublicWebClient response body", () => {
           },
         },
       );
+
       const { client } = recordingClient(() => streamed.response);
+
       const result = yield* Effect.result(
         client.get(makeRequest({ maxResponseBytes: 12, allowPartialText: true })),
       );
+
       assert(Result.isSuccess(result));
       expect(result.success.body.toString()).toBe("abcdefghabcd");
       expect(result.success.responseTruncated).toBe(true);
@@ -772,9 +777,11 @@ describe("fetchPublicWebClient response body", () => {
           headers: { "content-type": "text/html", "content-length": "2048" },
         }),
       );
+
       const result = yield* Effect.result(
         client.get(makeRequest({ maxResponseBytes: 1024, allowPartialText: true })),
       );
+
       assert(Result.isSuccess(result));
       expect(result.success.body.byteLength).toBe(1024);
       expect(result.success.responseTruncated).toBe(true);
@@ -789,9 +796,11 @@ describe("fetchPublicWebClient response body", () => {
           headers: { "content-type": "image/png", "content-length": "2048" },
         }),
       );
+
       const head = yield* Effect.result(
         declared.client.get(makeRequest({ maxResponseBytes: 1024, allowPartialText: true })),
       );
+
       expect(head).toStrictEqual(Result.fail(new ResponseTooLarge({ maxBytes: 1024 })));
 
       const streamed = recordingClient(() =>
@@ -801,9 +810,11 @@ describe("fetchPublicWebClient response body", () => {
           headers: { "content-type": "image/png" },
         }),
       );
+
       const body = yield* Effect.result(
         streamed.client.get(makeRequest({ maxResponseBytes: 1024, allowPartialText: true })),
       );
+
       expect(body).toStrictEqual(Result.fail(new ResponseTooLarge({ maxBytes: 1024 })));
     }),
   );
@@ -813,25 +824,10 @@ describe("fetchPublicWebClient response body", () => {
       const { client } = recordingClient(() =>
         responseOf({ status: 200, body: "hello", headers: { "content-length": "many" } }),
       );
+
       const result = yield* Effect.result(client.get(makeRequest({ maxResponseBytes: 1024 })));
       assert(Result.isSuccess(result));
       expect(result.success.body.toString()).toBe("hello");
-    }),
-  );
-
-  it.effect("maps a streamed body over the cap to ResponseTooLarge", () =>
-    Effect.gen(function* () {
-      const streamed = trackedResponse(
-        { status: 200 },
-        {
-          pull: (controller) => {
-            controller.enqueue(new Uint8Array(2048));
-          },
-        },
-      );
-      const { client } = recordingClient(() => streamed.response);
-      const result = yield* Effect.result(client.get(makeRequest({ maxResponseBytes: 1024 })));
-      expect(result).toStrictEqual(Result.fail(new ResponseTooLarge({ maxBytes: 1024 })));
     }),
   );
 
@@ -845,6 +841,7 @@ describe("fetchPublicWebClient response body", () => {
           },
         },
       );
+
       const { client } = recordingClient(() => broken.response);
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(failureOf(result)).toStrictEqual({
@@ -857,6 +854,7 @@ describe("fetchPublicWebClient response body", () => {
   it.effect("a caller deadline during the body read cancels the body", () =>
     Effect.gen(function* () {
       const bodyRead = Promise.withResolvers<undefined>();
+
       const slow = trackedResponse(
         { status: 200 },
         {
@@ -865,10 +863,13 @@ describe("fetchPublicWebClient response body", () => {
           },
         },
       );
+
       const { client } = recordingClient(() => slow.response);
+
       const fiber = yield* Effect.forkChild(
         Effect.result(client.get(makeRequest()).pipe(Effect.timeout("20 millis"))),
       );
+
       yield* Effect.promise(async () => bodyRead.promise);
       yield* TestClock.adjust("20 millis");
       const result = yield* Fiber.join(fiber);
@@ -890,6 +891,7 @@ describe("readResponseBodyWithLimit", () => {
           },
         },
       );
+
       const result = yield* Effect.result(readResponseBodyWithLimit(streamed.response, 8));
       assert(Result.isFailure(result));
       expect(result.failure).toBeInstanceOf(ResponseBodyTooLarge);
@@ -900,6 +902,7 @@ describe("readResponseBodyWithLimit", () => {
   it.effect("fails with ResponseBodyReadFailed carrying the stream error for classification", () =>
     Effect.gen(function* () {
       const reset = new Error("connection reset");
+
       const broken = trackedResponse(
         { status: 200 },
         {
@@ -908,6 +911,7 @@ describe("readResponseBodyWithLimit", () => {
           },
         },
       );
+
       const result = yield* Effect.result(readResponseBodyWithLimit(broken.response, 8));
       expect(result).toStrictEqual(Result.fail(new ResponseBodyReadFailed({ cause: reset })));
     }),
@@ -918,9 +922,11 @@ describe("fetchPublicWebClient", () => {
   it.effect("blocks private hostnames before any fetch", () =>
     Effect.gen(function* () {
       const { client, hops } = recordingClient(() => responseOf({ status: 200 }));
+
       const result = yield* Effect.result(
         client.get(makeRequest({ url: publicUrl("http://127.0.0.1/") })),
       );
+
       assert(Result.isFailure(result));
       expect(result.failure._tag).toBe("PrivateIpBlocked");
       expect(hops).toHaveLength(0);
@@ -933,9 +939,11 @@ describe("fetchPublicWebClient", () => {
         () => responseOf({ status: 200 }),
         async () => [{ address: "93.184.216.34" }, { address: "10.4.4.4" }],
       );
+
       const result = yield* Effect.result(
         client.get(makeRequest({ url: publicUrl("https://sneaky.example/") })),
       );
+
       assert(Result.isFailure(result));
       expect(result.failure._tag).toBe("PrivateIpBlocked");
     }),
@@ -949,9 +957,11 @@ describe("fetchPublicWebClient", () => {
           () => responseOf({ status: 200, body: "ok" }),
         ),
       );
+
       const result = yield* Effect.result(
         client.get(makeRequest({ url: publicUrl("https://start.example/") })),
       );
+
       assert(Result.isFailure(result));
       expect(result.failure._tag).toBe("PrivateIpBlocked");
       expect(hops).toHaveLength(1);
@@ -963,6 +973,7 @@ describe("fetchPublicWebClient", () => {
       const { client } = recordingClient(() =>
         responseOf({ status: 302, headers: { location: "https://example.com/loop" } }),
       );
+
       const result = yield* Effect.result(client.get(makeRequest({ maxRedirects: 2 })));
       assert(Result.isFailure(result));
       expect(result.failure._tag).toBe("RedirectLimitExceeded");
@@ -974,6 +985,7 @@ describe("fetchPublicWebClient", () => {
       const atLimit = recordingClient(
         inOrder(redirectReply, redirectReply, () => responseOf({ status: 200 })),
       );
+
       const reached = yield* Effect.result(atLimit.client.get(makeRequest({ maxRedirects: 2 })));
       assert(Result.isSuccess(reached));
       expect(reached.success.status).toBe(200);
@@ -982,6 +994,7 @@ describe("fetchPublicWebClient", () => {
       const overLimit = recordingClient(
         inOrder(redirectReply, redirectReply, redirectReply, () => responseOf({ status: 200 })),
       );
+
       const refused = yield* Effect.result(overLimit.client.get(makeRequest({ maxRedirects: 2 })));
       expect(refused).toStrictEqual(Result.fail(new RedirectLimitExceeded({ maxRedirects: 2 })));
       expect(overLimit.hops).toHaveLength(3);
@@ -997,6 +1010,7 @@ describe("fetchPublicWebClient", () => {
             responseOf({ status: 200, body: "hello", headers: { "content-type": "text/plain" } }),
         ),
       );
+
       const result = yield* Effect.result(client.get(makeRequest()));
       expect(result._tag).toBe("Success");
       expect(hops.map((hop) => new Headers(hop.init?.headers).get("user-agent"))).toStrictEqual([

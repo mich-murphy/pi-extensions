@@ -36,7 +36,7 @@ export type CaffeinateProcess = {
 export type CoffeeDependencies = {
   readonly platform: NodeJS.Platform;
   readonly processIdCaffeinateExitsWith: number;
-  readonly spawnCaffeinate: (args: readonly string[]) => CaffeinateProcess;
+  readonly spawnCaffeinate: (args: ReadonlyArray<string>) => CaffeinateProcess;
 };
 
 export type CoffeeContext = Pick<ExtensionContext, "hasUI" | "isIdle"> & {
@@ -53,9 +53,9 @@ export type CoffeeHandlers = {
 export type CoffeeRegistration = {
   readonly registerCommand: (name: string, options: OnOffCommand<CoffeeContext>) => void;
   readonly on: {
-    (name: "agent_start", handler: CoffeeHandlers["agent_start"]): unknown;
-    (name: "agent_settled", handler: CoffeeHandlers["agent_settled"]): unknown;
-    (name: "session_shutdown", handler: CoffeeHandlers["session_shutdown"]): unknown;
+    (name: "agent_start", handler: CoffeeHandlers["agent_start"]): void;
+    (name: "agent_settled", handler: CoffeeHandlers["agent_settled"]): void;
+    (name: "session_shutdown", handler: CoffeeHandlers["session_shutdown"]): void;
   };
 };
 
@@ -73,8 +73,10 @@ function registerCoffeeCommand(
   setEnabled: (enabled: boolean, ctx: CoffeeContext) => void,
 ): () => boolean {
   let enabled = true;
+
   const unavailable =
     platform === "darwin" ? "" : " Sleep prevention is unavailable: it works on macOS only.";
+
   pi.registerCommand(
     "coffee",
     onOffCommand<CoffeeContext>({
@@ -89,12 +91,14 @@ function registerCoffeeCommand(
       note: () => unavailable,
     }),
   );
+
   return () => enabled;
 }
 
 export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDependencies): void {
   if (dependencies.platform !== "darwin") {
     registerCoffeeCommand(pi, dependencies.platform, () => undefined);
+
     return;
   }
 
@@ -107,19 +111,25 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       "-w",
       String(dependencies.processIdCaffeinateExitsWith),
     ]);
+
     held = child;
     child.onNotice((notice) => {
       if (held !== child) {
         return;
       }
+
       held = undefined;
+
       if (notice._tag === "failed") {
         notify(ctx, `Coffee: ${notice.error.message}`, "error");
+
         return;
       }
+
       const outcome = notice.signal
         ? `signal ${notice.signal}`
         : `exit code ${notice.code ?? "unknown"}`;
+
       notify(
         ctx,
         restartsLeft > 0
@@ -127,6 +137,7 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
           : `Coffee: caffeinate stopped again (${outcome}). Sleep is allowed until the next agent run.`,
         "warning",
       );
+
       if (restartsLeft > 0) {
         hold(ctx, restartsLeft - 1);
       }

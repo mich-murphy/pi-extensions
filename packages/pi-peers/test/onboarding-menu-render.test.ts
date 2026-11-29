@@ -4,7 +4,6 @@ import { setKeybindings, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, test } from "vitest";
 import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tui";
 import type { MenuModel, Screen } from "../onboarding/menu/model.js";
-import { remoteDraft } from "../onboarding/menu/remote-form.js";
 import { peersMenu } from "../onboarding/menu/root.js";
 import { setupForm } from "../onboarding/menu/setup-form.js";
 import { PeersMenu } from "../onboarding/menu/tui.js";
@@ -16,19 +15,22 @@ const ESCAPE = "\u001b";
 const DOWN = "\u001b[B";
 const HINT = /^(?<keys>.+) · Esc (?<esc>back|close|hide)$/u;
 
+type MenuHolder = { model?: MenuModel };
+
 function menu(rows: number, start?: "setup" | "reset") {
   initTheme();
   setKeybindings(testKeybindings());
   let closed = false;
+
   const draft = {
-    mode: "local" as const,
     choices: defaultChoices("Render Host"),
     socket: "/private/owned/s",
     socketRequired: false,
     shared: false,
-    remote: remoteDraft(),
   };
-  const holder: { model?: MenuModel } = {};
+
+  const holder: MenuHolder = {};
+
   const model = peersMenu(
     {
       state: () => ({
@@ -64,7 +66,9 @@ function menu(rows: number, start?: "setup" | "reset") {
     undefined,
     start,
   );
+
   holder.model = model;
+
   const component = new PeersMenu(model, {
     tui: testTui(rows),
     theme: testTheme(),
@@ -73,11 +77,13 @@ function menu(rows: number, start?: "setup" | "reset") {
       closed = true;
     },
   });
-  const press = (...keys: string[]) => {
+
+  const press = (...keys: Array<string>) => {
     for (const key of keys) {
       component.handleInput(key);
     }
   };
+
   return { model, component, press, closed: () => closed };
 }
 
@@ -87,7 +93,7 @@ async function settled(screen: Screen): Promise<void> {
   }
 }
 
-function contract(lines: readonly string[], width: number, cursors: number) {
+function contract(lines: ReadonlyArray<string>, width: number, cursors: number) {
   const text = lines.map((line) => stripVTControlCharacters(line).trim());
   expect(text[0]).toMatch(/^─+$/u);
   expect(text.at(-1)).toMatch(/^─+$/u);
@@ -95,6 +101,7 @@ function contract(lines: readonly string[], width: number, cursors: number) {
   expect(text.at(-2)).toMatch(HINT);
   expect(text.filter((line) => line.startsWith("→ "))).toHaveLength(cursors);
   expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
+
   return text;
 }
 
@@ -113,7 +120,7 @@ describe.each([
     expect(text[1]).toBe("Peers › Setup");
     expect(text).toContain("Nothing changes until you choose Apply.");
     expect(view.component.render(width).length).toBeLessThanOrEqual(budget);
-    view.press(DOWN, ENTER);
+    view.press(ENTER);
     text = contract(view.component.render(width), width, 0);
     expect([text[1], text.at(-2)]).toStrictEqual([
       "Peers › Setup › Machine",
@@ -141,7 +148,7 @@ describe.each([
   });
   test("apply shows progress, then the outcome", async () => {
     const view = menu(rows, "setup");
-    view.press(...Array.from({ length: 6 }, () => DOWN), ENTER);
+    view.press(...Array.from({ length: 5 }, () => DOWN), ENTER);
     let text = contract(view.component.render(width), width, 0);
     expect([text[1], text.at(-2)]).toStrictEqual([
       "Peers › Setup › Applying",

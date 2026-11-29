@@ -8,24 +8,29 @@ import type { EnsureGateway } from "../adapter/client.js";
 import type { Configuration } from "../adapter/config.js";
 import { AdapterSession } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
+import type { ToolArguments } from "../adapter/tools.js";
 import type { Request } from "../adapter/transport.js";
 import type { Frame } from "../protocol/schema.js";
 import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.js";
+import { toolRecorder } from "./adapter-tool-fixture.js";
 
 const peer = {
   machineId: "alpha",
   sessionId: "unit",
   runtimeNonce: "1".repeat(32),
 };
+
 const other = {
   machineId: "beta",
   sessionId: "sender",
   runtimeNonce: "2".repeat(32),
 };
-const cleanups: (() => Promise<void>)[] = [];
 
-function fakeGateway(path: string, grants: readonly string[], log: Request[]) {
+const cleanups: Array<() => Promise<void>> = [];
+
+function fakeGateway(path: string, grants: ReadonlyArray<string>, log: Array<Request>) {
   const sockets = new Set<Socket>();
+
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => {
@@ -35,10 +40,12 @@ function fakeGateway(path: string, grants: readonly string[], log: Request[]) {
     let buffer = Buffer.alloc(0);
     socket.on("data", (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
+
       while (buffer.length >= 4 && buffer.length >= frameBodyLength(buffer.subarray(0, 4)) + 4) {
         const total = frameBodyLength(buffer.subarray(0, 4)) + 4;
         const request = decodeFrame(buffer.subarray(0, total), "local-client");
         buffer = Buffer.from(buffer.subarray(total));
+
         if (
           request.op === "result" ||
           request.op === "roster.event" ||
@@ -46,7 +53,9 @@ function fakeGateway(path: string, grants: readonly string[], log: Request[]) {
         ) {
           continue;
         }
+
         log.push(request);
+
         if (request.op === "register") {
           socket.write(
             encodeFrame(
@@ -74,10 +83,12 @@ function fakeGateway(path: string, grants: readonly string[], log: Request[]) {
       }
     });
   });
+
   const listening = new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(path, resolve);
   });
+
   return {
     listening,
     send: (frame: Frame) => {
@@ -89,6 +100,7 @@ function fakeGateway(path: string, grants: readonly string[], log: Request[]) {
       for (const socket of sockets) {
         socket.destroy();
       }
+
       await new Promise<void>((resolve) => {
         server.close(() => {
           resolve();
@@ -98,37 +110,19 @@ function fakeGateway(path: string, grants: readonly string[], log: Request[]) {
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-function recordWith(value: unknown, key: string, label: string): Record<string, unknown> {
-  if (!isRecord(value) || !(key in value)) {
-    throw new TypeError(label);
-  }
-  return value;
+async function tool(tools: ReturnType<typeof toolRecorder>, name: string, args: ToolArguments) {
+  const result = await tools.run(name, args, new AbortController().signal);
+
+  return { value: result.details.value, isError: result.isError === true };
 }
 
-type Tool = { name: string; execute: unknown };
-async function tool(tools: readonly Tool[], name: string, args: unknown) {
-  const found = tools.find((item) => item.name === name);
-  if (found === undefined || typeof found.execute !== "function") {
-    throw new Error(name);
-  }
-  const result = recordWith(
-    await Reflect.apply(found.execute, undefined, ["unit", args, new AbortController().signal]),
-    "details",
-    "tool result",
-  );
-  const details = recordWith(result.details, "value", "tool details");
-  return { value: details.value, isError: result.isError === true };
-}
-
-async function setup(grants: readonly string[], managed = true) {
+async function setup(grants: ReadonlyArray<string>, managed = true) {
   const directory = await mkdtemp(join(tmpdir(), "pc-outage-"));
   const path = join(directory, "g.sock");
-  const log: Request[] = [];
+  const log: Array<Request> = [];
   const state = { server: fakeGateway(path, grants, log) };
   await state.server.listening;
+
   const config: Configuration = {
     machineId: "alpha",
     socketPath: path,
@@ -143,9 +137,11 @@ async function setup(grants: readonly string[], managed = true) {
       { machineId: "beta", scopeId: "extra", permissions: ["discover"] },
     ],
   };
+
   const ensure = vi.fn<EnsureGateway>(async () => ({
     gatewaySha256: "a".repeat(64),
   }));
+
   const session = new AdapterSession(
     config,
     peer,
@@ -154,25 +150,17 @@ async function setup(grants: readonly string[], managed = true) {
     () => undefined,
     managed ? ensure : undefined,
   );
+
   cleanups.push(async () => {
     session.close();
     await state.server.stop();
     await rm(directory, { recursive: true, force: true });
   });
-  const tools: Tool[] = [];
-  registerTools(
-    {
-      registerTool: (definition) => {
-        tools.push({
-          name: definition.name,
-          execute: definition.execute.bind(definition),
-        });
-      },
-    },
-    () => session,
-  );
+  const tools = toolRecorder();
+  registerTools(tools, () => session);
   await session.start();
   expect(session.client.status().connected).toBe(true);
+
   const outage = async () => {
     await state.server.stop();
     await vi.waitFor(
@@ -188,10 +176,12 @@ async function setup(grants: readonly string[], managed = true) {
       { timeout: 10_000 },
     );
   };
-  const restore = async (next: readonly string[]) => {
+
+  const restore = async (next: ReadonlyArray<string>) => {
     state.server = fakeGateway(path, next, log);
     await state.server.listening;
   };
+
   return {
     session,
     tools,

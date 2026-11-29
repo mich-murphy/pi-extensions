@@ -3,35 +3,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
-import type { ClaudeHandlers } from "../index";
+import type { ClaudeContext, ClaudeHandlers, ClaudeRegistration } from "../index";
 import registerClaudeProvider from "../index";
 import { VALIDATION_ERROR_TOOL, validationRecoveryReason } from "../validation-recovery";
 import { installFakeClaude } from "./fake-claude-cli";
 import type { FakeClaude, FakeClaudeBehaviour } from "./fake-claude-cli";
 
-type Notice = { readonly text: string; readonly level: string };
-type Context = {
-  readonly hasUI: boolean;
-  readonly ui: { readonly notify: (text: string, level: "info" | "warning" | "error") => void };
-};
-type Command = (args: string, ctx: Context) => Promise<void>;
+type Notice = { readonly text: string; readonly level: string | undefined };
 
-const quietContext: Context = { hasUI: false, ui: { notify: () => undefined } };
+type CommandOptions = Parameters<ClaudeRegistration["registerCommand"]>[1];
+
+const quietContext: ClaudeContext = { hasUI: false, ui: { notify: () => undefined } };
 
 function toolCall(toolName: string): ToolCallEvent {
   return { type: "tool_call", toolCallId: "call-1", toolName, input: {} };
 }
 
 function loadExtension() {
-  const commands = new Map<string, Command>();
-  const completions = new Map<string, (prefix: string) => unknown>();
+  const commands = new Map<string, CommandOptions["handler"]>();
+  const completions = new Map<string, NonNullable<CommandOptions["getArgumentCompletions"]>>();
   const handlers: Partial<ClaudeHandlers> = {};
   registerClaudeProvider({
-    registerCommand: (name: string, options: { readonly handler: Command }) => {
+    registerCommand: (name, options) => {
       commands.set(name, options.handler);
-      const complete: unknown = Reflect.get(options, "getArgumentCompletions");
-      if (typeof complete === "function") {
-        completions.set(name, (prefix) => Reflect.apply(complete, undefined, [prefix]) as unknown);
+
+      if (options.getArgumentCompletions !== undefined) {
+        completions.set(name, options.getArgumentCompletions);
       }
     },
     registerTool: () => undefined,
@@ -41,23 +38,26 @@ function loadExtension() {
     registerProvider: () => undefined,
     events: { emit: () => undefined },
   });
+
   return { commands, completions, handlers };
 }
 
-async function runCommand(args: string, hasUI = true): Promise<Notice[]> {
+async function runCommand(args: string, hasUI = true): Promise<Array<Notice>> {
   const { commands } = loadExtension();
   const command = commands.get("claude");
   assert(command !== undefined, "test setup: /claude is not registered");
-  const notices: Notice[] = [];
+  const notices: Array<Notice> = [];
   await command(args, { hasUI, ui: { notify: (text, level) => notices.push({ text, level }) } });
+
   return notices;
 }
 
 describe("provider commands", () => {
-  const scratch: string[] = [];
+  const scratch: Array<string> = [];
 
   afterEach(() => {
     vi.unstubAllEnvs();
+
     for (const directory of scratch.splice(0)) {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -67,6 +67,7 @@ describe("provider commands", () => {
     const claude = installFakeClaude(behaviour);
     scratch.push(claude.directory);
     vi.stubEnv("PI_CLAUDE_PATH", claude.path);
+
     return claude;
   }
 
@@ -206,7 +207,7 @@ describe("reserved validation-recovery tool", () => {
 
   test("the loaded extension passes the call's input to the correction", () => {
     const { handlers } = loadExtension();
-    const input = { error: "printed_tool_call" };
+    const input = { error: "printed_tool_call" } as const;
 
     const result = handlers.tool_call?.(
       { ...toolCall(VALIDATION_ERROR_TOOL), input },
@@ -214,7 +215,7 @@ describe("reserved validation-recovery tool", () => {
     );
 
     expect(result?.reason).toBe(validationRecoveryReason(input));
-    expect(result?.reason).not.toBe(validationRecoveryReason({}));
+    expect(result?.reason).not.toBe(validationRecoveryReason(undefined));
   });
 
   test("the loaded extension leaves an ordinary tool alone", () => {

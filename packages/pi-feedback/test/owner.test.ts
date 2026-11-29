@@ -4,7 +4,7 @@ import type { OwnerSettings, ToolSource } from "../owner.ts";
 
 const PACKAGES = "/repo/packages";
 
-const tools: readonly ToolSource[] = [
+const tools: ReadonlyArray<ToolSource> = [
   { name: "read", sourceInfo: { path: "builtin:read", source: "builtin" } },
   { name: "bash", sourceInfo: { path: "builtin:bash", source: "builtin" } },
   { name: "webfetch", sourceInfo: { path: `${PACKAGES}/pi-web/index.ts`, source: "local" } },
@@ -98,10 +98,51 @@ describe("signal owner", () => {
   });
 });
 
+describe("Pi paths named in an error", () => {
+  test.each([
+    [
+      "a path under the sessions directory",
+      "ENOENT: /home/u/.pi/agent/sessions/x.jsonl.",
+      ["/home/u/.pi/agent/sessions/x.jsonl"],
+    ],
+    [
+      "a path written from home",
+      "ls: cannot access '~/.pi/agent/sessions/x': Permission denied",
+      ["/home/u/.pi/agent/sessions/x"],
+    ],
+    [
+      "a session directory name",
+      "ls: unrecognized option '--home-u-dev-x--'",
+      ["/home/u/.pi/agent/sessions/--home-u-dev-x--"],
+    ],
+    [
+      "a session directory inside the sessions path",
+      "EACCES: /home/u/.pi/agent/sessions/--home-u-dev-x--/a.jsonl",
+      [
+        "/home/u/.pi/agent/sessions/--home-u-dev-x--/a.jsonl",
+        "/home/u/.pi/agent/sessions/--home-u-dev-x--",
+      ],
+    ],
+    ["no Pi path", "make: *** [all] Error 2", []],
+    [
+      "a path that leaves the sessions directory",
+      "ENOENT: /home/u/.pi/agent/sessions/../auth.json",
+      [],
+    ],
+  ])("lists %s", (_name, text, expected) => {
+    expect(attribution().piPathsIn(text)).toStrictEqual(expected);
+  });
+});
+
 describe("report owner", () => {
   test.each([
     ["an extension named first", "pi-web: webfetch", "", { owner: "pi-web" }],
     ["an extension's command", "/skills", "", { owner: "pi-skills" }],
+    ["an extension's command with an argument", "/skills project", "", { owner: "pi-skills" }],
+    ["a bare word that is also a command name", "skills", "", { owner: "unattributed" }],
+    ["a bare command word with more words", "skills menu", "", { owner: "unattributed" }],
+    ["a command this repository does not own", "/skill:tidy", "", { owner: "unattributed" }],
+    ["a Pi command", "/compact", "", { owner: "unattributed" }],
     ["a tool our extension registered", "webfetch", "", { owner: "pi-web" }],
     ["a skill outside this repository", "tidy", "", { owner: "unattributed" }],
     ["an instruction file", "AGENTS.md", "", { owner: "unattributed" }],

@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Context, Effect, Layer } from "effect";
 import { Type } from "typebox";
+import { FetchPageBody } from "./fetch-page";
 import type { FetchPageResult } from "./fetch-page";
 import { WEB_FETCH_FORMATS } from "./settings";
 import { writeTempTextFile } from "./temp";
@@ -42,21 +43,25 @@ export class ToolOutputStore extends Context.Service<
   );
 }
 
-export function redactSecrets(input: string, secrets: readonly (string | undefined)[]): string {
+export function redactSecrets(input: string, secrets: ReadonlyArray<string | undefined>): string {
   const unique = [
     ...new Set(secrets.filter((secret): secret is string => secret !== undefined && secret !== "")),
   ];
+
   if (unique.length === 0) {
     return input;
   }
+
   const pattern = unique
     .toSorted((a, b) => b.length - a.length)
     .map((secret) => secret.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`))
     .join("|");
+
   return input.replaceAll(new RegExp(pattern, "gu"), () => "[redacted]");
 }
 
 export type PiTextContent = { readonly type: "text"; readonly text: string };
+
 export type PiImageContent = {
   readonly type: "image";
   readonly data: string;
@@ -64,7 +69,7 @@ export type PiImageContent = {
 };
 
 export type PiToolResult<Details> = {
-  readonly content: (PiTextContent | PiImageContent)[];
+  readonly content: Array<PiTextContent | PiImageContent>;
   readonly details: Details;
   readonly structuredContent: JsonValue;
 };
@@ -110,32 +115,41 @@ export const WEB_SEARCH_OUTPUT_SCHEMA = Type.Object({
   ),
 });
 
-function limitUtf8Bytes(
-  text: string,
-  maxBytes: number,
-): { readonly content: string; readonly truncated: boolean; readonly bytes: number } {
+type LimitedText = {
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly bytes: number;
+};
+
+function limitUtf8Bytes(text: string, maxBytes: number): LimitedText {
   const bytes = Buffer.from(text, "utf8");
+
   if (bytes.length <= maxBytes) {
     return { content: text, truncated: false, bytes: bytes.length };
   }
+
   let end = maxBytes;
+
   while (end > 0 && ((bytes.at(end) ?? 0) & 0xc0) === 0x80) {
     end -= 1;
   }
+
   return { content: bytes.subarray(0, end).toString("utf8"), truncated: true, bytes: end };
 }
 
 function characterBoundaryAtOrAfter(bytes: Buffer, offset: number): number {
   let start = Math.min(offset, bytes.length);
+
   while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) {
     start += 1;
   }
+
   return start;
 }
 
 type StructureOutput = (fullOutputPath: string | undefined) => JsonValue;
 
-function fetchTextStructure(page: {
+type FetchTextPage = {
   readonly url: string;
   readonly format: WebFetchFormat;
   readonly bytes: number;
@@ -144,60 +158,111 @@ function fetchTextStructure(page: {
   readonly status?: number;
   readonly mimeType?: string;
   readonly via?: string;
-  readonly responseTruncated?: boolean;
-}): StructureOutput {
+  responseTruncated?: true;
+};
+
+type FetchTextOutput = {
+  url: string;
+  status?: number;
+  mime_type?: string;
+  format: WebFetchFormat;
+  bytes: number;
+  content: string;
+  truncated: boolean;
+  response_truncated?: true;
+  download_limit_bytes?: number;
+  full_output_path?: string;
+  via?: string;
+  offset?: number;
+  next_offset?: number;
+};
+
+function fetchTextStructure(page: FetchTextPage): StructureOutput {
   return (fullOutputPath) => {
     const all = Buffer.from(page.text, "utf8");
     const start = page.offset > 0 ? characterBoundaryAtOrAfter(all, page.offset) : 0;
     const pastEnd = page.offset > 0 && start >= all.length;
+
     const { content, truncated, bytes } = limitUtf8Bytes(
       start === 0 ? page.text : all.subarray(start).toString("utf8"),
       STRUCTURED_OUTPUT_MAX_BYTES,
     );
-    return {
-      url: page.url,
-      ...(page.status === undefined ? {} : { status: page.status }),
-      ...(page.mimeType === undefined ? {} : { mime_type: page.mimeType }),
+
+    const location: Pick<FetchTextOutput, "url" | "status" | "mime_type"> = { url: page.url };
+
+    if (page.status !== undefined) {
+      location.status = page.status;
+    }
+
+    if (page.mimeType !== undefined) {
+      location.mime_type = page.mimeType;
+    }
+
+    const result: FetchTextOutput = {
+      ...location,
       format: page.format,
       bytes: page.bytes,
       content,
       truncated: truncated || page.responseTruncated === true,
-      ...(page.responseTruncated === true
-        ? { response_truncated: true, download_limit_bytes: page.bytes }
-        : {}),
-      ...(fullOutputPath === undefined ? {} : { full_output_path: fullOutputPath }),
-      ...(page.via === undefined ? {} : { via: page.via }),
-      ...(page.offset > 0 ? { offset: pastEnd ? page.offset : start } : {}),
-      ...(truncated ? { next_offset: start + bytes } : {}),
     };
+
+    if (page.responseTruncated === true) {
+      result.response_truncated = true;
+      result.download_limit_bytes = page.bytes;
+    }
+
+    if (fullOutputPath !== undefined) {
+      result.full_output_path = fullOutputPath;
+    }
+
+    if (page.via !== undefined) {
+      result.via = page.via;
+    }
+
+    if (page.offset > 0) {
+      result.offset = pastEnd ? page.offset : start;
+    }
+
+    if (truncated) {
+      result.next_offset = start + bytes;
+    }
+
+    return result;
   };
 }
 
 export function formatSearchResults(
   query: string,
-  results: readonly NormalizedSearchResult[],
+  results: ReadonlyArray<NormalizedSearchResult>,
 ): string {
   if (results.length === 0) {
     return `Search results for: ${query}\n\nNo results found.`;
   }
 
   const lines = [`Search results for: ${query}`, ""];
+
   for (const [index, result] of results.entries()) {
     lines.push(`${index + 1}. ${result.title}`, `   URL: ${result.url}`);
+
     if (result.publishedAt !== undefined && result.publishedAt !== "") {
       lines.push(`   Published: ${result.publishedAt}`);
     }
+
     if (result.source !== undefined && result.source !== "") {
       lines.push(`   Source: ${result.source}`);
     }
+
     if (typeof result.score === "number") {
       lines.push(`   Score: ${result.score}`);
     }
+
     if (result.snippet !== undefined && result.snippet !== "") {
       lines.push(`   Snippet: ${result.snippet}`);
     }
+
     lines.push("");
   }
+
   return lines.join("\n").trimEnd();
 }
 
@@ -216,28 +281,33 @@ export function projectFetchResult(
   result: FetchPageResult,
   options: {
     readonly store: ToolOutputStore["Service"];
-    readonly secrets: readonly (string | undefined)[];
+    readonly secrets: ReadonlyArray<string | undefined>;
     readonly offset?: number;
   },
 ): Effect.Effect<PiToolResult<WebFetchDetails>, ToolOutputStoreError> {
   const { meta, body } = result;
   const offset = options.offset ?? 0;
+
   const safeMeta = {
     ...meta,
     requestedUrl: redactSecrets(meta.requestedUrl, options.secrets),
     finalUrl: redactSecrets(meta.finalUrl, options.secrets),
     mime: redactSecrets(meta.mime, options.secrets),
     contentType: redactSecrets(meta.contentType, options.secrets),
-    ...(meta.charset === undefined
-      ? {}
-      : { charset: redactSecrets(meta.charset, options.secrets) }),
   };
-  if (body._tag === "Image") {
+
+  if (meta.charset !== undefined) {
+    safeMeta.charset = redactSecrets(meta.charset, options.secrets);
+  }
+
+  if (FetchPageBody.$is("Image")(body)) {
     const note = redactSecrets(
       `Fetched image from ${meta.finalUrl} (${meta.mime || "image"}, ${formatSize(meta.bytes)})`,
       options.secrets,
     );
+
     const data = body.data.toString("base64");
+
     return Effect.succeed({
       content: [
         { type: "text", text: note },
@@ -248,30 +318,51 @@ export function projectFetchResult(
     });
   }
 
-  const text = redactSecrets(body.text, options.secrets);
-  const responseTruncated = meta.responseTruncated === true;
-  const projected = projectTextOutput<WebFetchDetails>({
-    prefix: responseTruncated ? `${responseTruncatedNotice(meta.bytes)}\n\n` : "",
-    ...(responseTruncated ? { endNote: responseTruncatedEnd(meta.bytes) } : {}),
-    output: text,
-    details: {
-      ...safeMeta,
-      decoder: redactSecrets(body.decoder, options.secrets),
-    },
-    structure: fetchTextStructure({
-      url: safeMeta.finalUrl,
-      format: meta.format,
-      bytes: meta.bytes,
-      text,
-      offset,
-      status: meta.status,
-      mimeType: safeMeta.mime,
-      ...(responseTruncated ? { responseTruncated } : {}),
-    }),
+  return projectFetchedText(
+    redactSecrets(body.text, options.secrets),
+    meta,
+    { ...safeMeta, decoder: redactSecrets(body.decoder, options.secrets) },
+    options.store,
     offset,
-    store: options.store,
+  );
+}
+
+function projectFetchedText(
+  text: string,
+  meta: FetchPageResult["meta"],
+  details: WebFetchDetails & { readonly finalUrl: string; readonly mime: string },
+  store: ToolOutputStore["Service"],
+  offset: number,
+): Effect.Effect<PiToolResult<WebFetchDetails>, ToolOutputStoreError> {
+  const responseTruncated = meta.responseTruncated === true;
+
+  const page: FetchTextPage = {
+    url: details.finalUrl,
+    format: meta.format,
+    bytes: meta.bytes,
+    text,
+    offset,
+    status: meta.status,
+    mimeType: details.mime,
+  };
+
+  const output: TextOutputOptions<WebFetchDetails> = {
+    prefix: responseTruncated ? `${responseTruncatedNotice(meta.bytes)}\n\n` : "",
+    output: text,
+    details,
+    structure: fetchTextStructure(page),
+    offset,
+    store,
     tempPrefix: "pi-webfetch-",
-  });
+  };
+
+  if (responseTruncated) {
+    output.endNote = responseTruncatedEnd(meta.bytes);
+    page.responseTruncated = true;
+  }
+
+  const projected = projectTextOutput(output);
+
   return responseTruncated
     ? projected.pipe(
         Effect.map((projectedResult) => ({
@@ -299,7 +390,7 @@ export function projectProviderFetchedPage(
   page: ProviderFetchedPage,
   options: {
     readonly store: ToolOutputStore["Service"];
-    readonly secrets: readonly (string | undefined)[];
+    readonly secrets: ReadonlyArray<string | undefined>;
     readonly offset?: number;
   },
 ): Effect.Effect<PiToolResult<WebFetchDetails>, ToolOutputStoreError> {
@@ -308,6 +399,7 @@ export function projectProviderFetchedPage(
   const requestedUrl = redactSecrets(page.url, options.secrets);
   const bytes = Buffer.byteLength(page.markdown, "utf8");
   const via = redactSecrets(page.provider, options.secrets);
+
   return projectTextOutput<WebFetchDetails>({
     prefix: redactSecrets(`${note}\n\n`, options.secrets),
     output: redactSecrets(page.markdown, options.secrets),
@@ -329,12 +421,12 @@ export function projectProviderFetchedPage(
 export function projectSearchResults(
   search: {
     readonly query: string;
-    readonly results: readonly NormalizedSearchResult[];
+    readonly results: ReadonlyArray<NormalizedSearchResult>;
     readonly details: Omit<WebSearchDetails, "truncated" | "fullOutputPath">;
   },
   options: {
     readonly store: ToolOutputStore["Service"];
-    readonly secrets: readonly (string | undefined)[];
+    readonly secrets: ReadonlyArray<string | undefined>;
   },
 ): Effect.Effect<PiToolResult<WebSearchDetails>, ToolOutputStoreError> {
   return projectTextOutput({
@@ -352,24 +444,52 @@ export function projectSearchResults(
 function searchStructure(
   search: {
     readonly query: string;
-    readonly results: readonly NormalizedSearchResult[];
+    readonly results: ReadonlyArray<NormalizedSearchResult>;
     readonly details: { readonly provider: string };
   },
-  secrets: readonly (string | undefined)[],
+  secrets: ReadonlyArray<string | undefined>,
 ): JsonValue {
   const redact = (input: string) => redactSecrets(input, secrets);
+
   return {
     query: redact(search.query),
     provider: redact(search.details.provider),
-    results: search.results.map((result) => ({
-      title: redact(result.title),
-      url: redact(result.url),
-      ...(result.snippet === undefined ? {} : { snippet: redact(result.snippet) }),
-      ...(result.publishedAt === undefined ? {} : { published_at: redact(result.publishedAt) }),
-      ...(result.source === undefined ? {} : { source: redact(result.source) }),
-      ...(result.score === undefined ? {} : { score: result.score }),
-    })),
+    results: search.results.map((result) => searchEntry(result, redact)),
   };
+}
+
+type StructuredSearchEntry = {
+  title: string;
+  url: string;
+  snippet?: string;
+  published_at?: string;
+  source?: string;
+  score?: number;
+};
+
+function searchEntry(
+  result: NormalizedSearchResult,
+  redact: (input: string) => string,
+): StructuredSearchEntry {
+  const entry: StructuredSearchEntry = { title: redact(result.title), url: redact(result.url) };
+
+  if (result.snippet !== undefined) {
+    entry.snippet = redact(result.snippet);
+  }
+
+  if (result.publishedAt !== undefined) {
+    entry.published_at = redact(result.publishedAt);
+  }
+
+  if (result.source !== undefined) {
+    entry.source = redact(result.source);
+  }
+
+  if (result.score !== undefined) {
+    entry.score = result.score;
+  }
+
+  return entry;
 }
 
 function endLine(endNote: string | undefined): string {
@@ -378,20 +498,29 @@ function endLine(endNote: string | undefined): string {
 
 function untruncatedRange(start: number, total: number, endNote: string | undefined): string {
   const range = start === 0 ? "" : `Showing bytes ${start}–${total} of ${total}`;
+
   if (endNote === undefined) {
     return range === "" ? "" : `\n\n[${range}]`;
   }
+
   return range === "" ? `\n\n${endNote}` : `\n\n[${range}]\n${endNote}`;
 }
+
+type OutputWindow = {
+  readonly shownText: string;
+  readonly shownBytes: number;
+  readonly summary: string;
+};
 
 function truncatedWindow(
   window: string,
   truncation: ReturnType<typeof truncateHead>,
-): { readonly shownText: string; readonly shownBytes: number; readonly summary: string } {
+): OutputWindow {
   if (truncation.firstLineExceedsLimit) {
     const lineEnd = window.indexOf("\n");
     const lineSize = Buffer.byteLength(lineEnd === -1 ? window : window.slice(0, lineEnd), "utf8");
     const shown = limitUtf8Bytes(window, DEFAULT_MAX_BYTES);
+
     return {
       shownText: shown.content,
       shownBytes: shown.bytes,
@@ -400,8 +529,10 @@ function truncatedWindow(
         ` showing its first ${formatSize(shown.bytes)} of ${formatSize(truncation.totalBytes)} total.`,
     };
   }
+
   const omittedLines = truncation.totalLines - truncation.outputLines;
   const omittedBytes = truncation.totalBytes - truncation.outputBytes;
+
   return {
     shownText: truncation.content,
     shownBytes: truncation.outputBytes + 1,
@@ -412,6 +543,17 @@ function truncatedWindow(
   };
 }
 
+type TextOutputOptions<Details> = {
+  readonly output: string;
+  readonly prefix?: string;
+  endNote?: string;
+  readonly offset?: number;
+  readonly details: Details;
+  readonly structure: StructureOutput;
+  readonly store: ToolOutputStore["Service"];
+  readonly tempPrefix: string;
+};
+
 function projectTextOutput<Details>({
   output,
   prefix = "",
@@ -421,19 +563,14 @@ function projectTextOutput<Details>({
   structure,
   store,
   tempPrefix,
-}: {
-  readonly output: string;
-  readonly prefix?: string;
-  readonly endNote?: string;
-  readonly offset?: number;
-  readonly details: Details;
-  readonly structure: StructureOutput;
-  readonly store: ToolOutputStore["Service"];
-  readonly tempPrefix: string;
-}): Effect.Effect<PiToolResult<Details & TruncationDetails>, ToolOutputStoreError> {
+}: TextOutputOptions<Details>): Effect.Effect<
+  PiToolResult<Details & TruncationDetails>,
+  ToolOutputStoreError
+> {
   const bytes = Buffer.from(output, "utf8");
   const total = bytes.length;
   const start = offset > 0 ? characterBoundaryAtOrAfter(bytes, offset) : 0;
+
   if (offset > 0 && start >= total) {
     return Effect.succeed({
       content: [
@@ -448,6 +585,7 @@ function projectTextOutput<Details>({
   }
 
   const window = start === 0 ? output : bytes.subarray(start).toString("utf8");
+
   const truncation = truncateHead(window, {
     maxBytes: DEFAULT_MAX_BYTES,
     maxLines: DEFAULT_MAX_LINES,
@@ -455,6 +593,7 @@ function projectTextOutput<Details>({
 
   if (!truncation.truncated) {
     const range = untruncatedRange(start, total, endNote);
+
     return Effect.succeed({
       content: [{ type: "text", text: `${prefix}${truncation.content}${range}` }],
       details: { ...details, truncated: false },
@@ -470,6 +609,7 @@ function projectTextOutput<Details>({
       const resume = next < total ? `. Call webfetch again with offset=${next} to continue.` : "";
       const tail = next < total ? "" : endLine(endNote);
       const notice = `${summary} Showing bytes ${start}–${next} of ${total}. ${saved}${resume}]${tail}`;
+
       return {
         content: [{ type: "text", text: `${prefix}${shownText}\n\n${notice}` }],
         details: { ...details, truncated: true, fullOutputPath },

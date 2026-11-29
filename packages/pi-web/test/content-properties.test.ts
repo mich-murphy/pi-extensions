@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { Hegel } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import {
+  arrays,
+  binary,
+  booleans,
+  integers,
+  optional,
+  sampledFrom,
+  text as textGen,
+  tuples,
+} from "@hegeldev/hegel/generators";
 import { Effect, Result } from "effect";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
@@ -15,7 +24,7 @@ import { publicUrl, publicWebClientWith } from "./fakes";
 
 const settings = propertySettings(200);
 
-const KNOWN_KINDS: readonly (readonly [string, string])[] = [
+const KNOWN_KINDS: ReadonlyArray<readonly [string, string]> = [
   ["text/html", "html"],
   ["application/xhtml+xml", "html"],
   ["image/png", "raster-image"],
@@ -33,18 +42,27 @@ const KNOWN_KINDS: readonly (readonly [string, string])[] = [
   ["video/mp4", "binary"],
   ["", "binary"],
 ];
+
 const TABLE_MIMES = new Set(KNOWN_KINDS.map(([mime]) => mime));
 const KINDS = new Set(["html", "raster-image", "svg", "text", "binary"]);
 const PADDING = ["", " ", "\t", " \r\n "];
-const TOKEN = gs.text({
+
+const TOKEN = textGen({
   alphabet: "abcdefghijklmnopqrstuvwxyz0123456789.-",
   minSize: 1,
   maxSize: 12,
 });
-const caseFlags = gs.arrays(gs.booleans(), { minSize: 40, maxSize: 40 });
-const padding = gs.tuples(gs.sampledFrom(PADDING), gs.sampledFrom(PADDING));
 
-function mixCase(value: string, flags: readonly boolean[]): string {
+const BARE_SUFFIXES = ["", "xml", "json", "-xml", ".json"];
+
+const unlistedToken = tuples(TOKEN, sampledFrom(BARE_SUFFIXES)).map(
+  ([token, suffix]) => `${token}${suffix}`,
+);
+
+const caseFlags = arrays(booleans(), { minSize: 40, maxSize: 40 });
+const padding = tuples(sampledFrom(PADDING), sampledFrom(PADDING));
+
+function mixCase(value: string, flags: ReadonlyArray<boolean>): string {
   return value
     .split("")
     .map((char, index) => (flags[index] === true ? char.toUpperCase() : char))
@@ -54,13 +72,13 @@ function mixCase(value: string, flags: readonly boolean[]): string {
 function assertKind(
   mime: string,
   expected: string,
-  flags: readonly boolean[],
+  flags: ReadonlyArray<boolean>,
   [left, right]: readonly [string, string],
 ): void {
   assert.equal(classifyMimeType(`${left}${mixCase(mime, flags)}${right}`), expected, mime);
 }
 
-const SUFFIX_FAMILIES: readonly (readonly [string, string])[] = [
+const SUFFIX_FAMILIES: ReadonlyArray<readonly [string, string]> = [
   ["text/", ""],
   ["application/", "+xml"],
   ["application/", "+json"],
@@ -69,23 +87,27 @@ const SUFFIX_FAMILIES: readonly (readonly [string, string])[] = [
 function assertSuffixIsText(
   family: readonly [string, string],
   token: string,
-  flags: readonly boolean[],
+  flags: ReadonlyArray<boolean>,
   pad: readonly [string, string],
 ): void {
   const mime = `${family[0]}${token}${family[1]}`;
+
   if (mime === "text/html" || mime === "application/xhtml+xml") {
     assertKind(mime, "html", flags, pad);
+
     return;
   }
+
   assertKind(mime, "text", flags, pad);
 }
 
 function assertUnlistedIsBinary(
   token: string,
-  flags: readonly boolean[],
+  flags: ReadonlyArray<boolean>,
   pad: readonly [string, string],
 ): void {
   const mime = `application/${token}`;
+
   if (!TABLE_MIMES.has(mime) && !token.endsWith("+xml") && !token.endsWith("+json")) {
     assertKind(mime, "binary", flags, pad);
   }
@@ -102,20 +124,24 @@ function assertContentTypeTotal(header: string | null): void {
 
 function assertDecodeTotal(bytes: Uint8Array, charset: string | null, partial: boolean): void {
   const decoded = decodeTextBuffer(Buffer.from(bytes), charset ?? undefined, { partial });
-  assert.equal(typeof decoded.text, "string");
+  assert.ok(typeof decoded.text === "string");
   assert.doesNotThrow(() => new TextDecoder(decoded.decoder));
 }
 
 function wholeCharPrefix(text: string, cutBytes: number): string {
   let used = 0;
   let prefix = "";
+
   for (const char of text) {
     used += Buffer.byteLength(char);
+
     if (used > cutBytes) {
       break;
     }
+
     prefix += char;
   }
+
   return prefix;
 }
 
@@ -130,7 +156,7 @@ function assertPartialCut(text: string, requestedCut: number, charset: string | 
 describe("content type properties", () => {
   test("classification ignores case and surrounding whitespace for known types", () => {
     new Hegel((tc) => {
-      const [mime, kind] = tc.draw(gs.sampledFrom(KNOWN_KINDS), "row");
+      const [mime, kind] = tc.draw(sampledFrom(KNOWN_KINDS), "row");
       assertKind(mime, kind, tc.draw(caseFlags, "case"), tc.draw(padding, "padding"));
     })
       .settings(settings)
@@ -140,7 +166,7 @@ describe("content type properties", () => {
   test("text/*, +xml and +json classify as text, whatever the casing", () => {
     new Hegel((tc) => {
       assertSuffixIsText(
-        tc.draw(gs.sampledFrom(SUFFIX_FAMILIES), "family"),
+        tc.draw(sampledFrom(SUFFIX_FAMILIES), "family"),
         tc.draw(TOKEN, "token"),
         tc.draw(caseFlags, "case"),
         tc.draw(padding, "padding"),
@@ -152,7 +178,7 @@ describe("content type properties", () => {
 
   test("unlisted application types without a text suffix are binary", () => {
     new Hegel((tc) => {
-      const token = tc.draw(TOKEN, "token");
+      const token = tc.draw(unlistedToken, "token");
       assertUnlistedIsBinary(token, tc.draw(caseFlags, "case"), tc.draw(padding, "padding"));
     })
       .settings(settings)
@@ -161,7 +187,7 @@ describe("content type properties", () => {
 
   test("parsing arbitrary headers never throws and stays normalized", () => {
     new Hegel((tc) => {
-      assertContentTypeTotal(tc.draw(gs.optional(gs.text({ maxSize: 60 })), "header"));
+      assertContentTypeTotal(tc.draw(optional(textGen({ maxSize: 60 })), "header"));
     })
       .settings(settings)
       .runSync();
@@ -170,9 +196,9 @@ describe("content type properties", () => {
   test("decoding arbitrary bytes with arbitrary labels never throws", () => {
     new Hegel((tc) => {
       assertDecodeTotal(
-        tc.draw(gs.binary({ maxSize: 64 }), "bytes"),
-        tc.draw(gs.optional(gs.text({ maxSize: 20 })), "charset"),
-        tc.draw(gs.booleans(), "partial"),
+        tc.draw(binary({ maxSize: 64 }), "bytes"),
+        tc.draw(optional(textGen({ maxSize: 20 })), "charset"),
+        tc.draw(booleans(), "partial"),
       );
     })
       .settings(settings)
@@ -182,9 +208,9 @@ describe("content type properties", () => {
   test("partial UTF-8 cut at any byte decodes to the whole-character prefix", () => {
     new Hegel((tc) => {
       assertPartialCut(
-        tc.draw(gs.text({ maxSize: 30, excludeCharacters: "�﻿" }), "text"),
-        tc.draw(gs.integers({ minValue: 0, maxValue: 130 }), "cut"),
-        tc.draw(gs.sampledFrom([undefined, "utf8", " UTF-8 ", "no-such-label"]), "charset"),
+        tc.draw(textGen({ maxSize: 30, excludeCharacters: "�﻿" }), "text"),
+        tc.draw(integers({ minValue: 0, maxValue: 130 }), "cut"),
+        tc.draw(sampledFrom([undefined, "utf8", " UTF-8 ", "no-such-label"]), "charset"),
       );
     })
       .settings(settings)
@@ -192,13 +218,14 @@ describe("content type properties", () => {
   });
 });
 
-const bodyBytes = gs.binary({ maxSize: 80 });
-const chunkSizes = gs.arrays(gs.integers({ minValue: 0, maxValue: 30 }), { maxSize: 12 });
-const cap = gs.integers({ minValue: 0, maxValue: 40 });
+const bodyBytes = binary({ maxSize: 80 });
+const chunkSizes = arrays(integers({ minValue: 0, maxValue: 30 }), { maxSize: 12 });
+const cap = integers({ minValue: 0, maxValue: 40 });
 
-function chunkViews(bytes: Uint8Array, sizes: readonly number[]): Uint8Array[] {
-  const views: Uint8Array[] = [];
+function chunkViews(bytes: Uint8Array, sizes: ReadonlyArray<number>): Array<Uint8Array> {
+  const views: Array<Uint8Array> = [];
   let position = 0;
+
   for (const size of [...sizes, bytes.length]) {
     const slice = bytes.subarray(position, position + size);
     const padded = new Uint8Array(slice.length + 6).fill(0xaa);
@@ -206,33 +233,38 @@ function chunkViews(bytes: Uint8Array, sizes: readonly number[]): Uint8Array[] {
     views.push(padded.subarray(3, 3 + slice.length));
     position += slice.length;
   }
+
   return views;
 }
 
 function chunkedResponse(
   bytes: Uint8Array,
-  sizes: readonly number[],
+  sizes: ReadonlyArray<number>,
   contentType: string,
 ): Response {
   const views = chunkViews(bytes, sizes);
+
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       for (const view of views) {
         controller.enqueue(view);
       }
+
       controller.close();
     },
   });
+
   return new Response(body, { status: 200, headers: { "content-type": contentType } });
 }
 
 async function assertFailModeRead(
   bytes: Uint8Array,
-  sizes: readonly number[],
+  sizes: ReadonlyArray<number>,
   max: number,
 ): Promise<void> {
   const response = chunkedResponse(bytes, sizes, "application/octet-stream");
   const result = await Effect.runPromise(Effect.result(readResponseBodyWithLimit(response, max)));
+
   if (bytes.length <= max) {
     assert.ok(Result.isSuccess(result));
     assert.deepEqual(new Uint8Array(result.success), bytes);
@@ -258,7 +290,7 @@ function requestWithCap(maxResponseBytes: number): PublicWebRequest {
 
 async function readThroughClient(
   bytes: Uint8Array,
-  sizes: readonly number[],
+  sizes: ReadonlyArray<number>,
   max: number,
   contentType: string,
 ) {
@@ -266,12 +298,13 @@ async function readThroughClient(
     fetchImpl: async () => chunkedResponse(bytes, sizes, contentType),
     lookup: async () => [{ address: "93.184.216.34" }],
   });
+
   return Effect.runPromise(Effect.result(client.get(requestWithCap(max))));
 }
 
 async function assertTruncateModeRead(
   bytes: Uint8Array,
-  sizes: readonly number[],
+  sizes: ReadonlyArray<number>,
   max: number,
 ): Promise<void> {
   const result = await readThroughClient(bytes, sizes, max, "text/plain");
@@ -284,10 +317,11 @@ async function assertTruncateModeRead(
 
 async function assertBinaryKeepsHardCap(
   bytes: Uint8Array,
-  sizes: readonly number[],
+  sizes: ReadonlyArray<number>,
   max: number,
 ): Promise<void> {
   const result = await readThroughClient(bytes, sizes, max, "image/png");
+
   if (bytes.length > max) {
     assert.ok(Result.isFailure(result));
     assert.equal(result.failure._tag, "ResponseTooLarge");

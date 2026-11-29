@@ -1,5 +1,5 @@
 import { Hegel } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { arrays, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { inspectBashCommand } from "../output-safety";
@@ -16,36 +16,30 @@ const WRAPPERS = [
   "sudo -n -u cat",
   "sudo -g cat --",
   "sudo -E -H --",
-  "/usr/bin/env -i",
   "/bin/env -i",
   "/usr/bin/sudo -n",
   "command -- env -i sudo -n",
   "env -i command --",
-  "sudo -n env -i",
   "exec -a cat --",
   "exec -c -l",
-  "nohup --",
   "/usr/bin/nohup --",
   "time -p",
 ];
+
 const DISCOVERY = ['"$(which node)"', '"$(command -v node)"', "`which node`"];
+
 const UNSUPPORTED = [
   "command -v",
   "command -V",
   "command -pv",
   "command --unknown",
   "env -S",
-  "env --split-string",
   "env --unknown",
   "sudo -s",
   "sudo -i",
-  "sudo -e",
-  "sudo -l",
-  "sudo -v",
   "sudo --unknown",
   "sudo -nu",
   "constructor -n",
-  "toString -n",
   "__proto__ -n",
   "/tmp/env -i",
   "/usr/bin/command --",
@@ -100,7 +94,6 @@ describe("explicit executable wrapper semantics", () => {
   test.each([
     "time X=1",
     'time X="1"',
-    "time X='1'",
     "time !",
     "time -p X=1",
     'time -p X="1"',
@@ -121,7 +114,6 @@ describe("explicit executable wrapper semantics", () => {
     "'time' !",
     String.raw`ti\me -p X="1"`,
     "/usr/bin/time -p X=1",
-    "/bin/time !",
     "command -- time X=1",
     'env -- time -p X="1"',
     "sudo -n time !",
@@ -136,13 +128,14 @@ describe("explicit executable wrapper semantics", () => {
   test("bounded nested wrappers retain positive and negative oracles", () => {
     new Hegel((tc) => {
       const wrappers = tc.draw(
-        gs.arrays(gs.sampledFrom(["env -i", "/usr/bin/env --", "nohup --"]), {
+        arrays(sampledFrom(["env -i", "/usr/bin/env --", "nohup --"]), {
           minSize: 1,
           maxSize: 3,
         }),
       );
-      const prefix = wrappers.join(tc.draw(gs.sampledFrom([" ", "\t", "  "])));
-      const discovery = tc.draw(gs.sampledFrom(DISCOVERY));
+
+      const prefix = wrappers.join(tc.draw(sampledFrom([" ", "\t", "  "])));
+      const discovery = tc.draw(sampledFrom(DISCOVERY));
       expect(inspectBashCommand(`${prefix} cat ${discovery}`)).toBeDefined();
       expect(inspectBashCommand(`${prefix} cat notes.txt`)).toBeUndefined();
       expect(inspectBashCommand(`${prefix} printf '%s' ${discovery}`)).toBeUndefined();

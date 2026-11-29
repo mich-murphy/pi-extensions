@@ -1,61 +1,67 @@
 import type { TestCase } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import { actionForm } from "../onboarding/menu/forms.js";
 import type { Progress } from "../onboarding/menu/forms.js";
 import { MenuModel } from "../onboarding/menu/model.js";
 import type { Screen } from "../onboarding/menu/model.js";
-import { remoteDraft } from "../onboarding/menu/remote-form.js";
 import { peersMenu } from "../onboarding/menu/root.js";
 import type { RootState } from "../onboarding/menu/root.js";
 import { setupForm } from "../onboarding/menu/setup-form.js";
+import type { SetupFormOptions } from "../onboarding/menu/setup-form.js";
 import { defaultChoices } from "../onboarding/plan.js";
 import { NO_CHANGES } from "../onboarding/route.js";
 
 const ids = ["setup", "mode", "machineId", "scopeId", "label", "permissions", "review", "apply"];
 const texts = ["", "ok-host", "BAD VALUE", "team", "x".repeat(200)];
 
-type Run = { blocked: boolean; events: string[]; depths: number[] };
+type Run = { blocked: boolean; events: Array<string>; depths: Array<number> };
 
-function unconsented(events: readonly string[]): number[] {
+function unconsented(events: ReadonlyArray<string>): Array<number> {
   return events.flatMap((event, index) =>
     event === "effect" && events[index - 1] !== "consent:Apply" ? [index] : [],
   );
 }
 
 function press(model: MenuModel, tc: TestCase): void {
-  const key = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+  const key = tc.draw(integers({ minValue: 0, maxValue: 3 }));
+
   if (key === 0) {
     model.back();
   } else if (key === 1) {
-    model.activate(tc.draw(gs.sampledFrom(ids)));
+    model.activate(tc.draw(sampledFrom(ids)));
   } else if (key === 2) {
-    model.submit(tc.draw(gs.sampledFrom(texts))).catch(() => undefined);
+    model.submit(tc.draw(sampledFrom(texts))).catch(() => undefined);
   } else {
-    model.toggle(tc.draw(gs.sampledFrom(["discover", "push"])));
+    model.toggle(tc.draw(sampledFrom(["discover", "push"])));
   }
 }
 
 function run(tc: TestCase): Run {
-  const blocked = tc.draw(gs.booleans());
-  const events: string[] = [];
-  const depths: number[] = [];
-  const form = setupForm({
+  const blocked = tc.draw(booleans());
+  const events: Array<string> = [];
+  const depths: Array<number> = [];
+
+  const options: SetupFormOptions = {
     draft: {
-      mode: "local",
       choices: defaultChoices("Prop Host"),
       socket: "/private/owned/s",
       socketRequired: false,
       shared: false,
-      remote: remoteDraft(),
     },
-    ...(blocked ? { blocked: "no source" } : {}),
     details: () => "details",
     apply: () => {
       events.push("effect");
     },
-  });
+  };
+
+  if (blocked) {
+    options.blocked = "no source";
+  }
+
+  const form = setupForm(options);
+
   const root: Screen = {
     kind: "list",
     title: "Peers",
@@ -63,12 +69,15 @@ function run(tc: TestCase): Run {
       { id: "setup", label: "Setup", value: "", activation: { kind: "open", screen: () => form } },
     ],
   };
+
   const model = new MenuModel(root, { consented: (action) => events.push(`consent:${action}`) });
-  const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 40 }));
+  const steps = tc.draw(integers({ minValue: 1, maxValue: 40 }));
+
   for (let index = 0; index < steps && !model.closed; index += 1) {
     press(model, tc);
     depths.push(model.depth);
   }
+
   return { blocked, events, depths };
 }
 
@@ -81,20 +90,22 @@ const routeIds = [
   "disable",
   "keep",
   "repair",
-  "issuer",
-  "export",
+  "link",
+  "create",
   "apply",
   "review",
 ];
 
-function existingScreen(blockedRepair: boolean, events: string[]) {
+function existingScreen(blockedRepair: boolean, events: Array<string>) {
   return (progress: Progress) => {
     const effect = (name: string) => () => {
       progress(name, [], async () => {
         events.push(`effect:${name}`);
+
         return { ok: true, headline: `✓ ${name}`, facts: [] };
       });
     };
+
     return {
       kind: "list" as const,
       title: "Setup",
@@ -128,31 +139,31 @@ function existingScreen(blockedRepair: boolean, events: string[]) {
           },
         },
         {
-          id: "issuer",
-          label: "Issuer actions",
+          id: "link",
+          label: "Link a remote computer",
           value: "",
           activation: {
             kind: "open" as const,
             screen: () => ({
               kind: "list" as const,
-              title: "Issuer",
+              title: "Link",
               rows: () => [
                 {
-                  id: "export",
-                  label: "Export",
+                  id: "listen",
+                  label: "Listen here",
                   value: "",
                   activation: {
                     kind: "open" as const,
                     screen: () =>
                       actionForm({
-                        title: "Export",
+                        title: "Listen here",
                         details: () => ["details"],
                         consent: () => ({
-                          label: "Export bundle",
+                          label: "Listen here",
                           action: "Apply",
                           gate: { kind: "ready", value: undefined },
-                          description: "Export",
-                          run: effect("export"),
+                          description: "Listen here",
+                          run: effect("create"),
                         }),
                       }),
                   },
@@ -167,9 +178,10 @@ function existingScreen(blockedRepair: boolean, events: string[]) {
 }
 
 function runExisting(tc: TestCase) {
-  const blockedRepair = tc.draw(gs.booleans());
-  const events: string[] = [];
-  const depths: number[] = [];
+  const blockedRepair = tc.draw(booleans());
+  const events: Array<string> = [];
+  const depths: Array<number> = [];
+
   const state = (): RootState => ({
     status: { value: "Connected", lines: ["Connected"] },
     doctor: ["✓ ok"],
@@ -183,10 +195,13 @@ function runExisting(tc: TestCase) {
     resettable: true,
     busy: false,
   });
+
   const root = (name: string) => async () => {
     events.push(`effect:${name}`);
+
     return { ok: true, headline: `✓ ${name}`, facts: [] };
   };
+
   const model = peersMenu(
     {
       state,
@@ -197,21 +212,38 @@ function runExisting(tc: TestCase) {
     },
     { consented: (action) => events.push(`consent:${action}`) },
   );
-  const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 40 }));
+
+  const steps = tc.draw(integers({ minValue: 1, maxValue: 40 }));
+
   for (let index = 0; index < steps && !model.closed; index += 1) {
-    const before = model.depth;
-    const back = tc.draw(gs.booleans());
-    if (back) {
-      model.back();
-      depths.push(model.closed || model.depth === 0 ? 0 : before - model.depth - 1);
-    } else {
-      model.activate(tc.draw(gs.sampledFrom(routeIds)));
-    }
+    walkExisting(model, tc, depths);
   }
+
   return { blockedRepair, events, depths };
 }
 
-function unconsentedAny(events: readonly string[]): number[] {
+function existingActivation(model: MenuModel, tc: TestCase): string {
+  const screen = model.top;
+  const here = screen.kind === "list" ? screen.rows().map((row) => row.id) : [];
+  const preferHere = here.length > 0 && tc.draw(integers({ minValue: 0, maxValue: 3 })) !== 0;
+
+  return tc.draw(sampledFrom(preferHere ? here : routeIds));
+}
+
+function walkExisting(model: MenuModel, tc: TestCase, depths: Array<number>): void {
+  const want = model.top.kind === "outcome" ? 0 : model.depth - 1;
+
+  if (tc.draw(integers({ minValue: 0, maxValue: 3 })) !== 0) {
+    model.activate(existingActivation(model, tc));
+
+    return;
+  }
+
+  model.back();
+  depths.push(model.closed ? 0 : model.depth - want);
+}
+
+function unconsentedAny(events: ReadonlyArray<string>): Array<number> {
   return events.flatMap((event, index) =>
     event.startsWith("effect:") && !(events[index - 1] ?? "").startsWith("consent:") ? [index] : [],
   );

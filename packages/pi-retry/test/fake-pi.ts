@@ -1,12 +1,41 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { ExtensionContext, ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionContext,
+  ProjectedSessionEntry,
+  SessionStartEvent,
+} from "@earendil-works/pi-coding-agent";
+import { ProcessTerminal, TuiAltScreen } from "@earendil-works/pi-tui";
 import type { Component } from "@earendil-works/pi-tui";
-import type { RetryHandlers, RetryRegistration, MarkerRenderer, WidgetFactory } from "../retry";
+import type {
+  RetryHandlers,
+  RetryRegistration,
+  MarkerRenderer,
+  RetrySettingsInput,
+  WidgetFactory,
+} from "../retry";
 
 type Command = Parameters<RetryRegistration["registerCommand"]>[1];
-type Sent = { readonly message: unknown; readonly options: unknown };
 
+type Sent = {
+  readonly message: Parameters<RetryRegistration["sendMessage"]>[0];
+  readonly options: Parameters<RetryRegistration["sendMessage"]>[1];
+};
+
+export type TestUsageNotice = {
+  readonly provider?: string;
+  readonly resetsAt?: number | string;
+} | null;
+
+const renderOptions = {
+  expanded: false,
+  outputPad: 0,
+  keyText: () => "",
+  keyHint: () => "",
+} satisfies Parameters<MarkerRenderer>[1];
+
+const tui = new TuiAltScreen(new ProcessTerminal());
 const plainTheme = { fg: (_color: string, text: string) => text };
 
 function renderText(component: Component): string {
@@ -39,8 +68,12 @@ export function assistantEntry(
     },
     stopReason,
     timestamp: 0,
-    ...(errorMessage === undefined ? {} : { errorMessage }),
   };
+
+  if (errorMessage !== undefined) {
+    message.errorMessage = errorMessage;
+  }
+
   return {
     sourceEntry: { type: "message", id, parentId: null, timestamp: "", message },
     messages: [message],
@@ -49,21 +82,26 @@ export function assistantEntry(
 
 export function userEntry(id: string): ProjectedSessionEntry {
   const message: AgentMessage = { role: "user", content: "go", timestamp: 0 };
+
   return {
     sourceEntry: { type: "message", id, parentId: null, timestamp: "", message },
     messages: [message],
   };
 }
 
-export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object = {}) {
+export function fakePi(
+  mode: ExtensionContext["mode"] = "tui",
+  settings: RetrySettingsInput = {},
+  sessionManager = SessionManager.inMemory(),
+) {
   const handlers: Partial<RetryHandlers> = {};
-  const channels = new Map<string, (data: unknown) => void>();
+  const channels = new Map<string, Parameters<RetryRegistration["events"]["on"]>[1]>();
   const commands = new Map<string, Command>();
   const renderers = new Map<string, MarkerRenderer>();
-  const notifications: { message: string; level: string | undefined }[] = [];
-  const sent: Sent[] = [];
-  const appended: { customType: string; data: unknown }[] = [];
-  const stderr: string[] = [];
+  const notifications: Array<{ message: string; level: string | undefined }> = [];
+  const sent: Array<Sent> = [];
+  const appended: Array<{ customType: string; data: unknown }> = [];
+  const stderr: Array<string> = [];
   const widgets = new Map<string, WidgetFactory>();
   const timers = new Set<() => void>();
   let clock = 0;
@@ -73,6 +111,7 @@ export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object 
 
   const ctx = {
     mode,
+    sessionManager,
     model: { contextWindow: 200_000 },
     isIdle: () => idle,
     ui: {
@@ -96,6 +135,7 @@ export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object 
     events: {
       on: (channel, handler) => {
         channels.set(channel, handler);
+
         return () => channels.delete(channel);
       },
     },
@@ -104,6 +144,7 @@ export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object 
       sent.push({ message, options });
     },
     appendEntry: (customType, data) => {
+      sessionManager.appendCustomEntry(customType, data);
       appended.push({ customType, data });
     },
     registerMessageRenderer: (customType, renderer) => {
@@ -116,9 +157,11 @@ export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object 
 
   const handler = <K extends keyof RetryHandlers>(name: K): RetryHandlers[K] => {
     const registered = handlers[name];
+
     if (registered === undefined) {
       throw new Error(`test setup: no ${name} handler registered`);
     }
+
     return registered;
   };
 
@@ -128,6 +171,7 @@ export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object 
       now: () => clock,
       every: (_intervalMs: number, tick: () => void) => {
         timers.add(tick);
+
         return () => {
           timers.delete(tick);
         };
@@ -137,8 +181,11 @@ export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object 
         stderr.push(line);
       },
     },
-    publish: (channel: string, data: unknown) => {
+    publish: (channel: string, data: TestUsageNotice) => {
       channels.get(channel)?.(data);
+    },
+    startSession: (reason: SessionStartEvent["reason"] = "startup") => {
+      handlers.session_start?.({ type: "session_start", reason }, ctx);
     },
     startRun: () => {
       handler("agent_start")({ type: "agent_start" });
@@ -150,7 +197,10 @@ export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object 
     navigateTree: () => {
       handler("session_tree")({ type: "session_tree" });
     },
-    settle: (outcome: "completed" | "aborted" | "error", contextEntries: ProjectedSessionEntry[]) =>
+    settle: (
+      outcome: "completed" | "aborted" | "error",
+      contextEntries: Array<ProjectedSessionEntry>,
+    ) =>
       handler("agent_before_settle")(
         {
           type: "agent_before_settle",
@@ -167,20 +217,24 @@ export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object 
       ),
     input: (source: "interactive" | "rpc" | "extension") =>
       handler("input")({ type: "input", source }, ctx),
-    context: (messages: AgentMessage[]) => handler("context")({ type: "context", messages }),
+    context: (messages: Array<AgentMessage>) => handler("context")({ type: "context", messages }),
     shutdown: () => {
       handler("session_shutdown")({ type: "session_shutdown" });
     },
     command: async (args: string) => {
       const command = commands.get("retry");
+
       if (command === undefined) {
         throw new Error("test setup: no retry command registered");
       }
+
       await command.handler(args, ctx);
+
       return command;
     },
     advanceTo: (time: number) => {
       clock = time;
+
       for (const tick of timers) {
         tick();
       }
@@ -188,18 +242,20 @@ export function fakePi(mode: ExtensionContext["mode"] = "tui", settings: object 
     setIdle: (value: boolean) => {
       idle = value;
     },
-    setSettings: (value: object) => {
+    setSettings: (value: RetrySettingsInput) => {
       currentSettings = value;
     },
     widgetText: (key: string) => {
       const widget = widgets.get(key);
-      return widget === undefined ? undefined : renderText(widget(undefined, plainTheme));
+
+      return widget === undefined ? undefined : renderText(widget(tui, plainTheme));
     },
-    renderMarker: (content: unknown, customType = "retry") => {
+    renderMarker: (content: Parameters<MarkerRenderer>[0]["content"], customType = "retry") => {
       const renderer = renderers.get(customType);
+
       return renderer === undefined
         ? undefined
-        : renderText(renderer({ content }, undefined, plainTheme));
+        : renderText(renderer({ content }, renderOptions, plainTheme));
     },
     timerCount: () => timers.size,
     notifications,

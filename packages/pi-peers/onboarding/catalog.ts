@@ -1,3 +1,5 @@
+import { Schema } from "effect";
+
 export type GatewayReleasePin = {
   sourceRevision: string;
   version: string;
@@ -14,49 +16,79 @@ export type GatewayCatalog = {
 };
 
 export const GATEWAY_WIRE_VERSION = 2;
-export function wireMismatch(source: string, pinned: string, wires: unknown): string {
+
+export function wireMismatch(
+  source: string,
+  pinned: string,
+  wires: Schema.Json | undefined,
+): string {
   return `${source} gateway ${pinned} (pinned) speaks wire ${JSON.stringify(wires ?? null)}; this adapter needs wire ${String(GATEWAY_WIRE_VERSION)}. Tag a gateway release that speaks it and re-pin the catalog.`;
 }
+
 export const GATEWAY_MANAGED_CAPABILITY = "managed-on-demand-v1";
 export const GATEWAY_LOCK_CAPABILITIES = ["setup-lock-v1"] as const;
+
 export const GATEWAY_LOCAL_SETUP_CAPABILITIES = [
   ...GATEWAY_LOCK_CAPABILITIES,
   "config-generation-v1",
   "gateway-control-v1",
 ] as const;
+
 export const GATEWAY_REMOTE_SETUP_CAPABILITIES = [
   ...GATEWAY_LOCAL_SETUP_CAPABILITIES,
-  "pairing-v1",
+  "tailscale-identity-v1",
 ] as const;
 
 export const gatewayCatalog: GatewayCatalog = {
   nix: {
-    sourceRevision: "82d7a9a83c688f930c4fef06d898b224a5941886",
-    version: "0.3.0",
-    narHash: "sha256-uo2xJEEGUjwBL67STeoPTKdKvJLM+EvbfclNFvM1hPE=",
+    sourceRevision: "448f6d5753c8350fbfc4eecbec18001253df8b55",
+    version: "0.4.1",
+    narHash: "sha256-t3HFDpe732cbUZGdjR0dsCgGsskb1lJ99/xtyE3xxoQ=",
   },
   native: {
-    sourceRevision: "82d7a9a83c688f930c4fef06d898b224a5941886",
-    version: "0.3.0",
-    manifestSha256: "560f0f65028dd4b58a1109aa2e8976ddf2ae57b893ff3cbd1a400fd019c1da02",
+    sourceRevision: "448f6d5753c8350fbfc4eecbec18001253df8b55",
+    version: "0.4.1",
+    manifestSha256: "379623098efe561a2064728a263388e5715e445f6b31630749da0bc3b1acaa15",
   },
 };
 
-export function gatewayTarget(
-  platform = process.platform as string,
-  arch = process.arch as string,
-): string | undefined {
-  return (
-    {
-      "darwin/arm64": "aarch64-apple-darwin",
-      "linux/arm64": "aarch64-unknown-linux-gnu",
-      "linux/x64": "x86_64-unknown-linux-gnu",
-    } as Record<string, string>
-  )[`${platform}/${arch}`];
+const targets = new Map([
+  ["darwin/arm64", "aarch64-apple-darwin"],
+  ["linux/arm64", "aarch64-unknown-linux-gnu"],
+  ["linux/x64", "x86_64-unknown-linux-gnu"],
+]);
+
+export function gatewayTarget(platform: string = process.platform, arch: string = process.arch) {
+  return targets.get(`${platform}/${arch}`);
 }
 
-export function isGatewayVersion(version: unknown): version is string {
-  return typeof version === "string" && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u.test(version);
+export const isGatewayVersion = Schema.is(
+  Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u)),
+);
+
+const RELEASE = /^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)/u;
+
+function release(version: string): Array<number> | undefined {
+  const groups = RELEASE.exec(version)?.groups;
+
+  return groups === undefined ? undefined : [groups.major, groups.minor, groups.patch].map(Number);
+}
+
+export function olderGatewayVersion(installed: string, pinned: string): boolean {
+  const have = release(installed);
+  const want = release(pinned);
+
+  if (have === undefined || want === undefined) {
+    return false;
+  }
+
+  const index = have.findIndex((part, position) => part !== want[position]);
+
+  return index !== -1 && (have[index] ?? 0) < (want[index] ?? 0);
+}
+
+export function pinnedGatewayVersion(catalog: GatewayCatalog): string | undefined {
+  return catalog.nix?.version ?? catalog.native?.version;
 }
 
 export function validatePin(
@@ -84,6 +116,7 @@ export function discoverGateway(
   const target = gatewayTarget(options.platform, options.arch);
   let preferred: "nix" | "native" | undefined;
   let unavailableReason: string | undefined;
+
   if (target === undefined) {
     unavailableReason = "no verified gateway for this OS and CPU";
   } else if (options.nixAvailable && catalog.nix !== null) {
@@ -96,6 +129,7 @@ export function discoverGateway(
   } else {
     preferred = "native";
   }
+
   return {
     target,
     preferred,

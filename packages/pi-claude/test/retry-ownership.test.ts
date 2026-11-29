@@ -1,7 +1,7 @@
 import type { AssistantMessage, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { Result } from "effect";
-import { describe, expect, test } from "vitest";
+import { assert, describe, expect, test } from "vitest";
 import type { BridgeEvent } from "../bridge";
 import {
   InvalidDeferredCallError,
@@ -30,14 +30,17 @@ type SdkQueryParameters = Parameters<RunSdkQuery>[0];
 
 const start = (id: string) =>
   streamEvent({ type: "message_start", message: { id, usage: { input_tokens: 100 } } });
+
 const stopped = (reason: string) =>
   streamEvent({
     type: "message_delta",
     delta: { stop_reason: reason },
     usage: { output_tokens: 20 },
   });
+
 const blockStop = streamEvent({ type: "content_block_stop", index: 0 });
 const messageStop = streamEvent({ type: "message_stop" });
+
 const apiRetry = {
   type: "system",
   subtype: "api_retry",
@@ -47,34 +50,39 @@ const apiRetry = {
   error_status: null,
   error: "unknown",
 };
+
 const apiErrorAssistant = (error: string) => ({
   type: "assistant",
   message: { usage: {}, content: [{ type: "text", text: "API Error: injected" }] },
   error,
 });
+
 const apiErrorResult = resultMessage({
   is_error: true,
   stop_reason: "stop_sequence",
   terminal_reason: "api_error",
 });
+
 const completed = [stopped("end_turn"), messageStop, resultMessage()];
 
 type Observed = { params?: SdkQueryParameters; consumedAfterRetry: boolean };
 
-const DEFAULT_ENVIRONMENT: Readonly<Record<string, string | undefined>> = { PATH: "/bin" };
+const DEFAULT_ENVIRONMENT = { PATH: "/bin" };
 
 async function runMessages(
-  messages: readonly unknown[],
+  messages: ReadonlyArray<unknown>,
   options: SimpleStreamOptions = {},
-  sdkEnvironment = DEFAULT_ENVIRONMENT,
+  sdkEnvironment: ReturnType<typeof subscriptionEnvironment> = DEFAULT_ENVIRONMENT,
 ) {
   const observed: Observed = { consumedAfterRetry: false };
+
   const runner = createClaudeAgentSdkRunner({
     claudeExecutable: "/usr/bin/claude",
     sdkEnvironment,
     async *runSdkQuery(params) {
       observed.params = params;
       let retried = false;
+
       for (const message of messages) {
         yield message;
         observed.consumedAfterRetry ||= retried;
@@ -82,28 +90,43 @@ async function runMessages(
       }
     },
   });
+
   const events = await drain(runner(requestFixture(), sonnet, options));
+
   return { events, observed };
 }
 
-function failure(events: readonly BridgeEvent[]): SdkTurnFailure {
+function failure(events: ReadonlyArray<BridgeEvent>): SdkTurnFailure {
   const last = events.at(-1);
+
   if (last?.type !== "failed") {
     throw new Error("test setup: expected the turn to fail");
   }
+
   return last.error;
 }
 
-async function failureOf(messages: readonly unknown[]): Promise<SdkTurnFailure> {
+function expectInterruption(
+  error: SdkTurnFailure,
+  evidence: SdkStreamInterruptedError["evidence"],
+): void {
+  assert(error._tag === "SdkStreamInterruptedError");
+  expect(error.evidence).toBe(evidence);
+}
+
+async function failureOf(messages: ReadonlyArray<unknown>): Promise<SdkTurnFailure> {
   const { events } = await runMessages(messages);
+
   return failure(events);
 }
 
-function textsOf(events: readonly BridgeEvent[]): string[] {
+function textsOf(events: ReadonlyArray<BridgeEvent>): Array<string> {
   return events.flatMap((event) => (event.type === "text_delta" ? [event.text] : []));
 }
 
-const parse = (input: unknown) => Result.getOrThrow(parseSdkMessage(input));
+const parse = (
+  input: ReturnType<typeof streamEvent> | { readonly type: string; readonly subtype?: string },
+) => Result.getOrThrow(parseSdkMessage(input));
 
 function retryable(error: SdkTurnFailure): boolean {
   const message: AssistantMessage = {
@@ -124,6 +147,7 @@ function retryable(error: SdkTurnFailure): boolean {
     errorMessage: formatSdkRunError(error),
     timestamp: 0,
   };
+
   return isRetryableAssistantError(message);
 }
 
@@ -142,7 +166,7 @@ describe("commit point: no resend after output reached Pi", () => {
 
     expect(textsOf(events)).toStrictEqual(["PARTIAL"]);
     const error = failure(events);
-    expect(error).toMatchObject({ _tag: "SdkStreamInterruptedError", evidence: "api-retry" });
+    expectInterruption(error, "api-retry");
     expect(retryable(error)).toBe(true);
     expect(observed.consumedAfterRetry).toBe(false);
     expect(observed.params?.options?.abortController?.signal.aborted).toBe(true);
@@ -160,10 +184,7 @@ describe("commit point: no resend after output reached Pi", () => {
     ]);
 
     expect(textsOf(events)).toStrictEqual(["PARTIAL"]);
-    expect(failure(events)).toMatchObject({
-      _tag: "SdkStreamInterruptedError",
-      evidence: "new-attempt",
-    });
+    expectInterruption(failure(events), "new-attempt");
   });
 
   test("a resend that repeats the same request id is not a new attempt", async () => {
@@ -190,6 +211,7 @@ describe("commit point: no resend after output reached Pi", () => {
       textDelta("REST"),
       ...completed,
     ]);
+
     const error = failure(events);
     expect(error._tag).toBe("SdkInternalContinuationError");
     expect(retryable(error)).toBe(false);
@@ -204,14 +226,16 @@ describe("commit point: no resend after output reached Pi", () => {
       messageStop,
       apiErrorResult,
     ]);
+
     const error = failure(events);
-    expect(error).toMatchObject({ _tag: "SdkStreamInterruptedError", evidence: "api-error" });
+    expectInterruption(error, "api-error");
     expect(retryable(error)).toBe(true);
   });
 
   test("typed and pre-output API errors keep their own category", async () => {
     const typed = await failureOf([start("a"), apiErrorAssistant("server_error"), apiErrorResult]);
-    expect(typed).toMatchObject({ _tag: "SdkResultError", apiError: "server_error" });
+    expect(typed._tag).toBe("SdkResultError");
+    expect(typed).toMatchObject({ apiError: "server_error" });
     expect(retryable(typed)).toBe(true);
 
     const untypedBeforeOutput = await failureOf([apiErrorAssistant("unknown"), apiErrorResult]);
@@ -233,6 +257,7 @@ describe("Pi owns retries", () => {
       PATH: "/bin",
       CLAUDE_CODE_MAX_RETRIES: "10",
     });
+
     expect(observed.params?.options?.env?.CLAUDE_CODE_MAX_RETRIES).toBe(expected);
   });
 
@@ -283,7 +308,7 @@ describe("stream lifecycle parsing", () => {
   });
 });
 
-const queryReasons = [
+const queryReasons: ReadonlyArray<SdkQueryError["reason"]> = [
   { _tag: "Cancelled" },
   { _tag: "ExecutableNotFound" },
   { _tag: "ExecutableLaunchFailed" },
@@ -293,7 +318,8 @@ const queryReasons = [
   { _tag: "ProcessKilled", signal: "SIGTERM" },
   { _tag: "ProcessKilled", signal: "SIGKILL" },
   { _tag: "Unclassified" },
-] as const;
+];
+
 const RETRYABLE_RESULT_CATEGORIES = new Set(["rate-limit", "server-error", "overloaded"]);
 
 const failuresByTag = {
@@ -331,7 +357,7 @@ const failuresByTag = {
     new SdkProviderDefect({ reason: "no-terminal-event" }),
     new SdkProviderDefect({ reason: "run-rejected" }),
   ],
-} satisfies Readonly<Record<SdkTurnFailure["_tag"], readonly SdkTurnFailure[]>>;
+} satisfies Readonly<Record<SdkTurnFailure["_tag"], ReadonlyArray<SdkTurnFailure>>>;
 
 function intendedRetry(error: SdkTurnFailure): boolean {
   return (

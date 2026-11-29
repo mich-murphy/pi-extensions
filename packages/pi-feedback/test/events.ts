@@ -1,3 +1,4 @@
+import type { Types } from "effect";
 import type { Clock, LedgerEvent } from "../ledger.ts";
 
 function eventId(n: number): string {
@@ -11,6 +12,7 @@ function eventAt(n: number): string {
 export function fakeClock(start = 1): Clock {
   let next = start;
   let tick = start;
+
   return {
     id: () => eventId(next++),
     now: () => new Date(eventAt(tick++)),
@@ -22,8 +24,10 @@ export type SignalOptions = {
   readonly session: string;
   readonly owner?: string;
   readonly fingerprint?: string;
+  readonly tool?: string;
   readonly error?: string;
   readonly evidence?: "pi-path";
+  readonly pathExisted?: boolean;
   readonly cause?: "parallel-batch";
 };
 
@@ -32,27 +36,42 @@ export function signal({
   session,
   owner = "pi-claude",
   fingerprint = "read: ENOENT",
+  tool = "read",
   error = "ENOENT: no such file",
   evidence,
+  pathExisted,
   cause,
 }: SignalOptions): LedgerEvent {
-  return {
+  type Signal = Extract<LedgerEvent, { type: "signal" }>;
+
+  const event: Types.Mutable<Signal> = {
     type: "signal",
     id: eventId(n),
     at: eventAt(n),
     session,
     owner,
     fingerprint,
-    tool: "read",
+    tool,
     error,
-    ...(evidence === undefined ? {} : { evidence }),
-    ...(cause === undefined ? {} : { cause }),
   };
+
+  if (evidence !== undefined) {
+    event.evidence = evidence;
+  }
+
+  if (pathExisted !== undefined) {
+    event.pathExisted = pathExisted;
+  }
+
+  if (cause !== undefined) {
+    event.cause = cause;
+  }
+
+  return event;
 }
 
 export type VerdictScores = {
   readonly harnessPath: number;
-  readonly pathExisted: number;
   readonly outsideService: number;
 };
 
@@ -105,4 +124,47 @@ export function resolveEvent(n: number, group: string): LedgerEvent {
 
 export function reopenEvent(n: number, group: string): LedgerEvent {
   return { type: "reopen", id: eventId(n), at: eventAt(n), group, reason: "Seen again" };
+}
+
+export function ownerEvent(
+  n: number,
+  fingerprint: string,
+  owner: string,
+  probability: number,
+): LedgerEvent {
+  return {
+    type: "owner",
+    id: eventId(n),
+    at: eventAt(n),
+    fingerprint,
+    owner,
+    model: "typesafe/jev-1.14.0",
+    probability,
+  };
+}
+
+export function sameCauseEvent(
+  n: number,
+  owner: string,
+  pair: readonly [string, string],
+  sameCause: number,
+): LedgerEvent {
+  return {
+    type: "same_cause",
+    id: eventId(n),
+    at: eventAt(n),
+    owner,
+    a: pair[0],
+    b: pair[1],
+    model: "typesafe/jev-1.14.0",
+    sameCause,
+  };
+}
+
+const CLASSIFIER_TYPES: ReadonlySet<string> = new Set(["verdict", "owner", "same_cause"]);
+
+export function withoutClassifierEvents(
+  events: ReadonlyArray<LedgerEvent>,
+): ReadonlyArray<LedgerEvent> {
+  return events.filter((event) => !CLASSIFIER_TYPES.has(event.type));
 }

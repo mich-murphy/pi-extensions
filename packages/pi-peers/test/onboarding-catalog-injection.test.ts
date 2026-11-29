@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import * as fs from "node:fs/promises";
+import { chmod, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { Schema } from "effect";
 import { afterEach, describe, expect, test } from "vitest";
 import { gatewayCatalog, gatewayTarget } from "../onboarding/catalog.js";
 import type { GatewayCatalog } from "../onboarding/catalog.js";
@@ -12,6 +13,7 @@ import type { GatewayCatalog } from "../onboarding/catalog.js";
 const run = promisify(execFile);
 const repository = path.resolve(import.meta.dirname, "../../..");
 const setupSource = path.resolve(import.meta.dirname, "../onboarding/setup.ts");
+
 const childScript = `
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
@@ -24,7 +26,7 @@ if (archOverride !== "") {
 }
 const record = { fetches: [], allowed: [], denied: [], selects: [], notices: [], activated: 0 };
 globalThis.fetch = async (input) => {
-  record.fetches.push(String(input instanceof Request ? input.url : input));
+  record.fetches.push(input);
   throw new Error(sentinel);
 };
 const deny = (name) => (file, args) => {
@@ -76,57 +78,24 @@ await setupCommand(agentDir, ctx, async () => {
 console.log(JSON.stringify(record));
 `;
 
-type ChildRecord = {
-  fetches: string[];
-  allowed: string[];
-  denied: { name: string; file: string; args: string[] }[];
-  selects: string[];
-  notices: { message: string; level: string }[];
-  activated: number;
-};
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-const isStrings = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.every((item) => typeof item === "string");
-const isDenied = (value: unknown): value is ChildRecord["denied"] =>
-  Array.isArray(value) &&
-  value.every(
-    (item: unknown) =>
-      isRecord(item) &&
-      typeof item.name === "string" &&
-      typeof item.file === "string" &&
-      isStrings(item.args),
-  );
-const isNotices = (value: unknown): value is ChildRecord["notices"] =>
-  Array.isArray(value) &&
-  value.every(
-    (item: unknown) =>
-      isRecord(item) && typeof item.message === "string" && typeof item.level === "string",
-  );
-function childRecord(stdout: string): ChildRecord {
-  const value: unknown = JSON.parse(stdout);
-  if (
-    isRecord(value) &&
-    isStrings(value.fetches) &&
-    isStrings(value.allowed) &&
-    isDenied(value.denied) &&
-    isStrings(value.selects) &&
-    isNotices(value.notices) &&
-    typeof value.activated === "number"
-  ) {
-    return {
-      fetches: value.fetches,
-      allowed: value.allowed,
-      denied: value.denied,
-      selects: value.selects,
-      notices: value.notices,
-      activated: value.activated,
-    };
-  }
-  throw new TypeError("Malformed child record");
-}
+const childRecord = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      fetches: Schema.Array(Schema.String),
+      allowed: Schema.Array(Schema.String),
+      denied: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          file: Schema.String,
+          args: Schema.Array(Schema.String),
+        }),
+      ),
+      selects: Schema.Array(Schema.String),
+      notices: Schema.Array(Schema.Struct({ message: Schema.String, level: Schema.String })),
+      activated: Schema.Number,
+    }),
+  ),
+);
 
 function hostExpectation(version: string, supported: boolean) {
   return {
@@ -139,15 +108,17 @@ function hostExpectation(version: string, supported: boolean) {
     warning: supported ? "Setup failed" : "Setup unavailable",
   };
 }
-async function entriesIfPresent(directory: string): Promise<string[]> {
-  return existsSync(directory) ? fs.readdir(directory) : [];
+
+async function entriesIfPresent(directory: string): Promise<Array<string>> {
+  return existsSync(directory) ? readdir(directory) : [];
 }
 
 const unsupportedArch = process.platform === "darwin" ? "x64" : "ia32";
+
 const hostCases = [
   {
     name: "on the real host",
-    arch: process.arch as string,
+    arch: process.arch,
     archOverride: "",
     supported: gatewayTarget() !== undefined,
   },
@@ -159,12 +130,12 @@ const hostCases = [
   },
 ];
 
-const roots: string[] = [];
+const roots: Array<string> = [];
 
 describe("setupCommand trusted catalog injection", () => {
   afterEach(async () => {
     for (const root of roots.splice(0)) {
-      await fs.rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -172,20 +143,23 @@ describe("setupCommand trusted catalog injection", () => {
     "a supplied non-empty catalog is validated by real setup $name",
     { timeout: 90_000 },
     async ({ arch, archOverride, supported }) => {
-      const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "pc-"));
+      const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "pc-"));
       roots.push(root);
-      await fs.chmod(root, 0o700);
+      await chmod(root, 0o700);
       const agent = path.join(root, "agent");
+
       const pin = {
         sourceRevision: "0123456789abcdef0123456789abcdef01234567",
         version: "0.1.0",
         manifestSha256: "c".repeat(64),
       };
+
       const catalog: GatewayCatalog = { nix: null, native: pin };
       expect(gatewayCatalog.native?.sourceRevision).not.toBe(pin.sourceRevision);
       expect(gatewayCatalog.native?.manifestSha256).not.toBe(pin.manifestSha256);
       expect(gatewayTarget(process.platform, arch) !== undefined).toBe(supported);
       const sentinel = `catalog-injection-fence-${randomBytes(12).toString("hex")}`;
+
       const { stdout } = await run(
         process.execPath,
         [
@@ -206,6 +180,7 @@ describe("setupCommand trusted catalog injection", () => {
           maxBuffer: 1_048_576,
         },
       );
+
       const record = childRecord(stdout);
       const expected = hostExpectation(pin.version, supported);
       expect(record.denied).toStrictEqual([]);
@@ -220,9 +195,11 @@ describe("setupCommand trusted catalog injection", () => {
       expect(existsSync(comms)).toBe(expected.supported);
       const entries = await entriesIfPresent(comms);
       expect(entries.filter((name) => !name.startsWith("install-"))).toStrictEqual([]);
+
       const installed = await Promise.all(
-        entries.map(async (name) => fs.readdir(path.join(comms, name))),
+        entries.map(async (name) => readdir(path.join(comms, name))),
       );
+
       expect(installed.flat()).toStrictEqual([]);
       expect(existsSync(path.join(agent, "pi-peers.json"))).toBe(false);
     },

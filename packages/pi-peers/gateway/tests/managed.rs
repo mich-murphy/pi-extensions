@@ -270,6 +270,30 @@ fn lock_contention_and_recorded_crash_recovery() {
 }
 
 #[test]
+fn a_recorded_socket_survives_a_reboot_that_renumbers_its_volume() {
+    // macOS can give an APFS volume a new device number at boot. The dead socket keeps its
+    // inode and change time, so it is still the recorded incarnation and must be recovered.
+    let mut fixture = Fixture::new();
+    let owner = fixture.start();
+    fixture.kill(owner);
+    let lock = fixture.directory.join("s.managed.lock");
+    let mut record: Value =
+        serde_json::from_slice(&fs::read(&lock).expect("record")).expect("record JSON");
+    let device = record["device"].as_u64().expect("device");
+    record["device"] = json!(device.wrapping_add(1));
+    fs::write(&lock, serde_json::to_vec(&record).expect("record bytes"))
+        .expect("renumbered record");
+    let recovered = fixture.start();
+    let mut next = fixture.connect();
+    register(&mut next, "after-reboot");
+    drop(next);
+    assert!(
+        fixture.exited(recovered, Duration::from_secs(3)),
+        "the recovered daemon follows the demand lifecycle"
+    );
+}
+
+#[test]
 fn unknown_external_and_replaced_sockets_are_never_removed() {
     let mut fixture = Fixture::new();
     let socket = fixture.directory.join("s");
@@ -359,10 +383,10 @@ fn manual_mode_remains_idle_and_version_is_side_effect_free() {
         value["capabilities"],
         json!([
             "managed-on-demand-v1",
-            "pairing-v1",
             "gateway-control-v1",
             "setup-lock-v1",
-            "config-generation-v1"
+            "config-generation-v1",
+            "tailscale-identity-v1"
         ]),
         "managed contract advertised"
     );
@@ -443,173 +467,6 @@ fn recorded_live_socket_with_saturated_backlog_is_rejected_promptly() {
         "live recorded socket must survive a saturated probe"
     );
     fixture.kill(owner);
-}
-
-/// Generates only isolated test credentials, and returns beta's connecting settings.
-fn configure_remote(fixture: &Fixture) -> pi_gateway::remote::Settings {
-    use rcgen::{
-        BasicConstraints, CertificateParams, CertificateRevocationListParams,
-        ExtendedKeyUsagePurpose, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose,
-    };
-    use time::{Duration as TimeDuration, OffsetDateTime};
-    let now = OffsetDateTime::now_utc();
-    let mut ca = CertificateParams::new(Vec::<String>::new()).expect("CA params");
-    ca.distinguished_name
-        .push(rcgen::DnType::CommonName, "managed lifecycle test CA");
-    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    ca.not_before = now - TimeDuration::days(1);
-    ca.not_after = now + TimeDuration::days(7);
-    let ca_key = KeyPair::generate().expect("test CA key");
-    let root = ca.self_signed(&ca_key).expect("test root");
-    let issuer = Issuer::from_params(&ca, &ca_key);
-    let crl = CertificateRevocationListParams {
-        this_update: now - TimeDuration::hours(1),
-        next_update: now + TimeDuration::hours(12),
-        crl_number: 1_u64.into(),
-        issuing_distribution_point: None,
-        revoked_certs: vec![],
-        key_identifier_method: KeyIdMethod::Sha256,
-    }
-    .signed_by(&issuer)
-    .expect("test CRL");
-    let mut settings = Vec::new();
-    for (own, peer) in [("alpha", "beta"), ("beta", "alpha")] {
-        let directory = fixture.directory.join(own);
-        fs::create_dir(&directory).expect("credential directory");
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
-            .expect("private credentials");
-        let mut leaf =
-            CertificateParams::new(vec![format!("gateway.{own}.pi.internal")]).expect("leaf SAN");
-        leaf.not_before = now - TimeDuration::hours(1);
-        leaf.not_after = now + TimeDuration::days(1);
-        leaf.serial_number = Some(42_u64.into());
-        leaf.extended_key_usages = vec![
-            ExtendedKeyUsagePurpose::ClientAuth,
-            ExtendedKeyUsagePurpose::ServerAuth,
-        ];
-        let key = KeyPair::generate().expect("leaf key");
-        let certificate = leaf.signed_by(&key, &issuer).expect("signed leaf");
-        for (name, bytes) in [
-            ("root", root.der().to_vec()),
-            ("crl", crl.der().to_vec()),
-            ("leaf", certificate.der().to_vec()),
-            ("key", key.serialize_der()),
-        ] {
-            let path = directory.join(name);
-            fs::write(&path, bytes).expect("generated private credential");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("private file");
-        }
-        let floor = directory.join("floor");
-        drop(
-            pi_gateway::revocation::FloorStore::initialize(&floor)
-                .expect("explicit isolated floor bootstrap"),
-        );
-        settings.push(json!({"machineId":peer,"endpoint":{"mode":"listen","address":"127.0.0.1:0"},"rootCertificates":[directory.join("root")],"crls":[directory.join("crl")],"certificateChain":[directory.join("leaf")],"privateKey":directory.join("key"),"revocationState":floor}));
-    }
-    let path = fixture.directory.join("config");
-    let mut config: Value =
-        serde_json::from_slice(&fs::read(&path).expect("fixture config")).expect("JSON");
-    config["remote"] = settings[0].clone();
-    config["policies"] = json!([{"machineId":"beta","scopeId":"team","permissions":["discover"]}]);
-    fs::write(path, serde_json::to_vec(&config).expect("updated JSON"))
-        .expect("remote fixture config");
-    pi_gateway::remote::Settings::parse(&serde_json::to_vec(&settings[1]).expect("settings JSON"))
-        .expect("strict remote settings")
-}
-
-#[tokio::test]
-async fn authenticated_remote_link_does_not_sustain_last_local_disconnect() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut fixture = Fixture::new();
-    configure_remote(&fixture);
-    let index = fixture.spawn(&["--managed"]);
-    let stdout = fixture.children[index]
-        .stdout
-        .take()
-        .expect("readiness stream");
-    let (send, receive) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        BufReader::new(stdout)
-            .read_line(&mut line)
-            .expect("remote readiness");
-        let _ = send.send(line);
-    });
-    let line = receive
-        .recv_timeout(Duration::from_secs(5))
-        .expect("bounded remote readiness");
-    if line.is_empty() {
-        let mut error = String::new();
-        fixture.children[index]
-            .stderr
-            .take()
-            .expect("stderr")
-            .read_to_string(&mut error)
-            .expect("startup error");
-        panic!("remote startup failed: {error}");
-    }
-    let ready: Value = serde_json::from_str(&line).expect("ready JSON");
-    // Parse the same generated settings after replacing the endpoint with the
-    // actual port; this keeps all normal credential/floor validation enabled.
-    let config: Value =
-        serde_json::from_slice(&fs::read(fixture.directory.join("config")).expect("config"))
-            .expect("JSON");
-    let mut beta = config["remote"].clone();
-    let beta_dir = fixture.directory.join("beta");
-    beta["machineId"] = json!("alpha");
-    beta["endpoint"] = json!({"mode":"connect","address":ready["remoteListenAddress"]});
-    beta["rootCertificates"] = json!([beta_dir.join("root")]);
-    beta["crls"] = json!([beta_dir.join("crl")]);
-    beta["certificateChain"] = json!([beta_dir.join("leaf")]);
-    beta["privateKey"] = json!(beta_dir.join("key"));
-    beta["revocationState"] = json!(beta_dir.join("floor"));
-    let settings =
-        pi_gateway::remote::Settings::parse(&serde_json::to_vec(&beta).expect("beta settings"))
-            .expect("beta strict config");
-    let mut local = fixture.connect();
-    register(&mut local, "local");
-    let prepared = settings
-        .prepare("beta")
-        .expect("test-only remote preparation");
-    let (mut remote, _lease) = tokio::time::timeout(Duration::from_secs(3), prepared.connect())
-        .await
-        .expect("bounded mTLS")
-        .expect("authenticated remote")
-        .into_parts();
-    let mut header = [0; 4];
-    tokio::time::timeout(Duration::from_secs(3), remote.read_exact(&mut header))
-        .await
-        .expect("roster deadline")
-        .expect("remote roster request");
-    let mut body =
-        vec![0; usize::try_from(u32::from_be_bytes(header)).expect("small roster frame")];
-    remote.read_exact(&mut body).await.expect("roster body");
-    let roster: Value = serde_json::from_slice(&body).expect("roster JSON");
-    assert_eq!(roster["op"], "discover", "authenticated remote activated");
-    let reply = serde_json::to_vec(&json!({"v":2,"op":"result","rid":roster["rid"],"forOp":"discover","outcome":{"tag":"ok","value":{"peers":[],"watching":true}}})).expect("roster reply");
-    remote
-        .write_all(
-            &u32::try_from(reply.len())
-                .expect("small reply")
-                .to_be_bytes(),
-        )
-        .await
-        .expect("reply header");
-    remote.write_all(&reply).await.expect("reply body");
-    drop(local);
-    assert!(
-        fixture.exited(index, Duration::from_secs(3)),
-        "authenticated remote socket must not sustain an empty local roster"
-    );
-    assert!(
-        fixture.children[index].wait().expect("status").success(),
-        "remote-connected demand exit is clean"
-    );
-    assert!(
-        !fixture.directory.join("s").exists(),
-        "managed socket removed with remote still connected"
-    );
 }
 
 #[test]

@@ -1,5 +1,6 @@
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
+import { Schema } from "effect";
 import type { PromptResource, SkillReader } from "./prompt-view";
 import type { ResourcePath } from "./resource-path";
 
@@ -9,7 +10,7 @@ const LEGACY_TOGGLE_NOTE_TYPE = "pi-skill-toggle";
 
 export type ToggleNoteDetails = {
   readonly version: 1;
-  readonly visible: readonly ResourcePath[];
+  readonly visible: ReadonlyArray<ResourcePath>;
 };
 
 export type ToggleNote = {
@@ -20,12 +21,12 @@ export type ToggleNote = {
 };
 
 export type ToggleChanges = {
-  readonly enabled: readonly PromptResource[];
-  readonly disabled: readonly PromptResource[];
+  readonly enabled: ReadonlyArray<PromptResource>;
+  readonly disabled: ReadonlyArray<PromptResource>;
 };
 
 export type ToggleNoteInput = {
-  readonly resources: readonly PromptResource[];
+  readonly resources: ReadonlyArray<PromptResource>;
   readonly view: ReadonlySet<ResourcePath>;
   readonly desired: ReadonlySet<ResourcePath>;
   readonly changes: ToggleChanges;
@@ -34,12 +35,16 @@ export type ToggleNoteInput = {
 
 const SUPERSEDES = "The user changed /skills. This note supersedes earlier /skills notes";
 const HEADER = `${SUPERSEDES} and overrides the skills and project instructions listed in the system prompt.`;
+
 const REVERT = [
   `${SUPERSEDES}.`,
   "The system prompt's skills and project instructions apply as listed.",
 ].join("\n");
+
 const DISABLED_SKILLS = "Disabled skills (do not load unless the user invokes /skill:<name>): ";
 const DISABLED_INSTRUCTIONS = "Disabled instructions (disregard): ";
+
+const isVisibleDetails = Schema.is(Schema.Struct({ visible: Schema.Array(Schema.String) }));
 
 export function noteView(message: { readonly role: string }): ReadonlySet<string> | undefined {
   if (
@@ -50,21 +55,12 @@ export function noteView(message: { readonly role: string }): ReadonlySet<string
   ) {
     return undefined;
   }
-  return detailsView(message.details);
-}
 
-function detailsView(details: unknown): ReadonlySet<string> | undefined {
-  if (typeof details !== "object" || details === null || !("visible" in details)) {
-    return undefined;
-  }
-  const { visible } = details;
-  return Array.isArray(visible) && visible.every((id) => typeof id === "string")
-    ? new Set<string>(visible)
-    : undefined;
+  return isVisibleDetails(message.details) ? new Set(message.details.visible) : undefined;
 }
 
 export function toggleChanges(
-  resources: readonly PromptResource[],
+  resources: ReadonlyArray<PromptResource>,
   baseline: ReadonlySet<ResourcePath>,
   desired: ReadonlySet<ResourcePath>,
 ): ToggleChanges {
@@ -76,9 +72,11 @@ export function toggleChanges(
 
 export function toggleNote(input: ToggleNoteInput): ToggleNote | undefined {
   const { resources, view, desired } = input;
+
   if (resources.every(({ id }) => view.has(id) === desired.has(id))) {
     return undefined;
   }
+
   return {
     customType: TOGGLE_NOTE_TYPE,
     content: renderToggleNote(input.changes, input.reader),
@@ -97,8 +95,10 @@ export function renderToggleNote(changes: ToggleChanges, reader: SkillReader): s
   if (changes.enabled.length === 0 && changes.disabled.length === 0) {
     return REVERT;
   }
+
   const [disabledSkills, disabledInstructions] = byKind(changes.disabled);
   const [enabledSkills, enabledInstructions] = byKind(changes.enabled);
+
   return [
     HEADER,
     ...block(disabledSkills, (skills) => [
@@ -118,7 +118,7 @@ export function renderToggleNote(changes: ToggleChanges, reader: SkillReader): s
   ].join("\n");
 }
 
-function renderSkills(skills: readonly PromptResource[], reader: SkillReader): string {
+function renderSkills(skills: ReadonlyArray<PromptResource>, reader: SkillReader): string {
   return formatSkillsForPrompt(
     skills.map((skill) => promptSkill(skill)),
     reader,
@@ -142,22 +142,22 @@ function promptSkill(skill: PromptResource): Skill {
 }
 
 function block(
-  resources: readonly PromptResource[],
-  render: (resources: readonly PromptResource[]) => readonly string[],
-): readonly string[] {
+  resources: ReadonlyArray<PromptResource>,
+  render: (resources: ReadonlyArray<PromptResource>) => ReadonlyArray<string>,
+): ReadonlyArray<string> {
   return resources.length === 0 ? [] : render(resources);
 }
 
 function byKind(
-  resources: readonly PromptResource[],
-): readonly [readonly PromptResource[], readonly PromptResource[]] {
+  resources: ReadonlyArray<PromptResource>,
+): readonly [ReadonlyArray<PromptResource>, ReadonlyArray<PromptResource>] {
   return [
     resources.filter(({ kind }) => kind === "skill"),
     resources.filter(({ kind }) => kind === "instruction"),
   ];
 }
 
-function sortResources(resources: readonly PromptResource[]): readonly PromptResource[] {
+function sortResources(resources: ReadonlyArray<PromptResource>): ReadonlyArray<PromptResource> {
   return resources.toSorted(
     (left, right) => compareText(left.name, right.name) || compareText(left.id, right.id),
   );
@@ -167,5 +167,6 @@ export function compareText(left: string, right: string): number {
   if (left === right) {
     return 0;
   }
+
   return left < right ? -1 : 1;
 }

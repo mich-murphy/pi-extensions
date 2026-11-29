@@ -1,444 +1,262 @@
-//! Explicit private DER credential preparation, durable installation floors and bounded TLS handshakes.
+//! Tailscale-identified remote settings and link setup over plain TCP.
 //!
-//! These APIs neither install credentials nor initialize revocation state. Every path
-//! is explicitly supplied, owner-only and opened without following a leaf symlink.
+//! The peer's identity and permissions come only from the local tailscaled. Before any byte is
+//! read or written, both sides check that the socket's local address is one of this node's own
+//! tailnet IPs, that the peer is not this node, and that whois names a peer node at exactly the
+//! peer's IP. whois never resolves loopback, LAN or other-VPN addresses, so those paths fail
+//! closed. There is no bypass.
 use std::fmt;
-use std::fs::OpenOptions;
-use std::io::{self, Read};
-use std::net::SocketAddr;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::time::Duration;
 
-use rustls::pki_types::ServerName;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
-use tokio::time::Instant;
-use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
-use crate::lease::LinkLease;
-use crate::revocation::FloorStore;
-use crate::tls::{Policy, Trust};
-use crate::wire::{self, Role};
+use crate::tailscale::{Cli, Failure, Peer, SelfNode};
 
-const HANDSHAKE: Duration = Duration::from_secs(5);
+/// One deadline for the status and whois calls and the TCP connect of a link setup.
+const SETUP: Duration = Duration::from_secs(5);
 
 /// Exactly one configured outbound initiator or inbound listener for the pair.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
-#[non_exhaustive]
-pub enum Endpoint {
-    /// Initiates a TLS connection to this address; identity remains the configured SAN.
-    Connect {
-        /// Explicit IP dial address, never a certificate identity substitute.
-        address: SocketAddr,
-    },
-    /// Accepts streams from this operator-selected listening address.
-    Listen {
-        /// Explicit local IP listener address.
-        address: SocketAddr,
-    },
+pub(crate) enum Endpoint {
+    /// Dials this address; the peer is whoever whois says holds its IP.
+    Connect { address: SocketAddr },
+    /// Accepts streams on this address, which must be one of this node's tailnet IPs.
+    Listen { address: SocketAddr },
+}
+impl Endpoint {
+    fn report(self) -> Value {
+        match self {
+            Self::Connect { address } => json!({"mode":"connect","address":address.to_string()}),
+            Self::Listen { address } => json!({"mode":"listen","address":address.to_string()}),
+        }
+    }
 }
 
-/// Strict explicit single-peer daemon settings, with no inferred trust or credential paths.
-#[derive(Clone, Deserialize)]
+/// Strict remote settings: where to link, and optionally which Tailscale CLI to trust.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Settings {
-    machine_id: String,
+pub(crate) struct Settings {
     endpoint: Endpoint,
-    root_certificates: Vec<PathBuf>,
-    certificate_chain: Vec<PathBuf>,
     #[serde(default)]
-    issuer_certificates: Vec<PathBuf>,
-    private_key: PathBuf,
-    crls: Vec<PathBuf>,
-    revocation_state: PathBuf,
-}
-impl fmt::Debug for Settings {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Settings")
-            .field("machine_id", &self.machine_id)
-            .field("endpoint", &self.endpoint)
-            .field("credential_paths", &"<redacted>")
-            .finish_non_exhaustive()
-    }
+    tailscale: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Preparation {
-    Commit,
-    Snapshot,
-}
-
+/// A resolved CLI for one configured endpoint.
 #[derive(Debug)]
-enum Crypto {
-    Connect(Arc<rustls::ClientConfig>),
-    Listen(Arc<rustls::ServerConfig>),
-}
-
-/// Prepared credentials with one bounded persistence job and an exclusive floor-store lock.
-pub struct Prepared {
-    machine_id: String,
+pub(crate) struct Prepared {
+    cli: Cli,
     endpoint: Endpoint,
-    crypto: Crypto,
-    trust: Trust,
-    own_policy: Policy,
-    peer_policy: Policy,
-    own_chain: Vec<Vec<u8>>,
-    expires_at: u64,
-    floors: Arc<Mutex<FloorStore>>,
-    persistence: Arc<Semaphore>,
-}
-impl fmt::Debug for Prepared {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Prepared")
-            .field("machine_id", &self.machine_id)
-            .field("endpoint", &self.endpoint)
-            .finish_non_exhaustive()
-    }
+    machine_id: String,
 }
 
-/// A completed normal mTLS handshake whose floor commit succeeded before activation.
+/// A TCP stream whose peer passed every identity check, with what whois said about it.
 #[derive(Debug)]
-pub struct Authenticated {
-    stream: TlsStream<TcpStream>,
-    lease: LinkLease,
+pub(crate) struct Authenticated {
+    pub(crate) stream: TcpStream,
+    pub(crate) peer: Peer,
+    pub(crate) local: SocketAddr,
+    pub(crate) remote: SocketAddr,
 }
-impl Authenticated {
-    /// Transfers the authenticated stream and mandatory lease to the bounded route owner.
-    ///
-    /// The owner must run its stream task under this lease, generation-fence route
-    /// removal, and drop unforwarded frames on withdrawal. No routes are installed here.
-    pub fn into_parts(self) -> (TlsStream<TcpStream>, LinkLease) {
-        (self.stream, self.lease)
+
+/// Why a link setup did not produce a link; `peer` is set once whois identified the target.
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub(crate) failure: Failure,
+    pub(crate) peer: Option<Box<Peer>>,
+    pub(crate) address: Option<IpAddr>,
+}
+impl Refusal {
+    fn new(failure: Failure, address: Option<IpAddr>) -> Self {
+        Self {
+            failure,
+            peer: None,
+            address,
+        }
     }
 }
 
 impl Settings {
-    /// Parses bounded strict JSON without reading files or connecting to any address.
-    ///
-    /// # Errors
-    /// Rejects ambiguous JSON, unknown fields, invalid machine identity, excessive path
-    /// arrays and relative credential/state paths.
-    pub fn parse(bytes: &[u8]) -> io::Result<Self> {
-        let value = wire::decode_json(bytes, Role::LocalClient).map_err(io::Error::other)?;
-        let settings: Self = serde_json::from_value(value).map_err(io::Error::other)?;
-        settings.validate()?;
-        Ok(settings)
+    /// A CLI path must be absolute, and a dialed address must name a real port.
+    pub(crate) fn valid(&self) -> bool {
+        self.tailscale
+            .as_ref()
+            .is_none_or(|path| path.is_absolute())
+            && !matches!(self.endpoint, Endpoint::Connect { address } if address.port() == 0)
     }
 
-    /// Returns the independently configured authenticated remote machine.
-    pub fn machine_id(&self) -> &str {
-        &self.machine_id
-    }
-
-    pub(crate) fn validate(&self) -> io::Result<()> {
-        if self.root_certificates.is_empty()
-            || self.root_certificates.len() > 4
-            || self.certificate_chain.is_empty()
-            || self.certificate_chain.len() > 8
-            || self.issuer_certificates.len() > 8
-            || self.crls.is_empty()
-            || self.crls.len() > 16
-            || self.machine_id.is_empty()
-            || self.machine_id.len() > 32
-            || !self.machine_id.as_bytes()[0].is_ascii_lowercase()
-            || !self
-                .machine_id
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            || self
-                .root_certificates
-                .iter()
-                .chain(&self.certificate_chain)
-                .chain(&self.issuer_certificates)
-                .chain(&self.crls)
-                .chain([&self.private_key, &self.revocation_state])
-                .any(|path| !path.is_absolute())
-        {
-            return Err(rejected());
-        }
-        // Port 0 asks the OS for an ephemeral listener port, reported at readiness. It is
-        // never a valid destination, so a connecting endpoint must name a real port.
-        if matches!(self.endpoint, Endpoint::Connect { address } if address.port() == 0) {
-            return Err(rejected());
-        }
-        Ok(())
-    }
-
-    /// Loads only named private DER files and required existing floor state before serving.
-    ///
-    /// `own_machine` is the gateway's configured identity, never supplied by a wire caller.
-    /// Startup file reads are bounded; this does not start a socket listener or daemon.
-    ///
-    /// # Errors
-    /// Rejects unsafe files, invalid own credentials/private trust, busy/missing floor
-    /// state and incompatible keys. No default trust, enrollment or initialization occurs.
-    pub fn prepare(self, own_machine: &str) -> io::Result<Prepared> {
-        self.prepare_mode(own_machine, Preparation::Commit)
-    }
-
-    pub(crate) fn diagnose(self, own_machine: &str) -> io::Result<Prepared> {
-        self.prepare_mode(own_machine, Preparation::Snapshot)
-    }
-
-    fn prepare_mode(self, own_machine: &str, mode: Preparation) -> io::Result<Prepared> {
-        let roots = self
-            .root_certificates
-            .iter()
-            .map(|path| {
-                read_private(path).map_err(|error| credential_error("credential-file", error))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        let crls = self
-            .crls
-            .iter()
-            .map(|path| {
-                read_private(path).map_err(|error| credential_error("credential-file", error))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        let own_chain = self
-            .certificate_chain
-            .iter()
-            .map(|path| {
-                read_private(path).map_err(|error| credential_error("credential-file", error))
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        let key = read_private(&self.private_key)
-            .map_err(|error| credential_error("private-key", error))?;
-        let trust = Trust::from_der(roots, crls)
-            .map_err(|error| credential_error("trust-or-crl", error))?;
-        let own_policy = Policy::new(trust.clone(), own_machine)
-            .map_err(|error| credential_error("identity", error))?;
-        let expires_at = own_policy
-            .credential_expiry(&own_chain, unix_now()?)
-            .map_err(|error| credential_error("leaf-or-crl-invalid", error))?;
-        let peer_policy = Policy::new(trust.clone(), &self.machine_id)
-            .map_err(|error| credential_error("identity", error))?;
-        let crypto = match self.endpoint {
-            Endpoint::Connect { .. } => Crypto::Connect(Arc::new(
-                peer_policy
-                    .client_config(own_chain.clone(), key)
-                    .map_err(|error| credential_error("key-or-chain", error))?,
-            )),
-            Endpoint::Listen { .. } => Crypto::Listen(Arc::new(
-                peer_policy
-                    .server_config(own_chain.clone(), key)
-                    .map_err(|error| credential_error("key-or-chain", error))?,
-            )),
-        };
-        let mut issuers = own_chain.clone();
-        for path in &self.issuer_certificates {
-            issuers
-                .push(read_private(path).map_err(|error| credential_error("issuer-file", error))?);
-        }
-        trust
-            .validate_revocation_bundle(&issuers, unix_now()?)
-            .map_err(|error| credential_error("crl-invalid", error))?;
-        let mut floors = (if mode == Preparation::Commit {
-            FloorStore::open(&self.revocation_state)
-        } else {
-            FloorStore::snapshot(&self.revocation_state)
-        })
-        .map_err(|error| credential_error("revocation-floor-unavailable", error))?;
-        // Installing a CRL that rejects every peer must still protect its floor.
-        // Do this before listener binding/readiness, never only after a successful peer.
-        if mode == Preparation::Commit {
-            floors.apply(&trust)
-        } else {
-            floors.check(&trust)
-        }
-        .map_err(|error| credential_error("revocation-floor-rejected", error))?;
+    /// Resolves the trusted CLI; runs nothing and opens no socket.
+    pub(crate) fn prepare(&self, machine_id: &str) -> Result<Prepared, Failure> {
         Ok(Prepared {
-            machine_id: self.machine_id,
+            cli: Cli::resolve(self.tailscale.as_deref())?,
             endpoint: self.endpoint,
-            crypto,
-            trust,
-            own_policy,
-            peer_policy,
-            own_chain,
-            expires_at,
-            floors: Arc::new(Mutex::new(floors)),
-            persistence: Arc::new(Semaphore::new(1)),
+            machine_id: machine_id.to_owned(),
         })
+    }
+
+    /// The `--diagnose` remote section: what this node is and, when dialing, who it would reach
+    /// and what that peer may do here. Never binds or connects.
+    pub(crate) async fn diagnose(&self, machine_id: &str) -> Value {
+        let degraded = |failure: Failure| json!({"state":"degraded","reason":failure.reason()});
+        let prepared = match self.prepare(machine_id) {
+            Ok(prepared) => prepared,
+            Err(failure) => return degraded(failure),
+        };
+        let own = match prepared.cli.status().await {
+            Ok(own) => own,
+            Err(failure) => return degraded(failure),
+        };
+        let mut report = json!({"state":"configured","trust":"tailscale","endpoint":self.endpoint.report(),"self":{"name":own.name,"stableId":own.stable_id,"addresses":own.addresses}});
+        match self.endpoint {
+            Endpoint::Listen { address } => {
+                if !own.addresses.contains(&address.ip().to_canonical()) {
+                    return degraded(Failure::NotFound);
+                }
+            }
+            Endpoint::Connect { address } => {
+                match prepared.cli.whois(address.ip(), &own, machine_id).await {
+                    Ok(peer) => {
+                        report["peer"] = json!({"name":peer.machine_id,"stableId":peer.stable_id,"tags":peer.tags,"allow":peer.caps.report()});
+                    }
+                    Err(failure) => return degraded(failure),
+                }
+            }
+        }
+        report
     }
 }
+
+fn own_address(own: &SelfNode, address: SocketAddr) -> bool {
+    own.addresses.contains(&address.ip().to_canonical())
+}
+
 impl Prepared {
-    pub(crate) fn expires_at(&self) -> u64 {
-        self.expires_at
-    }
     /// Returns the operator-selected single-pair connection role/address.
-    pub fn endpoint(&self) -> Endpoint {
+    pub(crate) fn endpoint(&self) -> Endpoint {
         self.endpoint
     }
 
-    /// Performs one TCP/TLS/floor-commit attempt under one five-second deadline.
-    ///
-    /// No retry loop is hidden here. The caller must enforce the C7 connection,
-    /// pending-handshake and reconnect-episode limits before starting this future.
-    ///
-    /// # Errors
-    /// Rejects listener-role misuse, transport/TLS/policy failures, busy floor commit,
-    /// rollback and deadline expiry. Failure never installs a runtime route.
-    pub async fn connect(&self) -> io::Result<Authenticated> {
-        let (Endpoint::Connect { address }, Crypto::Connect(config)) =
-            (self.endpoint, &self.crypto)
-        else {
-            return Err(rejected());
-        };
-        let deadline = Instant::now() + HANDSHAKE;
-        tokio::time::timeout_at(deadline, async {
-            let stream = TcpStream::connect(address).await?;
-            let name = ServerName::try_from(format!("gateway.{}.pi.internal", self.machine_id))
-                .map_err(io::Error::other)?;
-            let stream = TlsConnector::from(Arc::clone(config))
-                .connect(name, stream)
-                .await?;
-            self.authorize(TlsStream::Client(stream)).await
-        })
-        .await
-        .map_err(io::Error::other)?
+    /// Asks tailscaled again who holds `ip` and what it may do here.
+    pub(crate) async fn identify(&self, ip: IpAddr) -> Result<Peer, Failure> {
+        let own = self.cli.status().await?;
+        self.cli.whois(ip, &own, &self.machine_id).await
     }
 
-    /// Authenticates one accepted TCP stream under one five-second handshake/commit deadline.
+    /// Identifies the target, dials it and checks the socket, all before any byte is sent.
     ///
-    /// # Errors
-    /// Rejects initiator-role misuse and the same authentication/commit failures as
-    /// [`Self::connect`]. The caller must bound accepted handshake tasks before invocation.
-    pub async fn accept(&self, stream: TcpStream) -> io::Result<Authenticated> {
-        let Crypto::Listen(config) = &self.crypto else {
-            return Err(rejected());
+    /// No retry loop is hidden here; the link breaker paces attempts.
+    pub(crate) async fn connect(&self) -> Result<Authenticated, Refusal> {
+        let Endpoint::Connect { address } = self.endpoint else {
+            return Err(Refusal::new(Failure::Error, None));
         };
-        tokio::time::timeout(HANDSHAKE, async {
-            let stream = TlsAcceptor::from(Arc::clone(config)).accept(stream).await?;
-            self.authorize(TlsStream::Server(stream)).await
+        let target = Some(address.ip().to_canonical());
+        tokio::time::timeout(SETUP, async {
+            let own = self
+                .cli
+                .status()
+                .await
+                .map_err(|failure| Refusal::new(failure, target))?;
+            let peer = self
+                .cli
+                .whois(address.ip(), &own, &self.machine_id)
+                .await
+                .map_err(|failure| Refusal::new(failure, target))?;
+            let refused = |detail, peer: &Peer| Refusal {
+                failure: Failure::Refused(detail),
+                peer: Some(Box::new(peer.clone())),
+                address: target,
+            };
+            let stream = TcpStream::connect(address)
+                .await
+                .map_err(|_| refused("unreachable", &peer))?;
+            let (Ok(local), Ok(remote)) = (stream.local_addr(), stream.peer_addr()) else {
+                return Err(refused("unreachable", &peer));
+            };
+            // The route must have gone through the Tailscale interface to the node whois named.
+            if !own_address(&own, local) {
+                return Err(refused("local-address", &peer));
+            }
+            if remote.ip().to_canonical() != peer.ip {
+                return Err(refused("address", &peer));
+            }
+            // A listener holding no caps here may do nothing here; the link still serves this
+            // node's sessions toward it, and every frame it sends is refused.
+            Ok(Authenticated {
+                stream,
+                peer,
+                local,
+                remote,
+            })
         })
         .await
-        .map_err(io::Error::other)?
+        .unwrap_or_else(|_| Err(Refusal::new(Failure::Refused("timeout"), target)))
     }
 
-    async fn authorize(&self, stream: TlsStream<TcpStream>) -> io::Result<Authenticated> {
-        let common = stream.get_ref().1;
-        if common.is_handshaking() {
-            return Err(rejected());
-        }
-        let chain: Vec<_> = common
-            .peer_certificates()
-            .ok_or_else(rejected)?
-            .iter()
-            .map(|certificate| certificate.to_vec())
-            .collect();
-        self.peer_policy
-            .credential_expiry(&chain, unix_now()?)
-            .map_err(io::Error::other)?;
-        // The permit lives inside the blocking job, even if its awaiter times out.
-        // A stuck filesystem can therefore never create an unbounded blocking waitlist.
-        let permit = Arc::clone(&self.persistence)
-            .try_acquire_owned()
-            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "revocation commit busy"))?;
-        let floors = Arc::clone(&self.floors);
-        let trust = self.trust.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            floors
-                .lock()
-                .expect("revocation floor lock poisoned")
-                .apply(&trust)
+    /// Identifies one accepted stream before reading any byte from it.
+    ///
+    /// The caller bounds concurrent setups before invocation.
+    pub(crate) async fn accept(&self, stream: TcpStream) -> Result<Authenticated, Refusal> {
+        let (Ok(local), Ok(remote)) = (stream.local_addr(), stream.peer_addr()) else {
+            return Err(Refusal::new(Failure::Refused("unreachable"), None));
+        };
+        let address = Some(remote.ip().to_canonical());
+        tokio::time::timeout(SETUP, async {
+            let own = self
+                .cli
+                .status()
+                .await
+                .map_err(|failure| Refusal::new(failure, address))?;
+            if !own_address(&own, local) {
+                return Err(Refusal::new(Failure::Refused("local-address"), address));
+            }
+            let peer = self
+                .cli
+                .whois(remote.ip(), &own, &self.machine_id)
+                .await
+                .map_err(|failure| Refusal::new(failure, address))?;
+            if peer.caps.is_empty() {
+                return Err(Refusal {
+                    failure: Failure::Refused("no-caps"),
+                    peer: Some(Box::new(peer)),
+                    address,
+                });
+            }
+            Ok(Authenticated {
+                stream,
+                peer,
+                local,
+                remote,
+            })
         })
         .await
-        .map_err(io::Error::other)??;
-        let now = unix_now()?;
-        let peer = self
-            .peer_policy
-            .credential_expiry(&chain, now)
-            .map_err(io::Error::other)?;
-        let own = self
-            .own_policy
-            .credential_expiry(&self.own_chain, now)
-            .map_err(io::Error::other)?;
-        let lease = LinkLease::new(own, peer, SystemTime::now()).map_err(io::Error::other)?;
-        Ok(Authenticated { stream, lease })
+        .unwrap_or_else(|_| Err(Refusal::new(Failure::Refused("timeout"), address)))
     }
-}
-fn unix_now() -> io::Result<u64> {
-    Ok(SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_secs())
-}
-fn rejected() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "remote credentials rejected",
-    )
-}
-fn read_private(path: &Path) -> io::Result<Vec<u8>> {
-    crate::paths::private_parent(path)?;
-    let parent = path.parent().ok_or_else(rejected)?;
-    if !path.is_absolute() || parent.canonicalize()? != parent {
-        return Err(rejected());
-    }
-    let directory = std::fs::metadata(parent)?;
-    let uid = rustix::process::geteuid().as_raw();
-    if directory.uid() != uid || directory.mode() & 0o077 != 0 || !directory.is_dir() {
-        return Err(rejected());
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(
-            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
-                .bits()
-                .cast_signed(),
-        )
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != uid
-        || metadata.mode() & 0o077 != 0
-        || metadata.nlink() != 1
-    {
-        return Err(rejected());
-    }
-    let mut bytes = Vec::new();
-    file.take(65_537).read_to_end(&mut bytes)?;
-    if bytes.is_empty() || bytes.len() > 65_536 {
-        return Err(rejected());
-    }
-    Ok(bytes)
 }
 
 #[derive(Debug)]
-struct CredentialFailure {
+struct Degraded {
     reason: &'static str,
-    source: Box<dyn std::error::Error + Send + Sync>,
+    source: io::Error,
 }
-impl fmt::Display for CredentialFailure {
+impl fmt::Display for Degraded {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.reason)
     }
 }
-impl std::error::Error for CredentialFailure {
+impl std::error::Error for Degraded {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.source.as_ref())
+        Some(&self.source)
     }
-}
-fn credential_error(
-    reason: &'static str,
-    source: impl std::error::Error + Send + Sync + 'static,
-) -> io::Error {
-    io::Error::other(CredentialFailure {
-        reason,
-        source: Box::new(source),
-    })
 }
 pub(crate) fn degradation(error: &io::Error) -> Option<&'static str> {
     error
         .get_ref()?
-        .downcast_ref::<CredentialFailure>()
+        .downcast_ref::<Degraded>()
         .map(|failure| failure.reason)
 }
 
@@ -449,14 +267,19 @@ pub(crate) fn listen_error(error: io::Error) -> io::Error {
     match error.kind() {
         io::ErrorKind::AddrInUse
         | io::ErrorKind::AddrNotAvailable
-        | io::ErrorKind::PermissionDenied => credential_error("remote-listen-unavailable", error),
+        | io::ErrorKind::PermissionDenied => io::Error::other(Degraded {
+            reason: "remote-listen-unavailable",
+            source: error,
+        }),
         _ => error,
     }
 }
 
 #[cfg(test)]
-mod listen_tests {
+mod tests {
     use super::*;
+    use crate::tailscale::fake::{self, Fake, SCRIPT};
+
     #[test]
     fn only_known_bind_failures_degrade() {
         for kind in [
@@ -478,5 +301,102 @@ mod listen_tests {
             assert_eq!(error.kind(), kind);
             assert_eq!(degradation(&error), None);
         }
+    }
+
+    fn settings(fake: &Fake, mode: &str, address: &str) -> Settings {
+        serde_json::from_value(
+            json!({"endpoint":{"mode":mode,"address":address},"tailscale":fake.program()}),
+        )
+        .expect("settings")
+    }
+
+    #[tokio::test]
+    async fn diagnose_reports_self_peer_caps_and_each_degraded_reason() {
+        let fake = Fake::new(SCRIPT);
+        let connect = settings(&fake, "connect", "100.64.0.2:7443");
+        assert_eq!(
+            connect.diagnose("laptop").await,
+            json!({"state":"degraded","reason":"not-tailnet-address"}),
+            "no status answer reads as an unknown address"
+        );
+        fake.write(
+            "stderr",
+            "failed to connect to local tailscaled; it doesn't appear to be running\n",
+        );
+        assert_eq!(
+            connect.diagnose("laptop").await["reason"],
+            "tailscale-not-running"
+        );
+        fake.remove("stderr");
+        fake.write(
+            "status.json",
+            &fake::status("laptop", "nSelf", "100.64.0.1"),
+        );
+        assert_eq!(
+            connect.diagnose("laptop").await["reason"],
+            "not-tailnet-address",
+            "whois does not know the target"
+        );
+        fake.write(
+            "whois-100.64.0.2.json",
+            &fake::whois(
+                "dev-01",
+                "nDev",
+                "100.64.0.2",
+                &json!([{"scopes":["local"],"allow":["discover","reply"]}]),
+            ),
+        );
+        assert_eq!(
+            connect.diagnose("laptop").await,
+            json!({"state":"configured","trust":"tailscale","endpoint":{"mode":"connect","address":"100.64.0.2:7443"},"self":{"name":"laptop","stableId":"nSelf","addresses":["100.64.0.1"]},"peer":{"name":"dev-01","stableId":"nDev","tags":["tag:dev"],"allow":[{"scope":"local","actions":["discover","reply"]}]}})
+        );
+        assert_eq!(
+            settings(&fake, "listen", "100.64.0.1:7443")
+                .diagnose("laptop")
+                .await,
+            json!({"state":"configured","trust":"tailscale","endpoint":{"mode":"listen","address":"100.64.0.1:7443"},"self":{"name":"laptop","stableId":"nSelf","addresses":["100.64.0.1"]}})
+        );
+        for address in ["0.0.0.0:7443", "127.0.0.1:7443", "100.64.0.2:7443"] {
+            assert_eq!(
+                settings(&fake, "listen", address).diagnose("laptop").await["reason"],
+                "not-tailnet-address",
+                "{address}"
+            );
+        }
+        fake.write("status.json", "{\"BackendState\":\"Running\"");
+        assert_eq!(
+            connect.diagnose("laptop").await["reason"],
+            "tailscale-error"
+        );
+        fake.mode("tailscale", 0o722);
+        assert_eq!(
+            connect.diagnose("laptop").await["reason"],
+            "tailscale-missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn accept_refuses_before_reading_unless_the_peer_is_a_known_other_node() {
+        let fake = Fake::new(SCRIPT);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener");
+        let address = listener.local_addr().expect("bound");
+        let prepared = settings(&fake, "listen", &address.to_string())
+            .prepare("beta")
+            .expect("trusted fake");
+        let attempt = async || {
+            let _client = TcpStream::connect(address).await.expect("dial");
+            let (stream, _) = listener.accept().await.expect("accept");
+            prepared.accept(stream).await
+        };
+        fake.write("status.json", &fake::status("beta", "nBeta", "100.64.0.1"));
+        let refused = attempt()
+            .await
+            .expect_err("loopback is not a tailnet address");
+        assert_eq!(refused.failure, Failure::Refused("local-address"));
+        fake.write("status.json", &fake::status("beta", "nBeta", "127.0.0.1"));
+        let refused = attempt().await.expect_err("the peer is this node");
+        assert_eq!(refused.failure, Failure::Refused("self"));
     }
 }

@@ -5,6 +5,8 @@ export const PI_CORE = "pi-core";
 
 const CLAUDE = "pi-claude";
 const CLAUDE_SCRATCH = /\/(?:private\/)?tmp\/claude-\d+\//u;
+const PATH_END = /[\s'"`(),;]/u;
+const TRAILING_PUNCTUATION = /[.:]+$/u;
 
 export type ToolSource = {
   readonly name: string;
@@ -18,18 +20,22 @@ export type CommandSource = {
 };
 
 export type OwnerSources = {
-  readonly getAllTools: () => readonly ToolSource[];
-  readonly getCommands: () => readonly CommandSource[];
+  readonly getAllTools: () => ReadonlyArray<ToolSource>;
+  readonly getCommands: () => ReadonlyArray<CommandSource>;
 };
 
 export type OwnerSettings = {
   readonly packagesDir: string;
-  readonly ownPackages: readonly string[];
+  readonly ownPackages: ReadonlyArray<string>;
   readonly agentDir: string;
   readonly home: string;
 };
 
-export type Attribution = { readonly owner: string; readonly evidence?: "pi-path" };
+export type Attribution = {
+  readonly owner: string;
+  readonly evidence?: "pi-path";
+  readonly pathExisted?: boolean;
+};
 
 function escapeRegExp(text: string): string {
   return text.replaceAll(/[$()*+.?[\\\]^{|}]/gu, String.raw`\$&`);
@@ -38,9 +44,11 @@ function escapeRegExp(text: string): string {
 export function createAttribution(sources: OwnerSources, settings: OwnerSettings) {
   const own: ReadonlySet<string> = new Set(settings.ownPackages);
   const encodedHome = escapeRegExp(settings.home.replace(/^\//u, "").replaceAll("/", "-"));
-  const piSessionName = new RegExp(`--${encodedHome}(?:-[^\\s'"\`/]*)?--`, "u");
+  const sessionName = `--${encodedHome}(?:-[^\\s'"\`/]*)?--`;
+  const piSessionNames = new RegExp(sessionName, "gu");
   const claudeProjectName = new RegExp(`(?<![\\w-])-${encodedHome}`, "u");
   const sessionsDir = join(settings.agentDir, "sessions");
+
   const sessionsDirs = settings.agentDir.startsWith(`${settings.home}/`)
     ? [sessionsDir, `~${sessionsDir.slice(settings.home.length)}`]
     : [sessionsDir];
@@ -49,29 +57,54 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
     if (!isAbsolute(path)) {
       return undefined;
     }
+
     const inside = relative(settings.packagesDir, path);
     const name = inside.split(sep)[0] ?? "";
+
     return inside.startsWith("..") || isAbsolute(inside) || !own.has(name) ? undefined : name;
   };
 
   const claudePath = (text: string): boolean =>
     own.has(CLAUDE) && (CLAUDE_SCRATCH.test(text) || claudeProjectName.test(text));
 
-  const piPath = (text: string): boolean =>
-    sessionsDirs.some((dir) => text.includes(dir)) || piSessionName.test(text);
+  const piPathsIn = (text: string): ReadonlyArray<string> => {
+    const underSessions = sessionsDirs.flatMap((dir) =>
+      text
+        .split(dir)
+        .slice(1)
+        .map((rest) => {
+          const [named = ""] = rest.split(PATH_END);
+
+          return join(sessionsDir, named.replace(TRAILING_PUNCTUATION, ""));
+        }),
+    );
+
+    const sessionNames = [...text.matchAll(piSessionNames)].map(([name]) =>
+      join(sessionsDir, name),
+    );
+
+    return [...new Set([...underSessions, ...sessionNames])].filter((path) => {
+      const inside = relative(sessionsDir, path);
+
+      return !inside.startsWith("..") && !isAbsolute(inside);
+    });
+  };
 
   const toolNamed = (name: string): ToolSource | undefined =>
     sources.getAllTools().find((tool) => tool.name === name);
 
   const attribute = (tool: ToolSource | undefined, text: string): Attribution => {
     const registeredBy = tool === undefined ? undefined : packageAt(tool.sourceInfo.path);
+
     if (registeredBy !== undefined) {
       return { owner: registeredBy };
     }
+
     if (claudePath(text)) {
       return { owner: CLAUDE };
     }
-    return tool?.sourceInfo.source === "builtin" && piPath(text)
+
+    return tool?.sourceInfo.source === "builtin" && piPathsIn(text).length > 0
       ? { owner: UNATTRIBUTED, evidence: "pi-path" }
       : { owner: UNATTRIBUTED };
   };
@@ -79,20 +112,29 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
   const forSignal = (toolName: string, error: string): Attribution =>
     attribute(toolNamed(toolName), error);
 
+  const commandNamed = (name: string): CommandSource | undefined =>
+    sources
+      .getCommands()
+      .find((candidate) => candidate.name === name || candidate.name === `skill:${name}`);
+
   const forReport = (component: string, actual: string): Attribution => {
-    const named = component.trim().replace(/^\//u, "");
+    const trimmed = component.trim();
+    const named = trimmed.replace(/^\//u, "");
     const first = named.toLowerCase().split(/[\s/:]+/u)[0] ?? "";
+
     if (own.has(first)) {
       return { owner: first };
     }
-    const command = sources
-      .getCommands()
-      .find((candidate) => candidate.name === named || candidate.name === `skill:${named}`);
+
+    const invoked = named.split(/\s+/u)[0] ?? "";
+    const command = trimmed.startsWith("/") ? commandNamed(invoked) : undefined;
+
     const commandOwner = command === undefined ? undefined : packageAt(command.sourceInfo.path);
+
     return commandOwner === undefined
       ? attribute(toolNamed(named), actual)
       : { owner: commandOwner };
   };
 
-  return { forSignal, forReport, toolNamed };
+  return { forSignal, forReport, toolNamed, piPathsIn };
 }

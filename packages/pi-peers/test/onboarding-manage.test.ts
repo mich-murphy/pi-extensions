@@ -2,15 +2,15 @@ import { existsSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { GatewayClient } from "../adapter/client.js";
-import { decodeConfiguration, loadConfiguration } from "../adapter/config.js";
-import { freshId } from "../adapter/transport.js";
-import { reloadManagedLauncher, setupPaths } from "../onboarding/backend.js";
+import { loadConfiguration } from "../adapter/config.js";
+import { applyLocal, setupPaths } from "../onboarding/backend.js";
 import type { DialogContext } from "../onboarding/dialog.js";
+import { defaultChoices, localPlan } from "../onboarding/plan.js";
+import { linkedPlan } from "../onboarding/remote.js";
 import { decodeGateway, parseJson } from "../onboarding/schema.js";
 import { setupCommand } from "../onboarding/setup.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
-import { dialog, nativeAddress, nativeFixture, nativeUntil } from "./onboarding-fixtures.js";
+import { dialog, nativeFixture, nativeUntil, tailscaleFixture } from "./onboarding-fixtures.js";
 
 describe("fresh Review details and the Manage form's edit Apply", () => {
   let fixture: Awaited<ReturnType<typeof nativeFixture>>;
@@ -31,14 +31,17 @@ describe("fresh Review details and the Manage form's edit Apply", () => {
       backend: { acquire: async () => fixture.executable },
       description: "TEST immutable native helper",
     };
+
     const activate = vi.fn<ActivatePlan>();
     const fresh = dialog(["Review details", "Back", "APPLY"]);
     await setupCommand(agent, fresh, activate, supplied);
     const paths = setupPaths(agent);
+
     const review = vi
       .mocked(fresh.ui.select)
       .mock.calls.map(([title]) => title)
       .find((title) => title.includes("Private files:"));
+
     expect(review).toBeDefined();
     const lines = String(review).split("\n");
     expect(lines).toContain("TEST immutable native helper");
@@ -70,60 +73,35 @@ describe("fresh Review details and the Manage form's edit Apply", () => {
   });
 });
 
-const PEER = "join-peer";
-const DISCLOSED = `Also changes what ${PEER} may do with this Pi.`;
-
-describe("Manage on a paired setup", () => {
-  let fixture: Awaited<ReturnType<typeof nativeFixture>>;
+describe("Manage on a Tailscale-linked setup", () => {
+  let fixture: Awaited<ReturnType<typeof tailscaleFixture>>;
   let agent: string;
-  let client: GatewayClient | undefined;
-  const activate: ActivatePlan = async (plan, setup) => {
-    client?.close();
-    client = new GatewayClient({
-      config: plan.adapter,
-      peer: { machineId: plan.adapter.machineId, sessionId: freshId(), runtimeNonce: freshId() },
-      incoming: () => {
-        throw new Error("Unexpected authored request");
-      },
-      statusChanged: () => undefined,
-      ensureGateway: reloadManagedLauncher(agent, plan.adapter, setup),
-    });
-    await client.reconnect();
-  };
+
   const supplied = () => ({
     backend: { acquire: async () => fixture.executable },
     description: "Explicit immutable native TEST backend",
   });
+
   const gateway = async () => decodeGateway(parseJson(await readFile(setupPaths(agent).gateway)));
   beforeEach(async () => {
-    fixture = await nativeFixture();
+    fixture = await tailscaleFixture("laptop");
     vi.stubEnv("HOME", fixture.root);
     agent = join(fixture.root, "creator");
-    client = undefined;
-    await setupCommand(
-      agent,
-      dialog([
-        "Mode=One remote peer",
-        "Trust=Create new pair",
-        `Peer machine=${PEER}`,
-        "Connection=Listen for peer",
-        `Address=${await nativeAddress()}`,
-        "APPLY",
-      ]),
-      activate,
-      supplied(),
-    );
+    const plan = localPlan(defaultChoices("laptop"), setupPaths(agent).socket);
+    const linked = linkedPlan(plan, { mode: "listen", address: "100.64.0.1:7443" });
+    await applyLocal(agent, linked, supplied().backend, () => undefined);
   });
   afterEach(async () => {
-    client?.close();
-    await nativeUntil(async () => !existsSync(setupPaths(agent).socket));
     vi.unstubAllEnvs();
     await rm(fixture.root, { recursive: true, force: true });
   });
 
-  test("Scope is read-only; a Permissions edit changes the peer's grants exactly as disclosed", async () => {
+  test("Scope and Machine are read-only; a Permissions edit changes only own-machine grants and keeps the link", async () => {
     const before = await gateway();
-    expect(before.remote).toBeDefined();
+    expect(before.remote).toStrictEqual({
+      endpoint: { mode: "listen", address: "100.64.0.1:7443" },
+    });
+
     const picks = [
       "Scope: local",
       "Review details",
@@ -133,7 +111,9 @@ describe("Manage on a paired setup", () => {
       "Back",
       "Apply: Ready",
     ];
-    const shown: { title: string; options: readonly string[] }[] = [];
+
+    const shown: Array<{ title: string; options: ReadonlyArray<string> }> = [];
+
     const ctx: DialogContext = {
       mode: "rpc",
       hasUI: true,
@@ -141,38 +121,35 @@ describe("Manage on a paired setup", () => {
       ui: {
         select: vi.fn<DialogContext["ui"]["select"]>(async (title, options) => {
           shown.push({ title, options });
+
           return picks.shift();
         }),
         input: vi.fn<DialogContext["ui"]["input"]>(async () => undefined),
         notify: vi.fn<DialogContext["ui"]["notify"]>(),
       },
     };
+
+    const activate = vi.fn<ActivatePlan>();
     await setupCommand(agent, ctx, activate, supplied());
     expect(picks).toStrictEqual([]);
+    expect(shown[0]?.title).toContain("linked over Tailscale (listening on 100.64.0.1:7443)");
     expect(shown[1]?.title).toContain(
-      "Can't change here: the paired computer uses this scope. Re-pair to change it.",
+      "Can't change here: your tailnet policy grants name this scope. Remove the remote link to change it.",
     );
-    expect(shown[1]?.title).toContain("Peers › Setup");
     const details = String(shown[2]?.title);
     expect(details).toContain("Peers › Setup › Details");
-    expect(details).toContain(DISCLOSED);
-    expect(details).not.toContain("reviewed below");
+    expect(details).toContain("Your tailnet policy, not these permissions, decides");
     expect(ctx.ui.notify).toHaveBeenCalledWith(
-      expect.stringContaining("✓ Settings changed — connected as"),
+      expect.stringContaining("✓ Settings changed — connected as laptop"),
       "info",
     );
+    expect(activate).toHaveBeenCalledOnce();
 
     const after = await gateway();
-    const kept = ["discover"];
-    expect(after.policies.filter((policy) => policy.machineId === PEER)).toStrictEqual([
-      { machineId: PEER, scopeId: "local", permissions: kept, direction: "outgoing" },
-      { machineId: PEER, scopeId: "local", permissions: kept, direction: "incoming" },
+    expect(after.policies).toStrictEqual([
+      { machineId: "laptop", scopeId: "local", permissions: ["discover"] },
     ]);
     expect(after.remote).toStrictEqual(before.remote);
     expect(after.scopeIds).toStrictEqual(before.scopeIds);
-    const adapter = decodeConfiguration(parseJson(await readFile(setupPaths(agent).adapter)));
-    expect(adapter.policies.filter((policy) => policy.machineId === PEER)).toStrictEqual([
-      { machineId: PEER, scopeId: "local", permissions: kept },
-    ]);
   });
 });

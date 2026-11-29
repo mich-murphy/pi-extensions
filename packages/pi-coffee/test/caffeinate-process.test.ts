@@ -47,12 +47,14 @@ describe("caffeinate process adapter", () => {
     async () => {
       const directory = mkdtempSync(join(tmpdir(), "coffee-"));
       const ready = join(directory, "ready");
+
       try {
         const child = spawnNode([
           "-e",
           `process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(process.argv[1], ""); ${IDLE_FOREVER}`,
           ready,
         ]);
+
         const end = ended(child);
         await vi.waitFor(() => {
           expect(existsSync(ready)).toBe(true);
@@ -74,11 +76,8 @@ describe("caffeinate process adapter", () => {
     const end = await ended(child);
 
     assert(end._tag === "failed");
-    expect(end.error).toMatchObject({
-      _tag: "CaffeinateProcessError",
-      operation: "start",
-      code: "ENOENT",
-    });
+    expect(end.error._tag).toBe("CaffeinateProcessError");
+    expect(end.error).toMatchObject({ operation: "start", code: "ENOENT" });
     expect(end.error.message).toBe(
       "/usr/bin/caffeinate was not found, so sleep prevention is unavailable.",
     );

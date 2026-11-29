@@ -9,11 +9,27 @@ import type {
   ExtensionContext,
   InputEvent,
   InputEventResult,
+  MessageRenderOptions,
+  MessageRenderer,
   RegisteredCommand,
+  SessionStartEvent,
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import type { Component } from "@earendil-works/pi-tui";
+import type { Component, TUI } from "@earendil-works/pi-tui";
+import { isFailure, try as tryResult } from "effect/Result";
+import {
+  Boolean as SchemaBoolean,
+  Finite,
+  Literal,
+  Number as SchemaNumber,
+  String as SchemaString,
+  Struct,
+  declare,
+  is,
+  isGreaterThan,
+  makeFilter,
+} from "effect/Schema";
 import { onOffCommand } from "../shared/on-off-command";
 import { USAGE_LIMIT_CHANNEL, readUsageLimitNotice } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
@@ -21,6 +37,8 @@ import type { UsageLimitNotice } from "../shared/usage-limit";
 export const RETRY_TYPE = "retry";
 
 export const LEGACY_RETRY_TYPE = "auto-resume";
+
+export const SETTING_TYPE = "pi-retry-toggle";
 
 const MARKER_TYPES: ReadonlySet<string> = new Set([RETRY_TYPE, LEGACY_RETRY_TYPE]);
 
@@ -39,7 +57,7 @@ const TRANSIENT_ERROR_MESSAGES: ReadonlySet<string> = new Set([
 
 export type TransientSettings = {
   readonly enabled: boolean;
-  readonly delaysMinutes: readonly number[];
+  readonly delaysMinutes: ReadonlyArray<number>;
   readonly maxAttempts: number;
   readonly windowMinutes: number;
 };
@@ -53,15 +71,16 @@ export const DEFAULT_TRANSIENT_SETTINGS: TransientSettings = {
 
 export type ThemeColors = Pick<Theme, "fg">;
 
-export type WidgetFactory = (tui: unknown, theme: ThemeColors) => Component;
+export type WidgetFactory = (tui: TUI, theme: ThemeColors) => Component;
 
 export type MarkerRenderer = (
-  message: { readonly content: unknown },
-  options: unknown,
+  message: Pick<Parameters<MessageRenderer>[0], "content">,
+  options: MessageRenderOptions,
   theme: ThemeColors,
 ) => Component;
 
 export type RetryContext = Pick<ExtensionContext, "mode" | "isIdle"> & {
+  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getEntries" | "getSessionId">;
   readonly model?: { readonly contextWindow: number } | undefined;
   readonly ui: Pick<ExtensionContext["ui"], "notify"> & {
     readonly setWidget: (key: string, content: WidgetFactory | undefined) => void;
@@ -69,6 +88,7 @@ export type RetryContext = Pick<ExtensionContext, "mode" | "isIdle"> & {
 };
 
 export type RetryHandlers = {
+  session_start: (event: Pick<SessionStartEvent, "type" | "reason">, ctx: RetryContext) => void;
   agent_start: (event: { readonly type: "agent_start" }) => void;
   turn_start: (event: { readonly type: "turn_start" }) => void;
   session_tree: (event: { readonly type: "session_tree" }) => void;
@@ -82,7 +102,7 @@ export type RetryHandlers = {
 };
 
 export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"> & {
-  readonly getSettings: () => object;
+  readonly getSettings: () => RetrySettingsInput | ReturnType<ExtensionAPI["getSettings"]>;
   readonly registerMessageRenderer: (customType: string, renderer: MarkerRenderer) => void;
   readonly events: Pick<ExtensionAPI["events"], "on">;
   readonly registerCommand: (
@@ -92,13 +112,14 @@ export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"
     },
   ) => void;
   readonly on: {
-    (name: "agent_start", handler: RetryHandlers["agent_start"]): unknown;
-    (name: "turn_start", handler: RetryHandlers["turn_start"]): unknown;
-    (name: "session_tree", handler: RetryHandlers["session_tree"]): unknown;
-    (name: "agent_before_settle", handler: RetryHandlers["agent_before_settle"]): unknown;
-    (name: "input", handler: RetryHandlers["input"]): unknown;
-    (name: "context", handler: RetryHandlers["context"]): unknown;
-    (name: "session_shutdown", handler: RetryHandlers["session_shutdown"]): unknown;
+    (name: "session_start", handler: RetryHandlers["session_start"]): void;
+    (name: "agent_start", handler: RetryHandlers["agent_start"]): void;
+    (name: "turn_start", handler: RetryHandlers["turn_start"]): void;
+    (name: "session_tree", handler: RetryHandlers["session_tree"]): void;
+    (name: "agent_before_settle", handler: RetryHandlers["agent_before_settle"]): void;
+    (name: "input", handler: RetryHandlers["input"]): void;
+    (name: "context", handler: RetryHandlers["context"]): void;
+    (name: "session_shutdown", handler: RetryHandlers["session_shutdown"]): void;
   };
 };
 
@@ -122,57 +143,83 @@ type Wait = WaitPlan & {
 
 type Streak = { readonly attempts: number; readonly firstFailureAt: number };
 
-function isPositive(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
-}
+export type RetrySettingsInput = {
+  readonly piRetry?: unknown;
+  readonly autoResume?: unknown;
+};
 
-function isRecord(value: unknown): value is object {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+type DataDescriptor = { readonly value?: unknown };
 
-function field(record: object, key: string): unknown {
-  return Object.getOwnPropertyDescriptor(record, key)?.value;
-}
-
-const INVALID = Symbol("invalid");
-
-function isBoolean(value: unknown): value is boolean {
-  return typeof value === "boolean";
-}
-
-function isCount(value: unknown): value is number {
-  return Number.isInteger(value) && isPositive(value);
-}
-
-function isDelays(value: unknown): value is readonly number[] {
-  return Array.isArray(value) && value.length > 0 && value.every((delay) => isPositive(delay));
-}
-
-function pick<T>(
-  record: object,
-  key: keyof TransientSettings,
-  valid: (value: unknown) => value is T,
-): T | typeof INVALID {
-  const value = field(record, key) ?? DEFAULT_TRANSIENT_SETTINGS[key];
-  return valid(value) ? value : INVALID;
-}
-
-export function readTransientSettings(settings: object): TransientSettings | undefined {
-  const section = field(settings, "piRetry") ?? field(settings, "autoResume") ?? {};
-  const transient = isRecord(section) ? (field(section, "transient") ?? {}) : null;
-  if (!isRecord(transient)) {
+function ownField(input: unknown, key: string): DataDescriptor | undefined {
+  if (input === null || input === undefined) {
     return undefined;
   }
-  const enabled = pick(transient, "enabled", isBoolean);
-  const delaysMinutes = pick(transient, "delaysMinutes", isDelays);
-  const maxAttempts = pick(transient, "maxAttempts", isCount);
-  const windowMinutes = pick(transient, "windowMinutes", isPositive);
-  return enabled === INVALID ||
-    delaysMinutes === INVALID ||
-    maxAttempts === INVALID ||
-    windowMinutes === INVALID
-    ? undefined
-    : { enabled, delaysMinutes, maxAttempts, windowMinutes };
+
+  const descriptor: DataDescriptor | undefined = Object.getOwnPropertyDescriptor(input, key);
+
+  return descriptor;
+}
+
+function isSettingsObject(input: unknown): boolean {
+  return typeof input === "object" && input !== null && !Array.isArray(input);
+}
+
+function isPositive(input: unknown): input is number {
+  return typeof input === "number" && Number.isFinite(input) && input > 0;
+}
+
+const isTransientSettings = is(
+  Struct({
+    enabled: SchemaBoolean,
+    delaysMinutes: declare<ReadonlyArray<number>>(
+      (input): input is ReadonlyArray<number> =>
+        Array.isArray(input) && input.length > 0 && input.every((delay) => isPositive(delay)),
+    ),
+    maxAttempts: SchemaNumber.check(makeFilter(Number.isInteger), isGreaterThan(0)),
+    windowMinutes: Finite.check(isGreaterThan(0)),
+  }),
+);
+
+export function readTransientSettings(settings: unknown): TransientSettings | undefined {
+  const section =
+    ownField(settings, "piRetry")?.value ?? ownField(settings, "autoResume")?.value ?? {};
+  const transient = isSettingsObject(section)
+    ? (ownField(section, "transient")?.value ?? {})
+    : null;
+
+  if (!isSettingsObject(transient)) {
+    return undefined;
+  }
+
+  const defaults = DEFAULT_TRANSIENT_SETTINGS;
+  const candidate = {
+    enabled: ownField(transient, "enabled")?.value ?? defaults.enabled,
+    delaysMinutes: ownField(transient, "delaysMinutes")?.value ?? defaults.delaysMinutes,
+    maxAttempts: ownField(transient, "maxAttempts")?.value ?? defaults.maxAttempts,
+    windowMinutes: ownField(transient, "windowMinutes")?.value ?? defaults.windowMinutes,
+  };
+
+  return isTransientSettings(candidate) ? candidate : undefined;
+}
+
+const isSavedSetting = is(
+  Struct({ version: Literal(1), enabled: SchemaBoolean, sessionId: SchemaString }),
+);
+
+function savedSetting(sessionManager: RetryContext["sessionManager"]): boolean | undefined {
+  const sessionId = sessionManager.getSessionId();
+
+  return sessionManager
+    .getEntries()
+    .flatMap((entry) =>
+      entry.type === "custom" &&
+      entry.customType === SETTING_TYPE &&
+      isSavedSetting(entry.data) &&
+      entry.data.sessionId === sessionId
+        ? [entry.data.enabled]
+        : [],
+    )
+    .at(-1);
 }
 
 function isTransientFailure(message: AssistantMessage, contextWindow?: number): boolean {
@@ -192,6 +239,7 @@ function failedAttempt(
   const last = event.context.contextEntries.findLast(
     ({ sourceEntry }) => sourceEntry.type === "message" || sourceEntry.type === "custom_message",
   )?.sourceEntry;
+
   return last?.type === "message" &&
     last.message.role === "assistant" &&
     last.message.stopReason === "error"
@@ -217,11 +265,13 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   let wait: Wait | undefined;
   let streak: Streak | undefined;
   let warnedAboutSettings = false;
+  let unsaved = false;
 
   const cancel = (): void => {
     if (wait === undefined) {
       return;
     }
+
     const { ctx, stop } = wait;
     wait = undefined;
     stop();
@@ -232,11 +282,14 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     if (wait === undefined || now() < wait.resetsAt || !wait.ctx.isIdle()) {
       return;
     }
+
     const { reason, attempt, resetsAt } = wait;
+
     const content =
       reason === "usage-limit"
         ? `Retried after the usage limit reset at ${formatTime(resetsAt)}`
         : `Retried after a transient provider error (attempt ${String(attempt)})`;
+
     cancel();
     pi.sendMessage({ customType: RETRY_TYPE, content, display: true }, { triggerTurn: true });
   };
@@ -244,6 +297,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   const startWait = (plan: WaitPlan, ctx: RetryContext): void => {
     cancel();
     const time = formatTime(plan.resetsAt);
+
     const [notice, label] =
       plan.reason === "usage-limit"
         ? [
@@ -254,9 +308,11 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
             `Provider error. Pi will retry at ${time} (attempt ${String(plan.attempt)}); \`/retry off\` cancels.`,
             `Provider error · attempt ${String(plan.attempt)}`,
           ];
+
     ctx.ui.notify(notice, "warning");
     ctx.ui.setWidget(RETRY_TYPE, (_tui, theme) => {
       const reason = theme.fg("muted", `${label} · retry at ${time} · `);
+
       return new Text(
         `${theme.fg("warning", "⏸ ")}${reason}${theme.fg("dim", "/retry off to cancel")}`,
         1,
@@ -276,13 +332,16 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
 
   const transientSettings = (ctx: RetryContext): TransientSettings => {
     const settings = readTransientSettings(pi.getSettings());
+
     if (settings !== undefined) {
       return settings;
     }
+
     if (!warnedAboutSettings) {
       warnedAboutSettings = true;
       ctx.ui.notify("Invalid piRetry.transient settings; using the defaults.", "warning");
     }
+
     return DEFAULT_TRANSIENT_SETTINGS;
   };
 
@@ -293,13 +352,18 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   ): BoundaryResult | undefined => {
     if (ctx.mode === "print" || ctx.mode === "json") {
       report(resetsAt, ctx);
+
       return undefined;
     }
+
     const delay = resetsAt - now();
+
     if (!enabled || delay <= 0 || delay > MAX_WAIT_MS) {
       return undefined;
     }
+
     startWait({ resetsAt, reason: "usage-limit", attempt: 0 }, ctx);
+
     return omit(targetId);
   };
 
@@ -314,26 +378,33 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     ) {
       return undefined;
     }
+
     const settings = transientSettings(ctx);
+
     if (!settings.enabled) {
       return undefined;
     }
+
     const current = now();
     const attempt = (streak?.attempts ?? 0) + 1;
     const firstFailureAt = streak?.firstFailureAt ?? current;
     const { delaysMinutes, maxAttempts, windowMinutes } = settings;
     const delayMinutes = delaysMinutes[Math.min(attempt, delaysMinutes.length) - 1] ?? 0;
     const resetsAt = current + delayMinutes * MINUTE_MS;
+
     if (attempt > maxAttempts || resetsAt > firstFailureAt + windowMinutes * MINUTE_MS) {
       streak = undefined;
       ctx.ui.notify(
         `Provider error persists after ${String(attempt - 1)} automatic retries. Send a message to continue.`,
         "warning",
       );
+
       return undefined;
     }
+
     streak = { attempts: attempt, firstFailureAt };
     startWait({ resetsAt, reason: "transient", attempt }, ctx);
+
     return omit(failed.id);
   };
 
@@ -344,6 +415,10 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   for (const type of MARKER_TYPES) {
     pi.registerMessageRenderer(type, renderMarker);
   }
+
+  pi.on("session_start", (_event, ctx) => {
+    enabled = savedSetting(ctx.sessionManager) ?? true;
+  });
 
   pi.on("agent_start", () => {
     cancel();
@@ -363,17 +438,23 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   pi.on("agent_before_settle", (event, ctx) => {
     const notice = publishedThisTurn;
     publishedThisTurn = undefined;
+
     if (event.outcome === "completed") {
       streak = undefined;
+
       return undefined;
     }
+
     const failed = event.outcome === "error" ? failedAttempt(event) : undefined;
+
     if (failed === undefined) {
       return undefined;
     }
+
     if (notice === undefined) {
       return afterTransientFailure(failed, ctx);
     }
+
     return notice.provider === undefined || sameProvider(notice.provider, failed.message.provider)
       ? afterUsageLimit(notice.resetsAt, failed.id, ctx)
       : undefined;
@@ -383,11 +464,14 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     if (event.source === "extension") {
       return { action: "continue" };
     }
+
     streak = undefined;
+
     if (wait !== undefined) {
       cancel();
       ctx.ui.notify("Retry cancelled: your new prompt takes over.", "info");
     }
+
     return { action: "continue" };
   });
 
@@ -395,6 +479,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     const messages = event.messages.filter(
       (message) => message.role !== "custom" || !MARKER_TYPES.has(message.customType),
     );
+
     return messages.length === event.messages.length ? undefined : { messages };
   });
 
@@ -412,12 +497,27 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       description:
         "Turn automatic retry after usage limits and transient provider errors on or off for this session",
       enabled: () => enabled,
-      apply: (next) => {
+      apply: (next, ctx) => {
         enabled = next;
+
         if (!enabled) {
           cancel();
         }
+
+        unsaved = isFailure(
+          tryResult(() => {
+            pi.appendEntry(SETTING_TYPE, {
+              version: 1,
+              enabled: next,
+              sessionId: ctx.sessionManager.getSessionId(),
+            });
+          }),
+        );
       },
+      note: () =>
+        unsaved
+          ? " Saving it failed, so it lasts only until this session is reloaded or reopened."
+          : "",
     }),
   );
 }

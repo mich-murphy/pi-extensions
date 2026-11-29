@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { decodeConfiguration } from "../adapter/config.js";
 import { setupPaths } from "./backend.js";
-import { createPrivate, digest, regularBytes, withSetupLock, durableUnlink } from "./files.js";
+import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.js";
 import type { ManagedSetup } from "./managed.js";
 import { replaceOwned } from "./owned-file.js";
 import type { LocalPlan } from "./plan.js";
@@ -13,7 +13,6 @@ export async function saveOwnedPlan(
   agentDir: string,
   previous: ManagedSetup,
   plan: LocalPlan,
-  pairingContent?: string,
   allowAdapterChange = false,
 ): Promise<void> {
   const paths = setupPaths(agentDir);
@@ -22,6 +21,7 @@ export async function saveOwnedPlan(
     const adapter = await regularBytes(paths.adapter);
     const gateway = await regularBytes(paths.gateway);
     const pairing = await regularBytes(join(paths.directory, "pairing.json"));
+
     if (
       metadata === undefined ||
       adapter === undefined ||
@@ -32,12 +32,16 @@ export async function saveOwnedPlan(
     ) {
       throw SETTINGS_CHANGED();
     }
+
     const current = decodeManaged(parseJson(metadata));
+
     if (!sameManaged(current, previous)) {
       throw SETTINGS_CHANGED();
     }
+
     const nextAdapter = `${JSON.stringify(plan.adapter, null, 2)}\n`;
     const nextGateway = `${JSON.stringify(plan.gateway, null, 2)}\n`;
+
     if (
       !allowAdapterChange &&
       !isDeepStrictEqual(decodeConfiguration(parseJson(adapter)), plan.adapter)
@@ -46,12 +50,10 @@ export async function saveOwnedPlan(
         "This change would also change this Pi's peer permissions, so nothing was saved.",
       );
     }
-    const next = {
-      ...previous,
-      ...(pairingContent === undefined ? {} : { pairingSha256: digest(pairingContent) }),
-      adapterSha256: digest(nextAdapter),
-      gatewaySha256: digest(nextGateway),
-    };
+
+    const next = { ...previous };
+    next.adapterSha256 = digest(nextAdapter);
+    next.gatewaySha256 = digest(nextGateway);
     await createPrivate(
       paths.journal,
       JSON.stringify({
@@ -61,17 +63,7 @@ export async function saveOwnedPlan(
         previousGatewaySha256: previous.gatewaySha256,
       }),
     );
-    if (pairingContent !== undefined) {
-      if (previous.pairingSha256 === undefined) {
-        await createPrivate(join(paths.directory, "pairing.json"), pairingContent);
-      } else {
-        await replaceOwned(
-          join(paths.directory, "pairing.json"),
-          previous.pairingSha256,
-          pairingContent,
-        );
-      }
-    }
+
     await replaceOwned(paths.gateway, previous.gatewaySha256, nextGateway);
     await replaceOwned(paths.adapter, previous.adapterSha256, nextAdapter);
     await replaceOwned(paths.metadata, digest(metadata), `${JSON.stringify(next, null, 2)}\n`);
@@ -90,5 +82,6 @@ function sameManaged(current: ManagedSetup, previous: ManagedSetup): boolean {
     "gatewayPath",
     "socketPath",
   ] as const;
+
   return fields.every((field) => current[field] === previous[field]);
 }

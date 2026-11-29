@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Hegel } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { booleans, integers } from "@hegeldev/hegel/generators";
+import type { Schema } from "effect";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import {
@@ -24,14 +25,16 @@ const settings = propertySettings(200);
 const rid = "1".repeat(32);
 const nonce = "a".repeat(32);
 
-const edge = gs.integers({ minValue: -3, maxValue: 3 });
+const edge = integers({ minValue: -3, maxValue: 3 });
 
-function accepts(run: () => unknown): boolean {
+function accepts(run: () => void): boolean {
   try {
     run();
+
     return true;
   } catch (error) {
     assert.ok(error instanceof ProtocolError, `non-ProtocolError thrown: ${String(error)}`);
+
     return false;
   }
 }
@@ -40,10 +43,11 @@ function withPrefix(body: Uint8Array): Uint8Array {
   const bytes = new Uint8Array(body.length + 4);
   new DataView(bytes.buffer).setUint32(0, body.length, false);
   bytes.set(body, 4);
+
   return bytes;
 }
 
-function assertFrameEdge(value: unknown, role: BoundaryRole, expected: boolean): void {
+function assertFrameEdge(value: Schema.Json, role: BoundaryRole, expected: boolean): void {
   const raw = Buffer.from(JSON.stringify(value), "utf8");
   assert.equal(
     accepts(() => validateFrame(value, role)),
@@ -62,7 +66,7 @@ function assertFrameEdge(value: unknown, role: BoundaryRole, expected: boolean):
   );
 }
 
-function sendFrame(contentBytes: number): unknown {
+function sendFrame(contentBytes: number) {
   return {
     v: 2,
     op: "send",
@@ -83,12 +87,7 @@ function filled(bytes: number, wide: boolean): string {
   return wide ? `${"€".repeat(Math.floor(bytes / 3))}${"x".repeat(bytes % 3)}` : "x".repeat(bytes);
 }
 
-function authoredFrame(sizes: {
-  content: number;
-  label: number;
-  locator: number;
-  wide: boolean;
-}): unknown {
+function authoredFrame(sizes: { content: number; label: number; locator: number; wide: boolean }) {
   return {
     v: 2,
     op: "send",
@@ -121,11 +120,12 @@ function makeDescriptor(sessionId: string) {
   };
 }
 
-function upsertWithDescriptorBytes(size: number): unknown {
+function upsertWithDescriptorBytes(size: number) {
   const make = makeDescriptor;
   const base = Buffer.byteLength(JSON.stringify(make("s")), "utf8");
   const descriptor = make("s".repeat(1 + size - base));
   assert.equal(Buffer.byteLength(JSON.stringify(descriptor), "utf8"), size);
+
   return { v: 2, rid, op: "roster.event", event: { tag: "upsert", peer: descriptor } };
 }
 
@@ -144,17 +144,8 @@ function paddedBody(size: number): Uint8Array {
 function prefixOf(length: number): Uint8Array {
   const prefix = new Uint8Array(4);
   new DataView(prefix.buffer).setUint32(0, length, false);
-  return prefix;
-}
 
-function oncePerKey(): (key: string, check: () => void) => void {
-  const seen = new Set<string>();
-  return (key, check) => {
-    if (!seen.has(key)) {
-      seen.add(key);
-      check();
-    }
-  };
+  return prefix;
 }
 
 function property(
@@ -166,21 +157,18 @@ function property(
 
 describe("Hegel size-bound edges", () => {
   test("authored content accepted iff <= MAX_AUTHORED_BYTES", () => {
-    const once = oncePerKey();
     property("authored", (tc) => {
       const offset = tc.draw(edge, "offset");
-      once(`${offset}`, () => {
-        assertFrameEdge(sendFrame(MAX_AUTHORED_BYTES + offset), "local-client", offset <= 0);
-      });
+      assertFrameEdge(sendFrame(MAX_AUTHORED_BYTES + offset), "local-client", offset <= 0);
     });
   });
 
   test("the sum of content, label and locator bytes is accepted iff <= MAX_AUTHORED_BYTES", () => {
     property("aggregate", (tc) => {
       const offset = tc.draw(edge, "offset");
-      const label = tc.draw(gs.integers({ minValue: 4, maxValue: 128 }), "label bytes");
-      const locator = tc.draw(gs.integers({ minValue: 4, maxValue: 1024 }), "locator bytes");
-      const wide = tc.draw(gs.booleans(), "multi-byte text");
+      const label = tc.draw(integers({ minValue: 4, maxValue: 128 }), "label bytes");
+      const locator = tc.draw(integers({ minValue: 4, maxValue: 1024 }), "locator bytes");
+      const wide = tc.draw(booleans(), "multi-byte text");
       const content = MAX_AUTHORED_BYTES + offset - label - locator;
       assertFrameEdge(
         authoredFrame({ content, label, locator, wide }),
@@ -191,16 +179,13 @@ describe("Hegel size-bound edges", () => {
   });
 
   test("descriptor accepted iff <= MAX_DESCRIPTOR_BYTES JSON bytes", () => {
-    const once = oncePerKey();
     property("descriptor", (tc) => {
       const offset = tc.draw(edge, "offset");
-      once(`${offset}`, () => {
-        assertFrameEdge(
-          upsertWithDescriptorBytes(MAX_DESCRIPTOR_BYTES + offset),
-          "gateway-forward",
-          offset <= 0,
-        );
-      });
+      assertFrameEdge(
+        upsertWithDescriptorBytes(MAX_DESCRIPTOR_BYTES + offset),
+        "gateway-forward",
+        offset <= 0,
+      );
     });
   });
 
@@ -225,24 +210,21 @@ describe("Hegel size-bound edges", () => {
   });
 
   test("body bytes accepted iff 1..32764 (prefix and decodeJson)", () => {
-    const once = oncePerKey();
     property("body", (tc) => {
       const offset = tc.draw(edge, "offset");
-      const low = tc.draw(gs.integers({ minValue: 0, maxValue: 4 }), "low");
-      once(`${offset}/${low}`, () => {
-        assert.equal(
-          accepts(() => decodeJson(paddedBody(MAX_BODY_BYTES + offset))),
-          offset <= 0,
-        );
-        assert.equal(
-          accepts(() => frameBodyLength(prefixOf(MAX_BODY_BYTES + offset))),
-          offset <= 0,
-        );
-        assert.equal(
-          accepts(() => frameBodyLength(prefixOf(low))),
-          low >= 1,
-        );
-      });
+      const low = tc.draw(integers({ minValue: 0, maxValue: 4 }), "low");
+      assert.equal(
+        accepts(() => decodeJson(paddedBody(MAX_BODY_BYTES + offset))),
+        offset <= 0,
+      );
+      assert.equal(
+        accepts(() => frameBodyLength(prefixOf(MAX_BODY_BYTES + offset))),
+        offset <= 0,
+      );
+      assert.equal(
+        accepts(() => frameBodyLength(prefixOf(low))),
+        low >= 1,
+      );
     });
   });
 });

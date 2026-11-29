@@ -1,10 +1,11 @@
 import { assert, describe, expect, it } from "@effect/vitest";
-import { Effect, Result } from "effect";
-import { UnsupportedBinaryContent } from "../fetch-page";
+import { Effect, Result, Schema } from "effect";
+import { FetchPageBody, UnsupportedBinaryContent } from "../fetch-page";
 import { EmptyHtmlDocument, HtmlConversionFailed } from "../html-conversion";
 import { UTF8, fakePublicWeb, publicUrl, textWebResponse, fetchPageWith } from "./fakes";
 
 const URL = "https://example.com/page";
+
 const OPTIONS = {
   maxRedirects: 5,
   maxResponseBytes: 1024 * 1024,
@@ -22,13 +23,15 @@ describe("fetchPage", () => {
           ),
         ),
       );
+
       const page = fetchPageWith(client);
+
       const result = yield* Effect.result(
         page.fetch({ url: publicUrl(URL), format: "markdown" }, OPTIONS),
       );
 
       assert(Result.isSuccess(result));
-      assert(result.success.body._tag === "Text");
+      assert(FetchPageBody.$is("Text")(result.success.body));
       expect(result.success.body.text).toContain("# Hello");
       expect(result.success.body.kind).toBe("html");
       expect(result.success.meta).toStrictEqual({
@@ -47,6 +50,7 @@ describe("fetchPage", () => {
   it.effect("returns raster images inline", () =>
     Effect.gen(function* () {
       const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+
       const { client } = fakePublicWeb(
         Result.succeed({
           requestedUrl: publicUrl(URL),
@@ -56,13 +60,15 @@ describe("fetchPage", () => {
           body: png,
         }),
       );
+
       const page = fetchPageWith(client);
+
       const result = yield* Effect.result(
         page.fetch({ url: publicUrl(URL), format: "markdown" }, OPTIONS),
       );
 
       assert(Result.isSuccess(result));
-      expect(result.success.body).toStrictEqual({ _tag: "Image", data: png });
+      expect(result.success.body).toStrictEqual(FetchPageBody.Image({ data: png }));
       expect(result.success.meta.bytes).toBe(png.byteLength);
     }),
   );
@@ -72,13 +78,15 @@ describe("fetchPage", () => {
       const { client } = fakePublicWeb(
         Result.succeed(textWebResponse(String.raw`PK\u0003\u0004`, "application/zip")),
       );
+
       const page = fetchPageWith(client);
+
       const result = yield* Effect.result(
         page.fetch({ url: publicUrl(URL), format: "markdown" }, OPTIONS),
       );
 
       assert(Result.isFailure(result));
-      assert(result.failure instanceof UnsupportedBinaryContent);
+      assert(Schema.is(UnsupportedBinaryContent)(result.failure));
       expect(result.failure.mime).toBe("application/zip");
     }),
   );
@@ -87,12 +95,13 @@ describe("fetchPage", () => {
     Effect.gen(function* () {
       const { client } = fakePublicWeb(Result.succeed(textWebResponse("?", "")));
       const page = fetchPageWith(client);
+
       const result = yield* Effect.result(
         page.fetch({ url: publicUrl(URL), format: "markdown" }, OPTIONS),
       );
 
       assert(Result.isFailure(result));
-      assert(result.failure instanceof UnsupportedBinaryContent);
+      assert(Schema.is(UnsupportedBinaryContent)(result.failure));
       expect(result.failure.mime).toBe("");
       expect(result.failure.message).toBe(
         "Unsupported binary content. Try a more text-oriented URL.",
@@ -105,18 +114,17 @@ describe("fetchPage", () => {
       const { client } = fakePublicWeb(
         Result.succeed(textWebResponse("plain words", "text/plain")),
       );
+
       const page = fetchPageWith(client);
+
       const result = yield* Effect.result(
         page.fetch({ url: publicUrl(URL), format: "text" }, OPTIONS),
       );
 
       assert(Result.isSuccess(result));
-      expect(result.success.body).toStrictEqual({
-        _tag: "Text",
-        kind: "text",
-        text: "plain words",
-        decoder: UTF8,
-      });
+      expect(result.success.body).toStrictEqual(
+        FetchPageBody.Text({ kind: "text", text: "plain words", decoder: UTF8 }),
+      );
     }),
   );
 });
@@ -131,9 +139,11 @@ describe("fetchPage oversized pages", () => {
       const { client, requests } = fakePublicWeb(
         Result.succeed(partial(Buffer.from("plain words"), "text/plain")),
       );
+
       const result = yield* Effect.result(
         fetchPageWith(client).fetch({ url: publicUrl(URL), format: "text" }, OPTIONS),
       );
+
       assert(Result.isSuccess(result));
       expect(requests[0]?.allowPartialText).toBe(true);
       expect(result.success.meta.responseTruncated).toBe(true);
@@ -144,11 +154,13 @@ describe("fetchPage oversized pages", () => {
     Effect.gen(function* () {
       const cut = Buffer.from("abé").subarray(0, 3);
       const { client } = fakePublicWeb(Result.succeed(partial(cut, "text/plain; charset=utf-8")));
+
       const result = yield* Effect.result(
         fetchPageWith(client).fetch({ url: publicUrl(URL), format: "text" }, OPTIONS),
       );
+
       assert(Result.isSuccess(result));
-      assert(result.success.body._tag === "Text");
+      assert(FetchPageBody.$is("Text")(result.success.body));
       expect(result.success.body.text).toBe("ab");
     }),
   );
@@ -161,11 +173,13 @@ describe("fetchPage oversized pages", () => {
           body: Buffer.from([0x61, 0xc3]),
         }),
       );
+
       const result = yield* Effect.result(
         fetchPageWith(client).fetch({ url: publicUrl(URL), format: "text" }, OPTIONS),
       );
+
       assert(Result.isSuccess(result));
-      assert(result.success.body._tag === "Text");
+      assert(FetchPageBody.$is("Text")(result.success.body));
       expect(result.success.body.text).toBe("a\uFFFD");
     }),
   );
@@ -176,6 +190,7 @@ describe("fetchPage conversion failures", () => {
     Effect.gen(function* () {
       const { client } = fakePublicWeb(Result.succeed(textWebResponse("   <!-- nothing -->  ")));
       const page = fetchPageWith(client);
+
       const result = yield* Effect.result(
         page.fetch({ url: publicUrl(URL), format: "markdown" }, OPTIONS),
       );
@@ -190,6 +205,7 @@ describe("fetchPage conversion failures", () => {
       const deep = `${"<div>".repeat(5000)}x${"</div>".repeat(5000)}`;
       const { client } = fakePublicWeb(Result.succeed(textWebResponse(deep)));
       const page = fetchPageWith(client);
+
       const result = yield* Effect.result(
         page.fetch({ url: publicUrl(URL), format: "text" }, OPTIONS),
       );

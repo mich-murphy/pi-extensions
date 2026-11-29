@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { stateful } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { arrays, booleans, integers, just, oneOf, sampledFrom } from "@hegeldev/hegel/generators";
 import { Clock, Effect } from "effect";
 import { describe, test } from "vitest";
 import {
@@ -21,12 +21,17 @@ import type {
 
 const settings = propertySettings(200);
 const MODELS = ["claude/sonnet", "claude/claude-haiku-4-5", "other"] as const;
-const MINIMUMS: Readonly<Record<string, number | undefined>> = {
-  "claude/sonnet": 512,
-  "claude/claude-haiku-4-5": 4096,
-  other: undefined,
-};
+
+const MINIMUMS = new Map(
+  Object.entries({
+    "claude/sonnet": 512,
+    "claude/claude-haiku-4-5": 4096,
+    other: undefined,
+  }),
+);
+
 const TTL_MS = { none: 0, "5m": 300_000, "1h": 3_600_000 } as const;
+
 type Ttl = keyof typeof TTL_MS;
 
 type Req = {
@@ -34,8 +39,9 @@ type Req = {
   readonly reasoning: string | undefined;
   readonly tools: string | undefined;
   readonly ttl: Ttl | undefined;
-  readonly blocks: readonly PromptBlock[];
+  readonly blocks: ReadonlyArray<PromptBlock>;
 };
+
 type Pending = {
   readonly turn: number;
   readonly model: string;
@@ -43,21 +49,23 @@ type Pending = {
   readonly change: CacheRequestDiagnostic["prefixChange"];
   readonly gap: number | undefined;
 };
+
 type Machine = {
   readonly tracker: CacheDiagnosticTracker;
   readonly clock: ManualClock;
-  readonly events: CacheDiagnostic[];
+  readonly events: Array<CacheDiagnostic>;
   previous: Req | undefined;
   previousAt: number;
   turn: number;
   now: number;
-  readonly pending: Pending[];
+  readonly pending: Array<Pending>;
 };
 
 type ManualClock = { time: number };
 
 function manualClockService(state: ManualClock): Clock.Clock {
   const nanos = () => BigInt(state.time) * 1_000_000n;
+
   return {
     currentTimeMillisUnsafe: () => state.time,
     currentTimeMillis: Effect.sync(() => state.time),
@@ -70,14 +78,16 @@ function manualClockService(state: ManualClock): Clock.Clock {
 }
 
 function createMachine(): Machine {
-  const events: CacheDiagnostic[] = [];
+  const events: Array<CacheDiagnostic> = [];
   const clock: ManualClock = { time: 0 };
+
   const tracker = Effect.runSync(
     createCacheDiagnosticTracker((event) => {
       events.push(event);
       throw new Error("sink failure");
     }).pipe(Effect.provideService(Clock.Clock, manualClockService(clock))),
   );
+
   return {
     tracker,
     clock,
@@ -92,35 +102,36 @@ function createMachine(): Machine {
 
 function previousOf(machine: Machine): Req {
   assert.ok(machine.previous);
+
   return machine.previous;
 }
 
 function lastRequest(machine: Machine): CacheRequestDiagnostic {
   const event = machine.events.at(-1);
   assert.ok(event?.type === "request");
+
   return event;
 }
 
 function drawBlock(tc: TestCase): PromptBlock {
-  const text = tc.draw(gs.arrays(gs.sampledFrom(["a", "b"]), { maxSize: 2 })).join("");
-  const images = tc.draw(gs.arrays(gs.sampledFrom(["x", "yy"]), { maxSize: 1 }));
+  const text = tc.draw(arrays(sampledFrom(["a", "b"]), { maxSize: 2 })).join("");
+  const images = tc.draw(arrays(sampledFrom(["x", "yy"]), { maxSize: 1 }));
+
   return { text, images: images.map((data) => ({ data, mediaType: "image/png" })) };
 }
 
-function drawBlocks(tc: TestCase): PromptBlock[] {
-  return tc.draw(gs.integers({ minValue: 0, maxValue: 4 })) === 0
+function drawBlocks(tc: TestCase): Array<PromptBlock> {
+  return tc.draw(integers({ minValue: 0, maxValue: 4 })) === 0
     ? []
-    : Array.from({ length: tc.draw(gs.integers({ minValue: 1, maxValue: 4 })) }, () =>
-        drawBlock(tc),
-      );
+    : Array.from({ length: tc.draw(integers({ minValue: 1, maxValue: 4 })) }, () => drawBlock(tc));
 }
 
 function drawSettings(tc: TestCase): Omit<Req, "blocks"> {
   return {
-    model: tc.draw(gs.sampledFrom(MODELS)),
-    reasoning: tc.draw(gs.sampledFrom([undefined, "low", "high"])),
-    tools: tc.draw(gs.sampledFrom([undefined, "t1", "t2"])),
-    ttl: tc.draw(gs.sampledFrom([undefined, "none", "5m", "1h"] as const)),
+    model: tc.draw(sampledFrom(MODELS)),
+    reasoning: tc.draw(sampledFrom([undefined, "low", "high"])),
+    tools: tc.draw(sampledFrom([undefined, "t1", "t2"])),
+    ttl: tc.draw(sampledFrom([undefined, "none", "5m", "1h"] as const)),
   };
 }
 
@@ -134,15 +145,17 @@ function sameBlock(left: PromptBlock | undefined, right: PromptBlock | undefined
   );
 }
 
-function commonPrefix(previous: Req | undefined, blocks: readonly PromptBlock[]): number {
+function commonPrefix(previous: Req | undefined, blocks: ReadonlyArray<PromptBlock>): number {
   let count = 0;
+
   while (count < blocks.length && sameBlock(blocks[count], previous?.blocks[count])) {
     count += 1;
   }
+
   return count;
 }
 
-function characters(blocks: readonly PromptBlock[], images: boolean): number {
+function characters(blocks: ReadonlyArray<PromptBlock>, images: boolean): number {
   return blocks.reduce(
     (total, block) =>
       total +
@@ -161,35 +174,54 @@ function expectedChange(
   if (previous === undefined) {
     return "first";
   }
+
   if (previous.model !== req.model) {
     return "model-changed";
   }
+
   if (previous.reasoning !== req.reasoning) {
     return "reasoning-changed";
   }
+
   if (previous.tools !== req.tools) {
     return "tools-changed";
   }
+
   if (common === req.blocks.length) {
     return "appended";
   }
+
   if (common === 0) {
     return "system-changed";
   }
+
   return common >= previous.blocks.length - 1 ? "appended" : "history-rewritten";
 }
 
+type CacheSettings = { ttl?: Ttl; reasoning?: string | undefined };
+
 function submit(machine: Machine, req: Req): void {
   const before = machine.events.length;
-  const recorder = machine.tracker(
-    req.model,
-    {
-      promptBlocks: req.blocks,
-      cacheBreakpoints: [],
-      ...(req.tools === undefined ? {} : { toolDescription: req.tools }),
-    },
-    { ...(req.ttl === undefined ? {} : { ttl: req.ttl }), reasoning: req.reasoning },
-  );
+
+  const requestInput: Pick<
+    Parameters<CacheDiagnosticTracker>[1],
+    "promptBlocks" | "cacheBreakpoints"
+  > & {
+    toolDescription?: string;
+  } = { promptBlocks: req.blocks, cacheBreakpoints: [] };
+
+  if (req.tools !== undefined) {
+    requestInput.toolDescription = req.tools;
+  }
+
+  const cacheSettings: CacheSettings = {};
+
+  if (req.ttl !== undefined) {
+    cacheSettings.ttl = req.ttl;
+  }
+
+  cacheSettings.reasoning = req.reasoning;
+  const recorder = machine.tracker(req.model, requestInput, cacheSettings);
   assert.equal(machine.events.length, before + 1);
   const event = machine.events.at(-1);
   assert.equal(event?.type, "request");
@@ -211,7 +243,7 @@ function submit(machine: Machine, req: Req): void {
     characters(req.blocks.slice(0, common), false) + characters(req.blocks.slice(0, common), true),
   );
   assert.equal(request.prefixChange, change);
-  assert.equal(request.minimumCacheableTokens, MINIMUMS[req.model]);
+  assert.equal(request.minimumCacheableTokens, MINIMUMS.get(req.model));
   const gap = machine.previous === undefined ? undefined : machine.now - machine.previousAt;
   assert.equal(request.msSincePreviousRequest, gap);
   machine.pending.push({
@@ -232,25 +264,30 @@ function expectedCauses(
   pending: Pending,
   usage: TokenUsage,
   prompt: number,
-): readonly (string | undefined)[] {
+): ReadonlyArray<string | undefined> {
   if (pending.ttl === "none") {
     return ["caching-disabled"];
   }
+
   if (belowMinimum(pending, usage, prompt)) {
     return ["below-minimum"];
   }
+
   if (pending.change === "first") {
     return ["first"];
   }
+
   if ((pending.gap ?? 0) > TTL_MS[pending.ttl]) {
     return ["ttl-expired"];
   }
+
   return pending.change === "appended" ? ["lookback", undefined] : ["prefix-changed"];
 }
 
 function belowMinimum(pending: Pending, usage: TokenUsage, prompt: number): boolean {
-  const minimum = MINIMUMS[pending.model];
+  const minimum = MINIMUMS.get(pending.model);
   const cold = usage.cacheRead === 0 && usage.cacheWrite === 0;
+
   return minimum !== undefined && prompt > 0 && prompt < minimum && cold;
 }
 
@@ -259,12 +296,15 @@ function checkUsage(usage: TokenUsage, pending: Pending, event: CacheUsageDiagno
   assert.equal(event.turn, pending.turn);
   assert.equal(event.promptTokens, prompt);
   assert.ok(event.cacheReadPercent >= 0 && event.cacheReadPercent <= 100);
-  assert.equal(event.minimumCacheableTokens, MINIMUMS[pending.model]);
+  assert.equal(event.minimumCacheableTokens, MINIMUMS.get(pending.model));
   const low = prompt === 0 || usage.cacheRead * 2 < prompt;
+
   if (prompt === 0) {
     assert.equal(event.cacheReadPercent, 0);
   }
+
   assert.equal(event.possibleCollapse, prompt >= 20_000 && low);
+
   if (low) {
     assert.ok(expectedCauses(pending, usage, prompt).includes(event.likelyMissCause));
   } else {
@@ -285,11 +325,11 @@ function report(machine: Machine, index: number, usage: TokenUsage): void {
 
 function drawTokens(tc: TestCase, name: string): number {
   return tc.draw(
-    gs.oneOf(
-      gs.just(0),
-      gs.sampledFrom([19_999, 20_000, 20_001, 10_000, 5000]),
-      gs.integers({ minValue: 0, maxValue: 1000 }),
-      gs.integers({ minValue: 0, maxValue: 2_000_000 }),
+    oneOf(
+      just(0),
+      sampledFrom([19_999, 20_000, 20_001, 10_000, 5000]),
+      integers({ minValue: 0, maxValue: 1000 }),
+      integers({ minValue: 0, maxValue: 2_000_000 }),
     ),
     name,
   );
@@ -303,14 +343,17 @@ function ensureRequest(tc: TestCase, machine: Machine): Req {
   if (machine.previous === undefined) {
     submit(machine, drawRequest(tc));
   }
+
   return previousOf(machine);
 }
 
-function rewriteBlocks(tc: TestCase, previous: Req): readonly PromptBlock[] {
+function rewriteBlocks(tc: TestCase, previous: Req): ReadonlyArray<PromptBlock> {
   if (previous.blocks.length === 0) {
     return [drawBlock(tc)];
   }
-  const at = tc.draw(gs.integers({ minValue: 0, maxValue: previous.blocks.length - 1 }));
+
+  const at = tc.draw(integers({ minValue: 0, maxValue: previous.blocks.length - 1 }));
+
   return previous.blocks.map((block, index) => (index === at ? drawBlock(tc) : block));
 }
 
@@ -337,7 +380,7 @@ const machineSpec: stateful.StateMachine<Machine> = {
       submit(machine, { ...ensureRequest(tc, machine), ...drawSettings(tc) });
     },
     tick: (tc, machine) => {
-      const ms = tc.draw(gs.sampledFrom([0, 1000, 300_000, 300_001, 3_600_000, 3_600_001]));
+      const ms = tc.draw(sampledFrom([0, 1000, 300_000, 300_001, 3_600_000, 3_600_001]));
       machine.clock.time += ms;
       machine.now += ms;
     },
@@ -345,14 +388,15 @@ const machineSpec: stateful.StateMachine<Machine> = {
       if (machine.pending.length === 0) {
         submit(machine, drawRequest(tc));
       }
-      const index = tc.draw(gs.integers({ minValue: 0, maxValue: machine.pending.length - 1 }));
-      const boundary = tc.draw(gs.booleans(), "boundary");
+
+      const index = tc.draw(integers({ minValue: 0, maxValue: machine.pending.length - 1 }));
+      const boundary = tc.draw(booleans(), "boundary");
       report(
         machine,
         index,
         boundary
           ? {
-              input: tc.draw(gs.sampledFrom([19_999, 20_000, 20_001]), "input"),
+              input: tc.draw(sampledFrom([19_999, 20_000, 20_001]), "input"),
               output: drawTokens(tc, "output"),
               cacheRead: 0,
               cacheWrite: 0,

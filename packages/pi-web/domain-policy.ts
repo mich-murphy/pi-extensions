@@ -2,8 +2,8 @@ import { Result, Schema } from "effect";
 import type { PublicHttpUrl } from "./types";
 
 export type DomainPolicy = {
-  readonly allow: readonly string[];
-  readonly deny: readonly string[];
+  readonly allow: ReadonlyArray<string>;
+  readonly deny: ReadonlyArray<string>;
 };
 
 export class DomainDenied extends Schema.TaggedError<DomainDenied>()("DomainDenied", {
@@ -33,12 +33,14 @@ export function checkDomainPolicy(
   if (policy.deny.some((entry) => matchesDomainEntry(hostname, entry))) {
     return Result.fail(new DomainDenied({ hostname }));
   }
+
   if (
     policy.allow.length > 0 &&
     !policy.allow.some((entry) => matchesDomainEntry(hostname, entry))
   ) {
     return Result.fail(new DomainNotAllowed({ hostname }));
   }
+
   return Result.succeed(undefined);
 }
 

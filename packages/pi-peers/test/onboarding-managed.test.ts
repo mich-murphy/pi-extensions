@@ -9,14 +9,17 @@ import { nativeFixture, nativeUntil } from "./onboarding-fixtures.js";
 
 function demand(mode: "abort" | "deadline") {
   const controller = new AbortController();
+
   const timer =
     mode === "abort"
       ? setTimeout(() => {
           controller.abort();
         }, 50)
       : undefined;
+
   return { controller, timer, deadline: performance.now() + (mode === "deadline" ? 50 : 2000) };
 }
+
 describe("managed startup remains demand-owned across readonly version/filesystem awaits", () => {
   let fixture: Awaited<ReturnType<typeof nativeFixture>>;
   beforeEach(async () => {
@@ -31,12 +34,14 @@ describe("managed startup remains demand-owned across readonly version/filesyste
   test("actual native diagnose reports disabled without starting a gateway or rewriting config", async () => {
     const agent = join(fixture.root, "agent");
     const selected = localPlan(defaultChoices("Diagnose"), setupPaths(agent).socket);
+
     const setup = await applyLocal(
       agent,
       selected,
       { acquire: async () => fixture.executable },
       () => undefined,
     );
+
     const before = await readFile(setup.gatewayPath);
     const entries = await readdir(setupPaths(agent).directory);
     await expect(diagnoseManaged(setup)).resolves.toContain("Remote config snapshot: disabled");
@@ -46,17 +51,19 @@ describe("managed startup remains demand-owned across readonly version/filesyste
   });
   test.each([
     { version: 2, remote: { state: "disabled" } },
-    { version: 1, remote: { state: "unknown" } },
+    { version: 1, remote: { state: "Unknown" } },
     { version: 1, remote: { state: "degraded", reason: "bad reason" } },
   ])("rejects incompatible readonly diagnostic output %j", async (response) => {
     const agent = join(fixture.root, "agent");
     const selected = localPlan(defaultChoices("Diagnose"), setupPaths(agent).socket);
+
     const setup = await applyLocal(
       agent,
       selected,
       { acquire: async () => fixture.executable },
       () => undefined,
     );
+
     const executable = join(fixture.root, "diagnostic-output-fixture");
     await writeFile(
       executable,
@@ -67,6 +74,40 @@ describe("managed startup remains demand-owned across readonly version/filesyste
       "Native diagnostic contract mismatch",
     );
     expect(existsSync(setup.socketPath)).toBe(false);
+  });
+  test.each([
+    [{ state: "retired-certificates" }, "Remote config snapshot: retired-certificates."],
+    [
+      { state: "future-state", reason: "new-reason" },
+      "Remote config snapshot: future-state (new-reason).",
+    ],
+    [
+      {
+        state: "configured",
+        trust: "tailscale",
+        endpoint: { mode: "listen", address: "100.64.0.1:7443" },
+        self: { name: "laptop", stableId: "n1", addresses: ["100.64.0.1"] },
+      },
+      "Remote config snapshot: configured (trust tailscale).",
+    ],
+  ])("shows a newer or unknown diagnostic state %j instead of failing", async (remote, text) => {
+    const agent = join(fixture.root, "agent");
+    const selected = localPlan(defaultChoices("Diagnose"), setupPaths(agent).socket);
+
+    const setup = await applyLocal(
+      agent,
+      selected,
+      { acquire: async () => fixture.executable },
+      () => undefined,
+    );
+
+    const executable = join(fixture.root, "diagnostic-state-fixture");
+    await writeFile(
+      executable,
+      `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(JSON.stringify({ version: 1, machineId: "m", remote }))}\n`,
+      { mode: 0o500 },
+    );
+    await expect(diagnoseManaged({ ...setup, executable })).resolves.toContain(text);
   });
   test.each(["abort", "deadline"] as const)(
     "%s during delayed real --version leaves no log or gateway/socket spawn",
@@ -80,16 +121,19 @@ describe("managed startup remains demand-owned across readonly version/filesyste
         { mode: 0o500 },
       );
       const plan = localPlan(defaultChoices("Managed"), setupPaths(agent).socket);
+
       const setup = await applyLocal(
         agent,
         plan,
         { acquire: async () => wrapper },
         () => undefined,
       );
+
       const before = await readdir(setupPaths(agent).directory);
       const gateway = await readFile(setup.gatewayPath);
       const active = demand(mode);
       const started = performance.now();
+
       try {
         await expect(
           managedLauncher(setup)(active.deadline, active.controller.signal),
@@ -97,6 +141,7 @@ describe("managed startup remains demand-owned across readonly version/filesyste
       } finally {
         clearTimeout(active.timer);
       }
+
       expect(performance.now() - started).toBeGreaterThanOrEqual(125);
       expect(existsSync(marker)).toBe(false);
       expect(existsSync(setup.socketPath)).toBe(false);

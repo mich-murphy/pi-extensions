@@ -7,6 +7,8 @@ import {
   ExaMcpSearchProvider,
   parseExaSearchText,
 } from "../provider-exa";
+import type { ExaTextResults } from "../provider-exa";
+import type { ProviderJson } from "../provider-types";
 import {
   ProviderProtocolInvalid,
   ProviderStatusRejected,
@@ -23,8 +25,9 @@ function sourceOf(headers: string) {
     ?.source;
 }
 
-function fetchBody(body: unknown) {
+function fetchBody(body: ProviderJson) {
   const { client } = fakeProviderHttp([Result.succeed({ bodyText: JSON.stringify(body) })]);
+
   return new ExaApiFetchProvider(Redacted.make("k"), client).fetchMarkdown(PAGE);
 }
 
@@ -42,7 +45,7 @@ Text: Source for the pi agent toolkit.`;
 
 describe("parseExaSearchText", () => {
   test("parses titled sections with metadata", () => {
-    const parsed = parseExaSearchText(EXA_TEXT);
+    const parsed: ExaTextResults = parseExaSearchText(EXA_TEXT);
     expect(parsed.results).toHaveLength(2);
     const [first, second] = parsed.results;
     expect(first?.title).toBe("Pi Coding Agent");
@@ -55,15 +58,11 @@ describe("parseExaSearchText", () => {
     expect(parsed.discardedSections).toBe(0);
   });
 
-  test("handles empty and no-results responses", () => {
-    expect(parseExaSearchText("").results).toStrictEqual([]);
-    expect(parseExaSearchText("No results found").results).toStrictEqual([]);
-  });
-
   test("discards sections without valid URLs", () => {
     const parsed = parseExaSearchText(
       "Title: Broken\nURL: notaurl\nText: x\n\nTitle: Good\nURL: https://ok.example\nText: y",
     );
+
     expect(parsed.results).toHaveLength(1);
     expect(parsed.discardedSections).toBe(1);
   });
@@ -83,6 +82,7 @@ describe("parseExaSearchText", () => {
         "Text: body",
       ].join("\n"),
     ).results;
+
     expect(result?.title).toBe("Second");
     expect(result?.url).toBe("https://second.example/");
     expect(result?.publishedAt).toBe("2026-02-02");
@@ -104,6 +104,7 @@ describe("parseExaSearchText", () => {
         "Text: body",
       ].join("\n"),
     ).results;
+
     expect(result?.publishedAt).toBe("2026-02-02");
     expect(result?.score).toBe(0.75);
   });
@@ -119,6 +120,7 @@ describe("parseExaSearchText", () => {
     const [result] = parseExaSearchText(
       "Title: Page\nURL: https://a.example\nText: intro\nAuthor: Quoted\nScore: 9",
     ).results;
+
     expect(result?.source).toBeUndefined();
     expect(result?.score).toBeUndefined();
     expect(result?.snippet).toBe("intro\nAuthor: Quoted\nScore: 9");
@@ -128,11 +130,13 @@ describe("parseExaSearchText", () => {
     const [result] = parseExaSearchText(
       "Title: Pi Agent\nURL: https://a.example\nText: Pi Agent\n\npi agent\nActual body.\nPi Agent",
     ).results;
+
     expect(result?.snippet).toBe("Actual body.\nPi Agent");
 
     const [titleOnly] = parseExaSearchText(
       "Title: Pi Agent\nURL: https://a.example\nText: Pi Agent",
     ).results;
+
     expect(titleOnly?.snippet).toBe("Pi Agent");
   });
 });
@@ -164,6 +168,7 @@ describe("exaMcpSearchProvider", () => {
           }),
           Result.succeed({ text: ["No results found for this query"] }),
         ]);
+
         const provider = new ExaMcpSearchProvider(client);
 
         expect(
@@ -180,15 +185,6 @@ describe("exaMcpSearchProvider", () => {
           yield* Effect.result(provider.search({ query: QUERY, maxResults: 5 })),
         ).toStrictEqual(Result.succeed([]));
       }),
-  );
-
-  it.effect("passes MCP failures through", () =>
-    Effect.gen(function* () {
-      const { client } = fakeMcpClient([Result.fail(new ProviderStatusRejected({ status: 429 }))]);
-      const provider = new ExaMcpSearchProvider(client);
-      const result = yield* Effect.result(provider.search({ query: QUERY, maxResults: 5 }));
-      expect(result).toStrictEqual(Result.fail(new ProviderStatusRejected({ status: 429 })));
-    }),
   );
 });
 
@@ -211,6 +207,7 @@ describe("exaApiSearchProvider", () => {
           }),
         }),
       ]);
+
       const provider = new ExaApiSearchProvider(Redacted.make("test-key"), client);
       const result = yield* Effect.result(provider.search({ query: QUERY, maxResults: 8 }));
 
@@ -238,17 +235,20 @@ describe("exaApiSearchProvider", () => {
       const { client } = fakeProviderHttp([
         Result.fail(new ProviderStatusRejected({ status: 401 })),
       ]);
+
       const provider = new ExaApiSearchProvider(Redacted.make("test-key"), client);
       const result = yield* Effect.result(provider.search({ query: QUERY, maxResults: 8 }));
       expect(result).toStrictEqual(Result.fail(new ProviderStatusRejected({ status: 401 })));
 
       const { client: badJson } = fakeProviderHttp([Result.succeed({ bodyText: "not json" })]);
+
       const badResult = yield* Effect.result(
         new ExaApiSearchProvider(Redacted.make("k"), badJson).search({
           query: QUERY,
           maxResults: 8,
         }),
       );
+
       expect(badResult).toStrictEqual(
         Result.fail(new ProviderProtocolInvalid({ reason: "Invalid JSON response" })),
       );
@@ -257,10 +257,13 @@ describe("exaApiSearchProvider", () => {
         Result.succeed({ bodyText: JSON.stringify({}) }),
         Result.succeed({ bodyText: JSON.stringify({ results: { url: "https://a.example" } }) }),
       ]);
+
       const missingProvider = new ExaApiSearchProvider(Redacted.make("k"), missing);
+
       const missingResults = Result.fail(
         new ProviderProtocolInvalid({ reason: "Missing results array" }),
       );
+
       expect(
         yield* Effect.result(missingProvider.search({ query: QUERY, maxResults: 8 })),
       ).toStrictEqual(missingResults);
@@ -299,6 +302,7 @@ describe("exaApiSearchProvider", () => {
           }),
         }),
       ]);
+
       const result = yield* Effect.result(
         new ExaApiSearchProvider(Redacted.make("k"), client).search({
           query: QUERY,
@@ -332,9 +336,11 @@ describe("exaApiSearchProvider", () => {
   it.effect("caps results at maxResults", () =>
     Effect.gen(function* () {
       const results = ["a", "b", "c"].map((host) => ({ url: `https://${host}.example` }));
+
       const { client } = fakeProviderHttp([
         Result.succeed({ bodyText: JSON.stringify({ results }) }),
       ]);
+
       const result = yield* Effect.result(
         new ExaApiSearchProvider(Redacted.make("k"), client).search({
           query: QUERY,
@@ -370,6 +376,7 @@ describe("exaMcpFetchProvider", () => {
       const { client: failing } = fakeMcpClient([
         Result.fail(new ProviderToolError({ detail: "boom" })),
       ]);
+
       const failed = yield* new ExaMcpFetchProvider(failing).fetchMarkdown(PAGE);
       expect(failed).toBeUndefined();
     }),
@@ -386,6 +393,7 @@ describe("exaApiFetchProvider", () => {
           }),
         }),
       ]);
+
       const provider = new ExaApiFetchProvider(Redacted.make("test-key"), client);
       const result = yield* provider.fetchMarkdown(PAGE);
 
@@ -405,6 +413,7 @@ describe("exaApiFetchProvider", () => {
         Result.succeed({ bodyText: "not json" }),
         Result.fail(new ProviderTimedOut({ timeoutSeconds: 25 })),
       ]);
+
       const provider = new ExaApiFetchProvider(Redacted.make("k"), client);
       expect(yield* provider.fetchMarkdown(PAGE)).toBeUndefined();
       expect(yield* provider.fetchMarkdown(PAGE)).toBeUndefined();

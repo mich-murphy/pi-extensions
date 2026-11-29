@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Schema } from "effect";
 import { assert, describe, expect, test } from "vitest";
@@ -41,18 +41,24 @@ async function collect(
   probeModel: Model<Api> = model,
   options: RunnerOptions = {},
   streamOptions?: SimpleStreamOptions,
-): Promise<readonly BridgeEvent[]> {
+): Promise<ReadonlyArray<BridgeEvent>> {
   const runSdkQuery = options.runSdkQuery ?? query;
-  const results: unknown[] = [];
+  const results: Array<unknown> = [];
+
   async function* observedQuery(params: Parameters<RunSdkQuery>[0]): AsyncGenerator {
     for await (const message of runSdkQuery(params)) {
-      recordClaudeCodeVersion(message);
+      if (isInitMessage(message)) {
+        recordClaudeCodeVersion(message);
+      }
+
       if (isTerminalResult(message)) {
         results.push(message);
       }
+
       yield message;
     }
   }
+
   const events = await drain(
     createClaudeAgentSdkRunner({ ...options, runSdkQuery: observedQuery })(
       agentRequest,
@@ -60,31 +66,37 @@ async function collect(
       streamOptions,
     ),
   );
+
   if (events.at(-1)?.type === "failed") {
     return events;
   }
+
   expect(results, "each controlled probe must finish in one SDK model round-trip").toMatchObject([
     { num_turns: 1 },
   ]);
+
   return events;
 }
 
-function textOf(events: readonly BridgeEvent[]): string {
+function textOf(events: ReadonlyArray<BridgeEvent>): string {
   return events.flatMap((event) => (event.type === "text_delta" ? [event.text] : [])).join("");
 }
 
-function request(prompt: string, toolNames: readonly string[] = []): AgentRequest {
+function request(prompt: string, toolNames: ReadonlyArray<string> = []): AgentRequest {
   return requestFixture({
     systemPrompt: "You are a live protocol contract probe. Follow the user request exactly.",
     promptBlocks: [textBlock(prompt)],
     tools: toolNames.map((name) => {
       let field = "value";
+
       if (name === "read") {
         field = "path";
       }
+
       if (name === "bash") {
         field = "command";
       }
+
       return {
         name,
         description: `Live ${name} contract`,
@@ -104,6 +116,7 @@ const isTerminalResult = Schema.is(Schema.Struct({ type: Schema.Literal("result"
 const isStopReasonDeferred = Schema.is(
   Schema.Struct({ type: Schema.Literal("result"), stop_reason: Schema.Literal("tool_deferred") }),
 );
+
 const isTerminalReasonDeferred = Schema.is(
   Schema.Struct({
     type: Schema.Literal("result"),
@@ -111,10 +124,11 @@ const isTerminalReasonDeferred = Schema.is(
   }),
 );
 
-function deferredResultOf(message: unknown): DeferredResult | undefined {
+function deferredResultOf(message: SDKMessage): DeferredResult | undefined {
   if (isStopReasonDeferred(message)) {
     return "stop_reason:tool_deferred";
   }
+
   return isTerminalReasonDeferred(message) ? "terminal_reason:tool_deferred" : undefined;
 }
 
@@ -123,9 +137,11 @@ function observingDefer(observe: (result: DeferredResult) => void): RunSdkQuery 
     for await (const message of query(params)) {
       recordClaudeCodeVersion(message);
       const deferred = deferredResultOf(message);
+
       if (deferred !== undefined) {
         observe(deferred);
       }
+
       yield message;
     }
   };
@@ -143,10 +159,11 @@ const initMessage = Schema.Struct({
   subtype: Schema.Literal("init"),
   claude_code_version: Schema.String,
 });
+
 const isInitMessage = Schema.is(initMessage);
 let observedClaudeCodeVersion: string | undefined;
 
-function recordClaudeCodeVersion(message: unknown): void {
+function recordClaudeCodeVersion(message: SDKMessage | typeof initMessage.Type): void {
   if (isInitMessage(message)) {
     observedClaudeCodeVersion = message.claude_code_version;
   }
@@ -156,6 +173,7 @@ function usedClaudeCodeVersion(): string {
   if (observedClaudeCodeVersion === undefined) {
     throw new Error("No system/init message observed; cannot attest the Claude Code version");
   }
+
   return observedClaudeCodeVersion;
 }
 
@@ -166,6 +184,7 @@ describe("installed Claude Agent SDK live contract", () => {
 
   test("model metadata resolves selectors and advertises native effort levels without a prompt", async () => {
     const abortController = new AbortController();
+
     const sdkQuery = query({
       prompt: idlePrompt(abortController.signal),
       options: {
@@ -177,7 +196,9 @@ describe("installed Claude Agent SDK live contract", () => {
         tools: [],
       },
     });
+
     let timeout: ReturnType<typeof setTimeout> | undefined;
+
     try {
       const supportedModels = await Promise.race([
         sdkQuery.supportedModels(),
@@ -187,6 +208,7 @@ describe("installed Claude Agent SDK live contract", () => {
           }, 20_000);
         }),
       ]);
+
       assertModelMetadata(supportedModels);
       metadataVerified = true;
     } finally {
@@ -217,6 +239,7 @@ describe("installed Claude Agent SDK live contract", () => {
         }),
       },
     );
+
     expect(events.at(-1)).toMatchObject({
       type: "tool_calls",
       calls: [{ name: "contract_probe", arguments: { value: "CLAUDE_SDK_TOOL_OK" } }],
@@ -227,6 +250,7 @@ describe("installed Claude Agent SDK live contract", () => {
       "Update this project's SDK dependency. First read package.json using the read Pi tool with path package.json. Wait for the tool result before editing or answering.",
       ["read"],
     );
+
     const readEvents = await collect({
       ...codingRequest,
       toolDescription: [
@@ -234,6 +258,7 @@ describe("installed Claude Agent SDK live contract", () => {
         'Available Pi tools: [{"name":"read","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}]',
       ].join("\n"),
     });
+
     expect(readEvents.at(-1)).toMatchObject({
       type: "tool_calls",
       calls: [{ name: "read", arguments: { path: "package.json" } }],
@@ -241,10 +266,12 @@ describe("installed Claude Agent SDK live contract", () => {
     const legacyHaiku = models.find((entry) => entry.id === "claude-4.5-haiku");
     assert(legacyHaiku !== undefined, "missing legacy Haiku model");
     const command = String.raw`find . -type f \( -name '*.ts' -o -name '*.md' \) -print`;
+
     const bashRequest = request(
       `Request the bash Pi tool exactly once with this exact command: ${JSON.stringify(command)}. Do not execute it or answer with text.`,
       ["bash"],
     );
+
     const bashEvents = await collect(
       {
         ...bashRequest,
@@ -255,6 +282,7 @@ describe("installed Claude Agent SDK live contract", () => {
       {},
       { reasoning: "medium" },
     );
+
     expect(bashEvents.at(-1)).toMatchObject({
       type: "tool_calls",
       calls: [{ name: "bash", arguments: { command } }],
@@ -264,7 +292,7 @@ describe("installed Claude Agent SDK live contract", () => {
 
   test("serves the advertised model id and limits for every registered selector", async () => {
     for (const entry of models) {
-      const observations: ModelObservation[] = [];
+      const observations: Array<ModelObservation> = [];
 
       const events = await collect(
         request('Reply with exactly "CLAUDE_SDK_MODEL_OK".'),
@@ -287,6 +315,7 @@ describe("installed Claude Agent SDK live contract", () => {
       expect(observation.contextWindow, `${entry.id} context window`).toBe(entry.contextWindow);
       expect(observation.maxOutputTokens, `${entry.id} output limit`).toBe(entry.maxTokens);
     }
+
     expect(metadataVerified, "model metadata must also pass in this run").toBe(true);
     verified.add("advertised-models");
   });
@@ -297,6 +326,7 @@ describe("installed Claude Agent SDK live contract", () => {
       "contracts that did not pass in this run",
     ).toStrictEqual([]);
     const installed = await readInstalledSdk();
+
     const attestation = decodeReleaseContract({
       schemaVersion: 1,
       agentSdkVersion: installed.version,
@@ -306,6 +336,7 @@ describe("installed Claude Agent SDK live contract", () => {
       contracts: LIVE_CONTRACTS,
       observedDeferredResult,
     });
+
     await writeFile(RELEASE_CONTRACT_URL, formatReleaseContract(attestation));
   });
 });

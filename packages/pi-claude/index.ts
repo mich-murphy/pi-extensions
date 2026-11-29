@@ -6,13 +6,16 @@ import type {
   ExtensionAPI,
   ExtensionContext,
   ToolCallEvent,
+  RegisteredCommand,
+  SessionShutdownEvent,
   ToolResultEvent,
   ProviderConfig,
   ToolCallEventResult,
   ToolResultEventResult,
+  ContextEvent,
   ContextEventResult,
 } from "@earendil-works/pi-coding-agent";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Option } from "effect";
 import { USAGE_LIMIT_CHANNEL } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
 import { createAgentSdkStream } from "./bridge";
@@ -32,6 +35,7 @@ import { createClaudeAgentSdkRunner } from "./sdk/runner";
 import type { UsageLimitObservation } from "./sdk/runner";
 import {
   blockValidationRecovery,
+  decodeValidationInput,
   normalizeValidationResult,
   validationRecoveryTool,
   VALIDATION_ERROR_TOOL,
@@ -44,16 +48,19 @@ export type ClaudeEvents = {
   readonly message_end: Pick<MessageEndEvent, "message">;
   readonly tool_call: ToolCallEvent;
   readonly tool_result: Pick<ToolResultEvent, "toolName" | "content">;
-  readonly context: { readonly messages: Parameters<typeof sanitizeContextMessages>[0] };
-  readonly session_shutdown: unknown;
+  readonly context: { readonly messages: ContextEvent["messages"] };
+  readonly session_shutdown: SessionShutdownEvent;
+};
+
+export type ClaudeContext = Pick<ExtensionContext, "hasUI"> & {
+  readonly ui: Pick<ExtensionContext["ui"], "notify">;
 };
 
 export type ClaudeHandlers = {
   [K in keyof ClaudeEvents]: (
     event: ClaudeEvents[K],
-    ctx: Pick<ExtensionContext, "hasUI"> & {
+    ctx: ClaudeContext & {
       readonly sessionManager?: Pick<ExtensionContext["sessionManager"], "getBranch">;
-      readonly ui: Pick<ExtensionContext["ui"], "notify">;
     },
   ) => {
     readonly before_agent_start: undefined;
@@ -74,16 +81,22 @@ export function usageLimitPublisher(
   };
 }
 
-export type ClaudeRegistration = Pick<ExtensionAPI, "registerCommand" | "registerTool"> & {
+export type ClaudeRegistration = Pick<ExtensionAPI, "registerTool"> & {
   readonly events: Pick<ExtensionAPI["events"], "emit">;
+  readonly registerCommand: (
+    name: string,
+    options: Pick<RegisteredCommand, "description" | "getArgumentCompletions"> & {
+      readonly handler: (args: string, ctx: ClaudeContext) => Promise<void>;
+    },
+  ) => void;
   readonly registerProvider: (name: string, config: ProviderConfig) => void;
   readonly on: {
-    (name: "before_agent_start", handler: ClaudeHandlers["before_agent_start"]): unknown;
-    (name: "message_end", handler: ClaudeHandlers["message_end"]): unknown;
-    (name: "tool_call", handler: ClaudeHandlers["tool_call"]): unknown;
-    (name: "tool_result", handler: ClaudeHandlers["tool_result"]): unknown;
-    (name: "context", handler: ClaudeHandlers["context"]): unknown;
-    (name: "session_shutdown", handler: ClaudeHandlers["session_shutdown"]): unknown;
+    (name: "before_agent_start", handler: ClaudeHandlers["before_agent_start"]): void;
+    (name: "message_end", handler: ClaudeHandlers["message_end"]): void;
+    (name: "tool_call", handler: ClaudeHandlers["tool_call"]): void;
+    (name: "tool_result", handler: ClaudeHandlers["tool_result"]): void;
+    (name: "context", handler: ClaudeHandlers["context"]): void;
+    (name: "session_shutdown", handler: ClaudeHandlers["session_shutdown"]): void;
   };
 };
 
@@ -109,19 +122,22 @@ function registerClaudeCommand(
     description:
       "Show Agent SDK versions and observed model mappings (status, the default) or remaining Claude subscription usage (usage)",
     getArgumentCompletions: (prefix) =>
-      CLAUDE_ACTIONS.filter((action) => action.startsWith(prefix)).map((value) => ({
-        value,
-        label: value,
-      })),
+      CLAUDE_ACTIONS.flatMap((value) =>
+        value.startsWith(prefix) ? [{ value, label: value }] : [],
+      ),
     handler: async (args, ctx) => {
       if (!ctx.hasUI) {
         return;
       }
+
       const action = args.trim() === "" ? "status" : args.trim();
+
       if (!isClaudeAction(action)) {
         ctx.ui.notify("Usage: /claude [status|usage]", "warning");
+
         return;
       }
+
       const notice =
         action === "status"
           ? await commands.report(inspectClaudeSdkVersions(), (status) => ({
@@ -132,6 +148,7 @@ function registerClaudeCommand(
               text: formatClaudeUsageStatus(status),
               level: "info",
             }));
+
       if (notice !== undefined) {
         ctx.ui.notify(notice.text, notice.level);
       }
@@ -145,10 +162,12 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
       "Bash output safety: never cat an executable or print raw binary/base64 data. Use file, otool, or strings for executables, and inspect encoded files via metadata instead of stdout.";
     event.systemPromptOptions.sections["claude-scratchpad"] =
       "Claude SDK queries are stateless: native session IDs and suggested scratchpad directories change each turn. Pi owns conversation continuity. Reuse scratch files explicitly recorded in this Pi conversation; a changed native session ID does not make earlier files foreign. Do not move or delete scratch directories just to match a new SDK session ID.";
+
     return undefined;
   });
   pi.on("message_end", (event, ctx) => {
     const { message } = event;
+
     if (
       message.role !== "toolResult" ||
       message.toolName !== VALIDATION_ERROR_TOOL ||
@@ -156,6 +175,7 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
     ) {
       return undefined;
     }
+
     return normalizeValidationResult(
       message,
       ctx.sessionManager
@@ -164,30 +184,44 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
     );
   });
   pi.on("tool_call", (event) => {
-    const recovery = blockValidationRecovery(event.toolName, event.input);
+    const recovery =
+      event.toolName === VALIDATION_ERROR_TOOL
+        ? blockValidationRecovery(
+            event.toolName,
+            Option.getOrUndefined(decodeValidationInput(event.input)),
+          )
+        : undefined;
+
     if (recovery) {
       return recovery;
     }
+
     if (!isToolCallEventType("bash", event)) {
       return undefined;
     }
+
     const reason = inspectBashCommand(event.input.command);
+
     return reason === undefined ? undefined : { block: true, reason };
   });
   pi.on("tool_result", (event, ctx) => {
     if (event.toolName !== "bash") {
       return undefined;
     }
+
     const sanitized = sanitizeBashContent(event.content);
+
     if (!sanitized.detected) {
       return undefined;
     }
+
     if (ctx.hasUI) {
       ctx.ui.notify(
         `Quarantined ${sanitized.detected}-like bash output; it was kept out of the context.`,
         "warning",
       );
     }
+
     return { content: sanitized.content };
   });
   pi.on("context", (event) => ({ messages: sanitizeContextMessages(event.messages) }));
@@ -208,6 +242,7 @@ function registerProvider(pi: ClaudeRegistration, runClaudeAgentSdk: AgentSdkRun
 export default function registerClaudeProvider(pi: ClaudeRegistration): void {
   pi.registerTool(validationRecoveryTool);
   const observedModels = new Map<string, string>();
+
   const runClaudeAgentSdk = createClaudeAgentSdkRunner({
     validationRecovery: "pi-tool-loop",
     cacheDiagnostics: Effect.runSync(
@@ -218,6 +253,7 @@ export default function registerClaudeProvider(pi: ClaudeRegistration): void {
     },
     usageLimitObserver: usageLimitPublisher(pi.events),
   });
+
   const commands = createCommandRunner(commandLayer);
   pi.on("session_shutdown", async () => {
     await commands.dispose();

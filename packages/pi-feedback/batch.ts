@@ -1,4 +1,5 @@
 import { dirname } from "node:path";
+import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import type { ToolSource } from "./owner.ts";
 
 const READ_ONLY_BUILTINS: ReadonlySet<string> = new Set(["read", "ls", "grep", "find"]);
@@ -7,29 +8,30 @@ const ABSOLUTE_PATH = /(?<![\w/~.])\/[^\s'"`,;:()[\]{}<>]+/gu;
 const PATH_CHAR = /[^\s'"`,;:()[\]{}<>]/u;
 const MIN_DIRECTORY_DEPTH = 2;
 
-export type BatchCall = { readonly id: string; readonly name: string; readonly args: unknown };
+export type BatchCall = { readonly id: string; readonly name: string; readonly args: JsonObject };
 
 export function isReadOnlyTool(tool: ToolSource | undefined): boolean {
   if (tool === undefined) {
     return false;
   }
+
   return (
     tool.annotations?.readOnlyHint === true ||
     (tool.sourceInfo.source === "builtin" && READ_ONLY_BUILTINS.has(tool.name))
   );
 }
 
-function stringsIn(value: unknown): string[] {
+function stringsIn(value: JsonValue): Array<string> {
   if (typeof value === "string") {
     return [value];
   }
-  if (typeof value === "object" && value !== null) {
-    return Object.values(value).flatMap((item) => stringsIn(item));
-  }
-  return [];
+
+  return typeof value === "object" && value !== null
+    ? Object.values<JsonValue>(value).flatMap((item) => stringsIn(item))
+    : [];
 }
 
-function pathsIn(texts: readonly string[]): string[] {
+function pathsIn(texts: ReadonlyArray<string>): Array<string> {
   return texts.flatMap((text) =>
     [...text.matchAll(ABSOLUTE_PATH)].map((match) => match[0].replace(/\.+$/u, "")),
   );
@@ -38,10 +40,12 @@ function pathsIn(texts: readonly string[]): string[] {
 function mentions(text: string, path: string): boolean {
   for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
     const next = text[at + path.length];
+
     if (next === undefined || !PATH_CHAR.test(next)) {
       return true;
     }
   }
+
   return false;
 }
 
@@ -52,17 +56,20 @@ function deepEnough(directory: string): boolean {
 export function isParallelBatch(
   failing: BatchCall,
   error: string,
-  batch: readonly BatchCall[],
+  batch: ReadonlyArray<BatchCall>,
   readOnly: (name: string) => boolean,
 ): boolean {
   if (!MISSING_PATH.test(error)) {
     return false;
   }
-  const writers = batch
-    .filter((call) => call.id !== failing.id && !readOnly(call.name))
-    .map((call) => stringsIn(call.args).join("\n"));
+
+  const writers = batch.flatMap((call) =>
+    call.id !== failing.id && !readOnly(call.name) ? [stringsIn(call.args).join("\n")] : [],
+  );
+
   return pathsIn([error, ...stringsIn(failing.args)]).some((path) => {
     const directory = dirname(path);
+
     return writers.some(
       (text) => mentions(text, path) || (deepEnough(directory) && mentions(text, directory)),
     );

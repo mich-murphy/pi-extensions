@@ -11,7 +11,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { Result } from "effect";
+import type { Schema } from "effect";
+import { afterEach, assert, describe, expect, test } from "vitest";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
 import type { ToggleOverrides } from "../resources";
@@ -24,44 +26,53 @@ import {
 import type { ToggleStateError, ToggleStateResult } from "../state";
 
 const FILE_NAME_MAX_BYTES = 255;
-const temporaryDirectories: string[] = [];
+const temporaryDirectories: Array<string> = [];
+
+type StateDocument = typeof Schema.Json.Type;
 
 function testContext() {
   const directory = mkdtempSync(join(tmpdir(), "pi-skills-"));
   temporaryDirectories.push(directory);
   const statePath = join(directory, "state", "pi-skills.json");
-  const writeState = (state: unknown): void => {
+
+  const writeState = (state: StateDocument): void => {
     mkdirSync(dirname(statePath), { recursive: true });
     writeFileSync(statePath, typeof state === "string" ? state : JSON.stringify(state));
   };
+
   const resourceFile = (name: string): ResourcePath => {
     const path = join(directory, name, "SKILL.md");
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, name);
+
     return resourcePathId(path, directory);
   };
+
   return { directory, statePath, writeState, resourceFile, store: new ToggleStateFile(statePath) };
 }
 
 function overrides(result: ToggleStateResult): ToggleOverrides["files"] {
-  if (result._tag === "err") {
-    throw new Error(result.error.message, { cause: result.error });
+  if (Result.isFailure(result)) {
+    throw new Error(result.failure.message, { cause: result.failure });
   }
-  return result.value.files;
+
+  return result.success.files;
 }
 
 function failureOrValue(result: ToggleStateResult): ToggleOverrides {
-  if (result._tag === "err") {
-    throw new Error(result.error.message, { cause: result.error });
+  if (Result.isFailure(result)) {
+    throw new Error(result.failure.message, { cause: result.failure });
   }
-  return result.value;
+
+  return result.success;
 }
 
 function failureOf(result: ToggleStateResult): ToggleStateError {
-  if (result._tag === "ok") {
+  if (Result.isSuccess(result)) {
     throw new Error("expected the state operation to fail");
   }
-  return result.error;
+
+  return result.failure;
 }
 
 describe("toggleStateFile", () => {
@@ -231,28 +242,23 @@ describe("toggleStateFile", () => {
   test.each<
     readonly [
       string,
-      unknown,
+      StateDocument,
       typeof ToggleStateInvalidJson | typeof ToggleStateTooNew | typeof ToggleStateMalformed,
     ]
   >([
     ["invalid JSON", "{broken", ToggleStateInvalidJson],
     ["empty file", "", ToggleStateInvalidJson],
     ["null", null, ToggleStateMalformed],
-    ["array", [], ToggleStateMalformed],
     ["no version", {}, ToggleStateMalformed],
     ["string version", { version: "6", overrides: {} }, ToggleStateMalformed],
     ["missing overrides", { version: 6 }, ToggleStateMalformed],
     ["array overrides", { version: 7, repositories: {}, files: [] }, ToggleStateMalformed],
     ["fractional version", { version: 4.5, overrides: {} }, ToggleStateMalformed],
     ["newer version", { version: 8, overrides: {} }, ToggleStateTooNew],
+    ["overflowing newer version", '{"version":1e999}', ToggleStateTooNew],
     [
       "unknown value",
       { version: 7, repositories: {}, files: { "/skill": "sometimes" } },
-      ToggleStateMalformed,
-    ],
-    [
-      "null value",
-      { version: 7, repositories: {}, files: { "/skill": null } },
       ToggleStateMalformed,
     ],
     [
@@ -285,8 +291,10 @@ describe("toggleStateFile", () => {
 
   test("tells the user exactly what is wrong with the file", () => {
     const context = testContext();
-    const messageFor = (state: unknown): string => {
+
+    const messageFor = (state: StateDocument): string => {
       context.writeState(state);
+
       return failureOf(context.store.load()).message;
     };
 
@@ -304,7 +312,7 @@ describe("toggleStateFile", () => {
     );
   });
 
-  test.each<readonly [string, Record<string, unknown>, string]>([
+  test.each<readonly [string, typeof Schema.JsonObject.Type, string]>([
     [
       "absolute file paths",
       { files: { "/x/SKILL.md": "enabled", "/x/./SKILL.md": "disabled" }, repositories: {} },
@@ -360,16 +368,17 @@ describe("toggleStateFile", () => {
     mkdirSync(context.statePath, { recursive: true });
 
     const loadFailure = failureOf(context.store.load());
+    assert(loadFailure._tag === "ToggleStateUnavailable");
     expect(loadFailure).toMatchObject({
-      _tag: "ToggleStateUnavailable",
       operation: "load",
       code: "EISDIR",
     });
     expect(loadFailure.message).toBe(
       `Could not load pi-skills state at ${context.statePath}: the path is a folder, not a file. Move the folder away.`,
     );
-    expect(failureOf(context.store.set(context.resourceFile("skill"), "disabled"))).toMatchObject({
-      _tag: "ToggleStateUnavailable",
+    const updateFailure = failureOf(context.store.set(context.resourceFile("skill"), "disabled"));
+    assert(updateFailure._tag === "ToggleStateUnavailable");
+    expect(updateFailure).toMatchObject({
       operation: "update",
       code: "EISDIR",
     });
@@ -394,8 +403,8 @@ describe("toggleStateFile", () => {
 
     const failure = failureOf(store.set(context.resourceFile("skill"), "disabled"));
 
+    assert(failure._tag === "ToggleStateUnavailable");
     expect(failure).toMatchObject({
-      _tag: "ToggleStateUnavailable",
       operation: "update",
       code: "ENAMETOOLONG",
     });

@@ -1,26 +1,31 @@
+import { lstat } from "node:fs/promises";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type {
+  AgentToolUpdateCallback,
+  EntryRenderOptions,
   ExtensionContext,
   MessageEndEvent,
   Theme,
   ToolExecutionEndEvent,
+  ToolExecutionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { Component } from "@earendil-works/pi-tui";
 import { Option, Schema } from "effect";
+import type { Types } from "effect";
 import { Type } from "typebox";
 import type { Static } from "typebox";
-import { onOffCommand } from "../shared/on-off-command.ts";
-import type { OnOffCommand } from "../shared/on-off-command.ts";
 import { isParallelBatch, isReadOnlyTool } from "./batch.ts";
 import type { BatchCall } from "./batch.ts";
-import { classifyRecord } from "./classify.ts";
-import type { ClassifierRegistry } from "./classify.ts";
 import { groupId, reportFingerprint, signalFingerprint } from "./fingerprint.ts";
 import { appendEvent, IMPACTS, KINDS } from "./ledger.ts";
-import type { Clock, LedgerEvent, RecordEvent } from "./ledger.ts";
+import type { Clock, EventDraft, RecordEvent } from "./ledger.ts";
+import { createNestedTracker } from "./nested.ts";
+import { FEEDBACK_OUTPUT } from "./output.ts";
 import { createAttribution } from "./owner.ts";
 import type { Attribution, CommandSource, ToolSource } from "./owner.ts";
+import { registerFeedbackToggle } from "./toggle.ts";
+import type { FeedbackExposure, ToggleRegistration } from "./toggle.ts";
 
 export const FEEDBACK_TOOL = "harness_feedback";
 export const FEEDBACK_NOTE_TYPE = "feedback-report";
@@ -57,28 +62,26 @@ export type FeedbackDetails =
   | { readonly status: "duplicate" | "limit" | "off" | "failed" };
 
 export type FeedbackResult = {
-  readonly content: { readonly type: "text"; readonly text: string }[];
+  readonly content: Array<{ readonly type: "text"; readonly text: string }>;
   readonly details: FeedbackDetails;
+  readonly structuredContent: FeedbackDetails;
   readonly isError?: boolean;
 };
 
 export type FeedbackContext = {
   readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId">;
   readonly model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "id"> | undefined;
-  readonly modelRegistry: ClassifierRegistry;
-};
-
-export type FeedbackCommandContext = {
-  readonly ui: Pick<ExtensionContext["ui"], "notify">;
 };
 
 export type FeedbackTool = {
   readonly name: string;
+  readonly exposure?: FeedbackExposure;
   readonly label: string;
   readonly description: string;
   readonly promptSnippet: string;
-  readonly promptGuidelines: string[];
+  readonly promptGuidelines: Array<string>;
   readonly parameters: typeof FEEDBACK_PARAMETERS;
+  readonly outputSchema: typeof FEEDBACK_OUTPUT;
   readonly annotations: {
     readonly readOnlyHint: boolean;
     readonly destructiveHint: boolean;
@@ -89,7 +92,7 @@ export type FeedbackTool = {
     toolCallId: string,
     params: FeedbackParams,
     signal: AbortSignal | undefined,
-    onUpdate: unknown,
+    onUpdate: AgentToolUpdateCallback<FeedbackDetails> | undefined,
     ctx: FeedbackContext,
   ) => Promise<FeedbackResult>;
 };
@@ -102,114 +105,179 @@ export type FeedbackNote = {
 
 export type NoteRenderer = (
   entry: { readonly data?: unknown },
-  options: unknown,
+  options: EntryRenderOptions,
   theme: Pick<Theme, "fg">,
 ) => Component | undefined;
 
 export type FeedbackRegistration = {
   readonly registerTool: (tool: FeedbackTool) => void;
   readonly registerEntryRenderer: (customType: string, renderer: NoteRenderer) => void;
-  readonly registerCommand: (name: string, options: OnOffCommand<FeedbackCommandContext>) => void;
-  readonly on: {
+  readonly registerCommand: ToggleRegistration["registerCommand"];
+  readonly on: ToggleRegistration["on"] & {
+    (name: "tool_execution_start", handler: (event: ToolExecutionStartEvent) => void): void;
     (
       name: "tool_execution_end",
       handler: (event: ToolExecutionEndEvent, ctx: FeedbackContext) => Promise<void>,
-    ): unknown;
-    (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): unknown;
+    ): void;
+    (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): void;
   };
-  readonly appendEntry: (customType: string, data: FeedbackNote) => void;
-  readonly getAllTools: () => readonly ToolSource[];
-  readonly getCommands: () => readonly CommandSource[];
-  readonly getActiveTools: () => string[];
-  readonly setActiveTools: (names: string[]) => void;
+  readonly appendEntry: ToggleRegistration["appendEntry"] &
+    ((customType: string, data: FeedbackNote) => void);
+  readonly getAllTools: () => ReadonlyArray<ToolSource>;
+  readonly getCommands: () => ReadonlyArray<CommandSource>;
+  readonly getActiveTools: () => Array<string>;
+  readonly setActiveTools: (names: Array<string>) => void;
 };
 
 export type FeedbackDependencies = {
   readonly ledger: string;
   readonly packagesDir: string;
-  readonly ownPackages: readonly string[];
+  readonly ownPackages: ReadonlyArray<string>;
   readonly agentDir: string;
   readonly home: string;
   readonly piVersion: string;
   readonly clock?: Clock;
-  readonly schedule?: (task: () => Promise<void>) => void;
 };
-
-function serialQueue(): (task: () => Promise<void>) => void {
-  let tail: Promise<void> = Promise.resolve();
-  return (task) => {
-    tail = tail.then(task, task);
-  };
-}
-
-function isRecordEvent(event: LedgerEvent): event is RecordEvent {
-  return event.type === "report" || event.type === "signal";
-}
 
 const decodeNote = Schema.decodeUnknownOption(
   Schema.Struct({ group: Schema.String, owner: Schema.String, summary: Schema.String }),
 );
 
 function result(text: string, details: FeedbackDetails, isError = false): FeedbackResult {
-  return { content: [{ type: "text", text }], details, ...(isError ? { isError } : {}) };
+  const response: Types.Mutable<FeedbackResult> = {
+    content: [{ type: "text", text }],
+    details,
+    structuredContent: details,
+  };
+
+  if (isError) {
+    response.isError = isError;
+  }
+
+  return response;
 }
 
-function isTextPart(part: unknown): part is { readonly type: "text"; readonly text: string } {
-  return (
-    typeof part === "object" &&
-    part !== null &&
-    "type" in part &&
-    part.type === "text" &&
-    "text" in part &&
-    typeof part.text === "string"
-  );
-}
+const isTextPart = Schema.is(Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }));
+
+const decodeToolResult = Schema.decodeUnknownOption(
+  Schema.Struct({ content: Schema.Array(Schema.Unknown) }),
+);
 
 export function errorText(toolResult: unknown): string {
-  if (
-    typeof toolResult !== "object" ||
-    toolResult === null ||
-    !("content" in toolResult) ||
-    !Array.isArray(toolResult.content)
-  ) {
-    return "";
-  }
-  const parts: unknown[] = toolResult.content;
-  return parts
-    .filter((part) => isTextPart(part))
-    .map((part) => part.text)
-    .join("\n");
+  const decoded = decodeToolResult(toolResult);
+
+  return Option.isSome(decoded)
+    ? decoded.value.content.flatMap((part) => (isTextPart(part) ? [part.text] : [])).join("\n")
+    : "";
 }
 
-function runContext(ctx: FeedbackContext, piVersion: string) {
-  return {
-    piVersion,
-    ...(ctx.model === undefined ? {} : { model: `${ctx.model.provider}/${ctx.model.id}` }),
-  };
-}
-
-function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null;
-}
-
-function toolCallsOf(message: unknown): readonly BatchCall[] | undefined {
-  if (!isObject(message) || message.role !== "assistant") {
-    return undefined;
-  }
-  const content: unknown = message.content;
-  const parts: readonly unknown[] = Array.isArray(content) ? content : [];
-  return parts.flatMap((part) =>
-    isObject(part) &&
-    part.type === "toolCall" &&
-    typeof part.id === "string" &&
-    typeof part.name === "string"
-      ? [{ id: part.id, name: part.name, args: part.arguments }]
-      : [],
+async function exists(path: string): Promise<boolean> {
+  return lstat(path).then(
+    () => true,
+    () => false,
   );
 }
 
-function evidenceOf(attribution: Attribution) {
-  return attribution.evidence === undefined ? {} : { evidence: attribution.evidence };
+async function withPathFact(
+  attribution: Attribution,
+  paths: ReadonlyArray<string>,
+): Promise<Attribution> {
+  if (attribution.evidence === undefined || paths.length === 0) {
+    return attribution;
+  }
+
+  const found = await Promise.all(paths.map(async (path) => exists(path)));
+
+  return { ...attribution, pathExisted: found.every(Boolean) };
+}
+
+function recordProvenance(
+  draft: Types.Mutable<Pick<RecordEvent, "evidence" | "pathExisted" | "piVersion" | "model">>,
+  ctx: FeedbackContext,
+  piVersion: string,
+  attribution: Attribution,
+): void {
+  if (attribution.evidence !== undefined) {
+    draft.evidence = attribution.evidence;
+  }
+
+  if (attribution.pathExisted !== undefined) {
+    draft.pathExisted = attribution.pathExisted;
+  }
+
+  draft.piVersion = piVersion;
+
+  if (ctx.model !== undefined) {
+    draft.model = `${ctx.model.provider}/${ctx.model.id}`;
+  }
+}
+
+function reportDraft(
+  ctx: FeedbackContext,
+  piVersion: string,
+  params: FeedbackParams,
+  record: Pick<RecordEvent, "session" | "fingerprint"> & { attribution: Attribution },
+): EventDraft {
+  type ReportDraft = Extract<EventDraft, { type: "report" }>;
+
+  const report: Types.Mutable<ReportDraft> = {
+    type: "report",
+    session: record.session,
+    owner: record.attribution.owner,
+    fingerprint: record.fingerprint,
+    kind: params.kind,
+    component: params.component,
+    summary: params.summary,
+    expected: params.expected,
+    actual: params.actual,
+    impact: params.impact,
+  };
+
+  if (params.workaround !== undefined) {
+    report.workaround = params.workaround;
+  }
+
+  recordProvenance(report, ctx, piVersion, record.attribution);
+
+  return report;
+}
+
+function signalDraft(
+  ctx: FeedbackContext,
+  piVersion: string,
+  attribution: Attribution,
+  failure: { tool: string; error: string; ordered: boolean },
+): EventDraft {
+  type SignalDraft = Extract<EventDraft, { type: "signal" }>;
+
+  const { tool, error, ordered } = failure;
+
+  const signal: Types.Mutable<SignalDraft> = {
+    type: "signal",
+    session: ctx.sessionManager.getSessionId(),
+    owner: attribution.owner,
+    fingerprint: signalFingerprint(tool, error),
+    tool,
+    error,
+  };
+
+  if (ordered) {
+    signal.cause = "parallel-batch";
+  }
+
+  recordProvenance(signal, ctx, piVersion, attribution);
+
+  return signal;
+}
+
+function toolCallsOf(message: MessageEndEvent["message"]): ReadonlyArray<BatchCall> | undefined {
+  if (message.role !== "assistant") {
+    return undefined;
+  }
+
+  return message.content.flatMap((part) =>
+    part.type === "toolCall" ? [{ id: part.id, name: part.name, args: part.arguments }] : [],
+  );
 }
 
 function renderNote(note: FeedbackNote, theme: Pick<Theme, "fg">): Component {
@@ -225,29 +293,22 @@ export function registerFeedback(
   dependencies: FeedbackDependencies,
 ): void {
   const { ledger, piVersion, clock } = dependencies;
-  const schedule = dependencies.schedule ?? serialQueue();
-  let unclassified = 0;
 
-  const classifyLater = (ctx: FeedbackContext, event: LedgerEvent, input?: unknown): void => {
-    if (!isRecordEvent(event)) {
-      return;
-    }
-    const registry = ctx.modelRegistry;
-    schedule(async () => {
-      try {
-        const outcome = await classifyRecord({ registry, ledger, record: event, input, clock });
-        unclassified += outcome._tag === "classified" ? outcome.failed : 0;
-      } catch {
-        unclassified += 1;
-      }
-    });
-  };
   const owners = createAttribution(pi, dependencies);
   const readOnly = (name: string): boolean => isReadOnlyTool(owners.toolNamed(name));
-  let batch: readonly BatchCall[] = [];
+  let batch: ReadonlyArray<BatchCall> = [];
+  const nested = createNestedTracker();
   const filedBySession = new Map<string, Set<string>>();
-  let enabled = true;
   let unwritten = 0;
+
+  const toggle = registerFeedbackToggle(pi, {
+    tool: FEEDBACK_TOOL,
+    expose: (exposure) => {
+      pi.registerTool({ ...feedbackTool, exposure });
+    },
+    note: () =>
+      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}`,
+  });
 
   const record = async (ctx: FeedbackContext, params: FeedbackParams): Promise<FeedbackResult> => {
     const session = ctx.sessionManager.getSessionId();
@@ -255,47 +316,39 @@ export function registerFeedback(
     const key = `${fingerprint}\n${params.summary.trim().toLowerCase()}`;
     const filed = filedBySession.get(session) ?? new Set<string>();
     filedBySession.set(session, filed);
+
     if (filed.has(key)) {
       return result("Already recorded in this session; nothing new was written.", {
         status: "duplicate",
       });
     }
+
     if (filed.size >= REPORTS_PER_SESSION) {
       return result(
         `This session has already filed ${REPORTS_PER_SESSION} reports; nothing was recorded.`,
         { status: "limit" },
       );
     }
-    const attribution = owners.forReport(params.component, params.actual);
-    const { owner } = attribution;
+
     filed.add(key);
+    const named = owners.forReport(params.component, params.actual);
+    const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
+    const { owner } = attribution;
+
     try {
       const event = await appendEvent(
         ledger,
-        {
-          type: "report",
-          session,
-          owner,
-          fingerprint,
-          kind: params.kind,
-          component: params.component,
-          summary: params.summary,
-          expected: params.expected,
-          actual: params.actual,
-          ...(params.workaround === undefined ? {} : { workaround: params.workaround }),
-          impact: params.impact,
-          ...evidenceOf(attribution),
-          ...runContext(ctx, piVersion),
-        },
+        reportDraft(ctx, piVersion, params, { session, fingerprint, attribution }),
         clock,
       );
-      classifyLater(ctx, event);
+
       const group = groupId(owner, fingerprint);
       pi.appendEntry(FEEDBACK_NOTE_TYPE, {
         group,
         owner,
         summary: event.type === "report" ? event.summary : params.summary,
       });
+
       return result(`Recorded in group ${group} (owner ${owner}). Carry on with the task.`, {
         status: "recorded",
         group,
@@ -304,11 +357,12 @@ export function registerFeedback(
     } catch (error) {
       filed.delete(key);
       const reason = error instanceof Error ? error.message : String(error);
+
       return result(`Could not record the feedback: ${reason}`, { status: "failed" }, true);
     }
   };
 
-  pi.registerTool({
+  const feedbackTool: FeedbackTool = {
     name: FEEDBACK_TOOL,
     label: "Harness feedback",
     description:
@@ -319,6 +373,7 @@ export function registerFeedback(
       "Do not use harness_feedback for bugs in the user's project or failures of outside services.",
     ],
     parameters: FEEDBACK_PARAMETERS,
+    outputSchema: FEEDBACK_OUTPUT,
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -326,15 +381,17 @@ export function registerFeedback(
       openWorldHint: false,
     },
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) =>
-      enabled
+      toggle.enabled()
         ? record(ctx, params)
         : result("Harness feedback is off for this session; nothing was recorded.", {
             status: "off",
           }),
-  });
+  };
+  pi.registerTool(feedbackTool);
 
   pi.registerEntryRenderer(FEEDBACK_NOTE_TYPE, (entry, _options, theme) => {
     const note = Option.getOrUndefined(decodeNote(entry.data));
+
     return note === undefined ? undefined : renderNote(note, theme);
   });
 
@@ -342,50 +399,41 @@ export function registerFeedback(
     batch = toolCallsOf(event.message) ?? batch;
   });
 
+  pi.on("tool_execution_start", (event) => {
+    nested.start(event);
+  });
+
   pi.on("tool_execution_end", async (event, ctx) => {
-    if (!enabled || !event.isError || event.toolName === FEEDBACK_TOOL) {
+    const error = errorText(event.result);
+
+    const ended = nested.end(
+      { ...event, isError: event.isError && event.toolName !== FEEDBACK_TOOL },
+      error,
+    );
+
+    if (
+      !toggle.enabled() ||
+      !event.isError ||
+      event.toolName === FEEDBACK_TOOL ||
+      ended.suppressed
+    ) {
       return;
     }
-    const error = errorText(event.result);
-    const attribution = owners.forSignal(event.toolName, error);
-    const failing = batch.find((call) => call.id === event.toolCallId);
-    const ordered = failing !== undefined && isParallelBatch(failing, error, batch, readOnly);
+
+    const calls = ended.batch ?? batch;
+    const failing = calls.find((call) => call.id === event.toolCallId);
+    const ordered = failing !== undefined && isParallelBatch(failing, error, calls, readOnly);
+    const named = owners.forSignal(event.toolName, error);
+    const attribution = await withPathFact(named, owners.piPathsIn(error));
+
     try {
-      const recorded = await appendEvent(
+      await appendEvent(
         ledger,
-        {
-          type: "signal",
-          session: ctx.sessionManager.getSessionId(),
-          owner: attribution.owner,
-          fingerprint: signalFingerprint(event.toolName, error),
-          tool: event.toolName,
-          error,
-          ...(ordered ? { cause: "parallel-batch" as const } : {}),
-          ...evidenceOf(attribution),
-          ...runContext(ctx, piVersion),
-        },
+        signalDraft(ctx, piVersion, attribution, { tool: event.toolName, error, ordered }),
         clock,
       );
-      classifyLater(ctx, recorded, failing?.args);
     } catch {
       unwritten += 1;
     }
   });
-
-  pi.registerCommand(
-    "feedback",
-    onOffCommand<FeedbackCommandContext>({
-      name: "feedback",
-      label: "Harness feedback",
-      description: "Turn harness feedback recording on or off for this session",
-      enabled: () => enabled,
-      apply: (next) => {
-        enabled = next;
-        const active = pi.getActiveTools().filter((name) => name !== FEEDBACK_TOOL);
-        pi.setActiveTools(next ? [...active, FEEDBACK_TOOL] : active);
-      },
-      note: () =>
-        ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unclassified > 0 ? ` ${unclassified} classifier calls failed.` : ""}`,
-    }),
-  );
 }

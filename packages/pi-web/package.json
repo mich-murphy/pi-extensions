@@ -20,7 +20,7 @@
     "turndown-plugin-gfm": "1.0.2"
   },
   "devDependencies": {
-    "@hegeldev/hegel": "0.6.1"
+    "@hegeldev/hegel": "0.6.2"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

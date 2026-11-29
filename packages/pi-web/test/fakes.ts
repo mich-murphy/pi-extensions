@@ -2,7 +2,7 @@ import { rm } from "node:fs/promises";
 import { isIP } from "node:net";
 import { dirname } from "node:path";
 import type { Context } from "effect";
-import { Duration, Effect, Exit, Layer, Redacted, Result } from "effect";
+import { Duration, Effect, Exit, Layer, Redacted, Result, Schema, SchemaGetter } from "effect";
 import { TestClock } from "effect/testing";
 import { onTestFinished } from "vitest";
 import { CredentialResolver } from "../credentials";
@@ -16,6 +16,7 @@ import { ProviderHttpClient } from "../provider-http";
 import type { ProviderHttpRequest, ProviderHttpResponse } from "../provider-http";
 import type { FetchProvider, ProviderError, SearchProvider } from "../provider-types";
 import { PublicWebTransport } from "../public-web-transport";
+import { getTextContent } from "../render";
 import { FetchRescueProviders, SearchProviders } from "../search";
 import { parseSettings, WebToolsConfig } from "../settings";
 import type { WebToolsSettings } from "../settings";
@@ -25,13 +26,15 @@ import type { ToolRuntime } from "../tool-runtime";
 import { parsePublicHttpUrl, parseSearchQuery } from "../types";
 import type { PublicHttpUrl, SearchQuery } from "../types";
 
-export const UTF8 = "utf-8";
+export const UTF8 = new TextDecoder().encoding;
 
 export function publicUrl(input: string): PublicHttpUrl {
   const parsed = parsePublicHttpUrl(input);
+
   if (Result.isFailure(parsed)) {
     throw new Error(`Invalid test URL: ${input}`);
   }
+
   return parsed.success;
 }
 
@@ -39,14 +42,17 @@ export function settingsFrom(
   environment: Readonly<Record<string, string | undefined>> = {},
 ): WebToolsSettings {
   const parsed = parseSettings(environment);
+
   if (Result.isFailure(parsed)) {
     throw new Error(`Invalid test settings: ${parsed.failure.message}`);
   }
+
   return parsed.success;
 }
 
 function syntheticKey(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
+
   return trimmed === "" ? undefined : trimmed;
 }
 
@@ -62,6 +68,7 @@ export function credentialSnapshotFrom(
     parallel: syntheticKey(environment.PARALLEL_API_KEY),
     brave: syntheticKey(environment.BRAVE_API_KEY),
   };
+
   return {
     outcomes: {
       exa: syntheticOutcome(keys.exa),
@@ -74,81 +81,89 @@ export function credentialSnapshotFrom(
 
 export function searchQuery(input: string): SearchQuery {
   const parsed = parseSearchQuery(input);
+
   if (Result.isFailure(parsed)) {
     throw new Error(`Invalid test query: ${input}`);
   }
+
   return parsed.success;
 }
 
 type RecordedMcpCall = {
   readonly name: string;
-  readonly args: Readonly<Record<string, unknown>>;
+  readonly args: Parameters<McpClient["callTool"]>[1];
 };
 
-export function fakeMcpClient(results: readonly Result.Result<McpToolCallResult, ProviderError>[]) {
-  const calls: RecordedMcpCall[] = [];
+export function fakeMcpClient(
+  results: ReadonlyArray<Result.Result<McpToolCallResult, ProviderError>>,
+) {
+  const calls: Array<RecordedMcpCall> = [];
   let index = 0;
+
   const client: McpClient = {
     callTool: (name, args) =>
       Effect.suspend(() => {
         calls.push({ name, args });
         const result = results[Math.min(index, results.length - 1)];
         index += 1;
+
         return Effect.fromResult(result ?? Result.succeed({ text: [] }));
       }),
   };
+
   return { client, calls };
 }
 
 export function fakeProviderHttp(
-  results: readonly Result.Result<ProviderHttpResponse, ProviderError>[],
+  results: ReadonlyArray<Result.Result<ProviderHttpResponse, ProviderError>>,
 ) {
-  const requests: ProviderHttpRequest[] = [];
+  const requests: Array<ProviderHttpRequest> = [];
   let index = 0;
+
   const respond = (request: ProviderHttpRequest) =>
     Effect.suspend(() => {
       requests.push(request);
       const result = results[Math.min(index, results.length - 1)];
       index += 1;
+
       return Effect.fromResult(result ?? Result.succeed({ bodyText: "{}" }));
     });
+
   const client: ProviderHttpClient["Service"] = {
     postJson: respond,
     getJson: respond,
   };
+
   return { client, requests };
 }
 
 export function fakePublicWeb(result: Result.Result<PublicWebResponse, PublicWebError>) {
-  const requests: PublicWebRequest[] = [];
+  const requests: Array<PublicWebRequest> = [];
+
   const client: PublicWebClient["Service"] = {
     get: (request) =>
       Effect.suspend(() => {
         requests.push(request);
+
         return Effect.fromResult(result);
       }),
   };
+
   return { client, requests };
 }
 
-export function redactorFor(...secrets: readonly string[]): (input: string) => string {
+export function redactorFor(...secrets: ReadonlyArray<string>): (input: string) => string {
   return (input) => redactSecrets(input, secrets);
 }
 
 export function textOf(result: {
-  readonly content: readonly { readonly type: string; readonly text?: string }[];
+  readonly content: ReadonlyArray<{ readonly type: string; readonly text?: string }>;
 }): string {
-  return result.content
-    .filter(
-      (item): item is { type: "text"; text: string } =>
-        item.type === "text" && typeof item.text === "string",
-    )
-    .map((item) => item.text)
-    .join("\n");
+  return getTextContent(result.content);
 }
 
 export function renderText(component: {
-  readonly render: (width: number) => readonly string[];
+  readonly render: (width: number) => ReadonlyArray<string>;
 }): string {
   return component
     .render(200)
@@ -183,7 +198,7 @@ function fakeHttpFetch(fetchImpl: typeof fetch): Layer.Layer<HttpFetch> {
 
 export type TestLookup = (
   hostname: string,
-) => Promise<readonly { readonly address: string; readonly family?: 4 | 6 }[]>;
+) => Promise<ReadonlyArray<{ readonly address: string; readonly family?: 4 | 6 }>>;
 
 function resolverFrom(lookup: TestLookup): Layer.Layer<DnsLookup> {
   return Layer.succeed(
@@ -191,11 +206,14 @@ function resolverFrom(lookup: TestLookup): Layer.Layer<DnsLookup> {
     DnsLookup.of({
       lookup: async (hostname) => {
         const records = await lookup(hostname);
+
         return records.map((record) => {
           const family = record.family ?? isIP(record.address);
+
           if (family !== 4 && family !== 6) {
             throw new Error(`Invalid test address: ${record.address}`);
           }
+
           return { address: record.address, family };
         });
       },
@@ -221,7 +239,7 @@ export function publicWebClientOverTransport(dependencies: {
 }
 
 export function publicWebClientWith(dependencies: {
-  readonly fetchImpl: typeof fetch;
+  readonly fetchImpl: (url: URL, init: RequestInit) => Promise<Response>;
   readonly lookup: TestLookup;
 }): PublicWebClient["Service"] {
   return publicWebClientOverTransport({
@@ -257,21 +275,25 @@ export function mcpClientWith(
     maxResponseBytes: options.maxResponseBytes,
     timeout: Duration.millis(options.timeoutMs),
   }).pipe(Layer.provide(fakeHttpFetch(options.fetchImpl)));
+
   return serviceFrom(McpClients, layer).forEndpoint(endpoint);
 }
 
 export function recordingMcpClients() {
-  const endpoints: PublicHttpUrl[] = [];
+  const endpoints: Array<PublicHttpUrl> = [];
   const live = serviceFrom(McpClients, McpClients.layer.pipe(Layer.provide(HttpFetch.layer)));
+
   const layer = Layer.succeed(
     McpClients,
     McpClients.of({
       forEndpoint: (endpoint) => {
         endpoints.push(endpoint);
+
         return live.forEndpoint(endpoint);
       },
     }),
   );
+
   return { endpoints, layer };
 }
 
@@ -286,6 +308,7 @@ export const trackedToolOutputLayer: Layer.Layer<ToolOutputStore> = Layer.effect
   ToolOutputStore,
   Effect.gen(function* () {
     const live = yield* ToolOutputStore.pipe(Effect.provide(ToolOutputStore.layer));
+
     return ToolOutputStore.of({
       writeTextFile: (prefix, fileName, content) =>
         live.writeTextFile(prefix, fileName, content).pipe(
@@ -308,8 +331,8 @@ export function toolRuntimeWith(services: {
   readonly settings: WebToolsSettings;
   readonly secret?: string;
   readonly credentials?: CredentialResolver["Service"];
-  readonly searchProviders?: readonly SearchProvider[];
-  readonly fetchProviders?: readonly FetchProvider[];
+  readonly searchProviders?: ReadonlyArray<SearchProvider>;
+  readonly fetchProviders?: ReadonlyArray<FetchProvider>;
   readonly fetchPage?: FetchPage["Service"];
   readonly testClock?: boolean;
 }): ToolRuntime<
@@ -322,11 +345,13 @@ export function toolRuntimeWith(services: {
 > {
   const { settings, secret } = services;
   const snapshot = credentialSnapshotFrom({ EXA_API_KEY: secret });
+
   const credentials =
     services.credentials ??
     CredentialResolver.of({
       resolve: (provider) => Effect.fromResult(snapshot.outcomes[provider]),
     });
+
   return createToolRuntime(
     Layer.mergeAll(
       Layer.succeed(CredentialResolver, credentials),
@@ -356,20 +381,37 @@ export async function settleOnTestClock(
   outcome: Promise<unknown>,
 ): Promise<void> {
   const state = { settled: false };
+
   const markSettled = () => {
     state.settled = true;
   };
+
   outcome.then(markSettled, markSettled);
+
   for (let attempt = 0; attempt < 100 && !state.settled; attempt += 1) {
     const exit = await runtime.runExit(TestClock.adjust(step));
+
     if (Exit.isFailure(exit)) {
       throw new Error("Advancing the test clock failed");
     }
+
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
   }
+
   if (!state.settled) {
     throw new Error("The tool call did not settle on the test clock");
   }
 }
+
+export const errorMessage = Schema.decodeUnknownSync(
+  Schema.Unknown.pipe(
+    Schema.decodeTo(Schema.String, {
+      decode: SchemaGetter.transform((error) =>
+        error instanceof Error ? error.message : "Unexpected failure",
+      ),
+      encode: SchemaGetter.passthrough({ strict: false }),
+    }),
+  ),
+);

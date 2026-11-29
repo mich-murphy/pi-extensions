@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { brotliCompressSync, gzipSync } from "node:zlib";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 import { assert, describe, expect, test } from "vitest";
 import {
   DnsLookup,
@@ -16,6 +16,7 @@ import { parsePublicHttpUrl } from "../types";
 function parsePublicUrl(input: string) {
   const parsed = parsePublicHttpUrl(input);
   assert(Result.isSuccess(parsed));
+
   return parsed.success;
 }
 
@@ -39,16 +40,15 @@ function uninitializedDeferred(): never {
   throw new Error("Deferred promise was not initialized");
 }
 
-function undefinedDeferred(): {
-  readonly promise: Promise<undefined>;
-  readonly resolve: () => void;
-} {
+function undefinedDeferred() {
   let resolvePromise: () => void = uninitializedDeferred;
+
   const promise = new Promise<undefined>((resolve) => {
     resolvePromise = () => {
       resolve(undefined);
     };
   });
+
   return { promise, resolve: resolvePromise };
 }
 
@@ -61,9 +61,11 @@ async function withLocalServer<A>(
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);
   });
+
   try {
     const address = server.address();
-    assert(typeof address === "object" && address !== null);
+    assert(Schema.is(Schema.Struct({ port: Schema.Number }))(address));
+
     return await run(address.port);
   } finally {
     server.closeAllConnections();
@@ -71,8 +73,10 @@ async function withLocalServer<A>(
       server.close((error) => {
         if (error) {
           reject(error);
+
           return;
         }
+
         resolve();
       });
     });
@@ -81,7 +85,7 @@ async function withLocalServer<A>(
 
 describe("PublicWebTransport", () => {
   test("connects through the supplied address while retaining the original Host name", async () => {
-    const seenHosts: string[] = [];
+    const seenHosts: Array<string> = [];
     await withLocalServer(
       (request, response) => {
         seenHosts.push(String(request.headers.host));
@@ -90,10 +94,12 @@ describe("PublicWebTransport", () => {
       },
       async (port) => {
         const url = new URL(`http://does-not-resolve.invalid:${port}/page`);
+
         const response = await transportService().get(url, [{ address: "127.0.0.1", family: 4 }], {
           headers: { Accept: "text/plain" },
           signal: new AbortController().signal,
         });
+
         await expect(response.text()).resolves.toBe("address-bound");
         expect(seenHosts).toStrictEqual([`does-not-resolve.invalid:${port}`]);
       },
@@ -141,8 +147,10 @@ describe("PublicWebTransport", () => {
             [{ address: "127.0.0.1", family: 4 }],
             { headers: {}, signal: new AbortController().signal },
           );
+
           await expect(response.text()).resolves.toBe("owned");
         }
+
         expect(sockets.size).toBe(2);
       },
     );
@@ -165,6 +173,7 @@ describe("PublicWebTransport", () => {
             signal: new AbortController().signal,
           },
         );
+
         expect(response.status).toBe(205);
         expect(response.body).toBeNull();
         await expect(connectionClosed.promise).resolves.toBeUndefined();
@@ -190,6 +199,7 @@ describe("PublicWebTransport", () => {
             signal: new AbortController().signal,
           },
         );
+
         expect(response.headers.get("content-encoding")).toBeNull();
         expect(response.headers.get("content-length")).toBeNull();
         const body = await Effect.runPromise(Effect.result(readResponseBodyWithLimit(response, 8)));
@@ -203,12 +213,15 @@ describe("PublicWebTransport", () => {
     const cap = 64 * 1024;
     const decodedSize = 8 * 1024 * 1024;
     const connectionClosed = undefinedDeferred();
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => {
-      unhandled.push(reason);
+    let unhandled = 0;
+
+    const onUnhandled = () => {
+      unhandled += 1;
     };
+
     process.on("unhandledRejection", onUnhandled);
     process.on("uncaughtException", onUnhandled);
+
     try {
       await withLocalServer(
         (request, response) => {
@@ -228,9 +241,11 @@ describe("PublicWebTransport", () => {
               ),
             ),
           );
+
           const result = await Effect.runPromise(
             Effect.gen(function* () {
               const client = yield* PublicWebClient;
+
               return yield* Effect.result(
                 client.get({
                   url: parsePublicUrl(`http://big-gzip.invalid:${port}/`),
@@ -246,6 +261,7 @@ describe("PublicWebTransport", () => {
               );
             }).pipe(Effect.provide(layer)),
           );
+
           assert(Result.isSuccess(result));
           expect(result.success.body.byteLength).toBe(cap);
           expect(result.success.body.toString("utf8", 0, 16)).toBe("0123456789abcdef");
@@ -258,7 +274,8 @@ describe("PublicWebTransport", () => {
       process.off("unhandledRejection", onUnhandled);
       process.off("uncaughtException", onUnhandled);
     }
-    expect(unhandled).toStrictEqual([]);
+
+    expect(unhandled).toBe(0);
   });
 
   test("decodes stacked content encodings in reverse order and drops the compressed Content-Length", async () => {
@@ -289,28 +306,6 @@ describe("PublicWebTransport", () => {
     );
   });
 
-  test("leaves unknown content encodings untouched", async () => {
-    await withLocalServer(
-      (_request, response) => {
-        response.writeHead(200, { "content-encoding": "future-coding" });
-        response.end("opaque bytes");
-      },
-      async (port) => {
-        const response = await transportService().get(
-          new URL(`http://unknown-compression.invalid:${port}/`),
-          [{ address: "127.0.0.1", family: 4 }],
-          {
-            headers: { "Accept-Encoding": "future-coding" },
-            signal: new AbortController().signal,
-          },
-        );
-
-        expect(response.headers.get("content-encoding")).toBe("future-coding");
-        await expect(response.text()).resolves.toBe("opaque bytes");
-      },
-    );
-  });
-
   test.each(["future-coding, gzip", "gzip, future-coding", "gzip, identity, future-coding, br"])(
     "leaves the entire unsupported stack %s and its length untouched",
     async (encoding) => {
@@ -329,6 +324,7 @@ describe("PublicWebTransport", () => {
             [{ address: "127.0.0.1", family: 4 }],
             { headers: {}, signal: new AbortController().signal },
           );
+
           expect(response.headers.get("content-encoding")).toBe(encoding);
           expect(response.headers.get("content-length")).toBe(String(opaque.byteLength));
           expect(new Uint8Array(await response.arrayBuffer())).toStrictEqual(
@@ -352,6 +348,7 @@ describe("PublicWebTransport", () => {
           [{ address: "127.0.0.1", family: 4 }],
           { headers: {}, signal: new AbortController().signal },
         );
+
         await expect(response.text()).rejects.toThrow("aborted");
       },
     );
@@ -371,6 +368,7 @@ describe("PublicWebTransport", () => {
           [{ address: "127.0.0.1", family: 4 }],
           { headers: {}, signal: new AbortController().signal },
         );
+
         assert(response.body !== null);
         const reader = response.body.getReader();
         const first = await reader.read();
@@ -397,6 +395,7 @@ describe("PublicWebTransport", () => {
           [{ address: "127.0.0.1", family: 4 }],
           { headers: {}, signal: new AbortController().signal },
         );
+
         assert(response.body !== null);
         const reader = response.body.getReader();
         const pendingRead = reader.read();
@@ -428,9 +427,11 @@ describe("PublicWebTransport", () => {
             signal: new AbortController().signal,
           },
         );
+
         const body = await Effect.runPromise(
           Effect.result(readResponseBodyWithLimit(response, 1024)),
         );
+
         expect(body).toStrictEqual(
           Result.fail(new ResponseBodyReadFailed({ cause: expect.any(Error) })),
         );

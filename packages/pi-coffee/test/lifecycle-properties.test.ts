@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Hegel } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { arrays, integers, record, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { CaffeinateProcessError, registerCoffee } from "../coffee-lifecycle";
@@ -17,6 +17,7 @@ const ACTIONS = [
   "lateExit",
   "lateFail",
 ] as const;
+
 type Action = (typeof ACTIONS)[number];
 
 class Child {
@@ -47,16 +48,18 @@ type Model = { heldChildIndex: number | undefined; budget: number; spawns: numbe
 
 function setup() {
   const pi = fakePi();
-  const children: Child[] = [];
+  const children: Array<Child> = [];
   registerCoffee(pi.pi, {
     platform: "darwin",
     processIdCaffeinateExitsWith: 1,
     spawnCaffeinate: () => {
       const child = new Child();
       children.push(child);
+
       return child;
     },
   });
+
   return { pi, children };
 }
 
@@ -86,8 +89,10 @@ function exitModel(model: Model, action: "exitCurrent" | "failCurrent"): void {
   if (model.heldChildIndex === undefined) {
     return;
   }
+
   model.heldChildIndex = undefined;
   model.notes += 1;
+
   if (action === "exitCurrent" && model.budget > 0) {
     spawn(model, model.budget - 1);
   }
@@ -96,7 +101,9 @@ function exitModel(model: Model, action: "exitCurrent" | "failCurrent"): void {
 function targets(env: ReturnType<typeof setup>, model: Model, pick: number) {
   const current =
     model.heldChildIndex === undefined ? undefined : env.children[model.heldChildIndex];
+
   const released = env.children.filter((child) => child !== current);
+
   return { current, late: released[pick % Math.max(released.length, 1)] };
 }
 
@@ -121,12 +128,14 @@ function apply(
     lateExit: () => late?.exit(),
     lateFail: () => late?.fail(),
   };
+
   run[action]();
 }
 
-function assertLifecycle(actions: readonly { action: Action; pick: number }[]): void {
+function assertLifecycle(actions: ReadonlyArray<{ action: Action; pick: number }>): void {
   const env = setup();
   const model: Model = { heldChildIndex: undefined, budget: 0, spawns: 0, notes: 0 };
+
   for (const { action, pick } of actions) {
     const before = model.notes;
     const target = targets(env, model, pick);
@@ -137,13 +146,16 @@ function assertLifecycle(actions: readonly { action: Action; pick: number }[]): 
     assert.ok(model.notes >= before);
     const live = env.children.filter((child) => child.live);
     assert.ok(live.length <= 1, "at most one live child");
+
     const heldChild =
       model.heldChildIndex === undefined ? undefined : env.children[model.heldChildIndex];
+
     assert.deepEqual(
       live,
       heldChild?.live === true ? [heldChild] : [],
       "live child is the held one",
     );
+
     if (action === "shutdown" || action === "settleIdle") {
       assert.equal(live.length, 0, "no live child after release");
     }
@@ -154,14 +166,15 @@ describe("coffee lifecycle properties", () => {
   test("random event sequences match the held-child model", () => {
     new Hegel((tc) => {
       const actions = tc.draw(
-        gs.arrays(
-          gs.record({
-            action: gs.sampledFrom([...ACTIONS]),
-            pick: gs.integers({ minValue: 0, maxValue: 20 }),
+        arrays(
+          record({
+            action: sampledFrom([...ACTIONS]),
+            pick: integers({ minValue: 0, maxValue: 20 }),
           }),
           { maxSize: 40 },
         ),
       );
+
       assertLifecycle(actions);
     })
       .settings(propertySettings())
