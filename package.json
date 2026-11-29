@@ -43,7 +43,7 @@
     "test:tooling": "node --experimental-strip-types --test test-support/repository-quality.test.ts test-support/no-comments.test.ts test-support/synchronized-output.test.ts"
   },
   "dependencies": {
-    "effect": "4.1.6"
+    "effect": "4.1.7"
   },
   "devDependencies": {
     "@antithesishq/bombadil": "0.8.0",
