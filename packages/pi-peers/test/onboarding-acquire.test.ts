@@ -22,7 +22,11 @@ import { promisify } from "node:util";
 import { Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { acquireGateway } from "../onboarding/acquire.js";
-import type { AcquisitionPlan, AcquisitionSeams } from "../onboarding/acquire.js";
+import type {
+  AcquisitionPlan,
+  AcquisitionResult,
+  AcquisitionSeams,
+} from "../onboarding/acquire.js";
 import { sha256 } from "../onboarding/artifact.js";
 import { executableDigest } from "../onboarding/backend.js";
 import { gatewayTarget } from "../onboarding/catalog.js";
@@ -540,6 +544,27 @@ describe("exclusive native publication", () => {
     expect(s.exec.mock.calls[2]?.[0]).toBe(first.executable);
     expect(s.fetcher).toHaveBeenCalledTimes(4);
     expect(seam.rename).not.toHaveBeenCalled();
+  });
+
+  test("rejects a concurrent winner whose binary fails reauthentication", async () => {
+    const s = await setup();
+    await mkdir(s.plan.installRoot, { mode: 0o700 });
+    const winners: Array<AcquisitionResult> = [];
+
+    const seam = commitSeam(async () => {
+      const winner = await acquireGateway(s.plan, s.options);
+      winners.push(winner);
+      await chmod(winner.executable, 0o700);
+      await writeFile(winner.executable, "tampered");
+    });
+
+    await expect(
+      acquireGateway(s.plan, { ...s.options, seams: { ...s.options.seams, fs: seam.fs } }),
+    ).rejects.toThrow("same name; nothing was replaced");
+    const winner = only(winners);
+    await expect(readFile(winner.executable, "utf8")).resolves.toBe("tampered");
+    await expect(readdir(s.plan.installRoot)).resolves.toHaveLength(2);
+    expect(s.exec).toHaveBeenCalledTimes(2);
   });
 
   test("retains a committed install when cancelled after the symlink and reuses it", async () => {
