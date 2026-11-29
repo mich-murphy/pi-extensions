@@ -5,9 +5,13 @@ import { Schema } from "effect";
 import { decodeConfiguration } from "../adapter/config.js";
 import { executableDigest, setupPaths } from "./backend.js";
 import type { SetupBackend } from "./backend.js";
-import { GATEWAY_LOCAL_SETUP_CAPABILITIES, GATEWAY_REMOTE_SETUP_CAPABILITIES } from "./catalog.js";
+import {
+  GATEWAY_LOCAL_SETUP_CAPABILITIES,
+  GATEWAY_REMOTE_SETUP_CAPABILITIES,
+  olderGatewayVersion,
+} from "./catalog.js";
 import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.js";
-import { validateExecutable } from "./managed.js";
+import { gatewayVersion, validateExecutable } from "./managed.js";
 import { actionForm, BLOCKED_HELP, withTechnical } from "./menu/forms.js";
 import type { Progress } from "./menu/forms.js";
 import type { Screen } from "./menu/model.js";
@@ -15,7 +19,7 @@ import type { Outcome, Step } from "./menu/progress.js";
 import { failedWith, INCOMPLETE_NEXT, pendingOutcome, SAVED_NEXT } from "./outcome.js";
 import { replaceOwned } from "./owned-file.js";
 import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
-import type { Acquisition, Reconnect } from "./route.js";
+import type { Acquisition, Reconnect, Restart, UpdateOffer } from "./route.js";
 import {
   cachedSchema,
   managedSchema,
@@ -226,6 +230,134 @@ async function repairWork(
     technical: [
       "Owned metadata committed. No runtime/nonce/state was replaced and no control request was sent. Remote readiness must be checked separately.",
     ],
+  };
+}
+
+const UPDATE_STEPS = [
+  "Getting the verified gateway",
+  "Updating the install record",
+  "Restarting the shared gateway once",
+  "Reconnecting this Pi",
+] as const;
+
+async function installedVersion(executable: string): Promise<string | undefined> {
+  try {
+    return await gatewayVersion(executable);
+  } catch {
+    return undefined;
+  }
+}
+
+type Update = {
+  readonly agentDir: string;
+  readonly owned: Owned;
+  readonly pinned: string;
+  readonly restart: Restart;
+  readonly reconnect: Reconnect | undefined;
+};
+
+async function updateWork(update: Update, backend: SetupBackend, step: Step): Promise<Outcome> {
+  const { agentDir, owned, pinned, restart, reconnect } = update;
+  step(UPDATE_STEPS[0]);
+
+  try {
+    await applyRepair(agentDir, owned, backend, (message) => {
+      step(message.startsWith("Acquiring") ? UPDATE_STEPS[0] : UPDATE_STEPS[1]);
+    });
+  } catch (error) {
+    return failedWith("Update failed", error instanceof Error ? error : undefined, INCOMPLETE_NEXT);
+  }
+
+  step(UPDATE_STEPS[2]);
+  const restarted = await restart(owned.record);
+  step(UPDATE_STEPS[3]);
+
+  try {
+    await reconnect?.(true);
+  } catch {
+    return pendingOutcome("Gateway updated", SAVED_NEXT, [
+      "The new gateway did not accept this Pi yet.",
+    ]);
+  }
+
+  if (restarted === "uncertain") {
+    return pendingOutcome("Gateway updated", SAVED_NEXT, [
+      "The old gateway did not confirm the restart, so it may still be running.",
+    ]);
+  }
+
+  return {
+    ok: true,
+    headline: `✓ Gateway updated to ${pinned}`,
+    facts: [],
+    next: "Your settings and this session were kept. Other open Pi sessions reconnect on their own.",
+    technical: [
+      `Install record now names the verified ${pinned} program. ${restarted === "not-running" ? "No gateway was running, so none was restarted" : "One restart request sent to the old gateway"}; the next start uses the new program. No settings or keys changed; nothing was resent.`,
+    ],
+  };
+}
+
+export async function updateRoute(
+  agentDir: string,
+  pinned: string | undefined,
+  acquisition: (remote: boolean) => Promise<Acquisition>,
+  restart: Restart,
+  reconnect?: Reconnect,
+): Promise<UpdateOffer | undefined> {
+  const owned = await inspectOwned(agentDir);
+
+  if (
+    pinned === undefined ||
+    owned === undefined ||
+    owned.ledger !== undefined ||
+    !(await healthy(owned))
+  ) {
+    return undefined;
+  }
+
+  const installed = await installedVersion(owned.record.executable);
+
+  if (installed === undefined || !olderGatewayVersion(installed, pinned)) {
+    return undefined;
+  }
+
+  const route = await acquisition(owned.remote);
+  const { backend } = route;
+  const update: Update = { agentDir, owned, pinned, restart, reconnect };
+
+  return {
+    installed,
+    pinned,
+    screen: (progress) =>
+      actionForm({
+        title: "Update gateway",
+        note: `Gateway ${installed} is installed; this version of pi-peers pins ${pinned}. Update installs the verified ${pinned}, restarts the shared gateway once and reconnects this Pi. Other sessions briefly disconnect.`,
+        details: () =>
+          withTechnical(
+            [
+              `Update downloads or builds the verified gateway ${pinned} and records it as this setup's program.`,
+              "Settings, keys and this session are kept.",
+            ],
+            [
+              route.description,
+              `Same crash-safe install-record update as repair (repair.json ledger, .previous-* backups). Then exactly ONE machine-bound restart request through the hash-verified old program ${owned.record.executable}; an uncertain outcome is never replayed. The old program is not deleted.`,
+            ],
+          ),
+        detailsDescription: "What updating downloads, changes and restarts.",
+        consent: () => ({
+          label: "Update gateway",
+          action: "Update",
+          gate:
+            backend === undefined
+              ? { kind: "blocked", reason: route.blocked ?? "no verified gateway download" }
+              : { kind: "ready", value: backend },
+          description: `Install ${pinned}, restart the gateway once and reconnect this Pi.`,
+          blockedHelp: BLOCKED_HELP,
+          run: (chosen) => {
+            progress("Updating", UPDATE_STEPS, async (step) => updateWork(update, chosen, step));
+          },
+        }),
+      }),
   };
 }
 
