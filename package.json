@@ -56,7 +56,7 @@
     "@hegeldev/hegel": "0.6.2",
     "@types/node": "26.6.11",
     "@types/turndown": "5.0.6",
-    "@vitest/coverage-v8": "5.1.1",
+    "@vitest/coverage-v8": "5.1.2",
     "fallow": "3.46.0",
     "fallow-type-aware": "3.46.0",
     "jiti": "2.7.0",
@@ -65,7 +65,7 @@
     "oxlint": "1.94.0",
     "oxlint-tsgolint": "7.0.2008",
     "typescript": "7.0.2",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   },
   "overrides": {
     "@anthropic-ai/claude-agent-sdk-darwin-arm64": "file:./packages/pi-claude/vendor/no-bundled-claude",
