@@ -46,17 +46,15 @@ Choose **Setup** to open the `Peers › Setup` form. Nothing changes until you
 choose Apply. Each row shows its current or default value; press Enter to edit it
 in place:
 
-| Row | Default | Notes |
-| --- | --- | --- |
-| Mode | `Local only` | Switch to `One remote peer` to show the remote rows. |
-| Machine | Inferred from this host | Lowercase name for this machine. |
-| Scope | `local` | Group of sessions that can see each other. |
-| Label | The machine name | Name other sessions see. |
-| Permissions | e.g. `4 of 4 on` | Opens a toggle list. |
-| Socket | Default path | Shown only when the default path is too long. |
-| Remote rows | | Trust, peer machine, connection and address; see [Connect two machines](docs/remote-setup.md). |
-| Review details | | The full plan, including technical details. |
-| Apply | `Ready`, `Missing: <field>`, `Invalid: <check>` or `Blocked: <reason>` | Runs only when Ready. |
+| Row            | Default                                                                | Notes                                         |
+| -------------- | ---------------------------------------------------------------------- | --------------------------------------------- |
+| Machine        | Inferred from this host                                                | Lowercase name for this machine.              |
+| Scope          | `local`                                                                | Group of sessions that can see each other.    |
+| Label          | The machine name                                                       | Name other sessions see.                      |
+| Permissions    | e.g. `4 of 4 on`                                                       | Opens a toggle list.                          |
+| Socket         | Default path                                                           | Shown only when the default path is too long. |
+| Review details |                                                                        | The full plan, including technical details.   |
+| Apply          | `Ready`, `Missing: <field>`, `Invalid: <check>` or `Blocked: <reason>` | Runs only when Ready.                         |
 
 Invalid values show an error on the row and keep the form open. Esc always goes
 back one level, and Esc on the Peers menu closes it without changes. Esc on a
@@ -68,26 +66,71 @@ Apply shows `Peers › Setup › Applying`, with a row per step (`✓` done, `�
 running, `·` waiting). Esc hides this view while the work continues. When it
 finishes, `Peers › Setup › Result` says `✓ Peers set up — connected as <machine>`
 or `✗ Setup failed: <reason>` with one fix on the `Next:` line, then lists the machine, scope, permissions,
-config file, gateway, remote link and the next step. The same summary is kept in
+config file, gateway and the next step. The same summary is kept in
 the session transcript, not sent to the model.
 
 Once peers is set up, the Setup row reads `Manage`. Choosing it opens
 `Peers › Setup` filled in from the saved configuration:
 
-| Row | Notes |
-| --- | --- |
-| Machine, Scope, Label, Permissions | The saved values, edited as in the fresh form. When a pair exists, Machine and Scope are read-only (the pair's certificates name this machine and the paired computer uses this scope), and Permissions also changes what the paired computer may do with this Pi. |
-| Review details | What Apply will save and restart. |
-| Apply | `No changes` until you edit a row, then `Ready`, `Invalid: <check>` or `Blocked: <reason>`. Settings edited by hand read `Blocked: settings were edited by hand — change pi-peers.json by hand or Reset`. Apply saves only setup-owned files, restarts a running shared gateway once (the row says so) and reconnects this Pi while it is idle. |
-| Keep and reconnect | Reconnects with the saved settings; nothing is written. |
-| Activate saved configuration | Opens `Peers › Setup › Activate`: restarts the gateway once so it uses the saved settings. |
-| Add one remote peer | Local-only setups: opens `Peers › Setup › Add peer` with the remote rows. |
-| Pairing rows | Paired setups instead show View public exchange instructions, Import public bundle, Issuer actions (the pair's creator) or Request renewal instructions (the joiner), and Re-pair with new root. Each opens its own screen with one consent row. |
+| Row                                | Notes                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Machine, Scope, Label, Permissions | The saved values, edited as in the fresh form. When a remote computer is linked, Machine and Scope are read-only (the linked computer knows this machine by name and uses this scope), and Permissions also changes what the linked computer may do with this Pi.                                                                               |
+| Review details                     | What Apply will save and restart.                                                                                                                                                                                                                                                                                                               |
+| Apply                              | `No changes` until you edit a row, then `Ready`, `Invalid: <check>` or `Blocked: <reason>`. Settings edited by hand read `Blocked: settings were edited by hand — change pi-peers.json by hand or Reset`. Apply saves only setup-owned files, restarts a running shared gateway once (the row says so) and reconnects this Pi while it is idle. |
+| Keep and reconnect                 | Reconnects with the saved settings; nothing is written.                                                                                                                                                                                                                                                                                         |
+| Activate saved configuration       | Opens `Peers › Setup › Activate`: restarts the gateway once so it uses the saved settings.                                                                                                                                                                                                                                                      |
+| Link a remote computer             | Opens `Peers › Setup › Link`; see [Link a remote computer](#link-a-remote-computer).                                                                                                                                                                                                                                                            |
+| Remove the remote link             | Linked setups only: stops listening for or connecting to the other computer. Your tailnet policy is not changed.                                                                                                                                                                                                                                |
 
 If the installed gateway needs repair, Setup reads `Repair needed` and opens the
 repair screen. An interrupted setup, a configuration written by hand
 (`Managed outside setup`) or unreadable setup files open a read-only report
 that points to Doctor and Reset.
+
+### Link a remote computer
+
+Peers can link this computer with one other computer over
+[Tailscale](https://tailscale.com). Remote links require Tailscale; sessions on
+one computer work without it. There are no keys or certificates: each gateway
+asks its local Tailscale who is on the other end, and your tailnet policy decides
+what that computer may do here.
+
+1. On each computer, set up peers, then choose Setup › **Link a remote computer**.
+   The machine name must match this computer's tailnet name (the first label of
+   its MagicDNS name); Link says so and names the fix when it does not.
+2. On one computer, leave `Connection` at `Listen on this computer`. It listens
+   on its own tailnet IP; the default port is 7443.
+3. On the other, choose `Connect to another computer` and enter the first
+   computer's MagicDNS name, like `dev-01`, or its tailnet IP, and the port.
+   Setup resolves a name to its tailnet IP once, when you link. `Other computer`
+   is required to connect and optional when listening.
+4. Choose `Link`. Review details says what linking checks and what restarts.
+
+The result shows, once, the grant to add to your tailnet policy. Setup asks
+Tailscale (`tailscale whois`) which computer `Other computer` is and names it by
+the first label of its MagicDNS name, even when you entered an IP, for example:
+
+```json
+{"src":["dev-01"],"dst":["laptop"],"ip":["tcp:7443"],"app":{"github.com/mich-murphy/cap/pi-peers":[{"scopes":["local"],"allow":["discover","push"]}]}}
+```
+
+A listener that leaves `Other computer` empty gets `<other computer>` in the
+grant and is told to replace it with the other computer's tailnet name.
+
+The computer that receives a message enforces the grant. Local `Permissions`
+cover only sessions on this computer. Setup finds `tailscale` in a fixed list of
+install locations, never searches `PATH`, and trusts it by the same rules as the
+gateway (owner root or you, not group- or world-writable, a `#!` wrapper's
+interpreter and targets checked too). To revoke a link, remove its grant
+from your tailnet policy or choose `Remove the remote link`. See
+[Connect two machines](docs/remote-setup.md) for grant examples, limits and manual
+setup.
+
+Setups made before Tailscale used certificates or pinned keys. For those, Setup
+says `This link uses retired certificates or keys. Link again over Tailscale.`
+and Doctor reports the same. Linking again replaces the remote link. The old
+`pair-*` and `keys/` folders and `pairing.json` stay on disk and can be deleted;
+setup never deletes them.
 
 Choose **Reset** to turn peers off for this agent directory. The review lists
 what changes and what is kept; nothing happens until you choose `Turn off peers`.
@@ -96,11 +139,11 @@ When there is nothing to turn off, Reset reads `Nothing to reset` and shows
 
 Every action shows its progress and result under its own breadcrumb:
 
-| Action | Progress | Result |
-| --- | --- | --- |
-| Setup Apply | `Peers › Setup › Applying` | `Peers › Setup › Result` |
-| Reconnect | `Peers › Reconnect › Reconnecting` | `Peers › Reconnect › Result` |
-| Reset | `Peers › Reset › Turning off` | `Peers › Reset › Result` |
+| Action      | Progress                           | Result                       |
+| ----------- | ---------------------------------- | ---------------------------- |
+| Setup Apply | `Peers › Setup › Applying`         | `Peers › Setup › Result`     |
+| Reconnect   | `Peers › Reconnect › Reconnecting` | `Peers › Reconnect › Result` |
+| Reset       | `Peers › Reset › Turning off`      | `Peers › Reset › Result`     |
 
 A result's first line starts with `✓` (done), `!` (settings saved but not active
 yet) or `✗` (failed), followed by the facts, a `Next:` step and any technical
@@ -111,16 +154,16 @@ details. While an action runs, Setup reads `Applying…`, Reconnect and Reset re
 The footer always shows how this session is doing while peers is set up,
 including when it is connected:
 
-| Footer | Meaning |
-| --- | --- |
-| `peers ⋯ setting up` | Apply is running. |
-| `peers ✓` | This session is connected and its inbox is empty. |
-| `peers ● 2` | Connected, with 2 unread peer messages. The agent is woken to read them. |
-| `peers ✓ waiting…` | `peers_take` is waiting for a message. |
-| `peers ✓ ! dev-01 down` | Connected locally, but the link to `dev-01` is down; the gateway keeps retrying. Sends to that machine fail fast with `link_down`. |
-| `peers ! activation pending` | Settings are saved but the gateway hasn't picked them up. Open Setup to activate them. |
-| `peers ✕ offline` | The gateway can't be reached. Run `/peers reconnect`, then `/peers doctor`. |
-| `peers ✕ setup failed` | This session couldn't start peers. Run `/peers doctor`. |
+| Footer                       | Meaning                                                                                                                            |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `peers ⋯ setting up`         | Apply is running.                                                                                                                  |
+| `peers ✓`                    | This session is connected and its inbox is empty.                                                                                  |
+| `peers ● 2`                  | Connected, with 2 unread peer messages. The agent is woken to read them.                                                           |
+| `peers ✓ waiting…`           | `peers_take` is waiting for a message.                                                                                             |
+| `peers ✓ ! dev-01 down`      | Connected locally, but the link to `dev-01` is down; the gateway keeps retrying. Sends to that machine fail fast with `link_down`. |
+| `peers ! activation pending` | Settings are saved but the gateway hasn't picked them up. Open Setup to activate them.                                             |
+| `peers ✕ offline`            | The gateway can't be reached. Run `/peers reconnect`, then `/peers doctor`.                                                        |
+| `peers ✕ setup failed`       | This session couldn't start peers. Run `/peers doctor`.                                                                            |
 
 The symbol is coloured from the theme (`success`, `accent`, `warning`, `error`) and the word `peers` is dimmed; every problem state also has a word, so colour is never the only signal.
 
@@ -147,18 +190,18 @@ Pi reads `pi-peers.json` from its agent directory, `~/.pi/agent` by default. If 
 }
 ```
 
-| Field | Required | Constraint | Purpose |
-| --- | --- | --- | --- |
-| `machineId` | yes | `^[a-z][a-z0-9-]{0,31}$` | Name of this machine. |
-| `socketPath` | yes | Absolute, 100 bytes or fewer (the gateway's limit), no control characters | The gateway's Unix socket. |
-| `scopeIds` | yes | 1–4 unique values matching `^[A-Za-z0-9_-]{1,64}$` | Groups this session joins. |
-| `label` | yes | 1–128 bytes, no control or bidirectional characters, some visible text | Display name for peers. Keep paths and transcript text out. |
-| `shareBranch` | no | `true` or `false` (default) | Adds the git branch checked out at connect to the label peers see. |
-| `maxWaitSeconds` | no | Integer 1–300 (default 300) | Longest `peers_take` wait this session allows. |
-| `policies` | yes | 256 or fewer entries | Which machines may do what in which scope. |
-| `policies[].machineId` | yes | Same pattern as `machineId` | Machine the grant applies to. |
-| `policies[].scopeId` | yes | Scope pattern | Scope the grant applies to. |
-| `policies[].permissions` | yes | Any of `discover`, `push` | Allowed actions. The retired `read` and `interest` are accepted and ignored, so older files still load; the next Apply writes them without. |
+| Field                    | Required | Constraint                                                                | Purpose                                                                                                                                     |
+| ------------------------ | -------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `machineId`              | yes      | `^[a-z][a-z0-9-]{0,31}$`                                                  | Name of this machine.                                                                                                                       |
+| `socketPath`             | yes      | Absolute, 100 bytes or fewer (the gateway's limit), no control characters | The gateway's Unix socket.                                                                                                                  |
+| `scopeIds`               | yes      | 1–4 unique values matching `^[A-Za-z0-9_-]{1,64}$`                        | Groups this session joins.                                                                                                                  |
+| `label`                  | yes      | 1–128 bytes, no control or bidirectional characters, some visible text    | Display name for peers. Keep paths and transcript text out.                                                                                 |
+| `shareBranch`            | no       | `true` or `false` (default)                                               | Adds the git branch checked out at connect to the label peers see.                                                                          |
+| `maxWaitSeconds`         | no       | Integer 1–300 (default 300)                                               | Longest `peers_take` wait this session allows.                                                                                              |
+| `policies`               | yes      | 256 or fewer entries                                                      | Which machines may do what in which scope.                                                                                                  |
+| `policies[].machineId`   | yes      | Same pattern as `machineId`                                               | Machine the grant applies to.                                                                                                               |
+| `policies[].scopeId`     | yes      | Scope pattern                                                             | Scope the grant applies to.                                                                                                                 |
+| `policies[].permissions` | yes      | Any of `discover`, `push`                                                 | Allowed actions. The retired `read` and `interest` are accepted and ignored, so older files still load; the next Apply writes them without. |
 
 ## First call
 
@@ -166,17 +209,17 @@ Start two Pi sessions on the same machine. Both use the same config and gateway.
 
 ## Tools
 
-| Tool | Parameters | Purpose |
-| --- | --- | --- |
-| `peers_list` | `scope?` | List sessions you can message, each with a handle and its label. |
-| `peers_send` | `to` (handle), `kind`, `content`, `format?` (default `markdown`), `replyTo?` (message id), `retryOf?` (message id), `status?`, `scope?` | Send a request, reply or update to one session. |
-| `peers_take` | `limit?` (1–8, default 4), `waitSeconds?` (0–300, default 0) | Move messages from your inbox into the conversation, waiting for the first one when asked. |
+| Tool         | Parameters                                                                                                                              | Purpose                                                                                    |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `peers_list` | `scope?`                                                                                                                                | List sessions you can message, each with a handle, its machine and its label.              |
+| `peers_send` | `to` (handle), `kind`, `content`, `format?` (default `markdown`), `replyTo?` (message id), `retryOf?` (message id), `status?`, `scope?` | Send a request, reply or update to one session.                                            |
+| `peers_take` | `limit?` (1–8, default 4), `waitSeconds?` (0–300, default 0)                                                                            | Move messages from your inbox into the conversation, waiting for the first one when asked. |
 
 `peers_send` and `peers_take` are declared to the model only (`model-only`). `peers_list` also returns `structuredContent` for scripts.
 
 ### Use from codemode
 
-Scripts can call only `peers_list`, which resolves to `{ ok, peers: [{ handle, label, self, restarted }] }` or `{ ok: false, code, note }`. `peers_send` and `peers_take` are not callable from scripts: a script that fails after a send cannot tell whether to resend, and a take removes messages that a failed script would lose. Call them directly instead. When codemode is active, their descriptions say so, so the model does not try them from a script first.
+Scripts can call only `peers_list`, which resolves to `{ ok, peers: [{ handle, machine, label, self, restarted }] }` or `{ ok: false, code, note }`. `peers_send` and `peers_take` are not callable from scripts: a script that fails after a send cannot tell whether to resend, and a take removes messages that a failed script would lose. Call them directly instead. When codemode is active, their descriptions say so, so the model does not try them from a script first.
 
 `format` is `text`, `markdown`, `git-diff` or `git-format-patch`. All formats are descriptive; nothing is applied or fetched.
 
@@ -194,33 +237,54 @@ Results show message ids as short session-local aliases such as `m-3f2a`: the fi
 
 ### Labels
 
-Labels are claims made by the other session and are not verified. Your own session is marked by comparing runtime identities, never label text. Each session registers a label made of, in order: the configured `label`, the session name, the repository folder name, `derived from s-xxxx` for a forked session, and `branch X at connect` when `shareBranch` is true. Control and bidirectional characters are removed. Parts are dropped from the end to fit 128 bytes; the configured label is cut only as a last resort. The session name and branch are as they were at connect and can go stale.
+Labels are claims made by the other session and are not verified. The machine shown for each session is verified by the gateway, so use it, not the label, to tell where a session runs. Your own session is marked by comparing runtime identities, never label text. Each session registers a label made of, in order: the configured `label`, the session name, the repository folder name, `derived from s-xxxx` for a forked session, and `branch X at connect` when `shareBranch` is true. Control and bidirectional characters are removed. Parts are dropped from the end to fit 128 bytes; the configured label is cut only as a last resort. The session name and branch are as they were at connect and can go stale.
+
+### Use from other extensions
+
+Another extension can list peers and send a message without the model, over `pi.events`. Requests and replies are plain data, decoded on both sides. The client in `packages/shared/peers-channel.ts` correlates replies by id and resolves `{ ok: false, code: "unavailable" }` when pi-peers does not answer in time or the call is aborted.
+
+```ts
+import { peersClient } from "../shared/peers-channel";
+
+const peers = peersClient(pi.events, { timeoutMs: 20_000 });
+const listed = await peers.list();
+const target = listed.ok ? listed.peers.find((entry) => !entry.self) : undefined;
+if (target !== undefined) {
+  const result = await peers.send({
+    to: target.peer,
+    scope: target.scopeId,
+    message: { kind: "update", content: "Build is green." },
+  });
+}
+```
+
+A send passes the same scope, push permission, protocol and size checks as `peers_send`, and resolves `{ ok: true, messageId, outcome }` or `{ ok: false, code, note }`. Peers are explicit `PeerRef`s, not handles. Outcome `unknown` means it may have arrived. Receivers deduplicate by message id for at least 10 minutes, so to retry safely, pass the earlier `messageId` with the same `to`, `scope` and `message`; changed content with the same id is refused with `id_conflict`. The client always sends a `messageId`, choosing one when you do not, and returns it when pi-peers did not answer in time or the call was aborted after the request went out, because the send may still arrive. Aborting stops the wait, not the send. A call aborted before it was sent resolves `cancelled`.
 
 ## Commands
 
-| Command | Behavior |
-| --- | --- |
-| `/peers` | Opens the Peers menu in the terminal UI; prints status elsewhere. |
-| `/peers status` | Plain status for this session: machine, scopes, inbox, one `Link to <machine>` row per remote link (`Up`, `Reconnecting` or `Down`, with since and next try) and the next step. Exact identifiers are under Technical details. It does not check remote credentials; `/peers doctor` does. |
-| `/peers setup` | Opens the Peers menu with Setup open; Esc returns to the menu. For an existing setup, the form is filled in from the saved configuration, with repair, pairing, adding a peer or activating saved settings where needed. |
-| `/peers doctor` | Read-only checks of the config file, gateway, permissions, remote credentials and pairing expiry, each with what to do next, ending with `Live: <status headline>`. When this session knows the remote link state, the remote row adds `Live link: <machine> <state>`. Never starts or connects to the gateway or writes files. |
-| `/peers reconnect` | Retries the connection without losing this session's inbox or state, and never resends uncertain messages. |
-| `/peers reset` | Opens the Peers menu with Reset open; `Turn off peers` disables setup-owned participation. Keeps the executable, keys and revocation state; never stops the shared gateway. |
+| Command            | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/peers`           | Opens the Peers menu in the terminal UI; prints status elsewhere.                                                                                                                                                                                                                                                                                                                                                                                     |
+| `/peers status`    | Plain status for this session: machine, scopes, inbox, one `Link to <machine>` row per remote link (`Up`, `Reconnecting` or `Down`, with since and next try) and the next step. Exact identifiers are under Technical details. When a remote link is configured it adds the same `Remote link` row as `/peers doctor`.                                                                                                                                |
+| `/peers setup`     | Opens the Peers menu with Setup open; Esc returns to the menu. For an existing setup, the form is filled in from the saved configuration, with repair, linking a remote computer or activating saved settings where needed.                                                                                                                                                                                                                           |
+| `/peers doctor`    | Read-only checks of the config file, gateway, permissions and remote link (this computer's tailnet name, the endpoint and, when connecting, the peer's StableID, tags and what it may do here; a degraded Tailscale gets one next step), each with a next step, ending with `Live: <status headline>`. When the link state is known, the remote row adds `Live link: <machine> <state>`. Never starts or connects to the gateway or writes files.     |
+| `/peers reconnect` | Retries the connection without losing this session's inbox or state, and never resends uncertain messages.                                                                                                                                                                                                                                                                                                                                            |
+| `/peers reset`     | Opens the Peers menu with Reset open; `Turn off peers` disables setup-owned participation. Keeps the executable; never stops the shared gateway.                                                                                                                                                                                                                                                                                                      |
 
 ## Limits
 
-| Limit | Value |
-| --- | --- |
-| Frame size | 32 KiB |
-| Message `content` | 24,576 characters, and 24 KiB of authored data per frame |
-| `refs` per message | 8 |
-| Inbox | 64 messages, 1 MiB |
-| Receipts kept | 1,024, for at least 10 minutes |
-| Relations | 256 |
-| Requesting peers per work item | 8 |
-| Sessions per gateway | 30 |
-| Send attempts | 3 within 15 seconds |
-| Remote link retries | 6 within 60 seconds, then a probe every 30 seconds to 5 minutes (jittered), forever |
+| Limit                          | Value                                                                               |
+| ------------------------------ | ----------------------------------------------------------------------------------- |
+| Frame size                     | 32 KiB                                                                              |
+| Message `content`              | 24,576 characters, and 24 KiB of authored data per frame                            |
+| `refs` per message             | 8                                                                                   |
+| Inbox                          | 64 messages, 1 MiB                                                                  |
+| Receipts kept                  | 1,024, for at least 10 minutes                                                      |
+| Relations                      | 256                                                                                 |
+| Requesting peers per work item | 8                                                                                   |
+| Sessions per gateway           | 30                                                                                  |
+| Send attempts                  | 3 within 15 seconds                                                                 |
+| Remote link retries            | 6 within 60 seconds, then a probe every 30 seconds to 5 minutes (jittered), forever |
 
 ## Delivery receipts
 
@@ -240,9 +304,9 @@ messages can wake the model at provider cost, and the gateway's acquisition
 source and hash.
 
 **Acquisition gate:** this source tree ships one reviewed immutable Nix source pin
-(producer revision `82d7a9a` on `main`, with its NAR hash)
+(producer revision `448f6d5` on `main`, with its NAR hash)
 and the reviewed manifest pin of the published
-[Pi Gateway v0.3.0](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.3.0)
+[Pi Gateway v0.4.1](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.1)
 native release, built from the same revision. On a supported target (macOS arm64,
 Linux arm64 or Linux x64), Apply builds the pinned gateway into a private
 dedicated result when a usable system Nix exists. Without usable Nix, or if the
@@ -285,8 +349,7 @@ the gateway admits it only when those are the exact config bytes loaded by its
 managed process. A reachable socket alone is not activation proof. Manual clients
 without a managed ensure callback retain legacy registration without the field.
 There is no unguarded fallback if an older gateway rejects the field or closes.
-This fingerprint does **not** attest PKI-content freshness or remote link readiness;
-supported pairing updates select new immutable credential-generation paths.
+This fingerprint does **not** attest remote link readiness.
 
 Fresh Apply discloses an already-present shared socket using read-only inspection
 (no pre-Apply connect), saves the reviewed configuration, and sends at most one
@@ -321,24 +384,32 @@ ledger. The native permanent flock releases on holder EOF/crash and is never
 removed as a stale PID file.
 
 If a setup-owned executable disappears (including Nix GC) or its bytes/type change,
-`/peers setup` offers an explicit **installation repair**, not an automatic update.
+`/peers setup` offers an explicit **installation repair**.
 Inspection never executes the broken file: symlinks, FIFOs/devices and oversized
 files fail promptly. Cancel does not acquire or write. Reviewed Apply uses a fresh
 trusted acquisition route, then the verified new helper's native lock and CAS to
-update only installed/executable metadata. Configuration, keys, floors and old
+update only installed/executable metadata. Configuration, keys and old
 unknown files are retained; existing Pi runtimes keep nonce/state. An interrupted
 metadata update has a resumable repair ledger; finish it with setup before reset.
-Externally changed adapter/gateway/pairing bytes refuse repair. With no trusted
+Externally changed adapter/gateway bytes refuse repair. With no trusted
 catalog pin, repair is honestly blocked just like a fresh install; it never falls
 back to executing the broken file or choosing a project/PATH binary.
 
-For remote peers, use [guided pairing and maintenance](docs/remote-setup.md).
-Native existing-material import preserves a live existing floor and generates a
-public renewal request, but does not adopt external issuer custody. Its signer
-and update bundle must match the imported runtime's exact pair/offer binding;
-arbitrary external-CA renewal is not automated or proven by guided import.
-A local connected result does not claim a remote link. Expired/bad remote
-credentials degrade the remote side while leaving local communication available.
+When a working setup-owned gateway reports an older version than the one this
+extension pins, setup shows **Update available** and Manage offers **Update gateway**.
+It is never automatic: Update reuses repair's acquisition and resumable ledger, then
+sends one restart request through the old, hash-verified program and reconnects this
+Pi, so the next start runs the new program. An uncertain restart is never replayed.
+
+Each gateway start writes its output to a new `startup-*.log` in the `pi-peers`
+folder. Before it does, the launcher keeps the newest 20 such logs and deletes
+the others not written to in 14 days, in the manner of logrotate's `rotate` and
+`maxage`. The newest log is always kept. Only regular files with the exact
+`startup-<24 hex>.log` name and your ownership are touched.
+
+A local connected result does not claim a remote link. An unusable key or a
+retired certificate link degrades the remote side while leaving local
+communication available.
 Unknown sends must never be resent as a new message ID.
 
 ## More

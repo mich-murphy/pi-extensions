@@ -2,28 +2,24 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, resolve, join } from "node:path";
+import { resolve, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { SessionHeader, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
+import { Result, Schema } from "effect";
+import { readManifest } from "../../../../test-support/pi-manifest.ts";
 
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+const repo = resolve(import.meta.dirname, "../../../..");
 const host = resolve(process.argv[2] ?? join(repo, "node_modules/@earendil-works/pi-coding-agent"));
-const rawManifest: unknown = JSON.parse(readFileSync(join(host, "package.json"), "utf8"));
-assert.ok(
-  typeof rawManifest === "object" &&
-    rawManifest !== null &&
-    "version" in rawManifest &&
-    typeof rawManifest.version === "string" &&
-    "bin" in rawManifest,
-);
-const manifest = rawManifest;
-const bin = manifest.bin;
-assert.ok(typeof bin === "object" && bin !== null && "pi" in bin && typeof bin.pi === "string");
+const manifest = readManifest(join(host, "package.json"));
+const { bin } = manifest;
 const root = mkdtempSync(join(tmpdir(), "pi-scrollback-native-"));
 const socket = join(root, "tmux.sock");
+
 for (const part of ["home", "agent", "sessions", "cwd", "tmp"]) {
   mkdirSync(join(root, part));
 }
+
 const env = {
   PATH: process.env.PATH,
   HOME: join(root, "home"),
@@ -37,6 +33,7 @@ const env = {
   PI_TELEMETRY: "0",
   PI_TUI_WRITE_LOG: join(root, "terminal-writes.log"),
 };
+
 const settings = {
   theme: "dark",
   quietStartup: true,
@@ -46,7 +43,9 @@ const settings = {
   fullscreenScrollbar: "hidden",
   cacheWarming: "off",
 };
+
 writeFileSync(join(root, "agent/settings.json"), JSON.stringify(settings));
+
 writeFileSync(
   join(root, "agent/keybindings.json"),
   JSON.stringify({
@@ -56,12 +55,15 @@ writeFileSync(
     "tui.altScreen.bottom": "f9",
   }),
 );
+
 const prompts = [
   "OLDER_CONTEXT alpha",
   `LATEST_CONTEXT 漢字 👩‍💻 é ${"narrow Unicode context ".repeat(7)}`,
 ];
+
 const timestamp = 1_700_000_000_000;
-const entries: Record<string, unknown>[] = [
+
+const entries: Array<SessionHeader | SessionMessageEntry> = [
   {
     type: "session",
     version: 3,
@@ -70,8 +72,12 @@ const entries: Record<string, unknown>[] = [
     cwd: join(root, "cwd"),
   },
 ];
+
 let parentId: string | null = null;
-function message(value: Record<string, unknown>): void {
+
+function message(
+  value: Omit<UserMessage, "timestamp"> | Omit<AssistantMessage, "timestamp">,
+): void {
   const id = String(entries.length).padStart(8, "0");
   entries.push({
     type: "message",
@@ -82,6 +88,7 @@ function message(value: Record<string, unknown>): void {
   });
   parentId = id;
 }
+
 for (const [turn, prompt] of prompts.entries()) {
   message({ role: "user", content: prompt });
   message({
@@ -110,9 +117,13 @@ for (const [turn, prompt] of prompts.entries()) {
     },
   });
 }
+
 const session = join(root, "sessions/fixture.jsonl");
+
 writeFileSync(session, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+
 const quote = (value: string): string => `'${value.replaceAll("'", String.raw`'\''`)}'`;
+
 const baseCommand = [
   process.execPath,
   resolve(host, bin.pi),
@@ -129,80 +140,96 @@ const baseCommand = [
   "--tui-mode",
   "fullscreen",
 ];
+
 const command = [...baseCommand, "--extension", join(repo, "packages/pi-scrollback/index.ts")];
 const tmuxConfig = join(root, "tmux.conf");
+
 writeFileSync(tmuxConfig, "set -g extended-keys on\nset -g extended-keys-format csi-u\n");
-const actions: string[][] = [];
-function tmux(...args: string[]): string {
+
+const actions: Array<Array<string>> = [];
+
+function tmux(...args: Array<string>): string {
   actions.push(args);
+
   return execFileSync("tmux", ["-S", socket, ...args], { env, encoding: "utf8", timeout: 10_000 });
 }
+
 function capture(name: string): string {
   const screen = tmux("capture-pane", "-p", "-t", "journey:0.0");
   writeFileSync(join(root, `${name}.txt`), screen);
   writeFileSync(join(root, `${name}.ansi`), tmux("capture-pane", "-p", "-e", "-t", "journey:0.0"));
+
   return screen;
 }
+
 const WAIT_DEADLINE_MS = 120_000;
 const POLL_MS = 50;
+
 async function eventually(name: string, check: (screen: string) => void): Promise<string> {
   const deadline = Date.now() + WAIT_DEADLINE_MS;
+
   for (;;) {
     const screen = capture(name);
+
     try {
       check(screen);
+
       return screen;
     } catch (error) {
       if (Date.now() >= deadline) {
         throw error;
       }
     }
+
     await delay(POLL_MS);
   }
 }
+
 async function eventuallyMode(expected: string): Promise<void> {
   const deadline = Date.now() + WAIT_DEADLINE_MS;
+
   while (readMode() !== expected) {
     assert.ok(Date.now() < deadline, `settings never recorded tuiMode ${expected}`);
     await delay(POLL_MS);
   }
 }
+
 function key(value: string, repeat = 1): void {
   tmux("send-keys", "-t", "journey:0.0", "-N", String(repeat), value);
 }
+
 function text(value: string): void {
   tmux("send-keys", "-t", "journey:0.0", "-l", value);
 }
-function readSettingsOrUndefinedDuringNonAtomicRewrite(): unknown {
-  try {
-    return JSON.parse(readFileSync(join(root, "agent/settings.json"), "utf8"));
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      return undefined;
-    }
-    throw error;
-  }
+
+const decodeJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json));
+const decodeMode = Schema.decodeUnknownSync(Schema.Struct({ tuiMode: Schema.String }));
+
+function readMode(): string | undefined {
+  const decoded = decodeJson(readFileSync(join(root, "agent/settings.json"), "utf8"));
+
+  return Result.isSuccess(decoded) ? decodeMode(decoded.success).tuiMode : undefined;
 }
-function readMode(): unknown {
-  const value = readSettingsOrUndefinedDuringNonAtomicRewrite();
-  if (value === undefined) {
-    return undefined;
-  }
-  assert.ok(typeof value === "object" && value !== null && "tuiMode" in value);
-  return value.tuiMode;
-}
+
 const first = (screen: string): string => screen.split("\n")[0] ?? "";
+
+const EDITOR_READY = /─{20,}\n *\n─{20,}\n[^\n]*\n[^\n]*\(auto\)/u;
+
 const sticky = (screen: string, prompt: string): void => {
   assert.match(first(screen), new RegExp(`^❯ ${prompt}`, "u"));
 };
+
 const noSticky = (screen: string): void => {
   assert.doesNotMatch(first(screen), /^❯ /u);
 };
-const passed: string[] = [];
+
+const passed: Array<string> = [];
 let bottomFirstRow: string;
+
 try {
   process.stdout.write(`Native evidence: ${root}\n`);
-  async function launch(argv: string[], captureName: string): Promise<string> {
+
+  async function launch(argv: Array<string>, captureName: string): Promise<string> {
     tmux(
       "-f",
       tmuxConfig,
@@ -219,6 +246,7 @@ try {
       argv.map((value) => quote(value)).join(" "),
     );
     let previous: string | undefined;
+
     return eventually(captureName, (screen) => {
       assert.match(screen, /TURN_2_LINE_085/u, "CLI fixture did not appear");
       assert.match(screen, /No models available/u, "CLI startup rows did not appear");
@@ -228,6 +256,7 @@ try {
       assert.ok(unchanged, "screen is still changing");
     });
   }
+
   const baseline = await launch(baseCommand, "baseline-without-extension");
   tmux("kill-session", "-t", "journey");
   const screen = await launch(command, "startup");
@@ -336,6 +365,7 @@ try {
   });
   passed.push("reload reattaches without duplicate context row");
   tmux("resize-window", "-t", "journey:0", "-x", "90", "-y", "28");
+
   async function toggleTuiMode(
     expected: string,
     captureName: string,
@@ -353,11 +383,15 @@ try {
     key("Enter");
     await eventuallyMode(expected);
     key("Escape");
+
     return eventually(captureName, (current) => {
       assert.doesNotMatch(current, /Type to search/u);
+      assert.match(current, new RegExp(`TUI mode: ${expected}`, "u"));
+      assert.match(current, EDITOR_READY, "the editor has not replaced the settings selector");
       check(current);
     });
   }
+
   await toggleTuiMode("regular", "regular-mode", noSticky);
   await eventuallyMode("regular");
   await toggleTuiMode("fullscreen", "fullscreen-mode", () => undefined);
@@ -397,6 +431,7 @@ try {
   actions.push(["kill-server"]);
   spawnSync("tmux", ["-S", socket, "kill-server"], { env, timeout: 10_000 });
 }
+
 process.stdout.write(
   JSON.stringify(
     {
@@ -409,8 +444,10 @@ process.stdout.write(
     2,
   ),
 );
+
 if (process.env.PI_SCROLL_CONTEXT_KEEP_EVIDENCE === undefined) {
   const removalDeadline = Date.now() + WAIT_DEADLINE_MS;
+
   for (;;) {
     try {
       rmSync(root, { recursive: true, force: true });

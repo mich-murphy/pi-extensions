@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, chmod, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Option, Schema } from "effect";
+import { errnoCode } from "../shared/errno.ts";
 import { redact } from "./redact.ts";
 
 export const FIELD_LIMIT = 2000;
@@ -37,6 +38,7 @@ const recorded = {
   model: Schema.optionalKey(Line),
   piVersion: Schema.optionalKey(Line),
   evidence: Schema.optionalKey(Schema.Literal("pi-path")),
+  pathExisted: Schema.optionalKey(Schema.Boolean),
 };
 
 const Score = Schema.Finite.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 })));
@@ -69,7 +71,6 @@ const VerdictEvent = Schema.Struct({
   fingerprint: Line,
   model: Line,
   harnessPath: Score,
-  pathExisted: Score,
   outsideService: Score,
 });
 
@@ -81,6 +82,15 @@ const SameCauseEvent = Schema.Struct({
   b: Line,
   model: Line,
   sameCause: Score,
+});
+
+const OwnerEvent = Schema.Struct({
+  type: Schema.Literal("owner"),
+  ...stamp,
+  fingerprint: Line,
+  owner: Owner,
+  model: Line,
+  probability: Score,
 });
 
 const ResolveEvent = Schema.Struct({
@@ -103,21 +113,25 @@ const LedgerEvent = Schema.Union([
   SignalEvent,
   VerdictEvent,
   SameCauseEvent,
+  OwnerEvent,
   ResolveEvent,
   ReopenEvent,
 ]);
 
 export type LedgerEvent = typeof LedgerEvent.Type;
+
 export type RecordEvent = Extract<LedgerEvent, { readonly type: "report" | "signal" }>;
-export type VerdictEvent = Extract<LedgerEvent, { readonly type: "verdict" }>;
+
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
 export type EventDraft = DistributiveOmit<LedgerEvent, "id" | "at">;
-export type LedgerRead = { readonly events: readonly LedgerEvent[]; readonly skipped: number };
+
+export type LedgerRead = { readonly events: ReadonlyArray<LedgerEvent>; readonly skipped: number };
+
 export type Clock = { readonly now: () => Date; readonly id: () => string };
 
 const systemClock: Clock = { now: () => new Date(), id: randomUUID };
 const decodeEvent = Schema.decodeUnknownOption(LedgerEvent);
-const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(LedgerEvent));
 
 export function ledgerPath(agentDir: string): string {
   return join(agentDir, "harness-feedback", "ledger.jsonl");
@@ -127,7 +141,11 @@ function clip(text: string): string {
   return text.length > FIELD_LIMIT ? `${text.slice(0, FIELD_LIMIT - 1)}…` : text;
 }
 
-function clean(value: unknown): unknown {
+type FieldValue<Event extends LedgerEvent> = Event extends LedgerEvent ? Event[keyof Event] : never;
+
+type LedgerField = FieldValue<LedgerEvent>;
+
+function clean(value: LedgerField): LedgerField {
   return typeof value === "string" ? clip(redact(value)) : value;
 }
 
@@ -137,47 +155,63 @@ export async function appendEvent(
   clock: Clock = systemClock,
 ): Promise<LedgerEvent> {
   const stamped = { ...draft, id: clock.id(), at: clock.now().toISOString() };
+
   const cleaned = Object.fromEntries(
-    Object.entries(stamped).map(([key, value]) => [key, clean(value)]),
+    Object.entries<LedgerField>(stamped).map(([key, value]) => [key, clean(value)]),
   );
+
   const event = Option.getOrUndefined(decodeEvent(cleaned));
+
   if (event === undefined) {
     throw new TypeError(`Not a valid ${draft.type} event for the feedback ledger.`);
   }
+
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
   await chmod(file, 0o600);
+
   return event;
 }
 
+function parseJson(line: string): Option.Option<unknown> {
+  try {
+    const value: unknown = JSON.parse(line);
+
+    return Option.some(value);
+  } catch {
+    return Option.none();
+  }
+}
+
 export function parseLedger(text: string): LedgerRead {
-  const events: LedgerEvent[] = [];
+  const events: Array<LedgerEvent> = [];
   let skipped = 0;
+
   for (const line of text.split("\n")) {
     if (line.trim() === "") {
       continue;
     }
-    const event = Option.getOrUndefined(decodeLine(line));
+
+    const event = Option.getOrUndefined(Option.flatMap(parseJson(line), decodeEvent));
+
     if (event === undefined) {
       skipped += 1;
     } else {
       events.push(event);
     }
   }
-  return { events, skipped };
-}
 
-function isMissingFile(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
+  return { events, skipped };
 }
 
 export async function readLedger(file: string): Promise<LedgerRead> {
   try {
     return parseLedger(await readFile(file, "utf8"));
   } catch (error) {
-    if (isMissingFile(error)) {
+    if (errnoCode(error) === "ENOENT") {
       return { events: [], skipped: 0 };
     }
+
     throw error;
   }
 }

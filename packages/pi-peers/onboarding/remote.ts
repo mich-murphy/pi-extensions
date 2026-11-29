@@ -1,228 +1,149 @@
 import { isIP } from "node:net";
-import { isAbsolute, join } from "node:path";
-import { createPrivate, regularBytes, privateDirectory } from "./files.js";
-import { credentials, pairAction } from "./pair.js";
-import type { Credentials } from "./pair.js";
+import type { Schema } from "effect";
+import { visibleText } from "../adapter/config.js";
 import type { LocalPlan } from "./plan.js";
-import { Refusal } from "./refusal.js";
-import { decodeRecord, parseJson } from "./schema.js";
+import { isRetiredRemote } from "./schema.js";
+import type { GatewayConfig } from "./schema.js";
+
+export const DEFAULT_PORT = 7443;
+const CAPABILITY = "github.com/mich-murphy/cap/pi-peers";
+
+export type Endpoint = {
+  readonly mode: "connect" | "listen";
+  readonly address: string;
+};
 
 export type RemoteIntent = {
-  kind: "create" | "join" | "existing";
-  peerMachineId: string;
-  endpoint: { mode: "connect" | "listen"; address: string };
-  offerPath?: string;
-  confirmedRootSha256?: string;
-  localMachineId?: string;
-  existing?: {
-    rootCertificate: string;
-    certificate: string;
-    privateKey: string;
-    crl: string;
-    revocationState: string;
-    confirmedRootSha256: string;
-    floorMode: "new" | "existing";
-  };
+  readonly mode: "connect" | "listen";
+  readonly host: string;
+  readonly port: number;
 };
-const MACHINE = /^[a-z][a-z0-9-]{0,31}$/u;
-const ADDRESS = /^(?:\[(?<ipv6>[^\]]+)\]|(?<ipv4>[^:]+)):(?<port>\d+)$/u;
 
-export function machineError(value: string): string | undefined {
-  return MACHINE.test(value)
+const HOST = /^[a-z0-9](?:[a-z0-9-]{0,62})(?:\.[a-z0-9](?:[a-z0-9-]{0,62}))*\.?$/iu;
+
+export function hostError(value: string): string | undefined {
+  const host = value.trim();
+
+  return isIP(host) !== 0 || (host.length <= 253 && HOST.test(host))
     ? undefined
-    : "Use lowercase letters, digits and dashes, starting with a letter (at most 32).";
-}
-export function addressError(value: string): string | undefined {
-  const match = ADDRESS.exec(value);
-  const port = Number(match?.groups?.port);
-  return match !== null &&
-    isIP(match.groups?.ipv6 ?? match.groups?.ipv4 ?? "") !== 0 &&
-    port >= 1 &&
-    port <= 65_535
-    ? undefined
-    : "Use an IP address and port, like 192.168.1.20:7443 or [fe80::1]:7443.";
-}
-export function sha256Error(value: string): string | undefined {
-  return /^[a-f0-9]{64}$/u.test(value)
-    ? undefined
-    : "Use the full SHA256: 64 lowercase hex characters.";
-}
-export function pathError(value: string): string | undefined {
-  return isAbsolute(value) ? undefined : "Use an absolute path, starting with /.";
+    : "Use the other computer's MagicDNS name, like dev-01, or its tailnet IP, like 100.101.102.103.";
 }
 
-export type OfferPreview = { readonly peerMachineId: string; readonly localMachineId: string };
-export async function readOffer(path: string): Promise<OfferPreview | string> {
-  const invalid = pathError(path);
-  if (invalid !== undefined) {
-    return invalid;
-  }
-  let offer: Record<string, unknown>;
-  try {
-    const bytes = await regularBytes(path, true);
-    if (bytes === undefined) {
-      return "No file at that path.";
-    }
-    offer = decodeRecord(parseJson(bytes));
-  } catch {
-    return "That file could not be read as a public offer.";
-  }
-  const { machineId, peerMachineId } = offer;
-  if (
-    typeof machineId !== "string" ||
-    typeof peerMachineId !== "string" ||
-    !MACHINE.test(machineId) ||
-    !MACHINE.test(peerMachineId)
-  ) {
-    return "That offer has invalid machine names.";
-  }
-  return { peerMachineId: machineId, localMachineId: peerMachineId };
+export function portError(value: string): string | undefined {
+  const port = Number(value.trim());
+
+  return /^\d{1,5}$/u.test(value.trim()) && port >= 1 && port <= 65_535
+    ? undefined
+    : "Use a port number from 1 to 65535, like 7443.";
 }
-export function remoteReview(intent: RemoteIntent, directory: string): string {
+
+export function joinAddress(ip: string, port: number): string {
+  return isIP(ip) === 6 ? `[${ip}]:${String(port)}` : `${ip}:${String(port)}`;
+}
+
+export function savedTailscale(plan: LocalPlan | undefined): string | undefined {
+  const remote = plan?.gateway.remote;
+
+  return remote === undefined || isRetiredRemote(remote) ? undefined : remote.tailscale;
+}
+
+export function remoteReview(intent: RemoteIntent, machine: string): Array<string> {
+  const named =
+    intent.host === ""
+      ? "The grant setup shows will say <other computer>; replace it with the other computer's tailnet name."
+      : `Tailscale is asked once, now, which computer ${visibleText(intent.host)} is; the grant setup shows names it.`;
+
+  const where =
+    intent.mode === "listen"
+      ? `Listen on this computer's tailnet IP, port ${String(intent.port)}. ${named}`
+      : `Connect to ${visibleText(intent.host)} on port ${String(intent.port)}; a name is resolved to its tailnet IP once, now. ${named}`;
+
   return [
-    `Remote: ${intent.kind}; one exact peer ${intent.peerMachineId}; ${intent.endpoint.mode} ${intent.endpoint.address}.`,
-    "Remote discover/push grants apply in both directions for the reviewed scope; authorized remote pushes can wake models and incur provider usage.",
-    intent.kind === "create"
-      ? `Pair-specific initiator CA custody: ${join(directory, "issuer")}; runtime credentials: ${join(directory, "pair")}. The gateway never loads the issuer key. Same-account directories are NOT privilege isolation: account/root compromise requires both machines to re-pair with a new root. Optional offline offload is manual.`
-      : "Private leaf keys stay on this machine; exchange public offer/CSR/bundle files only, with independent full SHA256 confirmation. Missing revocation records are never recreated.",
-    "Pair roots last 365 days; leaves 90 days; CRLs 30 days. Explicit renewal/CRL export and import before expiry is required. Root compromise/loss requires re-pair; reset keeps all keys and revocation records.",
-    "Local connected does not mean remote linked. New pairs may remain pending public exchange; no handshake/readiness claim is made from config alone.",
-  ].join("\n");
+    where,
+    "Tailscale identifies the other computer. Your tailnet policy decides what it may do here, with the app capability github.com/mich-murphy/cap/pi-peers; the computer that receives a message enforces it.",
+    `This computer's tailnet name must be ${visibleText(machine)}, the machine name other computers know it by.`,
+    "Authorized remote messages can wake models and incur provider usage. Peer content is untrusted.",
+  ];
 }
-function grantedPlan(plan: LocalPlan, intent: RemoteIntent): LocalPlan {
-  if (intent.peerMachineId === plan.adapter.machineId) {
-    throw new Refusal(
-      "this computer and the peer have the same machine name",
-      "Give one of them a different machine name",
-    );
-  }
-  const grant = {
-    machineId: intent.peerMachineId,
-    scopeId: plan.choices.scopeId,
-    permissions: [...plan.choices.permissions],
+
+function ownPolicies<T extends { readonly machineId: string }>(
+  machine: string,
+  policies: ReadonlyArray<T>,
+): Array<T> {
+  return policies.filter((policy) => policy.machineId === machine);
+}
+
+function localGateway(gateway: GatewayConfig): GatewayConfig {
+  const { remote: _remote, ...rest } = gateway;
+
+  return {
+    ...rest,
+    policies: ownPolicies(gateway.machineId, gateway.policies).map(
+      ({ direction: _direction, ...policy }) => policy,
+    ),
   };
+}
+
+export function unlinkedPlan(plan: LocalPlan): LocalPlan {
   return {
     ...plan,
     adapter: {
       ...plan.adapter,
-      policies: [
-        ...plan.adapter.policies.filter((policy) => policy.machineId !== intent.peerMachineId),
-        ...(grant.permissions.length === 0 ? [] : [grant]),
-      ],
+      policies: ownPolicies(plan.adapter.machineId, plan.adapter.policies),
     },
-    gateway: {
-      ...plan.gateway,
-      policies: [
-        ...plan.gateway.policies.filter((policy) => policy.machineId !== intent.peerMachineId),
-        ...(grant.permissions.length === 0
-          ? []
-          : [
-              { ...grant, direction: "outgoing" as const },
-              { ...grant, direction: "incoming" as const },
-            ]),
-      ],
-    },
+    gateway: localGateway(plan.gateway),
   };
 }
-export function keptPair(
-  plan: LocalPlan,
-  intent: RemoteIntent,
-  remote: LocalPlan["gateway"]["remote"],
-): LocalPlan {
-  const granted = grantedPlan(plan, intent);
-  return remote === undefined ? granted : { ...granted, gateway: { ...granted.gateway, remote } };
+
+export function keptLink(plan: LocalPlan, saved: LocalPlan): LocalPlan {
+  const remote = saved.gateway.remote;
+  const base = unlinkedPlan(plan);
+
+  return remote === undefined ? base : { ...base, gateway: { ...base.gateway, remote } };
 }
-export function configured(
-  plan: LocalPlan,
-  intent: RemoteIntent,
-  material: Credentials,
-): LocalPlan {
-  if (
-    material.machineId !== plan.adapter.machineId ||
-    material.peerMachineId !== intent.peerMachineId
-  ) {
-    throw new Refusal(
-      "the certificate files name a different machine",
-      "Check the certificate files, then try again",
-    );
-  }
-  const granted = grantedPlan(plan, intent);
+
+export function linkedPlan(plan: LocalPlan, endpoint: Endpoint, tailscale?: string): LocalPlan {
+  const base = unlinkedPlan(plan);
+
   return {
-    ...granted,
+    ...base,
     gateway: {
-      ...granted.gateway,
-      remote: {
-        machineId: material.peerMachineId,
-        endpoint: intent.endpoint,
-        rootCertificates: material.rootCertificates,
-        certificateChain: material.certificateChain,
-        issuerCertificates: material.issuerCertificates,
-        privateKey: material.privateKey,
-        crls: material.crls,
-        revocationState: material.revocationState,
-      },
+      ...base.gateway,
+      remote:
+        tailscale === undefined
+          ? { endpoint: { ...endpoint } }
+          : { endpoint: { ...endpoint }, tailscale },
     },
   };
 }
-export async function prepareRemote(
-  executable: string,
-  directory: string,
+
+export function savedLink(
   plan: LocalPlan,
-  intent: RemoteIntent,
-): Promise<LocalPlan> {
-  await privateDirectory(directory);
-  const runtimeDir = join(directory, "pair");
-  let material: Credentials | undefined;
-  let output: Record<string, unknown> = {};
-  if (intent.kind === "create") {
-    output = await pairAction(executable, directory, "create", {
-      issuerDir: join(directory, "issuer"),
-      runtimeDir,
-      machineId: plan.adapter.machineId,
-      peerMachineId: intent.peerMachineId,
-    });
-    material = credentials(output.credentials);
-  } else if (intent.kind === "existing") {
-    output = await pairAction(executable, directory, "import-existing", {
-      ...intent.existing,
-      runtimeDir,
-      machineId: plan.adapter.machineId,
-      peerMachineId: intent.peerMachineId,
-    });
-    material = credentials(output);
-  } else if (intent.kind === "join") {
-    output = await pairAction(executable, directory, "join", {
-      runtimeDir,
-      offerPath: intent.offerPath,
-      confirmedRootSha256: intent.confirmedRootSha256,
-    });
-  }
-  const inspection = await pairAction(executable, directory, "inspect", {
-    runtimeDir,
-  });
-  await createPrivate(
-    join(directory, "pairing.json"),
-    JSON.stringify({
-      version: 1,
-      intent,
-      runtimeDir,
-      issuerDir: join(directory, "issuer"),
-      output,
-      inspection,
-    }),
-  );
-  return material === undefined
-    ? grantedPlan(
-        {
-          ...plan,
-          gateway: {
-            machineId: plan.gateway.machineId,
-            socketPath: plan.gateway.socketPath,
-            scopeIds: plan.gateway.scopeIds,
-            policies: plan.gateway.policies,
-          },
-        },
-        intent,
-      )
-    : configured(plan, intent, material);
+): { readonly endpoint: Endpoint; readonly retired: boolean } | undefined {
+  const remote = plan.gateway.remote;
+
+  return remote === undefined
+    ? undefined
+    : { endpoint: remote.endpoint, retired: isRetiredRemote(remote) };
+}
+
+export function endpointText(endpoint: Endpoint): string {
+  return endpoint.mode === "listen"
+    ? `listening on ${visibleText(endpoint.address)}`
+    : `connecting to ${visibleText(endpoint.address)}`;
+}
+
+export const OTHER_COMPUTER = "<other computer>";
+
+export function grantInto(
+  self: string,
+  other: string,
+  scope: string,
+  listenPort: number | undefined,
+): Schema.Json {
+  const app = { [CAPABILITY]: [{ scopes: [scope], allow: ["discover", "push"] }] };
+
+  return listenPort === undefined
+    ? { src: [other], dst: [self], app }
+    : { src: [other], dst: [self], ip: [`tcp:${String(listenPort)}`], app };
 }

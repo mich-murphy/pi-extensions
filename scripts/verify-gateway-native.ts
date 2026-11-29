@@ -1,26 +1,32 @@
 import { spawn } from "node:child_process";
 import type { BigIntStats } from "node:fs";
-import * as fs from "node:fs/promises";
+import { lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { acquireGateway } from "../packages/pi-peers/onboarding/acquire.js";
 import {
   MAX_BINARY,
   gatewayReleaseTag,
-  jsonObject,
   sha256,
   verifyManifest,
 } from "../packages/pi-peers/onboarding/artifact.js";
 import {
-  GATEWAY_MANAGED_CAPABILITY,
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
-  GATEWAY_WIRE_VERSION,
   gatewayCatalog,
   gatewayTarget,
-  wireMismatch,
 } from "../packages/pi-peers/onboarding/catalog.js";
 import type { GatewayReleasePin } from "../packages/pi-peers/onboarding/catalog.js";
-import { createRecord, currentUid, readRegular, requireAbsent } from "./verify-gateway-nix-io.js";
+import {
+  createRecord,
+  currentUid,
+  describeFailure,
+  isPrivateDirectory,
+  parseRecordJson,
+  privateProfile,
+  readRegular,
+  requireAbsent,
+  verifyGatewayVersion,
+} from "./verify-gateway-nix-io.js";
 import type { RecordWriter } from "./verify-gateway-nix-io.js";
 
 const ROOT_PREFIX = "gateway-public-native-";
@@ -29,45 +35,20 @@ const ACQUISITION_MS = 120_000;
 const PROBE_MS = 10_000;
 const CLOSE_GRACE_MS = 5000;
 const MAX_JSON = 65_536;
-const REQUIRED_CAPABILITIES = [GATEWAY_MANAGED_CAPABILITY, ...GATEWAY_REMOTE_SETUP_CAPABILITIES];
 
 type Root = { root: string; dev: bigint; ino: bigint; uid: number };
-
-function isPrivateDirectory(stat: BigIntStats, uid: number): boolean {
-  return stat.isDirectory() && stat.uid === BigInt(uid) && (stat.mode & 0o077n) === 0n;
-}
-
-function causeChain(error: unknown): unknown[] {
-  const chain: unknown[] = [];
-  let item: unknown = error;
-  while (item !== undefined && chain.length < 8) {
-    chain.push(item);
-    item = item instanceof Error ? item.cause : undefined;
-  }
-  return chain;
-}
-
-function messageOf(item: unknown): string {
-  return item instanceof Error ? item.message : (JSON.stringify(item) ?? typeof item);
-}
-
-function describe(error: unknown): string {
-  return causeChain(error)
-    .map((item) => messageOf(item))
-    .join("\n  caused by: ")
-    .replaceAll(/\b(?:gh[opsur]|github_pat)_[A-Za-z0-9_]+/gu, "[redacted]")
-    .slice(0, 8000);
-}
 
 function requirePin(target: string): GatewayReleasePin {
   if (gatewayTarget() !== target) {
     throw new Error(`Host target ${gatewayTarget()} does not match matrix target ${target}`);
   }
+
   if (gatewayCatalog.native === null) {
     throw new Error(
       "Default catalog has no native pin: public native acquisition cannot be verified until the release is published and pinned",
     );
   }
+
   return gatewayCatalog.native;
 }
 
@@ -75,36 +56,29 @@ async function createRoot(runnerTemp: string): Promise<Root> {
   if (!path.isAbsolute(runnerTemp)) {
     throw new Error("--runner-temp must be absolute");
   }
-  const root = await fs.mkdtemp(path.join(await fs.realpath(runnerTemp), ROOT_PREFIX));
+
+  const root = await mkdtemp(path.join(await realpath(runnerTemp), ROOT_PREFIX));
+
   try {
-    const stat = await fs.lstat(root, { bigint: true });
+    const stat = await lstat(root, { bigint: true });
+
     if (!isPrivateDirectory(stat, currentUid())) {
       throw new Error("not a private directory");
     }
+
     return { root, dev: stat.dev, ino: stat.ino, uid: currentUid() };
   } catch (error) {
     throw new Error(`Fresh root ${root} not confirmed private; retained`, { cause: error });
   }
 }
 
-async function privateProfile(root: string) {
-  const dirs = {
-    home: path.join(root, "home"),
-    tmp: path.join(root, "tmp"),
-    installRoot: path.join(root, "install"),
-  };
-  await Promise.all(Object.values(dirs).map(async (dir) => fs.mkdir(dir, { mode: 0o700 })));
-  process.env.HOME = dirs.home;
-  process.env.TMPDIR = dirs.tmp;
-  return dirs;
-}
-
 async function requireOwnedExecutable(
   executable: string,
   installRoot: string,
-  ownedPaths: string[],
+  ownedPaths: Array<string>,
 ) {
-  const canonical = (await fs.realpath(executable)) === executable;
+  const canonical = (await realpath(executable)) === executable;
+
   if (!canonical || !inInstallLayout(executable, installRoot, ownedPaths)) {
     throw new Error(
       `Acquired executable ${executable} is not canonical inside the owned install root`,
@@ -112,8 +86,13 @@ async function requireOwnedExecutable(
   }
 }
 
-function inInstallLayout(executable: string, installRoot: string, ownedPaths: string[]): boolean {
+function inInstallLayout(
+  executable: string,
+  installRoot: string,
+  ownedPaths: Array<string>,
+): boolean {
   const inside = (file: string) => path.dirname(file) === installRoot;
+
   return (
     path.basename(executable) === "pi-gateway" &&
     inside(path.dirname(executable)) &&
@@ -124,16 +103,20 @@ function inInstallLayout(executable: string, installRoot: string, ownedPaths: st
 
 async function verifyInstalled(executable: string, pin: GatewayReleasePin, target: string) {
   const binary = await readRegular(executable, MAX_BINARY, "owned");
+
   const manifest = await readRegular(
     path.join(path.dirname(executable), "manifest.json"),
     MAX_JSON,
     "owned",
   );
+
   const { record } = verifyManifest(manifest.bytes, pin, target);
   const binarySha256 = sha256(binary.bytes);
+
   if (binarySha256 !== record.binarySha256 || binary.bytes.length !== record.binarySize) {
     throw new Error("Acquired binary differs from the pinned manifest record");
   }
+
   return {
     binarySha256,
     binarySize: binary.bytes.length,
@@ -147,10 +130,12 @@ async function probeVersion(executable: string, home: string, tmp: string): Prom
       env: { HOME: home, TMPDIR: tmp, PATH: "/usr/bin:/bin", LANG: "C.UTF-8" },
       stdio: ["ignore", "pipe", "ignore"],
     });
-    const chunks: Buffer[] = [];
+
+    const chunks: Array<Buffer> = [];
     let size = 0;
     let failure: Error | undefined;
     let abandon: NodeJS.Timeout | undefined;
+
     const stop = (error: Error) => {
       failure ??= error;
       child.kill("SIGKILL");
@@ -160,11 +145,14 @@ async function probeVersion(executable: string, home: string, tmp: string): Prom
         reject(new Error("Version probe child did not close after SIGKILL; root retained"));
       }, CLOSE_GRACE_MS);
     };
+
     const deadline = setTimeout(() => {
       stop(new Error("Version probe timed out"));
     }, PROBE_MS);
+
     child.stdout.on("data", (chunk: Buffer) => {
       size += chunk.length;
+
       if (size > MAX_JSON) {
         stop(new Error("Version output exceeds bound"));
       } else {
@@ -182,6 +170,7 @@ async function probeVersion(executable: string, home: string, tmp: string): Prom
     child.on("close", (code) => {
       clearTimeout(deadline);
       clearTimeout(abandon);
+
       if (failure !== undefined || code !== 0) {
         reject(failure ?? new Error(`Version probe exited with ${String(code)}`));
       } else {
@@ -191,39 +180,9 @@ async function probeVersion(executable: string, home: string, tmp: string): Prom
   });
 }
 
-function isPinnedGateway(version: Record<string, unknown>, expected: string): boolean {
-  return version.name === "pi-gateway" && version.version === expected;
-}
+async function requireEmpty(...dirs: Array<string>): Promise<void> {
+  const entries = await Promise.all(dirs.map(async (dir) => readdir(dir)));
 
-function speaksWire(wireVersions: unknown): boolean {
-  return Array.isArray(wireVersions) && wireVersions.includes(GATEWAY_WIRE_VERSION);
-}
-
-function isAbiCompatible({ wireVersions, capabilities }: Record<string, unknown>): boolean {
-  return (
-    speaksWire(wireVersions) &&
-    Array.isArray(capabilities) &&
-    REQUIRED_CAPABILITIES.every((capability) => capabilities.includes(capability))
-  );
-}
-
-function requireWire(version: Record<string, unknown>, expected: string): void {
-  if (isPinnedGateway(version, expected) && !speaksWire(version.wireVersions)) {
-    throw new Error(wireMismatch("Public native", expected, version.wireVersions));
-  }
-}
-
-function verifyVersion(version: Record<string, unknown>, expected: string) {
-  const { name, wireVersions, capabilities } = version;
-  requireWire(version, expected);
-  if (!isPinnedGateway(version, expected) || !isAbiCompatible(version)) {
-    throw new Error("Public native gateway ABI/capability mismatch");
-  }
-  return { name, version: version.version, wireVersions, capabilities };
-}
-
-async function requireEmpty(...dirs: string[]): Promise<void> {
-  const entries = await Promise.all(dirs.map(async (dir) => fs.readdir(dir)));
   if (entries.some((list) => list.length > 0)) {
     throw new Error("Private HOME or TMPDIR was modified");
   }
@@ -238,13 +197,16 @@ function isSameRootDirectory(stat: BigIntStats, owned: Root): boolean {
 }
 
 async function removeRoot(owned: Root, runnerTemp: string): Promise<{ removed: string }> {
-  const stat = await fs.lstat(owned.root, { bigint: true });
-  const parent = await fs.realpath(runnerTemp);
+  const stat = await lstat(owned.root, { bigint: true });
+  const parent = await realpath(runnerTemp);
+
   if (!isRootPathIn(owned.root, parent) || !isSameRootDirectory(stat, owned)) {
     throw new Error(`Root ${owned.root} identity, ownership or mode changed; retained`);
   }
-  await fs.rm(owned.root, { recursive: true });
+
+  await rm(owned.root, { recursive: true });
   await requireAbsent(owned.root);
+
   return { removed: owned.root };
 }
 
@@ -261,10 +223,13 @@ async function verifyInRoot(
     target,
     root: owned.root,
   };
+
   let cleanup: "retained" | "cleanup unconfirmed" | "removed" = "retained";
+
   try {
     await writer.write({ ...base, status: "acquiring" });
     const { home, tmp, installRoot } = await privateProfile(owned.root);
+
     const result = await acquireGateway(
       {
         approved: true,
@@ -277,13 +242,18 @@ async function verifyInRoot(
       },
       { onProgress: (message) => process.stderr.write(`${message}\n`) },
     );
+
     await requireOwnedExecutable(result.executable, installRoot, result.ownedPaths);
     const installed = await verifyInstalled(result.executable, pin, target);
-    const version = verifyVersion(
-      jsonObject(JSON.parse(await probeVersion(result.executable, home, tmp))),
+
+    const version = verifyGatewayVersion(
+      parseRecordJson(await probeVersion(result.executable, home, tmp)),
       pin.version,
+      "Public native",
     );
+
     await requireEmpty(home, tmp);
+
     const verified = {
       ...base,
       status: "verified",
@@ -291,12 +261,14 @@ async function verifyInRoot(
       ...installed,
       gatewayVersion: version,
     };
+
     await writer.write(verified);
     cleanup = "cleanup unconfirmed";
     const removed = await removeRoot(owned, runnerTemp);
     cleanup = "removed";
     const done = { ...verified, status: "cleaned", cleanup: removed };
     await writer.write(done);
+
     return done;
   } catch (error) {
     const failure = new Error(`Root ${owned.root}: ${cleanup}`, { cause: error });
@@ -306,26 +278,44 @@ async function verifyInRoot(
   }
 }
 
-async function recordFailure(writer: RecordWriter, base: object, error: unknown): Promise<void> {
+type FailureRecord = GatewayReleasePin & {
+  target: string;
+  retained: string | null;
+  root?: string;
+  source?: string;
+  rootState?: string;
+};
+
+async function recordFailure(
+  writer: RecordWriter,
+  base: FailureRecord,
+  cause: unknown,
+): Promise<void> {
+  const error = describeFailure(cause, false);
+
   try {
-    await writer.write({ ...base, status: "failed", error: describe(error) });
+    await writer.write({ ...base, status: "failed", error });
   } catch (recordError) {
-    const message = `${describe(error)}\n  failure record not written`;
-    throw new AggregateError([error, recordError], message, { cause: recordError });
+    throw new AggregateError([cause, recordError], `${error}\n  failure record not written`, {
+      cause: recordError,
+    });
   }
 }
 
 async function main(target: string, runnerTemp: string, out: string) {
   const pin = requirePin(target);
   const writer = await createRecord(out);
+
   try {
     let owned: Root;
+
     try {
       owned = await createRoot(runnerTemp);
     } catch (error) {
       await recordFailure(writer, { ...pin, target, retained: "see error" }, error);
       throw error;
     }
+
     return await verifyInRoot(owned, writer, pin, target, runnerTemp);
   } finally {
     await writer.close();
@@ -342,6 +332,7 @@ const { values } = parseArgs({
 
 try {
   const { target, "runner-temp": runnerTemp, out } = values;
+
   if (
     target === undefined ||
     target === "" ||
@@ -352,9 +343,10 @@ try {
   ) {
     throw new Error("Usage: --target T --runner-temp DIR --out RECORD");
   }
+
   const result = await main(target, runnerTemp, path.resolve(out));
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 } catch (error) {
-  process.stderr.write(`verify-gateway-native: ${describe(error)}\n`);
+  process.stderr.write(`verify-gateway-native: ${describeFailure(error, false)}\n`);
   process.exitCode = 1;
 }

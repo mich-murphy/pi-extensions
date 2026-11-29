@@ -34,30 +34,31 @@ export class ResourcePolicy {
 
   override(path: ResourcePath, origin?: ToggleResource["origin"]): ToggleValue | undefined {
     const location = this.location(path, origin);
+
     return location === undefined
       ? this.overrides.files.get(path)
       : this.overrides.repositories.get(location.repository)?.get(location.path);
-  }
-
-  sameResource(left: string, right: ResourcePath, origin: ToggleResource["origin"]): boolean {
-    const a = this.location(left, origin);
-    const b = this.location(right, origin);
-    return a !== undefined && b !== undefined
-      ? a.repository === b.repository && a.path === b.path
-      : left === right;
   }
 
   repositoryWide(resource: Pick<ToggleResource, "id" | "origin">): boolean {
     return this.location(resource.id, resource.origin) !== undefined;
   }
 
+  locationKey(path: string): string | undefined {
+    const location = this.location(path);
+
+    return location === undefined ? undefined : `${location.repository}\0${location.path}`;
+  }
+
   private location(path: string, origin?: ToggleResource["origin"]) {
-    if (origin === "global" || isGlobalResourcePath(path)) {
+    if (origin === "global") {
       return undefined;
     }
+
     if (!this.locations.has(path)) {
-      this.locations.set(path, this.locator.locate(path));
+      this.locations.set(path, isGlobalResourcePath(path) ? undefined : this.locator.locate(path));
     }
+
     return this.locations.get(path);
   }
 
@@ -88,19 +89,23 @@ export function defaultToggleValue(resource: Pick<ToggleResource, "kind" | "orig
 export function toggleResources(
   options: BuildSystemPromptOptions,
   contributedSkills: ReadonlySet<ResourcePath>,
-): readonly ToggleResource[] {
+): ReadonlyArray<ToggleResource> {
   const cwd = resourcePathId(options.cwd, options.cwd);
   const agentDirectory = resourcePathId(getAgentDir(), cwd);
   const globalSkillRoots = [join(agentDirectory, "skills"), join(homedir(), ".agents", "skills")];
 
   const locator = new RepositoryLocator();
+
   const instructions = (options.contextFiles ?? []).flatMap<ToggleResource>((file) => {
     const id = resourcePathId(file.path, cwd);
     const origin = instructionOrigin({ parent: dirname(id), agentDirectory, cwd });
+
     if (!origin) {
       return [];
     }
+
     const location = origin === "project" ? locator.locate(id) : undefined;
+
     return [
       {
         id,
@@ -112,18 +117,22 @@ export function toggleResources(
       },
     ];
   });
+
   const skills = (options.skills ?? [])
     .flatMap<ToggleResource>((skill) => {
       const id = resourcePathId(skill.filePath, cwd);
+
       const origin = skillOrigin({
         sourceInfo: skill.sourceInfo,
         id,
         globalSkillRoots,
         contributedSkills,
       });
+
       if (!origin) {
         return [];
       }
+
       return [
         {
           id,
@@ -140,12 +149,15 @@ export function toggleResources(
     );
 
   const unique = new Map<ResourcePath, ToggleResource>();
+
   for (const resource of [...instructions, ...skills]) {
     if (!unique.has(resource.id)) {
       unique.set(resource.id, resource);
     }
   }
+
   const resources = [...unique.values()];
+
   return (["global", "project"] as const).flatMap((origin) =>
     resources.filter((resource) => resource.origin === origin),
   );
@@ -163,6 +175,7 @@ function instructionOrigin({
   if (parent === agentDirectory) {
     return "global";
   }
+
   return pathIsInsideOrEqual(cwd, parent) ? "project" : undefined;
 }
 
@@ -174,25 +187,30 @@ function skillOrigin({
 }: {
   readonly sourceInfo: Readonly<SourceInfo>;
   readonly id: ResourcePath;
-  readonly globalSkillRoots: readonly string[];
+  readonly globalSkillRoots: ReadonlyArray<string>;
   readonly contributedSkills: ReadonlySet<ResourcePath>;
 }): ToggleResource["origin"] | undefined {
   if (sourceInfo.origin !== "top-level") {
     return undefined;
   }
+
   switch (sourceInfo.scope) {
     case "user": {
       return globalSkillRoots.some((root) => pathIsInsideOrEqual(id, root)) ? "global" : undefined;
     }
+
     case "project": {
       return "project";
     }
+
     case "temporary": {
       return contributedSkills.has(id) ? "project" : undefined;
     }
+
     default: {
       const _exhaustive: never = sourceInfo.scope;
       void _exhaustive;
+
       return undefined;
     }
   }

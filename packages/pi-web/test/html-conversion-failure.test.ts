@@ -1,7 +1,7 @@
-import { Result } from "effect";
+import { Result, Schema } from "effect";
 import TurndownService from "turndown";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
-import * as Html from "../html";
+import { htmlToMarkdown } from "../html";
 import { convertGuarded, HtmlConversionFailed } from "../html-conversion";
 
 const OVERFLOW = new RangeError("Maximum call stack size exceeded");
@@ -9,15 +9,6 @@ const OVERFLOW = new RangeError("Maximum call stack size exceeded");
 describe("a library stack overflow", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  test("is HtmlConversionFailed carrying the RangeError", () => {
-    const converted = convertGuarded(() => {
-      throw OVERFLOW;
-    });
-    assert(Result.isFailure(converted));
-    assert(converted.failure instanceof HtmlConversionFailed);
-    expect(converted.failure.cause).toBe(OVERFLOW);
   });
 
   test("any other exception propagates unchanged", () => {
@@ -33,9 +24,9 @@ describe("a library stack overflow", () => {
     vi.spyOn(TurndownService.prototype, "turndown").mockImplementation(() => {
       throw OVERFLOW;
     });
-    const converted = Html.htmlToMarkdown("<p>hello</p>", "https://example.com");
+    const converted = htmlToMarkdown("<p>hello</p>", "https://example.com");
     assert(Result.isFailure(converted));
-    assert(converted.failure instanceof HtmlConversionFailed);
+    assert(Schema.is(HtmlConversionFailed)(converted.failure));
     expect(converted.failure.cause).toBe(OVERFLOW);
   });
 });

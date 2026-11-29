@@ -16,10 +16,11 @@ export function gatewayBinary(): string {
       `No debug gateway at ${binary}: build it with \`cargo build --locked\` in packages/pi-peers/gateway.`,
     );
   }
+
   return binary;
 }
 
-if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
+if (resolve(process.argv[1] ?? "") === import.meta.filename) {
   try {
     buildEvenWhenCargoRestoredAnOldBinary();
     gatewayBinary();

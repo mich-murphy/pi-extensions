@@ -1,6 +1,7 @@
-import { Effect, Result } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { Value } from "typebox/value";
 import { assert, describe, expect, test } from "vitest";
+import { FetchPageBody } from "../fetch-page";
 import { HttpStatusRejected } from "../network";
 import type { PublicWebError, PublicWebResponse } from "../network";
 import type { FetchProvider, SearchProvider } from "../provider-types";
@@ -29,7 +30,7 @@ const SETTINGS = settingsFrom({ EXA_API_KEY: SECRET });
 
 function fetchTool(
   outcome: Result.Result<PublicWebResponse, PublicWebError>,
-  fetchProviders: readonly FetchProvider[] = [],
+  fetchProviders: ReadonlyArray<FetchProvider> = [],
 ) {
   return createWebFetchTool({
     settings: SETTINGS,
@@ -59,6 +60,7 @@ function searchTool(snippet: string) {
         },
       ]),
   };
+
   return createWebSearchTool({
     settings: SETTINGS,
     redactText: redactorFor(SECRET),
@@ -70,12 +72,9 @@ function jsonBody(bytes: number): string {
   return `{"data":"${"x".repeat(bytes - 11)}"}`;
 }
 
-function textPage(structured: unknown): { content: string; truncated: boolean } {
-  assert(typeof structured === "object" && structured !== null);
-  assert("content" in structured && typeof structured.content === "string");
-  assert("truncated" in structured && typeof structured.truncated === "boolean");
-  return { content: structured.content, truncated: structured.truncated };
-}
+const textPage = Schema.decodeUnknownSync(
+  Schema.Struct({ content: Schema.String, truncated: Schema.Boolean }),
+);
 
 function plainResponse(body: string, url = "https://example.com/page"): PublicWebResponse {
   return { ...textWebResponse(body, "text/plain"), finalUrl: publicUrl(url) };
@@ -113,12 +112,13 @@ describe("webfetch structuredContent", () => {
               contentType: "image/png",
               bytes: 4,
             },
-            body: { _tag: "Image", data: Buffer.from([1, 2, 3, 4]) },
+            body: FetchPageBody.Image({ data: Buffer.from([1, 2, 3, 4]) }),
           },
           { store: liveToolOutputStore(), secrets: [] },
         ),
       ),
     );
+
     assert(Result.isSuccess(projected));
 
     const { structuredContent } = projected.success;
@@ -135,6 +135,7 @@ describe("webfetch structuredContent", () => {
       name: "exa",
       fetchMarkdown: () => Effect.succeed("# Rescued content"),
     };
+
     const result = await fetchTool(
       Result.fail(new HttpStatusRejected({ status: 403, statusText: "Forbidden" })),
       [provider],
@@ -153,6 +154,7 @@ describe("webfetch structuredContent", () => {
 
   test("a single-line body over the model limit keeps its full content and a spill path", async () => {
     const body = jsonBody(200_000);
+
     const result = await fetchTool(Result.succeed(plainResponse(body))).execute("t", {
       url: "https://example.com/page",
     });
@@ -168,6 +170,7 @@ describe("webfetch structuredContent", () => {
 
   test("a body over 1 MiB is cut at 1 MiB and flagged truncated", async () => {
     const body = jsonBody(STRUCTURED_OUTPUT_MAX_BYTES + 1000);
+
     const result = await fetchTool(Result.succeed(plainResponse(body))).execute("t", {
       url: "https://example.com/page",
     });
@@ -181,6 +184,7 @@ describe("webfetch structuredContent", () => {
 
   test("never splits a multibyte character at the limit", async () => {
     const body = `x${"é".repeat(STRUCTURED_OUTPUT_MAX_BYTES)}`;
+
     const result = await fetchTool(Result.succeed(plainResponse(body))).execute("t", {
       url: "https://example.com/page",
     });
@@ -204,19 +208,6 @@ describe("webfetch structuredContent", () => {
       content: "token=[redacted] end",
     });
   });
-
-  test("redacts secrets in rescued content and the requested URL", async () => {
-    const provider: FetchProvider = {
-      name: "exa",
-      fetchMarkdown: () => Effect.succeed(`leaked ${SECRET}`),
-    };
-    const result = await fetchTool(
-      Result.fail(new HttpStatusRejected({ status: 403, statusText: "Forbidden" })),
-      [provider],
-    ).execute("t", { url: `https://blocked.example/?k=${SECRET}` });
-
-    expect(JSON.stringify(result.structuredContent)).not.toContain(SECRET);
-  });
 });
 
 function oversized(body: string): PublicWebResponse {
@@ -235,6 +226,7 @@ describe("webfetch oversized page", () => {
     const result = await fetchTool(Result.succeed(oversized(""))).execute("t", {
       url: "https://example.com/page",
     });
+
     expect(textOf(result).startsWith(`${NOTICE}\n\n`)).toBe(true);
     expect(result.details.truncated).toBe(true);
     expect(result.details.responseTruncated).toBe(true);
@@ -250,9 +242,11 @@ describe("webfetch oversized page", () => {
 
   test("a single-line oversized page keeps its start between the notice and the line-1 notice", async () => {
     const line = "abcdefgh".repeat(131_072);
+
     const result = await fetchTool(
       Result.succeed({ ...plainResponse(line), responseTruncated: true }),
     ).execute("t", { url: "https://example.com/page" });
+
     const text = textOf(result);
     expect(text.startsWith(`${NOTICE}\n\n`)).toBe(true);
     expect(text.slice(NOTICE.length + 2).startsWith("abcdefgh")).toBe(true);
@@ -270,6 +264,7 @@ describe("webfetch oversized page", () => {
     const result = await fetchTool(Result.succeed(plainResponse("hello"))).execute("t", {
       url: "https://example.com/page",
     });
+
     expect(result.structuredContent).not.toHaveProperty("response_truncated");
     expect(result.structuredContent).not.toHaveProperty("download_limit_bytes");
     expect(result.details.downloadLimitBytes).toBeUndefined();
@@ -284,6 +279,7 @@ describe("webfetch oversized page", () => {
         responseTruncated: true,
       }),
     ).execute("t", { url: "https://example.com/page" });
+
     expect(JSON.stringify(result)).not.toContain(SECRET);
   });
 });
@@ -307,12 +303,5 @@ describe("websearch structuredContent", () => {
         },
       ],
     });
-  });
-
-  test("redacts secrets in snippets and the query", async () => {
-    const result = await searchTool(`key ${SECRET}`).execute("t", { query: `find ${SECRET}` });
-
-    expect(JSON.stringify(result.structuredContent)).not.toContain(SECRET);
-    expect(result.structuredContent).toMatchObject({ query: "find [redacted]" });
   });
 });

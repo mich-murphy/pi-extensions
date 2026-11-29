@@ -1,11 +1,17 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { appendEvent, FIELD_LIMIT, ledgerPath, parseLedger, readLedger } from "../ledger.ts";
 import type { EventDraft } from "../ledger.ts";
+import { deriveGroups } from "../queue.ts";
 import { REDACTED } from "../redact.ts";
 import { fakeClock, signal } from "./events.ts";
+
+const CLASSIFIER_LEDGER = fileURLToPath(
+  new URL("fixtures/classifier-ledger.jsonl", import.meta.url),
+);
 
 const draft: EventDraft = {
   type: "signal",
@@ -52,11 +58,13 @@ describe("ledger", () => {
 
   test("redacts and clips text before writing", async () => {
     const secret = `sk-ant-${"a".repeat(32)}`;
+
     const event = await appendEvent(
       file,
       { ...draft, error: `${secret} ${"x".repeat(FIELD_LIMIT * 2)}` },
       fakeClock(),
     );
+
     const written = readFileSync(file, "utf8");
     expect(written).not.toContain(secret);
     expect(written).toContain(REDACTED);
@@ -83,10 +91,68 @@ describe("ledger", () => {
 
   test("skips lines it cannot read and counts them", () => {
     const good = signal({ n: 1, session: "s" });
+
     const text = ["{not json", JSON.stringify(good), "", JSON.stringify({ type: "other" })].join(
       "\n",
     );
+
     expect(parseLedger(text)).toStrictEqual({ events: [good], skipped: 2 });
+  });
+
+  test("reads a verdict written with the old path-existed score", () => {
+    const old = {
+      type: "verdict",
+      id: "00000000-0000-4000-8000-000000000001",
+      at: "2026-11-25T00:00:00.000Z",
+      fingerprint: "bash: ls",
+      model: "typesafe/jev-1.14.0",
+      harnessPath: 0.9,
+      pathExisted: 0.9,
+      outsideService: 0.02,
+    };
+
+    expect(parseLedger(JSON.stringify(old))).toStrictEqual({
+      events: [
+        {
+          type: "verdict",
+          id: old.id,
+          at: old.at,
+          fingerprint: old.fingerprint,
+          model: old.model,
+          harnessPath: 0.9,
+          outsideService: 0.02,
+        },
+      ],
+      skipped: 0,
+    });
+  });
+
+  test("reads older classifier events without skipping them, and the queue ignores them", async () => {
+    const { events, skipped } = await readLedger(CLASSIFIER_LEDGER);
+    expect(skipped).toBe(0);
+    expect(events.map((event) => event.type)).toStrictEqual([
+      "signal",
+      "verdict",
+      "signal",
+      "signal",
+      "same_cause",
+      "report",
+      "owner",
+    ]);
+    expect(
+      deriveGroups(events).map((group) => [group.owner, group.fingerprint, group.excluded]),
+    ).toStrictEqual([
+      ["unattributed", "the search tool/tool_error", 0],
+      ["pi-claude", "read: other", 0],
+      ["pi-claude", "read: ENOENT", 0],
+      ["pi-web", "webfetch: Request failed (<n> Not Found).", 1],
+    ]);
+  });
+
+  test("skips JSON lines that are not ledger events", () => {
+    const good = signal({ n: 1, session: "s" });
+    const text = ["null", "[1]", '"text"', "{}", JSON.stringify(good)].join("\n");
+    expect(parseLedger(text)).toStrictEqual({ events: [good], skipped: 4 });
   });
 
   test("keeps line and paragraph separators inside strings", async () => {

@@ -1,19 +1,24 @@
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Option, Schema } from "effect";
 
 export type FakeClaudeBehaviour = {
   readonly version: string;
   readonly usage?: unknown;
-  readonly turn?: readonly unknown[];
+  readonly turn?: ReadonlyArray<unknown>;
 };
 
 export type FakeClaude = {
   readonly path: string;
   readonly directory: string;
-  readonly spawnedWith: () => readonly (readonly string[])[];
-  readonly controlRequests: () => readonly unknown[];
+  readonly spawnedWith: () => ReadonlyArray<ReadonlyArray<string>>;
+  readonly controlRequests: () => ReadonlyArray<Schema.JsonObject>;
 };
+
+const readControlLine = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ request: Schema.JsonObject })),
+);
 
 const SCRIPT = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -67,6 +72,7 @@ export function installFakeClaude(behaviour: FakeClaudeBehaviour): FakeClaude {
   writeFileSync(join(directory, "behaviour.json"), JSON.stringify(behaviour));
   writeFileSync(path, SCRIPT);
   chmodSync(path, 0o755);
+
   return {
     path,
     directory,
@@ -75,24 +81,25 @@ export function installFakeClaude(behaviour: FakeClaudeBehaviour): FakeClaude {
         return readFileSync(join(directory, "stdin.jsonl"), "utf8")
           .split("\n")
           .filter(Boolean)
-          .map((line): unknown => JSON.parse(line))
-          .flatMap((message) =>
-            typeof message === "object" && message !== null && "request" in message
-              ? [message.request]
-              : [],
-          );
+          .flatMap((line) => {
+            const message = readControlLine(line);
+
+            return Option.isSome(message) ? [message.value.request] : [];
+          });
       } catch {
         return [];
       }
     },
     spawnedWith: () => {
       const log = join(directory, "spawned.jsonl");
+
       try {
         return readFileSync(log, "utf8")
           .split("\n")
           .filter(Boolean)
-          .map((line): readonly string[] => {
+          .map((line): ReadonlyArray<string> => {
             const args: unknown = JSON.parse(line);
+
             return Array.isArray(args) ? args.map(String) : [];
           });
       } catch {

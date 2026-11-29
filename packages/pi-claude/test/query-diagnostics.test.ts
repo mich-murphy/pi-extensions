@@ -1,20 +1,26 @@
+import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import type { ModelUsage } from "../sdk/messages";
 import { queryDiagnostics } from "../sdk/query-diagnostics";
 
 function diagnostic(modelUsage: ModelUsage, apiError?: string) {
-  return queryDiagnostics({
+  const input: Types.Mutable<Parameters<typeof queryDiagnostics>[0]> = {
     outcome: "completed",
     numTurns: 3,
     modelUsage,
-    ...(apiError === undefined ? {} : { apiError }),
     assistantToolUses: 4,
     maxAssistantToolUses: 2,
     errorToolResults: 1,
     invalidGatewayCalls: 1,
     unexpectedToolCalls: 1,
     fallbackCalls: 0,
-  });
+  };
+
+  if (apiError !== undefined) {
+    input.apiError = apiError;
+  }
+
+  return queryDiagnostics(input);
 }
 
 describe("safe query diagnostics", () => {
@@ -57,6 +63,7 @@ describe("safe query diagnostics", () => {
         { canonicalModel: "private canonical", inputTokens: index },
       ]),
     );
+
     const result = diagnostic(usage, "private error");
     expect(result.models).toHaveLength(8);
     expect(result.models.map(({ model }) => model)).toStrictEqual(

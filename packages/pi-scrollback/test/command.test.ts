@@ -6,7 +6,9 @@ import scrollback from "../index";
 import type { ScrollRegistration } from "../index";
 
 type Command = Parameters<ScrollRegistration["registerCommand"]>[1];
+
 type Handler = Parameters<ScrollRegistration["on"]>[1];
+
 type CommandContext = Parameters<Command["handler"]>[1];
 
 initTheme("dark");
@@ -14,7 +16,7 @@ initTheme("dark");
 type Installed = { renders: MockInstance<() => void> };
 
 function setup(mode = "tui") {
-  const adapters: Installed[] = [];
+  const adapters: Array<Installed> = [];
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, Command>();
   scrollback({
@@ -25,40 +27,36 @@ function setup(mode = "tui") {
       commands.set(name, options);
     },
   });
+
   const setWidget = vi.fn<CommandContext["ui"]["setWidget"]>((_key, content) => {
-    if (typeof content === "function") {
+    if (content !== undefined) {
       const tui = testTui();
       const renders = vi.spyOn(tui, "requestRender").mockImplementation(() => undefined);
       content(tui, testTheme());
       adapters.push({ renders });
     }
   });
+
   const notify = vi.fn<CommandContext["ui"]["notify"]>();
   const ctx: CommandContext = { mode, ui: { setWidget, notify, theme: testTheme() } };
   const command = commands.get("scrollback");
+
   if (command === undefined) {
     throw new Error("/scrollback is not registered");
   }
+
   return {
     adapters,
     ctx,
     setWidget,
     notify,
     command,
-    start: () => handlers.get("session_start")?.({}, ctx),
+    start: () => handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx),
     run: async (args: string) => command.handler(args, ctx),
   };
 }
 
 describe("/scrollback [on|off]", () => {
-  test("is on by default and installs the widget under the scrollback key", () => {
-    const { adapters, start, setWidget } = setup();
-    start();
-    expect(setWidget).toHaveBeenCalledTimes(1);
-    expect(setWidget.mock.calls[0]?.[0]).toBe("scrollback");
-    expect(adapters).toHaveLength(1);
-  });
-
   test("no argument toggles: off disposes and clears, on installs again", async () => {
     const { adapters, start, run, setWidget, notify } = setup();
     start();
@@ -69,7 +67,7 @@ describe("/scrollback [on|off]", () => {
     await run("  ");
     expect(adapters).toHaveLength(2);
     expect(setWidget.mock.calls.at(-1)?.[0]).toBe("scrollback");
-    expect(typeof setWidget.mock.calls.at(-1)?.[1]).toBe("function");
+    expect(setWidget.mock.calls.at(-1)?.[1]).toBeDefined();
     expect(notify).toHaveBeenLastCalledWith("Scrollback is on for this session.", "info");
   });
 

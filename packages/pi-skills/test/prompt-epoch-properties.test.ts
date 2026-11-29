@@ -3,7 +3,7 @@ import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
 import { stateful } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { propertyTimeout } from "../../../test-support/hegel-settings";
 import { planPrompt, promptSnapshot } from "../prompt-epoch";
@@ -13,27 +13,39 @@ import type { PromptResource } from "../prompt-view";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
 import { noteView } from "../toggle-note";
+import type { ToggleNote } from "../toggle-note";
 import { assertProperty } from "./hegel-property";
 import { timeoutOverTenfold } from "./test-timeouts";
 
 const cwd = "/work";
+
 const MODELS = [
   { provider: "p", id: "m" },
   { provider: "p", id: "n" },
   { provider: "q", id: "m" },
 ] as const;
 
-type Item = { readonly role: string };
+type Item =
+  | {
+      readonly role: "system";
+      readonly content: string;
+      readonly sections: Readonly<Record<string, string>>;
+      readonly timestamp: number;
+    }
+  | { readonly role: "assistant"; readonly provider: string; readonly model: string }
+  | { readonly role: "model_change"; readonly provider: string; readonly modelId: string }
+  | ({ readonly role: "custom" } & ToggleNote);
 
 type World = {
-  readonly resources: readonly PromptResource[];
+  readonly resources: ReadonlyArray<PromptResource>;
   readonly hidden: Set<ResourcePath>;
-  readonly items: Item[];
+  readonly items: Array<Item>;
   selected: number;
 };
 
 function resourceAt(index: number, isSkill: boolean): PromptResource {
   const path = isSkill ? `/s/${index} & <b>/SKILL.md` : `/work/${index}/AGENTS.md`;
+
   return {
     id: resourcePathId(path, cwd),
     kind: isSkill ? "skill" : "instruction",
@@ -56,10 +68,11 @@ function skillOf(resource: PromptResource): Skill {
 
 function renderSection(
   kind: PromptResource["kind"],
-  resources: readonly PromptResource[],
+  resources: ReadonlyArray<PromptResource>,
   visible: ReadonlySet<string>,
 ): string {
   const shown = resources.filter((resource) => resource.kind === kind && visible.has(resource.id));
+
   return kind === "skill"
     ? formatSkillsForPrompt(shown.map((resource) => skillOf(resource))).trim()
     : shown
@@ -68,17 +81,19 @@ function renderSection(
 }
 
 function systemMessage(
-  resources: readonly PromptResource[],
+  resources: ReadonlyArray<PromptResource>,
   visible: ReadonlySet<string>,
   kinds: ReadonlySet<string>,
 ): Item {
   const sections: Record<string, string> = {};
+
   for (const kind of ["skill", "instruction"] as const) {
     if (kinds.has(kind)) {
       sections[RESOURCE_SECTIONS[kind]] = renderSection(kind, resources, visible);
     }
   }
-  return { role: "system", content: "", sections, timestamp: 1 } as Item;
+
+  return { role: "system", content: "", sections, timestamp: 1 };
 }
 
 function snapshotOf(world: World): PromptSnapshot {
@@ -109,7 +124,7 @@ function desiredVisible(world: World): Set<string> {
   return new Set(world.resources.filter(({ id }) => !world.hidden.has(id)).map(({ id }) => id));
 }
 
-function ids(resources: readonly { readonly id: string }[]): string[] {
+function ids(resources: ReadonlyArray<{ readonly id: string }>): Array<string> {
   return resources.map(({ id }) => id).toSorted();
 }
 
@@ -126,19 +141,24 @@ function assertPlan(world: World, snapshot: PromptSnapshot, plan: PromptPlan): v
     assert.deepEqual([...(recorded ?? [])].toSorted(), [...plan.note.details.visible]);
     assert.deepEqual([...plan.note.details.visible], [...desired].toSorted());
   }
+
   if (snapshot.epoch === "initial") {
     assert.equal(plan.note, undefined);
   }
+
   if (snapshot.epoch === "frozen") {
     assertFrozen(world, snapshot, plan, desired);
   }
+
   if (snapshot.epoch === "model-change") {
     const patched = patchedKinds(world, snapshot);
+
     const converged = world.resources.every(
       (resource) =>
         (patched.has(resource.kind) ? true : snapshot.view.has(resource.id)) ===
           desired.has(resource.id) || patched.has(resource.kind),
     );
+
     assert.equal(plan.note === undefined, converged, "model-change note only for unpatched kinds");
   }
 }
@@ -150,10 +170,12 @@ function assertFrozen(
   desired: ReadonlySet<string>,
 ): void {
   const { resources } = world;
+
   for (const resource of resources) {
     const listed = isInPrompt(snapshot.sections, resource);
     assert.equal(plan.hidden.has(resource.id), !listed, "a frozen prompt keeps its sections");
   }
+
   const listedNow = (resource: PromptResource): boolean => isInPrompt(snapshot.sections, resource);
   assert.deepEqual(
     ids(plan.changes.enabled),
@@ -169,6 +191,7 @@ function assertFrozen(
 
 function patchedKinds(world: World, snapshot: PromptSnapshot): Set<string> {
   const desired = desiredVisible(world);
+
   return new Set(
     world.resources
       .filter((resource) => isInPrompt(snapshot.sections, resource) !== desired.has(resource.id))
@@ -181,16 +204,19 @@ function respond(world: World): void {
   const plan = planOf(world, snapshot);
   assertPlan(world, snapshot, plan);
   const desired = desiredVisible(world);
+
   if (snapshot.epoch === "initial") {
     world.items.push(systemMessage(world.resources, desired, new Set(["skill", "instruction"])));
   } else if (snapshot.epoch === "model-change") {
     world.items.push(systemMessage(world.resources, desired, patchedKinds(world, snapshot)));
   }
+
   if (plan.note !== undefined) {
     world.items.push({ role: "custom", ...plan.note });
   }
+
   const model = MODELS[world.selected] ?? MODELS[0];
-  world.items.push({ role: "assistant", provider: model.provider, model: model.id } as Item);
+  world.items.push({ role: "assistant", provider: model.provider, model: model.id });
 
   const after = snapshotOf(world);
   assert.deepEqual([...after.view].toSorted(), [...desired].toSorted(), "the view converges");
@@ -202,7 +228,8 @@ const machine: stateful.StateMachine<World> = {
   rules: {
     toggle: (tc, world) => {
       tc.assume(world.resources.length > 0);
-      const id = tc.draw(gs.sampledFrom(world.resources.map((resource) => resource.id)));
+      const id = tc.draw(sampledFrom(world.resources.map((resource) => resource.id)));
+
       if (!world.hidden.delete(id)) {
         world.hidden.add(id);
       }
@@ -214,13 +241,13 @@ const machine: stateful.StateMachine<World> = {
       },
     },
     selectModel: (tc, world) => {
-      const index = tc.draw(gs.integers({ minValue: 0, maxValue: MODELS.length - 1 }));
+      const index = tc.draw(integers({ minValue: 0, maxValue: MODELS.length - 1 }));
       const model = MODELS[index] ?? MODELS[0];
       world.items.push({
         role: "model_change",
         provider: model.provider,
         modelId: model.id,
-      } as Item);
+      });
       world.selected = index;
     },
     compact: (_tc, world) => {
@@ -231,8 +258,9 @@ const machine: stateful.StateMachine<World> = {
 };
 
 function newWorld(tc: TestCase): World {
-  const count = tc.draw(gs.integers({ minValue: 0, maxValue: 6 }));
-  const kinds = Array.from({ length: count }, () => tc.draw(gs.booleans()));
+  const count = tc.draw(integers({ minValue: 0, maxValue: 6 }));
+  const kinds = Array.from({ length: count }, () => tc.draw(booleans()));
+
   return {
     resources: kinds.map((isSkill, index) => resourceAt(index, isSkill)),
     hidden: new Set(),

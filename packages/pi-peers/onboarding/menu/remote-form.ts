@@ -1,185 +1,45 @@
-import { visibleText } from "../../adapter/config.js";
-import { addressError, machineError, readOffer } from "../remote.js";
-import type { OfferPreview, RemoteIntent } from "../remote.js";
-import { cycleField, hashField, pathField, textField, validated } from "./forms.js";
+import { DEFAULT_PORT, hostError, portError } from "../remote.js";
+import type { Endpoint, RemoteIntent } from "../remote.js";
+import { cycleField, textField, validated } from "./forms.js";
 import type { Gate } from "./forms.js";
 import type { Row } from "./model.js";
 
-export type Kind = RemoteIntent["kind"];
-export type CredentialKey =
-  | "rootCertificate"
-  | "certificate"
-  | "privateKey"
-  | "crl"
-  | "revocationState";
-
 export type RemoteDraft = {
-  kind: Kind;
-  peer: string;
   mode: "connect" | "listen";
-  address: string;
-  offerPath: string;
-  offer: OfferPreview | undefined;
-  rootSha256: string;
-  paths: Record<CredentialKey, string>;
-  floor: "existing" | "new";
+  host: string;
+  port: string;
 };
 
-export function remoteDraft(): RemoteDraft {
-  return {
-    kind: "create",
-    peer: "",
-    mode: "connect",
-    address: "",
-    offerPath: "",
-    offer: undefined,
-    rootSha256: "",
-    paths: { rootCertificate: "", certificate: "", privateKey: "", crl: "", revocationState: "" },
-    floor: "existing",
-  };
-}
+const ADDRESS = /^(?:\[(?<ipv6>[^\]]+)\]|(?<ipv4>[^:]+)):(?<port>\d+)$/u;
 
-export type RemoteOptions = {
-  readonly kinds?: readonly Kind[];
-  readonly peer?: string;
-  readonly oldRoot?: string;
-  readonly adopt?: (machine: string) => void;
-};
+export function remoteDraft(saved?: Endpoint): RemoteDraft {
+  const groups = ADDRESS.exec(saved?.address ?? "")?.groups;
+  const port = groups?.port ?? String(DEFAULT_PORT);
 
-const KINDS: readonly (readonly [Kind, string])[] = [
-  ["create", "Create new pair"],
-  ["join", "Join a pair"],
-  ["existing", "Use existing files"],
-];
-
-const CREDENTIALS: readonly (readonly [CredentialKey, string, string])[] = [
-  ["rootCertificate", "Root certificate", "The pair's trusted root certificate file (DER)."],
-  ["certificate", "Leaf certificate", "This computer's own certificate file (DER)."],
-  [
-    "privateKey",
-    "Private key path",
-    "Where this computer's private key file is. Never paste key bytes.",
-  ],
-  ["crl", "Revocation list", "The pair's current revocation list file (CRL, DER)."],
-  [
-    "revocationState",
-    "Revocation floor file",
-    "The saved revocation floor. A missing existing floor is never recreated.",
-  ],
-];
-
-const ROOT_SHA256 =
-  "The full root fingerprint, confirmed with the other person through a separate trusted channel.";
-
-function sha256Row(draft: RemoteDraft): Row {
-  return hashField("rootSha256", "Root SHA256", ROOT_SHA256, {
-    get: () => draft.rootSha256,
-    set: (value) => {
-      draft.rootSha256 = value;
-    },
-  });
-}
-
-function offerRows(draft: RemoteDraft, options: RemoteOptions): Row[] {
-  return [
-    textField({
-      id: "offerPath",
-      label: "Offer file",
-      description: "The public offer file the other computer made. It is only read here.",
-      placeholder: "/path/to/offer.json",
-      get: () => draft.offerPath,
-      save: async (value) => {
-        const offer = await readOffer(value);
-        if (typeof offer === "string") {
-          return offer;
-        }
-        return () => {
-          draft.offerPath = value;
-          draft.offer = offer;
-          options.adopt?.(offer.localMachineId);
-        };
-      },
-    }),
-    sha256Row(draft),
-  ];
-}
-
-function existingRows(draft: RemoteDraft): Row[] {
-  return [
-    ...CREDENTIALS.map(([key, label, description]) =>
-      pathField(key, label, description, {
-        get: () => draft.paths[key],
-        set: (value) => {
-          draft.paths = { ...draft.paths, [key]: value };
-        },
-      }),
-    ),
-    cycleField({
-      id: "floor",
-      label: "Floor",
-      description:
-        "Existing: never create a missing floor (choose this for any trust used before). Genuinely initial: create a new one.",
-      options: [
-        ["existing", "Existing"],
-        ["new", "Genuinely initial"],
-      ],
-      get: () => draft.floor,
-      set: (value) => {
-        draft.floor = value;
-      },
-    }),
-    sha256Row(draft),
-  ];
-}
-
-function peerRow(draft: RemoteDraft, options: RemoteOptions): Row {
-  if (draft.kind === "join") {
-    return {
-      id: "peer",
-      label: "Peer machine",
-      value: draft.offer === undefined ? "From the offer" : visibleText(draft.offer.peerMachineId),
-      description: "The computer that made the offer; read from the offer file.",
-      activation: { kind: "none" },
-    };
+  if (saved?.mode === "connect") {
+    return { mode: "connect", host: groups?.ipv6 ?? groups?.ipv4 ?? "", port };
   }
-  return textField({
-    id: "peer",
-    label: "Peer machine",
-    description:
-      options.peer === undefined
-        ? "The other computer's machine name, exactly as it set it."
-        : `Re-pairing keeps the same peer: ${visibleText(options.peer)}.`,
-    placeholder: options.peer ?? "peer-machine",
-    get: () => draft.peer,
-    save: validated(machineError, (value) => {
-      draft.peer = value;
-    }),
-  });
+
+  return { mode: "listen", host: "", port };
 }
 
-export function remoteRows(draft: RemoteDraft, options: RemoteOptions = {}): Row[] {
-  const kinds = KINDS.filter(([kind]) => options.kinds?.includes(kind) ?? true);
+const CONNECTION_HELP =
+  "One computer listens and the other connects. Listen: this computer waits on its own tailnet IP. Connect: this computer dials the other one.";
+
+const HOST_HELP =
+  "The other computer's MagicDNS name, like dev-01, or its tailnet IP. Required to connect; optional when listening. Setup asks Tailscale once, when you link, which computer it is and names it in the grant to add to your tailnet policy.";
+
+const PORT_HELP = `The TCP port the listening computer uses. The default is ${String(DEFAULT_PORT)}.`;
+
+export function remoteRows(draft: RemoteDraft): Array<Row> {
   return [
-    cycleField({
-      id: "trust",
-      label: "Trust",
-      description:
-        "Create: this computer makes a new pair. Join: use the other computer's offer. Existing: use certificate files you already have.",
-      options: kinds,
-      get: () => draft.kind,
-      set: (value) => {
-        draft.kind = value;
-      },
-    }),
-    ...(draft.kind === "join" ? offerRows(draft, options) : []),
-    peerRow(draft, options),
     cycleField({
       id: "connection",
       label: "Connection",
-      description: "Connect: this computer dials the peer. Listen: the peer dials this computer.",
+      description: CONNECTION_HELP,
       options: [
-        ["connect", "Connect to peer"],
-        ["listen", "Listen for peer"],
+        ["listen", "Listen on this computer"],
+        ["connect", "Connect to another computer"],
       ],
       get: () => draft.mode,
       set: (value) => {
@@ -187,96 +47,49 @@ export function remoteRows(draft: RemoteDraft, options: RemoteOptions = {}): Row
       },
     }),
     textField({
-      id: "address",
-      label: "Address",
-      description:
-        draft.mode === "connect"
-          ? "The peer's IP address and port, like 192.168.1.20:7443."
-          : "The IP address and port to listen on. This opens a network port.",
-      placeholder: "IPv4:port or [IPv6]:port",
-      get: () => draft.address,
-      save: validated(addressError, (value) => {
-        draft.address = value;
+      id: "host",
+      label: "Other computer",
+      description: HOST_HELP,
+      placeholder: "MagicDNS name or tailnet IP",
+      empty: draft.mode === "connect" ? "Required" : "Optional",
+      get: () => draft.host,
+      save: validated(
+        (value) => (draft.mode === "listen" && value.trim() === "" ? undefined : hostError(value)),
+        (value) => {
+          draft.host = value.trim();
+        },
+      ),
+    }),
+    textField({
+      id: "port",
+      label: "Port",
+      description: PORT_HELP,
+      placeholder: String(DEFAULT_PORT),
+      get: () => draft.port,
+      save: validated(portError, (value) => {
+        draft.port = value.trim();
       }),
     }),
-    ...(draft.kind === "existing" ? existingRows(draft) : []),
   ];
 }
 
-function missing(draft: RemoteDraft): string | undefined {
-  const required: (readonly [string, string])[] = [
-    ...(draft.kind === "join"
-      ? [
-          ["Offer file", draft.offer === undefined ? "" : draft.offerPath] as const,
-          ["Root SHA256", draft.rootSha256] as const,
-        ]
-      : [["Peer machine", draft.peer] as const]),
-    ["Address", draft.address],
-    ...(draft.kind === "existing"
-      ? [
-          ...CREDENTIALS.map(([key, label]) => [label, draft.paths[key]] as const),
-          ["Root SHA256", draft.rootSha256] as const,
-        ]
-      : []),
-  ];
-  return required.find(([, value]) => value === "")?.[0];
-}
-
-function intentOf(draft: RemoteDraft): RemoteIntent {
-  const endpoint = { mode: draft.mode, address: draft.address };
-  if (draft.kind === "join" && draft.offer !== undefined) {
-    return {
-      kind: "join",
-      peerMachineId: draft.offer.peerMachineId,
-      localMachineId: draft.offer.localMachineId,
-      endpoint,
-      offerPath: draft.offerPath,
-      confirmedRootSha256: draft.rootSha256,
-    };
+export function remoteGate(draft: RemoteDraft): Gate<RemoteIntent> {
+  if (draft.mode === "connect" && draft.host === "") {
+    return { kind: "missing", reason: "Other computer" };
   }
+
+  if (draft.port === "") {
+    return { kind: "missing", reason: "Port" };
+  }
+
+  const invalid = (draft.host === "" ? undefined : hostError(draft.host)) ?? portError(draft.port);
+
+  if (invalid !== undefined) {
+    return { kind: "invalid", reason: invalid.replace(/\.$/u, "").toLowerCase() };
+  }
+
   return {
-    kind: draft.kind,
-    peerMachineId: draft.peer,
-    endpoint,
-    ...(draft.kind === "existing"
-      ? {
-          existing: {
-            ...draft.paths,
-            confirmedRootSha256: draft.rootSha256,
-            floorMode: draft.floor,
-          },
-        }
-      : {}),
+    kind: "ready",
+    value: { mode: draft.mode, host: draft.host, port: Number(draft.port) },
   };
-}
-
-export function remoteGate(
-  draft: RemoteDraft,
-  machine: string,
-  options: RemoteOptions = {},
-): Gate<RemoteIntent> {
-  const absent = missing(draft);
-  if (absent !== undefined) {
-    return { kind: "missing", reason: absent };
-  }
-  if (options.kinds !== undefined && !options.kinds.includes(draft.kind)) {
-    return { kind: "invalid", reason: "choose a new pair here" };
-  }
-  const intent = intentOf(draft);
-  if (intent.localMachineId !== undefined && intent.localMachineId !== machine) {
-    return {
-      kind: "invalid",
-      reason: `the offer is for ${visibleText(intent.localMachineId)}, not this computer`,
-    };
-  }
-  if (intent.peerMachineId === machine) {
-    return { kind: "invalid", reason: "the peer must be another computer" };
-  }
-  if (options.peer !== undefined && intent.peerMachineId !== options.peer) {
-    return { kind: "invalid", reason: `re-pairing keeps peer ${visibleText(options.peer)}` };
-  }
-  if (options.oldRoot !== undefined && intent.confirmedRootSha256 === options.oldRoot) {
-    return { kind: "invalid", reason: "use the new root, not the old one" };
-  }
-  return { kind: "ready", value: intent };
 }

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { CaffeinateProcessError } from "./coffee-lifecycle";
 import type { CaffeinateNotice, CaffeinateProcess } from "./coffee-lifecycle";
 
@@ -9,21 +9,30 @@ function nodeSystemErrorAsFailureOrRethrow(
 ): CaffeinateNotice {
   if (cause instanceof Error && "syscall" in cause && "code" in cause) {
     const error = new CaffeinateProcessError(operation, String(cause.code), cause);
+
     return { _tag: "failed", error };
   }
+
   throw cause;
 }
 
 export function caffeinateSpawner(
   command: string,
   killGraceMs: number,
-): (args: readonly string[]) => CaffeinateProcess {
+  startChild: (
+    file: string,
+    args: ReadonlyArray<string>,
+    options: SpawnOptions,
+  ) => ChildProcess = spawn,
+): (args: ReadonlyArray<string>) => CaffeinateProcess {
   return (args) => {
     let child: ChildProcess;
+
     try {
-      child = spawn(command, [...args], { stdio: "ignore" });
+      child = startChild(command, [...args], { stdio: "ignore" });
     } catch (error) {
       const end = nodeSystemErrorAsFailureOrRethrow("start", error);
+
       return {
         onNotice: (listener) => {
           queueMicrotask(() => {
@@ -33,6 +42,7 @@ export function caffeinateSpawner(
         stop: () => undefined,
       };
     }
+
     child.unref();
 
     return {

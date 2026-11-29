@@ -1,13 +1,13 @@
 import { dirname, join } from "node:path";
 import { formatSkillsForPrompt, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
+import { Result } from "effect";
 import { afterEach, describe, expect, test } from "vitest";
 import { registerPiSkills } from "../index";
 import type { ToggleHandlers } from "../index";
 import type { SessionProjection, TranscriptMessage } from "../prompt-epoch";
 import { resourcePathId } from "../resource-path";
 import type { ToggleValue } from "../resources";
-import { err, ok } from "../result";
 import { registerSession, sessionPolicy, unregisterSession } from "../session-registry";
 import type { SessionPolicy } from "../session-registry";
 import { ToggleStateUnavailable } from "../state";
@@ -38,14 +38,19 @@ function mutableStore(entries: Readonly<Record<string, ToggleValue>> = {}) {
   let current = new Map(
     Object.entries(entries).map(([path, value]) => [resourcePathId(path, "/"), value]),
   );
+
   let failing = false;
+
   const store: ToggleStateStore = {
     load: () =>
       failing
-        ? err(new ToggleStateUnavailable("load", "/state.json", "EACCES", new Error("EACCES")))
-        : ok({ files: current, repositories: new Map() }),
-    set: () => ok({ files: current, repositories: new Map() }),
+        ? Result.fail(
+            new ToggleStateUnavailable("load", "/state.json", "EACCES", new Error("EACCES")),
+          )
+        : Result.succeed({ files: current, repositories: new Map() }),
+    set: () => Result.succeed({ files: current, repositories: new Map() }),
   };
+
   return {
     store,
     set(path: string, value: ToggleValue) {
@@ -73,48 +78,58 @@ function session(store: ToggleStateStore, options: { id: string; cwd: string; pa
   );
   let id = options.id;
   let projection: SessionProjection = { messages: [], entries: [] };
+
   const sessionManager = {
     getSessionId: () => id,
     getHeader: () => (options.parent === undefined ? {} : { parentSession: options.parent }),
     buildSessionProjection: () => projection,
   };
+
   const ctx = {
     cwd: options.cwd,
     ui: { notify: () => undefined },
     model: undefined,
     sessionManager,
   };
+
   return {
     start() {
-      handlers.session_start?.({ type: "session_start" }, ctx);
+      handlers.session_start?.({ type: "session_start", reason: "startup" }, ctx);
     },
     shutdown() {
-      handlers.session_shutdown?.({ type: "session_shutdown" }, ctx);
+      handlers.session_shutdown?.();
     },
     switchTo(next: string) {
       id = next;
-      handlers.session_start?.({ type: "session_start" }, ctx);
+      handlers.session_start?.({ type: "session_start", reason: "startup" }, ctx);
     },
-    freeze(skills: readonly Skill[]) {
-      const head: TranscriptMessage = {
+    freeze(skills: ReadonlyArray<Skill>) {
+      const head = {
         role: "system",
         content: "",
         sections: { skills: formatSkillsForPrompt([...skills]).trim() },
         timestamp: 1,
-      } as TranscriptMessage;
+      } satisfies TranscriptMessage & {
+        content: string;
+        sections: { skills: string };
+        timestamp: number;
+      };
+
       projection = { messages: [head, { role: "assistant" }], entries: [] };
     },
-    run(skills: readonly Skill[]) {
+    run(skills: ReadonlyArray<Skill>) {
       const systemPromptOptions = {
         cwd: options.cwd,
         sections: {},
         contextFiles: [],
         skills: [...skills],
       };
+
       const result = handlers.before_agent_start?.(
         { systemPrompt: "rendered by Pi", systemPromptOptions },
         ctx,
       );
+
       return { result, visible: systemPromptOptions.skills.map(({ name }) => name) };
     },
     read(path: string) {
@@ -165,7 +180,9 @@ describe("session registry", () => {
       unregisterSession(PARENT, policy);
     }).not.toThrow();
     expect(sessionPolicy(PARENT)).toBeUndefined();
-    expect(Reflect.get(globalThis, REGISTRY)).toBe("not a map");
+    expect(Object.getOwnPropertyDescriptor(globalThis, REGISTRY)).toMatchObject({
+      value: "not a map",
+    });
   });
 
   test("never throws when the registry map itself throws", () => {
@@ -177,6 +194,7 @@ describe("session registry", () => {
         throw new Error("broken");
       }
     }
+
     Reflect.set(globalThis, REGISTRY, new Broken());
     expect(() => {
       registerSession(PARENT, policy);
@@ -192,7 +210,9 @@ describe("session registry", () => {
       ["v2", { ...policy, version: 2 }],
       ["no-match", { version: 1, desiredVisible: () => true }],
     ]);
+
     Reflect.set(globalThis, REGISTRY, map);
+
     for (const id of map.keys()) {
       expect(sessionPolicy(String(id))).toBeUndefined();
     }
@@ -221,6 +241,7 @@ function family(parentStore: ToggleStateStore, childStore = mutableStore().store
   parent.run([research, parentDeploy]);
   const child = session(childStore, { id: CHILD, cwd: "/work/child", parent: PARENT });
   child.start();
+
   return { parent, child };
 }
 
@@ -296,11 +317,13 @@ describe("subagents follow the parent", () => {
   test("a grandchild follows the root session through its parent", () => {
     const { parent, child } = family(mutableStore({ [parentDeploy.filePath]: "enabled" }).store);
     child.run([childDeploy]);
+
     const grandchild = session(mutableStore().store, {
       id: GRANDCHILD,
       cwd: "/work/grandchild",
       parent: CHILD,
     });
+
     grandchild.start();
     const deploy = skill("/work/grandchild/.agents/skills/deploy/SKILL.md", "deploy", "project");
 

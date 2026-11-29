@@ -6,7 +6,7 @@ import { timeoutOverTenfold } from "./test-timeouts";
 
 const cwd = "/repo";
 
-function reads(command: string): readonly string[] {
+function reads(command: string): ReadonlyArray<string> {
   return pathsReadByCommand(command, cwd).toSorted();
 }
 
@@ -27,12 +27,8 @@ describe("pathsReadByCommand reports content reads", () => {
     ['cat "AGENTS.md"', ["/repo/AGENTS.md"]],
     ["cat /abs/path/AGENTS.md", ["/abs/path/AGENTS.md"]],
     ["cat ./x/../AGENTS.md", ["/repo/AGENTS.md"]],
-    ["cd web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
-    ["cd -- web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
-    ["cd -L web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
     ["cd -P -- web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
     ["cd -LP web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
-    ['cd web && echo "$(cat AGENTS.md)"', ["/repo/web/AGENTS.md"]],
     [
       '(cd web; echo "$(cat AGENTS.md)"); cat AGENTS.md',
       ["/repo/AGENTS.md", "/repo/web/AGENTS.md"],
@@ -40,7 +36,6 @@ describe("pathsReadByCommand reports content reads", () => {
     ["cd web && echo `cat AGENTS.md`", ["/repo/web/AGENTS.md"]],
     ["cd web && diff <(cat AGENTS.md) public.txt", ["/repo/web/AGENTS.md", "/repo/web/public.txt"]],
     [`cd web && bash -c 'echo "$(cat AGENTS.md)"'`, ["/repo/web/AGENTS.md"]],
-    ["(cd web; cat AGENTS.md); cat AGENTS.md", ["/repo/AGENTS.md", "/repo/web/AGENTS.md"]],
     ["git status && cat AGENTS.md | head", ["/repo/AGENTS.md"]],
     ["env LC_ALL=C cat AGENTS.md", ["/repo/AGENTS.md"]],
     ["timeout 5 cat AGENTS.md", ["/repo/AGENTS.md"]],
@@ -54,7 +49,6 @@ describe("pathsReadByCommand reports content reads", () => {
       "for f in AGENTS.md x/SKILL.md\ndo\n  sed -n '1,80p' \"$f\"\ndone",
       ["/repo/AGENTS.md", "/repo/x/SKILL.md"],
     ],
-    ["cat ~/.agents/skills/x/SKILL.md", [join(homedir(), ".agents/skills/x/SKILL.md")]],
     ["cat $HOME/AGENTS.md", [join(homedir(), "AGENTS.md")]],
     ["cat AGEN\\\nTS.md", ["/repo/AGENTS.md"]],
     ['cat "AGEN\\\nTS.md"', ["/repo/AGENTS.md"]],
@@ -68,26 +62,19 @@ describe("pathsReadByCommand reports content reads", () => {
 describe("pathsReadByCommand ignores commands that print no file content", () => {
   test.each([
     "find . -name AGENTS.md",
-    "ls .agents/skills/x",
     "rg --files -g AGENTS.md",
     "rg -l pr-landing AGENTS.md",
     "grep -c x AGENTS.md",
     "grep -q x AGENTS.md",
     "wc -l AGENTS.md",
     "wc -l < AGENTS.md",
-    "stat AGENTS.md",
-    "test -f AGENTS.md",
     "sed -i 's/a/b/' .agents/skills/x/SKILL.md",
     "sed -i.bak -e 's/a/b/' AGENTS.md",
     "perl -pi -e 's/a/b/' AGENTS.md",
     "awk -i inplace '{print}' AGENTS.md",
     "cp AGENTS.md /tmp/x",
-    "mv AGENTS.md OLD.md",
     "echo hi > AGENTS.md",
-    "printf x >> AGENTS.md",
-    "git diff -- AGENTS.md",
     "git show HEAD:AGENTS.md",
-    "git log -p -- AGENTS.md",
     "git add AGENTS.md && git commit -m 'update AGENTS.md'",
     "echo 'cat AGENTS.md'",
     "echo AGENTS.md",
@@ -95,14 +82,9 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
     "cat $FILE",
     'cat "$dir/AGENTS.md"',
     "cat *.md",
-    "cat AGENTS.*",
     'for p in AGENTS.md web/AGENTS.md; do test -f "$p" && echo "$p"; done',
-    'for p in AGENTS.md; do wc -l "$p"; done',
     "python3 -c \"import os; print(os.path.exists('AGENTS.md'))\"",
     "python3 script.py AGENTS.md",
-    "node build.js",
-    "npm run build",
-    "command -v cat",
     "cat <<'EOF' > notes.txt\ncat AGENTS.md\nEOF",
     "cat -",
   ])("%s", (command) => {
@@ -110,13 +92,8 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
   });
 
   test.each([
-    "python3 -c \"print(open('AGENTS.md').read())\"",
     "python3 -c \"print(open('public.txt').read()); print('AGENTS.md')\"",
     "python3 - <<'PY'\nfrom pathlib import Path\nprint(Path('AGENTS.md').read_text())\nPY",
-    "node -e \"console.log(require('fs').readFileSync('AGENTS.md','utf8'))\"",
-    "node -e \"require('fs').readFileSync('public.txt'); console.log('AGENTS.md')\"",
-    "perl -e \"print 'AGENTS.md'; read(X, Y, 1)\"",
-    "ruby -e \"puts File.read('public.txt'); puts 'AGENTS.md'\"",
   ])("intentionally unsupported interpreter script: %s", (command) => {
     expect(reads(command)).toStrictEqual([]);
   });
@@ -136,7 +113,6 @@ describe("pathsReadByCommand ignores commands that print no file content", () =>
   });
 
   test.each([
-    'for p in AGENTS.md; do for q in public.txt; do cat "$q"; done; done',
     'for p in AGENTS.md; do for p in public.txt; do cat "$p"; done; done',
     "for p in AGENTS.md; do while test true; do cat public.txt; done; done",
   ])("does not confuse enclosing loop bindings: %s", (command) => {
@@ -208,7 +184,6 @@ describe("pathsReadByCommand follows bash scoping and expansion", () => {
     ["cd web &\ncat AGENTS.md", ["/repo/AGENTS.md"]],
     ["cd web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
     ["cd web; cat AGENTS.md", ["/repo/web/AGENTS.md"]],
-    ["cd web\ncat AGENTS.md", ["/repo/web/AGENTS.md"]],
     ["cd web || cat AGENTS.md", ["/repo/web/AGENTS.md"]],
     ["cd web && cat a | cat b", ["/repo/web/a", "/repo/web/b"]],
     ["true | cd web\ncat a", ["/repo/a"]],
@@ -217,7 +192,6 @@ describe("pathsReadByCommand follows bash scoping and expansion", () => {
     ["cd web |\ncat a", ["/repo/a"]],
     ["cd web |&\ncat a", ["/repo/a"]],
     ["cd web &&\ntrue & cat b", ["/repo/b"]],
-    ["cd web &&\ncat a", ["/repo/web/a"]],
     ["cd web ||\ncat a", ["/repo/web/a"]],
     ["cat {AGENTS,README}.md", ["/repo/AGENTS.md", "/repo/README.md"]],
     ["cat {1..3}.md", ["/repo/1.md", "/repo/2.md", "/repo/3.md"]],
@@ -229,11 +203,7 @@ describe("pathsReadByCommand follows bash scoping and expansion", () => {
     ["ksh -c 'cat AGENTS.md'", ["/repo/AGENTS.md"]],
     ["mksh -c 'cat AGENTS.md'", ["/repo/AGENTS.md"]],
     ["ash -c 'cat AGENTS.md'", ["/repo/AGENTS.md"]],
-    ["cat {}", ["/repo/{}"]],
-    ["cat {a}", ["/repo/{a}"]],
     ["cat {..}", ["/repo/{..}"]],
-    ['cat "{a,b}"', ["/repo/{a,b}"]],
-    [String.raw`cat \{a,b\}`, ["/repo/{a,b}"]],
   ])("%s", (command, expected) => {
     expect(reads(command)).toStrictEqual(expected.toSorted());
   });

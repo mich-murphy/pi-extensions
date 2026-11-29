@@ -1,33 +1,44 @@
 import { describe, expect, test, vi } from "vitest";
 import { MenuModel, hint } from "../onboarding/menu/model.js";
 import type { Screen } from "../onboarding/menu/model.js";
-import { remoteDraft } from "../onboarding/menu/remote-form.js";
 import { driveRpc } from "../onboarding/menu/rpc.js";
 import { applyState, editState, manageForm, setupForm } from "../onboarding/menu/setup-form.js";
-import type { SetupDraft } from "../onboarding/menu/setup-form.js";
+import type {
+  ManageFormOptions,
+  SetupChoice,
+  SetupDraft,
+  SetupFormOptions,
+} from "../onboarding/menu/setup-form.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
+import type { LocalPlan } from "../onboarding/plan.js";
 import { dialog } from "./onboarding-fixtures.js";
 
 const keys = { confirm: "Enter", cancel: "Esc" };
+
 const draft = (overrides: Partial<SetupDraft> = {}): SetupDraft => ({
-  mode: "local",
   choices: defaultChoices("Menu Host"),
   socket: "/private/owned/s",
   socketRequired: false,
   shared: false,
-  remote: remoteDraft(),
   ...overrides,
 });
 
 function harness(blocked?: string, state = draft()) {
-  const apply = vi.fn<(plan: unknown) => void>();
+  const apply = vi.fn<(choice: SetupChoice) => void>();
   const consented = vi.fn<(action: string) => void>();
-  const form = setupForm({
+
+  const options: SetupFormOptions = {
     draft: state,
-    ...(blocked === undefined ? {} : { blocked }),
     details: () => "Account-wide scope\nPeer messages may wake the model",
     apply,
-  });
+  };
+
+  if (blocked !== undefined) {
+    options.blocked = blocked;
+  }
+
+  const form = setupForm(options);
+
   const root: Screen = {
     kind: "list",
     title: "Peers",
@@ -40,9 +51,12 @@ function harness(blocked?: string, state = draft()) {
       },
     ],
   };
+
   const model = new MenuModel(root, { consented });
+
   return { model, apply, consented, form };
 }
+
 const rows = (screen: Screen) => (screen.kind === "list" ? screen.rows() : []);
 
 describe("peers menu model", () => {
@@ -159,16 +173,13 @@ describe("peers menu model", () => {
 
 function manageHarness(options: { fixedMachine?: string; rebuild?: boolean; shared?: boolean }) {
   const saved = { ...defaultChoices("Saved Host"), label: "Saved label" };
-  const apply = vi.fn<(plan: unknown) => void>();
+  const apply = vi.fn<(plan: LocalPlan) => void>();
   const consented = vi.fn<(action: string) => void>();
   const keep = vi.fn<() => void>();
-  const form = manageForm({
+
+  const formOptions: ManageFormOptions = {
     saved,
     note: "Peers is set up on this computer as saved-host.",
-    ...(options.fixedMachine === undefined ? {} : { fixedMachine: options.fixedMachine }),
-    ...(options.rebuild === false
-      ? {}
-      : { rebuild: (choices) => localPlan(choices, "/private/owned/s") }),
     shared: () => options.shared === true,
     details: (plan) => [plan === undefined ? "saved" : `edited ${plan.choices.label}`],
     apply,
@@ -180,7 +191,18 @@ function manageHarness(options: { fixedMachine?: string; rebuild?: boolean; shar
         activation: { kind: "consent", action: "Reconnect", run: keep },
       },
     ],
-  });
+  };
+
+  if (options.fixedMachine !== undefined) {
+    formOptions.fixedMachine = options.fixedMachine;
+  }
+
+  if (options.rebuild !== false) {
+    formOptions.rebuild = (choices) => localPlan(choices, "/private/owned/s");
+  }
+
+  const form = manageForm(formOptions);
+
   const root: Screen = {
     kind: "list",
     title: "Peers",
@@ -193,10 +215,13 @@ function manageHarness(options: { fixedMachine?: string; rebuild?: boolean; shar
       },
     ],
   };
+
   const model = new MenuModel(root, { consented });
   model.activate("setup");
+
   return { model, apply, consented, keep, saved };
 }
+
 const row = (screen: Screen, id: string) => rows(screen).find((item) => item.id === id);
 
 describe("Manage form", () => {
@@ -240,14 +265,15 @@ describe("Manage form", () => {
     expect(consented).toHaveBeenCalledWith("Reconnect");
     expect(keep).toHaveBeenCalledOnce();
   });
-  test("a paired Machine row is read-only and says why", () => {
+  test("a linked Machine row is read-only and says why", () => {
     const { model } = manageHarness({
-      fixedMachine: "Can't change here: the pair names it.",
+      fixedMachine: "Can't change here: the link names it.",
     });
+
     const machine = row(model.top, "machineId");
     expect(machine).toMatchObject({
       value: "saved-host",
-      description: "Can't change here: the pair names it.",
+      description: "Can't change here: the link names it.",
       activation: { kind: "none" },
     });
     model.activate("machineId");

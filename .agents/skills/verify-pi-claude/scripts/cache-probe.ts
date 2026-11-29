@@ -1,65 +1,21 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { normalizeContext } from "@earendil-works/pi-ai";
+import type { Message } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import type { buildAgentRequest as buildAgentRequestExport } from "../../../../packages/pi-claude/agent-request";
+import type { BridgeEvent, TokenUsage } from "../../../../packages/pi-claude/bridge";
+import type { models as modelsExport } from "../../../../packages/pi-claude/models";
 import type {
-  Api,
-  Context,
-  Message,
-  Model,
-  SimpleStreamOptions,
-  TranscriptContext,
-} from "@earendil-works/pi-ai";
+  RunSdkQuery,
+  createClaudeAgentSdkRunner as createClaudeAgentSdkRunnerExport,
+} from "../../../../packages/pi-claude/sdk/runner";
+import { snapshotLoader, snapshotModel } from "./snapshot";
 
-type TokenUsage = {
-  readonly input: number;
-  readonly output: number;
-  readonly cacheRead: number;
-  readonly cacheWrite: number;
-  readonly cacheWrite1h?: number;
-};
-type BridgeEvent = {
-  readonly type: string;
-  readonly text?: string;
-  readonly usage?: TokenUsage;
-  readonly error?: {
-    readonly _tag?: string;
-    readonly category?: string;
-    readonly message?: string;
-  };
-};
-type RunSdkQuery = (params: Parameters<typeof query>[0]) => AsyncIterable<unknown>;
-type Runner = (
-  request: unknown,
-  model: Model<Api>,
-  options?: SimpleStreamOptions,
-) => AsyncIterable<BridgeEvent>;
-type RawUsage = {
-  readonly input_tokens?: number | null;
-  readonly output_tokens?: number | null;
-  readonly cache_read_input_tokens?: number | null;
-  readonly cache_creation_input_tokens?: number | null;
-  readonly cache_creation?: Record<string, number | null>;
-};
-type RawModelUsage = Record<
-  string,
-  {
-    readonly inputTokens?: number;
-    readonly outputTokens?: number;
-    readonly cacheReadInputTokens?: number;
-    readonly cacheCreationInputTokens?: number;
-  }
->;
-type RawResult = {
-  readonly isError: boolean;
-  readonly subtype: unknown;
-  readonly numTurns: number | undefined;
-  readonly usage: RawUsage | undefined;
-  readonly modelUsage: RawModelUsage;
-};
 type TurnRecord = {
   readonly session: string;
   readonly turn: number;
@@ -71,12 +27,27 @@ type TurnRecord = {
   readonly resultPromptTokens: number | undefined;
   readonly numTurns: number | undefined;
   readonly modelUsagePromptTokens: number;
-  readonly modelUsageKeys: readonly string[];
-  readonly resultUsage: RawUsage | undefined;
+  readonly modelUsageKeys: ReadonlyArray<string>;
+  readonly resultUsage: SDKResultMessage["usage"] | undefined;
 };
+
+type ModelUsageCheck = {
+  readonly turn: string;
+  readonly resultPrompt: number | undefined;
+  readonly numTurns: number | undefined;
+  readonly modelUsagePrompt: number;
+  readonly models: ReadonlyArray<string>;
+};
+
+type CheckValue =
+  | number
+  | undefined
+  | ReadonlyArray<string | number | undefined>
+  | ReadonlyArray<ModelUsageCheck>;
+
 type Check = {
   readonly status: "passed" | "failed";
-  readonly value: unknown;
+  readonly value: CheckValue;
   readonly threshold: string;
 };
 
@@ -88,91 +59,65 @@ const { values } = parseArgs({
     model: { type: "string", default: "claude-5.5-sonnet" },
   },
 });
+
 const packageDir = path.resolve(values.package ?? "packages/pi-claude");
 const modelId = values.model;
-const moduleUrl = (file: string): string => pathToFileURL(path.join(packageDir, file)).href;
+const load = snapshotLoader(packageDir);
 
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- dynamic import of the package snapshot under test
-const { buildAgentRequest } = (await import(moduleUrl("agent-request.ts"))) as {
-  buildAgentRequest: (context: TranscriptContext) => unknown;
-};
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- dynamic import of the package snapshot under test
-const { createClaudeAgentSdkRunner } = (await import(moduleUrl("sdk/runner.ts"))) as {
-  createClaudeAgentSdkRunner: (options: { runSdkQuery: RunSdkQuery }) => Runner;
-};
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- dynamic import of the package snapshot under test
-const { models } = (await import(moduleUrl("models.ts"))) as {
-  models: readonly (Record<string, unknown> & { readonly id: string })[];
-};
+const { buildAgentRequest } = await load<{ buildAgentRequest: typeof buildAgentRequestExport }>(
+  "agent-request.ts",
+);
+
+const { createClaudeAgentSdkRunner } = await load<{
+  createClaudeAgentSdkRunner: typeof createClaudeAgentSdkRunnerExport;
+}>("sdk/runner.ts");
+
+const { models } = await load<{ models: typeof modelsExport }>("models.ts");
 
 const entry = models.find((candidate) => candidate.id === modelId);
+
 if (entry === undefined) {
   throw new Error(`unknown model ${modelId}`);
 }
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- registered entry plus the fields Pi adds at registration
-const model = {
-  ...entry,
-  api: "claude",
-  provider: "claude",
-  baseUrl: "agent-sdk://local-claude-code",
-} as unknown as Model<Api>;
+
+const model = snapshotModel(entry);
 
 const nonce = randomUUID();
+
 const guidelines = Array.from(
   { length: 260 },
   (_, index) =>
     `Guideline ${index}: keep edits minimal, explain reasoning briefly, and prefer the read tool when inspecting file ${index}.`,
 );
+
 const systemPrompt = [
   `Verification run ${nonce}.`,
   "You are a coding assistant inside a cache verification harness.",
   ...guidelines,
 ].join("\n");
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- plain JSON schema stands in for a TypeBox schema
+
 const tools = [
   {
     name: "read",
     description: "Read a file from the workspace.",
-    parameters: {
-      type: "object",
-      properties: { path: { type: "string" } },
-      required: ["path"],
-    },
+    parameters: Type.Object({ path: Type.String() }),
   },
-] as unknown as NonNullable<Context["tools"]>;
+];
 
-let lastResult: RawResult | undefined;
-const readLastResultAssignedByQueryObserver = (): RawResult | undefined => lastResult;
-function isResult(message: unknown): message is {
-  type: "result";
-  is_error?: boolean;
-  subtype?: unknown;
-  num_turns?: number;
-  usage?: RawUsage;
-  modelUsage?: RawModelUsage;
-} {
-  return (
-    typeof message === "object" &&
-    message !== null &&
-    "type" in message &&
-    message.type === "result"
-  );
-}
+let lastResult: SDKResultMessage | undefined;
+const readLastResultAssignedByQueryObserver = (): SDKResultMessage | undefined => lastResult;
+
 const runSdkQuery: RunSdkQuery = (params) =>
   (async function* observe() {
     for await (const message of query(params)) {
-      if (isResult(message)) {
-        lastResult = {
-          isError: message.is_error ?? false,
-          subtype: message.subtype,
-          numTurns: message.num_turns,
-          usage: message.usage,
-          modelUsage: message.modelUsage ?? {},
-        };
+      if (message.type === "result") {
+        lastResult = message;
       }
+
       yield message;
     }
   })();
+
 const run = createClaudeAgentSdkRunner({ runSdkQuery });
 
 const zeroUsage = {
@@ -183,50 +128,60 @@ const zeroUsage = {
   totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
+
 const BLOCKED_CATEGORIES = new Set(["authentication", "usage-limit"]);
 const BLOCKED_TEXT = /usage limit|rate limit|authentication|allowance|sign in|log in/iu;
 
-const turns: TurnRecord[] = [];
+const turns: Array<TurnRecord> = [];
 
 async function runTurn(
   session: string,
   turn: number,
-  messages: readonly Message[],
+  messages: ReadonlyArray<Message>,
 ): Promise<TurnRecord> {
   lastResult = undefined;
   const context = normalizeContext({ systemPrompt, tools, messages: [...messages] });
-  const events: BridgeEvent[] = [];
+  const events: Array<BridgeEvent> = [];
+
   for await (const event of run(buildAgentRequest(context), model, { reasoning: "low" })) {
     events.push(event);
   }
+
   const last = events.at(-1);
+
   if (last?.type === "failed") {
-    const error = last.error ?? {};
-    const detail = `${error._tag ?? "error"}:${error.category ?? ""} ${error.message ?? ""}`;
+    const { error } = last;
+    const category = "category" in error ? error.category : undefined;
+    const detail = `${error._tag}:${category ?? ""} ${error.message}`;
+
     if (
-      (error.category !== undefined && BLOCKED_CATEGORIES.has(error.category)) ||
-      BLOCKED_TEXT.test(error.message ?? "")
+      (category !== undefined && BLOCKED_CATEGORIES.has(category)) ||
+      BLOCKED_TEXT.test(error.message)
     ) {
       throw new BlockedError(`${session} turn ${turn} blocked: ${detail}`);
     }
+
     throw new Error(`${session} turn ${turn} failed: ${detail}`);
   }
+
   let usage: TokenUsage | undefined;
+
   for (const event of events) {
     if (event.type === "usage") {
       usage = event.usage;
     }
   }
+
   const promptTokens = usage === undefined ? 0 : usage.input + usage.cacheRead + usage.cacheWrite;
   const observed = readLastResultAssignedByQueryObserver();
   const raw = observed?.usage;
   const modelUsage = observed?.modelUsage ?? {};
+
   const record: TurnRecord = {
     session,
     turn,
     text: events
-      .filter((event) => event.type === "text_delta")
-      .map((event) => event.text ?? "")
+      .flatMap((event) => (event.type === "text_delta" ? [event.text] : []))
       .join("")
       .trim(),
     end: last?.type ?? "none",
@@ -240,7 +195,7 @@ async function runTurn(
         : (raw.input_tokens ?? 0) +
           (raw.cache_read_input_tokens ?? 0) +
           (raw.cache_creation_input_tokens ?? 0),
-    numTurns: observed?.numTurns,
+    numTurns: observed?.num_turns,
     modelUsagePromptTokens: Object.values(modelUsage).reduce(
       (sum, value) =>
         sum +
@@ -252,17 +207,24 @@ async function runTurn(
     modelUsageKeys: Object.keys(modelUsage),
     resultUsage: raw,
   };
+
   process.stderr.write(
     `${session} turn ${turn}: end=${record.end} read=${usage?.cacheRead} write=${usage?.cacheWrite} input=${usage?.input} share=${record.readShare}\n`,
   );
   turns.push(record);
+
   return record;
 }
 
-async function runSession(session: string, count: number, fanout: number): Promise<TurnRecord[]> {
-  const messages: Message[] = [];
-  const records: TurnRecord[] = [];
+async function runSession(
+  session: string,
+  count: number,
+  fanout: number,
+): Promise<Array<TurnRecord>> {
+  const messages: Array<Message> = [];
+  const records: Array<TurnRecord> = [];
   let callId = 0;
+
   for (let turn = 1; turn <= count; turn += 1) {
     messages.push({
       role: "user",
@@ -272,8 +234,10 @@ async function runSession(session: string, count: number, fanout: number): Promi
     // oxlint-disable-next-line eslint/no-await-in-loop -- each turn replays the previous turn transcript
     const record = await runTurn(session, turn, messages);
     records.push(record);
+
     const calls = Array.from({ length: fanout }, () => {
       callId += 1;
+
       return {
         type: "toolCall" as const,
         id: `call_${session}_${callId}`,
@@ -281,6 +245,7 @@ async function runSession(session: string, count: number, fanout: number): Promi
         arguments: { path: `src/file-${callId}.ts` },
       };
     });
+
     messages.push({
       role: "assistant",
       content: [{ type: "text", text: record.text }, ...calls],
@@ -291,6 +256,7 @@ async function runSession(session: string, count: number, fanout: number): Promi
       timestamp: 0,
       usage: zeroUsage,
     });
+
     for (const call of calls) {
       messages.push({
         role: "toolResult",
@@ -304,14 +270,27 @@ async function runSession(session: string, count: number, fanout: number): Promi
       });
     }
   }
+
   return records;
 }
 
-function check(passed: boolean, value: unknown, threshold: string): Check {
+function check(passed: boolean, value: CheckValue, threshold: string): Check {
   return { status: passed ? "passed" : "failed", value, threshold };
 }
 
-const output: Record<string, unknown> = {
+type ProbeReport = {
+  probe: string;
+  model: string;
+  packageDir: string;
+  nonce: string;
+  systemPromptCharacters: number;
+  turns: ReadonlyArray<TurnRecord>;
+  checks?: Readonly<Record<string, Check>>;
+  status?: "passed" | "failed" | "blocked";
+  error?: string;
+};
+
+const output: ProbeReport = {
   probe: "pi-claude-cache",
   model: modelId,
   packageDir,
@@ -319,13 +298,16 @@ const output: Record<string, unknown> = {
   systemPromptCharacters: systemPrompt.length,
   turns,
 };
-let exitCode = 0;
+
+let exitCode: number;
+
 try {
   const sessionA = await runSession("A", 3, 0);
   const sessionB = await runSession("B", 1, 0);
   const sessionC = await runSession("C", 3, 25);
   const laterA = sessionA.slice(1);
-  const checks: Record<string, Check> = {
+
+  const checks = {
     "turns-completed": check(
       turns.every((turn) => turn.end === "done" && turn.usage !== undefined),
       turns.map((turn) => turn.end),
@@ -368,6 +350,7 @@ try {
       "session C (25 tool results/turn) turn 3 cacheRead/prompt >= 0.6",
     ),
   };
+
   output.checks = checks;
   exitCode = Object.values(checks).every((item) => item.status === "passed") ? 0 : 1;
   output.status = exitCode === 0 ? "passed" : "failed";
@@ -378,5 +361,7 @@ try {
   output.status = blocked ? "blocked" : "failed";
   output.error = message;
 }
+
 process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+
 process.exitCode = exitCode;

@@ -28,6 +28,7 @@ const BraveResult = Schema.Struct({
 
 function normalizeBraveResult(item: typeof BraveResult.Type): NormalizedSearchResult {
   const publishedAt = item.page_age ?? item.age;
+
   return {
     title: item.title ?? item.url,
     url: item.url,
@@ -50,7 +51,7 @@ export class BraveApiSearchProvider implements SearchProvider {
     private readonly http: ProviderHttpClient["Service"],
   ) {}
 
-  search(input: SearchInput): Effect.Effect<readonly NormalizedSearchResult[], ProviderError> {
+  search(input: SearchInput): Effect.Effect<ReadonlyArray<NormalizedSearchResult>, ProviderError> {
     const url = new URL(BRAVE_API_SEARCH_URL);
     url.searchParams.set("q", input.query);
     url.searchParams.set("count", String(input.maxResults));
@@ -71,6 +72,7 @@ export class BraveApiSearchProvider implements SearchProvider {
     ).pipe(
       Effect.flatMap((payload) => {
         const parsed = decodeBraveSearchPayload(payload);
+
         return Result.isSuccess(parsed)
           ? Effect.succeed(
               parsed.success.web.results

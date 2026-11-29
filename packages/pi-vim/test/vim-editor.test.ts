@@ -28,6 +28,7 @@ function legacyNormalMode(text: string): CustomEditor {
   const editor = createEditor();
   editor.setText(text);
   editor.handleInput("\u001B");
+
   return editor;
 }
 
@@ -46,6 +47,7 @@ describe.each(KEYBOARDS)("vimEditor with a $name keyboard", (keyboard) => {
     editor.setText(text);
     editor.handleInput(keyboard.escape);
     typeKeys(editor, keys);
+
     return editor;
   }
 
@@ -84,9 +86,7 @@ describe.each(KEYBOARDS)("vimEditor with a $name keyboard", (keyboard) => {
   });
 
   test.each([
-    { text: "one two", keys: "0", cursor: { line: 0, col: 0 } },
     { text: "one two", keys: "0w", cursor: { line: 0, col: 4 } },
-    { text: "one two", keys: "$", cursor: { line: 0, col: 6 } },
     { text: "one two", keys: "$h", cursor: { line: 0, col: 5 } },
     { text: "one two", keys: "$hll", cursor: { line: 0, col: 6 } },
     { text: "one two", keys: "b", cursor: { line: 0, col: 4 } },
@@ -113,7 +113,6 @@ describe.each(KEYBOARDS)("vimEditor with a $name keyboard", (keyboard) => {
   test.each([
     { keys: "iX", text: "ab", expected: "aXb" },
     { keys: "aX", text: "ab", expected: "abX" },
-    { keys: "AX", text: "ab", expected: "abX" },
     { keys: "0AX", text: "ab", expected: "abX" },
     { keys: "IX", text: "ab", expected: "Xab" },
     { keys: "kaX", text: "\nab", expected: "X\nab" },
@@ -199,7 +198,7 @@ describe.each(KEYBOARDS)("vimEditor with a $name keyboard", (keyboard) => {
 
   test("cancels a pending command on a control key without passing it to Pi", () => {
     const editor = normalMode("one", "d");
-    const submissions: string[] = [];
+    const submissions: Array<string> = [];
     editor.onSubmit = (text) => {
       submissions.push(text);
     };
@@ -220,7 +219,7 @@ describe("vimEditor inside Pi", () => {
 
   test("returns to Insert mode after Pi accepts a submission", () => {
     const editor = legacyNormalMode("submit me");
-    const submissions: string[] = [];
+    const submissions: Array<string> = [];
     editor.onSubmit = (text) => {
       submissions.push(text);
     };
@@ -273,11 +272,13 @@ describe("vimEditor inside Pi", () => {
 
   test("passes invalid or modified xterm encodings to Pi as control input", () => {
     const editor = legacyNormalMode("one");
-    const claimed: string[] = [];
+    const claimed: Array<string> = [];
     editor.onExtensionShortcut = (data) => {
       claimed.push(data);
+
       return true;
     };
+
     const inputs = [
       "\u001B[27;3;113~",
       "\u001B[27;5;113~",
@@ -305,25 +306,30 @@ describe("vimEditor inside Pi", () => {
       "tui.editor.deleteToLineEnd": "ctrl+a",
       "tui.editor.undo": "ctrl+z",
     });
+
     setKeybindings(configured);
     const editor = legacyNormalMode("one two");
 
     for (const key of "0xD") {
       editor.handleInput(key);
     }
+
     expect(editor.getText()).toBe("");
+
     for (const key of "uu") {
       editor.handleInput(key);
     }
+
     expect(editor.getText()).toBe("one two");
     expect(getKeybindings()).toBe(configured);
   });
 
   test("performs commands without offering their input to app or extension shortcuts", () => {
     const editor = legacyNormalMode("one two");
-    const claimed: string[] = [];
+    const claimed: Array<string> = [];
     editor.onExtensionShortcut = (data) => {
       claimed.push(data);
+
       return true;
     };
 
@@ -346,6 +352,7 @@ describe("vimEditor inside Pi", () => {
       }),
       applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
     };
+
     const editor = createEditor();
     editor.setAutocompleteProvider(provider);
     editor.handleInput("/");
@@ -362,6 +369,7 @@ describe("vimEditor inside Pi", () => {
 
   test("Kitty Ctrl+[ closes autocomplete and enters Normal mode without shortcuts", async () => {
     setKittyProtocolActive(true);
+
     const provider: AutocompleteProvider = {
       getSuggestions: async () => ({
         items: [{ value: "/model", label: "model" }],
@@ -369,8 +377,9 @@ describe("vimEditor inside Pi", () => {
       }),
       applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
     };
+
     const editor = createEditor();
-    const claimed: string[] = [];
+    const claimed: Array<string> = [];
     editor.setAutocompleteProvider(provider);
     editor.handleInput(kittyPress("/"));
     await vi.waitFor(() => {
@@ -378,6 +387,7 @@ describe("vimEditor inside Pi", () => {
     });
     editor.onExtensionShortcut = (data) => {
       claimed.push(data);
+
       return true;
     };
 

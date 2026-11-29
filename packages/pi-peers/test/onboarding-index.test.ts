@@ -6,20 +6,27 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createAdapterRuntime } from "../adapter/runtime.js";
 import { freshId } from "../adapter/transport.js";
 import communication from "../index.js";
+import type { PeersContext } from "../index.js";
 import { setupPaths } from "../onboarding/backend.js";
+import { extensionFixture } from "./extension-fixture.js";
 import { nativeFixture, nativeUntil } from "./onboarding-fixtures.js";
 
 type Runtime = Awaited<ReturnType<typeof createAdapterRuntime>>;
-const runtimes: { during: (() => Promise<void>) | undefined; disposed: boolean[] } = {
+
+type RuntimeObservations = { during: (() => Promise<void>) | undefined; disposed: Array<boolean> };
+
+const runtimes: RuntimeObservations = {
   during: undefined,
   disposed: [],
 };
+
 async function observedRuntime(...args: Parameters<typeof createAdapterRuntime>): Promise<Runtime> {
   const runtime = await createAdapterRuntime(...args);
   const index = runtimes.disposed.push(false) - 1;
   const during = runtimes.during;
   runtimes.during = undefined;
   await during?.();
+
   return {
     session: runtime.session,
     dispose: async () => {
@@ -31,44 +38,27 @@ async function observedRuntime(...args: Parameters<typeof createAdapterRuntime>)
 
 type Answer = (
   title: string,
-  options: readonly string[],
+  options: ReadonlyArray<string>,
 ) => string | undefined | Promise<string | undefined>;
-type Shown = { readonly title: string; readonly options: readonly string[] };
 
-async function invoke(handler: unknown, args: unknown[]): Promise<void> {
-  if (typeof handler !== "function") {
-    throw new TypeError("Unregistered fixture callback");
-  }
-  await Reflect.apply(handler, undefined, args);
-}
+type Shown = { readonly title: string; readonly options: ReadonlyArray<string> };
 
-function rpcHost(acquire: () => Promise<string>, consented: string[]) {
-  const handlers = new Map<string, unknown>();
-  const commands = new Map<string, unknown>();
-  const notifications: string[] = [];
+function rpcHost(acquire: () => Promise<string>, consented: Array<string>) {
+  const notifications: Array<string> = [];
   const sessionId = freshId();
-  const api = {
-    on: (name: string, handler: unknown) => {
-      handlers.set(name, handler);
-    },
-    registerTool: () => undefined,
-    registerCommand: (name: string, definition: { handler: unknown }) => {
-      commands.set(name, definition.handler);
-    },
-    sendMessage: () => undefined,
-    appendEntry: () => undefined,
-    registerEntryRenderer: () => undefined,
-  };
-  Reflect.apply(communication, undefined, [
-    api,
-    {
-      backend: { acquire },
-      description: "Explicit immutable native TEST fixture",
-      observe: { consented: (action: string) => consented.push(action) },
-      runtime: observedRuntime,
-    },
-  ]);
-  const context = (answer: Answer, shown: Shown[], mode = "rpc") => ({
+  const fixture = extensionFixture();
+  communication(fixture.api, {
+    backend: { acquire },
+    description: "Explicit immutable native TEST fixture",
+    observe: { consented: (action) => consented.push(action) },
+    runtime: observedRuntime,
+  });
+
+  const context = (
+    answer: Answer,
+    shown: Array<Shown>,
+    mode: PeersContext["mode"] = "rpc",
+  ): PeersContext => ({
     mode,
     hasUI: true,
     signal: undefined,
@@ -80,8 +70,9 @@ function rpcHost(acquire: () => Promise<string>, consented: string[]) {
       getHeader: () => null,
     },
     ui: {
-      select: async (title: string, options: string[]) => {
+      select: async (title: string, options: Array<string>) => {
         shown.push({ title, options });
+
         return answer(title, options);
       },
       input: async () => undefined,
@@ -91,33 +82,49 @@ function rpcHost(acquire: () => Promise<string>, consented: string[]) {
       setStatus: () => undefined,
     },
   });
+
   return {
     notifications,
-    event: async (name: string) => invoke(handlers.get(name), [{}, context(() => undefined, [])]),
+    event: async (type: "session_start" | "session_shutdown") =>
+      fixture.event(
+        type,
+        { type },
+        context(() => undefined, []),
+      ),
     command: async (
       args: string,
       answer: Answer = () => undefined,
-      shown: Shown[] = [],
-      mode = "rpc",
+      shown: Array<Shown> = [],
+      mode: PeersContext["mode"] = "rpc",
     ) => {
       const start = notifications.length;
-      await invoke(commands.get("peers"), [args, context(answer, shown, mode)]);
+      await fixture.command("peers", args, context(answer, shown, mode));
+
       return notifications.slice(start);
     },
   };
 }
 
-function staleApply(titles: string[], start: () => Promise<string[]>, ready: Promise<unknown>) {
-  let other: Promise<string[]> | undefined;
+function staleApply(
+  titles: Array<string>,
+  start: () => Promise<Array<string>>,
+  ready: Promise<unknown>,
+) {
+  let other: Promise<Array<string>> | undefined;
+
   const answer: Answer = async (title, options) => {
     titles.push(title);
+
     if (other !== undefined || !options.includes("Apply: Ready")) {
       return undefined;
     }
+
     other = start();
     await ready;
+
     return "Apply: Ready";
   };
+
   return { answer, other: async () => other };
 }
 
@@ -125,6 +132,7 @@ const applyOnce: Answer = (_title, options) => {
   if (options.includes("Apply: Ready")) {
     return "Apply: Ready";
   }
+
   return options.includes("Close") ? "Close" : undefined;
 };
 
@@ -133,7 +141,7 @@ describe("registerCommunication: actions while an Apply runs", () => {
   let agent: string;
   let release: () => void;
   let acquiring: Promise<undefined>;
-  let consented: string[];
+  let consented: Array<string>;
   let host: ReturnType<typeof rpcHost>;
   beforeEach(async () => {
     fixture = await nativeFixture();
@@ -145,11 +153,13 @@ describe("registerCommunication: actions while an Apply runs", () => {
     release = () => {
       gate.resolve(undefined);
     };
+
     acquiring = started.promise;
     consented = [];
     host = rpcHost(async () => {
       started.resolve(undefined);
       await gate.promise;
+
       return fixture.executable;
     }, consented);
     await host.event("session_start");
@@ -173,7 +183,7 @@ describe("registerCommunication: actions while an Apply runs", () => {
     await expect(host.command("reset", applyOnce)).resolves.toStrictEqual([
       expect.stringContaining("Peers is busy with another action"),
     ]);
-    const shown: Shown[] = [];
+    const shown: Array<Shown> = [];
     await host.command("", () => undefined, shown);
     expect(shown[0]?.options).toStrictEqual(
       expect.arrayContaining(["Setup: Applying…", "Reset: Busy"]),
@@ -186,7 +196,7 @@ describe("registerCommunication: actions while an Apply runs", () => {
   });
 
   test("a stale consent row chosen while another Apply runs does nothing and records no consent", async () => {
-    const titles: string[] = [];
+    const titles: Array<string> = [];
     const race = staleApply(titles, async () => host.command("setup", applyOnce), acquiring);
     await host.command("setup", race.answer);
     expect(consented).toStrictEqual(["Apply"]);
@@ -200,7 +210,7 @@ describe("registerCommunication: actions while an Apply runs", () => {
   });
 
   test("a session_shutdown during Apply saves settings but activates nothing", async () => {
-    const shown: Shown[] = [];
+    const shown: Array<Shown> = [];
     const first = host.command("setup", applyOnce, shown);
     await acquiring;
     await host.event("session_shutdown");
@@ -220,7 +230,7 @@ describe("registerCommunication: actions while an Apply runs", () => {
   test("a session_shutdown while the runtime starts disposes it and activates nothing", async () => {
     release();
     runtimes.during = async () => host.event("session_shutdown");
-    const shown: Shown[] = [];
+    const shown: Array<Shown> = [];
     await host.command("setup", applyOnce, shown);
     const outcome = shown.find((item) => item.options.includes("Close"));
     expect(outcome?.title).toContain("! Settings saved but not active yet");
@@ -234,7 +244,7 @@ describe("registerCommunication: actions while an Apply runs", () => {
 describe("registerCommunication: commands outside an Apply", () => {
   let fixture: Awaited<ReturnType<typeof nativeFixture>>;
   let host: ReturnType<typeof rpcHost>;
-  let consented: string[];
+  let consented: Array<string>;
   beforeEach(async () => {
     fixture = await nativeFixture();
     vi.stubEnv("HOME", fixture.root);
@@ -249,15 +259,19 @@ describe("registerCommunication: commands outside an Apply", () => {
     await rm(fixture.root, { recursive: true, force: true });
   });
 
-  test.each(["print", "json"])("%s: setup and reset refuse in plain words", async (mode) => {
-    for (const action of ["setup", "reset"]) {
-      await expect(host.command(action, applyOnce, [], mode)).resolves.toStrictEqual([
-        `/peers ${action} needs an interactive session.`,
-      ]);
-    }
-    expect(consented).toStrictEqual([]);
-    expect(existsSync(join(fixture.root, "agent"))).toBe(false);
-  });
+  test.each(["print", "json"] as const)(
+    "%s: setup and reset refuse in plain words",
+    async (mode) => {
+      for (const action of ["setup", "reset"]) {
+        await expect(host.command(action, applyOnce, [], mode)).resolves.toStrictEqual([
+          `/peers ${action} needs an interactive session.`,
+        ]);
+      }
+
+      expect(consented).toStrictEqual([]);
+      expect(existsSync(join(fixture.root, "agent"))).toBe(false);
+    },
+  );
 
   test("/peers reconnect notifies once, in at most two plain sentences", async () => {
     const [message, ...rest] = await host.command("reconnect");

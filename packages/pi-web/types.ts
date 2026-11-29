@@ -10,18 +10,35 @@ export type PublicHttpUrl = typeof NormalizedPublicHttpUrl.Type;
 export type SearchQuery = string & { readonly __brand: "SearchQuery" };
 
 export type WebFetchFormat = "markdown" | "text" | "html";
+
 export type SearchProviderName = "exa" | "parallel" | "brave";
+
 export type ContentKind = "html" | "text" | "raster-image" | "svg" | "binary";
 
+const EmptyUrl = Schema.TaggedStruct("EmptyUrl", {});
+
+const UnsupportedUrlProtocol = Schema.TaggedStruct("UnsupportedUrlProtocol", {
+  protocol: Schema.optionalKey(Schema.String),
+});
+
+const InvalidUrl = Schema.TaggedStruct("InvalidUrl", { input: Schema.Redacted(Schema.String) });
+
+const UrlCredentialsUnsupported = Schema.TaggedStruct("UrlCredentialsUnsupported", {
+  url: Schema.Redacted(Schema.String),
+});
+
 export const ParsePublicHttpUrlError = Schema.Union([
-  Schema.TaggedStruct("EmptyUrl", {}),
-  Schema.TaggedStruct("UnsupportedUrlProtocol", { protocol: Schema.optionalKey(Schema.String) }),
-  Schema.TaggedStruct("InvalidUrl", { input: Schema.Redacted(Schema.String) }),
-  Schema.TaggedStruct("UrlCredentialsUnsupported", { url: Schema.Redacted(Schema.String) }),
+  EmptyUrl,
+  UnsupportedUrlProtocol,
+  InvalidUrl,
+  UrlCredentialsUnsupported,
 ]);
+
 export type ParsePublicHttpUrlError = typeof ParsePublicHttpUrlError.Type;
 
-export type ParseSearchQueryError = { readonly _tag: "EmptySearchQuery" };
+const EmptySearchQuery = Schema.TaggedStruct("EmptySearchQuery", {});
+
+export type ParseSearchQueryError = typeof EmptySearchQuery.Type;
 
 export type NormalizedSearchResult = {
   readonly title: string;
@@ -54,7 +71,7 @@ export type WebSearchDetails = {
   readonly query: string;
   readonly maxResults: number;
   readonly provider: SearchProviderName;
-  readonly attemptedProviders: readonly SearchProviderName[];
+  readonly attemptedProviders: ReadonlyArray<SearchProviderName>;
   readonly resultCount: number;
   readonly truncated?: boolean | undefined;
   readonly fullOutputPath?: string | undefined;
@@ -64,29 +81,33 @@ export function parsePublicHttpUrl(
   input: string,
 ): Result.Result<PublicHttpUrl, ParsePublicHttpUrlError> {
   const trimmed = input.trim();
+
   if (!trimmed) {
-    return Result.fail({ _tag: "EmptyUrl" });
+    return Result.fail(EmptyUrl.make({}));
   }
 
   const schemeMatch = /^(?<scheme>[a-z][a-z0-9+.-]*):/iu.exec(trimmed);
   const protocol = schemeMatch?.groups?.scheme?.toLowerCase();
   const normalized = trimmed.toLowerCase();
+
   if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
     if (protocol !== undefined) {
-      return Result.fail({ _tag: "UnsupportedUrlProtocol", protocol: `${protocol}:` });
+      return Result.fail(UnsupportedUrlProtocol.make({ protocol: `${protocol}:` }));
     }
-    return Result.fail({ _tag: "UnsupportedUrlProtocol" });
+
+    return Result.fail(UnsupportedUrlProtocol.make({}));
   }
 
   let url: URL;
+
   try {
     url = new URL(trimmed);
   } catch {
-    return Result.fail({ _tag: "InvalidUrl", input: Redacted.make(trimmed) });
+    return Result.fail(InvalidUrl.make({ input: Redacted.make(trimmed) }));
   }
 
   if (url.username || url.password) {
-    return Result.fail({ _tag: "UrlCredentialsUnsupported", url: Redacted.make(url.toString()) });
+    return Result.fail(UrlCredentialsUnsupported.make({ url: Redacted.make(url.toString()) }));
   }
 
   return Result.succeed(NormalizedPublicHttpUrl.make(url.toString()));
@@ -96,6 +117,7 @@ export const isPublicHttpUrl = Schema.is(
   NormalizedPublicHttpUrl.check(
     Schema.makeFilter((value) => {
       const parsed = parsePublicHttpUrl(value);
+
       return Result.isSuccess(parsed) && parsed.success === value;
     }),
   ),
@@ -103,7 +125,8 @@ export const isPublicHttpUrl = Schema.is(
 
 export function parseSearchQuery(input: string): Result.Result<SearchQuery, ParseSearchQueryError> {
   const query = input.trim();
-  return isSearchQuery(query) ? Result.succeed(query) : Result.fail({ _tag: "EmptySearchQuery" });
+
+  return isSearchQuery(query) ? Result.succeed(query) : Result.fail(EmptySearchQuery.make({}));
 }
 
 function isSearchQuery(value: string): value is SearchQuery {
@@ -112,18 +135,21 @@ function isSearchQuery(value: string): value is SearchQuery {
 
 const REDACTED_DISPLAY = "<redacted>";
 
-export function redactUrlCredentialsForDisplay(input: unknown): string {
+export function redactUrlCredentialsForDisplay(input: string | undefined): string {
   const raw = String(input);
   const trimmed = raw.trim();
+
   if (!trimmed) {
     return raw;
   }
 
   try {
     const url = new URL(trimmed);
+
     if (url.username || url.password) {
       return REDACTED_DISPLAY;
     }
+
     return url.toString();
   } catch {
     return looksLikeCredentialedAbsoluteUrl(trimmed) ? REDACTED_DISPLAY : raw;

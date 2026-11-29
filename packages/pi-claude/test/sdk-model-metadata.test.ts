@@ -3,29 +3,33 @@ import { assert, describe, expect, test } from "vitest";
 import { models } from "../models";
 import { assertModelMetadata } from "./sdk-model-metadata";
 
-function catalog(): ModelInfo[] {
-  return models.map((entry) => ({
-    value: entry.sdkModel === "claude-fable-5-2" ? "fable" : entry.sdkModel,
-    resolvedModel: entry.canonicalModel,
-    displayName: entry.name,
-    description: "Metadata contract fixture",
-    ...(entry.canonicalModel === "claude-haiku-4-5"
-      ? {}
-      : {
-          supportsAdaptiveThinking: true,
-          supportsEffort: true,
-          supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
-        }),
-  }));
+function catalog(): Array<ModelInfo> {
+  return models.map((entry) => {
+    const info: ModelInfo = {
+      value: entry.sdkModel === "claude-fable-5-2" ? "fable" : entry.sdkModel,
+      resolvedModel: entry.canonicalModel,
+      displayName: entry.name,
+      description: "Metadata contract fixture",
+    };
+
+    if (entry.canonicalModel !== "claude-haiku-4-5") {
+      info.supportsAdaptiveThinking = true;
+      info.supportsEffort = true;
+      info.supportedEffortLevels = ["low", "medium", "high", "xhigh", "max"];
+    }
+
+    return info;
+  });
 }
 
-function rowAt(rows: ModelInfo[], index: number): ModelInfo {
+function rowAt(rows: Array<ModelInfo>, index: number): ModelInfo {
   const row = rows.at(index);
   assert(row !== undefined, "missing fixture row");
+
   return row;
 }
 
-function fableRow(rows: ModelInfo[]): ModelInfo {
+function fableRow(rows: Array<ModelInfo>): ModelInfo {
   return rowAt(rows, 2);
 }
 
@@ -112,6 +116,7 @@ describe("advertised SDK model metadata", () => {
         assertModelMetadata(rows);
       }).toThrow("native thinking metadata");
     }
+
     const rows = catalog();
     fableRow(rows).supportedEffortLevels = ["low", "medium", "high"];
     expect(() => {

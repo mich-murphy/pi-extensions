@@ -22,7 +22,13 @@ import {
 } from "../sdk/failure-diagnostics";
 import { ResultFailureCategory } from "../sdk/result-failure";
 
-function sdkRejection(message: string, fields: Readonly<Record<string, unknown>>): Error {
+type ProcessFailure = {
+  readonly errorClass: string;
+  readonly exitCode?: number;
+  readonly signal?: string;
+};
+
+function sdkRejection(message: string, fields: ProcessFailure): Error {
   return Object.assign(new Error(message), fields);
 }
 
@@ -88,7 +94,8 @@ describe("claude SDK failure diagnostics", () => {
       "iterate",
       new Error("getaddrinfo ENOTFOUND secret.internal.example"),
     );
-    const lines: string[] = [];
+
+    const lines: Array<string> = [];
 
     writeSdkFailureDiagnostic(error, (line) => {
       lines.push(line);
@@ -106,6 +113,7 @@ describe("claude SDK failure diagnostics", () => {
       category: "provider",
       apiError: "authentication_failed",
     });
+
     expect(formatSdkRunError(error)).toBe(
       "Claude could not verify your account or cloud credentials. Run `claude auth login` to sign in.",
     );
@@ -185,6 +193,7 @@ describe("claude SDK failure diagnostics", () => {
       reason: { _tag: "WorkingDirectoryUnavailable" },
       cause: new Error("ENOENT /secret/network/timeout/worktree"),
     });
+
     const message = formatSdkRunError(error);
     expect(message).toContain("Restart Pi from an existing folder");
     expect(message).not.toContain("/secret");
@@ -248,6 +257,7 @@ describe("Pi retry compatibility", () => {
       ...failedAssistant("provider"),
       errorMessage: formatSdkRunError(new SdkStreamInterruptedError({ evidence: "api-retry" })),
     };
+
     expect(isRetryableAssistantError(message)).toBe(true);
     expect(isContextOverflow(message, 200_000)).toBe(false);
   });

@@ -1,137 +1,142 @@
 # Connect two machines
 
-Link two gateways, `alpha` and `beta`, over mutual TLS with a private CA. One gateway listens and the other connects.
+Remote links require [Tailscale](https://tailscale.com). Sessions on one machine
+work without it.
 
-```mermaid
-flowchart TD
-  CA["Private CA"] --> Root["root.der"]
-  CA --> LA["alpha leaf, SAN gateway.alpha.pi.internal"]
-  CA --> LB["beta leaf, SAN gateway.beta.pi.internal"]
-  CA --> CRL["issuer.crl"]
-  Root --> G["Both gateways trust the root and the CRL"]
-  CRL --> G
-  LA --> GA["Gateway alpha presents its leaf"]
-  LB --> GB["Gateway beta presents its leaf"]
+## How it works
+
+- The two gateways talk plain TCP inside the tailnet. WireGuard encrypts and
+  authenticates the path, so there are no keys, certificates or TLS to manage.
+- One gateway listens on its own tailnet IP and the other connects to it.
+- Each gateway asks its local `tailscaled` who is on the other end, with
+  `tailscale whois --json <ip>`. The remote's machine name, and what it may do
+  here, come from that answer.
+- What a remote may do lives in your tailnet policy file, as the app capability
+  `github.com/mich-murphy/cap/pi-peers`. The destination enforces it: a grant
+  from X to Y says what X's sessions may do to Y's sessions.
+
+- `discover`: the remote may see this machine's sessions in those scopes (their labels and scopes).
+- `push`: the remote may send requests, updates and replies to this machine's sessions in those scopes; implies `reply`.
+- `reply`: the remote may answer only messages a session here sent to it: one reply plus up to 8 updates, within 600 seconds.
+
+The capability value is a list of entries. Each entry grants every listed action
+on every listed scope, and nothing across entries:
+
+```json
+[
+  { "scopes": ["work"], "allow": ["discover", "push"] },
+  { "scopes": ["review"], "allow": ["discover"] }
+]
 ```
 
-Both machines need a correct clock and an installed pi-gateway. Native pairing
-requires neither OpenSSL nor a third signer. The manual recipe below additionally
-uses OpenSSL 3 and a local Rust/Nix build.
+This grants `push` on `work` only, never on `review`. Actions are exact and
+case-sensitive; unknown actions are ignored. Scopes use the scope grammar, so
+`"*"` grants nothing. A malformed entry is ignored and the others still apply.
+More than 64 entries, more than 64 scopes in one entry, or more than 16 KiB of
+capability JSON grants nothing and closes the link.
 
 ## Guided setup
 
-On each machine, type `/peers`, choose **Setup** and set **Mode** to
-`One remote peer`. More rows appear:
+On each machine, type `/peers` and choose Setup › **Link a remote computer**.
 
-| Row | Values |
-| --- | --- |
-| Trust | `Create new pair` on the first machine, `Join a pair` on the second, or `Use existing files`. |
-| Peer machine | The other machine's name. It must differ from this machine. |
-| Connection | `Listen for peer` on one side, `Connect to peer` on the other. |
-| Address | An IP address and port, for example `192.0.2.10:7443`. |
-| Offer path, Root SHA256 | Join only: the public offer from the first machine and its full 64-character hash. Confirm the hash out of band. |
-| Credential paths, floor, Root SHA256 | Existing files only: absolute paths to your DER material. |
+- **Listen**: this computer listens on its own tailnet IP. The default port is
+  7443. `Other computer` is optional here; fill it in to have the grant name
+  that computer.
+- **Connect**: enter the other computer's MagicDNS name or tailnet IP and its
+  port. `Other computer` is required. Setup resolves a name to an IP once, when
+  you link.
 
-Each row is checked as you edit it. The Apply row shows `Missing: <field>` until
-everything required is filled in. Esc goes back one level without applying.
-After Apply, the result screen lists the remote link and the next step, such as
-issuing the peer's certificate. `/peers doctor` reports whether the remote
-credentials look valid and when the pairing expires; it does not prove the live
-link is up. The footer shows `peers ✓` once this session reaches its
-local gateway, and `peers ! activation pending` while the gateway still runs older
-settings.
+When `Other computer` is filled in, Setup asks Tailscale which computer it is:
+`tailscale ip -1 <name>` for a name, then `tailscale whois --json <ip>`. The
+grant uses the first label of that node's MagicDNS name, so a tailnet IP is
+named too. An address Tailscale does not know is refused before anything is
+saved.
 
-To change a remote setup later, choose **Setup** again. It reads `Manage` and
-opens `Peers › Setup` with the saved Label and Permissions as editable rows.
-Machine is read-only because the pair's certificates name it, and Scope is
-read-only because the paired computer uses it; re-pair to change either.
-Permissions are also the paired computer's grants, so changing them also changes
-what it may do with this Pi; the Permissions row, the Apply row and Review
-details say so. Apply reads `No changes` until you edit a row. The same screen lists the pairing actions:
+Each computer's pi-peers machine name must match its tailnet name, the first
+label of its MagicDNS name: the other gateway learns the name from Tailscale and
+accepts only sessions that carry it. Link checks this and names the fix.
 
-| Row | Opens |
-| --- | --- |
-| View public exchange instructions | `Peers › Setup › Exchange`: the public files to send and the next step. |
-| Activate saved configuration | `Peers › Setup › Activate`: one gateway restart so it uses the saved settings. |
-| Import public bundle | `Peers › Setup › Import`: bundle file and its root SHA256. |
-| Issuer actions | Creator only. `Peers › Setup › Issuer` with Issue peer CSR, Renew leaves and CRL, Revoke a leaf and Export latest public bundle. |
-| Request renewal instructions | Joiner only. How to ask the creator to renew. |
-| Re-pair with new root | `Peers › Setup › Re-pair`: a new pair for the same two machines. |
+Setup then shows the grant to add to your tailnet policy, built from the two
+machine names. Only a listener that left `Other computer` empty sees
+`<other computer>` in the grant, and the text says to replace it with the other
+computer's tailnet name. `/peers doctor` shows the Tailscale state, this
+machine's tailnet name and the endpoint. In connect mode it also shows the peer
+by name, StableID and tags, and what that peer may do here, for example:
 
-Each step has Review details and one consent row; its result screen says what
-changed and what to send next. To stop using peers,
-choose **Reset**, review, then `Turn off peers`; keys and revocation state are
-kept.
+```text
+Peer dev-01 (StableID n2, tags tag:dev) may discover, reply in local here.
+```
 
-## Native pair setup
+## Tailnet policy grants
 
-Use the gateway's `pair OP --input ABS_JSON` commands, or the extension's guided
-setup when available. [The exact input/output contract](../gateway/PAIRING.md)
-includes every JSON field and the returned configuration paths. Exchanges are
-public-only bounded data; never paste private keys into Pi, a model or a transcript.
+In these examples `laptop` and `tag:dev` are placeholders for your own machine
+names and tags.
 
-| Step | Host | Action |
-| --- | --- | --- |
-| Create | Initiator | create names exactly two machines, creates a separate issuerDir and runtimeDir, and returns public offerPath/rootSha256 plus its credential paths. |
-| Join | Peer | Independently confirm the full root SHA256 out of band; join generates the peer key and signed CSR locally. Transfer only the public request. |
-| Issue | Initiator | Independently confirm the peer's full request SHA256 out of band, then issue its leaf and numbered CRL. Transfer the public bundle. |
-| Import | Both | Initiator imports with floorMode=existing; pending peer imports with floorMode=new. Use the returned paths, not assumed filenames. |
-| Activate | Both | Under the native setup lock, write the gateway config and request a machine-bound managed restart. Reconnect/verify local registration and remote link separately. |
+A trusted pair, where the laptop opens the link and may use the dev machines'
+sessions fully:
 
-The initial directories must not exist and their parent must be private (0700).
-Generated files are 0600. The issuer key is pair-specific and stays outside runtime
-files; it is never loaded by the running gateway. A separate directory is **not**
-protection from code running as the same Unix account. Optionally offload the entire
-issuer directory to protected offline storage after provisioning. No mandatory
-third host is involved. Reusing the root for unrelated peers is unsupported.
+```json
+{
+  "src": ["laptop"],
+  "dst": ["tag:dev"],
+  "ip": ["tcp:7443"],
+  "app": {
+    "github.com/mich-murphy/cap/pi-peers": [
+      { "scopes": ["work"], "allow": ["discover", "push"] }
+    ]
+  }
+}
+```
 
-Leaves last 90 days, CRLs 30 days, roots 365 days. inspect reports public root/leaf/CRL
-expiry and warns at seven days to the earliest bound. Before expiry, renew on the
-custody host using the original pinned signed request and independently confirmed
-full request hash, then transfer/import on both hosts. Renewal reuses local keys;
-key replacement is not an implicit renewal. Expired leaves may be renewed only by
-this explicit offline authorization, not through unauthenticated TLS. Root expiry
-or issuer/account compromise requires a fresh root and re-pair on both hosts.
+An untrusted machine that may see and answer laptop sessions but never push to
+them or open connections:
 
-Existing import stages immutable credentials and checks both the durable floor and
-any newer already-staged CRL; activationRequired=true is **not** active renewal.
-It does not take the live runtime's floor lock or mutate its floor. Normal managed
-restart persists the newer floor before remote activation, and disconnects local
-sessions so their bounded recovery can re-register. Never replay uncertain sends.
-A failed/unknown restart response requires inspection, not blind retry or PID kills.
+```json
+{
+  "src": ["tag:dev"],
+  "dst": ["laptop"],
+  "app": {
+    "github.com/mich-murphy/cap/pi-peers": [
+      { "scopes": ["work"], "allow": ["discover", "reply"] }
+    ]
+  }
+}
+```
 
-To revoke a bound machine, revoke all its issued serials on the custody host,
-transfer/import on the remaining host and activate. The revoked host cannot get a
-new leaf under that pair root. Lost/compromised issuer keys require re-pairing,
-never deletion/reset of floors. Missing existing floors disable remote service;
-local communication stays available. New-floor initialization is create-only and
-an interrupted owned import resumes only its exact bundle without resetting state.
-The validated canonical public bundle is durably retained under runtimeDir before
-the pending record. If the transferred source is lost or overwritten, native
-`pair inspect` returns a hash-verified `pendingBundlePath`; explicitly import that
-path with the original confirmed root/floor mode. A different requested bundle is
-never silently replaced by the cache, and missing pending floors are never repaired.
+A grant with only `app` opens no network path. The dev machine cannot connect to
+the laptop; it answers over the connection the laptop opened. Each gateway
+enforces only what arrives from the other side, so each direction needs its own
+grant. The listening computer refuses a peer that holds no grant toward it. The
+connecting computer keeps the link without one: the listener may then do nothing
+there, and every message it sends is refused. So a one-way setup needs only the
+grant toward the listener.
 
-Known remote TCP listen failures leave local communication available and emit
-`remote degraded: remote-listen-unavailable` on startup stderr. There is no
-background rebind: correct the endpoint and restart. `--diagnose` only validates
-static credentials/floors and cannot prove bind status, so configured is not live
-listener/link readiness.
+`reply` works without `discover`. A machine granted only `reply` in a scope never
+sees your sessions there, but it may answer a session that sent it a message.
 
-For existing local DER material, import-existing has explicit new/existing floor
-semantics and never puts the private key into a public exchange. See the contract
-for supported direct-root material and absolute path fields.
+Use a dedicated scope that only the sessions you mean to share join. Avoid
+granting the default `local` scope, which every session joins.
 
-## Manual material recipe
+## Limits
 
-The following is an alternative expert provisioning recipe, not a prerequisite for
-native setup. Its optional offline CA custody remains supported.
+- Policy `tests` cannot check app capabilities. Review pi-peers grants by hand,
+  or lint them in the CI of your policy repository.
+- Tailscale in userspace-networking mode is not supported: the gateway cannot
+  identify the peer, so the link is refused.
+- Capabilities belong to a node's IP. On a multi-user machine, every local user
+  shares that machine's capabilities.
+- `discover` discloses session labels: the configured label, the session name,
+  the working directory's base name and, if shared, the git branch.
+- Capabilities are re-read every 15 seconds. A revoked grant stops working after
+  about 15-30 seconds plus the time Tailscale takes to distribute the policy.
+  While the coordination server is unreachable, a node keeps the last policy it
+  received.
+- Whoever controls the tailnet's coordination server or policy file decides both
+  identity and permissions. Tailnet Lock signs node keys only, not policy.
 
-## Which side listens
+## Manual setup
 
-The listener binds an address and port. Open that TCP port to the connecting machine, for example 7443. The connector dials it and retries on failure. Identity comes from the certificate, not the address, so you can also forward the port over SSH. Run `ssh -N -L 127.0.0.1:7443:127.0.0.1:7443 listener-host` on the connector's machine and set the connector's address to `127.0.0.1:7443`. TLS still runs inside the tunnel.
-
-## 1. Build the gateway
+### 1. Build the gateway
 
 ```sh
 cd packages/pi-peers/gateway
@@ -141,132 +146,83 @@ cargo build --locked --release
 
 The binary is `target/release/pi-gateway`.
 
-## 2. Create a private CA
+### 2. Write the gateway config
 
-Pick a private working directory. Keep the socket paths short, since they must stay under 100 bytes. For this manual offline recipe, keep `ca/ca.key` off the gateway machines; native initiator custody above does not require a third host.
-
-```sh
-W=$HOME/pi-peers-pki
-mkdir -m 700 "$W" && cd "$W"
-mkdir ca && cd ca && touch index.txt && echo 01 > crlnumber
-cat > ca.cnf <<'CNF'
-[ca]
-default_ca = CA_default
-[CA_default]
-dir = .
-database = ./index.txt
-crlnumber = ./crlnumber
-default_md = sha256
-default_crl_days = 30
-crl_extensions = crl_ext
-[v3_ca]
-basicConstraints = critical,CA:true
-keyUsage = critical,keyCertSign,cRLSign
-subjectKeyIdentifier = hash
-[crl_ext]
-authorityKeyIdentifier = keyid:always
-CNF
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ca.key
-openssl req -x509 -new -key ca.key -sha256 -days 365 -subj "/CN=pi-peers private CA" \
-  -config ca.cnf -extensions v3_ca -out ca.pem
-```
-
-## 3. Issue one leaf per gateway
-
-Each leaf has exactly one SAN, `gateway.<machineId>.pi.internal`, with the same `machineId` as in the gateway config.
-
-```sh
-cd "$W/ca"
-for m in alpha beta; do
-  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out $m.key
-  openssl req -new -key $m.key -subj "/CN=gateway.$m.pi.internal" -out $m.csr
-  printf 'basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth,clientAuth\nsubjectAltName=DNS:gateway.%s.pi.internal\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n' $m > $m.ext
-  openssl x509 -req -in $m.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 90 -sha256 -extfile $m.ext -out $m.pem
-done
-```
-
-## 4. Issue a CRL
-
-Gateways require a current, complete CRL from the CA, even when nothing is revoked.
-
-```sh
-cd "$W/ca"
-openssl ca -config ca.cnf -keyfile ca.key -cert ca.pem -gencrl -out ca.crl.pem
-```
-
-The CRL expires after 30 days. Run the command again before then and restart the gateways.
-
-## 5. Convert to DER and lock down
-
-```sh
-cd "$W"
-mkdir creds && chmod 700 creds
-openssl x509 -in ca/ca.pem -outform DER -out creds/root.der
-openssl crl -in ca/ca.crl.pem -outform DER -out creds/issuer.crl
-for m in alpha beta; do
-  openssl x509 -in ca/$m.pem -outform DER -out creds/$m.der
-  openssl pkey -in ca/$m.key -outform DER -out creds/$m-key.der
-done
-chmod 600 creds/*
-```
-
-Copy `root.der`, `issuer.crl`, and that machine's `<m>.der` and `<m>-key.der` into a `0700` directory on each machine. Create a `0700` `run/` directory beside it for the Unix socket.
-
-## 6. Write the gateway configs
-
-Both configs carry the full `remote` object. This is alpha, the listener. Replace `/home/me/pi-peers` with your directory.
+This is `alpha`, the listener. Keep the socket path under 100 bytes.
 
 ```json
 {
   "machineId": "alpha",
   "socketPath": "/home/me/pi-peers/run/alpha.sock",
-  "scopeIds": ["team"],
+  "scopeIds": ["work"],
   "policies": [
-    { "machineId": "alpha", "scopeId": "team", "permissions": ["discover", "push"] },
-    { "machineId": "beta", "scopeId": "team", "permissions": ["discover", "push"] },
-    { "machineId": "beta", "scopeId": "team", "direction": "incoming", "permissions": ["discover", "push"] }
+    { "machineId": "alpha", "scopeId": "work", "permissions": ["discover", "push"] }
   ],
   "remote": {
-    "machineId": "beta",
-    "endpoint": { "mode": "listen", "address": "0.0.0.0:7443" },
-    "rootCertificates": ["/home/me/pi-peers/creds/root.der"],
-    "certificateChain": ["/home/me/pi-peers/creds/alpha.der"],
-    "privateKey": "/home/me/pi-peers/creds/alpha-key.der",
-    "crls": ["/home/me/pi-peers/creds/issuer.crl"],
-    "revocationState": "/home/me/pi-peers/creds/alpha-floors.json"
+    "endpoint": { "mode": "listen", "address": "100.64.0.1:7443" }
   }
 }
 ```
 
-For beta, the connector, swap the machine names. Set `endpoint` to `{ "mode": "connect", "address": "ALPHA_IP:7443" }`, and change the certificate, key and floor paths to `beta`. A `direction` of `outgoing` (the default) covers your local sessions acting on that machine. `incoming` covers that machine acting on yours. See the [gateway reference](../gateway/README.md) for every field.
+For `beta`, the connector, set `machineId` to `beta` and `endpoint` to
+`{ "mode": "connect", "address": "100.64.0.1:7443" }`. The address is always an
+IP and port: a listener must use one of its own tailnet IPs, and a connector must
+dial an IP that `tailscale whois` resolves.
 
-## 7. Initialise the revocation floor
+`machineId` must be the first label of this node's MagicDNS name.
+`policies` cover sessions on this machine only and may name only this
+machine's `machineId`. Remote permissions come from the tailnet policy.
 
-Run once per gateway, with a private directory. It never overwrites existing state.
+The gateway runs `tailscale` from the absolute path in `remote.tailscale` if set.
+Otherwise it tries these paths in order and never searches `PATH`:
+
+- `/usr/local/bin/tailscale`
+- `/opt/homebrew/bin/tailscale`
+- `/Applications/Tailscale.app/Contents/MacOS/Tailscale`
+- `/usr/bin/tailscale`
+- `/run/current-system/sw/bin/tailscale`
+- `/nix/var/nix/profiles/default/bin/tailscale`
+
+The gateway and Setup trust a `tailscale` command only if it, and each symlink
+on the way to it (at most 8), belongs to root or the current user, and the file
+is executable and neither group- nor world-writable. A `#!` wrapper script, such
+as the macOS `/usr/local/bin/tailscale`, must be under 4 KiB; its interpreter and
+every absolute path to an existing file in it (outside comment lines) must pass
+the same check, and may not themselves be scripts. A command that fails the
+check is refused, not skipped for a later path.
+
+### 3. Check the configuration
 
 ```sh
-./target/release/pi-gateway --initialize-revocation-floor /home/me/pi-peers/creds/alpha-floors.json
+./target/release/pi-gateway --diagnose /home/me/pi-peers/alpha.json
 ```
 
-## 8. Start the listener, then the connector
+A usable setup reports `"state":"configured"`, `"trust":"tailscale"`, the
+endpoint and this node's tailnet name. A connector also reports the peer and the
+actions it may take here. Otherwise the remote side is `"state":"degraded"` and
+local sessions keep working:
+
+- `tailscale-missing`: No `tailscale` command found. Install Tailscale, or set `remote.tailscale` to its absolute path.
+- `tailscale-not-running`: `tailscaled` is not running or not logged in. Start Tailscale and log in.
+- `tailscale-error`: `tailscale` failed or gave an unexpected answer. Run `tailscale status` and fix what it reports.
+- `not-tailnet-address`: The listen or connect address is not a usable tailnet node. Use this node's tailnet IP to listen, or a peer's to connect.
+
+### 4. Start both gateways and point each Pi at its socket
 
 ```sh
 ./target/release/pi-gateway --config /home/me/pi-peers/alpha.json
-./target/release/pi-gateway --config /home/me/pi-peers/beta.json
 ```
 
-## 9. Check the ready line
+In each machine's `pi-peers.json`, set `socketPath` to the local gateway's socket
+and `machineId` to match. Reload Pi, then run `/peers status`. Each change in the
+link writes a `link_state` event, and `/peers status` shows a `Link to <machine>`
+row.
 
-Each gateway prints one line on stdout once it is bound:
+## Upgrading from certificates or keys
 
-```json
-{"event":"ready","machineId":"alpha","socketPath":"/home/me/pi-peers/run/alpha.sock"}
-```
-
-A listening gateway adds `"remoteListenAddress"` with the address it bound, for example `"0.0.0.0:7443"`. If you set the listener's port to `0`, the OS picks a free port and this field is where you read it. Give that address to the connector. A connector never accepts port `0`.
-
-`ready` does not announce the link. To confirm it, run `lsof -nP -iTCP:7443` and look for an `ESTABLISHED` connection. The connector retries up to six times per minute, then probes every 30 seconds to 5 minutes until it connects. Each change writes a `link_state` event to stderr, and `/peers status` shows a `Link to <machine>` row.
-
-## 10. Point each Pi at its socket
-
-In each machine's `pi-peers.json`, set `socketPath` to the local gateway's socket and `machineId` to match. Add `policies` for the remote machine, or sessions cannot discover or message it. Reload Pi, then run `/peers status`. The gateway's grants and the Pi policies must both allow an action.
+Gateway 0.4.0 no longer supports certificates, CRLs, revocation floors or pinned
+keys. A config whose `remote` still has those fields, a remote `machineId`,
+policies for other machines or an `incoming` direction does not start. The
+`"direction":"outgoing"` that 0.3.0 setup wrote is accepted and ignored. `--diagnose`
+reports `{"state":"retired-certificates"}` for it. Link again as above. The old
+certificate and key files are no longer used and can be deleted.

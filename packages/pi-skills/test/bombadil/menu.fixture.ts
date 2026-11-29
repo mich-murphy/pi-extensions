@@ -7,7 +7,7 @@ const LONG =
   "Use this when a task needs careful, step-by-step research across several primary sources, " +
   "with citations, cross-checks and a short summary of what remains uncertain at the end.";
 
-const GLOBAL_SKILLS: readonly (readonly [string, string])[] = [
+const GLOBAL_SKILLS: ReadonlyArray<readonly [string, string]> = [
   ["alpha-review", "Review a change for correctness."],
   ["bravo-deploy", "Deploy the service to staging."],
   ["charlie-docs", LONG],
@@ -30,7 +30,7 @@ const GLOBAL_SKILLS: readonly (readonly [string, string])[] = [
   ["a-very-long-skill-name-that-goes-on-and-on-past-sixty-columns", LONG],
 ];
 
-const PROJECT_SKILLS: readonly (readonly [string, string, string])[] = [
+const PROJECT_SKILLS: ReadonlyArray<readonly [string, string, string]> = [
   [".pi/skills", "proj-build", "Build the project with its own scripts."],
   [".pi/skills", "proj-migrate", LONG],
   [".agents/skills", "proj-schema", "Update the database schema."],
@@ -61,24 +61,29 @@ function skill(root: string, name: string, description: string, manual = false):
 
 const fixture: BombadilFixture = (root) => {
   write(join(root.agent, "AGENTS.md"), "# Personal rules for every project\n");
+
   for (const [name, description] of GLOBAL_SKILLS) {
     skill(join(root.agent, "skills"), name, description);
   }
+
   skill(join(root.home, ".agents", "skills"), "home-notes", "Keep notes in the home folder.");
   skill(join(root.agent, "skills"), "zulu-manual", "Run only when asked by name.", true);
 
   write(join(root.root, "CLAUDE.md"), "# Parent folder conventions\n");
   write(join(root.cwd, "AGENTS.md"), "# Working agreement for this repository\n");
   write(join(root.cwd, "docs", "AGENTS.md"), "# Documentation style guide\n");
+
   for (const [directory, name, description] of PROJECT_SKILLS) {
     skill(join(root.cwd, directory), name, description);
   }
-  const git = (...args: string[]): void => {
+
+  const git = (...args: Array<string>): void => {
     execFileSync("git", ["-C", root.cwd, ...args], {
       stdio: "ignore",
       env: { HOME: root.home, PATH: process.env.PATH ?? "" },
     });
   };
+
   git("init", "--quiet");
   git("add", "AGENTS.md", "docs/AGENTS.md");
 

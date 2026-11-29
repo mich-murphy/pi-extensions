@@ -4,6 +4,8 @@ import {
   discoverGateway,
   gatewayCatalog,
   gatewayTarget,
+  olderGatewayVersion,
+  pinnedGatewayVersion,
   validatePin,
 } from "../onboarding/catalog.js";
 
@@ -16,22 +18,26 @@ describe("gateway trusted catalog", () => {
   });
   test("ships the genuine immutable Nix pin and the published native manifest pin", () => {
     const { nix, native } = gatewayCatalog;
+
     const reviewed = {
-      sourceRevision: "82d7a9a83c688f930c4fef06d898b224a5941886",
-      version: "0.3.0",
-      narHash: "sha256-uo2xJEEGUjwBL67STeoPTKdKvJLM+EvbfclNFvM1hPE=",
+      sourceRevision: "448f6d5753c8350fbfc4eecbec18001253df8b55",
+      version: "0.4.1",
+      narHash: "sha256-t3HFDpe732cbUZGdjR0dsCgGsskb1lJ99/xtyE3xxoQ=",
     };
+
     const published = {
-      sourceRevision: "82d7a9a83c688f930c4fef06d898b224a5941886",
-      version: "0.3.0",
-      manifestSha256: "560f0f65028dd4b58a1109aa2e8976ddf2ae57b893ff3cbd1a400fd019c1da02",
+      sourceRevision: "448f6d5753c8350fbfc4eecbec18001253df8b55",
+      version: "0.4.1",
+      manifestSha256: "379623098efe561a2064728a263388e5715e445f6b31630749da0bc3b1acaa15",
     };
+
     expect(nix).toStrictEqual(reviewed);
     expect(native).toStrictEqual(published);
     expect(() => {
       validatePin(reviewed);
       validatePin(published);
     }).not.toThrow();
+
     for (const [platform, arch] of [
       ["darwin", "arm64"],
       ["linux", "arm64"],
@@ -47,6 +53,7 @@ describe("gateway trusted catalog", () => {
       expect(noNix.native).toStrictEqual(published);
       expect(noNix.unavailableReason).toBeUndefined();
     }
+
     for (const nixAvailable of [true, false]) {
       const intel = discoverGateway({ platform: "darwin", arch: "x64", nixAvailable });
       expect(intel.preferred).toBeUndefined();
@@ -56,10 +63,12 @@ describe("gateway trusted catalog", () => {
   });
   test("reports a Nix-only catalog unavailable without usable Nix", () => {
     const nixOnly = { nix: gatewayCatalog.nix, native: null };
+
     const noNix = discoverGateway(
       { platform: "darwin", arch: "arm64", nixAvailable: false },
       nixOnly,
     );
+
     expect(noNix.preferred).toBeUndefined();
     expect(noNix.unavailableReason).toContain("Nix is not installed");
   });
@@ -73,6 +82,7 @@ describe("gateway trusted catalog", () => {
     expect(() => {
       validatePin({ ...pin, narHash: canonical });
     }).not.toThrow();
+
     for (const narHash of [
       "",
       "sha256-abc",
@@ -90,6 +100,7 @@ describe("gateway trusted catalog", () => {
   });
   test("rejects non-semver versions in pins and release tags alike", () => {
     const pin = { sourceRevision: "a".repeat(40), manifestSha256: "b".repeat(64) };
+
     for (const version of [
       "",
       "0.1",
@@ -110,6 +121,7 @@ describe("gateway trusted catalog", () => {
       }).toThrow("Invalid trusted gateway pin");
       expect(() => gatewayReleaseTag(version)).toThrow("Invalid trusted gateway pin");
     }
+
     expect(gatewayReleaseTag("0.1.0")).toBe("pi-gateway-v0.1.0");
     expect(gatewayReleaseTag("1.2.3-rc.1")).toBe("pi-gateway-v1.2.3-rc.1");
   });
@@ -120,5 +132,32 @@ describe("gateway trusted catalog", () => {
     expect(() => {
       validatePin({ sourceRevision: "a".repeat(40), version: "0.1.0", manifestSha256: "adjacent" });
     }).toThrow("Invalid trusted gateway pin");
+  });
+  test.each([
+    ["0.4.0", "0.4.1", true],
+    ["0.4.1", "0.4.1", false],
+    ["0.4.2", "0.4.1", false],
+    ["0.3.9", "0.4.0", true],
+    ["0.10.0", "0.9.9", false],
+    ["0.9.9", "0.10.0", true],
+    ["1.0.0", "0.99.99", false],
+    ["0.4.0-rc.1", "0.4.0", false],
+    ["unknown", "0.4.1", false],
+  ] as const)("installed %s is older than pinned %s: %s", (installed, pinned, older) => {
+    expect(olderGatewayVersion(installed, pinned)).toBe(older);
+  });
+  test("the pinned version comes from Nix, then native, else none", () => {
+    expect(pinnedGatewayVersion(gatewayCatalog)).toBe("0.4.1");
+    expect(
+      pinnedGatewayVersion({
+        nix: null,
+        native: {
+          sourceRevision: "a".repeat(40),
+          version: "0.5.0",
+          manifestSha256: "b".repeat(64),
+        },
+      }),
+    ).toBe("0.5.0");
+    expect(pinnedGatewayVersion({ nix: null, native: null })).toBeUndefined();
   });
 });

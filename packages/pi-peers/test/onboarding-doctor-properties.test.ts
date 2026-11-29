@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { TestCase } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import { optional, sampledFrom } from "@hegeldev/hegel/generators";
+import type { Schema } from "effect";
 import { describe, test } from "vitest";
 import {
   assertHegel,
@@ -11,7 +12,12 @@ import { decodeConfiguration } from "../adapter/config.js";
 import type { Configuration } from "../adapter/config.js";
 import { invalidFields } from "../onboarding/doctor.js";
 
-type Field = { required: boolean; valid: readonly unknown[]; invalid: readonly unknown[] };
+type Field = {
+  required: boolean;
+  valid: ReadonlyArray<Schema.Json>;
+  invalid: ReadonlyArray<Schema.Json>;
+};
+
 const fields = {
   machineId: { required: true, valid: ["host", "a-1"], invalid: ["Host", "", 3] },
   socketPath: {
@@ -52,34 +58,42 @@ const fields = {
   maxWaitSeconds: { required: false, valid: [1, 60, 300], invalid: [0, 301, 1.5, "60"] },
 } satisfies Record<keyof Configuration, Field>;
 
-function accepted(value: unknown): boolean {
+function accepted(value: Schema.Json): boolean {
   try {
     decodeConfiguration(value);
+
     return true;
   } catch {
     return false;
   }
 }
+
 function assertDoctorMatchesAdapter(tc: TestCase): void {
-  const value: Record<string, unknown> = {};
-  const expected: string[] = [];
-  for (const [name, field] of Object.entries(fields) as [string, Field][]) {
-    const choice = tc.draw(gs.sampledFrom(["absent", "valid", "invalid"] as const), name);
+  const value: Record<string, Schema.Json> = {};
+  const expected: Array<string> = [];
+
+  for (const [name, field] of Object.entries<Field>(fields)) {
+    const choice = tc.draw(sampledFrom(["absent", "valid", "invalid"] as const), name);
+
     if (choice === "absent") {
       expected.push(...(field.required ? [name] : []));
       continue;
     }
+
     value[name] = tc.draw(
-      gs.sampledFrom(choice === "valid" ? field.valid : field.invalid),
+      sampledFrom(choice === "valid" ? field.valid : field.invalid),
       `${name} value`,
     );
     expected.push(...(choice === "invalid" ? [name] : []));
   }
-  const stray = tc.draw(gs.optional(gs.sampledFrom(["watch", "publications", "extra"])), "stray");
+
+  const stray = tc.draw(optional(sampledFrom(["watch", "publications", "extra"])), "stray");
+
   if (stray !== null) {
     value[stray] = true;
     expected.push("unknown");
   }
+
   const reported = invalidFields(value);
   assert.equal(
     reported.length === 0,

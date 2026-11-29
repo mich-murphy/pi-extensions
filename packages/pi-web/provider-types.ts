@@ -83,26 +83,44 @@ export type ProviderError =
 
 function lowerInitial(text: string): string {
   const second = text.charAt(1);
+
   return second !== "" && second === second.toUpperCase() && second !== second.toLowerCase()
     ? text
     : text.charAt(0).toLowerCase() + text.slice(1);
 }
 
-export function parseJsonBody(bodyText: string): Result.Result<unknown, ProviderProtocolInvalid> {
-  try {
-    return Result.succeed(JSON.parse(bodyText));
-  } catch {
-    return Result.fail(new ProviderProtocolInvalid({ reason: "Invalid JSON response" }));
-  }
+export type ProviderJson = typeof Schema.Json.Type;
+
+export const ProviderJson: Schema.Codec<ProviderJson> = Schema.suspend(() =>
+  Schema.Union([
+    Schema.Null,
+    Schema.Boolean,
+    Schema.Number,
+    Schema.String,
+    Schema.Array(ProviderJson),
+    Schema.Record(Schema.String, ProviderJson),
+  ]),
+);
+
+const decodeJsonBody = Schema.decodeUnknownResult(Schema.fromJsonString(ProviderJson));
+
+export function parseJsonBody(
+  bodyText: string,
+): Result.Result<ProviderJson, ProviderProtocolInvalid> {
+  return Result.mapError(
+    decodeJsonBody(bodyText),
+    () => new ProviderProtocolInvalid({ reason: "Invalid JSON response" }),
+  );
 }
 
 export function lenientArray<S extends Schema.Constraint & Schema.ConstraintDecoder<unknown>>(
   item: S,
 ) {
   const decodeItem = Schema.decodeUnknownOption(item);
+
   return Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(Schema.Array(Schema.toType(item)), {
-      decode: SchemaGetter.transform((items: readonly unknown[]) =>
+      decode: SchemaGetter.transform((items: ReadonlyArray<unknown>) =>
         items.flatMap((entry) => Option.toArray(decodeItem(entry))),
       ),
       encode: SchemaGetter.passthrough({ strict: false }),
@@ -115,6 +133,7 @@ export function orFallback<S extends Schema.Constraint & Schema.ConstraintDecode
   fallback: S["Type"],
 ) {
   const decode = Schema.decodeUnknownOption(schema);
+
   return Schema.optionalKey(Schema.Unknown).pipe(
     Schema.decodeTo(Schema.toType(schema), {
       decode: SchemaGetter.transformOptional((input: Option.Option<unknown>) =>
@@ -145,6 +164,7 @@ export const publicHttpUrlSchema = Schema.String.pipe(
     {
       decode: SchemaGetter.transform((value: string) => {
         const parsed = parsePublicHttpUrl(value);
+
         return Result.isSuccess(parsed) ? parsed.success : value;
       }),
       encode: SchemaGetter.passthrough(),
@@ -160,7 +180,7 @@ export type SearchProvider = {
   readonly freeTier?: true;
   readonly search: (
     input: SearchInput,
-  ) => Effect.Effect<readonly NormalizedSearchResult[], ProviderError>;
+  ) => Effect.Effect<ReadonlyArray<NormalizedSearchResult>, ProviderError>;
 };
 
 export type FetchProvider = {

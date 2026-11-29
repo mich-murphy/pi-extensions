@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Clock, Effect } from "effect";
+import type { Types } from "effect";
 import { CACHE_LOOKBACK_BLOCKS } from "./agent-request";
 import type { AgentRequest, PromptBlock } from "./agent-request";
 import type { TokenUsage } from "./bridge";
@@ -17,7 +18,7 @@ export type CacheRequestDiagnostic = {
   readonly blocks: number;
   readonly textCharacters: number;
   readonly imageBase64Characters: number;
-  readonly breakpoints: readonly number[];
+  readonly breakpoints: ReadonlyArray<number>;
   readonly commonPrefixBlocks: number;
   readonly commonPrefixCharacters: number;
   readonly contentFingerprint: string;
@@ -75,6 +76,7 @@ export type CacheDiagnosticTracker = (
 ) => (usage: TokenUsage | undefined, metadata?: CacheUsageMetadata) => void;
 
 type PrefixChange = CacheRequestDiagnostic["prefixChange"];
+
 type MissCause = NonNullable<CacheUsageDiagnostic["likelyMissCause"]>;
 
 type BlockStats = {
@@ -88,8 +90,8 @@ type RequestState = {
   readonly model: string;
   readonly reasoning: string | undefined;
   readonly toolsFingerprint: string | undefined;
-  readonly blocks: readonly BlockStats[];
-  readonly breakpoints: readonly number[];
+  readonly blocks: ReadonlyArray<BlockStats>;
+  readonly breakpoints: ReadonlyArray<number>;
   readonly at: number;
 };
 
@@ -117,11 +119,11 @@ function blockStats(block: PromptBlock): BlockStats {
   };
 }
 
-function fingerprint(blocks: readonly BlockStats[]): string {
+function fingerprint(blocks: ReadonlyArray<BlockStats>): string {
   return sha256(blocks.map((block) => block.digest).join("\n")).slice(0, 16);
 }
 
-function sum(values: readonly number[]): number {
+function sum(values: ReadonlyArray<number>): number {
   return values.reduce((total, value) => total + value, 0);
 }
 
@@ -133,19 +135,25 @@ function classify(
   if (previous === undefined) {
     return "first";
   }
+
   if (previous.model !== current.model) {
     return "model-changed";
   }
+
   if (previous.reasoning !== current.reasoning) {
     return "reasoning-changed";
   }
+
   if (previous.toolsFingerprint !== current.toolsFingerprint) {
     return "tools-changed";
   }
+
   if (divergence === 0) {
     return "system-changed";
   }
+
   const previousClosingBlock = previous.blocks.length - 1;
+
   return divergence === -1 || divergence >= previousClosingBlock ? "appended" : "history-rewritten";
 }
 
@@ -171,6 +179,7 @@ function likelyMissCause(
   if (context.ttl === "none") {
     return "caching-disabled";
   }
+
   if (
     minimumCacheableTokens !== undefined &&
     promptTokens > 0 &&
@@ -180,15 +189,19 @@ function likelyMissCause(
   ) {
     return "below-minimum";
   }
+
   if (context.prefixChange === "first") {
     return "first";
   }
+
   if ((context.msSincePreviousRequest ?? 0) > TTL_MS[context.ttl]) {
     return "ttl-expired";
   }
+
   if (context.prefixChange !== "appended") {
     return "prefix-changed";
   }
+
   return context.lookbackExceeded ? "lookback" : undefined;
 }
 
@@ -201,28 +214,97 @@ function usageDiagnostic(
   const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
   const minimumCacheableTokens = minimumCacheableTokensFor(metadata.observedModel ?? context.model);
   const cacheReadShare = promptTokens === 0 ? 0 : usage.cacheRead / promptTokens;
+
   const cause =
     cacheReadShare < 0.5
       ? likelyMissCause(context, usage, promptTokens, minimumCacheableTokens)
       : undefined;
-  return {
+
+  const diagnostic: Types.Mutable<CacheUsageDiagnostic> = {
     type: "usage",
     turn,
     ...usage,
-    ...(metadata.query === undefined ? {} : { query: metadata.query }),
     promptTokens,
-    ...(minimumCacheableTokens === undefined ? {} : { minimumCacheableTokens }),
     cacheReadPercent: Math.round(cacheReadShare * 10_000) / 100,
     possibleCollapse: promptTokens >= 20_000 && cacheReadShare < 0.5,
     expectedReusableCharacters: context.expectedReusableCharacters,
-    ...(cause === undefined ? {} : { likelyMissCause: cause }),
   };
+
+  if (metadata.query !== undefined) {
+    diagnostic.query = metadata.query;
+  }
+
+  if (minimumCacheableTokens !== undefined) {
+    diagnostic.minimumCacheableTokens = minimumCacheableTokens;
+  }
+
+  if (cause !== undefined) {
+    diagnostic.likelyMissCause = cause;
+  }
+
+  return diagnostic;
+}
+
+type RequestComparison = Pick<
+  MissContext,
+  "ttl" | "prefixChange" | "msSincePreviousRequest" | "expectedReusableCharacters"
+>;
+
+function requestDiagnostic(
+  turn: number,
+  current: RequestState,
+  comparison: RequestComparison,
+  commonPrefixBlocks: number,
+): CacheRequestDiagnostic {
+  const { blocks, breakpoints, model } = current;
+
+  const diagnostic: Types.Mutable<CacheRequestDiagnostic> = {
+    type: "request",
+    turn,
+    model,
+    ttl: comparison.ttl,
+    blocks: blocks.length,
+    textCharacters: sum(blocks.map((block) => block.textCharacters)),
+    imageBase64Characters: sum(blocks.map((block) => block.imageCharacters)),
+    breakpoints,
+    commonPrefixBlocks,
+    commonPrefixCharacters: comparison.expectedReusableCharacters,
+    contentFingerprint: fingerprint(blocks),
+    systemFingerprint: fingerprint(blocks.slice(0, 1)),
+    prefixChange: comparison.prefixChange,
+  };
+
+  const minimumCacheableTokens = minimumCacheableTokensFor(model);
+  const lastBreakpoint = breakpoints.at(-1);
+
+  if (minimumCacheableTokens !== undefined) {
+    diagnostic.minimumCacheableTokens = minimumCacheableTokens;
+  }
+
+  if (current.reasoning !== undefined) {
+    diagnostic.reasoning = current.reasoning;
+  }
+
+  if (current.toolsFingerprint !== undefined) {
+    diagnostic.toolsFingerprint = current.toolsFingerprint;
+  }
+
+  if (lastBreakpoint !== undefined) {
+    diagnostic.reusablePrefixFingerprint = fingerprint(blocks.slice(0, lastBreakpoint + 1));
+  }
+
+  if (comparison.msSincePreviousRequest !== undefined) {
+    diagnostic.msSincePreviousRequest = comparison.msSincePreviousRequest;
+  }
+
+  return diagnostic;
 }
 
 export const createCacheDiagnosticTracker = Effect.fnUntraced(function* (
   sink: (diagnostic: CacheDiagnostic) => void,
 ): Effect.fn.Return<CacheDiagnosticTracker> {
   const clock = yield* Clock.Clock;
+
   return trackWith(sink, () => clock.currentTimeMillisUnsafe());
 });
 
@@ -232,6 +314,7 @@ function trackWith(
 ): CacheDiagnosticTracker {
   let turn = 0;
   let previous: RequestState | undefined;
+
   const emit = (diagnostic: CacheDiagnostic): void => {
     try {
       sink(diagnostic);
@@ -244,7 +327,7 @@ function trackWith(
     turn += 1;
     const requestTurn = turn;
     const ttl = settings.ttl ?? "5m";
-    const minimumCacheableTokens = minimumCacheableTokensFor(model);
+
     const current: RequestState = {
       model,
       reasoning: settings.reasoning,
@@ -256,53 +339,42 @@ function trackWith(
       breakpoints: [...request.cacheBreakpoints],
       at: now(),
     };
-    const { blocks, breakpoints } = current;
+
+    const { blocks } = current;
+
     const divergence = blocks.findIndex(
       (block, index) => block.digest !== previous?.blocks[index]?.digest,
     );
+
     const commonPrefix = blocks.slice(0, divergence === -1 ? blocks.length : divergence);
+
     const commonPrefixCharacters = sum(
       commonPrefix.map((block) => block.textCharacters + block.imageCharacters),
     );
+
     const prefixChange = classify(previous, current, divergence);
     const msSincePreviousRequest = previous === undefined ? undefined : current.at - previous.at;
-    const lastBreakpoint = breakpoints.at(-1);
-    emit({
-      type: "request",
-      turn,
-      model,
-      ...(minimumCacheableTokens === undefined ? {} : { minimumCacheableTokens }),
-      ...(settings.reasoning === undefined ? {} : { reasoning: settings.reasoning }),
-      ttl,
-      blocks: blocks.length,
-      textCharacters: sum(blocks.map((block) => block.textCharacters)),
-      imageBase64Characters: sum(blocks.map((block) => block.imageCharacters)),
-      breakpoints,
-      commonPrefixBlocks: commonPrefix.length,
-      commonPrefixCharacters,
-      contentFingerprint: fingerprint(blocks),
-      systemFingerprint: fingerprint(blocks.slice(0, 1)),
-      ...(current.toolsFingerprint === undefined
-        ? {}
-        : { toolsFingerprint: current.toolsFingerprint }),
-      ...(lastBreakpoint === undefined
-        ? {}
-        : { reusablePrefixFingerprint: fingerprint(blocks.slice(0, lastBreakpoint + 1)) }),
-      prefixChange,
-      ...(msSincePreviousRequest === undefined ? {} : { msSincePreviousRequest }),
-    });
-    const context: MissContext = {
-      model,
+
+    const comparison: RequestComparison = {
       ttl,
       prefixChange,
       msSincePreviousRequest,
+      expectedReusableCharacters: commonPrefixCharacters,
+    };
+
+    emit(requestDiagnostic(turn, current, comparison, commonPrefix.length));
+
+    const context: MissContext = {
+      model,
+      ...comparison,
       lookbackExceeded:
         previous !== undefined &&
         previous.breakpoints.length > 0 &&
         !reachesPreviousWrite(previous, current, commonPrefix.length),
-      expectedReusableCharacters: commonPrefixCharacters,
     };
+
     previous = current;
+
     return (usage, metadata) => {
       if (usage !== undefined) {
         emit(usageDiagnostic(requestTurn, usage, context, metadata));

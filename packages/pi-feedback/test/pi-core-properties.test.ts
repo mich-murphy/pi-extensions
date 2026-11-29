@@ -1,55 +1,84 @@
 import assert from "node:assert/strict";
 import type { TestCase } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import {
+  booleans,
+  floats,
+  integers,
+  sampledFrom,
+  weightedBooleans,
+} from "@hegeldev/hegel/generators";
+import type { Types } from "effect";
 import { describe, test } from "vitest";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import type { Group } from "../queue.ts";
-import { signal, verdictEvent } from "./events.ts";
+import { isOutsideService } from "../verdict.ts";
+import { signal, verdictEvent, withoutClassifierEvents } from "./events.ts";
+import type { SignalOptions } from "./events.ts";
 
 const OWNERS = ["pi-claude", "unattributed"] as const;
 const FINGERPRINTS = ["bash: ls: unrecognized option", "read: ENOENT"] as const;
+const TOOLS = ["bash", "read", "webfetch"] as const;
+const ERRORS = [
+  "ls: unrecognized option",
+  "Connection refused by learn.microsoft.com",
+  "Request failed (404 Not Found)",
+] as const;
 const SESSIONS = ["a", "b", "c"] as const;
 const settings = propertySettings(200);
 
 type Drawn = {
-  readonly events: readonly LedgerEvent[];
-  readonly records: readonly Extract<LedgerEvent, { readonly type: "signal" }>[];
+  readonly events: ReadonlyArray<LedgerEvent>;
+  readonly records: ReadonlyArray<Extract<LedgerEvent, { readonly type: "signal" }>>;
 };
 
 function drawScore(tc: TestCase, label: string): number {
-  return tc.draw(gs.floats({ minValue: 0, maxValue: 1 }), label);
+  return tc.draw(floats({ minValue: 0, maxValue: 1 }), label);
 }
 
 function drawEvents(tc: TestCase): Drawn {
-  const count = tc.draw(gs.integers({ minValue: 0, maxValue: 12 }), "count");
-  const records: Extract<LedgerEvent, { readonly type: "signal" }>[] = [];
-  const verdicts: LedgerEvent[] = [];
+  const count = tc.draw(integers({ minValue: 0, maxValue: 12 }), "count");
+  const records: Array<Extract<LedgerEvent, { readonly type: "signal" }>> = [];
+  const verdicts: Array<LedgerEvent> = [];
+
   for (let n = 1; n <= count; n += 1) {
-    const fingerprint = tc.draw(gs.sampledFrom([...FINGERPRINTS]), "fingerprint");
-    const piPath = tc.draw(gs.booleans(), "piPath");
-    const batchOrdered = tc.draw(gs.booleans(), "batchOrdered");
-    const made = signal({
+    const fingerprint = tc.draw(sampledFrom([...FINGERPRINTS]), "fingerprint");
+    const piPath = tc.draw(weightedBooleans(0.8), "piPath");
+    const batchOrdered = tc.draw(weightedBooleans(0.2), "batchOrdered");
+
+    const options: Types.Mutable<SignalOptions> = {
       n,
-      session: tc.draw(gs.sampledFrom([...SESSIONS]), "session"),
-      owner: tc.draw(gs.sampledFrom([...OWNERS]), "owner"),
+      session: tc.draw(sampledFrom([...SESSIONS]), "session"),
+      owner: OWNERS[tc.draw(weightedBooleans(0.7), "unattributed") ? 1 : 0],
       fingerprint,
-      ...(piPath ? { evidence: "pi-path" as const } : {}),
-      ...(batchOrdered ? { cause: "parallel-batch" as const } : {}),
-    });
+      tool: tc.draw(sampledFrom([...TOOLS]), "tool"),
+      error: tc.draw(sampledFrom([...ERRORS]), "error"),
+    };
+
+    if (piPath) {
+      options.evidence = "pi-path";
+      options.pathExisted = tc.draw(weightedBooleans(0.8), "pathExisted");
+    }
+
+    if (batchOrdered) {
+      options.cause = "parallel-batch";
+    }
+
+    const made = signal(options);
     assert.ok(made.type === "signal");
     records.push(made);
-    if (tc.draw(gs.booleans(), "verdict")) {
+
+    if (tc.draw(booleans(), "verdict")) {
       verdicts.push(
         verdictEvent(100 + n, fingerprint, {
           harnessPath: drawScore(tc, "harnessPath"),
-          pathExisted: drawScore(tc, "pathExisted"),
           outsideService: drawScore(tc, "outsideService"),
         }),
       );
     }
   }
+
   return { events: [...records, ...verdicts], records };
 }
 
@@ -63,11 +92,13 @@ describe("Pi core label properties", () => {
   test("only labels unattributed groups whose every record names a Pi path", () => {
     assertHegel(settings, (tc) => {
       const { events, records } = drawEvents(tc);
+
       for (const group of deriveGroups(events).filter((candidate) => candidate.piCore)) {
         const own = recordsOf(group, records);
         assert.equal(group.owner, "unattributed");
         assert.ok(group.sessions >= 2);
         assert.ok(own.every((record) => record.evidence === "pi-path"));
+        assert.ok(own.every((record) => record.pathExisted === true));
         assert.ok(own.every((record) => record.cause === undefined));
       }
     });
@@ -81,10 +112,20 @@ describe("Pi core label properties", () => {
     });
   });
 
-  test("never labels a group Pi core without a verdict", () => {
+  test("never labels a group Pi core that holds an outside-service record", () => {
     assertHegel(settings, (tc) => {
-      const { records } = drawEvents(tc);
-      assert.ok(deriveGroups(records).every((group) => !group.piCore));
+      const { events, records } = drawEvents(tc);
+
+      for (const group of deriveGroups(events).filter((candidate) => candidate.piCore)) {
+        assert.ok(recordsOf(group, records).every((record) => !isOutsideService(record)));
+      }
+    });
+  });
+
+  test("ignores older verdicts", () => {
+    assertHegel(settings, (tc) => {
+      const { events } = drawEvents(tc);
+      assert.deepEqual(deriveGroups(events), deriveGroups(withoutClassifierEvents(events)));
     });
   });
 });

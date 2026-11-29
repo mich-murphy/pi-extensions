@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { afterEach, assert, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { cacheDiagnosticsTracker, parseCacheDiagnosticsMode } from "../cache-diagnostics";
 import type { CacheDiagnosticsMode } from "../cache-diagnostics";
@@ -10,6 +10,10 @@ import { writeRedirectedDiagnostic } from "../diagnostic-output";
 import { SdkQueryError } from "../sdk/errors";
 import { writeSdkFailureDiagnostic } from "../sdk/failure-diagnostics";
 import { textBlock } from "./fixtures";
+
+const decodeDiagnosticRecord = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ type: Schema.String })),
+);
 
 const stderr = process.stderr;
 const ttyDescriptor = Object.getOwnPropertyDescriptor(stderr, "isTTY");
@@ -22,10 +26,12 @@ function setTerminalStderr(isTTY: boolean | undefined): void {
 function emitCacheDiagnostics(mode: CacheDiagnosticsMode = "enabled"): void {
   const tracker = Effect.runSync(cacheDiagnosticsTracker(mode));
   assert(tracker !== undefined);
+
   const recordUsage = tracker("claude/sonnet", {
     promptBlocks: [textBlock("stable")],
     cacheBreakpoints: [0],
   });
+
   recordUsage({ input: 100, output: 10, cacheRead: 50, cacheWrite: 0 });
 }
 
@@ -37,6 +43,7 @@ describe("terminal-safe diagnostic output", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+
     if (ttyDescriptor === undefined) {
       Reflect.deleteProperty(stderr, "isTTY");
     } else {
@@ -123,7 +130,8 @@ describe("terminal-safe diagnostic output", () => {
     const records = readFileSync(file, "utf8")
       .trim()
       .split("\n")
-      .map((line): unknown => JSON.parse(line));
+      .map((line) => decodeDiagnosticRecord(line));
+
     expect(records).toMatchObject([
       { type: "request" },
       { type: "usage" },

@@ -10,7 +10,13 @@ import {
   ProviderProtocolInvalid,
   publicHttpUrlSchema,
 } from "./provider-types";
-import type { FetchProvider, ProviderError, SearchInput, SearchProvider } from "./provider-types";
+import type {
+  FetchProvider,
+  ProviderError,
+  ProviderJson,
+  SearchInput,
+  SearchProvider,
+} from "./provider-types";
 import {
   PARALLEL_API_SEARCH_URL,
   SEARCH_MAX_RESPONSE_BYTES,
@@ -22,7 +28,7 @@ const PARALLEL_SEARCH_TIMEOUT = Duration.seconds(SEARCH_TIMEOUT_SECONDS.default)
 
 const excerptsSchema = orFallback(lenientArray(Schema.String), []);
 
-function joinExcerpts(excerpts: readonly string[]): string | undefined {
+function joinExcerpts(excerpts: ReadonlyArray<string>): string | undefined {
   return excerpts.join("\n\n").trim() || undefined;
 }
 
@@ -57,9 +63,10 @@ const decodeParallelFetchPayload = Schema.decodeUnknownOption(
 );
 
 export function parseParallelResults(
-  payload: unknown,
-): Result.Result<readonly NormalizedSearchResult[], string> {
+  payload: ProviderJson,
+): Result.Result<ReadonlyArray<NormalizedSearchResult>, string> {
   const parsed = decodeParallelResultsPayload(payload);
+
   return Result.isSuccess(parsed)
     ? Result.succeed(parsed.success.results.map((item) => normalizeParallelResult(item)))
     : Result.fail("Missing results array");
@@ -67,16 +74,19 @@ export function parseParallelResults(
 
 export function parseParallelMcpPayload(
   toolResult: McpToolCallResult,
-): Result.Result<readonly NormalizedSearchResult[], string> {
+): Result.Result<ReadonlyArray<NormalizedSearchResult>, string> {
   if (toolResult.structuredContent !== undefined) {
     return parseParallelResults(toolResult.structuredContent);
   }
 
   const [firstText] = toolResult.text;
+
   if (firstText === undefined) {
     return Result.fail("Missing structured search results");
   }
+
   const payload = parseJsonBody(firstText);
+
   return Result.isSuccess(payload)
     ? parseParallelResults(payload.success)
     : Result.fail("Invalid structured search results");
@@ -91,7 +101,7 @@ export class ParallelMcpSearchProvider implements SearchProvider {
     private readonly sessionId: string,
   ) {}
 
-  search(input: SearchInput): Effect.Effect<readonly NormalizedSearchResult[], ProviderError> {
+  search(input: SearchInput): Effect.Effect<ReadonlyArray<NormalizedSearchResult>, ProviderError> {
     return this.mcp
       .callTool("web_search", {
         objective: input.query,
@@ -113,7 +123,7 @@ export class ParallelApiSearchProvider implements SearchProvider {
     private readonly http: ProviderHttpClient["Service"],
   ) {}
 
-  search(input: SearchInput): Effect.Effect<readonly NormalizedSearchResult[], ProviderError> {
+  search(input: SearchInput): Effect.Effect<ReadonlyArray<NormalizedSearchResult>, ProviderError> {
     return readProviderJson(
       this.http.postJson({
         url: PARALLEL_API_SEARCH_URL,
@@ -134,9 +144,9 @@ export class ParallelApiSearchProvider implements SearchProvider {
 }
 
 function limitedResults(
-  parsed: Result.Result<readonly NormalizedSearchResult[], string>,
+  parsed: Result.Result<ReadonlyArray<NormalizedSearchResult>, string>,
   maxResults: number,
-): Effect.Effect<readonly NormalizedSearchResult[], ProviderProtocolInvalid> {
+): Effect.Effect<ReadonlyArray<NormalizedSearchResult>, ProviderProtocolInvalid> {
   return Result.isSuccess(parsed)
     ? Effect.succeed(parsed.success.slice(0, maxResults))
     : Effect.fail(new ProviderProtocolInvalid({ reason: parsed.failure }));
@@ -162,25 +172,31 @@ export class ParallelMcpFetchProvider implements FetchProvider {
 
 function readParallelFetchResult(call: McpToolCallResult): string | undefined {
   const fromStructured = extractParallelFetchText(call.structuredContent);
+
   if (fromStructured !== undefined && fromStructured !== "") {
     return fromStructured;
   }
 
   const text = call.text.join("\n\n").trim();
+
   if (!text) {
     return undefined;
   }
+
   const payload = parseJsonBody(text);
+
   const fromJson = Result.isSuccess(payload)
     ? extractParallelFetchText(payload.success)
     : undefined;
+
   return fromJson ?? text;
 }
 
-function extractParallelFetchText(payload: unknown): string | undefined {
+function extractParallelFetchText(payload: ProviderJson | undefined): string | undefined {
   return Option.getOrUndefined(
     Option.map(decodeParallelFetchPayload(payload), (parsed) => {
       const [first] = parsed.results;
+
       return first.content ?? joinExcerpts(first.excerpts);
     }),
   );

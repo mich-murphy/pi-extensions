@@ -1,8 +1,8 @@
-import { always, next } from "@antithesishq/bombadil";
+import { always, eventually, next } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { CharSet } from "@antithesishq/bombadil/actions";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
-import type { State } from "@antithesishq/bombadil/terminal";
+import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
 import { CharSets, typeFromSet } from "@antithesishq/bombadil/terminal/defaults/actions";
 import { screenRows, typedText } from "../../../../test-support/bombadil-screen.ts";
 
@@ -14,7 +14,7 @@ type Screen = {
   mode: Mode;
   pending: string;
   width: number;
-  rows: string[][];
+  rows: Array<Array<string>>;
   cursor: { row: number; col: number };
   clipped: boolean;
   labelAtEnd: boolean;
@@ -22,40 +22,51 @@ type Screen = {
 
 const LABEL = /^─.* (?<mode>INSERT|NORMAL)(?: (?<pending>\S+))?$/u;
 
-function labelRow(rows: readonly string[]): number {
+function labelRow(rows: ReadonlyArray<string>): number {
   let index = rows.length - 1;
+
   while (index >= 0 && !LABEL.test(rows[index] ?? "")) {
     index--;
   }
+
   return index;
 }
 
-function topBorder(rows: readonly string[], bottom: number): number {
+function topBorder(rows: ReadonlyArray<string>, bottom: number): number {
   let index = bottom - 1;
+
   while (index >= 0 && !(rows[index] ?? "").startsWith("─")) {
     index--;
   }
+
   return index;
 }
 
-function rowCells(state: State, index: number): string[] {
+function rowCells(state: State, index: number): Array<string> {
   const cells = state.grid.row(index).map((cell) => cell.contents);
+
   while (cells.length > 0 && cells.at(-1) === " ") {
     cells.pop();
   }
+
   return cells;
 }
 
-function labelParts(row: string): { mode: Mode; pending: string } {
+type Label = { mode: Mode; pending: string };
+
+function labelParts(row: string): Label {
   const groups = LABEL.exec(row)?.groups;
+
   return { mode: groups?.mode === "INSERT" ? "INSERT" : "NORMAL", pending: groups?.pending ?? "" };
 }
 
-function textRows(state: State, top: number, bottom: number): string[][] {
-  const text: string[][] = [];
+function textRows(state: State, top: number, bottom: number): Array<Array<string>> {
+  const text: Array<Array<string>> = [];
+
   for (let index = top + 1; index < bottom; index++) {
     text.push(rowCells(state, index));
   }
+
   return text;
 }
 
@@ -66,12 +77,15 @@ function isClipped(top: string, bottom: string): boolean {
 function readEditor(state: State): Screen | null {
   const rows = screenRows(state);
   const bottom = labelRow(rows);
+
   if (bottom < 0) {
     return null;
   }
+
   const top = topBorder(rows, bottom);
   const { mode, pending } = labelParts(rows[bottom] ?? "");
   const label = pending === "" ? ` ${mode} ` : ` ${mode} ${pending} `;
+
   return {
     mode,
     pending,
@@ -86,9 +100,9 @@ function readEditor(state: State): Screen | null {
 const editor = extract((state: State) => readEditor(state));
 const exitStatus = extract((state: State) => state.exitStatus);
 const lastKey = extract((state: State) => typedText(state));
+
 const resized = extract((state: State) => {
-  const action: unknown = state.lastAction;
-  return typeof action === "object" && action !== null && "Resize" in action;
+  return state.lastAction !== null && "Resize" in state.lastAction;
 });
 
 const PRINTABLE = CharSet.union(
@@ -100,8 +114,10 @@ const PRINTABLE = CharSet.union(
   CharSets.UNICODE_CJK,
   CharSets.UNICODE_EMOTICONS,
 );
+
 const VIM_KEYS = CharSet.fromLiterals(..."iaAIoOhjklwb0$xDCudc".split(""));
 const ESCAPE = CharSet.fromLiterals("\u001B");
+
 const EDITING_KEYS = {
   enterSubmitsAndReportsMissingModel: "\r",
   backspace: "\u007F",
@@ -116,12 +132,14 @@ const EDITING_KEYS = {
   end: "\u001B[F",
   delete: "\u001B[3~",
 };
+
 const EDITING = CharSet.union(
   CharSet.fromLiterals(...Object.values(EDITING_KEYS)),
   CharSets.CONTROL_ARROWS,
   CharSets.CONTROL_ARROWS_MODIFIED,
   CharSets.CONTROL_EDITING_ALT,
 );
+
 const INERT_WHOLE_CHARACTERS_NEVER_SPLIT_INTO_SURROGATES = [
   ..."zqZQXYgGmMnNpPrRsStTvVeEfFyY~#%^&*()_+=-;:'\",.<>?|`".split(""),
   "漢",
@@ -129,11 +147,14 @@ const INERT_WHOLE_CHARACTERS_NEVER_SPLIT_INTO_SURROGATES = [
   "é",
   "😀",
 ];
-const RESIZE = {
-  Resize: { columns: [60, 140] as [number, number], rows: [20, 50] as [number, number] },
-};
 
-export const vimKeys = weighted([
+const RESIZE = {
+  Resize: { columns: [60, 140], rows: [20, 50] },
+} satisfies ActionTemplate;
+
+const labelShown = (): boolean => editor.current !== null;
+
+const keys = weighted([
   [30, typeFromSet(VIM_KEYS)],
   [20, typeFromSet(ESCAPE)],
   [10, typeFromSet(PRINTABLE)],
@@ -149,17 +170,36 @@ export const vimKeys = weighted([
   [10, typeFromSet(CharSet.fromLiterals("0", "b", "h")).when(() => normalIdle())],
   [20, actions(towardWide).when(() => wideColumns().length > 0 && !onWide())],
   [60, typeFromSet(CharSet.fromLiterals("x")).when(() => onWide())],
+]).when(labelShown);
+
+const UNCHANGED_SIZE_WAITS_UNTIL_SESSION_START_INSTALLS_THE_VIM_EDITOR = {
+  Resize: { columns: 100, rows: 40 },
+} satisfies ActionTemplate;
+
+export const vimKeys = weighted([
+  [100, keys],
+  [
+    1,
+    actions(() => [UNCHANGED_SIZE_WAITS_UNTIL_SESSION_START_INSTALLS_THE_VIM_EDITOR]).when(
+      () => !labelShown(),
+    ),
+  ],
 ]);
 
-const graphemes = (cells: readonly string[]): string[] => cells.filter((cell) => cell !== "");
+const graphemes = (cells: ReadonlyArray<string>): Array<string> =>
+  cells.filter((cell) => cell !== "");
+
 const textOf = (screen: Screen): string =>
   screen.rows
     .map((row) => graphemes(row).join(""))
     .join("\n")
     .trim();
+
 const compact = (screen: Screen): string => screen.rows.flat().join("").replaceAll(/\s/gu, "");
+
 const normalIdle = (): boolean =>
   editor.current?.mode === "NORMAL" && editor.current.pending === "";
+
 const pendingShown = (): boolean => (editor.current?.pending ?? "") !== "";
 
 function oneIdleLine(screen: Screen | null): screen is Screen {
@@ -170,16 +210,21 @@ function onDrawnCharacter(screen: Screen | null): screen is Screen {
   if (!oneIdleLine(screen) || screen.cursor.row !== 0) {
     return false;
   }
+
   const cells = screen.rows[0] ?? [];
+
   return screen.cursor.col < cells.length && cells[screen.cursor.col] !== "";
 }
 
-function wideColumns(): number[] {
+function wideColumns(): Array<number> {
   const screen = editor.current;
+
   if (!onDrawnCharacter(screen)) {
     return [];
   }
+
   const cells = screen.rows[0] ?? [];
+
   return cells.flatMap((cell, index) => (cell !== "" && cells[index + 1] === "" ? [index] : []));
 }
 
@@ -190,12 +235,17 @@ function onWide(): boolean {
 function towardWide() {
   const col = editor.current?.cursor.col ?? 0;
   const key = wideColumns().some((wide) => wide > col) ? "l" : "h";
+
   return [{ TypeText: { CharSet: CharSet.fromLiterals(key) } }];
 }
 
 export const piKeepsRunning: Formula = always(() => exitStatus.current === null);
 
-export const modeLabelShown: Formula = always(() => editor.current !== null);
+export const modeLabelShown: Formula = eventually(labelShown).within(5, "seconds");
+
+export const modeLabelStaysShown: Formula = always(() =>
+  labelShown() ? always(labelShown) : true,
+);
 
 export const escapeEntersNormal: Formula = always(
   () => lastKey.current !== "\u001B" || normalIdle(),
@@ -203,14 +253,18 @@ export const escapeEntersNormal: Formula = always(
 
 export const xDeletesOneCharacter: Formula = always(() => {
   const before = editor.current;
+
   if (!onDrawnCharacter(before)) {
     return true;
   }
+
   const cells = before.rows[0] ?? [];
   const index = graphemes(cells.slice(0, before.cursor.col)).length;
   const expected = graphemes(cells).toSpliced(index, 1).join("").trimEnd();
+
   return next(() => {
     const after = editor.current;
+
     return (
       lastKey.current !== "x" ||
       after === null ||
@@ -221,6 +275,7 @@ export const xDeletesOneCharacter: Formula = always(() => {
 
 export const editorFitsWidth: Formula = always(() => {
   const screen = editor.current;
+
   return (
     screen === null ||
     (screen.labelAtEnd && screen.rows.every((row) => row.length <= screen.width - 1))
@@ -229,14 +284,18 @@ export const editorFitsWidth: Formula = always(() => {
 
 export const pendingSurvivesResize: Formula = always(() => {
   const before = editor.current;
+
   if (before === null || before.pending === "" || before.clipped) {
     return true;
   }
+
   return next(() => {
     const after = editor.current;
+
     if (!resized.current || after === null || after.clipped) {
       return true;
     }
+
     return (
       after.mode === "NORMAL" &&
       after.pending === before.pending &&
@@ -247,11 +306,14 @@ export const pendingSurvivesResize: Formula = always(() => {
 
 export const submitReturnsToInsert: Formula = always(() => {
   const before = editor.current;
+
   if (before === null || !normalIdle() || textOf(before) === "") {
     return true;
   }
+
   return next(() => {
     const after = editor.current;
+
     return (
       lastKey.current !== "\r" || after === null || textOf(after) !== "" || after.mode === "INSERT"
     );

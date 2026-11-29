@@ -4,6 +4,8 @@ import { createConnection, createServer } from "node:net";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { GatewayClient } from "../adapter/client.js";
 import type { EnsureGateway } from "../adapter/client.js";
@@ -13,24 +15,37 @@ import { statusSummary } from "../adapter/presentation.js";
 import { createAdapterRuntime } from "../adapter/runtime.js";
 import { AdapterSession, NOTICE_TYPE } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
+import type { ToolArguments, ToolValue } from "../adapter/tools.js";
 import { connectTransport } from "../adapter/transport.js";
+import type { PeersContext } from "../index.js";
 import sessionCommunication from "../index.js";
 import type { Frame, Message } from "../protocol/schema.js";
 import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.js";
+import { toolRecorder } from "./adapter-tool-fixture.js";
+import { extensionFixture } from "./extension-fixture.js";
 
 const peer = {
   machineId: "alpha",
   sessionId: "unit",
   runtimeNonce: "1".repeat(32),
 };
+
 const other = {
   machineId: "beta",
   sessionId: "sender",
   runtimeNonce: "2".repeat(32),
 };
-const cleanups: (() => Promise<void>)[] = [];
+
+const cleanups: Array<() => Promise<void>> = [];
+
+type SentNotice = Parameters<ExtensionAPI["sendMessage"]>;
+
+type SessionHolder = { session?: AdapterSession };
+
 type Reply = Extract<Frame, { op: "result" }>;
+
 type Request = Exclude<Frame, { op: "result" | "roster.event" | "link.state" }>;
+
 async function gateway(
   handler: (request: Request, socket: Socket) => Reply | undefined,
   holdRegistration = false,
@@ -38,8 +53,9 @@ async function gateway(
   const directory = await mkdtemp(join(tmpdir(), "psc-"));
   const sockets = new Set<Socket>();
   let connections = 0;
-  const requests: Request[] = [];
-  const replies: Reply[] = [];
+  const requests: Array<Request> = [];
+  const replies: Array<Reply> = [];
+
   const server = createServer((socket) => {
     connections += 1;
     sockets.add(socket);
@@ -49,19 +65,24 @@ async function gateway(
     let buffer = Buffer.alloc(0);
     socket.on("data", (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
+
       while (buffer.length >= 4 && buffer.length >= frameBodyLength(buffer.subarray(0, 4)) + 4) {
         const total = frameBodyLength(buffer.subarray(0, 4)) + 4;
         const request = decodeFrame(buffer.subarray(0, total), "local-client");
         buffer = Buffer.from(buffer.subarray(total));
+
         if (request.op === "result") {
           replies.push(request);
           continue;
         }
+
         if (request.op === "roster.event" || request.op === "link.state") {
           continue;
         }
+
         requests.push(request);
         let reply: Reply | undefined;
+
         if (request.op === "register" && !holdRegistration) {
           reply = {
             v: 2,
@@ -83,12 +104,14 @@ async function gateway(
         } else {
           reply = handler(request, socket);
         }
+
         if (reply !== undefined) {
           socket.write(encodeFrame(reply, "adapter-delivery"));
         }
       }
     });
   });
+
   const socketPath = join(directory, "gateway.sock");
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -98,6 +121,7 @@ async function gateway(
     for (const socket of sockets) {
       socket.destroy();
     }
+
     await new Promise<void>((resolve) => {
       server.close(() => {
         resolve();
@@ -105,6 +129,7 @@ async function gateway(
     });
     await rm(directory, { recursive: true, force: true });
   });
+
   const config: Configuration = {
     machineId: "alpha",
     socketPath,
@@ -118,6 +143,7 @@ async function gateway(
       },
     ],
   };
+
   return {
     config,
     connections: () => connections,
@@ -140,6 +166,7 @@ async function gateway(
     },
   };
 }
+
 function authored(id = "3".repeat(32)): Message {
   return {
     id,
@@ -151,15 +178,20 @@ function authored(id = "3".repeat(32)): Message {
 
 function lostThenDenied() {
   let sends = 0;
+
   return (request: Request, socket: Socket): Reply | undefined => {
     if (request.op !== "send") {
       return undefined;
     }
+
     sends += 1;
+
     if (sends === 1) {
       socket.destroy();
+
       return undefined;
     }
+
     return {
       v: 2,
       op: "result",
@@ -173,10 +205,12 @@ function lostThenDenied() {
     };
   };
 }
+
 function misbound(request: Request): Reply | undefined {
   if (request.op !== "send") {
     return undefined;
   }
+
   return {
     v: 2,
     op: "result",
@@ -190,10 +224,12 @@ function misbound(request: Request): Reply | undefined {
     },
   };
 }
+
 function discoveryReply(request: Request): Reply | undefined {
   if (request.op !== "discover") {
     return undefined;
   }
+
   return {
     v: 2,
     op: "result",
@@ -208,6 +244,7 @@ function discoveryReply(request: Request): Reply | undefined {
     },
   };
 }
+
 function releaseRegistration(fixture: Awaited<ReturnType<typeof gateway>>): void {
   const request = fixture.requests.find((item) => item.op === "register");
   assert(request?.op === "register");
@@ -219,6 +256,7 @@ function releaseRegistration(fixture: Awaited<ReturnType<typeof gateway>>): void
     outcome: { tag: "ok", value: { peer, scopeIds: ["team"] } },
   });
 }
+
 async function resultOf<A>(promise: Promise<A>): Promise<A | string> {
   try {
     return await promise;
@@ -226,6 +264,7 @@ async function resultOf<A>(promise: Promise<A>): Promise<A | string> {
     return error instanceof Error ? error.message : "failure";
   }
 }
+
 function makeClient(config: Configuration): GatewayClient {
   return new GatewayClient({
     config,
@@ -241,6 +280,7 @@ function unroutedGateway(request: Request): Reply | undefined {
   if (request.op !== "send") {
     return toolGateway(request);
   }
+
   return {
     v: 2,
     op: "result",
@@ -249,6 +289,7 @@ function unroutedGateway(request: Request): Reply | undefined {
     outcome: { tag: "not_admitted", messageId: request.message.id, code: "no_route" },
   };
 }
+
 function toolGateway(request: Request): Reply | undefined {
   if (request.op === "send") {
     return {
@@ -264,27 +305,18 @@ function toolGateway(request: Request): Reply | undefined {
       },
     };
   }
+
   return discoveryReply(request);
 }
-type CapturedTool = { name: string; execute: unknown };
+
 async function executeTool(
-  tools: readonly CapturedTool[],
+  fixture: ReturnType<typeof toolRecorder>,
   name: string,
-  args: unknown,
-): Promise<unknown> {
-  const definition = tools.find((tool) => tool.name === name);
-  assert(definition);
-  const action = definition.execute;
-  assert(typeof action === "function");
-  const result: unknown = await Reflect.apply(action, undefined, [
-    "unit",
-    args,
-    new AbortController().signal,
-  ]);
-  assert(typeof result === "object" && result !== null && "details" in result);
-  const details: unknown = result.details;
-  assert(typeof details === "object" && details !== null && "value" in details);
-  return details.value;
+  args: ToolArguments,
+): Promise<ToolValue> {
+  const result = await fixture.run(name, args);
+
+  return result.details.value;
 }
 
 async function acceptedProbe(fixture: Awaited<ReturnType<typeof gateway>>): Promise<void> {
@@ -295,26 +327,20 @@ async function acceptedProbe(fixture: Awaited<ReturnType<typeof gateway>>): Prom
   });
   await expect.poll(() => fixture.connections()).toBeGreaterThan(before);
 }
+
 async function flaggedResult(
-  tools: readonly CapturedTool[],
+  fixture: ReturnType<typeof toolRecorder>,
   name: string,
-  args: unknown,
-): Promise<{ isError: boolean; value: unknown; note: unknown }> {
-  const definition = tools.find((tool) => tool.name === name);
-  assert(definition);
-  assert(typeof definition.execute === "function");
-  const result: unknown = await Reflect.apply(definition.execute, undefined, [
-    "unit",
-    args,
-    new AbortController().signal,
-  ]);
-  assert(typeof result === "object" && result !== null && "details" in result);
-  const details: unknown = result.details;
-  assert(typeof details === "object" && details !== null && "value" in details);
-  const value: unknown = details.value;
-  const note: unknown =
-    typeof value === "object" && value !== null && "note" in value ? value.note : undefined;
-  return { isError: "isError" in result && result.isError === true, value, note };
+  args: ToolArguments,
+) {
+  const result = await fixture.run(name, args);
+  const { value } = result.details;
+
+  return {
+    isError: result.isError === true,
+    value,
+    note: "note" in value ? value.note : undefined,
+  };
 }
 
 function restoreAgentDir(previous: string | undefined): void {
@@ -324,17 +350,16 @@ function restoreAgentDir(previous: string | undefined): void {
     process.env.PI_CODING_AGENT_DIR = previous;
   }
 }
-function extensionHost(select: () => Promise<unknown> = async () => undefined) {
-  const handlers = new Map<string, unknown>();
-  const commands = new Map<
-    string,
-    { handler: unknown; getArgumentCompletions?: (prefix: string) => unknown }
-  >();
-  const notifications: string[] = [];
-  const statuses: (string | undefined)[] = [];
-  const context = {
+
+function extensionHost(select: PeersContext["ui"]["select"] = async () => undefined) {
+  const fixture = extensionFixture();
+  const notifications: Array<string> = [];
+  const statuses: Array<string | undefined> = [];
+
+  const context: PeersContext = {
     mode: "rpc",
     hasUI: true,
+    signal: undefined,
     sessionManager: {
       getSessionId: () => peer.sessionId,
       getCwd: () => "/work/repo",
@@ -344,68 +369,43 @@ function extensionHost(select: () => Promise<unknown> = async () => undefined) {
     isIdle: () => true,
     ui: {
       select,
-      notify: (text: string) => {
+      input: async () => undefined,
+      notify: (text) => {
         notifications.push(text);
       },
-      setStatus: (_key: string, text: string | undefined) => {
+      setStatus: (_key, text) => {
         statuses.push(text);
       },
     },
   };
-  Reflect.apply(sessionCommunication, undefined, [
-    {
-      on: (name: string, handler: unknown) => {
-        handlers.set(name, handler);
-      },
-      registerTool: () => undefined,
-      registerEntryRenderer: () => undefined,
-      registerCommand: (
-        name: string,
-        definition: {
-          handler: unknown;
-          getArgumentCompletions?: (prefix: string) => unknown;
-        },
-      ) => {
-        commands.set(name, definition);
-      },
-      sendMessage: () => undefined,
-    },
-  ]);
+
+  sessionCommunication(fixture.api);
+
   return {
     notifications,
     statuses,
-    commands,
-    event: async (name: string, event: unknown = {}) => {
-      const handler = handlers.get(name);
-      assert(typeof handler === "function");
-      const result: unknown = await Reflect.apply(handler, undefined, [event, context]);
-      return result;
-    },
-    command: async (args: string, name = "peers") => {
-      const command = commands.get(name)?.handler;
-      assert(typeof command === "function");
-      const result: unknown = await Reflect.apply(command, undefined, [args, context]);
-      return result;
-    },
+    commands: fixture.commands,
+    event: async <Name extends Parameters<typeof fixture.event>[0]>(
+      name: Name,
+      payload: Parameters<typeof fixture.event<Name>>[1],
+    ) => fixture.event(name, payload, context),
+    command: async (args: string, name = "peers") => fixture.command(name, args, context),
   };
 }
 
-function malformedEnsure(value: unknown): EnsureGateway {
-  const ensure = vi.fn<EnsureGateway>();
-  const resolve: unknown = Reflect.get(ensure, "mockResolvedValue");
-  assert(typeof resolve === "function");
-  Reflect.apply(resolve, ensure, [value]);
-  return ensure;
-}
 function registerHash(request: Request) {
   assert.equal(request.op, "register");
+
   if (request.op !== "register") {
     throw new Error("Expected register");
   }
+
   return request.expectedConfigSha256;
 }
+
 function mismatchReply(request: Request): Reply {
   assert.equal(request.op, "register");
+
   return {
     v: 2,
     op: "result",
@@ -414,10 +414,12 @@ function mismatchReply(request: Request): Reply {
     outcome: { tag: "error", code: "config_mismatch" },
   };
 }
+
 function generationReply(request: Request): Reply {
   if (request.op !== "register") {
     throw new Error("Expected register");
   }
+
   return request.expectedConfigSha256 === "a".repeat(64)
     ? mismatchReply(request)
     : {
@@ -428,24 +430,29 @@ function generationReply(request: Request): Reply {
         outcome: { tag: "ok", value: { peer, scopeIds: request.scopeIds } },
       };
 }
+
 function olderGatewayClose(request: Request, socket: Socket) {
   assert.equal(request.op, "register");
   assert.equal(registerHash(request), "a".repeat(64));
   socket.destroy();
+
   return undefined;
 }
-function generationEnsure(hashes: string[]) {
+
+function generationEnsure(hashes: Array<string>) {
   return vi.fn<NonNullable<ConstructorParameters<typeof GatewayClient>[0]["ensureGateway"]>>(
     async () => ({ gatewaySha256: hashes.shift() ?? "a".repeat(64) }),
   );
 }
 
-async function expectFailure(pending: Promise<unknown>, message: string): Promise<void> {
+async function expectFailure<Value>(pending: Promise<Value>, message: string): Promise<void> {
   await expect(pending).rejects.toThrow(message);
 }
-async function expectPossibleFailure(pending: Promise<unknown>): Promise<void> {
+
+async function expectPossibleFailure<Value>(pending: Promise<Value>): Promise<void> {
   await expect(pending).rejects.toMatchObject({ possible: true });
 }
+
 function holdRegister(
   first: () => void,
   second: (value: { request: Request; socket: Socket }) => void,
@@ -456,14 +463,17 @@ function holdRegister(
     } else {
       second({ request, socket });
     }
+
     return undefined;
   };
 }
+
 function signalDiscover(received: () => void) {
   return (request: Request): undefined => {
     if (request.op === "discover") {
       received();
     }
+
     return undefined;
   };
 }
@@ -482,19 +492,23 @@ const olderGatewayAnswers = {
         outcome: { tag: "error", code: "forbidden" },
       }),
     );
+
     const prefix = Buffer.alloc(4);
     prefix.writeUInt32BE(body.length);
     socket.write(Buffer.concat([prefix, body]));
   },
 };
+
 describe("an older gateway still running", () => {
   test.each(Object.entries(olderGatewayAnswers))(
     "a register it %s says the gateway is older and to restart it with Setup",
     async (_name, answer) => {
       const fixture = await gateway((request, socket) => {
         answer(request, socket);
+
         return undefined;
       }, true);
+
       const session = new AdapterSession(
         fixture.config,
         peer,
@@ -502,6 +516,7 @@ describe("an older gateway still running", () => {
         () => undefined,
         () => undefined,
       );
+
       cleanups.push(async () => {
         session.close();
       });
@@ -535,15 +550,17 @@ describe("public adapter transport and notice accounting", () => {
     "a supplied ensure returning malformed snapshot (%s) fails before any connection or register",
     async (_label, value) => {
       const fixture = await gateway(() => undefined);
+
       const client = new GatewayClient({
         config: fixture.config,
         peer,
-        ensureGateway: malformedEnsure(value),
+        ensureGateway: async () => value,
         incoming: () => {
           throw new Error("Unexpected request");
         },
         statusChanged: () => undefined,
       });
+
       try {
         await expect(client.reconnect()).rejects.toThrow("protocol_error");
         expect(fixture.connections()).toBe(0);
@@ -562,13 +579,16 @@ describe("public adapter transport and notice accounting", () => {
     const fixture = await gateway(() => undefined);
     const entered = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<{ gatewaySha256: string }>();
+
     const ensureGateway = vi
       .fn<EnsureGateway>()
       .mockResolvedValueOnce({ gatewaySha256: "a".repeat(64) })
       .mockImplementation(async () => {
         entered.resolve(undefined);
+
         return release.promise;
       });
+
     const session = new AdapterSession(
       fixture.config,
       peer,
@@ -577,15 +597,19 @@ describe("public adapter transport and notice accounting", () => {
       () => undefined,
       ensureGateway,
     );
+
     try {
       await session.reconnect();
       const state = session.state;
       expect(session.status().connected).toBe(true);
       let completed = false;
+
       const fresh = session.reconnect(true).then(() => {
         completed = true;
+
         return undefined;
       });
+
       await entered.promise;
       const concurrent = [session.reconnect(), session.reconnect(), session.reconnect()];
       expect(completed).toBe(false);
@@ -612,14 +636,17 @@ describe("public adapter transport and notice accounting", () => {
     const firstFresh = Promise.withResolvers<{ gatewaySha256: string }>();
     const secondFresh = Promise.withResolvers<{ gatewaySha256: string }>();
     const entered = Promise.withResolvers<undefined>();
+
     const ensureGateway = vi
       .fn<EnsureGateway>()
       .mockResolvedValueOnce({ gatewaySha256: "a".repeat(64) })
       .mockImplementationOnce(async () => firstFresh.promise)
       .mockImplementation(async () => {
         entered.resolve(undefined);
+
         return secondFresh.promise;
       });
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -629,14 +656,18 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     try {
       await client.reconnect();
       const superseded = expectFailure(client.reconnect(undefined, true), "cancelled");
       let completed = false;
+
       const latest = client.reconnect(undefined, true).then(() => {
         completed = true;
+
         return undefined;
       });
+
       await entered.promise;
       await superseded;
       firstFresh.resolve({ gatewaySha256: "b".repeat(64) });
@@ -661,11 +692,14 @@ describe("public adapter transport and notice accounting", () => {
       .fn<(request: Request) => Reply | undefined>()
       .mockImplementationOnce(generationReply)
       .mockImplementation(mismatchReply);
+
     const fixture = await gateway(reply, true);
+
     const ensureGateway = generationEnsure([
       "b".repeat(64),
       ...Array.from({ length: 6 }, () => "a".repeat(64)),
     ]);
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -675,6 +709,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     try {
       await client.reconnect();
       await expect(client.reconnect(undefined, true)).rejects.toThrow("unavailable");
@@ -697,14 +732,18 @@ describe("public adapter transport and notice accounting", () => {
     const old = Promise.withResolvers<{ gatewaySha256: string }>();
     const next = Promise.withResolvers<{ gatewaySha256: string }>();
     const entered = Promise.withResolvers<undefined>();
+
     const ensureGateway = vi
       .fn<EnsureGateway>()
       .mockImplementationOnce(async () => old.promise)
       .mockImplementation(async () => {
         entered.resolve(undefined);
+
         return next.promise;
       });
+
     const statusChanged = vi.fn<() => void>();
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -714,6 +753,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged,
     });
+
     try {
       const prior = expectFailure(client.reconnect(), "cancelled");
       const fresh = client.reconnect(undefined, true);
@@ -724,6 +764,7 @@ describe("public adapter transport and notice accounting", () => {
         setImmediate(resolve);
       });
       expect(statusChanged).toHaveBeenCalledTimes(1);
+
       const tool = client.request({
         v: 2,
         op: "discover",
@@ -731,6 +772,7 @@ describe("public adapter transport and notice accounting", () => {
         scopeIds: ["team"],
         watch: false,
       });
+
       const toolResult = expectFailure(tool, "cancelled");
       next.resolve({ gatewaySha256: "b".repeat(64) });
       await fresh;
@@ -750,13 +792,16 @@ describe("public adapter transport and notice accounting", () => {
   test("fresh reconnect cancels a pending register and stale disconnect/finally cannot disturb its successor", async () => {
     const first = Promise.withResolvers<undefined>();
     const second = Promise.withResolvers<{ request: Request; socket: Socket }>();
+
     const fixture = await gateway(
       holdRegister(() => {
         first.resolve(undefined);
       }, second.resolve),
       true,
     );
+
     const ensureGateway = generationEnsure(["a".repeat(64), "b".repeat(64)]);
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -766,6 +811,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     try {
       const prior = expectFailure(client.reconnect(), "cancelled");
       await first.promise;
@@ -792,15 +838,19 @@ describe("public adapter transport and notice accounting", () => {
     "old discover failure (watch=%s) cannot clear a new generation's watch/cache",
     async (watch) => {
       const entered = Promise.withResolvers<undefined>();
+
       const handler = vi
         .fn<(request: Request) => Reply | undefined>()
         .mockImplementationOnce(() => {
           entered.resolve(undefined);
+
           return undefined;
         })
         .mockImplementation(discoveryReply);
+
       const fixture = await gateway(handler);
       const ensureGateway = generationEnsure(["a".repeat(64), "b".repeat(64)]);
+
       const client = new GatewayClient({
         config: fixture.config,
         peer,
@@ -810,6 +860,7 @@ describe("public adapter transport and notice accounting", () => {
         },
         statusChanged: () => undefined,
       });
+
       try {
         await client.reconnect();
         const old = expectFailure(client.discover(["team"], watch), "cancelled");
@@ -836,11 +887,14 @@ describe("public adapter transport and notice accounting", () => {
   test("a fresh fence publishes only disconnected: the old transport's synchronous disconnect callback is already stale", async () => {
     const fixture = await gateway(() => undefined);
     const held = Promise.withResolvers<{ gatewaySha256: string }>();
+
     const ensureGateway = vi
       .fn<EnsureGateway>()
       .mockResolvedValueOnce({ gatewaySha256: "a".repeat(64) })
       .mockImplementation(async () => held.promise);
-    const published: string[] = [];
+
+    const published: Array<string> = [];
+
     const client: GatewayClient = new GatewayClient({
       config: fixture.config,
       peer,
@@ -852,6 +906,7 @@ describe("public adapter transport and notice accounting", () => {
         published.push(client.status().status);
       },
     });
+
     try {
       await client.reconnect();
       published.length = 0;
@@ -867,9 +922,11 @@ describe("public adapter transport and notice accounting", () => {
     const directory = await mkdtemp(join(tmpdir(), "psc-quote-"));
     const previous = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = directory;
+
     const host = extensionHost(async () => {
       throw new Error("EACCES: permission denied, open '/private/secret/pi-peers.json'");
     });
+
     cleanups.push(async () => {
       restoreAgentDir(previous);
       await rm(directory, { recursive: true, force: true });
@@ -884,6 +941,7 @@ describe("public adapter transport and notice accounting", () => {
     const pending = Promise.withResolvers<{ gatewaySha256: string }>();
     const ensureGateway = vi.fn<EnsureGateway>(async () => pending.promise);
     const statusChanged = vi.fn<() => void>();
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -893,6 +951,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged,
     });
+
     const result = expectFailure(client.reconnect(), "cancelled");
     client.close();
     const notifications = statusChanged.mock.calls.length;
@@ -906,14 +965,17 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("fresh metadata refusal disconnects old trust and does not replay uncertain application work", async () => {
     const received = Promise.withResolvers<undefined>();
+
     const fixture = await gateway(
       signalDiscover(() => {
         received.resolve(undefined);
       }),
     );
+
     const ensureGateway = vi
       .fn<EnsureGateway>()
       .mockResolvedValue({ gatewaySha256: "a".repeat(64) });
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -923,8 +985,10 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     try {
       await client.reconnect();
+
       const work = expectPossibleFailure(
         client.request({
           v: 2,
@@ -934,6 +998,7 @@ describe("public adapter transport and notice accounting", () => {
           watch: false,
         }),
       );
+
       await received.promise;
       ensureGateway.mockRejectedValue(new Error("narrowed grants incompatible"));
       await expect(client.reconnect(undefined, true)).rejects.toThrow(
@@ -953,6 +1018,7 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("manual registration omits a generation fingerprint", async () => {
     const fixture = await gateway(() => undefined);
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -961,6 +1027,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     try {
       await client.reconnect();
       expect(fixture.requests).toHaveLength(1);
@@ -973,6 +1040,7 @@ describe("public adapter transport and notice accounting", () => {
     const hashes = ["a".repeat(64), "b".repeat(64)];
     const fixture = await gateway(generationReply, true);
     const ensureGateway = generationEnsure(hashes);
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -982,6 +1050,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     try {
       await client.reconnect();
       expect(ensureGateway).toHaveBeenCalledTimes(2);
@@ -998,6 +1067,7 @@ describe("public adapter transport and notice accounting", () => {
   test("generation mismatch exhausts one bounded episode with distinct pending status and no control replay", async () => {
     const fixture = await gateway(mismatchReply, true);
     const ensureGateway = generationEnsure(["a".repeat(64)]);
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -1007,6 +1077,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     try {
       await expect(client.reconnect()).rejects.toThrow("unavailable");
       expect(ensureGateway).toHaveBeenCalledTimes(6);
@@ -1025,6 +1096,7 @@ describe("public adapter transport and notice accounting", () => {
   test("an older gateway closing guarded register is reported as outdated and never triggers unguarded fallback or passive control", async () => {
     const fixture = await gateway(olderGatewayClose, true);
     const ensureGateway = generationEnsure(["a".repeat(64)]);
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -1034,6 +1106,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     try {
       await expect(client.reconnect()).rejects.toThrow("unavailable");
       expect(ensureGateway).toHaveBeenCalledTimes(6);
@@ -1055,11 +1128,11 @@ describe("public adapter transport and notice accounting", () => {
     process.env.PI_CODING_AGENT_DIR = directory;
     const host = extensionHost();
     cleanups.push(async () => {
-      await host.event("session_shutdown");
+      await host.event("session_shutdown", { type: "session_shutdown" });
       restoreAgentDir(previous);
       await rm(directory, { recursive: true, force: true });
     });
-    await host.event("session_start");
+    await host.event("session_start", { type: "session_start" });
     expect(host.notifications).toStrictEqual([]);
     expect([...host.commands.keys()]).toStrictEqual(["peers"]);
     expect(host.commands.get("peers")?.getArgumentCompletions?.("re")).toStrictEqual([
@@ -1083,14 +1156,14 @@ describe("public adapter transport and notice accounting", () => {
     await host.command("invalid");
     expect(host.notifications.at(-1)).toContain("Usage:");
     await host.command("reconnect");
-    await host.event("message_end", { message: { role: "custom" } });
-    await host.event("agent_before_settle", { entries: [] });
-    await host.event("agent_settled");
-    await host.event("session_compact");
-    await host.event("session_compact_failed", { aborted: true });
-    await host.event("session_shutdown");
+    await host.event("message_end", { type: "message_end", message: { role: "custom" } });
+    await host.event("agent_before_settle", { type: "agent_before_settle", entries: [] });
+    await host.event("agent_settled", { type: "agent_settled" });
+    await host.event("session_compact", { type: "session_compact" });
+    await host.event("session_compact_failed", { type: "session_compact_failed", aborted: true });
+    await host.event("session_shutdown", { type: "session_shutdown" });
     await writeFile(join(directory, "pi-peers.json"), "invalid");
-    await host.event("session_start");
+    await host.event("session_start", { type: "session_start" });
     expect(host.statuses.at(-1)).toBe("peers ✕ setup failed");
     await host.command("doctor", "peers");
     expect(host.notifications.at(-1)).toContain("invalid JSON");
@@ -1107,15 +1180,15 @@ describe("public adapter transport and notice accounting", () => {
         policies: [],
       }),
     );
-    await host.event("session_start");
+    await host.event("session_start", { type: "session_start" });
     await host.command("doctor", "peers");
     expect(host.notifications.at(-1)).toContain("Configuration: valid");
     expect(host.notifications.at(-1)).toContain("absent or inaccessible");
     expect(host.notifications.at(-1)).not.toContain("connected ·");
-    await host.event("session_shutdown");
+    await host.event("session_shutdown", { type: "session_shutdown" });
     const fixture = await gateway(discoveryReply);
     await writeFile(join(directory, "pi-peers.json"), JSON.stringify(fixture.config));
-    await host.event("session_start");
+    await host.event("session_start", { type: "session_start" });
     await expect.poll(() => fixture.requests.length).toBe(1);
     await host.command("reconnect", "peers");
     expect(host.notifications.at(-1)).toContain("Connected as");
@@ -1126,13 +1199,13 @@ describe("public adapter transport and notice accounting", () => {
     expect(host.notifications.at(-1)).toContain("Connected as");
     expect(host.notifications.at(-1)).not.toContain("participation is off");
     expect(host.statuses.at(-1)).toBe("peers ✓");
-    await host.event("message_end", { message: { role: "custom" } });
-    await host.event("agent_before_settle", { entries: [] });
-    await host.event("agent_settled");
-    await host.event("session_compact");
-    await host.event("session_compact_failed", { aborted: true });
-    await host.event("session_shutdown");
-    await host.event("session_shutdown");
+    await host.event("message_end", { type: "message_end", message: { role: "custom" } });
+    await host.event("agent_before_settle", { type: "agent_before_settle", entries: [] });
+    await host.event("agent_settled", { type: "agent_settled" });
+    await host.event("session_compact", { type: "session_compact" });
+    await host.event("session_compact_failed", { type: "session_compact_failed", aborted: true });
+    await host.event("session_shutdown", { type: "session_shutdown" });
+    await host.event("session_shutdown", { type: "session_shutdown" });
     await host.command("status");
     expect(host.notifications.at(-1)).toContain("Peers is unavailable in this session");
     expect(host.notifications.at(-1)).not.toContain("Remote config snapshot");
@@ -1140,29 +1213,21 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("public tools share the scoped runtime", async () => {
     const fixture = await gateway(toolGateway);
-    const current: { session?: AdapterSession } = {};
-    const tools: CapturedTool[] = [];
-    registerTools(
-      {
-        registerTool: (definition) => {
-          tools.push({
-            name: definition.name,
-            execute: definition.execute.bind(definition),
-          });
-        },
-      },
-      () => current.session,
-    );
+    const current: SessionHolder = {};
+    const tools = toolRecorder();
+    registerTools(tools, () => current.session);
     await expect(executeTool(tools, "peers_take", {})).resolves.toMatchObject({
       tag: "error",
       code: "unavailable",
     });
+
     const owned = await createAdapterRuntime(
       fixture.config,
       peer,
       { sendMessage: () => undefined },
       () => ({ isIdle: () => true, ui: { setStatus: () => undefined } }),
     );
+
     cleanups.push(async () => {
       await owned.dispose();
     });
@@ -1198,24 +1263,19 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("a tool call on a closed client reports a cancelled request", async () => {
     const fixture = await gateway(toolGateway);
-    const tools: CapturedTool[] = [];
+    const tools = toolRecorder();
+
     const owned = await createAdapterRuntime(
       fixture.config,
       peer,
       { sendMessage: () => undefined },
       () => ({ isIdle: () => true, ui: { setStatus: () => undefined } }),
     );
+
     cleanups.push(async () => {
       await owned.dispose();
     });
-    registerTools(
-      {
-        registerTool: (definition) => {
-          tools.push({ name: definition.name, execute: definition.execute.bind(definition) });
-        },
-      },
-      () => owned.session,
-    );
+    registerTools(tools, () => owned.session);
     owned.session.client.close();
     await expect(executeTool(tools, "peers_take", {})).resolves.toStrictEqual({
       tag: "error",
@@ -1225,31 +1285,28 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("a send the gateway could not route is flagged as an error and says resending cannot duplicate it", async () => {
     const fixture = await gateway(unroutedGateway);
-    const tools: CapturedTool[] = [];
+    const tools = toolRecorder();
+
     const owned = await createAdapterRuntime(
       fixture.config,
       peer,
       { sendMessage: () => undefined },
       () => ({ isIdle: () => true, ui: { setStatus: () => undefined } }),
     );
+
     cleanups.push(async () => {
       await owned.dispose();
     });
-    registerTools(
-      {
-        registerTool: (definition) => {
-          tools.push({ name: definition.name, execute: definition.execute.bind(definition) });
-        },
-      },
-      () => owned.session,
-    );
+    registerTools(tools, () => owned.session);
     await expect.poll(() => owned.session.client.status().connected).toBe(true);
     await executeTool(tools, "peers_list", {});
+
     const result = await flaggedResult(tools, "peers_send", {
       to: sessionHandle(other.machineId, other.sessionId),
       kind: "request",
       content: "hi",
     });
+
     expect(result).toMatchObject({
       isError: true,
       value: { outcome: { tag: "not_admitted", code: "no_route" } },
@@ -1263,6 +1320,7 @@ describe("public adapter transport and notice accounting", () => {
       client.close();
     });
     const abort = new AbortController();
+
     const first = resultOf(
       client.request(
         {
@@ -1275,7 +1333,9 @@ describe("public adapter transport and notice accounting", () => {
         abort.signal,
       ),
     );
+
     await expect.poll(() => fixture.requests.length).toBe(1);
+
     const second = resultOf(
       client.request({
         v: 2,
@@ -1285,6 +1345,7 @@ describe("public adapter transport and notice accounting", () => {
         watch: false,
       }),
     );
+
     abort.abort();
     releaseRegistration(fixture);
     await expect(first).resolves.toContain("cancelled");
@@ -1299,6 +1360,7 @@ describe("public adapter transport and notice accounting", () => {
     cleanups.push(async () => {
       client.close();
     });
+
     const first = resultOf(
       client.request({
         v: 2,
@@ -1308,7 +1370,9 @@ describe("public adapter transport and notice accounting", () => {
         watch: false,
       }),
     );
+
     await expect.poll(() => fixture.requests.length).toBe(1);
+
     const short = resultOf(
       client.request(
         {
@@ -1322,6 +1386,7 @@ describe("public adapter transport and notice accounting", () => {
         performance.now() + 20,
       ),
     );
+
     const shortOutcome = await short;
     releaseRegistration(fixture);
     await first;
@@ -1364,6 +1429,7 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("keeps message identity and uncertainty when a lost receipt is followed by denial", async () => {
     const fixture = await gateway(lostThenDenied());
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -1372,6 +1438,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     cleanups.push(async () => {
       client.close();
     });
@@ -1384,6 +1451,7 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("rejects a misbound admitted receipt without retrying malformed protocol", async () => {
     const fixture = await gateway(misbound);
+
     const client = new GatewayClient({
       config: fixture.config,
       peer,
@@ -1392,6 +1460,7 @@ describe("public adapter transport and notice accounting", () => {
       },
       statusChanged: () => undefined,
     });
+
     cleanups.push(async () => {
       client.close();
     });
@@ -1401,9 +1470,10 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("transfers FIFO payloads once, retains receipts, and retires only exact identified notices", async () => {
     const fixture = await gateway(() => undefined);
-    const notices: { customType: string; details?: unknown }[] = [];
-    const wakes: unknown[] = [];
+    const notices: Array<SentNotice[0]> = [];
+    const wakes: Array<SentNotice[1]> = [];
     let idle = false;
+
     const session: AdapterSession = new AdapterSession(
       fixture.config,
       peer,
@@ -1418,6 +1488,7 @@ describe("public adapter transport and notice accounting", () => {
         session.pumpIdle();
       },
     );
+
     cleanups.push(async () => {
       session.close();
     });
@@ -1490,7 +1561,8 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("an unobserved wake notice is never replayed when more messages arrive", async () => {
     const fixture = await gateway(() => undefined);
-    const notices: unknown[] = [];
+    const notices: Array<SentNotice[0]> = [];
+
     const session: AdapterSession = new AdapterSession(
       fixture.config,
       peer,
@@ -1504,10 +1576,12 @@ describe("public adapter transport and notice accounting", () => {
         session.pumpIdle();
       },
     );
+
     cleanups.push(async () => {
       session.close();
     });
     await session.start();
+
     for (const [rid, id] of [
       ["4", "6"],
       ["5", "7"],
@@ -1523,14 +1597,16 @@ describe("public adapter transport and notice accounting", () => {
         message: authored(id.repeat(32)),
       });
     }
+
     await expect.poll(() => session.state.stats().inboxMessages).toBe(2);
     expect(notices).toHaveLength(1);
     expect(session.status().notice).toBe("submitted_unobserved");
   });
   test("a take that empties the inbox drops the pending wake, and a partial take keeps it", async () => {
     const fixture = await gateway(() => undefined);
-    const notices: unknown[] = [];
+    const notices: Array<SentNotice[0]> = [];
     let idle = false;
+
     const session: AdapterSession = new AdapterSession(
       fixture.config,
       peer,
@@ -1544,10 +1620,12 @@ describe("public adapter transport and notice accounting", () => {
         session.pumpIdle();
       },
     );
+
     cleanups.push(async () => {
       session.close();
     });
     await session.start();
+
     const deliver = (rid: string, id: string) => {
       fixture.sendFrame({
         v: 2,
@@ -1560,6 +1638,7 @@ describe("public adapter transport and notice accounting", () => {
         message: authored(id.repeat(32)),
       });
     };
+
     deliver("4", "a");
     deliver("5", "b");
     await expect.poll(() => session.state.stats().inboxMessages).toBe(2);
@@ -1575,7 +1654,8 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("the footer follows unread mail and waits: ● on arrival, ✓ after take, waiting… while waiting", async () => {
     const fixture = await gateway(() => undefined);
-    const footers: (string | undefined)[] = [];
+    const footers: Array<string | undefined> = [];
+
     const session = new AdapterSession(
       fixture.config,
       peer,
@@ -1590,6 +1670,7 @@ describe("public adapter transport and notice accounting", () => {
       }),
       () => undefined,
     );
+
     cleanups.push(async () => {
       session.close();
     });
@@ -1614,6 +1695,7 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("a wait returns on the first admission, allows one waiter, and ends on timeout or abort", async () => {
     const fixture = await gateway(() => undefined);
+
     const session = new AdapterSession(
       fixture.config,
       peer,
@@ -1621,6 +1703,7 @@ describe("public adapter transport and notice accounting", () => {
       () => ({ isIdle: () => false, ui: { setStatus: () => undefined } }),
       () => undefined,
     );
+
     cleanups.push(async () => {
       session.close();
     });
@@ -1644,6 +1727,7 @@ describe("public adapter transport and notice accounting", () => {
     });
     await expect(waiting).resolves.toBe("message");
     await expect(session.waitForMessage(60)).resolves.toBe("message");
+
     const closing = new AdapterSession(
       fixture.config,
       { ...peer, runtimeNonce: "9".repeat(32) },
@@ -1651,13 +1735,15 @@ describe("public adapter transport and notice accounting", () => {
       () => undefined,
       () => undefined,
     );
+
     await expect(closing.waitForMessage(60)).resolves.toBe("disconnected");
     closing.close();
     await expect(closing.waitForMessage(60)).resolves.toBe("closed");
   });
   test("the wake notice names the sender but never carries the message body", async () => {
     const fixture = await gateway(() => undefined);
-    const notices: { content?: unknown }[] = [];
+    const notices: Array<SentNotice[0]> = [];
+
     const session: AdapterSession = new AdapterSession(
       fixture.config,
       peer,
@@ -1671,6 +1757,7 @@ describe("public adapter transport and notice accounting", () => {
         session.pumpIdle();
       },
     );
+
     cleanups.push(async () => {
       session.close();
     });
@@ -1686,16 +1773,18 @@ describe("public adapter transport and notice accounting", () => {
       message: authored("a".repeat(32)),
     });
     await expect.poll(() => notices.length).toBe(1);
-    const notice = String(notices[0]?.content);
+    const notice = Schema.decodeUnknownSync(Schema.String)(notices[0]?.content);
     expect(notice).toContain(sessionHandle(other.machineId, other.sessionId));
     expect(notice).toContain("peers_take");
     expect(notice).not.toContain(authored().content);
   });
   test("sessions track pushed link state and notify listeners only on change", async () => {
     const fixture = await gateway(() => undefined);
+
     const ensureGateway = vi
       .fn<EnsureGateway>()
       .mockResolvedValue({ gatewaySha256: "a".repeat(64) });
+
     const session = new AdapterSession(
       fixture.config,
       peer,
@@ -1704,24 +1793,29 @@ describe("public adapter transport and notice accounting", () => {
       () => undefined,
       ensureGateway,
     );
+
     cleanups.push(async () => {
       session.close();
     });
-    const seen: string[] = [];
+    const seen: Array<string> = [];
+
     const stop = session.onLinkChange((links) => {
       seen.push(links.map((link) => `${link.machineId}:${link.state}`).join(","));
     });
+
     await session.reconnect();
     const register = fixture.requests[0];
     assert(register?.op === "register");
     expect(register).not.toHaveProperty("linkEvents");
     const base = { v: 2, op: "link.state", rid: register.rid, machineId: "beta" } as const;
+
     const down = {
       ...base,
       state: "down",
       since: 1_700_000_000_000,
       nextProbe: 1_700_000_030_000,
     } as const;
+
     fixture.sendFrame(down);
     await vi.waitFor(() => {
       expect(session.linkStates()).toStrictEqual([
@@ -1750,6 +1844,7 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("a link state for another registration closes the connection", async () => {
     const fixture = await gateway(() => undefined);
+
     const session = new AdapterSession(
       fixture.config,
       peer,
@@ -1758,6 +1853,7 @@ describe("public adapter transport and notice accounting", () => {
       () => undefined,
       vi.fn<EnsureGateway>().mockResolvedValue({ gatewaySha256: "a".repeat(64) }),
     );
+
     cleanups.push(async () => {
       session.close();
     });
@@ -1777,6 +1873,7 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("a wait ends as disconnected when the gateway connection drops", async () => {
     const fixture = await gateway(() => undefined);
+
     const session = new AdapterSession(
       fixture.config,
       peer,
@@ -1784,6 +1881,7 @@ describe("public adapter transport and notice accounting", () => {
       () => ({ isIdle: () => false, ui: { setStatus: () => undefined } }),
       () => undefined,
     );
+
     cleanups.push(async () => {
       session.close();
     });
@@ -1891,7 +1989,8 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("transport bounds pending slots, aborts waits, discards stale results and fails malformed frames", async () => {
     const fixture = await gateway(() => undefined, true);
-    const disconnected: string[] = [];
+    const disconnected: Array<string> = [];
+
     const connection = await connectTransport({
       socketPath: fixture.config.socketPath,
       deadline: performance.now() + 60_000,
@@ -1904,10 +2003,12 @@ describe("public adapter transport and notice accounting", () => {
       },
       validateReply: () => undefined,
     });
+
     cleanups.push(async () => {
       connection.close();
     });
     const abort = new AbortController();
+
     const pending = Array.from({ length: 8 }, async (_, index) =>
       resultOf(
         connection.request(
@@ -1923,6 +2024,7 @@ describe("public adapter transport and notice accounting", () => {
         ),
       ),
     );
+
     expect(connection.pendingCount()).toBe(8);
     await expect(
       connection.request({ v: 2, op: "close", rid: "a".repeat(32) }, performance.now() + 60_000),
@@ -1943,13 +2045,12 @@ describe("public adapter transport and notice accounting", () => {
       connection.request({ v: 2, op: "close", rid: "a".repeat(32) }, performance.now() - 1),
     ).rejects.toMatchObject({ code: "unavailable" });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+
     try {
       const unanswered = connection
         .request({ v: 2, op: "close", rid: "b".repeat(32) }, performance.now() + 10)
-        .then(
-          () => undefined,
-          (error: unknown) => error,
-        );
+        .then(() => undefined, Schema.decodeUnknownSync(Schema.instanceOf(Error)));
+
       await expect
         .poll(() => fixture.requests.some((item) => item.rid === "b".repeat(32)))
         .toBe(true);
@@ -1964,6 +2065,7 @@ describe("public adapter transport and notice accounting", () => {
     } finally {
       vi.useRealTimers();
     }
+
     fixture.sendFrame({
       v: 2,
       op: "result",
@@ -1979,7 +2081,8 @@ describe("public adapter transport and notice accounting", () => {
   });
   test("adapter answers forwarded state and interest requests with forbidden, without wakes", async () => {
     const fixture = await gateway(() => undefined);
-    const notices: unknown[] = [];
+    const notices: Array<SentNotice[0]> = [];
+
     const session = new AdapterSession(
       fixture.config,
       peer,
@@ -1991,6 +2094,7 @@ describe("public adapter transport and notice accounting", () => {
       () => ({ isIdle: () => true, ui: { setStatus: () => undefined } }),
       () => undefined,
     );
+
     cleanups.push(async () => {
       session.close();
     });

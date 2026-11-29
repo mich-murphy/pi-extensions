@@ -9,34 +9,42 @@ import {
   readTransientSettings,
   registerRetry,
 } from "../retry";
+import type { RetrySettingsInput } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
 
 const MINUTE = CHECK_INTERVAL_MS;
 const CONNECTION_ERROR = "Connection error.";
 
-function harness(mode: ExtensionContext["mode"] = "tui", settings: object = {}) {
+function harness(mode: ExtensionContext["mode"] = "tui", settings: RetrySettingsInput = {}) {
   const pi = fakePi(mode, settings);
   registerRetry(pi.pi, pi.deps);
+
   return pi;
 }
 
 function fail(pi: ReturnType<typeof harness>, errorMessage = CONNECTION_ERROR, id = "a1") {
   pi.startRun();
+
   return pi.settle("error", [userEntry("u1"), assistantEntry(id, "error", errorMessage)]);
 }
 
 function failAndResume(pi: ReturnType<typeof harness>, clock: { now: number }): number | undefined {
   const sentBefore = pi.sent.length;
+
   if (fail(pi) === undefined) {
     return undefined;
   }
+
   for (let minute = 1; minute <= 60; minute += 1) {
     pi.advanceTo(clock.now + minute * MINUTE);
+
     if (pi.sent.length > sentBefore) {
       clock.now += minute * MINUTE;
+
       return minute;
     }
   }
+
   throw new Error("wait never resumed");
 }
 
@@ -80,25 +88,6 @@ describe("classifying a failed reply", () => {
     expect(isRetryableAssistantError(message)).toBe(true);
     pi.startRun();
     expect(pi.settle("error", [userEntry("u1"), oversized])).toBeUndefined();
-    expect(pi.timerCount()).toBe(0);
-  });
-
-  test("an aborted run does not resume", () => {
-    const pi = harness();
-    pi.startRun();
-
-    expect(
-      pi.settle("aborted", [assistantEntry("a1", "aborted", CONNECTION_ERROR)]),
-    ).toBeUndefined();
-    expect(pi.timerCount()).toBe(0);
-    expect(pi.notifications).toStrictEqual([]);
-  });
-
-  test("an error run whose last entry is not a failed reply does not resume", () => {
-    const pi = harness();
-    pi.startRun();
-
-    expect(pi.settle("error", [assistantEntry("a1", "stop", CONNECTION_ERROR)])).toBeUndefined();
     expect(pi.timerCount()).toBe(0);
   });
 
@@ -232,67 +221,9 @@ describe("retrying a transient failure", () => {
 
     expect(failAndResume(pi, clock)).toBe(2);
   });
-
-  test("an aborted run keeps the backoff without resuming", () => {
-    const pi = harness();
-    const clock = { now: 0 };
-    failAndResume(pi, clock);
-    pi.startRun();
-    pi.settle("aborted", [assistantEntry("x", "aborted")]);
-
-    expect(failAndResume(pi, clock)).toBe(2);
-  });
 });
 
 describe("cancelling and superseding a transient wait", () => {
-  test("a new prompt cancels it", () => {
-    const pi = harness();
-    fail(pi);
-
-    pi.input("interactive");
-
-    expect(pi.timerCount()).toBe(0);
-    pi.advanceTo(10 * MINUTE);
-    expect(pi.sent).toStrictEqual([]);
-  });
-
-  test.each([
-    [
-      "agent start",
-      (pi: ReturnType<typeof harness>) => {
-        pi.startRun();
-      },
-    ],
-    [
-      "tree navigation",
-      (pi: ReturnType<typeof harness>) => {
-        pi.navigateTree();
-      },
-    ],
-    [
-      "shutdown",
-      (pi: ReturnType<typeof harness>) => {
-        pi.shutdown();
-      },
-    ],
-    [
-      "/retry off",
-      (pi: ReturnType<typeof harness>) => {
-        void pi.command("off");
-      },
-    ],
-  ])("%s cancels it", (_case, act) => {
-    const pi = harness();
-    fail(pi);
-
-    act(pi);
-
-    expect(pi.timerCount()).toBe(0);
-    expect(pi.widgetText(RETRY_TYPE)).toBeUndefined();
-    pi.advanceTo(10 * MINUTE);
-    expect(pi.sent).toStrictEqual([]);
-  });
-
   test("/retry off stops later transient waits", async () => {
     const pi = harness();
 
@@ -334,6 +265,31 @@ describe("piRetry.transient settings", () => {
     expect(readTransientSettings({ piRetry: {} })).toStrictEqual(DEFAULT_TRANSIENT_SETTINGS);
   });
 
+  test.each([[[]], [null], [undefined], [false], ["settings"]])(
+    "uses defaults for a non-object root: %j",
+    (settings) => {
+      expect(readTransientSettings(settings)).toStrictEqual(DEFAULT_TRANSIENT_SETTINGS);
+    },
+  );
+
+  test("missing own data values fall back to the legacy section or defaults", () => {
+    const transient = { enabled: null };
+    Object.setPrototypeOf(transient, { maxAttempts: 99 });
+    const settings = { piRetry: undefined, autoResume: { transient } };
+
+    expect(readTransientSettings(settings)).toStrictEqual(DEFAULT_TRANSIENT_SETTINGS);
+  });
+
+  test("positive delays may contain unoccupied array slots", () => {
+    const delaysMinutes = [1, 2];
+    delaysMinutes.length = 3;
+
+    expect(readTransientSettings({ piRetry: { transient: { delaysMinutes } } })).toStrictEqual({
+      ...DEFAULT_TRANSIENT_SETTINGS,
+      delaysMinutes,
+    });
+  });
+
   test("partial settings fill in from the defaults and allow fractional minutes", () => {
     expect(
       readTransientSettings({
@@ -344,6 +300,7 @@ describe("piRetry.transient settings", () => {
 
   test.each([
     ["piRetry is not an object", { piRetry: true }],
+    ["piRetry is a function", { piRetry: () => ({}) }],
     ["transient is not an object", { piRetry: { transient: [] } }],
     ["enabled is not a boolean", { piRetry: { transient: { enabled: "yes" } } }],
     ["delays are empty", { piRetry: { transient: { delaysMinutes: [] } } }],

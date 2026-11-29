@@ -5,62 +5,76 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import { setKeybindings } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tui";
+import { actionForm } from "../onboarding/menu/forms.js";
 import { MenuModel } from "../onboarding/menu/model.js";
 import type { Row, Screen } from "../onboarding/menu/model.js";
 import { outcomeLines, runWithProgress, storedOutcome } from "../onboarding/menu/progress.js";
 import type { Outcome } from "../onboarding/menu/progress.js";
-import { remoteDraft, remoteGate } from "../onboarding/menu/remote-form.js";
+import { remoteDraft, remoteGate, remoteRows } from "../onboarding/menu/remote-form.js";
+import type { RemoteDraft } from "../onboarding/menu/remote-form.js";
 import { peersMenu } from "../onboarding/menu/root.js";
 import type { ActionKind, RootState } from "../onboarding/menu/root.js";
 import { driveRpc } from "../onboarding/menu/rpc.js";
 import { applyState, setupForm } from "../onboarding/menu/setup-form.js";
-import type { SetupDraft } from "../onboarding/menu/setup-form.js";
+import type { SetupChoice, SetupDraft } from "../onboarding/menu/setup-form.js";
 import { PeersMenu } from "../onboarding/menu/tui.js";
 import { attempt, failedWith, INCOMPLETE_NEXT, safeReason } from "../onboarding/outcome.js";
 import { defaultChoices } from "../onboarding/plan.js";
 import { sharedFolder } from "../onboarding/refusal.js";
+import type { RemoteIntent } from "../onboarding/remote.js";
 import { NO_CHANGES } from "../onboarding/route.js";
 import { setupCommand } from "../onboarding/setup.js";
 import { dialog, noPins } from "./onboarding-fixtures.js";
 
-const draft = (overrides: Partial<SetupDraft> = {}): SetupDraft => ({
-  mode: "remote",
-  choices: defaultChoices("Menu Host"),
-  socket: "/private/owned/s",
-  socketRequired: false,
-  shared: false,
-  remote: { ...remoteDraft(), peer: "other-host", address: "127.0.0.1:7443" },
+const ready = (overrides: Partial<RemoteDraft> = {}): RemoteDraft => ({
+  ...remoteDraft(),
+  mode: "connect",
+  host: "dev-01",
   ...overrides,
 });
 
-function form(state: SetupDraft, remoteBlocked?: string) {
-  const apply = vi.fn<(choice: unknown) => void>();
+function linkForm(state: RemoteDraft) {
+  const run = vi.fn<(intent: RemoteIntent) => void>();
   const consented = vi.fn<(action: string) => void>();
-  const screen = setupForm({
-    draft: state,
-    ...(remoteBlocked === undefined ? {} : { remoteBlocked }),
-    details: () => "details",
-    apply,
+
+  const screen = actionForm({
+    title: "Link",
+    rows: () => remoteRows(state),
+    details: () => ["details"],
+    consent: () => ({
+      label: "Link",
+      action: "Link",
+      gate: remoteGate(state),
+      description: "Link",
+      run,
+    }),
   });
-  const menuRoot: Screen = {
-    kind: "list",
-    title: "Peers",
-    rows: () => [
-      {
-        id: "setup",
-        label: "Setup",
-        value: "",
-        activation: { kind: "open", screen: () => screen },
-      },
-    ],
-  };
-  const model = new MenuModel(menuRoot, { consented });
-  model.activate("setup");
-  return { model, apply, consented };
+
+  const model = new MenuModel(
+    {
+      kind: "list",
+      title: "Peers",
+      rows: () => [
+        {
+          id: "link",
+          label: "Link",
+          value: "",
+          activation: { kind: "open", screen: () => screen },
+        },
+      ],
+    },
+    { consented },
+  );
+
+  model.activate("link");
+
+  return { model, run, consented };
 }
+
 const applyRow = (model: MenuModel): Row | undefined =>
   model.top.kind === "list" ? model.top.rows().find((row) => row.id === "apply") : undefined;
-const openers = (model: MenuModel): string[] =>
+
+const openers = (model: MenuModel): Array<string> =>
   model.top.kind === "list"
     ? model.top
         .rows()
@@ -68,113 +82,137 @@ const openers = (model: MenuModel): string[] =>
         .map((row) => row.id)
     : [];
 
-describe("remote rows in the setup form", () => {
-  test("cross-field checks show on the Apply row before any consent", () => {
-    const { model, apply, consented } = form(
-      draft({ remote: { ...draft().remote, peer: "menu-host" } }),
-    );
-    expect(applyRow(model)?.value).toBe("Invalid: the peer must be another computer");
-    expect(applyRow(model)?.activation.kind).toBe("none");
-    model.activate("apply");
-    expect([apply.mock.calls.length, consented.mock.calls.length]).toStrictEqual([0, 0]);
-  });
-  test("a missing field is named first", () => {
-    expect(applyState(draft({ remote: { ...draft().remote, address: "" } }))).toStrictEqual({
-      kind: "missing",
-      reason: "Address",
+const rowLabels = (state: RemoteDraft): Array<string> => remoteRows(state).map((row) => row.label);
+
+describe("the Tailscale link form", () => {
+  test("a new link listens on port 7443; the other computer is optional when listening", () => {
+    expect(remoteDraft()).toStrictEqual({ mode: "listen", host: "", port: "7443" });
+    expect(rowLabels(remoteDraft())).toStrictEqual(["Connection", "Other computer", "Port"]);
+    expect(remoteRows(remoteDraft())[1]?.value).toBe("Optional");
+    expect(remoteRows(remoteDraft())[1]?.description).toContain("names it in the grant");
+    expect(remoteGate(remoteDraft())).toStrictEqual({
+      kind: "ready",
+      value: { mode: "listen", host: "", port: 7443 },
     });
   });
-  test("blocked remote acquisition shows Blocked and offers no consent", () => {
-    const { model } = form(draft(), "no verified gateway download");
-    expect(applyRow(model)?.value).toBe("Blocked: no verified gateway download");
-    expect(applyRow(model)?.activation.kind).toBe("none");
-  });
-  test("a ready remote form consents once, with the intent", () => {
-    const { model, apply, consented } = form(draft());
-    model.activate("apply");
-    expect(consented).toHaveBeenCalledExactlyOnceWith("Apply");
-    expect(apply.mock.calls[0]?.[0]).toMatchObject({
-      remote: { kind: "create", peerMachineId: "other-host" },
+  test("a listener may name the other computer; a bad name is not ready", () => {
+    expect(remoteGate({ mode: "listen", host: "dev-01", port: "7443" })).toStrictEqual({
+      kind: "ready",
+      value: { mode: "listen", host: "dev-01", port: 7443 },
     });
-  });
-  test("a join offer names this machine in fresh setup, and is refused for another machine", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "pc-offer-"));
-    try {
-      const offer = join(directory, "offer.json");
-      await writeFile(offer, JSON.stringify({ machineId: "peer-a", peerMachineId: "elsewhere" }));
-      const state = draft({ remote: { ...remoteDraft(), kind: "join", address: "127.0.0.1:1" } });
-      const { model, apply } = form(state);
-      expect(applyRow(model)?.value).toBe("Missing: Offer file");
-      model.activate("offerPath");
-      await model.submit(offer);
-      expect(model.title()).toBe("Peers › Setup");
-      model.activate("rootSha256");
-      await model.submit("a".repeat(64));
-      expect(state.choices.machineId).toBe("elsewhere");
-      expect(applyRow(model)?.value).toBe("Ready");
-      expect(remoteGate(state.remote, "menu-host")).toStrictEqual({
-        kind: "invalid",
-        reason: "the offer is for elsewhere, not this computer",
-      });
-      model.activate("machineId");
-      await model.submit("menu-host");
-      expect(applyRow(model)?.value).toBe("Invalid: the offer is for elsewhere, not this computer");
-      expect(apply).not.toHaveBeenCalled();
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-  test("re-pair must not reuse the old root", () => {
-    const oldRoot = "a".repeat(64);
-    const joined = {
-      ...remoteDraft(),
-      kind: "join" as const,
-      address: "127.0.0.1:1",
-      offerPath: "/offers/offer.json",
-      offer: { peerMachineId: "peer-a", localMachineId: "menu-host" },
-      rootSha256: oldRoot,
-    };
-    expect(remoteGate(joined, "menu-host", { oldRoot })).toStrictEqual({
+    expect(remoteGate({ mode: "listen", host: "dev 01", port: "7443" })).toMatchObject({
       kind: "invalid",
-      reason: "use the new root, not the old one",
     });
-    expect(
-      remoteGate({ ...joined, rootSha256: "b".repeat(64) }, "menu-host", { oldRoot }).kind,
-    ).toBe("ready");
   });
-  test("an unreadable offer stays in the editor with a plain error", async () => {
-    const state = draft({ remote: { ...remoteDraft(), kind: "join" } });
-    const { model } = form(state);
-    model.activate("offerPath");
-    await model.submit("/nonexistent/offer.json");
-    expect([model.title(), model.error]).toStrictEqual([
-      "Peers › Setup › Offer file",
-      "No file at that path.",
-    ]);
+  test("connecting asks for the other computer, which is required", () => {
+    const state = ready({ host: "" });
+    expect(rowLabels(state)).toStrictEqual(["Connection", "Other computer", "Port"]);
+    expect(remoteRows(state)[1]?.value).toBe("Required");
+    expect(remoteGate(state)).toStrictEqual({ kind: "missing", reason: "Other computer" });
+    const { model, run, consented } = linkForm(state);
+    model.activate("apply");
+    expect([run.mock.calls.length, consented.mock.calls.length]).toStrictEqual([0, 0]);
   });
-  test("back pops exactly one level from every row of the remote form", () => {
-    for (const kind of ["create", "join", "existing"] as const) {
-      const { model } = form(draft({ remote: { ...remoteDraft(), kind } }));
-      for (const id of openers(model)) {
-        model.activate(id);
-        expect(model.depth).toBe(2);
-        model.back();
-        expect(model.title()).toBe("Peers › Setup");
-      }
+  test("a saved connect endpoint is shown again, a saved listen endpoint keeps its port", () => {
+    expect(remoteDraft({ mode: "connect", address: "100.64.0.2:7500" })).toStrictEqual({
+      mode: "connect",
+      host: "100.64.0.2",
+      port: "7500",
+    });
+    expect(remoteDraft({ mode: "connect", address: "[fd7a:115c:a1e0::2]:7443" }).host).toBe(
+      "fd7a:115c:a1e0::2",
+    );
+    expect(remoteDraft({ mode: "listen", address: "100.64.0.1:7600" })).toStrictEqual({
+      mode: "listen",
+      host: "",
+      port: "7600",
+    });
+  });
+  test.each([
+    ["host", "dev 01", "Use the other computer's MagicDNS name"],
+    ["host", "-dev", "Use the other computer's MagicDNS name"],
+    ["port", "0", "Use a port number from 1 to 65535"],
+    ["port", "65536", "Use a port number from 1 to 65535"],
+    ["port", "74a3", "Use a port number from 1 to 65535"],
+  ])("a bad %s %j stays in the editor with a plain error", async (id, value, error) => {
+    const state = ready();
+    const before = { ...state };
+    const { model } = linkForm(state);
+    model.activate(id);
+    await model.submit(value);
+    expect(model.error).toContain(error);
+    expect(state).toStrictEqual(before);
+  });
+  test.each([
+    ["dev-01.tail1234.ts.net", "dev-01.tail1234.ts.net"],
+    ["  100.64.0.2 ", "100.64.0.2"],
+    ["fd7a:115c:a1e0::2", "fd7a:115c:a1e0::2"],
+  ])("the other computer %j is accepted as %j", async (value, saved) => {
+    const state = ready({ host: "" });
+    const { model } = linkForm(state);
+    model.activate("host");
+    await model.submit(value);
+    expect([model.title(), state.host]).toStrictEqual(["Peers › Link", saved]);
+  });
+  test("the help says one computer listens on its tailnet IP and the other connects", () => {
+    const [connection, host, port] = remoteRows(ready());
+    expect(connection?.description).toContain("its own tailnet IP");
+    expect(host?.description).toContain("MagicDNS name");
+    expect(port?.description).toContain("7443");
+  });
+  test("a ready form consents once, with the intent as entered", () => {
+    const { model, run, consented } = linkForm(ready({ port: "7500" }));
+    expect(applyRow(model)?.value).toBe("Ready");
+    model.activate("apply");
+    expect(consented).toHaveBeenCalledExactlyOnceWith("Link");
+    expect(run).toHaveBeenCalledExactlyOnceWith({ mode: "connect", host: "dev-01", port: 7500 });
+  });
+  test("back pops exactly one level from every row of the link form", () => {
+    const { model } = linkForm(ready());
+
+    for (const id of openers(model)) {
+      model.activate(id);
+      expect(model.depth).toBe(2);
+      model.back();
+      expect(model.title()).toBe("Peers › Link");
     }
   });
   test("RPC: Esc on the first input goes back and never opens a second one", async () => {
-    const { model } = form(draft({ remote: { ...remoteDraft(), kind: "join" } }));
-    const ctx = dialog(["Offer file: Required", undefined, undefined, undefined]);
+    const { model } = linkForm(ready({ host: "" }));
+    const ctx = dialog(["Other computer: Required", undefined, undefined, undefined]);
     await driveRpc(model, ctx);
     expect(ctx.ui.input).toHaveBeenCalledOnce();
     expect(model.closed).toBe(true);
   });
 });
 
+function rowIds(screen: Screen): Array<string> {
+  return screen.kind === "list" ? screen.rows().map((row) => row.id) : [];
+}
+
+describe("the fresh setup form", () => {
+  test("has no remote rows", () => {
+    const screen = setupForm({
+      draft: fixDraft({ socketRequired: false, socket: "/private/owned/s" }),
+      details: () => "",
+      apply: vi.fn<(choice: SetupChoice) => void>(),
+    });
+
+    expect(rowIds(screen)).toStrictEqual([
+      "machineId",
+      "scopeId",
+      "label",
+      "permissions",
+      "review",
+      "apply",
+    ]);
+  });
+});
+
 function screenModel(top: Screen): MenuModel {
   const model = new MenuModel({ kind: "list", title: "Peers", rows: () => [] });
   model.push(top);
+
   return model;
 }
 
@@ -228,9 +266,11 @@ describe("progress and stored outcomes", () => {
   });
   test("a report that fails after the UI is gone never becomes an unhandled rejection", async () => {
     const model = screenModel({ kind: "report", title: "x", lines: () => [] });
+
     const finished = vi.fn<(outcome: Outcome, hidden: boolean) => void>(() => {
       throw new Error("UI gone at shutdown");
     });
+
     await expect(
       runWithProgress(
         model,
@@ -258,18 +298,20 @@ describe("progress and stored outcomes", () => {
     expect(outcome.headline).toBe("✗ Setup failed: /home/dev/scratch is writable by other users");
     expect(outcome.next).toBe("Run chmod go-w /home/dev/scratch, then try again.");
     expect(outcome.technical).toStrictEqual([]);
+
     const repaired = await attempt("Repair failed", INCOMPLETE_NEXT, async () => {
       throw refusal;
     });
+
     expect(repaired.headline).toBe("✗ Repair failed: /home/dev/scratch is writable by other users");
     expect(
-      failedWith("Setup failed", new Error("Pairing manifest missing"), INCOMPLETE_NEXT),
+      failedWith("Setup failed", new Error("Key file missing"), INCOMPLETE_NEXT),
     ).toStrictEqual({
       ok: false,
       headline: "✗ Setup failed: unexpected error",
       facts: [],
       next: INCOMPLETE_NEXT,
-      technical: ["Pairing manifest missing"],
+      technical: ["Key file missing"],
     });
     expect(
       failedWith("Setup failed", new SyntaxError("secret"), INCOMPLETE_NEXT).technical,
@@ -279,12 +321,14 @@ describe("progress and stored outcomes", () => {
     expect(storedOutcome({ ok: "yes", headline: "x", facts: [] })).toBeUndefined();
     expect(storedOutcome(null)).toBeUndefined();
     const facts = Array.from({ length: 40 }, (_, index) => [`Fact${index}`, "v".repeat(500)]);
+
     const stored = storedOutcome({
       ok: false,
       headline: "✗ Bad\u001b[31m\nsecond line",
       facts: [...facts, [1, 2]],
       technical: ["a", 5],
     });
+
     expect(stored?.facts).toHaveLength(12);
     expect(stored?.facts[0]?.[1].length).toBeLessThanOrEqual(160);
     expect(stored?.headline).toBe(String.raw`✗ Bad\u001b[31m second line`);
@@ -296,7 +340,8 @@ describe("progress and stored outcomes", () => {
 });
 
 function root(busy: { value: boolean }) {
-  const events: string[] = [];
+  const events: Array<string> = [];
+
   const state = (): RootState => ({
     status: { value: "Connected", lines: ["Connected"] },
     doctor: ["✓ ok"],
@@ -310,10 +355,13 @@ function root(busy: { value: boolean }) {
     resettable: true,
     busy: busy.value,
   });
+
   const outcome = (name: string) => async (): Promise<Outcome> => {
     events.push(`effect:${name}`);
+
     return { ok: true, headline: `✓ ${name}`, facts: [] };
   };
+
   const model = peersMenu(
     {
       state,
@@ -328,6 +376,7 @@ function root(busy: { value: boolean }) {
     },
     { consented: (action) => events.push(`consent:${action}`) },
   );
+
   return { model, events };
 }
 
@@ -336,7 +385,8 @@ async function settled(screen: Screen): Promise<void> {
     await screen.done;
   }
 }
-function listRows(screen: Screen): readonly Row[] {
+
+function listRows(screen: Screen): ReadonlyArray<Row> {
   return screen.kind === "list" ? screen.rows() : [];
 }
 
@@ -378,6 +428,7 @@ describe("unreadable setup files", () => {
   test("a corrupt install record blocks Setup without quoting it", async () => {
     const agent = await mkdtemp(join(tmpdir(), "pc-corrupt-"));
     const secret = "SECRET-TOKEN-4f2a";
+
     try {
       const { mkdir } = await import("node:fs/promises");
       await mkdir(join(agent, "pi-peers"), { mode: 0o700 });
@@ -386,10 +437,12 @@ describe("unreadable setup files", () => {
       });
       const ctx = dialog([undefined, undefined, undefined]);
       await setupCommand(agent, ctx, vi.fn(), undefined, undefined, noPins);
+
       const shown = JSON.stringify([
         vi.mocked(ctx.ui.select).mock.calls,
         vi.mocked(ctx.ui.notify).mock.calls,
       ]);
+
       expect(shown).toContain("saved files are unreadable");
       expect(shown).not.toContain(secret);
     } finally {
@@ -398,22 +451,24 @@ describe("unreadable setup files", () => {
   });
 });
 
-const fixDraft = (overrides: Partial<SetupDraft> = {}): SetupDraft => ({
-  mode: "local",
-  choices: defaultChoices("Fix Host"),
-  socket: "",
-  socketRequired: true,
-  shared: false,
-  remote: remoteDraft(),
-  ...overrides,
-});
+function fixDraft(overrides: Partial<SetupDraft> = {}): SetupDraft {
+  return {
+    choices: defaultChoices("Fix Host"),
+    socket: "",
+    socketRequired: true,
+    shared: false,
+    ...overrides,
+  };
+}
 
 function rowOf(model: MenuModel, id: string): Row {
   const row =
     model.top.kind === "list" ? model.top.rows().find((item) => item.id === id) : undefined;
+
   if (row === undefined) {
     throw new Error(`No row ${id}`);
   }
+
   return row;
 }
 
@@ -421,14 +476,16 @@ describe("F5: Esc during an asynchronous save commits nothing", () => {
   test("the socket probe settles after Esc and the draft is unchanged", async () => {
     const probed = Promise.withResolvers<boolean>();
     const state = fixDraft();
+
     const model = screenModel(
       setupForm({
         draft: state,
         details: () => "",
-        apply: vi.fn<(choice: unknown) => void>(),
+        apply: vi.fn<(choice: SetupChoice) => void>(),
         probe: async () => probed.promise,
       }),
     );
+
     model.activate("socket");
     const saving = model.submit("/private/owned/s");
     expect(model.busy).toBe(true);
@@ -439,14 +496,16 @@ describe("F5: Esc during an asynchronous save commits nothing", () => {
   });
   test("a save that settles while its editor is open commits", async () => {
     const state = fixDraft();
+
     const model = screenModel(
       setupForm({
         draft: state,
         details: () => "",
-        apply: vi.fn<(choice: unknown) => void>(),
+        apply: vi.fn<(choice: SetupChoice) => void>(),
         probe: async () => true,
       }),
     );
+
     model.activate("socket");
     await model.submit("/private/owned/s");
     expect([state.socket, state.shared, model.title()]).toStrictEqual([
@@ -458,9 +517,9 @@ describe("F5: Esc during an asynchronous save commits nothing", () => {
 });
 
 describe("F6: Blocked is shown before Missing", () => {
-  test("blocked remote acquisition wins over an empty Address", () => {
-    const state = fixDraft({ mode: "remote", socketRequired: false, socket: "/private/owned/s" });
-    expect(applyState(state, undefined, "no verified gateway download")).toStrictEqual({
+  test("blocked acquisition wins over an empty Socket", () => {
+    const state = fixDraft();
+    expect(applyState(state, "no verified gateway download")).toStrictEqual({
       kind: "blocked",
       reason: "no verified gateway download",
     });
@@ -480,6 +539,7 @@ describe("F8: report lines are made visible in both drivers", () => {
   test("TUI scroll", () => {
     initTheme();
     setKeybindings(testKeybindings());
+
     const text = new PeersMenu(screenModel(top), {
       tui: testTui(20),
       theme: testTheme(),
@@ -488,6 +548,7 @@ describe("F8: report lines are made visible in both drivers", () => {
     })
       .render(80)
       .join("\n");
+
     expect(text).toContain(String.raw`path /x\u0007y`);
     expect(text).not.toContain("\u0007");
   });
@@ -499,9 +560,10 @@ describe("F9: RPC context and no-op feedback", () => {
       setupForm({
         draft: fixDraft(),
         details: () => "",
-        apply: vi.fn<(choice: unknown) => void>(),
+        apply: vi.fn<(choice: SetupChoice) => void>(),
       }),
     );
+
     model.activate("label");
     const ctx = dialog([undefined, undefined, undefined]);
     await driveRpc(model, ctx);
@@ -514,9 +576,10 @@ describe("F9: RPC context and no-op feedback", () => {
       setupForm({
         draft: fixDraft(),
         details: () => "",
-        apply: vi.fn<(choice: unknown) => void>(),
+        apply: vi.fn<(choice: SetupChoice) => void>(),
       }),
     );
+
     model.activate("apply");
     expect(model.error).toBe("Fill in Socket above first.");
     model.activate("label");
@@ -525,8 +588,9 @@ describe("F9: RPC context and no-op feedback", () => {
 });
 
 function fixRoot(resettable: boolean | undefined, setup: Screen) {
-  const started: ActionKind[] = [];
-  const consented: string[] = [];
+  const started: Array<ActionKind> = [];
+  const consented: Array<string> = [];
+
   const state = (): RootState => ({
     status: { value: "Connected", lines: [] },
     doctor: [],
@@ -543,12 +607,14 @@ function fixRoot(resettable: boolean | undefined, setup: Screen) {
           undefined,
           "reconnect",
         );
+
         return setup;
       },
     },
     resettable,
     busy: false,
   });
+
   const model = peersMenu(
     {
       state,
@@ -559,6 +625,7 @@ function fixRoot(resettable: boolean | undefined, setup: Screen) {
     },
     { consented: (action) => consented.push(action) },
   );
+
   return { model, started, consented };
 }
 
@@ -581,8 +648,9 @@ describe("F10 and F11: root rows", () => {
 describe("F3: a consent row captured before another action started runs nothing", () => {
   test("stale Reconnect and Turn off peers rows show the busy text and record no consent", () => {
     let busy = false;
-    const consented: string[] = [];
-    const effects: string[] = [];
+    const consented: Array<string> = [];
+    const effects: Array<string> = [];
+
     const model = peersMenu(
       {
         state: () => ({
@@ -599,10 +667,12 @@ describe("F3: a consent row captured before another action started runs nothing"
         }),
         reset: async () => {
           effects.push("reset");
+
           return { ok: true, headline: "✓", facts: [] };
         },
         reconnect: async () => {
           effects.push("reconnect");
+
           return { ok: true, headline: "✓", facts: [] };
         },
         started: vi.fn<() => void>(),
@@ -611,6 +681,7 @@ describe("F3: a consent row captured before another action started runs nothing"
       },
       { consented: (action) => consented.push(action) },
     );
+
     const reconnect = rowOf(model, "reconnect");
     model.activate("reset");
     const disable = rowOf(model, "disable");

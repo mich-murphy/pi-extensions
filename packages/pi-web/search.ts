@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Context, Effect, Layer, Result, Schema } from "effect";
+import { Context, Data, Effect, Layer, Result, Schema } from "effect";
 import type { Redacted } from "effect";
 import { CredentialFailure } from "./credentials";
 import type { CredentialSnapshot } from "./credentials";
@@ -46,10 +46,13 @@ type ProviderPair = {
   readonly fetch?: FetchProvider;
 };
 
-type ProviderRoute =
-  | { readonly _tag: "OfficialApi"; readonly apiKey: Redacted.Redacted }
-  | { readonly _tag: "KeylessMcp"; readonly endpoint: PublicHttpUrl; readonly freeTier: boolean }
-  | { readonly _tag: "Failed"; readonly error: CredentialFailure };
+type ProviderRoute = Data.TaggedEnum<{
+  OfficialApi: { readonly apiKey: Redacted.Redacted };
+  KeylessMcp: { readonly endpoint: PublicHttpUrl; readonly freeTier: boolean };
+  Failed: { readonly error: CredentialFailure };
+}>;
+
+const ProviderRoute = Data.taggedEnum<ProviderRoute>();
 
 function selectProviderRoute(
   outcome: CredentialSnapshot["outcomes"][SearchProviderName],
@@ -57,14 +60,16 @@ function selectProviderRoute(
   defaultEndpoint: PublicHttpUrl,
 ): ProviderRoute {
   if (override !== undefined) {
-    return { _tag: "KeylessMcp", endpoint: override, freeTier: false };
+    return ProviderRoute.KeylessMcp({ endpoint: override, freeTier: false });
   }
+
   if (Result.isFailure(outcome)) {
-    return { _tag: "Failed", error: outcome.failure };
+    return ProviderRoute.Failed({ error: outcome.failure });
   }
+
   return outcome.success === undefined
-    ? { _tag: "KeylessMcp", endpoint: defaultEndpoint, freeTier: true }
-    : { _tag: "OfficialApi", apiKey: outcome.success };
+    ? ProviderRoute.KeylessMcp({ endpoint: defaultEndpoint, freeTier: true })
+    : ProviderRoute.OfficialApi({ apiKey: outcome.success });
 }
 
 function onFreeTier(provider: SearchProvider, freeTier: boolean): SearchProvider {
@@ -92,20 +97,22 @@ const PROVIDER_BUILDERS: Record<
       settings.endpoints.exa,
       EXA_MCP_DEFAULT_ENDPOINT,
     );
-    if (route._tag === "Failed") {
-      return failedPair("exa", route.error);
-    }
-    if (route._tag === "OfficialApi") {
-      return {
-        search: new ExaApiSearchProvider(route.apiKey, http),
-        fetch: new ExaApiFetchProvider(route.apiKey, http),
-      };
-    }
-    const mcp = mcpFor(route.endpoint);
-    return {
-      search: onFreeTier(new ExaMcpSearchProvider(mcp), route.freeTier),
-      fetch: new ExaMcpFetchProvider(mcp),
-    };
+
+    return ProviderRoute.$match(route, {
+      Failed: ({ error }) => failedPair("exa", error),
+      OfficialApi: ({ apiKey }) => ({
+        search: new ExaApiSearchProvider(apiKey, http),
+        fetch: new ExaApiFetchProvider(apiKey, http),
+      }),
+      KeylessMcp: ({ endpoint, freeTier }) => {
+        const mcp = mcpFor(endpoint);
+
+        return {
+          search: onFreeTier(new ExaMcpSearchProvider(mcp), freeTier),
+          fetch: new ExaMcpFetchProvider(mcp),
+        };
+      },
+    });
   },
   parallel: ({ settings, snapshot, http, sessionId, mcpFor }) => {
     const route = selectProviderRoute(
@@ -113,45 +120,56 @@ const PROVIDER_BUILDERS: Record<
       settings.endpoints.parallel,
       PARALLEL_MCP_DEFAULT_ENDPOINT,
     );
-    if (route._tag === "Failed") {
-      return failedPair("parallel", route.error);
-    }
-    const mcp = mcpFor(
-      route._tag === "KeylessMcp" ? route.endpoint : PARALLEL_MCP_DEFAULT_ENDPOINT,
-    );
-    return {
-      search:
-        route._tag === "OfficialApi"
-          ? new ParallelApiSearchProvider(route.apiKey, http)
-          : onFreeTier(new ParallelMcpSearchProvider(mcp, sessionId), route.freeTier),
-      fetch: new ParallelMcpFetchProvider(mcp, sessionId),
-    };
+
+    return ProviderRoute.$match(route, {
+      Failed: ({ error }) => failedPair("parallel", error),
+      OfficialApi: ({ apiKey }) => {
+        const mcp = mcpFor(PARALLEL_MCP_DEFAULT_ENDPOINT);
+
+        return {
+          search: new ParallelApiSearchProvider(apiKey, http),
+          fetch: new ParallelMcpFetchProvider(mcp, sessionId),
+        };
+      },
+      KeylessMcp: ({ endpoint, freeTier }) => {
+        const mcp = mcpFor(endpoint);
+
+        return {
+          search: onFreeTier(new ParallelMcpSearchProvider(mcp, sessionId), freeTier),
+          fetch: new ParallelMcpFetchProvider(mcp, sessionId),
+        };
+      },
+    });
   },
   brave: ({ snapshot, http }) => {
     const outcome = snapshot.outcomes.brave;
+
     if (Result.isFailure(outcome)) {
       return failedPair("brave", outcome.failure);
     }
+
     return outcome.success === undefined
       ? failedPair("brave", new CredentialFailure({ provider: "brave", reason: "unavailable" }))
       : { search: new BraveApiSearchProvider(outcome.success, http) };
   },
 };
 
-function buildProviderPairs(composition: ProviderComposition): readonly ProviderPair[] {
+function buildProviderPairs(composition: ProviderComposition): ReadonlyArray<ProviderPair> {
   const { settings, snapshot } = composition;
   const brave = snapshot.outcomes.brave;
+
   const providers =
     settings.search.defaultProviders && (Result.isFailure(brave) || brave.success !== undefined)
       ? [...settings.search.providers, "brave" as const]
       : settings.search.providers;
+
   return providers.map((name) => PROVIDER_BUILDERS[name](composition));
 }
 
 class ProviderPairs extends Context.Service<
   ProviderPairs,
   {
-    readonly forRequest: (snapshot: CredentialSnapshot) => readonly ProviderPair[];
+    readonly forRequest: (snapshot: CredentialSnapshot) => ReadonlyArray<ProviderPair>;
   }
 >()("pi-web/search/ProviderPairs") {
   static readonly layer = Layer.effect(
@@ -160,12 +178,14 @@ class ProviderPairs extends Context.Service<
       const settings = yield* WebToolsConfig;
       const http = yield* ProviderHttpClient;
       const mcpClients = yield* McpClients;
+
       const composition = {
         settings,
         http,
         sessionId: randomUUID(),
         mcpFor: mcpClients.forEndpoint,
       };
+
       return ProviderPairs.of({
         forRequest: (snapshot) =>
           buildProviderPairs({
@@ -173,6 +193,7 @@ class ProviderPairs extends Context.Service<
             snapshot,
             mcpFor: (endpoint) => {
               const cached = composition.mcpFor(endpoint);
+
               return { callTool: (name, args) => cached.callTool(name, args, snapshot.secrets) };
             },
           }),
@@ -184,7 +205,7 @@ class ProviderPairs extends Context.Service<
 export class SearchProviders extends Context.Service<
   SearchProviders,
   {
-    readonly forRequest: (snapshot: CredentialSnapshot) => readonly SearchProvider[];
+    readonly forRequest: (snapshot: CredentialSnapshot) => ReadonlyArray<SearchProvider>;
   }
 >()("pi-web/search/SearchProviders") {
   static readonly layer: Layer.Layer<
@@ -195,6 +216,7 @@ export class SearchProviders extends Context.Service<
     SearchProviders,
     Effect.gen(function* () {
       const pairs = yield* ProviderPairs;
+
       return SearchProviders.of({
         forRequest: (snapshot) => pairs.forRequest(snapshot).map((pair) => pair.search),
       });
@@ -204,7 +226,7 @@ export class SearchProviders extends Context.Service<
 
 export class FetchRescueProviders extends Context.Service<
   FetchRescueProviders,
-  { readonly forRequest: (snapshot: CredentialSnapshot) => readonly FetchProvider[] }
+  { readonly forRequest: (snapshot: CredentialSnapshot) => ReadonlyArray<FetchProvider> }
 >()("pi-web/search/FetchRescueProviders") {
   static readonly layer: Layer.Layer<
     FetchRescueProviders,
@@ -214,6 +236,7 @@ export class FetchRescueProviders extends Context.Service<
     FetchRescueProviders,
     Effect.gen(function* () {
       const pairs = yield* ProviderPairs;
+
       return FetchRescueProviders.of({
         forRequest: (snapshot) => pairs.forRequest(snapshot).flatMap((pair) => pair.fetch ?? []),
       });
@@ -223,8 +246,8 @@ export class FetchRescueProviders extends Context.Service<
 
 export type SearchChainSuccess = {
   readonly provider: SearchProviderName;
-  readonly attemptedProviders: readonly SearchProviderName[];
-  readonly results: readonly NormalizedSearchResult[];
+  readonly attemptedProviders: ReadonlyArray<SearchProviderName>;
+  readonly results: ReadonlyArray<NormalizedSearchResult>;
 };
 
 export class UnknownProvider extends Schema.TaggedError<UnknownProvider>()("UnknownProvider", {
@@ -245,9 +268,11 @@ export class AllProvidersFailed extends Schema.TaggedError<AllProvidersFailed>()
 ) {
   override get message(): string {
     const limited = this.freeTierRateLimited ?? [];
+
     if (limited.length > 0 && limited.length === this.attempts.length) {
       return `Free-tier rate limit on ${limited.join(", ")}. Ask the user to add a key with \`/login pi-web-${limited[0]}\`.`;
     }
+
     return `All search providers failed (${this.attempts.join("; ")})`;
   }
 }
@@ -258,6 +283,7 @@ function isFreeTierRateLimit(provider: SearchProvider, error: ProviderError): bo
   if (provider.freeTier !== true) {
     return false;
   }
+
   return (
     (error._tag === "ProviderStatusRejected" && error.status === 429) ||
     (error._tag === "ProviderToolError" && RATE_LIMIT_TEXT.test(error.detail))
@@ -270,18 +296,23 @@ const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function boundedDetail(detail: string): string {
   const points = [...GRAPHEMES.segment(detail)].map(({ segment }) => segment);
+
   if (points.length <= MAX_PROVIDER_DETAIL) {
     return detail;
   }
+
   const space = points
     .slice(0, MAX_PROVIDER_DETAIL + 1)
     .join("")
     .lastIndexOf(" ");
+
   let cut = space > 0 ? space : points.slice(0, MAX_PROVIDER_DETAIL - 1).join("").length;
   const marker = detail.lastIndexOf(URL_PLACEHOLDER, cut - 1);
+
   if (marker !== -1 && marker + URL_PLACEHOLDER.length > cut) {
     cut = marker > 0 ? marker : URL_PLACEHOLDER.length;
   }
+
   return `${detail
     .slice(0, cut)
     .trimEnd()
@@ -297,15 +328,18 @@ function attemptReason(error: ProviderError): string {
 export type SearchChainError = UnknownProvider | AllProvidersFailed;
 
 export function searchWithFallback(
-  providers: readonly SearchProvider[],
+  providers: ReadonlyArray<SearchProvider>,
   input: { readonly query: SearchQuery; readonly maxResults: number },
   options: { readonly providerOverride?: SearchProviderName | undefined } = {},
 ): Effect.Effect<SearchChainSuccess, SearchChainError> {
   const { providerOverride } = options;
+
   if (providerOverride === undefined) {
     return runChain(providers, input);
   }
+
   const selected = providers.filter((provider) => provider.name === providerOverride);
+
   if (selected.length === 0) {
     return Effect.fail(
       new UnknownProvider({
@@ -314,22 +348,26 @@ export function searchWithFallback(
       }),
     );
   }
+
   return runChain(selected, input);
 }
 
 const runChain = Effect.fnUntraced(function* (
-  providers: readonly SearchProvider[],
+  providers: ReadonlyArray<SearchProvider>,
   input: { readonly query: SearchQuery; readonly maxResults: number },
 ): Effect.fn.Return<SearchChainSuccess, AllProvidersFailed> {
-  const failures: string[] = [];
-  const freeTierRateLimited: SearchProviderName[] = [];
-  const attempted: SearchProviderName[] = [];
+  const failures: Array<string> = [];
+  const freeTierRateLimited: Array<SearchProviderName> = [];
+  const attempted: Array<SearchProviderName> = [];
+
   for (const provider of providers) {
     attempted.push(provider.name);
     const result = yield* Effect.result(provider.search(input));
+
     if (Result.isSuccess(result)) {
       return { provider: provider.name, attemptedProviders: attempted, results: result.success };
     }
+
     if (isFreeTierRateLimit(provider, result.failure)) {
       freeTierRateLimited.push(provider.name);
       failures.push(
@@ -339,6 +377,7 @@ const runChain = Effect.fnUntraced(function* (
       failures.push(`${provider.name}: ${attemptReason(result.failure)}`);
     }
   }
+
   return yield* new AllProvidersFailed(
     freeTierRateLimited.length === 0
       ? { attempts: failures }

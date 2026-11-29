@@ -2,14 +2,13 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { formatSize } from "@earendil-works/pi-coding-agent";
 import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { Cause, Duration, Effect, Exit, Result, Schema } from "effect";
-import { absurd } from "effect/Function";
+import { Cause, Duration, Effect, Exit, Match, Result, Schema } from "effect";
 import { Type } from "typebox";
 import type { Static } from "typebox";
 import { resolveCredentialSnapshot } from "./credentials";
 import type { CredentialResolver, CredentialSnapshot } from "./credentials";
 import { checkDomainPolicy } from "./domain-policy";
-import { FetchPage } from "./fetch-page";
+import { FetchPage, FetchPageBody } from "./fetch-page";
 import type { FetchPageError, FetchPageResult } from "./fetch-page";
 import type { FetchProvider } from "./provider-types";
 import { appendExpandedPreview, appendExpandHint, displayText, getTextContent } from "./render";
@@ -104,6 +103,7 @@ export function parseWebFetchParams(
   settings: Pick<WebToolsSettings, "fetch">,
 ): Result.Result<WebFetchParams, WebFetchInputError> {
   const url = parsePublicHttpUrl(params.url);
+
   if (Result.isFailure(url)) {
     return Result.fail(new InvalidFetchUrlInput({ reason: url.failure }));
   }
@@ -125,15 +125,19 @@ export function isRescueEligible(result: Result.Result<FetchPageResult, FetchPag
       result.failure._tag === "HttpStatusRejected" && RESCUE_STATUSES.has(result.failure.status)
     );
   }
+
   const { body } = result.success;
+
   return (
-    body._tag === "Text" && body.kind === "html" && body.text.trim().length < MIN_USABLE_TEXT_LENGTH
+    FetchPageBody.$is("Text")(body) &&
+    body.kind === "html" &&
+    body.text.trim().length < MIN_USABLE_TEXT_LENGTH
   );
 }
 
 export function createWebFetchTool(composition: WebFetchToolComposition) {
   return {
-    name: "webfetch",
+    name: "webfetch" as const,
     label: "Web Fetch",
     description:
       "Fetch a single URL and return readable markdown, text, raw HTML/source, or an inline raster image. Long text is cut to a window; pass offset to read on.",
@@ -153,6 +157,7 @@ export function createWebFetchTool(composition: WebFetchToolComposition) {
       context?: ToolCredentialContext,
     ) {
       const parsed = parseWebFetchParams(params, composition.settings);
+
       if (Result.isFailure(parsed)) {
         throw new Error(composition.redactText(parsed.failure.message));
       }
@@ -161,6 +166,7 @@ export function createWebFetchTool(composition: WebFetchToolComposition) {
         allow: composition.settings.fetch.allowDomains,
         deny: composition.settings.fetch.denyDomains,
       });
+
       if (Result.isFailure(policy)) {
         throw new Error(
           policy.failure._tag === "DomainDenied"
@@ -170,6 +176,7 @@ export function createWebFetchTool(composition: WebFetchToolComposition) {
       }
 
       const redactor = createRequestRedactor(composition.redactText);
+
       const program = runWebFetch(parsed.success, (snapshot) => {
         redactor.capture(snapshot);
         const { url, format } = parsed.success;
@@ -178,20 +185,26 @@ export function createWebFetchTool(composition: WebFetchToolComposition) {
           details: { requestedUrl: redactor.redactText(url), format, bytes: 0 },
         });
       });
+
       const exit = await composition.runtime.runExit(
         withToolCredentials(program, composition, context),
         signal,
       );
+
       if (Exit.isSuccess(exit)) {
         return exit.value;
       }
+
       if (Cause.hasInterrupts(exit.cause)) {
         throw new Error("Web fetch cancelled");
       }
+
       const failure = Cause.findError(exit.cause);
+
       if (Result.isSuccess(failure)) {
         throw new Error(redactor.redactText(renderWebFetchFailure(failure.success)));
       }
+
       throw new Error("Web fetch failed unexpectedly (a pi-web bug). Ask the user to report it.");
     },
 
@@ -204,25 +217,28 @@ export function createWebFetchTool(composition: WebFetchToolComposition) {
         "accent",
         composition.redactText(displayText(redactUrlCredentialsForDisplay(args.url))),
       );
+
       if (args.format !== undefined && args.format !== "markdown") {
         text += theme.fg("muted", ` (${args.format})`);
       }
+
       return new Text(text, 0, 0);
     },
 
     renderResult(
       result: {
-        readonly content: readonly { readonly type: string; readonly text?: string }[];
-        readonly details?: WebFetchDetails;
-        readonly isError?: boolean;
+        readonly content: ReadonlyArray<{ readonly type: string; readonly text?: string }>;
+        readonly details?: WebFetchDetails | undefined;
       },
       options: { readonly expanded: boolean; readonly isPartial: boolean },
       theme: RenderTheme,
+      context: { readonly isError: boolean },
     ) {
       if (options.isPartial) {
         return new Text(theme.fg("warning", "Fetching..."), 0, 0);
       }
-      if (result.isError === true) {
+
+      if (context.isError) {
         return new Text(
           theme.fg(
             "error",
@@ -250,6 +266,7 @@ export function createWebFetchTool(composition: WebFetchToolComposition) {
             maxColumns: 220,
           });
         }
+
         if (typeof details?.fullOutputPath === "string") {
           text += `\n${theme.fg("dim", `Full output: ${details.fullOutputPath}`)}`;
         }
@@ -264,25 +281,33 @@ function fetchedBadges(details: WebFetchDetails | undefined, theme: RenderTheme)
   if (details === undefined) {
     return "";
   }
+
   let text = "";
+
   if (details.mime !== undefined && details.mime !== "") {
     text += theme.fg("muted", ` (${displayText(details.mime)})`);
   }
+
   if (details.bytes > 0) {
     text += theme.fg("dim", ` ${formatSize(details.bytes)}`);
   }
+
   if (details.via !== undefined && details.via !== "") {
     text += theme.fg("warning", ` [via ${details.via}]`);
   }
+
   if (details.responseTruncated === true) {
     text += theme.fg("warning", " [response truncated]");
   }
+
   if (details.truncated === true && details.responseTruncated !== true) {
     text += theme.fg("warning", " [truncated]");
   }
+
   if (details.image === true) {
     text += theme.fg("muted", " [image]");
   }
+
   return text;
 }
 
@@ -294,11 +319,13 @@ const runWebFetch = Effect.fnUntraced(
     const limits = config.fetch;
     const snapshot = yield* resolveCredentialSnapshot(credentialNames(config, { fetchOnly: true }));
     onCredentials(snapshot);
+
     const output = {
       store: yield* ToolOutputStore,
       secrets: snapshot.secrets,
       offset: input.offset,
     };
+
     const result = yield* Effect.result(
       fetchPage.fetch(
         { url, format },
@@ -310,14 +337,18 @@ const runWebFetch = Effect.fnUntraced(
         },
       ),
     );
+
     const hasDomainRestrictions = limits.allowDomains.length > 0 || limits.denyDomains.length > 0;
+
     const rescued =
       limits.rescue && !hasDomainRestrictions && format === "markdown" && isRescueEligible(result)
         ? yield* tryProviderRescue(url, (yield* FetchRescueProviders).forRequest(snapshot))
         : undefined;
+
     if (rescued !== undefined) {
       return yield* projectProviderFetchedPage(rescued, output);
     }
+
     return yield* projectFetchResult(yield* Effect.fromResult(result), output);
   },
   (effect, input) =>
@@ -329,14 +360,16 @@ const runWebFetch = Effect.fnUntraced(
 
 const tryProviderRescue = Effect.fnUntraced(function* (
   url: PublicHttpUrl,
-  providers: readonly FetchProvider[],
+  providers: ReadonlyArray<FetchProvider>,
 ): Effect.fn.Return<ProviderFetchedPage | undefined> {
   for (const provider of providers) {
     const markdown = yield* provider.fetchMarkdown(url);
+
     if (markdown !== undefined) {
       return { provider: provider.name, url, markdown };
     }
   }
+
   return undefined;
 });
 
@@ -347,21 +380,12 @@ function renderWebFetchFailure(error: WebFetchRunError): string {
 }
 
 function renderUrlParseError(error: ParsePublicHttpUrlError): string {
-  switch (error._tag) {
-    case "EmptyUrl": {
-      return "URL cannot be empty. Pass a full http:// or https:// address.";
-    }
-    case "UnsupportedUrlProtocol": {
-      return "URL must start with http:// or https://";
-    }
-    case "InvalidUrl": {
-      return "Invalid URL. Check it for typos and pass a full http:// or https:// address.";
-    }
-    case "UrlCredentialsUnsupported": {
-      return "URL credentials are not supported. Remove the user:password part from the URL.";
-    }
-    default: {
-      return absurd(error);
-    }
-  }
+  return Match.valueTags(error, {
+    EmptyUrl: () => "URL cannot be empty. Pass a full http:// or https:// address.",
+    UnsupportedUrlProtocol: () => "URL must start with http:// or https://",
+    InvalidUrl: () =>
+      "Invalid URL. Check it for typos and pass a full http:// or https:// address.",
+    UrlCredentialsUnsupported: () =>
+      "URL credentials are not supported. Remove the user:password part from the URL.",
+  });
 }

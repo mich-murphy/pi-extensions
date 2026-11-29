@@ -14,7 +14,7 @@ import {
   ParallelMcpFetchProvider,
   ParallelMcpSearchProvider,
 } from "../provider-parallel";
-import type { FetchProvider, SearchProvider } from "../provider-types";
+import type { FetchProvider, ProviderJson, SearchProvider } from "../provider-types";
 import { WEB_SEARCH_OUTPUT_SCHEMA } from "../tool-output";
 import { createWebFetchTool } from "../webfetch";
 import { createWebSearchTool } from "../websearch";
@@ -33,17 +33,17 @@ const SECRET = "sekrit-key";
 const SETTINGS = settingsFrom({ EXA_API_KEY: SECRET });
 const KEY = Redacted.make("adapter-key");
 
-function json(payload: unknown) {
+function json(payload: ProviderJson) {
   return Result.succeed({ bodyText: JSON.stringify(payload) });
 }
 
 type SearchCase = {
   readonly name: string;
   readonly make: (leak: string) => SearchProvider;
-  readonly expected: (leak: string) => Record<string, unknown>;
+  readonly expected: (leak: string) => ProviderJson;
 };
 
-const SEARCH_CASES: readonly SearchCase[] = [
+const SEARCH_CASES: ReadonlyArray<SearchCase> = [
   {
     name: "Brave API",
     make: (leak) =>
@@ -183,7 +183,7 @@ const SEARCH_CASES: readonly SearchCase[] = [
   },
 ];
 
-function searchTool(...providers: readonly SearchProvider[]) {
+function searchTool(...providers: ReadonlyArray<SearchProvider>) {
   return createWebSearchTool({
     settings: SETTINGS,
     redactText: redactorFor(SECRET),
@@ -215,7 +215,7 @@ type RescueCase = {
   readonly make: (markdown: string) => FetchProvider;
 };
 
-const RESCUE_CASES: readonly RescueCase[] = [
+const RESCUE_CASES: ReadonlyArray<RescueCase> = [
   {
     name: "Exa MCP",
     make: (markdown) =>

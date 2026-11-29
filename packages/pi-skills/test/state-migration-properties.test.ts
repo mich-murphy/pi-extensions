@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as gs from "@hegeldev/hegel/generators";
+import { arrays, booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import type { PrintableGenerator } from "@hegeldev/hegel/generators";
+import { Result } from "effect";
+import type { Schema } from "effect";
 import { describe, test } from "vitest";
 import { propertyTimeout } from "../../../test-support/hegel-settings";
 import { resourcePathId } from "../resource-path";
 import type { ToggleValue } from "../resources";
-import { ToggleStateFile, ToggleStateMalformed, ToggleStateTooNew } from "../state";
+import { ToggleStateFile } from "../state";
 import type { ToggleStateResult } from "../state";
 import { assertProperty } from "./hegel-property";
 import { timeoutOverTenfold } from "./test-timeouts";
@@ -17,6 +20,7 @@ const SPARE = "spare";
 const DECOY = { relative: null };
 const EXTRAS = [{}, { name: "x" }, { mtime: 1 }];
 const BAD_KEYS = ["rel", "a/b", "", "./x", "~", "/a\0b"];
+
 const BAD_LEGACY = [
   null,
   5,
@@ -29,6 +33,7 @@ const BAD_LEGACY = [
   { Enabled: true },
   [true],
 ];
+
 const BAD_TOGGLES = [
   null,
   true,
@@ -41,87 +46,105 @@ const BAD_TOGGLES = [
   { enabled: true },
   ["enabled"],
 ];
+
 const BAD_CONTAINERS = [null, 5, "x", true, [], undefined];
 const BAD_VERSIONS = ["7", "4", null, true, [], {}];
 const BAD_DOCUMENTS = [null, 5, "x", true, []];
 
+type JsonValue = typeof Schema.Json.Type;
+
+type JsonObject = typeof Schema.JsonObject.Type;
+
+type FixtureExtra = { name?: string; mtime?: number };
+
 type Choice = "absent" | ToggleValue;
+
 type Version = 4 | 5 | 6;
+
 type Fixture = { readonly statePath: string; readonly skill: (name: string) => string };
 
-const BODIES: readonly Record<string, unknown>[] = [{}, { resources: 5 }, { overrides: DECOY }];
+const BODIES: ReadonlyArray<JsonObject> = [{}, { resources: 5 }, { overrides: DECOY }];
 
-function badValues(version: Version): gs.PrintableGenerator<unknown> {
-  return gs.sampledFrom<unknown>(version === 6 ? BAD_TOGGLES : BAD_LEGACY);
+function badValues(version: Version): PrintableGenerator<JsonValue> {
+  return sampledFrom<JsonValue>(version === 6 ? BAD_TOGGLES : BAD_LEGACY);
 }
 
-const versions = gs.sampledFrom<Version>([4, 5, 6]);
-const choices = gs.arrays(gs.sampledFrom<Choice>(["absent", "enabled", "disabled"]), {
+const versions = sampledFrom<Version>([4, 5, 6]);
+
+const choices = arrays(sampledFrom<Choice>(["absent", "enabled", "disabled"]), {
   minSize: NAMES.length,
   maxSize: NAMES.length,
 });
 
 function withFixture(run: (fixture: Fixture) => void): void {
   const directory = mkdtempSync(join(tmpdir(), "pi-skills-migration-"));
+
   try {
     const skill = (name: string): string => join(directory, name, "SKILL.md");
+
     for (const name of [...NAMES, SPARE]) {
       mkdirSync(join(directory, name), { recursive: true });
       writeFileSync(skill(name), name);
     }
+
     run({ statePath: join(directory, "state.json"), skill });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 }
 
-function load(fixture: Fixture, document: unknown): ToggleStateResult {
+function load(fixture: Fixture, document: JsonValue): ToggleStateResult {
   writeFileSync(fixture.statePath, JSON.stringify(document));
+
   return new ToggleStateFile(fixture.statePath).load();
 }
 
-function legacyDocument(version: Version, entries: Record<string, unknown>): unknown {
+function legacyDocument(version: Version, entries: JsonObject) {
   return version === 6
     ? { version, overrides: entries, resources: DECOY }
     : { version, resources: entries, overrides: DECOY };
 }
 
-function legacyEntry(version: Version, value: ToggleValue, extra: object): unknown {
+function legacyEntry(version: Version, value: ToggleValue, extra: FixtureExtra) {
   return version === 6 ? value : { enabled: value === "enabled", ...extra };
 }
 
-function expectedToggles(fixture: Fixture, picks: readonly Choice[]): Map<string, ToggleValue> {
+function expectedToggles(fixture: Fixture, picks: ReadonlyArray<Choice>): Map<string, ToggleValue> {
   const expected = new Map<string, ToggleValue>();
+
   for (const [index, pick] of picks.entries()) {
     if (pick !== "absent") {
       expected.set(fixture.skill(NAMES[index] ?? ""), pick);
     }
   }
+
   return expected;
 }
 
 function validEntries(
   fixture: Fixture,
   version: Version,
-  picks: readonly Choice[],
-  extra: object,
-): Record<string, unknown> {
-  const entries: Record<string, unknown> = {};
+  picks: ReadonlyArray<Choice>,
+  extra: FixtureExtra,
+) {
+  const entries = new Map<string, JsonValue>();
+
   for (const [index, pick] of picks.entries()) {
     if (pick !== "absent") {
-      entries[fixture.skill(NAMES[index] ?? "")] = legacyEntry(version, pick, extra);
+      entries.set(fixture.skill(NAMES[index] ?? ""), legacyEntry(version, pick, extra));
     }
   }
-  return entries;
+
+  return Object.fromEntries(entries);
 }
 
 function assertToggles(
   result: ToggleStateResult,
   expected: ReadonlyMap<string, ToggleValue>,
 ): void {
-  assert.ok(result._tag === "ok", JSON.stringify(result));
-  assert.deepEqual(result.value.files, expected);
-  assert.equal(result.value.repositories.size, 0);
+  assert.ok(Result.isSuccess(result), JSON.stringify(result));
+  assert.deepEqual(result.success.files, expected);
+  assert.equal(result.success.repositories.size, 0);
 }
 
 function assertMalformed(
@@ -129,25 +152,25 @@ function assertMalformed(
   fixture: Fixture,
   entry: string | undefined,
 ): void {
-  assert.ok(result._tag === "err");
-  assert.ok(result.error instanceof ToggleStateMalformed, result.error.message);
-  assert.equal(result.error.path, fixture.statePath);
-  assert.equal(result.error.entry, entry);
+  assert.ok(Result.isFailure(result));
+  assert.strictEqual(result.failure._tag, "ToggleStateMalformed", result.failure.message);
+  assert.equal(result.failure.path, fixture.statePath);
+  assert.equal(result.failure.entry, entry);
 }
 
 function assertMigrates(
   fixture: Fixture,
   version: Version,
-  picks: readonly Choice[],
-  extra: object,
+  picks: ReadonlyArray<Choice>,
+  extra: FixtureExtra,
 ): void {
   const expected = expectedToggles(fixture, picks);
   const document = legacyDocument(version, validEntries(fixture, version, picks, extra));
   assertToggles(load(fixture, document), expected);
   const store = new ToggleStateFile(fixture.statePath);
   const spare = resourcePathId(fixture.skill(SPARE), "/");
-  assert.equal(store.set(spare, "enabled")._tag, "ok");
-  assert.equal(store.set(spare, "default")._tag, "ok");
+  assert.ok(Result.isSuccess(store.set(spare, "enabled")));
+  assert.ok(Result.isSuccess(store.set(spare, "default")));
   assert.match(readFileSync(fixture.statePath, "utf8"), /"version":\s*7/u);
   assertToggles(store.load(), expected);
   assertToggles(new ToggleStateFile(fixture.statePath).load(), expected);
@@ -156,8 +179,8 @@ function assertMigrates(
 function assertBadEntry(
   fixture: Fixture,
   version: Version,
-  picks: readonly Choice[],
-  bad: { readonly keyIsBad: boolean; readonly key: string; readonly value: unknown },
+  picks: ReadonlyArray<Choice>,
+  bad: { readonly keyIsBad: boolean; readonly key: string; readonly value: JsonValue },
   slot: number,
 ): void {
   const entries = validEntries(fixture, version, picks, {});
@@ -166,9 +189,17 @@ function assertBadEntry(
   assertMalformed(load(fixture, legacyDocument(version, entries)), fixture, key);
 }
 
-function assertBadContainer(fixture: Fixture, version: Version, container: unknown): void {
+function assertBadContainer(
+  fixture: Fixture,
+  version: Version,
+  container: JsonValue | undefined,
+): void {
   const field = version === 6 ? "overrides" : "resources";
-  assertMalformed(load(fixture, { version, [field]: container }), fixture, undefined);
+  assertMalformed(
+    load(fixture, container === undefined ? { version } : { version, [field]: container }),
+    fixture,
+    undefined,
+  );
 }
 
 function assertEmpty(result: ToggleStateResult): void {
@@ -178,10 +209,10 @@ function assertEmpty(result: ToggleStateResult): void {
 function assertTooNew(fixture: Fixture, whole: number, fractional: boolean): void {
   const version = whole - (fractional ? 0.5 : 0);
   const result = load(fixture, { version, files: {}, repositories: {} });
-  assert.ok(result._tag === "err");
-  assert.ok(result.error instanceof ToggleStateTooNew, result.error.message);
-  assert.equal(result.error.version, version);
-  assert.equal(result.error.path, fixture.statePath);
+  assert.ok(Result.isFailure(result));
+  assert.strictEqual(result.failure._tag, "ToggleStateTooNew", result.failure.message);
+  assert.equal(result.failure.version, version);
+  assert.equal(result.failure.path, fixture.statePath);
 }
 
 describe(
@@ -193,7 +224,7 @@ describe(
         assertProperty("migration", "legacy-meaning", (tc) => {
           const version = tc.draw(versions);
           const picks = tc.draw(choices);
-          const extra = tc.draw(gs.sampledFrom(EXTRAS));
+          const extra = tc.draw(sampledFrom(EXTRAS));
           assertMigrates(fixture, version, picks, extra);
         });
       });
@@ -204,10 +235,10 @@ describe(
         assertProperty("migration", "malformed-entry", (tc) => {
           const version = tc.draw(versions);
           const picks = tc.draw(choices);
-          const keyIsBad = tc.draw(gs.booleans());
-          const key = tc.draw(gs.sampledFrom(BAD_KEYS));
+          const keyIsBad = tc.draw(booleans());
+          const key = tc.draw(sampledFrom(BAD_KEYS));
           const value = tc.draw(badValues(version));
-          const slot = tc.draw(gs.integers({ minValue: 0, maxValue: NAMES.length - 1 }));
+          const slot = tc.draw(integers({ minValue: 0, maxValue: NAMES.length - 1 }));
           assertBadEntry(fixture, version, picks, { keyIsBad, key, value }, slot);
         });
       });
@@ -219,7 +250,7 @@ describe(
           assertBadContainer(
             fixture,
             tc.draw(versions),
-            tc.draw(gs.sampledFrom<unknown>(BAD_CONTAINERS)),
+            tc.draw(sampledFrom<JsonValue | undefined>(BAD_CONTAINERS)),
           );
         });
       });
@@ -228,8 +259,8 @@ describe(
     test("integer versions below 4 load as empty toggles whatever the body", () => {
       withFixture((fixture) => {
         assertProperty("migration", "ancient-version", (tc) => {
-          const version = tc.draw(gs.integers({ minValue: -100_000, maxValue: 3 }));
-          const body = tc.draw(gs.sampledFrom(BODIES));
+          const version = tc.draw(integers({ minValue: -100_000, maxValue: 3 }));
+          const body = tc.draw(sampledFrom(BODIES));
           assertEmpty(load(fixture, { ...body, version }));
         });
       });
@@ -238,8 +269,8 @@ describe(
     test("versions above 7 are too new and carry the version and path", () => {
       withFixture((fixture) => {
         assertProperty("migration", "too-new", (tc) => {
-          const whole = tc.draw(gs.integers({ minValue: 8, maxValue: 100_000 }));
-          assertTooNew(fixture, whole, tc.draw(gs.booleans()));
+          const whole = tc.draw(integers({ minValue: 8, maxValue: 100_000 }));
+          assertTooNew(fixture, whole, tc.draw(booleans()));
         });
       });
     });
@@ -247,12 +278,12 @@ describe(
     test("fractional versions up to 7, non-number versions and non-object documents are malformed", () => {
       withFixture((fixture) => {
         assertProperty("migration", "bad-version", (tc) => {
-          const half = tc.draw(gs.integers({ minValue: -100_000, maxValue: 6 })) + 0.5;
+          const half = tc.draw(integers({ minValue: -100_000, maxValue: 6 })) + 0.5;
           assertMalformed(load(fixture, { version: half, resources: {} }), fixture, undefined);
-          const odd = tc.draw(gs.sampledFrom<unknown>(BAD_VERSIONS));
+          const odd = tc.draw(sampledFrom<JsonValue>(BAD_VERSIONS));
           assertMalformed(load(fixture, { version: odd, resources: {} }), fixture, undefined);
           assertMalformed(
-            load(fixture, tc.draw(gs.sampledFrom<unknown>(BAD_DOCUMENTS))),
+            load(fixture, tc.draw(sampledFrom<JsonValue>(BAD_DOCUMENTS))),
             fixture,
             undefined,
           );

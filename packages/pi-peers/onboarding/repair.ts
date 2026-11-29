@@ -5,23 +5,28 @@ import { Schema } from "effect";
 import { decodeConfiguration } from "../adapter/config.js";
 import { executableDigest, setupPaths } from "./backend.js";
 import type { SetupBackend } from "./backend.js";
-import { GATEWAY_LOCAL_SETUP_CAPABILITIES, GATEWAY_REMOTE_SETUP_CAPABILITIES } from "./catalog.js";
+import {
+  GATEWAY_LOCAL_SETUP_CAPABILITIES,
+  GATEWAY_REMOTE_SETUP_CAPABILITIES,
+  olderGatewayVersion,
+} from "./catalog.js";
 import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.js";
-import { validateExecutable } from "./managed.js";
+import { gatewayVersion, validateExecutable } from "./managed.js";
 import { actionForm, BLOCKED_HELP, withTechnical } from "./menu/forms.js";
 import type { Progress } from "./menu/forms.js";
 import type { Screen } from "./menu/model.js";
 import type { Outcome, Step } from "./menu/progress.js";
 import { failedWith, INCOMPLETE_NEXT, pendingOutcome, SAVED_NEXT } from "./outcome.js";
 import { replaceOwned } from "./owned-file.js";
-import { Refusal, SETTINGS_CHANGED } from "./refusal.js";
-import type { Acquisition, Reconnect } from "./route.js";
+import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
+import type { Acquisition, Reconnect, Restart, UpdateOffer } from "./route.js";
 import {
   cachedSchema,
   managedSchema,
   decodeCached,
   decodeManaged,
   decodeGateway,
+  isRetiredRemote,
   parseJson,
 } from "./schema.js";
 
@@ -35,16 +40,21 @@ const decodeRepair = Schema.decodeUnknownSync(
   }),
   { onExcessProperty: "error" },
 );
-type Ledger = ReturnType<typeof decodeRepair>;
-const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
-async function inspectOwned(agentDir: string) {
+type Ledger = ReturnType<typeof decodeRepair>;
+
+const json = (value: Schema.Json): string => `${JSON.stringify(value, null, 2)}\n`;
+
+async function inspectOwned(agentDir: string, requireRemote = false) {
   const paths = setupPaths(agentDir);
   const metadata = await regularBytes(paths.metadata);
+
   if (metadata === undefined) {
     return undefined;
   }
+
   await ownedDirectory(paths.directory);
+
   const [installed, adapter, gateway, pairing, pending, prepared, reset, repair] =
     await Promise.all(
       [
@@ -58,22 +68,26 @@ async function inspectOwned(agentDir: string) {
         join(paths.directory, "repair.json"),
       ].map(async (path) => regularBytes(path)),
     );
+
   if (pending !== undefined || prepared !== undefined || reset !== undefined) {
-    throw new Refusal(
+    throw new RefusalError(
       "a previous setup or reset did not finish",
       "Choose Reset in /peers, then Setup again",
     );
   }
+
   if (installed === undefined || adapter === undefined || gateway === undefined) {
-    throw new Refusal(
+    throw new RefusalError(
       "setup files are missing or were edited by hand",
       "Choose Reset in /peers, then Setup again",
     );
   }
+
   const record = decodeManaged(parseJson(metadata));
   const cache = decodeCached(parseJson(installed));
   verifyProjections(paths, record, { adapter, gateway, pairing });
   const ledger = repair === undefined ? undefined : decodeRepair(parseJson(repair));
+
   if (ledger === undefined) {
     if (cache.executable !== record.executable || cache.sha256 !== record.executableSha256) {
       throw new Error("The setup records disagree about the gateway program; files were kept");
@@ -81,17 +95,24 @@ async function inspectOwned(agentDir: string) {
   } else {
     validateLedger(ledger, record, metadata, installed);
   }
+
   return {
     paths,
     metadata,
     installed,
     record,
     ledger,
-    remote: decodeGateway(parseJson(gateway)).remote !== undefined || pairing !== undefined,
+    remote: requireRemote || linked(decodeGateway(parseJson(gateway)).remote),
   };
 }
+
+function linked(remote: ReturnType<typeof decodeGateway>["remote"]): boolean {
+  return remote !== undefined && !isRetiredRemote(remote);
+}
+
 async function ownedDirectory(path: string): Promise<void> {
   const directory = await lstat(path);
+
   if (
     !directory.isDirectory() ||
     directory.uid !== process.getuid?.() ||
@@ -101,12 +122,14 @@ async function ownedDirectory(path: string): Promise<void> {
     throw new Error("The pi-peers folder is not private to you, so repair stopped");
   }
 }
+
 function verifyProjections(
   paths: ReturnType<typeof setupPaths>,
   record: ReturnType<typeof decodeManaged>,
   { adapter, gateway, pairing }: { adapter: Buffer; gateway: Buffer; pairing: Buffer | undefined },
 ): void {
   const config = decodeConfiguration(parseJson(adapter));
+
   if (
     record.gatewayPath !== paths.gateway ||
     record.socketPath !== config.socketPath ||
@@ -117,7 +140,9 @@ function verifyProjections(
     throw new Error("The setup files were edited by hand, so repair stopped");
   }
 }
+
 type Owned = NonNullable<Awaited<ReturnType<typeof inspectOwned>>>;
+
 function validateLedger(
   ledger: Ledger,
   record: Owned["record"],
@@ -132,6 +157,7 @@ function validateLedger(
     "gatewayPath",
     "socketPath",
   ] as const;
+
   if (
     !same.every((key) => ledger.nextManaged[key] === record[key]) ||
     ledger.nextManaged.executable !== ledger.nextInstalled.executable ||
@@ -142,15 +168,18 @@ function validateLedger(
     throw new Error("The saved repair record is invalid; files were kept");
   }
 }
+
 async function healthy(owned: Owned): Promise<boolean> {
   try {
     if ((await executableDigest(owned.record.executable)) !== owned.record.executableSha256) {
       return false;
     }
+
     await validateExecutable(
       owned.record.executable,
       owned.remote ? GATEWAY_REMOTE_SETUP_CAPABILITIES : GATEWAY_LOCAL_SETUP_CAPABILITIES,
     );
+
     return true;
   } catch {
     return false;
@@ -164,7 +193,7 @@ const STEPS = [
 ] as const;
 
 const REPAIR_TECHNICAL = (owned: Owned): string =>
-  `Missing, tampered or unsafe old file ${owned.record.executable} is NEVER executed. Only a hash-verified prior helper may receive a bounded read-only --version --json probe to check mandatory capabilities; repair never uses it for gateway, lock, pairing or control operations and never deletes it. Only ${owned.paths.metadata} and ${owned.paths.installed} change, under a verified NEW helper's native lock. Create-only repair-install-* acquisition staging, repair.json resumable ledger and .previous-* metadata backups may remain after interruption. Recheck unchanged configuration/pairing hashes before any metadata mutation. No configuration/key/revocation record rewrite, automatic version policy, runtime replacement or uncertain-send replay. Reconnect is bounded and control-free; an already-running older gateway may reject guarded registration until it exits.`;
+  `Missing, tampered or unsafe old file ${owned.record.executable} is NEVER executed. Only a hash-verified prior helper may receive a bounded read-only --version --json probe to check mandatory capabilities; repair never uses it for gateway, lock, key or control operations and never deletes it. Only ${owned.paths.metadata} and ${owned.paths.installed} change, under a verified NEW helper's native lock. Create-only repair-install-* acquisition staging, repair.json resumable ledger and .previous-* metadata backups may remain after interruption. Recheck unchanged configuration hashes before any metadata mutation. No configuration or key rewrite, automatic version policy, runtime replacement or uncertain-send replay. Reconnect is bounded and control-free; an already-running older gateway may reject guarded registration until it exits.`;
 
 async function repairWork(
   agentDir: string,
@@ -174,14 +203,17 @@ async function repairWork(
   step: Step,
 ): Promise<Outcome> {
   step(STEPS[0]);
+
   try {
     await applyRepair(agentDir, owned, backend, (message) => {
       step(message.startsWith("Acquiring") ? STEPS[0] : STEPS[1]);
     });
   } catch (error) {
-    return failedWith("Repair failed", error, INCOMPLETE_NEXT);
+    return failedWith("Repair failed", error instanceof Error ? error : undefined, INCOMPLETE_NEXT);
   }
+
   step(STEPS[2]);
+
   try {
     await reconnect?.();
   } catch {
@@ -189,14 +221,143 @@ async function repairWork(
       "The gateway did not accept this Pi yet.",
     ]);
   }
+
   return {
     ok: true,
     headline: "✓ Installation repaired",
     facts: [],
-    next: "Your settings, keys and this session were kept. Choose Status to check the connection.",
+    next: "Your settings and this session were kept. Choose Status to check the connection.",
     technical: [
       "Owned metadata committed. No runtime/nonce/state was replaced and no control request was sent. Remote readiness must be checked separately.",
     ],
+  };
+}
+
+const UPDATE_STEPS = [
+  "Getting the verified gateway",
+  "Updating the install record",
+  "Restarting the shared gateway once",
+  "Reconnecting this Pi",
+] as const;
+
+async function installedVersion(executable: string): Promise<string | undefined> {
+  try {
+    return await gatewayVersion(executable);
+  } catch {
+    return undefined;
+  }
+}
+
+type Update = {
+  readonly agentDir: string;
+  readonly owned: Owned;
+  readonly pinned: string;
+  readonly restart: Restart;
+  readonly reconnect: Reconnect | undefined;
+};
+
+async function updateWork(update: Update, backend: SetupBackend, step: Step): Promise<Outcome> {
+  const { agentDir, owned, pinned, restart, reconnect } = update;
+  step(UPDATE_STEPS[0]);
+
+  try {
+    await applyRepair(agentDir, owned, backend, (message) => {
+      step(message.startsWith("Acquiring") ? UPDATE_STEPS[0] : UPDATE_STEPS[1]);
+    });
+  } catch (error) {
+    return failedWith("Update failed", error instanceof Error ? error : undefined, INCOMPLETE_NEXT);
+  }
+
+  step(UPDATE_STEPS[2]);
+  const restarted = await restart(owned.record);
+  step(UPDATE_STEPS[3]);
+
+  try {
+    await reconnect?.(true);
+  } catch {
+    return pendingOutcome("Gateway updated", SAVED_NEXT, [
+      "The new gateway did not accept this Pi yet.",
+    ]);
+  }
+
+  if (restarted === "uncertain") {
+    return pendingOutcome("Gateway updated", SAVED_NEXT, [
+      "The old gateway did not confirm the restart, so it may still be running.",
+    ]);
+  }
+
+  return {
+    ok: true,
+    headline: `✓ Gateway updated to ${pinned}`,
+    facts: [],
+    next: "Your settings and this session were kept. Other open Pi sessions reconnect on their own.",
+    technical: [
+      `Install record now names the verified ${pinned} program. ${restarted === "not-running" ? "No gateway was running, so none was restarted" : "One restart request sent to the old gateway"}; the next start uses the new program. No settings or keys changed; nothing was resent.`,
+    ],
+  };
+}
+
+export async function updateRoute(
+  agentDir: string,
+  pinned: string | undefined,
+  acquisition: (remote: boolean) => Promise<Acquisition>,
+  restart: Restart,
+  reconnect?: Reconnect,
+): Promise<UpdateOffer | undefined> {
+  const owned = await inspectOwned(agentDir);
+
+  if (
+    pinned === undefined ||
+    owned === undefined ||
+    owned.ledger !== undefined ||
+    !(await healthy(owned))
+  ) {
+    return undefined;
+  }
+
+  const installed = await installedVersion(owned.record.executable);
+
+  if (installed === undefined || !olderGatewayVersion(installed, pinned)) {
+    return undefined;
+  }
+
+  const route = await acquisition(owned.remote);
+  const { backend } = route;
+  const update: Update = { agentDir, owned, pinned, restart, reconnect };
+
+  return {
+    installed,
+    pinned,
+    screen: (progress) =>
+      actionForm({
+        title: "Update gateway",
+        note: `Gateway ${installed} is installed; this version of pi-peers pins ${pinned}. Update installs the verified ${pinned}, restarts the shared gateway once and reconnects this Pi. Other sessions briefly disconnect.`,
+        details: () =>
+          withTechnical(
+            [
+              `Update downloads or builds the verified gateway ${pinned} and records it as this setup's program.`,
+              "Settings, keys and this session are kept.",
+            ],
+            [
+              route.description,
+              `Same crash-safe install-record update as repair (repair.json ledger, .previous-* backups). Then exactly ONE machine-bound restart request through the hash-verified old program ${owned.record.executable}; an uncertain outcome is never replayed. The old program is not deleted.`,
+            ],
+          ),
+        detailsDescription: "What updating downloads, changes and restarts.",
+        consent: () => ({
+          label: "Update gateway",
+          action: "Update",
+          gate:
+            backend === undefined
+              ? { kind: "blocked", reason: route.blocked ?? "no verified gateway download" }
+              : { kind: "ready", value: backend },
+          description: `Install ${pinned}, restart the gateway once and reconnect this Pi.`,
+          blockedHelp: BLOCKED_HELP,
+          run: (chosen) => {
+            progress("Updating", UPDATE_STEPS, async (step) => updateWork(update, chosen, step));
+          },
+        }),
+      }),
   };
 }
 
@@ -209,11 +370,14 @@ export async function repairRoute(
   agentDir: string,
   acquisition: (remote: boolean) => Promise<Acquisition>,
   reconnect?: Reconnect,
+  requireRemote = false,
 ): Promise<RepairRoute | undefined> {
-  const owned = await inspectOwned(agentDir);
+  const owned = await inspectOwned(agentDir, requireRemote);
+
   if (owned === undefined || (owned.ledger === undefined && (await healthy(owned)))) {
     return undefined;
   }
+
   const route: Acquisition =
     owned.ledger === undefined
       ? await acquisition(owned.remote)
@@ -221,18 +385,22 @@ export async function repairRoute(
           description: `Resume already reviewed owned repair using ${owned.ledger.nextInstalled.executable}, rechecking its recorded SHA256.`,
           backend: { acquire: async () => owned.ledger?.nextInstalled.executable ?? "" },
         };
+
   const { backend } = route;
+
   return {
     blocked: backend === undefined,
     screen: (progress) =>
       actionForm({
         title: "Setup",
-        note: "The gateway program setup installed is missing, changed or too old. Repair replaces only that program; your settings, keys and this session are kept.",
+        note: requireRemote
+          ? "Linking a remote computer needs a newer gateway program that supports Tailscale. Repair installs a verified one first; your settings and this session are kept."
+          : "The gateway program setup installed is missing, changed or too old. Repair replaces only that program; your settings and this session are kept.",
         details: () =>
           withTechnical(
             [
               "Repair downloads a verified gateway and records it as this setup's program.",
-              "Settings, keys, revocation records and this session are kept. Nothing is restarted.",
+              "Settings and this session are kept. Nothing is restarted.",
             ],
             [route.description, REPAIR_TECHNICAL(owned)],
           ),
@@ -255,6 +423,7 @@ export async function repairRoute(
       }),
   };
 }
+
 async function repairLedger(
   owned: Owned,
   backend: SetupBackend,
@@ -263,11 +432,14 @@ async function repairLedger(
   if (owned.ledger !== undefined) {
     return owned.ledger;
   }
+
   const executable = await backend.acquire(
     join(owned.paths.directory, `repair-install-${randomBytes(12).toString("hex")}`),
     progress,
   );
+
   const sha256 = await executableDigest(executable);
+
   return {
     version: 1,
     beforeMetadataSha256: digest(owned.metadata),
@@ -276,6 +448,7 @@ async function repairLedger(
     nextInstalled: { executable, sha256 },
   };
 }
+
 async function applyRepair(
   agentDir: string,
   owned: Owned,
@@ -284,15 +457,18 @@ async function applyRepair(
 ): Promise<void> {
   const ledger = await repairLedger(owned, backend, progress);
   const executable = ledger.nextInstalled.executable;
+
   if ((await executableDigest(executable)) !== ledger.nextInstalled.sha256) {
     throw new Error("The new gateway program changed before it ran; it was not run");
   }
+
   await validateExecutable(
     executable,
     owned.remote ? GATEWAY_REMOTE_SETUP_CAPABILITIES : GATEWAY_LOCAL_SETUP_CAPABILITIES,
   );
   await withSetupLock(owned.paths.lock, executable, async () => {
     const current = await inspectOwned(agentDir);
+
     if (
       current === undefined ||
       digest(current.metadata) !== digest(owned.metadata) ||
@@ -300,10 +476,13 @@ async function applyRepair(
     ) {
       throw SETTINGS_CHANGED();
     }
+
     const journal = join(owned.paths.directory, "repair.json");
+
     if (owned.ledger === undefined) {
       await createPrivate(journal, json(ledger));
     }
+
     if (digest(current.metadata) !== digest(json(ledger.nextManaged))) {
       await replaceOwned(
         owned.paths.metadata,
@@ -311,6 +490,7 @@ async function applyRepair(
         json(ledger.nextManaged),
       );
     }
+
     if (digest(current.installed) !== digest(json(ledger.nextInstalled))) {
       await replaceOwned(
         owned.paths.installed,
@@ -318,6 +498,7 @@ async function applyRepair(
         json(ledger.nextInstalled),
       );
     }
+
     await durableUnlink(journal);
   });
 }

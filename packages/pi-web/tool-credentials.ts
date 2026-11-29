@@ -30,17 +30,20 @@ export function credentialNames(
     readonly providerOverride?: SearchProviderName;
     readonly fetchOnly?: boolean;
   } = {},
-): readonly SearchProviderName[] {
-  const candidates: readonly SearchProviderName[] = settings.search.defaultProviders
+): ReadonlyArray<SearchProviderName> {
+  const candidates: ReadonlyArray<SearchProviderName> = settings.search.defaultProviders
     ? [...settings.search.providers, "brave"]
     : settings.search.providers;
+
   return candidates.filter((name) => {
     if (options.providerOverride !== undefined && name !== options.providerOverride) {
       return false;
     }
+
     if (options.fetchOnly === true && name === "brave") {
       return false;
     }
+
     return name === "brave" || settings.endpoints[name] === undefined;
   });
 }
@@ -57,17 +60,21 @@ export function validateExplicitBrave(
   ) {
     return Effect.void;
   }
+
   const outcome = snapshot.outcomes.brave;
+
   if (Result.isFailure(outcome)) {
     return Effect.fail(outcome.failure);
   }
+
   return outcome.success === undefined
     ? Effect.fail(new CredentialFailure({ provider: "brave", reason: "unavailable" }))
     : Effect.void;
 }
 
 export function createRequestRedactor(redactText: (input: string) => string) {
-  let secrets: readonly string[] = [];
+  let secrets: ReadonlyArray<string> = [];
+
   return {
     capture: (snapshot: CredentialSnapshot): void => {
       secrets = snapshot.secrets;

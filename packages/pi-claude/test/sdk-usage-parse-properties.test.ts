@@ -1,14 +1,24 @@
 import assert from "node:assert/strict";
 import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import * as gs from "@hegeldev/hegel/generators";
+import {
+  arrays,
+  floats,
+  integers,
+  oneOf,
+  optional,
+  sampledFrom,
+  tuples,
+} from "@hegeldev/hegel/generators";
+import type { Schema } from "effect";
 import { Effect } from "effect";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { ClaudeUsageQueries, inspectClaudeUsage } from "../sdk-usage";
+import { ClaudeUsageQueries, decodeUsageResponse, inspectClaudeUsage } from "../sdk-usage";
 import type { ClaudeUsageStatus } from "../sdk-usage";
 
 const settings = propertySettings(200);
+
 const FIXED = [
   ["five_hour", "Current session"],
   ["seven_day", "All models weekly"],
@@ -16,74 +26,91 @@ const FIXED = [
   ["seven_day_opus", "Opus weekly"],
   ["seven_day_sonnet", "Sonnet weekly"],
 ] as const;
+
 const SCOPED_NAMES = ["Opus", "opus", "OPUS", "Fable", "fable", "Sonnet", "x", "Current session"];
 
 type Window = { utilization: number | null; resets_at: string | null };
+
 type Candidate = { name: string; usedPercent: number | null };
+
 type Outcome = { status: ClaudeUsageStatus } | { failed: string };
 
-async function inspect(rateLimits: unknown): Promise<Outcome> {
+async function inspect(rateLimits: Schema.Json): Promise<Outcome> {
   const response = {
     subscription_type: null,
     rate_limits_available: true,
     rate_limits: rateLimits,
   };
+
   const layer = ClaudeUsageQueries.fromStart(() => ({
-    readUsage: async () => response,
+    readUsage: async () => decodeUsageResponse(response),
     close: async () => undefined,
   }));
+
   return Effect.runPromise(
     inspectClaudeUsage().pipe(
       Effect.provide(layer),
       Effect.match({
         onSuccess: (status): Outcome => ({ status }),
-        onFailure: (error): Outcome => ({ failed: String(Reflect.get(error, "operation")) }),
+        onFailure: (error): Outcome => ({
+          failed: "operation" in error ? error.operation : "undefined",
+        }),
       }),
     ),
   );
 }
 
 function drawWindow(tc: TestCase): Window | null | undefined {
-  const kind = tc.draw(gs.integers({ minValue: 0, maxValue: 2 }));
+  const kind = tc.draw(integers({ minValue: 0, maxValue: 2 }));
+
   if (kind === 0) {
     return undefined;
   }
+
   if (kind === 1) {
     return null;
   }
-  const utilization = tc.draw(gs.optional(gs.integers({ minValue: 0, maxValue: 100 })));
+
+  const utilization = tc.draw(optional(integers({ minValue: 0, maxValue: 100 })));
+
   return { utilization, resets_at: null };
 }
 
 async function assertDedupe(tc: TestCase): Promise<void> {
-  const rateLimits: Record<string, unknown> = {};
-  const candidates: Candidate[] = [];
+  const rateLimits: Partial<Record<(typeof FIXED)[number][0], Window | null>> & {
+    model_scoped?: Array<{ display_name: string; utilization: number | null; resets_at: null }>;
+  } = {};
+
+  const candidates: Array<Candidate> = [];
+
   for (const [key, name] of FIXED) {
     const window = drawWindow(tc);
+
     if (window !== undefined) {
       rateLimits[key] = window;
     }
+
     if (window) {
       candidates.push({ name, usedPercent: window.utilization });
     }
   }
+
   const scoped = tc.draw(
-    gs.arrays(
-      gs.tuples(
-        gs.sampledFrom(SCOPED_NAMES),
-        gs.optional(gs.integers({ minValue: 0, maxValue: 100 })),
-      ),
-      { maxSize: 6 },
-    ),
+    arrays(tuples(sampledFrom(SCOPED_NAMES), optional(integers({ minValue: 0, maxValue: 100 }))), {
+      maxSize: 6,
+    }),
   );
+
   rateLimits.model_scoped = scoped.map(([display_name, utilization]) => ({
     display_name,
     utilization,
     resets_at: null,
   }));
+
   for (const [display, usedPercent] of scoped) {
     candidates.push({ name: `${display} weekly`, usedPercent });
   }
+
   const outcome = await inspect(rateLimits);
   assert.ok("status" in outcome);
   const keys = outcome.status.windows.map((w) => w.name.toLowerCase());
@@ -91,6 +118,7 @@ async function assertDedupe(tc: TestCase): Promise<void> {
   const expectedKeys = new Set(candidates.map((c) => c.name.toLowerCase()));
   assert.deepEqual(new Set(keys), expectedKeys);
   let previous = -1;
+
   for (const window of outcome.status.windows) {
     const first = candidates.findIndex((c) => c.name.toLowerCase() === window.name.toLowerCase());
     assert.equal(candidates[first]?.name, window.name);
@@ -102,15 +130,17 @@ async function assertDedupe(tc: TestCase): Promise<void> {
 
 async function assertUtilizationBounds(tc: TestCase): Promise<void> {
   const bad = tc.draw(
-    gs.oneOf(
-      gs.floats({ minValue: 100.001, maxValue: 1e9 }),
-      gs.floats({ minValue: -1e9, maxValue: -0.001 }),
+    oneOf(
+      floats({ minValue: 100.001, maxValue: 1e9 }),
+      floats({ minValue: -1e9, maxValue: -0.001 }),
     ),
   );
-  const where = tc.draw(gs.sampledFrom(["five_hour", "seven_day_opus", "model_scoped"]));
-  const good = tc.draw(gs.integers({ minValue: 0, maxValue: 100 }));
+
+  const where = tc.draw(sampledFrom(["five_hour", "seven_day_opus", "model_scoped"]));
+  const good = tc.draw(integers({ minValue: 0, maxValue: 100 }));
   const window = { utilization: bad, resets_at: null };
   const goodWindow = { utilization: good, resets_at: null };
+
   const limits =
     where === "model_scoped"
       ? {
@@ -120,8 +150,9 @@ async function assertUtilizationBounds(tc: TestCase): Promise<void> {
           ],
         }
       : { seven_day: goodWindow, [where]: window };
+
   assert.deepEqual(await inspect(limits), { failed: "parse" });
-  const edge = tc.draw(gs.sampledFrom([0, 100]));
+  const edge = tc.draw(sampledFrom([0, 100]));
   const accepted = await inspect({ five_hour: { utilization: edge, resets_at: null } });
   assert.ok("status" in accepted);
 }
@@ -133,6 +164,7 @@ function pad(n: number, width = 2): string {
 function isRealDate(year: number, month: number, day: number): boolean {
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
+
   return (
     date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
   );
@@ -140,20 +172,18 @@ function isRealDate(year: number, month: number, day: number): boolean {
 
 async function assertResetDate(tc: TestCase): Promise<void> {
   const year = tc.draw(
-    gs.oneOf(
-      gs.integers({ minValue: 0, maxValue: 9999 }),
-      gs.sampledFrom([1900, 2000, 2024, 2100, 2023, 1600, 2400, 0]),
+    oneOf(
+      integers({ minValue: 0, maxValue: 9999 }),
+      sampledFrom([1900, 2000, 2024, 2100, 2023, 1600, 2400, 0]),
     ),
   );
-  const month = tc.draw(
-    gs.oneOf(gs.integers({ minValue: 0, maxValue: 13 }), gs.sampledFrom([2, 2, 4, 12])),
-  );
+
+  const month = tc.draw(oneOf(integers({ minValue: 0, maxValue: 13 }), sampledFrom([2, 2, 4, 12])));
+
   const day = tc.draw(
-    gs.oneOf(
-      gs.integers({ minValue: 0, maxValue: 32 }),
-      gs.integers({ minValue: 28, maxValue: 31 }),
-    ),
+    oneOf(integers({ minValue: 0, maxValue: 32 }), integers({ minValue: 28, maxValue: 31 })),
   );
+
   const resets = `${pad(year, 4)}-${pad(month)}-${pad(day)}T12:00:00Z`;
   const outcome = await inspect({ five_hour: { utilization: null, resets_at: resets } });
   const valid = month >= 1 && month <= 12 && day >= 1 && isRealDate(year, month, day);

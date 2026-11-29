@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -20,6 +20,7 @@ const PACKAGES = "/repo/packages";
 
 async function ledgerEvents(file: string) {
   const read = await readLedger(file);
+
   return read.events;
 }
 
@@ -65,9 +66,11 @@ describe("harness feedback extension", () => {
     const [tool] = pi.tools;
     expect(tool?.name).toBe(FEEDBACK_TOOL);
     expect(pi.active()).toContain(FEEDBACK_TOOL);
+
     const unnamed = pi.tools
       .flatMap((registered) => registered.promptGuidelines)
       .filter((guideline) => !guideline.includes(FEEDBACK_TOOL));
+
     expect(unnamed).toStrictEqual([]);
   });
 
@@ -119,6 +122,7 @@ describe("harness feedback extension", () => {
     for (let n = 0; n < REPORTS_PER_SESSION; n += 1) {
       await pi.call({ ...params, summary: `report ${n}` });
     }
+
     const over = await pi.call({ ...params, summary: "one more" });
     expect(over.details).toStrictEqual({ status: "limit" });
     await expect(ledgerEvents(ledger)).resolves.toHaveLength(REPORTS_PER_SESSION);
@@ -192,17 +196,6 @@ describe("harness feedback extension", () => {
     expect(events[0]).not.toHaveProperty("cause");
   });
 
-  test("marks a report that names a Pi path as Pi evidence", async () => {
-    await pi.call({
-      ...params,
-      component: "read",
-      actual: "ENOENT: /home/u/.pi/agent/sessions/x.jsonl",
-    });
-    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
-      { type: "report", owner: "unattributed", evidence: "pi-path" },
-    ]);
-  });
-
   test("counts signals it could not write and shows the count in /feedback", async () => {
     mkdirSync(dirname(ledger), { recursive: true });
     chmodSync(dirname(ledger), 0o500);
@@ -241,15 +234,78 @@ describe("harness feedback extension", () => {
   });
 });
 
+describe("whether a named Pi path existed", () => {
+  let root: string;
+  let agentDir: string;
+  let ledger: string;
+  let pi: ReturnType<typeof fakePi>;
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "pi-feedback-path-")));
+    agentDir = join(root, ".pi", "agent");
+    mkdirSync(join(agentDir, "sessions"), { recursive: true });
+    writeFileSync(join(agentDir, "sessions", "here.jsonl"), "");
+    ledger = ledgerPath(join(root, "ledger"));
+    pi = fakePi(PACKAGES, agentDir);
+    registerFeedback(pi.pi, {
+      ledger,
+      packagesDir: PACKAGES,
+      ownPackages: ["pi-claude"],
+      agentDir,
+      home: root,
+      piVersion: "1.6.0",
+      clock: fakeClock(),
+    });
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("records that every Pi path a failure names exists", async () => {
+    await pi.end("read", true, `EACCES: permission denied, open '${agentDir}/sessions/here.jsonl'`);
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { owner: "unattributed", evidence: "pi-path", pathExisted: true },
+    ]);
+  });
+
+  test("records that a named Pi path was missing", async () => {
+    await pi.end(
+      "read",
+      true,
+      `ENOENT: '${agentDir}/sessions/here.jsonl' and '${agentDir}/sessions/gone.jsonl'`,
+    );
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { evidence: "pi-path", pathExisted: false },
+    ]);
+  });
+
+  test("checks a report's Pi path too", async () => {
+    await pi.call({
+      ...params,
+      component: "read",
+      actual: `EACCES: ~/.pi/agent/sessions/here.jsonl`,
+    });
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { type: "report", evidence: "pi-path", pathExisted: true },
+    ]);
+  });
+
+  test("leaves the fact out when no Pi path is named", async () => {
+    await pi.end("bash", true, "make: *** [all] Error 2");
+    const [event] = await ledgerEvents(ledger);
+    expect(event).not.toHaveProperty("pathExisted");
+  });
+});
+
 describe("errorText", () => {
   test.each([
     [
       { content: [{ type: "text", text: "a" }, { type: "image" }, { type: "text", text: "b" }] },
       "a\nb",
     ],
+    [{ content: [{ type: "text", text: 1 }, null, { type: "text", text: "valid" }] }, "valid"],
     [{ content: "not a list" }, ""],
-    [undefined, ""],
-    ["text", ""],
   ])("reads %j as %j", (input, expected) => {
     expect(errorText(input)).toBe(expected);
   });

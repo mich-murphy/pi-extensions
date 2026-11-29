@@ -1,41 +1,74 @@
 import { Result } from "effect";
+import type { Schema } from "effect";
 import { assert, describe, expect, test } from "vitest";
 import { SdkProtocolError } from "../sdk/errors";
 import { applyUsage, contextWindowFor, maxOutputTokensFor, parseSdkMessage } from "../sdk/messages";
 import type { SdkMessage } from "../sdk/messages";
 import { resultMessage, streamEvent, textDelta } from "./fixtures";
+import type { SdkResultFields } from "./fixtures";
 
-function parsed(input: unknown): SdkMessage {
+type RateLimitFixture = {
+  readonly type: "rate_limit_event";
+  readonly rate_limit_info:
+    | Schema.Json
+    | undefined
+    | { readonly status: string; readonly resetsAt: Schema.Json | undefined };
+};
+
+function parsed(
+  input:
+    | Schema.Json
+    | ReturnType<typeof streamEvent>
+    | ReturnType<typeof resultMessage>
+    | RateLimitFixture
+    | undefined,
+): SdkMessage {
   const result = parseSdkMessage(input);
+
   if (Result.isFailure(result)) {
     throw result.failure;
   }
+
   return result.success;
 }
 
-function protocolError(input: unknown): SdkProtocolError {
+function protocolError(
+  input:
+    | Schema.Json
+    | ReturnType<typeof streamEvent>
+    | ReturnType<typeof resultMessage>
+    | RateLimitFixture
+    | undefined,
+): SdkProtocolError {
   const result = parseSdkMessage(input);
+
   if (Result.isSuccess(result)) {
     throw new Error("test setup: expected a protocol error");
   }
+
   expect(result.failure).toBeInstanceOf(SdkProtocolError);
   expect(result.failure._tag).toBe("SdkProtocolError");
+
   return result.failure;
 }
 
-function turnResult(fields: Readonly<Record<string, unknown>>) {
+function turnResult(fields: SdkResultFields) {
   const message = parsed(resultMessage(fields));
+
   if (message.type !== "result") {
     throw new Error("test setup: expected a result message");
   }
+
   return message.result;
 }
 
-function failedResult(fields: Readonly<Record<string, unknown>>) {
+function failedResult(fields: SdkResultFields) {
   const result = turnResult({ is_error: true, stop_reason: null, ...fields });
+
   if (result._tag !== "failed") {
     throw new Error("test setup: expected a failed result");
   }
+
   return result.error;
 }
 
@@ -107,6 +140,7 @@ describe("SDK stream messages", () => {
         ],
       },
     });
+
     expect(message).toStrictEqual({ type: "usage", usage, assistantToolUses: 2 });
     expect(JSON.stringify(message)).not.toContain("private");
     expect(parsed({ type: "assistant", message: { usage, content: "malformed" } })).toStrictEqual({
@@ -135,7 +169,9 @@ describe("SDK stream messages", () => {
       },
       tool_use_result: { secret: "private output" },
     });
+
     expect(message).toStrictEqual({ type: "tool_results", errorToolResults: 2 });
+
     for (const content of [null, 7, "private text", [{ type: "tool_result", is_error: false }]]) {
       expect(parsed({ type: "user", message: { content } })).toStrictEqual({ type: "ignored" });
     }
@@ -229,7 +265,6 @@ describe("subscription rate-limit messages", () => {
     null,
     "1792548000",
     0,
-    -1,
     Number.NaN,
     Number.POSITIVE_INFINITY,
     Number.MAX_VALUE,
@@ -258,6 +293,7 @@ describe("usage accumulation", () => {
       cache_creation_input_tokens: 10,
       cache_creation: { ephemeral_1h_input_tokens: 7, ephemeral_5m_input_tokens: 3 },
     });
+
     expect(split).toStrictEqual({
       input: 0,
       output: 0,
@@ -287,7 +323,7 @@ describe("usage accumulation", () => {
 });
 
 describe("terminal SDK result", () => {
-  test.each([
+  test.each<[string | null, "stop" | "length", string | undefined]>([
     ["end_turn", "stop", undefined],
     [null, "stop", undefined],
     ["pause_turn", "stop", undefined],
@@ -302,6 +338,15 @@ describe("terminal SDK result", () => {
       stopReason: expected,
       terminalReason,
     });
+  });
+
+  test("keeps the serialized terminal result fields in order", () => {
+    expect(JSON.stringify(turnResult({ stop_reason: "tool_deferred" }))).toBe(
+      '{"_tag":"completed","stopReason":"stop","terminalReason":"tool_deferred"}',
+    );
+    expect(JSON.stringify(turnResult({ stop_reason: "refusal" }))).toBe(
+      '{"_tag":"failed","error":{"_tag":"SdkResultError","category":"refusal"}}',
+    );
   });
 
   test("reads optional round-trips and per-model prompt counts leniently", () => {
@@ -325,9 +370,11 @@ describe("terminal SDK result", () => {
         },
       },
     });
+
     for (const num_turns of [-1, 1.5, "private", null, Infinity]) {
       expect(parsed(resultMessage({ num_turns }))).not.toHaveProperty("numTurns");
     }
+
     expect(
       parsed(
         resultMessage({
@@ -396,37 +443,30 @@ describe("terminal SDK result", () => {
       errors: ["upstream failed"],
     });
 
-    expect(result).toMatchObject({
-      _tag: "failed",
-      error: {
-        message: "Claude Code stopped with an error but did not say why.",
-      },
-    });
+    assert(result._tag === "failed");
+    expect(result.error.message).toBe("Claude Code stopped with an error but did not say why.");
   });
 
   test("treats terminal_reason tool_deferred_unavailable as an error even when is_error is false", () => {
     const result = turnResult({ stop_reason: null, terminal_reason: "tool_deferred_unavailable" });
 
-    expect(result).toMatchObject({
-      _tag: "failed",
-      error: {
-        _tag: "SdkResultError",
-        terminalReason: "tool_deferred_unavailable",
-        message: "Claude's tool call could not be passed back to Pi, so it did not run.",
-      },
-    });
+    assert(result._tag === "failed");
+    expect(result.error._tag).toBe("SdkResultError");
+    expect(result.error.terminalReason).toBe("tool_deferred_unavailable");
+    expect(result.error.message).toBe(
+      "Claude's tool call could not be passed back to Pi, so it did not run.",
+    );
   });
 
   test("treats a model refusal as a failure, like Pi's Anthropic provider", () => {
-    expect(turnResult({ stop_reason: "refusal" })).toMatchObject({
-      _tag: "failed",
-      error: { message: "Claude declined to answer this request." },
-    });
+    const result = turnResult({ stop_reason: "refusal" });
+    assert(result._tag === "failed");
+    expect(result.error.message).toBe("Claude declined to answer this request.");
   });
 });
 
 describe("maxOutputTokensFor", () => {
-  test.each([undefined, null, 0, -1, 1.5, "64000", Number.NaN, Number.POSITIVE_INFINITY])(
+  test.each([undefined, null, 0, 1.5, "64000", Number.NaN, Number.POSITIVE_INFINITY])(
     "ignores an absent or invalid output limit %s without losing the context window",
     (maxOutputTokens) => {
       const result = parsed(
@@ -434,6 +474,7 @@ describe("maxOutputTokensFor", () => {
           modelUsage: { "claude-haiku-4-5": { contextWindow: 200_000, maxOutputTokens } },
         }),
       );
+
       assert(result.type === "result", "test setup: expected a result message");
 
       expect(result.result._tag).toBe("completed");
@@ -466,6 +507,7 @@ describe("maxOutputTokensFor", () => {
         },
       }),
     );
+
     assert(result.type === "result", "test setup: expected a result message");
 
     expect(contextWindowFor(result.modelUsage, "claude-haiku-4-5")).toBe(200_000);
@@ -482,9 +524,11 @@ describe("contextWindowFor", () => {
       },
     }),
   );
+
   if (message.type !== "result") {
     throw new Error("test setup: expected a result message");
   }
+
   const { modelUsage } = message;
 
   test("returns undefined for unknown models", () => {
@@ -505,7 +549,7 @@ describe("contextWindowFor", () => {
   });
 });
 
-function overageEvent(rate_limit_info: unknown) {
+function overageEvent(rate_limit_info: Schema.Json) {
   return parsed({ type: "rate_limit_event", rate_limit_info });
 }
 

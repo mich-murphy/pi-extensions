@@ -74,9 +74,19 @@ Untracked files are not part of these three checks, even if they are production 
 
 The native adapter test needs the built gateway, which `npm run check:rust` builds. In a fresh clone, run it or `cd packages/pi-peers/gateway && cargo build --locked` before `npx vitest run`, or that test fails and names the missing binary.
 
+### Lint policy
+
+[`oxlint.config.ts`](oxlint.config.ts) extends [`@cloudflare/oxlint-config`](https://www.npmjs.com/package/@cloudflare/oxlint-config) and keeps `oxlint-tsgolint` as the type-aware backend. Project rules only add to the preset or make it stricter. When updating the preset, enable its new rules and fix their findings in the same change.
+
+Pi extensions share the TUI process, so console output can corrupt the screen and exiting kills Pi. Default exports are allowed where Pi or a tool loads them. Tests can sequence awaits to pin down ordering, and `@effect/vitest`'s `it.effect` and `it.live` count as test blocks without allowing plain `it`.
+
+Small maps favor immutable values over in-place mutation. `unicorn/throw-new-error` would flag Effect's `Schema.TaggedError` factory; `unicorn/new-for-builtins` still catches calls to `Error` without `new`, and TypeScript catches calls to classes without `new`.
+
 Fix findings rather than silencing them:
 
 - Suppress a lint rule only on the offending line, with a reason: `// oxlint-disable-next-line <rule> -- <reason>`.
+- Replace type assertions with an Effect Schema decode, `satisfies`, or a type annotation. If an assertion is unavoidable, use `// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- <checked invariant>`, never a `SAFETY:` comment.
+- Test any `Schema.declare` guard that checks less than its type claims against the real producer. See [`packages/pi-scrollback/test/`](packages/pi-scrollback/test/) and [`packages/pi-claude/test/sdk-release-contract.test.ts`](packages/pi-claude/test/sdk-release-contract.test.ts).
 - Do not add `fallow-ignore` comments, raise thresholds or exclude files.
 
 While working on a branch, `npm run fallow:audit` lists only the Fallow findings your branch introduces.
@@ -179,7 +189,11 @@ BOMBADIL_TIME_LIMIT=10m npm run test:bombadil
 
 To see every byte Pi writes, set `PI_TUI_WRITE_LOG` to a file path. The launcher passes it through to Pi.
 
-The run stops at the first violation and prints the trace directory. Replay it with `bombadil terminal test --reproduce <trace>` and the same command, or reduce it with `bombadil terminal shrink --trace <trace>`. Traces are large (150–300 MB per passing run) and are not deleted; they go to `bombadil_terminal_*` directories under `$TMPDIR`. Remove them with `rm -rf "$TMPDIR"/bombadil_terminal_*` when no run is active. Bombadil's terminal driver is experimental, so these runs are not part of `npm run check`. Run them when upgrading the pinned `@earendil-works/pi-coding-agent`, since they read Pi's on-screen text.
+The launcher also preloads `scripts/bombadil-synchronized-output.ts`, which removes the synchronized-output markers (`CSI ?2026h` and `CSI ?2026l`) from Pi's output. Bombadil 0.8 records a state as soon as one synchronized redraw ends, and Pi redraws asynchronously, so without the filter a state can show the screen from before the action it is paired with. Without the markers, Bombadil waits for `--quiescence-timeout-ms` of quiet output instead.
+
+Specifications run inside Bombadil's own JavaScript engine, which is not Node. It evaluates the bundle as a script and has no `TextEncoder`, so a specification and the helpers it imports can use `effect/Predicate` but not the root `effect` barrel or `effect/Schema`.
+
+The run stops at the first violation and prints the trace directory. Replay it with `bombadil terminal test --reproduce <trace>` and the same command, or reduce it with `bombadil terminal shrink --trace <trace>`. Traces are large (150–300 MB per passing run) and are not deleted; they go to `bombadil_terminal_*` directories under `$TMPDIR`. Remove them with `rm -rf "$TMPDIR"/bombadil_terminal_*` when no run is active. These runs are not part of `npm run check`. The [Bombadil workflow](.github/workflows/bombadil.yml) runs each suite as its own job on every pull request and uploads the log and trace when one fails. Run them locally when upgrading the pinned `@earendil-works/pi-coding-agent`, since they read Pi's on-screen text.
 
 Check a new property by breaking the code it guards and confirming the run fails.
 

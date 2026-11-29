@@ -104,8 +104,10 @@ it is a release/test reference, not a requirement for users to install Python.
 These are candidate build targets, not a claim of completed native service or
 clean-machine testing. Nix closures and standalone archives are different
 products: do not distribute a Nix executable without its runtime closure as a
-standalone archive. The fallback workflow builds with the runner's native linker
-and the Rust version from `rust-toolchain.toml`. Intel macOS is untested and has
+standalone archive. The fallback workflow builds macOS with the runner's native
+linker, and Linux inside a digest-pinned Debian bookworm Rust image (glibc 2.36)
+so the binary does not record the runner's newer glibc symbol versions; both use
+the Rust version from `rust-toolchain.toml`. Intel macOS is untested and has
 no initial catalog entry; it is not intrinsically unsupported. No musl/static,
 older glibc or older macOS compatibility is promised. Do not bypass Gatekeeper,
 clear quarantine, or weaken platform security to make acquisition succeed.
@@ -150,12 +152,12 @@ Until these gates pass, report fallback unavailable; do not ship fabricated
 hashes, treat nonexistent URLs as working acquisition, or send users to Cargo.
 A usable pinned Nix build remains an independent acquisition path. The shipped
 `onboarding/catalog.ts` pins the reviewed Nix source revision
-`82d7a9a83c688f930c4fef06d898b224a5941886`, version `0.3.0`,
-`sha256-uo2xJEEGUjwBL67STeoPTKdKvJLM+EvbfclNFvM1hPE=`. It also pins the
+`448f6d5753c8350fbfc4eecbec18001253df8b55`, version `0.4.1`,
+`sha256-t3HFDpe732cbUZGdjR0dsCgGsskb1lJ99/xtyE3xxoQ=`. It also pins the
 published native release
-[`pi-gateway-v0.3.0`](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.3.0)
+[`pi-gateway-v0.4.1`](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.1)
 from the same revision, with manifest SHA-256
-`560f0f65028dd4b58a1109aa2e8976ddf2ae57b893ff3cbd1a400fd019c1da02`. That digest
+`379623098efe561a2064728a263388e5715e445f6b31630749da0bc3b1acaa15`. That digest
 was reviewed against the published asset and an independent authentication of
 the original CI-built archives, not taken from the adjacent `manifest.sha256`.
 On the three supported targets, hosts without usable Nix use this native
@@ -181,8 +183,8 @@ source/version/manifest pins, a matching automatically detected host target, an
 absolute private `installRoot`, and a bounded absolute `deadlineMs` (at most one
 hour). The plan is copied/frozen before effects; an already-cancelled operation
 has zero filesystem/network effects. `requiredCapabilities` adds flow-specific
-capabilities to mandatory wire 1 and `managed-on-demand-v1` checks. New pairing
-flows must require their helper capability; the old managed binary is insufficient.
+capabilities to mandatory wire 1 and `managed-on-demand-v1` checks. Remote
+setup requires `tailscale-identity-v1`; an older managed binary is insufficient.
 The optional progress callback emits fixed technical stages, not downloaded data.
 Fetch, exec and filesystem seams permit isolated integration tests; production
 uses bounded Node fetch, filesystem operations and absolute `execFile` commands.

@@ -6,11 +6,11 @@ import { pathsReadByCommand } from "../shell-reads";
 
 const cwd = "/repo";
 
-function reads(command: string): readonly string[] {
+function reads(command: string): ReadonlyArray<string> {
   return pathsReadByCommand(command, cwd).toSorted();
 }
 
-function paths(...names: string[]): readonly string[] {
+function paths(...names: Array<string>): ReadonlyArray<string> {
   return names.map((name) => resolve(cwd, name)).toSorted();
 }
 
@@ -57,7 +57,7 @@ describe("escapes inside backticks", () => {
 });
 
 describe("parameter expansions", () => {
-  const hidden: readonly string[] = [
+  const hidden: ReadonlyArray<string> = [
     'echo ${x:-"}"} ; cat secret',
     'echo ${x:-"a } b"} ; cat secret',
     "echo ${x:-$(cat secret)}",
@@ -71,11 +71,12 @@ describe("parameter expansions", () => {
     'echo ${x:-"$(cat "secret")"}',
     'echo ${x:-$(echo "}")} ; cat secret',
   ];
+
   test.each(hidden)("%s", (command) => {
     assert.deepEqual(reads(command), paths("secret"));
   });
 
-  const exact: readonly string[] = [
+  const exact: ReadonlyArray<string> = [
     "echo ${x:-}} ; cat secret",
     "echo $((1+2)) ; cat secret",
     'echo ${x:-"a b"} ; cat secret',
@@ -88,6 +89,7 @@ describe("parameter expansions", () => {
     'echo "${x:-\\"}" ; cat secret',
     "echo ${x/\\}/a} ; cat secret",
   ];
+
   test.each(exact)("%s", (command) => {
     assert.deepEqual(reads(command), paths("secret"));
   });
@@ -102,7 +104,7 @@ describe("parameter expansions", () => {
 });
 
 describe("arithmetic expansions and heredoc bodies", () => {
-  const hidden: readonly string[] = [
+  const hidden: ReadonlyArray<string> = [
     "echo $(( $(cat secret) + 1 ))",
     "echo $(( `cat secret` + 1 ))",
     "echo $((x[$(cat secret)]))",
@@ -119,11 +121,12 @@ describe("arithmetic expansions and heredoc bodies", () => {
     "cat <<EOF\n$((1+$(cat secret)))\nEOF",
     "cat <<EOF\n\\\\$(cat secret)\nEOF",
   ];
+
   test.each(hidden)("%j", (command) => {
     assert.deepEqual(reads(command), paths("secret"));
   });
 
-  const seen: readonly string[] = [
+  const seen: ReadonlyArray<string> = [
     "echo $[ $(cat secret) ]",
     "echo <(cat secret)",
     "x=$(cat secret)",
@@ -133,11 +136,12 @@ describe("arithmetic expansions and heredoc bodies", () => {
     "echo ${a[$(cat secret)]}",
     'cat <<EOF\n"\nEOF\ncat secret',
   ];
+
   test.each(seen)("%j", (command) => {
     assert.deepEqual(reads(command), paths("secret"));
   });
 
-  const literal: readonly string[] = [
+  const literal: ReadonlyArray<string> = [
     "cat <<'EOF'\n$(cat secret)\nEOF",
     'cat <<"EOF"\n$(cat secret)\nEOF',
     "cat <<\\EOF\n$(cat secret)\nEOF",
@@ -146,6 +150,7 @@ describe("arithmetic expansions and heredoc bodies", () => {
     "echo $((cat secret))",
     "echo $((1<2)) ; echo $((1+2))",
   ];
+
   test.each(literal)("%j reads nothing", (command) => {
     assert.deepEqual(reads(command), []);
   });
@@ -161,7 +166,7 @@ describe("arithmetic expansions and heredoc bodies", () => {
 });
 
 describe("ordinary commands keep their results", () => {
-  const benign: readonly (readonly [string, readonly string[]])[] = [
+  const benign: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
     [String.raw`git commit -m "say \"hi\""`, []],
     ['echo "$(date)"', []],
     [String.raw`cat "a b" | grep "x\"y"`, ["a b"]],
@@ -173,6 +178,7 @@ describe("ordinary commands keep their results", () => {
     ['cat "a$(echo "b")c"', []],
     [String.raw`echo "$(printf "%s" "x\"y")" && cat z`, ["z"]],
   ];
+
   test.each(benign)("%s", (command, expected) => {
     assert.deepEqual(reads(command), paths(...expected));
   });

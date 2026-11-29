@@ -15,7 +15,7 @@ export type OnOffOptions<C extends OnOffContext> = {
 
 export type OnOffCommand<C extends OnOffContext> = {
   readonly description: string;
-  readonly getArgumentCompletions: (prefix: string) => AutocompleteItem[];
+  readonly getArgumentCompletions: (prefix: string) => Array<AutocompleteItem>;
   readonly handler: (args: string, ctx: C) => Promise<void>;
 };
 
@@ -23,15 +23,16 @@ export function onOffCommand<C extends OnOffContext>(options: OnOffOptions<C>): 
   return {
     description: options.description,
     getArgumentCompletions: (prefix) =>
-      ["on", "off"]
-        .filter((value) => value.startsWith(prefix))
-        .map((value) => ({ value, label: value })),
+      ["on", "off"].flatMap((value) => (value.startsWith(prefix) ? [{ value, label: value }] : [])),
     handler: async (args, ctx) => {
       const choice = args.trim();
+
       if (choice !== "" && choice !== "on" && choice !== "off") {
         ctx.ui.notify(`Usage: /${options.name} [on|off]`, "warning");
+
         return;
       }
+
       const enabled = choice === "" ? !options.enabled() : choice === "on";
       options.apply(enabled, ctx);
       const note = options.note?.(enabled) ?? "";

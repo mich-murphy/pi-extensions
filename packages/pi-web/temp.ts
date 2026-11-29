@@ -2,18 +2,21 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Predicate, Schema } from "effect";
+import { errnoCode } from "../shared/errno";
 
-const FS_ERROR_DESCRIPTIONS: Readonly<Record<string, string>> = {
-  ENOSPC: "no space left on device",
-  EDQUOT: "disk quota exceeded",
-  EACCES: "permission denied",
-  EPERM: "operation not permitted",
-  EROFS: "read-only file system",
-  ENOENT: "directory does not exist",
-  ENOTDIR: "a path component is not a directory",
-  EMFILE: "too many open files",
-  ENFILE: "too many open files",
-};
+const FS_ERROR_DESCRIPTIONS = new Map(
+  Object.entries({
+    ENOSPC: "no space left on device",
+    EDQUOT: "disk quota exceeded",
+    EACCES: "permission denied",
+    EPERM: "operation not permitted",
+    EROFS: "read-only file system",
+    ENOENT: "directory does not exist",
+    ENOTDIR: "a path component is not a directory",
+    EMFILE: "too many open files",
+    ENFILE: "too many open files",
+  }),
+);
 
 export class OutputStoreError extends Schema.TaggedError<OutputStoreError>()("OutputStoreError", {
   operation: Schema.Literals(["mkdtemp", "chmod", "write"]),
@@ -22,7 +25,8 @@ export class OutputStoreError extends Schema.TaggedError<OutputStoreError>()("Ou
   cause: Schema.optional(Schema.Defect()),
 }) {
   get reason(): string {
-    const description = FS_ERROR_DESCRIPTIONS[this.code];
+    const description = FS_ERROR_DESCRIPTIONS.get(this.code);
+
     return description === undefined ? this.code : `${description} (${this.code})`;
   }
 
@@ -43,6 +47,7 @@ export const writeTempTextFile = Effect.fnUntraced(function* (
   yield* attempt("write", outputPath, async () =>
     writeFile(outputPath, content, { encoding: "utf8", mode: 0o600 }),
   );
+
   return outputPath;
 });
 
@@ -52,22 +57,14 @@ function attempt<A>(
   run: () => Promise<A>,
 ): Effect.Effect<A, OutputStoreError> {
   return Effect.tryPromise({ try: run, catch: (cause) => cause }).pipe(
-    Effect.catch((cause) =>
-      isNodeSystemError(cause)
-        ? Effect.fail(new OutputStoreError({ operation, path, code: cause.code, cause }))
-        : Effect.die(cause),
-    ),
-  );
-}
+    Effect.catch((error) => {
+      const code = errnoCode(error);
 
-function isNodeSystemError(
-  value: unknown,
-): value is Error & { readonly code: string; readonly syscall: string } {
-  return (
-    value instanceof Error &&
-    Predicate.hasProperty(value, "code") &&
-    Predicate.isString(value.code) &&
-    Predicate.hasProperty(value, "syscall") &&
-    Predicate.isString(value.syscall)
+      return code !== undefined &&
+        Predicate.hasProperty(error, "syscall") &&
+        Predicate.isString(error.syscall)
+        ? Effect.fail(new OutputStoreError({ operation, path, code, cause: error }))
+        : Effect.die(error);
+    }),
   );
 }

@@ -9,13 +9,13 @@ import type { CliIo } from "../commands.ts";
 import { groupId } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent } from "../ledger.ts";
-import { signal, verdictEvent } from "./events.ts";
+import { signal } from "./events.ts";
 
 const execFileAsync = promisify(execFile);
 const CLI = new URL("../cli.ts", import.meta.url).pathname;
 const claudeGroup = groupId("pi-claude", "read: ENOENT");
 
-function write(file: string, events: readonly LedgerEvent[]): void {
+function write(file: string, events: ReadonlyArray<LedgerEvent>): void {
   mkdirSync(dirname(file), { recursive: true });
   appendFileSync(file, events.map((event) => `${JSON.stringify(event)}\n`).join(""));
 }
@@ -24,9 +24,10 @@ describe("pi-feedback commands", () => {
   let root: string;
   let io: CliIo & { stdout: string; stderr: string };
 
-  async function run(...args: string[]): Promise<number> {
+  async function run(...args: Array<string>): Promise<number> {
     io.stdout = "";
     io.stderr = "";
+
     return runCli(args, io);
   }
 
@@ -59,10 +60,10 @@ describe("pi-feedback commands", () => {
 
   test("shows a group that passes every Pi core check as pi-core", async () => {
     const fingerprint = "bash: ls: unrecognized option '<path>'";
+    const piPath = { evidence: "pi-path", pathExisted: true } as const;
     write(io.ledger, [
-      signal({ n: 3, session: "a", owner: "unattributed", fingerprint, evidence: "pi-path" }),
-      signal({ n: 4, session: "b", owner: "unattributed", fingerprint, evidence: "pi-path" }),
-      verdictEvent(5, fingerprint, { harnessPath: 0.9, pathExisted: 0.9, outsideService: 0.02 }),
+      signal({ n: 3, session: "a", owner: "unattributed", fingerprint, ...piPath }),
+      signal({ n: 4, session: "b", owner: "unattributed", fingerprint, ...piPath }),
     ]);
     await run("queue");
     expect(io.stdout).toContain(
@@ -132,11 +133,13 @@ describe("pi-feedback commands", () => {
 
   test("runs as a script against the agent directory", async () => {
     write(ledgerPath(root), [signal({ n: 1, session: "a" })]);
+
     const { stdout } = await execFileAsync(
       process.execPath,
       ["--experimental-strip-types", "--no-warnings", CLI, "queue", "--json"],
       { env: { ...process.env, PI_CODING_AGENT_DIR: root } },
     );
+
     expect(JSON.parse(stdout)).toMatchObject([{ id: claudeGroup, records: 1 }]);
   });
 });

@@ -1,5 +1,6 @@
-import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { validateToolArguments } from "@earendil-works/pi-ai";
+import type { Tool } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import type { DeferredCall } from "../bridge";
 import { VALIDATION_ERROR_TOOL } from "../validation-recovery";
@@ -16,17 +17,25 @@ const DEFERRED_PI_CALL_HANDLER = async () => ({
 });
 
 const MAX_PARAMETERS_CHARS = 4000;
+const cleanToolArguments = z.record(z.string(), z.json());
 
-function parametersLine(parameters: unknown): string {
+type ToolInvocation = Pick<PreToolUseHookInput, "tool_use_id" | "tool_name" | "tool_input">;
+
+function parametersLine(parameters: Tool["parameters"]): string {
   const json = JSON.stringify(parameters) ?? "{}";
+
   const bounded =
     json.length > MAX_PARAMETERS_CHARS
       ? `${json.slice(0, MAX_PARAMETERS_CHARS)}…[truncated]`
       : json;
+
   return `\nParameters (JSON Schema): ${bounded}`;
 }
 
-export function createDeferredPiTools(catalog: readonly CatalogTool[], onFallback?: () => void) {
+export function createDeferredPiTools(
+  catalog: ReadonlyArray<CatalogTool>,
+  onFallback?: () => void,
+) {
   return catalog.map(({ declaration, mcpName, schema, degraded }) => ({
     name: mcpName,
     description:
@@ -37,6 +46,7 @@ export function createDeferredPiTools(catalog: readonly CatalogTool[], onFallbac
     inputSchema: schema,
     handler: async () => {
       onFallback?.();
+
       return DEFERRED_PI_CALL_HANDLER();
     },
   }));
@@ -47,14 +57,16 @@ export type DeferredCallCapture = {
   readonly batchHook: HookCallback;
   readonly batchStopped: boolean;
 
-  readonly calls: readonly DeferredCall[];
+  readonly calls: ReadonlyArray<DeferredCall>;
   readonly invalidGatewayCalls: number;
   readonly unexpectedToolCalls: number;
   readonly uncapturedBatchCalls: number;
   readonly sdkRejectedCalls: number;
 };
 
-export function createDeferredCallCapture(catalog: readonly CatalogTool[]): DeferredCallCapture {
+export function createDeferredCallCapture(
+  catalog: ReadonlyArray<CatalogTool>,
+): DeferredCallCapture {
   const calls = new Map<string, DeferredCall>();
   let invalidCalls = 0;
   let unexpectedToolCalls = 0;
@@ -62,38 +74,46 @@ export function createDeferredCallCapture(catalog: readonly CatalogTool[]): Defe
   let lifecycleCalls = 0;
   let sdkRejectedCalls = 0;
 
-  const capture = (id: string, toolName: string, input: unknown, preToolUse: boolean): void => {
+  const capture = (
+    { tool_use_id: id, tool_name: toolName, tool_input: input }: ToolInvocation,
+    preToolUse: boolean,
+  ): void => {
     if (calls.has(id)) {
       return;
     }
+
     const selected = catalog.find((entry) => entry.sdkName === toolName);
+
     let reason:
       | "unexpected_sdk_tool"
       | "invalid_tool_input"
       | "uncaptured_tool_batch"
       | "sdk_input_rejected" = "unexpected_sdk_tool";
+
     if (selected) {
-      reason = "invalid_tool_input";
       try {
-        if (typeof input === "object" && input !== null && !Array.isArray(input)) {
-          const args = z.record(z.string(), z.json()).parse(
-            validateToolArguments(selected.declaration, {
-              type: "toolCall",
-              id,
-              name: selected.declaration.name,
-              arguments: z.record(z.string(), z.json()).parse(input),
-            }),
-          );
-          selected.schema.parse(args);
-          if (preToolUse) {
-            calls.set(id, { id, name: selected.declaration.name, arguments: args });
-            return;
-          }
-          reason = "uncaptured_tool_batch";
+        const args = cleanToolArguments.parse(
+          validateToolArguments(selected.declaration, {
+            type: "toolCall",
+            id,
+            name: selected.declaration.name,
+            arguments: cleanToolArguments.parse(input),
+          }),
+        );
+
+        selected.schema.parse(args);
+
+        if (preToolUse) {
+          calls.set(id, { id, name: selected.declaration.name, arguments: args });
+
+          return;
         }
+
+        reason = "uncaptured_tool_batch";
       } catch {
         reason = "invalid_tool_input";
       }
+
       if (reason === "uncaptured_tool_batch") {
         lifecycleCalls += 1;
       } else if (preToolUse) {
@@ -105,6 +125,7 @@ export function createDeferredCallCapture(catalog: readonly CatalogTool[]): Defe
     } else {
       unexpectedToolCalls += 1;
     }
+
     calls.set(id, { id, name: VALIDATION_ERROR_TOOL, arguments: { error: reason } });
   };
 
@@ -112,19 +133,26 @@ export function createDeferredCallCapture(catalog: readonly CatalogTool[]): Defe
     if (input.hook_event_name !== "PreToolUse") {
       return {};
     }
-    capture(input.tool_use_id, input.tool_name, input.tool_input, true);
+
+    capture(input, true);
+
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "defer" } };
   };
+
   const batchHook: HookCallback = async (input) => {
     if (input.hook_event_name !== "PostToolBatch") {
       return {};
     }
+
     for (const call of input.tool_calls) {
-      capture(call.tool_use_id, call.tool_name, call.tool_input, false);
+      capture(call, false);
     }
+
     batchStopped = true;
+
     return { continue: false, stopReason: "Stopped so that Pi can run the requested tools." };
   };
+
   return {
     hook,
     batchHook,
