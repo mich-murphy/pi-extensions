@@ -121,7 +121,16 @@ impl ManagedGuard {
         {
             return Err(io::Error::other("unsafe managed lock file"));
         }
-        flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+        flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
+            if error == rustix::io::Errno::WOULDBLOCK {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "another gateway already runs for this socket; nothing to do, Pi sessions use the running gateway",
+                )
+            } else {
+                error.into()
+            }
+        })?;
         let named = std::fs::symlink_metadata(&path)?;
         if named.dev() != metadata.dev() || named.ino() != metadata.ino() {
             return Err(io::Error::other("managed lock path changed"));

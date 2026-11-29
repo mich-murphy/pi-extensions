@@ -407,6 +407,12 @@ the others not written to in 14 days, in the manner of logrotate's `rotate` and
 `maxage`. The newest log is always kept. Only regular files with the exact
 `startup-<24 hex>.log` name and your ownership are touched.
 
+When several Pi sessions start at once, one gateway starts and the others stop.
+Each of those logs one line, `pi-gateway: another gateway already runs for this
+socket; nothing to do, Pi sessions use the running gateway`. It is expected, and
+there is nothing to fix. Any other `pi-gateway:` line is a real failure; the
+gateway README's troubleshooting table lists the common ones.
+
 A local connected result does not claim a remote link. An unusable key or a
 retired certificate link degrades the remote side while leaving local
 communication available.

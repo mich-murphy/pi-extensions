@@ -2,12 +2,24 @@
 use std::io;
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use pi_gateway::config::Config;
 use pi_gateway::daemon::Daemon;
 
+/// Prints a failure as one `pi-gateway: <reason>` line, never as Rust debug output.
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> io::Result<()> {
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "pi-gateway: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> io::Result<()> {
     let mut arguments = std::env::args_os().skip(1);
     let mut command = arguments.next();
     if command.as_deref() == Some(std::ffi::OsStr::new("--version")) {

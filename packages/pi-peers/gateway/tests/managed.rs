@@ -99,7 +99,10 @@ impl Fixture {
         self.children[index].wait().expect("reap fixture");
     }
     fn rejected(&mut self) {
-        let index = self.spawn(&["--managed"]);
+        self.diagnostic(&["--managed"]);
+    }
+    fn diagnostic(&mut self, extra: &[&str]) -> String {
+        let index = self.spawn(extra);
         assert!(
             self.exited(index, Duration::from_secs(3)),
             "conflict must fail promptly"
@@ -108,6 +111,14 @@ impl Fixture {
             !self.children[index].wait().expect("status").success(),
             "must fail closed"
         );
+        let mut diagnostic = String::new();
+        self.children[index]
+            .stderr
+            .take()
+            .expect("stderr")
+            .read_to_string(&mut diagnostic)
+            .expect("diagnostic");
+        diagnostic
     }
 }
 impl Drop for Fixture {
@@ -786,4 +797,73 @@ fn rejected_guard_does_not_start_participant_disconnect_grace() {
         started.elapsed() >= Duration::from_secs(9),
         "mismatch must not enter shorter post-participant grace"
     );
+}
+
+fn plain(diagnostic: &str, message: &str) {
+    assert_eq!(
+        diagnostic,
+        format!("pi-gateway: {message}\n"),
+        "one plain line, never Rust debug output"
+    );
+}
+
+#[test]
+fn a_start_that_loses_the_lifetime_lock_says_another_gateway_runs() {
+    let mut fixture = Fixture::new();
+    fixture.start();
+    plain(
+        &fixture.diagnostic(&["--managed"]),
+        "another gateway already runs for this socket; nothing to do, Pi sessions use the running gateway",
+    );
+    plain(
+        &fixture.diagnostic(&[]),
+        "socket path is already in use; stop the gateway or program using it, or choose another socketPath",
+    );
+}
+
+#[test]
+fn startup_and_control_failures_print_one_plain_line() {
+    let mut fixture = Fixture::new();
+    let config = fixture.directory.join("config");
+    fs::write(&config, br#"{"machineId":"alpha","bogus":1}"#).expect("invalid config");
+    plain(
+        &fixture.diagnostic(&["--managed"]),
+        "invalid gateway configuration",
+    );
+    fs::write(&config, serde_json::to_vec(&json!({"machineId":"alpha","socketPath":fixture.directory.join("s"),"scopeIds":["team"],"policies":[]})).expect("config JSON")).expect("valid config");
+    let restart = Command::new(env!("CARGO_BIN_EXE_pi-gateway"))
+        .arg("--request-restart")
+        .arg(&config)
+        .output()
+        .expect("restart CLI");
+    assert!(!restart.status.success(), "nothing to restart");
+    plain(
+        &String::from_utf8_lossy(&restart.stderr),
+        "no gateway is running for this socket; nothing to restart",
+    );
+    let path = fixture.directory.join("setup.lock");
+    let mut owner = Command::new(env!("CARGO_BIN_EXE_pi-gateway"))
+        .arg("--setup-lock")
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("setup lock owner");
+    let mut line = String::new();
+    BufReader::new(owner.stdout.take().expect("lock stdout"))
+        .read_line(&mut line)
+        .expect("lock ready");
+    let conflict = Command::new(env!("CARGO_BIN_EXE_pi-gateway"))
+        .arg("--setup-lock")
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .expect("conflicting lock");
+    assert!(!conflict.status.success(), "contention fails promptly");
+    plain(
+        &String::from_utf8_lossy(&conflict.stderr),
+        "another Pi is changing the setup; wait for it to finish, then try again",
+    );
+    drop(owner.stdin.take());
+    owner.wait().expect("EOF release");
 }

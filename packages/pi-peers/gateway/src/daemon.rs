@@ -173,7 +173,16 @@ impl Daemon {
                 "socket path too long",
             ));
         }
-        let listener = UnixListener::bind(&config.socket_path)?;
+        let listener = UnixListener::bind(&config.socket_path).map_err(|error| {
+            if error.kind() == io::ErrorKind::AddrInUse {
+                io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "socket path is already in use; stop the gateway or program using it, or choose another socketPath",
+                )
+            } else {
+                error
+            }
+        })?;
         std::fs::set_permissions(&config.socket_path, std::fs::Permissions::from_mode(0o600))?;
         let socket = std::fs::symlink_metadata(&config.socket_path)?;
         Ok(Self {

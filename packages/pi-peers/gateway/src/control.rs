@@ -34,7 +34,18 @@ pub fn setup_lock(path: &Path) -> io::Result<()> {
     {
         return Err(io::Error::other("unsafe setup lock"));
     }
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+        |error| {
+            if error == rustix::io::Errno::WOULDBLOCK {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "another Pi is changing the setup; wait for it to finish, then try again",
+                )
+            } else {
+                error.into()
+            }
+        },
+    )?;
     let named = std::fs::symlink_metadata(path)?;
     if named.dev() != meta.dev() || named.ino() != meta.ino() {
         return Err(io::Error::other("setup lock changed"));
@@ -64,7 +75,10 @@ pub fn setup_lock(path: &Path) -> io::Result<()> {
 pub async fn request_restart(config: &crate::config::Config) -> io::Result<()> {
     crate::paths::private_parent(&config.socket_path)?;
     tokio::time::timeout(Duration::from_secs(3), async {
-        let mut stream = tokio::net::UnixStream::connect(&config.socket_path).await?;
+        let mut stream = tokio::net::UnixStream::connect(&config.socket_path).await.map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => io::Error::new(error.kind(), "no gateway is running for this socket; nothing to restart"),
+            _ => error,
+        })?;
         if stream.peer_cred()?.uid() != rustix::process::geteuid().as_raw() { return Err(io::Error::other("restart peer owner mismatch")); }
         let mut nonce = [0; 16];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| io::Error::other("restart nonce unavailable"))?;
