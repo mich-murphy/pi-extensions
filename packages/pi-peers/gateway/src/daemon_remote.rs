@@ -284,10 +284,9 @@ impl Daemon {
         tasks: &mut JoinSet<ConnectionId>,
     ) -> io::Result<()> {
         let id = ConnectionId(self.next_generation);
-        self.next_generation = self
-            .next_generation
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("connection generation exhausted"))?;
+        self.next_generation = self.next_generation.checked_add(1).ok_or_else(|| {
+            io::Error::other("the gateway ran out of connection numbers; restart it")
+        })?;
         self.buffers
             .open(id, ConnectionKind::Remote)
             .map_err(io::Error::other)?;

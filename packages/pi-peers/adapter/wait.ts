@@ -46,9 +46,7 @@ export async function waitFor<A>(
         value = await shared;
       } catch (error) {
         finish(
-          error instanceof Error
-            ? error
-            : new Error("Shared initialization failed", { cause: error }),
+          error instanceof Error ? error : new Error("Connection setup failed", { cause: error }),
         );
 
         return;

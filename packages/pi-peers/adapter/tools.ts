@@ -434,7 +434,7 @@ async function send(
   signal?: AbortSignal,
 ): Promise<Shown> {
   if (!Value.Check(sendParameters, args)) {
-    throw new Error("Invalid send arguments");
+    throw new Error("Send arguments do not match the schema");
   }
 
   const invalid = sendProblem(args);
@@ -471,7 +471,7 @@ async function send(
   );
 
   if (frame.op !== "send") {
-    throw new Error("Invalid send");
+    throw new Error("The send frame is invalid");
   }
 
   const outcome = await session.send(frame.to, frame.scopeId, frame.message, signal);

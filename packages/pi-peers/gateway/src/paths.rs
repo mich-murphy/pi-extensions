@@ -12,7 +12,7 @@ pub(crate) fn private_parent(path: &Path) -> io::Result<()> {
     let rejected = || {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "private path ancestry rejected",
+            "a folder above the socket or lock is a link, or others can write to it; use a private path with no links",
         )
     };
     let parent = path.parent().ok_or_else(rejected)?;

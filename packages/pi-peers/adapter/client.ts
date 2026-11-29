@@ -139,13 +139,13 @@ export class GatewayClient {
     const descriptor = event.event.peer;
 
     if (descriptor.scopeIds.some((scope) => this.watch?.scopes.has(scope) !== true)) {
-      throw new Error("Roster scope mismatch");
+      throw new Error("Roster event names an unwatched scope");
     }
 
     const key = JSON.stringify(descriptor.peer);
 
     if (!this.peers.has(key) && this.peers.size >= 60) {
-      throw new Error("Roster bound exceeded");
+      throw new Error("Roster has too many peers");
     }
 
     this.peers.set(key, descriptor);

@@ -62,7 +62,9 @@ pub enum Permission {
 pub struct ReadConfigError;
 impl fmt::Display for ReadConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("invalid gateway configuration")
+        formatter.write_str(
+            "invalid gateway configuration; check it against the configuration table in the gateway README",
+        )
     }
 }
 impl std::error::Error for ReadConfigError {}

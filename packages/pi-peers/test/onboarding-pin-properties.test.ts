@@ -105,7 +105,7 @@ describe("trusted gateway pin properties", () => {
       const corrupted = corruptOneDigest(tc, validPin(tc));
       expect(() => {
         validatePin(corrupted);
-      }).toThrow("Invalid trusted gateway pin");
+      }).toThrow("The trusted gateway release pin is invalid");
     });
   });
 });

@@ -91,7 +91,7 @@ export function localPlan(choices: LocalChoices, socketPath: string): LocalPlan 
   };
 
   if (Buffer.byteLength(JSON.stringify(gateway)) > 32_764) {
-    throw new Error("Gateway configuration is too large");
+    throw new Error("The gateway configuration is too large");
   }
 
   return {

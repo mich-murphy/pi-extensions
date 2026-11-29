@@ -105,7 +105,7 @@ export function validatePin(
       (!/^sha256-[A-Za-z0-9+/]{43}=$/u.test(pin.narHash) ||
         `sha256-${Buffer.from(pin.narHash.slice(7), "base64").toString("base64")}` !== pin.narHash))
   ) {
-    throw new Error("Invalid trusted gateway pin");
+    throw new Error("The trusted gateway release pin is invalid");
   }
 }
 

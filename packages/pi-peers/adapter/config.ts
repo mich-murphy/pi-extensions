@@ -117,7 +117,7 @@ export async function loadConfiguration(agentDir: string): Promise<Configuration
     const bytes = await readFile(stateLocations(agentDir).active.config);
 
     if (bytes.length > 32_768) {
-      throw new Error("Configuration is too large");
+      throw new Error("pi-peers.json is too large");
     }
 
     content = bytes.toString("utf8");

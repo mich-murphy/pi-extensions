@@ -30,6 +30,7 @@ import type {
 import { sha256 } from "../onboarding/artifact.js";
 import { executableDigest } from "../onboarding/backend.js";
 import { gatewayTarget } from "../onboarding/catalog.js";
+import { attempt as attemptOutcome } from "../onboarding/outcome.js";
 import { UnsafeFolderError } from "../onboarding/refusal.js";
 import { fixture } from "./onboarding-artifact-fixture.js";
 
@@ -119,7 +120,9 @@ describe("approved gateway acquisition", () => {
     expect(s.exec).toHaveBeenCalledTimes(2);
     await chmod(installed.executable, 0o700);
     await writeFile(installed.executable, "corrupt");
-    await expect(acquireGateway(s.plan, s.options)).rejects.toThrow("integrity mismatch");
+    await expect(acquireGateway(s.plan, s.options)).rejects.toThrow(
+      "does not match the release checksum",
+    );
     expect(s.exec).toHaveBeenCalledTimes(2);
     await expect(fileStat(installed.executable)).resolves.toBeDefined();
   });
@@ -146,7 +149,7 @@ describe("approved gateway acquisition", () => {
     const s = await setup();
     await expect(
       acquireGateway({ ...s.plan, sourceRevision: "b".repeat(40) }, s.options),
-    ).rejects.toThrow("trusted catalog");
+    ).rejects.toThrow("does not match the trusted release");
     expect(s.fetcher).not.toHaveBeenCalled();
   });
   test("downloads only from the exact semantic version release, not the source revision", async () => {
@@ -165,9 +168,33 @@ describe("approved gateway acquisition", () => {
   test("fails malicious/pin-mismatched downloads without execution", async () => {
     const s = await setup();
     s.fetcher.mockImplementation(async () => new Response("malicious"));
-    await expect(acquireGateway(s.plan, s.options)).rejects.toThrow("pin mismatch");
+    await expect(acquireGateway(s.plan, s.options)).rejects.toThrow(
+      "does not match the trusted checksum",
+    );
     expect(s.exec).not.toHaveBeenCalled();
     await expect(readdir(s.plan.installRoot)).resolves.toStrictEqual([]);
+  });
+  test("plain failures stay readable in technical details", async () => {
+    const s = await setup();
+    const planOutcome = await attemptOutcome("Setup failed", "Try again.", async () => {
+      await acquireGateway(s.plan, { ...s.options, catalog: { nix: null, native: null } });
+
+      return { ok: true, headline: "✓ Installed", facts: [] };
+    });
+    expect(planOutcome.technical).toStrictEqual([
+      "The gateway install plan does not match the trusted release for this computer",
+    ]);
+    expect(s.fetcher).not.toHaveBeenCalled();
+    s.fetcher.mockResolvedValueOnce(new Response(new Uint8Array(s.f.manifest)));
+    s.fetcher.mockResolvedValueOnce(new Response(new Uint8Array(Buffer.alloc(s.f.archive.length))));
+    const archiveOutcome = await attemptOutcome("Setup failed", "Try again.", async () => {
+      await acquireGateway(s.plan, s.options);
+
+      return { ok: true, headline: "✓ Installed", facts: [] };
+    });
+    expect(archiveOutcome.technical).toStrictEqual([
+      "The gateway archive does not match the release checksum",
+    ]);
   });
   test("bounds manifest streaming and rejects expired deadlines without executing", async () => {
     const s = await setup();
@@ -223,7 +250,7 @@ describe("approved gateway acquisition", () => {
           },
           onProgress: progress,
         }),
-      ).rejects.toThrow(/pin|trusted catalog/u);
+      ).rejects.toThrow(/pin|trusted release/u);
       expect(exec).not.toHaveBeenCalled();
       expect(s.fetcher).not.toHaveBeenCalled();
       expect(filesystemEffect).not.toHaveBeenCalled();
@@ -282,7 +309,9 @@ describe("approved gateway acquisition", () => {
       const s = await setup();
       const plan = { ...s.plan, method: "nix" as const, narHash, nixExecutable };
       const options = { ...s.options, catalog: { nix: { ...s.f.pin, narHash }, native: null } };
-      await expect(acquireGateway(plan, options)).rejects.toThrow("No trusted Nix install");
+      await expect(acquireGateway(plan, options)).rejects.toThrow(
+        "Nix is not installed in a trusted location",
+      );
       expect(s.exec).not.toHaveBeenCalled();
     },
   );
@@ -730,7 +759,7 @@ describe("exclusive native publication", () => {
           ...s.options,
           seams: { ...s.options.seams, fs: { ...fs, open: replacingOpen(replace), symlink } },
         }),
-      ).rejects.toThrow("Unexpected staged file type or ownership");
+      ).rejects.toThrow("A staged gateway file has the wrong type or owner");
       expect(symlink).not.toHaveBeenCalled();
       expect(s.exec).toHaveBeenCalledTimes(1);
       await expect(readdir(s.plan.installRoot)).resolves.toStrictEqual([]);
@@ -780,7 +809,7 @@ describe("exclusive native publication", () => {
       s.fetcher.mockClear();
       s.exec.mockClear();
       await expect(acquireGateway(s.plan, s.options)).rejects.toThrow(
-        "Unsafe existing installation",
+        "The existing gateway install",
       );
       expect(s.fetcher).not.toHaveBeenCalled();
       expect(s.exec).not.toHaveBeenCalled();
@@ -794,12 +823,12 @@ describe("exclusive native publication", () => {
     const payload = path.dirname(first.executable);
     await chmod(payload, 0o750);
     s.exec.mockClear();
-    await expect(acquireGateway(s.plan, s.options)).rejects.toThrow("Unsafe existing installation");
+    await expect(acquireGateway(s.plan, s.options)).rejects.toThrow("The existing gateway install");
     await chmod(payload, 0o700);
     const moved = path.join(s.root, "elsewhere");
     await renameFile(payload, moved);
     await linkFile(moved, payload);
-    await expect(acquireGateway(s.plan, s.options)).rejects.toThrow("Unsafe existing installation");
+    await expect(acquireGateway(s.plan, s.options)).rejects.toThrow("The existing gateway install");
     expect(s.exec).not.toHaveBeenCalled();
     const payloadStat = await lstat(payload);
     expect(payloadStat.isSymbolicLink()).toBe(true);

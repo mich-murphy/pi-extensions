@@ -127,7 +127,7 @@ pub struct Daemon {
 fn denied() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "private owner-only socket directory required",
+        "the socket folder must be yours with mode 0700 and no links; run chmod 700 on it, or choose another socketPath",
     )
 }
 
@@ -170,10 +170,19 @@ impl Daemon {
         if config.socket_path.as_os_str().len() > 100 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "socket path too long",
+                "socket path is longer than 100 bytes; shorten socketPath",
             ));
         }
-        let listener = UnixListener::bind(&config.socket_path)?;
+        let listener = UnixListener::bind(&config.socket_path).map_err(|error| {
+            if error.kind() == io::ErrorKind::AddrInUse {
+                io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "socket path is already in use; stop the gateway or program using it, or choose another socketPath",
+                )
+            } else {
+                error
+            }
+        })?;
         std::fs::set_permissions(&config.socket_path, std::fs::Permissions::from_mode(0o600))?;
         let socket = std::fs::symlink_metadata(&config.socket_path)?;
         Ok(Self {
@@ -292,7 +301,7 @@ impl Daemon {
                             self.disconnect(id);
                         },
                         Err(error) if error.is_cancelled() => {},
-                        Err(_) => return Err(io::Error::other("connection task failed")),
+                        Err(_) => return Err(io::Error::other("a connection task failed, so the gateway stopped; start it again, and report this if it repeats")),
                     }
                 }
                 () = transport::next_deadline(deadline) => {
@@ -325,13 +334,12 @@ impl Daemon {
             return Ok(());
         }
         let id = ConnectionId(self.next_generation);
-        self.next_generation = self
-            .next_generation
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("connection generation exhausted"))?;
-        self.buffers
-            .open(id, ConnectionKind::Local)
-            .map_err(|_| io::Error::other("connection accounting failed"))?;
+        self.next_generation = self.next_generation.checked_add(1).ok_or_else(|| {
+            io::Error::other("the gateway ran out of connection numbers; restart it")
+        })?;
+        self.buffers.open(id, ConnectionKind::Local).map_err(|_| {
+            io::Error::other("the gateway could not account for a new connection; restart it")
+        })?;
         let (output, receiver) = mpsc::channel(256);
         let accounting = self.buffers.clone();
         let events = events.clone();

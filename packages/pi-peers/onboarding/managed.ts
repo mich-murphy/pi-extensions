@@ -83,7 +83,7 @@ export async function managedSnapshot(setup: ManagedSetup): Promise<ManagedSnaps
   const value = parseJson(stdout);
 
   if (!isNativeSnapshot(value)) {
-    throw new Error("Native diagnostic contract mismatch");
+    throw new Error("The gateway program gave an unexpected status report");
   }
 
   const { state, reason, trust, endpoint, self, peer } = value.remote;
@@ -139,7 +139,7 @@ export function gatewayEnvironment(): NodeJS.ProcessEnv {
 
 async function versionRecord(executable: string) {
   if (!isAbsolute(executable)) {
-    throw new Error("Gateway executable must be absolute");
+    throw new Error("The gateway program path is not absolute");
   }
 
   const { stdout } = await execute(executable, ["--version", "--json"], {
@@ -330,7 +330,7 @@ export async function pruneStartupLogs(directory: string, now = Date.now()): Pro
 
 function startupDemand(deadline: number, signal: AbortSignal): void {
   if (signal.aborted || performance.now() >= deadline) {
-    throw new Error("Gateway startup cancelled");
+    throw new Error("The gateway start was cancelled or timed out");
   }
 }
 

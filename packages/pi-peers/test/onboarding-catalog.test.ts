@@ -90,7 +90,7 @@ describe("gateway trusted catalog", () => {
     ]) {
       expect(() => {
         validatePin({ ...pin, narHash });
-      }).toThrow("Invalid trusted gateway pin");
+      }).toThrow("The trusted gateway release pin is invalid");
     }
   });
   test("rejects non-semver versions in pins and release tags alike", () => {
@@ -113,8 +113,10 @@ describe("gateway trusted catalog", () => {
     ]) {
       expect(() => {
         validatePin({ ...pin, version });
-      }).toThrow("Invalid trusted gateway pin");
-      expect(() => gatewayReleaseTag(version)).toThrow("Invalid trusted gateway pin");
+      }).toThrow("The trusted gateway release pin is invalid");
+      expect(() => gatewayReleaseTag(version)).toThrow(
+        "The trusted gateway release pin is invalid",
+      );
     }
 
     expect(gatewayReleaseTag("0.1.0")).toBe("pi-gateway-v0.1.0");
