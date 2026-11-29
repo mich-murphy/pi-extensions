@@ -211,7 +211,7 @@ export async function connectTransport(
   socket.on("data", (chunk: Buffer) => {
     try {
       if (buffer.length + chunk.length > 262_144) {
-        throw new Error("Buffer limit");
+        throw new Error("Incoming data exceeds the buffer limit");
       }
 
       if (buffer.length === 0) {

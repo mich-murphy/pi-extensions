@@ -102,7 +102,7 @@ const production: AcquisitionSeams = {
         },
         (error, stdout) => {
           if (error) {
-            reject(new Error("Gateway command failed", { cause: error }));
+            reject(new Error("A command run during gateway setup failed", { cause: error }));
           } else {
             resolve(stdout);
           }
@@ -373,7 +373,9 @@ function validateAcquisitionPlan(plan: AcquisitionPlan, catalog: GatewayCatalog)
   const trusted = plan.method === "nix" ? catalog.nix : catalog.native;
 
   if (!plan.approved || !trusted || plan.target !== gatewayTarget()) {
-    throw new Error("Acquisition plan does not match trusted catalog/host");
+    throw new Error(
+      "The gateway install plan does not match the trusted release for this computer",
+    );
   }
 
   if (
@@ -381,7 +383,9 @@ function validateAcquisitionPlan(plan: AcquisitionPlan, catalog: GatewayCatalog)
     trusted.version !== plan.version ||
     !matchesContentPin(plan, catalog)
   ) {
-    throw new Error("Acquisition plan does not match trusted catalog/host");
+    throw new Error(
+      "The gateway install plan does not match the trusted release for this computer",
+    );
   }
 }
 
@@ -399,7 +403,7 @@ function acquisitionSignal(plan: AcquisitionPlan, externalSignal?: AbortSignal):
     plan.deadlineMs <= Date.now() ||
     plan.deadlineMs - Date.now() > 3_600_000
   ) {
-    throw new Error("Invalid acquisition deadline");
+    throw new Error("The gateway install deadline has passed or is invalid");
   }
 
   const signal = AbortSignal.any([
@@ -466,7 +470,7 @@ function validatePrivateDirectory(stat: Stats): void {
     stat.uid !== process.getuid?.() ||
     stat.mode & 0o077
   ) {
-    throw new Error("Unsafe existing installation");
+    throw new Error("The existing gateway install is not a private folder you own; it was kept");
   }
 }
 
@@ -486,7 +490,7 @@ async function installedPayload(
   const target = await io.readlink(destination);
 
   if (!isNativeAttemptName(plan, target)) {
-    throw new Error("Unsafe existing installation");
+    throw new Error("The existing gateway install points somewhere unexpected; it was kept");
   }
 
   const payload = path.join(plan.installRoot, target);
@@ -496,7 +500,7 @@ async function installedPayload(
   try {
     payloadStat = await io.lstat(payload);
   } catch (error) {
-    throw new Error("Unsafe existing installation: its gateway files are missing", {
+    throw new Error("The existing gateway install has lost its gateway files; it was kept", {
       cause: error,
     });
   }
@@ -551,7 +555,9 @@ async function reuseNative(
   const binary = await boundedOwnedFile(executable, MAX_BINARY, io.fs);
 
   if (binary.length !== record.binarySize || sha256(binary) !== record.binarySha256) {
-    throw new Error("Existing binary integrity mismatch");
+    throw new Error(
+      "The existing gateway program does not match the release checksum; it was kept",
+    );
   }
 
   signal.throwIfAborted();
@@ -700,7 +706,7 @@ function trustedNixExecutable(nix: string | undefined): string {
       ].includes(nix)
     )
   ) {
-    throw new Error("No trusted Nix install was found");
+    throw new Error("Nix is not installed in a trusted location");
   }
 
   return nix;
@@ -732,7 +738,7 @@ async function publishInstallation(
   const name = path.basename(installDirectory);
 
   if (!isNativeAttemptName(plan, name)) {
-    throw new Error("Unexpected gateway staging folder name");
+    throw new Error("The gateway staging folder has an unexpected name");
   }
 
   await Promise.all(
@@ -779,7 +785,7 @@ async function syncPath(
       kind === "file" ? stat.isFile() : stat.isDirectory() && (stat.mode & 0o077) === 0;
 
     if (!expected || stat.uid !== process.getuid?.()) {
-      throw new Error(`Unexpected staged ${kind} type or ownership`);
+      throw new Error(`A staged gateway ${kind} has the wrong type or owner`);
     }
 
     await handle.sync();

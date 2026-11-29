@@ -32,7 +32,9 @@ pub fn setup_lock(path: &Path) -> io::Result<()> {
         || meta.mode() & 0o077 != 0
         || meta.nlink() != 1
     {
-        return Err(io::Error::other("unsafe setup lock"));
+        return Err(io::Error::other(
+            "setup lock file is not a private file you own; give it your ownership and mode 0600, and never delete it",
+        ));
     }
     rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
         |error| {
@@ -48,13 +50,14 @@ pub fn setup_lock(path: &Path) -> io::Result<()> {
     )?;
     let named = std::fs::symlink_metadata(path)?;
     if named.dev() != meta.dev() || named.ino() != meta.ino() {
-        return Err(io::Error::other("setup lock changed"));
+        return Err(io::Error::other(
+            "setup lock file was replaced while it was being locked; try again",
+        ));
     }
     file.sync_all()?;
-    File::open(
-        path.parent()
-            .ok_or_else(|| io::Error::other("missing parent"))?,
-    )?
+    File::open(path.parent().ok_or_else(|| {
+        io::Error::other("setup lock path has no parent folder; use an absolute path")
+    })?)?
     .sync_all()?;
     let mut stdout = io::stdout().lock();
     serde_json::to_writer(&mut stdout, &json!({"version":1,"state":"locked"}))?;
@@ -79,9 +82,9 @@ pub async fn request_restart(config: &crate::config::Config) -> io::Result<()> {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => io::Error::new(error.kind(), "no gateway is running for this socket; nothing to restart"),
             _ => error,
         })?;
-        if stream.peer_cred()?.uid() != rustix::process::geteuid().as_raw() { return Err(io::Error::other("restart peer owner mismatch")); }
+        if stream.peer_cred()?.uid() != rustix::process::geteuid().as_raw() { return Err(io::Error::other("the gateway socket belongs to another user; nothing was restarted")); }
         let mut nonce = [0; 16];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| io::Error::other("restart nonce unavailable"))?;
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| io::Error::other("no system randomness for the restart request; nothing was restarted, try again"))?;
         let rid = nonce.iter().fold(String::new(), |mut output, byte| { use std::fmt::Write; write!(output,"{byte:02x}").expect("writing to String"); output });
         // v1 on purpose: a running 0.2.0 gateway accepts only v1, and 0.3.0 accepts v1 for this op alone.
         let body = serde_json::to_vec(&json!({"v":1,"op":"gateway.restart","rid":rid,"expectedMachineId":config.machine_id}))?;
@@ -92,8 +95,8 @@ pub async fn request_restart(config: &crate::config::Config) -> io::Result<()> {
         let mut body = vec![0;length];
         stream.read_exact(&mut body).await?;
         let value = crate::wire::decode_json(&body, crate::wire::Role::LocalClient).map_err(io::Error::other)?;
-        if ![1, 2].into_iter().any(|version| value == json!({"v":version,"op":"result","rid":rid,"forOp":"gateway.restart","outcome":{"tag":"ok","value":{}}})) { return Err(io::Error::other("restart acknowledgement mismatch; outcome uncertain")); }
-        if stream.read(&mut [0;1]).await? != 0 { return Err(io::Error::other("restart did not close; outcome uncertain")); }
+        if ![1, 2].into_iter().any(|version| value == json!({"v":version,"op":"result","rid":rid,"forOp":"gateway.restart","outcome":{"tag":"ok","value":{}}})) { return Err(io::Error::other("the gateway sent an unexpected restart reply; the outcome is uncertain, reconnect and check before trying again")); }
+        if stream.read(&mut [0;1]).await? != 0 { return Err(io::Error::other("the gateway stayed connected after its restart reply; the outcome is uncertain, reconnect and check before trying again")); }
         Ok(())
-    }).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut,"restart outcome uncertain; reconnect and inspect, do not blindly retry"))?
+    }).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut,"the gateway did not finish the restart within 3 seconds; the outcome is uncertain, reconnect and check before trying again"))?
 }

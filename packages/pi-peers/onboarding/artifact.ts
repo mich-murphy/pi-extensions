@@ -14,7 +14,7 @@ export function sha256(data: Uint8Array): string {
 
 export function gatewayReleaseTag(version: string): string {
   if (!isGatewayVersion(version)) {
-    throw new Error("Invalid trusted gateway pin");
+    throw new Error("The trusted gateway release pin is invalid");
   }
 
   return `pi-gateway-v${version}`;
@@ -63,7 +63,7 @@ type ArtifactManifest = VerifiedManifest["manifest"];
 
 export function jsonObject(value: Schema.Json | undefined): Schema.JsonObject {
   if (!isJsonObject(value)) {
-    throw new Error("Invalid JSON object");
+    throw new Error("The gateway data is not a JSON object");
   }
 
   return value;
@@ -106,7 +106,7 @@ export function verifyManifest(
   validatePin(pin);
 
   if (data.length > 65_536 || sha256(data) !== pin.manifestSha256) {
-    throw new Error("Manifest trusted pin mismatch");
+    throw new Error("The gateway release manifest does not match the trusted checksum");
   }
 
   const manifest = readManifest(data);
@@ -193,7 +193,7 @@ export function verifyArtifact(archive: Buffer, record: ArtifactRecord): Buffer 
     archive.length > MAX_ARCHIVE ||
     sha256(archive) !== record.sha256
   ) {
-    throw new Error("Archive integrity mismatch");
+    throw new Error("The gateway archive does not match the release checksum");
   }
 
   const tar = gunzipSync(archive, { maxOutputLength: MAX_BINARY + 32_768 });
@@ -208,7 +208,7 @@ export function verifyArtifact(archive: Buffer, record: ArtifactRecord): Buffer 
   validateEmbeddedMetadata(release, record);
 
   if (binary.length !== record.binarySize || sha256(binary) !== record.binarySha256) {
-    throw new Error("Binary integrity mismatch");
+    throw new Error("The gateway program does not match the release checksum");
   }
 
   validateBinaryTarget(binary, record.target);
@@ -267,7 +267,7 @@ function validateTarHeader(
     size > (name === "pi-gateway" ? MAX_BINARY : 16_384) ||
     mode !== (name === "pi-gateway" ? 0o755 : 0o644)
   ) {
-    throw new Error("Unsafe archive member");
+    throw new Error("The gateway archive has an unsafe entry");
   }
 }
 
@@ -280,7 +280,7 @@ function validateTarFormat(header: Buffer, sum: number): void {
     text(header.subarray(157, 257)) ||
     text(header.subarray(345, 500))
   ) {
-    throw new Error("Unsafe archive member");
+    throw new Error("The gateway archive has an unsafe entry");
   }
 }
 
@@ -302,7 +302,7 @@ function validateEmbeddedMetadata(release: Buffer, record: ArtifactRecord): void
       ([key, value]) => JSON.stringify(metadata[key]) !== JSON.stringify(value),
     )
   ) {
-    throw new Error("Embedded metadata mismatch");
+    throw new Error("The gateway archive release details do not match the manifest");
   }
 }
 
@@ -321,7 +321,7 @@ function validateMachO(binary: Buffer): void {
     binary.readUInt32LE(4) !== 0x1_00_00_0c ||
     binary.readUInt32LE(12) !== 2
   ) {
-    throw new Error("Wrong Mach-O target");
+    throw new Error("The gateway program was built for another platform (Mach-O expected)");
   }
 }
 
@@ -332,6 +332,6 @@ function validateElf(binary: Buffer, target: string): void {
     binary.readUInt16LE(18) !== (target.startsWith("aarch64") ? 183 : 62) ||
     ![2, 3].includes(binary.readUInt16LE(16))
   ) {
-    throw new Error("Wrong ELF target");
+    throw new Error("The gateway program was built for another platform (ELF expected)");
   }
 }

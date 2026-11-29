@@ -51,24 +51,25 @@ async fn run() -> io::Result<()> {
     ) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: pi-gateway [--managed] --config <absolute-path> | --diagnose <absolute-path>",
+            "usage: pi-gateway [--managed] --config <path> | --diagnose <path> | --request-restart <path> | --setup-lock <path> | --version [--json]",
         ));
     }
-    let path = PathBuf::from(
-        arguments
-            .next()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing config path"))?,
-    );
+    let path = PathBuf::from(arguments.next().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing path; give one absolute path after the option",
+        )
+    })?);
     if arguments.next().is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "unexpected argument",
+            "unexpected argument after the path; give only one absolute path",
         ));
     }
     if managed && command.as_deref() != Some(std::ffi::OsStr::new("--config")) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "--managed requires --config",
+            "--managed works only with --config",
         ));
     }
     if command.as_deref() == Some(std::ffi::OsStr::new("--setup-lock")) {
@@ -115,7 +116,7 @@ async fn serve(config: Config, mode: Mode) -> io::Result<()> {
         (Daemon::bind(config)?, None)
     };
     if let Some(reason) = daemon.remote_degraded_reason() {
-        let _ = writeln!(io::stderr(), "remote degraded: {reason}");
+        let _ = writeln!(io::stderr(), "pi-gateway: remote degraded: {reason}");
     }
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;

@@ -71,7 +71,7 @@ describe("managed startup remains demand-owned across readonly version/filesyste
       { mode: 0o500 },
     );
     await expect(diagnoseManaged({ ...setup, executable })).rejects.toThrow(
-      "Native diagnostic contract mismatch",
+      "The gateway program gave an unexpected status report",
     );
     expect(existsSync(setup.socketPath)).toBe(false);
   });
@@ -137,7 +137,7 @@ describe("managed startup remains demand-owned across readonly version/filesyste
       try {
         await expect(
           managedLauncher(setup)(active.deadline, active.controller.signal),
-        ).rejects.toThrow("Gateway startup cancelled");
+        ).rejects.toThrow("The gateway start was cancelled or timed out");
       } finally {
         clearTimeout(active.timer);
       }

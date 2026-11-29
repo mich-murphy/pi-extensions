@@ -163,13 +163,18 @@ A failed start or control command prints one line on stderr, `pi-gateway: <reaso
 | Symptom | Cause and fix |
 | --- | --- |
 | `invalid gateway configuration` | Unknown field, bad identifier, duplicate entry or an over-limit array. A policy naming another machine, an `incoming` grant or a pre-0.4.0 `remote` fails too. |
-| `private path ancestry rejected` | A directory on the path is a symlink, or is writable by others without the sticky bit. The socket's parent is not owned by you or is not `0700`. |
-| `socket path too long` | Shorten `socketPath` to 100 bytes or fewer. |
+| `a folder above the socket or lock is a link, or others can write to it` | A directory on the path is a symlink, or is writable by others without the sticky bit. Use a private path with no links. |
+| `the socket folder must be yours with mode 0700 and no links` | The socket's parent is not owned by you, is not `0700`, or is reached through a link. Run `chmod 700` on it, or choose another `socketPath`. |
+| `socket path is longer than 100 bytes` | Shorten `socketPath` to 100 bytes or fewer. |
 | `another gateway already runs for this socket` | A managed start found another gateway holding the lifetime lock. This is expected when several Pi sessions start at once: one gateway starts and the rest stop. Nothing to fix. |
 | `socket path is already in use` | A manual `--config` start found another listener at `socketPath`. Stop it, or choose another `socketPath`. |
 | `another Pi is changing the setup` | Another setup holds `--setup-lock`. Wait for it to finish, then try again. |
 | `no gateway is running for this socket` | `--request-restart` found no gateway. There is nothing to restart. |
-| `remote degraded: tailscale-missing` | No trusted Tailscale CLI: set `remote.tailscale`, or fix ownership/permissions. |
+| `managed lock file is not a private file you own` or `setup lock file is not a private file you own` | The permanent lock file has the wrong owner, mode or link count. Give it your ownership and mode `0600`; never delete it. |
+| `the recorded socket did not refuse a connection` | A managed start found its recorded socket still answering. Nothing was removed. Stop the program using it, or choose another `socketPath`. |
+| `socketPath names something that is not a socket` | Another kind of file sits at `socketPath`. Nothing was removed; choose another `socketPath`. |
+| `the outcome is uncertain` after `--request-restart` | The gateway may or may not have restarted. Reconnect and check before trying again. |
+| `pi-gateway: remote degraded: tailscale-missing` | No trusted Tailscale CLI: set `remote.tailscale`, or fix ownership/permissions. |
 | `link_refused` on stderr | The peer is unknown to whois, expired, outside your tailnet, has no `pi-peers` grant, or the route bypassed Tailscale. Run `--diagnose`. |
 | `ready` but no link | Check the address, the open port and the roles. Exactly one side must listen. |
 | `link_state` `down` repeating | Link setups keep failing. Check the address, the port and both sides' `pi-peers` grants with `--diagnose`; the gateway keeps probing on its own. |

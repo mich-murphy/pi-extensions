@@ -47,7 +47,7 @@ describe("syncDirectory", () => {
     const root = await fixtureRoot();
     const file = path.join(root, "file");
     await writeFile(file, "x", { mode: 0o600 });
-    await expect(syncDirectory(file)).rejects.toThrow("Expected directory");
+    await expect(syncDirectory(file)).rejects.toThrow("The folder to sync is not a folder");
     const link = path.join(root, "link");
     await symlink(root, link);
     await expect(syncDirectory(link)).rejects.toMatchObject({ code: "ELOOP" });
@@ -64,7 +64,7 @@ describe("syncDirectory", () => {
       { cwd: repository, timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 65_536 },
     );
 
-    expect(JSON.parse(stdout)).toStrictEqual({ error: "Expected directory" });
+    expect(JSON.parse(stdout)).toStrictEqual({ error: "The folder to sync is not a folder" });
     const stat = await lstat(fifo);
     expect(stat.isFIFO()).toBe(true);
   });

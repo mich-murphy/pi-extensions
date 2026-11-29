@@ -40,7 +40,9 @@ impl Record {
     fn read(socket: &Path) -> io::Result<Self> {
         let metadata = std::fs::symlink_metadata(socket)?;
         if !metadata.file_type().is_socket() {
-            return Err(io::Error::other("managed path is not a socket"));
+            return Err(io::Error::other(
+                "socketPath names something that is not a socket; nothing was removed, choose another socketPath",
+            ));
         }
         Ok(Self {
             socket: socket.to_owned(),
@@ -85,12 +87,9 @@ impl ManagedGuard {
         guard.file.write_all(&bytes)?;
         guard.file.sync_all()?;
         // Persist the socket and initial lock directory entries as well.
-        File::open(
-            daemon
-                .socket_path()
-                .parent()
-                .ok_or_else(|| io::Error::other("missing parent"))?,
-        )?
+        File::open(daemon.socket_path().parent().ok_or_else(|| {
+            io::Error::other("socket path has no parent folder; use an absolute socketPath")
+        })?)?
         .sync_all()?;
         Ok((daemon, guard))
     }
@@ -119,7 +118,9 @@ impl ManagedGuard {
             || metadata.permissions().mode() & 0o077 != 0
             || metadata.nlink() != 1
         {
-            return Err(io::Error::other("unsafe managed lock file"));
+            return Err(io::Error::other(
+                "managed lock file is not a private file you own; give it your ownership and mode 0600, and never delete it",
+            ));
         }
         flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
             if error == rustix::io::Errno::WOULDBLOCK {
@@ -133,7 +134,9 @@ impl ManagedGuard {
         })?;
         let named = std::fs::symlink_metadata(&path)?;
         if named.dev() != metadata.dev() || named.ino() != metadata.ino() {
-            return Err(io::Error::other("managed lock path changed"));
+            return Err(io::Error::other(
+                "managed lock file was replaced while it was being locked; try again",
+            ));
         }
         let mut bytes = Vec::new();
         (&mut file).take(4097).read_to_end(&mut bytes)?;
@@ -175,10 +178,16 @@ impl ManagedGuard {
                 let address = rustix::net::SocketAddrUnix::new(socket)?;
                 match rustix::net::connect(&probe, &address) {
                     Err(rustix::io::Errno::CONNREFUSED) => {}
-                    _ => return Err(io::Error::other("managed socket is live or ambiguous")),
+                    _ => {
+                        return Err(io::Error::other(
+                            "the recorded socket did not refuse a connection, so it may be in use; nothing was removed, stop the program using it or choose another socketPath",
+                        ));
+                    }
                 }
                 if !actual.matches(&Record::read(socket)?) {
-                    return Err(io::Error::other("managed socket changed during recovery"));
+                    return Err(io::Error::other(
+                        "the socket was replaced during recovery; nothing was removed, try again",
+                    ));
                 }
                 std::fs::remove_file(socket)?;
             }

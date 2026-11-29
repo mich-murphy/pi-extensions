@@ -828,7 +828,7 @@ fn startup_and_control_failures_print_one_plain_line() {
     fs::write(&config, br#"{"machineId":"alpha","bogus":1}"#).expect("invalid config");
     plain(
         &fixture.diagnostic(&["--managed"]),
-        "invalid gateway configuration",
+        "invalid gateway configuration; check it against the configuration table in the gateway README",
     );
     fs::write(&config, serde_json::to_vec(&json!({"machineId":"alpha","socketPath":fixture.directory.join("s"),"scopeIds":["team"],"policies":[]})).expect("config JSON")).expect("valid config");
     let restart = Command::new(env!("CARGO_BIN_EXE_pi-gateway"))

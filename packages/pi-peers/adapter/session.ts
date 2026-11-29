@@ -183,7 +183,7 @@ export class AdapterSession {
     const retired = retiredOps.find((op) => op === request.op);
 
     if (retired === undefined) {
-      throw new Error("Unsupported adapter request");
+      throw new Error("Unsupported gateway request");
     }
 
     return checkedReply({
@@ -433,7 +433,7 @@ function checkedReply(value: Reply): Reply {
   const frame = validateFrame(value, "adapter-delivery");
 
   if (frame.op !== "result") {
-    throw new Error("Invalid reply");
+    throw new Error("The adapter built an invalid reply");
   }
 
   return frame;

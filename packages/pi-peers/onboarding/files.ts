@@ -17,7 +17,7 @@ export async function regularBytes(path: string, follow = false): Promise<Buffer
     const entry = await lstat(target);
 
     if (!entry.isFile() || entry.size > 32_768) {
-      throw new Error("Expected bounded regular file");
+      throw new Error("A setup file is not a regular file or is too large");
     }
 
     const file = await open(
@@ -29,14 +29,14 @@ export async function regularBytes(path: string, follow = false): Promise<Buffer
       const stat = await file.stat();
 
       if (!stat.isFile() || stat.size > 32_768) {
-        throw new Error("Expected bounded regular file");
+        throw new Error("A setup file is not a regular file or is too large");
       }
 
       const bytes = Buffer.alloc(32_769);
       const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
 
       if (bytesRead > 32_768) {
-        throw new Error("File too large");
+        throw new Error("A setup file is too large");
       }
 
       return bytes.subarray(0, bytesRead);
@@ -120,7 +120,7 @@ export async function syncDirectory(path: string): Promise<void> {
     const stat = await directory.stat();
 
     if (!stat.isDirectory()) {
-      throw new Error("Expected directory");
+      throw new Error("The folder to sync is not a folder");
     }
 
     await directory.sync();

@@ -34,14 +34,16 @@ describe("bounded authenticated artifacts", () => {
   });
   test("rejects an archive of the wrong size, the wrong digest, or over the size limit", () => {
     const f = fixture();
-    expect(() => verifyArtifact(Buffer.alloc(0), f.record)).toThrow("Archive integrity mismatch");
+    expect(() => verifyArtifact(Buffer.alloc(0), f.record)).toThrow(
+      "The gateway archive does not match the release checksum",
+    );
     expect(() => verifyArtifact(f.archive, { ...f.record, sha256: "0".repeat(64) })).toThrow(
-      "Archive integrity mismatch",
+      "The gateway archive does not match the release checksum",
     );
     const oversized = Buffer.alloc(MAX_ARCHIVE + 1);
     expect(() =>
       verifyArtifact(oversized, { ...f.record, size: oversized.length, sha256: sha256(oversized) }),
-    ).toThrow("Archive integrity mismatch");
+    ).toThrow("The gateway archive does not match the release checksum");
   });
   test.each([
     [
@@ -50,7 +52,7 @@ describe("bounded authenticated artifacts", () => {
         ["pi-gateway", "binary", 0o755],
         ["pi-gateway", "binary", 0o755],
       ],
-      "Unsafe archive member",
+      "The gateway archive has an unsafe entry",
     ],
   ] satisfies Array<[string, Array<[string, "binary" | "emptyObject", number]>, string]>)(
     "rejects %s",
@@ -112,7 +114,9 @@ describe("bounded authenticated artifacts", () => {
   ] as const)("rejects authenticated Linux binary with %s", (_label, transform) => {
     const f = fixture("x86_64-unknown-linux-gnu", transform);
     const { record } = verifyManifest(f.manifest, f.pin, f.record.target);
-    expect(() => verifyArtifact(f.archive, record)).toThrow("Wrong ELF target");
+    expect(() => verifyArtifact(f.archive, record)).toThrow(
+      "The gateway program was built for another platform (ELF expected)",
+    );
   });
   test.each([["requiredLibgcc", null]])(
     "rejects embedded Linux %s differing from the authenticated manifest",
@@ -157,7 +161,9 @@ describe("bounded authenticated artifacts", () => {
         record.target,
       );
 
-      expect(() => verifyArtifact(archive, verified.record)).toThrow("Embedded metadata mismatch");
+      expect(() => verifyArtifact(archive, verified.record)).toThrow(
+        "The gateway archive release details do not match the manifest",
+      );
     },
   );
 });
