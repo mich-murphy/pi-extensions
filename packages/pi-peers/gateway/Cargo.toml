@@ -26,7 +26,7 @@ ring = "0.17.14"
 
 
 [dev-dependencies]
-hegel = { package = "hegeltest", version = "=0.52.0", features = ["static-engine"] }
+hegel = { package = "hegeltest", version = "=0.54.2", features = ["static-engine"] }
 
 # BeautifulRust drop-in lints
 #
