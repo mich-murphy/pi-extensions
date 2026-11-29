@@ -2,7 +2,7 @@
 # gateway, tmux for the pi-scrollback journey and Python for the end-to-end helpers. Tests run
 # as the image's `node` user: as root, tests that remove write permission to make a write fail
 # could still write.
-FROM rust:1.98.0-slim-bookworm@sha256:1469a27c125cb5a3aebfa4f4e4665d935b02fb72cc093b2c974b3d740e43f157 AS rust
+FROM rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS rust
 
 FROM node:26-bookworm@sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255
 COPY --from=rust /usr/local/cargo /usr/local/cargo
