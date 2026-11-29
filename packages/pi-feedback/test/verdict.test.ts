@@ -108,6 +108,13 @@ describe("isOutsideService", () => {
     ["webfetch", "Response too large (5MB limit). Try a smaller or more specific page.", false],
     ["bash", "Command timed out after 60 seconds", false],
     ["bash", "curl: (6) Could not resolve host example.invalid", false],
+    ["mcp__exa__web_search_exa", "HTTP 503 Service Unavailable", true],
+    ["mcp__exa__web_fetch_exa", "Connection reset by example.com", true],
+    ["mcp__parallel__web_search", "429 Too Many Requests", true],
+    ["mcp__parallel__web_fetch", "The page request timed out", true],
+    ["mcp__parallel__web_fetch", "No URL supplied", false],
+    ["mcp__exa__web_search_exa_preview", "HTTP 503 Service Unavailable", false],
+    ["mcp__linear__list_issues", "HTTP 503 Service Unavailable", false],
     ["read", "Connection refused by example.com", false],
   ])("treats %s failing with %j as outside: %s", (tool, error, expected) => {
     expect(isOutsideService(record("a", { tool, error, piPath: false }))).toBe(expected);

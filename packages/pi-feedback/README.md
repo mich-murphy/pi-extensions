@@ -68,7 +68,13 @@ Pi core problems are recorded but never queued for a fix here. The queue shows a
 
 ## Outside services
 
-A failed `webfetch` or `websearch` call whose error says an outside service failed does not count towards a group. Code matches the error text: an HTTP status (`Request failed (404 Not Found)`, `HTTP 503`, `429`), a refused or reset connection, an unresolved host, a TLS certificate error, a timeout or a rate limit. A `websearch` failure counts as outside only when every provider it tried failed this way, so a provider's invalid response or a rejected key still counts. Failures of other tools are never treated as outside, because `bash` prints the same words for its own timeouts and for commands run against local services.
+A failed call from one of these tools does not count towards a group when its error says an outside service failed, whether called directly or from codemode:
+
+- Exa: `mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`.
+- Parallel: `mcp__parallel__web_search`, `mcp__parallel__web_fetch`.
+- Web extensions: `webfetch`, `websearch`.
+
+Code matches the error text: an HTTP status (`Request failed (404 Not Found)`, `HTTP 503`, `429`), a refused or reset connection, an unresolved host, a TLS certificate error, a timeout or a rate limit. A `websearch` failure counts as outside only when every provider it tried failed this way, so a provider's invalid response or a rejected key still counts. Failures of other tools are never treated as outside, because `bash` prints the same words for its own timeouts and for commands run against local services.
 
 ## Ledger
 
