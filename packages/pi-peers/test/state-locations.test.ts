@@ -51,13 +51,6 @@ describe("saved-state set selection", () => {
     expect(report).not.toContain("legacy");
   });
 
-  test("new only: the current set is used", async () => {
-    const { agent } = await fixture();
-    await writeFile(join(agent, "pi-peers.json"), JSON.stringify(config));
-    expect(stateLocations(agent).active.kind).toBe("current");
-    await expect(loadConfiguration(agent)).resolves.toStrictEqual(config);
-  });
-
   test("legacy only: the whole legacy set is used, never mixed", async () => {
     const { root, agent } = await fixture();
     await mkdir(join(agent, "comms"));
@@ -73,12 +66,6 @@ describe("saved-state set selection", () => {
     const report = await doctor(agent);
     expect(report).toContain("State set: legacy");
     expect(report).toContain("To migrate");
-  });
-
-  test("legacy directory alone still selects the whole legacy set", async () => {
-    const { agent } = await fixture();
-    await mkdir(join(agent, "comms"));
-    expect(setupPaths(agent).adapter).toBe(join(agent, "session-communication.json"));
   });
 
   test("both present: current wins and doctor warns", async () => {

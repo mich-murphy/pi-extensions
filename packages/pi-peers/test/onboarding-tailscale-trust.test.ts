@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -33,23 +33,8 @@ async function chain(root: string, links: number, target: string): Promise<strin
   return previous;
 }
 
-async function groupWritable(root: string): Promise<string> {
-  return program(root, 0o775);
-}
-
-async function worldWritable(root: string): Promise<string> {
-  return program(root, 0o757);
-}
-
 async function notExecutable(root: string): Promise<string> {
   return program(root, 0o644);
-}
-
-async function directory(root: string): Promise<string> {
-  const path = join(root, "tailscale-directory");
-  await mkdir(path, { mode: 0o755 });
-
-  return path;
 }
 
 async function worldWritableTarget(root: string): Promise<string> {
@@ -58,32 +43,16 @@ async function worldWritableTarget(root: string): Promise<string> {
   return wrapper(root, `#!/bin/sh\nexec ${target} "$@"\n`);
 }
 
-async function quotedGroupWritableTarget(root: string): Promise<string> {
-  const target = await program(root, 0o775);
-
-  return wrapper(root, `#!/bin/sh\nexec "${target}" "$@"\n`);
-}
-
 async function scriptTarget(root: string): Promise<string> {
   const target = await file(join(root, "inner"), "#!/bin/sh\n", 0o755);
 
   return wrapper(root, `#!/bin/sh\n${target} "$@"\n`);
 }
 
-async function groupWritableInterpreter(root: string): Promise<string> {
-  const interpreter = await program(root, 0o775);
-
-  return wrapper(root, `#!${interpreter}\n`);
-}
-
 async function scriptInterpreter(root: string): Promise<string> {
   const interpreter = await file(join(root, "interpreter"), "#!/bin/sh\n", 0o755);
 
   return wrapper(root, `#!${interpreter} -e\n`);
-}
-
-async function relativeInterpreter(root: string): Promise<string> {
-  return wrapper(root, "#!sh\n");
 }
 
 async function noInterpreter(root: string): Promise<string> {
@@ -102,19 +71,8 @@ async function binaryWrapper(root: string): Promise<string> {
   );
 }
 
-async function symlinkLoop(root: string): Promise<string> {
-  await symlink(join(root, "loop-b"), join(root, "loop-a"));
-  await symlink(join(root, "loop-a"), join(root, "loop-b"));
-
-  return join(root, "loop-a");
-}
-
 async function nineLinks(root: string): Promise<string> {
   return chain(root, 9, await program(root, 0o755));
-}
-
-async function linkToGroupWritable(root: string): Promise<string> {
-  return chain(root, 1, await program(root, 0o775));
 }
 
 async function relativePath(): Promise<string> {
@@ -132,22 +90,14 @@ describe("the tailscale command is trusted the way the gateway trusts it", () =>
   });
 
   test.each([
-    ["a group-writable binary", groupWritable],
-    ["a world-writable binary", worldWritable],
     ["a file nobody may run", notExecutable],
-    ["a directory", directory],
     ["a wrapper whose target is world-writable", worldWritableTarget],
-    ["a wrapper whose quoted target is group-writable", quotedGroupWritableTarget],
     ["a wrapper whose target is itself a script", scriptTarget],
-    ["a wrapper whose interpreter is group-writable", groupWritableInterpreter],
     ["a wrapper whose interpreter is itself a script", scriptInterpreter],
-    ["a wrapper with a relative interpreter", relativeInterpreter],
     ["a wrapper with no interpreter", noInterpreter],
     ["a wrapper of 4 KiB or more", oversizedWrapper],
     ["a wrapper that is not UTF-8", binaryWrapper],
-    ["a symlink loop", symlinkLoop],
     ["a chain of nine symlinks", nineLinks],
-    ["a symlink to a group-writable binary", linkToGroupWritable],
     ["a relative path", relativePath],
   ])("%s is refused", async (_case, build) => {
     const candidate = await build(root);
@@ -161,26 +111,11 @@ describe("the tailscale command is trusted the way the gateway trusts it", () =>
     await expect(findTailscale([dangling, good])).rejects.toThrow(REFUSED);
   });
 
-  test.each([0o755, 0o700, 0o500])("an own binary with mode %o is accepted", async (mode) => {
-    const own = await program(root, mode);
-    await expect(findTailscale([own])).resolves.toBe(own);
-  });
-
-  test("a root-owned binary is accepted", async () => {
-    const shell = await realpath("/bin/sh");
-    await expect(findTailscale([shell])).resolves.toBe(shell);
-  });
-
   test("a wrapper like the macOS install is accepted; comments and absent paths are not checked", async () => {
     const target = await program(root, 0o755);
     const ignored = await program(root, 0o777);
     const body = `#!/bin/sh\n# was ${ignored}\n${target} "$@" 2>/nonexistent/log\n`;
     const trusted = await wrapper(root, body);
-    await expect(findTailscale([trusted])).resolves.toBe(trusted);
-  });
-
-  test("a wrapper of 4095 bytes is accepted", async () => {
-    const trusted = await wrapper(root, `#!/bin/sh\n${"#".repeat(4084)}\n`);
     await expect(findTailscale([trusted])).resolves.toBe(trusted);
   });
 

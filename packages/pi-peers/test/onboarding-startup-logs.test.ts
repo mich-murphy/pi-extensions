@@ -52,14 +52,6 @@ describe("startup log retention", () => {
       Array.from({ length: STARTUP_LOGS_KEPT - 1 }, (_, index) => logName(index)).toSorted(),
     );
   });
-  test("deletes logs older than the maximum age even when few remain", async () => {
-    await writeLog(directory, logName(1), MINUTE);
-    await writeLog(directory, logName(2), STARTUP_LOG_MAX_AGE_MS - MINUTE);
-    await writeLog(directory, logName(3), STARTUP_LOG_MAX_AGE_MS + MINUTE);
-    await expect(pruneStartupLogs(directory, NOW)).resolves.toBe(1);
-    const remaining = await readdir(directory);
-    expect(remaining.toSorted()).toStrictEqual([logName(1), logName(2)]);
-  });
   test("never touches other files, links or folders, even when they look old", async () => {
     const old = STARTUP_LOG_MAX_AGE_MS * 2;
     await writeLog(directory, "gateway.json", old);

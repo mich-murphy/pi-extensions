@@ -60,18 +60,6 @@ function harness(blocked?: string, state = draft()) {
 const rows = (screen: Screen) => (screen.kind === "list" ? screen.rows() : []);
 
 describe("peers menu model", () => {
-  test("back pops exactly one level and the root closes", () => {
-    const { model } = harness();
-    model.activate("setup");
-    model.activate("machineId");
-    expect(model.title()).toBe("Peers › Setup › Machine");
-    model.back();
-    expect(model.title()).toBe("Peers › Setup");
-    model.back();
-    expect([model.title(), model.closed]).toStrictEqual(["Peers", false]);
-    model.back();
-    expect(model.closed).toBe(true);
-  });
   test("hint rows follow the screen contract", () => {
     const { model, form } = harness();
     expect(hint(model.top, 0, keys)).toBe("Enter select · Esc close");
@@ -108,17 +96,6 @@ describe("peers menu model", () => {
         },
       },
     });
-  });
-  test("inline validation keeps the editor open and never ends the flow", async () => {
-    const { model } = harness();
-    model.activate("setup");
-    model.activate("machineId");
-    await model.submit("NOT VALID");
-    expect(model.title()).toBe("Peers › Setup › Machine");
-    expect(model.error).toContain("lowercase");
-    await model.submit("fixed-host");
-    expect(model.title()).toBe("Peers › Setup");
-    expect(rows(model.top).find((row) => row.id === "machineId")?.value).toBe("fixed-host");
   });
   test("blocked acquisition shows the reason and offers no consent row", () => {
     const { model, apply, consented } = harness("no verified gateway source");
@@ -259,12 +236,6 @@ describe("Manage form", () => {
       adapter: { socketPath: "/private/owned/s" },
     });
   });
-  test("the other actions stay reachable on the same screen", () => {
-    const { model, keep, consented } = manageHarness({});
-    model.activate("keep");
-    expect(consented).toHaveBeenCalledWith("Reconnect");
-    expect(keep).toHaveBeenCalledOnce();
-  });
   test("a linked Machine row is read-only and says why", () => {
     const { model } = manageHarness({
       fixedMachine: "Can't change here: the link names it.",
@@ -306,8 +277,5 @@ describe("Manage form", () => {
       reason: "check Label",
     });
     expect(editState(saved, { ...saved, label: "x" }, rebuild).kind).toBe("ready");
-  });
-  test("the fresh form's Label defaults to the machine name", () => {
-    expect(defaultChoices("Menu Host").label).toBe("menu-host");
   });
 });

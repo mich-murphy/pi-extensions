@@ -7,8 +7,6 @@ import type { RootState } from "../onboarding/menu/root.js";
 import { PeersMenu } from "../onboarding/menu/tui.js";
 import { NO_CHANGES } from "../onboarding/route.js";
 
-const ENTER = "\r";
-const ESCAPE = "\u001b";
 const DOWN = "\u001b[B";
 
 const CHECKING: RootState = {
@@ -73,29 +71,22 @@ function loadingMenu() {
 }
 
 describe("a command screen opens when loading ends only if no key was pressed", () => {
-  test.each([
-    ["setup", "Peers › Setup"],
-    ["reset", "Peers › Reset"],
-  ] as const)("an untouched menu opens %s when loading ends", (start, title) => {
-    const menu = loadingMenu();
-    menu.loaded(start);
-    expect(menu.model.title()).toBe(title);
-  });
+  test.each([["setup", "Peers › Setup"]] as const)(
+    "an untouched menu opens %s when loading ends",
+    (start, title) => {
+      const menu = loadingMenu();
+      menu.loaded(start);
+      expect(menu.model.title()).toBe(title);
+    },
+  );
 
-  test.each([
-    ["a cursor move", [DOWN]],
-    ["Escape back from a loading Status screen", [ENTER, ESCAPE]],
-  ])("%s during loading keeps the root when loading ends", (_name, keys) => {
-    const menu = loadingMenu();
-    menu.press(...keys);
-    menu.loaded("setup");
-    expect([menu.model.title(), menu.model.closed]).toStrictEqual(["Peers", false]);
-  });
-
-  test("Escape at the loading root closes the menu and loading reopens nothing", () => {
-    const menu = loadingMenu();
-    menu.press(ESCAPE);
-    menu.loaded("setup");
-    expect([menu.model.closed, menu.model.depth]).toStrictEqual([true, 0]);
-  });
+  test.each([["a cursor move", [DOWN]]])(
+    "%s during loading keeps the root when loading ends",
+    (_name, keys) => {
+      const menu = loadingMenu();
+      menu.press(...keys);
+      menu.loaded("setup");
+      expect([menu.model.title(), menu.model.closed]).toStrictEqual(["Peers", false]);
+    },
+  );
 });

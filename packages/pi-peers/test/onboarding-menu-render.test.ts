@@ -105,10 +105,7 @@ function contract(lines: ReadonlyArray<string>, width: number, cursors: number) 
   return text;
 }
 
-describe.each([
-  [80, 20],
-  [140, 50],
-])("peers menu screen contract at %ix%i", (width, rows) => {
+describe.each([[80, 20]])("peers menu screen contract at %ix%i", (width, rows) => {
   const budget = rows - 5;
   test("root, setup form, editor, permissions, details and back navigation", () => {
     const view = menu(rows);

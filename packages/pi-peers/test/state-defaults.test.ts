@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { scopedMessageKey } from "../protocol/identity.js";
 import { createState } from "../state/core.js";
-import { defaults } from "../state/shared.js";
 import type { AdmitInput } from "../state/types.js";
 
 const peer = { machineId: "beta", sessionId: "b", runtimeNonce: "b".repeat(32) };
