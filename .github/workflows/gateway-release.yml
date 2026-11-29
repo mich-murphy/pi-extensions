@@ -132,7 +132,7 @@ jobs:
 
   catalog:
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       manifest-sha256: ${{ steps.assemble.outputs.manifest-sha256 }}
