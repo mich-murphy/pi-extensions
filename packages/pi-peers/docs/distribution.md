@@ -206,11 +206,16 @@ reports an error but this attempt's own link exists, the payload is retained.
 On a collision, a concurrent winner is adopted only after the same bounded
 reauthentication as reuse; any other entry is preserved untouched and the
 attempt fails. A failed unpublished attempt removes only its own directory.
-Unreferenced older attempts are neither adopted nor swept. Retention only keeps
+Acquisition never adopts or sweeps unreferenced older attempts. Retention only keeps
 state safe: production setup and repair pass a fresh `install-<random>` or
 `repair-install-<random>` root on every call, so a retained committed or
-uncertain payload is neither reused nor swept by a normal retry and stays as
-unreferenced owned state. Only a caller that passes the same `installRoot` again
+uncertain payload is neither reused nor swept by a normal retry. Cleanup happens
+elsewhere: before each gateway start, the managed launcher removes
+`install-<24 hex>` and `repair-install-<24 hex>` folders that neither `setup.json`
+nor `installed.json` names, are owned by you, are real directories (not links)
+and were last modified over an hour ago. It removes nothing while `pending.json`,
+`prepared.json`, `repair.json` or `reset.json` exists, keeps any folder it cannot
+read, and never touches other names. Only a caller that passes the same `installRoot` again
 gets verified reuse of it. Reuse accepts only a
 link whose target is exactly this pin's attempt-name pattern (no `/`, no
 traversal), pointing at a private, account-owned, non-symlink directory, or a
@@ -227,8 +232,10 @@ root, Nix roots are not renamed. A completion marker is written only after ABI
 verification. A process crash can leave an incomplete uniquely named attempt;
 a later Apply creates a different attempt, never adopts it, and is not blocked by
 a fixed incomplete directory. Normal failure/abort removes only the current
-attempt. Old incomplete roots and completed rollback roots are preserved for
-explicit ownership-reviewed cleanup, never swept by name alone. Results report
+attempt. Old incomplete roots and completed rollback roots stay until the launcher's
+install cleanup above removes their whole `install-*` folder; removing the
+out-link releases the GC root, so a later `nix-collect-garbage` can free the old
+store path. Results report
 absolute executable, owned paths, source/version and recovery effects. Nix store
 objects/cache may remain after an aborted build; no user profile is modified.
 

@@ -407,6 +407,13 @@ the others not written to in 14 days, in the manner of logrotate's `rotate` and
 `maxage`. The newest log is always kept. Only regular files with the exact
 `startup-<24 hex>.log` name and your ownership are touched.
 
+Each install or **Update gateway** puts the gateway in a new `install-*` or
+`repair-install-*` folder. Before each gateway start, the launcher also removes
+those folders that neither `setup.json` nor `installed.json` names and that are
+over an hour old, so only the current gateway stays. It removes nothing while a
+setup, reset or repair is unfinished. For a Nix install this drops the old GC
+root, so `nix-collect-garbage` can then free the old store path.
+
 When several Pi sessions start at once, one gateway starts and the others stop.
 Each of those logs one line, `pi-gateway: another gateway already runs for this
 socket; nothing to do, Pi sessions use the running gateway`. It is expected, and

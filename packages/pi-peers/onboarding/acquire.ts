@@ -868,7 +868,7 @@ function completedAcquisition(
     recoveryEffects:
       plan.method === "nix"
         ? [
-            "Dedicated per-attempt Nix result GC root retained; no default profile changed. Interrupted older attempts are not adopted or removed and do not block retry.",
+            "Dedicated per-attempt Nix result GC root retained; no default profile changed. Interrupted older attempts are not adopted and do not block retry; the managed launcher removes install folders that setup no longer names.",
           ]
         : [],
     sourceRevision: plan.sourceRevision,
