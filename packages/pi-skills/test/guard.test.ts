@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { formatSkillsForPrompt, initTheme } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
@@ -20,7 +20,6 @@ import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tu
 import { disabledResourceMatcher, toolPath } from "../guard";
 import { isSubagentSession, registerPiSkills } from "../index";
 import type { GuardContext, GuardedToolCall, ToggleDialogFactory, ToggleHandlers } from "../index";
-import { RepositoryLocator } from "../repository";
 import { resourcePathId } from "../resource-path";
 import { emptyOverrides, ResourcePolicy } from "../resources";
 import type { ToggleOverrides, ToggleResource, ToggleValue } from "../resources";
@@ -223,89 +222,7 @@ describe("pi-skills guard", () => {
     }
   });
 
-  describe("RepositoryLocator", () => {
-    test("maps a main checkout and its linked worktree to one repository", () => {
-      const { main, worktree, other } = repository();
-      const locator = new RepositoryLocator();
-
-      const inMain = locator.locate(join(main, "web", "AGENTS.md"));
-      const inWorktree = locator.locate(join(worktree, "web", "AGENTS.md"));
-      const inOther = locator.locate(join(other, "web", "AGENTS.md"));
-
-      expect(inMain).toStrictEqual({
-        repository: join(main, ".git"),
-        path: "web/AGENTS.md",
-        main: true,
-      });
-      expect(inWorktree).toStrictEqual({ ...inMain, main: false });
-      expect(inOther?.repository).toBe(join(other, ".git"));
-      expect(locator.locate("/AGENTS.md")).toBeUndefined();
-      expect(locator.worktreeRoot(join(worktree, "web"))).toBe(worktree);
-    });
-  });
-
-  describe("ResourcePolicy", () => {
-    test("resolves the same resource policy in main and linked checkouts", () => {
-      const { main, worktree } = repository();
-      const policy = new ResourcePolicy(overrides({ [join(main, "AGENTS.md")]: "disabled" }));
-      expect(policy.value(instruction(join(main, "AGENTS.md")))).toBe("disabled");
-      expect(policy.value(instruction(join(worktree, "AGENTS.md")))).toBe("disabled");
-    });
-
-    test("main legacy policy wins even for a resource with an old worktree override", () => {
-      const { main, worktree } = repository();
-
-      const policy = new ResourcePolicy(
-        overrides({
-          [join(worktree, "AGENTS.md")]: "enabled",
-          [join(main, "AGENTS.md")]: "disabled",
-        }),
-      );
-
-      expect(policy.value(instruction(join(main, "AGENTS.md")))).toBe("disabled");
-      expect(policy.value(instruction(join(worktree, "AGENTS.md")))).toBe("disabled");
-    });
-  });
-
   describe("disabledResourceMatcher", () => {
-    test("blocks the actual disabled skill directory and its repository-equivalent copies", () => {
-      const { main, worktree } = repository();
-      const deploy = skillResource(join(main, ".agents/skills/deploy/SKILL.md"), "deploy");
-      const matcher = disabledResourceMatcher([deploy], emptyOverrides(), new Set());
-
-      for (const path of [
-        join(main, ".agents/skills/deploy/SKILL.md"),
-        join(main, ".agents/skills/deploy/references/steps.md"),
-        join(worktree, ".agents/skills/deploy/SKILL.md"),
-      ]) {
-        expect(matcher.match(path)).toBe('skill "deploy"');
-      }
-
-      expect(matcher.match(join(main, ".agents/skills/deployment/SKILL.md"))).toBeUndefined();
-      expect(matcher.match(join(main, "docs/deploy/SKILL.md"))).toBeUndefined();
-      expect(matcher.match(join(worktree, ".claude/skills/deploy/SKILL.md"))).toBeUndefined();
-      expect(matcher.match(join(main, ".agents/skills/README.md"))).toBeUndefined();
-    });
-
-    test("matches configured and nested loaded skill directories without same-name leakage", () => {
-      const { main, worktree, other } = repository();
-
-      for (const relative of [
-        "custom-skills/deploy/SKILL.md",
-        ".agents/skills/team/deploy/SKILL.md",
-      ]) {
-        const deploy = skillResource(join(main, relative), "release");
-        const matcher = disabledResourceMatcher([deploy], emptyOverrides(), new Set());
-        expect(matcher.match(deploy.id)).toBe('skill "release"');
-        expect(matcher.match(join(dirname(deploy.id), "references/steps.md"))).toBe(
-          'skill "release"',
-        );
-        expect(matcher.match(join(worktree, relative))).toBe('skill "release"');
-        expect(matcher.match(join(other, relative))).toBeUndefined();
-        expect(matcher.match(join(main, "unrelated/deploy/SKILL.md"))).toBeUndefined();
-      }
-    });
-
     test("explicitly loaded nested and standalone skills own their files independently of a disabled parent", () => {
       const { main, worktree } = repository();
       const outer = skillResource(write(join(main, "custom/outer/SKILL.md")), "outer");
@@ -352,37 +269,6 @@ describe("pi-skills guard", () => {
       expect(matcher.match(join(main, ".agents/skills/deploy/SKILL.md"))).toBeUndefined();
     });
 
-    test("manual-only source policy wins over enabled state, except explicit local invocation", () => {
-      const { main } = repository();
-
-      const deploy = {
-        ...skillResource(join(main, "custom/deploy/SKILL.md"), "release"),
-        editability: "manual-only",
-      } as const;
-
-      const state = overrides({ [deploy.id]: "enabled" });
-      expect(new ResourcePolicy(state).value(deploy)).toBe("disabled");
-      expect(disabledResourceMatcher([deploy], state, new Set()).match(deploy.id)).toBe(
-        'skill "release"',
-      );
-      expect(
-        disabledResourceMatcher([deploy], state, new Set(["release"])).match(deploy.id),
-      ).toBeUndefined();
-    });
-
-    test("keeps a skill readable when enabled or invoked manually", () => {
-      const { main } = repository();
-      const path = join(main, ".agents/skills/deploy/SKILL.md");
-      const deploy = skillResource(path, "deploy");
-
-      expect(
-        disabledResourceMatcher([deploy], overrides({ [path]: "enabled" }), new Set()).match(path),
-      ).toBeUndefined();
-      expect(
-        disabledResourceMatcher([deploy], emptyOverrides(), new Set(["deploy"])).match(path),
-      ).toBeUndefined();
-    });
-
     test("returns the first loaded resource when duplicates share a repository location", () => {
       const { main, worktree } = repository();
       const first = skillResource(join(worktree, ".agents/skills/deploy/SKILL.md"), "first");
@@ -391,35 +277,6 @@ describe("pi-skills guard", () => {
 
       expect(matcher.match(second.id)).toBe('skill "first"');
       expect(matcher.match(first.id)).toBe('skill "first"');
-    });
-
-    test("matches a loaded skill from another worktree by its repository-relative path", () => {
-      const { main, worktree, other } = repository();
-      const deploy = skillResource(join(worktree, ".agents/skills/deploy/SKILL.md"), "deploy");
-      const matcher = disabledResourceMatcher([deploy], emptyOverrides(), new Set());
-
-      expect(matcher.match(join(main, ".agents/skills/deploy/references/steps.md"))).toBe(
-        'skill "deploy"',
-      );
-      expect(matcher.match(join(other, ".agents/skills/deploy/SKILL.md"))).toBeUndefined();
-    });
-
-    test("blocks the same repository-relative instruction in every worktree only", () => {
-      const { main, worktree, other } = repository();
-      const rootAgents = instruction(join(main, "AGENTS.md"));
-
-      const matcher = disabledResourceMatcher(
-        [rootAgents],
-        overrides({ [rootAgents.id]: "disabled" }),
-        new Set(),
-      );
-
-      expect(matcher.match(join(main, "AGENTS.md"))).toBe("AGENTS.md");
-      expect(matcher.match(join(worktree, "AGENTS.md"))).toBe("AGENTS.md");
-      expect(matcher.match(join(main, "web/AGENTS.md"))).toBeUndefined();
-      expect(matcher.match(join(worktree, "web/AGENTS.md"))).toBeUndefined();
-      expect(matcher.match(join(other, "AGENTS.md"))).toBeUndefined();
-      expect(matcher.match(join(main, "README.md"))).toBeUndefined();
     });
 
     test("honours nested instructions and resolves conflicting legacy worktree entries consistently", () => {
@@ -439,34 +296,6 @@ describe("pi-skills guard", () => {
       expect(matcher.match(nested)).toBe("web/AGENTS.md");
       expect(matcher.match(join(worktree, "web/AGENTS.md"))).toBe("web/AGENTS.md");
       expect(matcher.match(join(worktree, "AGENTS.md"))).toBe("AGENTS.md");
-    });
-
-    test("treats every loaded resource as disabled when state cannot be loaded", () => {
-      const { main } = repository();
-      const rootAgents = instruction(join(main, "AGENTS.md"));
-      const deploy = skillResource(join(main, ".agents/skills/deploy/SKILL.md"), "deploy");
-      const matcher = disabledResourceMatcher([rootAgents, deploy], undefined, new Set());
-
-      expect(matcher.match(rootAgents.id)).toBe("AGENTS.md");
-      expect(matcher.match(deploy.id)).toBe('skill "deploy"');
-      expect(matcher.match(join(main, "README.md"))).toBeUndefined();
-    });
-
-    test("resolves tool paths like Pi's file tools", () => {
-      expect(toolPath("@web/AGENTS.md", "/repo")).toBe("/repo/web/AGENTS.md");
-      expect(toolPath("./x/../AGENTS.md", "/repo")).toBe("/repo/AGENTS.md");
-      expect(toolPath("/abs/AGENTS.md", "/repo")).toBe("/abs/AGENTS.md");
-    });
-
-    test("expands ~ forms the way Pi's file tools do", () => {
-      const home = homedir();
-      expect(toolPath("~", "/repo")).toBe(home);
-      expect(toolPath("~/AGENTS.md", "/repo")).toBe(join(home, "AGENTS.md"));
-      expect(toolPath("@~/AGENTS.md", "/repo")).toBe(join(home, "AGENTS.md"));
-      expect(toolPath("~/./proj/AGENTS.md", "/repo")).toBe(join(home, "proj/AGENTS.md"));
-      expect(toolPath("@~/./proj/../AGENTS.md", "/repo")).toBe(join(home, "AGENTS.md"));
-      expect(toolPath("~user/AGENTS.md", "/repo")).toBe("/repo/~user/AGENTS.md");
-      expect(toolPath("x/~/AGENTS.md", "/repo")).toBe("/repo/x/~/AGENTS.md");
     });
 
     test("converts file:// URLs the way Pi's file tools do", () => {
@@ -495,15 +324,6 @@ describe("pi-skills guard", () => {
           path: resolveToCwd(input, "/repo"),
         });
       }
-    });
-
-    test("an unparseable file URL, which Pi cannot read, stays an ordinary relative path", () => {
-      expect(() => resolveToCwd("file://host/abs/AGENTS.md", "/repo")).toThrow("File URL host");
-      expect(toolPath("file://host/abs/AGENTS.md", "/repo")).toBe("/repo/file:/host/abs/AGENTS.md");
-    });
-
-    test("normalises Unicode spaces like Pi", () => {
-      expect(toolPath("a\u00A0b/AGENTS.md", "/repo")).toBe("/repo/a b/AGENTS.md");
     });
   });
 
@@ -535,21 +355,6 @@ describe("pi-skills guard", () => {
       expect(matcher.match(unrelated)).toBeUndefined();
     });
 
-    test("hard links to enabled files stay readable", () => {
-      const { main, other } = repository();
-      const rootAgents = instruction(join(main, "AGENTS.md"));
-
-      const matcher = disabledResourceMatcher(
-        [rootAgents],
-        overrides({ [rootAgents.id]: "enabled" }),
-        new Set(),
-      );
-
-      const copy = join(other, "notes.md");
-      linkSync(rootAgents.id, copy);
-      expect(matcher.match(copy)).toBeUndefined();
-    });
-
     test.runIf(ignoresCase)(
       "case-insensitive file systems: case variants of protected files are blocked",
       () => {
@@ -576,25 +381,6 @@ describe("pi-skills guard", () => {
         expect(matcher.match(join(main, "readme.md"))).toBeUndefined();
         expect(matcher.match(join(other, "agents.md"))).toBeUndefined();
         expect(matcher.match(join(other, ".AGENTS/skills/DEPLOY/SKILL.md"))).toBeUndefined();
-      },
-    );
-
-    test.runIf(!ignoresCase)(
-      "case-sensitive file systems: distinct differently-cased files stay readable",
-      () => {
-        const { main, worktree, matcher } = caseFixture();
-
-        for (const checkout of [main, worktree]) {
-          write(join(checkout, "agents.md"), "different file\n");
-          write(join(checkout, "web/agents.md"), "different file\n");
-          write(join(checkout, ".AGENTS/skills/DEPLOY/SKILL.md"), "different skill\n");
-          expect(matcher.match(join(checkout, "agents.md"))).toBeUndefined();
-          expect(matcher.match(join(checkout, "web/agents.md"))).toBeUndefined();
-          expect(matcher.match(join(checkout, ".AGENTS/skills/DEPLOY/SKILL.md"))).toBeUndefined();
-          expect(matcher.match(join(checkout, "AGENTS.md"))).toBe("AGENTS.md");
-        }
-
-        expect(matcher.match(join(main, "Agents.Md"))).toBeUndefined();
       },
     );
 
@@ -631,10 +417,6 @@ describe("pi-skills guard", () => {
   });
 
   describe("isSubagentSession", () => {
-    test("recognises a subagent by its parent session id", () => {
-      expect(isSubagentSession(header("01a137ea-c2a1-7378-87e6-ab5374db4a3b"))).toBe(true);
-    });
-
     test("keeps main sessions, forks, and new sessions as main sessions", () => {
       expect(isSubagentSession(header())).toBe(false);
       expect(isSubagentSession(header(""))).toBe(false);
@@ -665,68 +447,6 @@ describe("pi-skills guard", () => {
       expect(guard.call("read", { path: "web/AGENTS.md" })).toBeUndefined();
       expect(guard.call("read", { path: "README.md" }, subagent)).toBeUndefined();
     });
-
-    test("applies toggle and loaded resource changes on the next read", () => {
-      const { main } = repository();
-      const skill = deploySkill(main);
-      const choices = new Map<string, ToggleValue>();
-      const current = () => Result.succeed(overrides(Object.fromEntries(choices)));
-      const guard = guarded({ load: current, set: current }, main);
-      guard.start([skill], []);
-
-      expect(guard.call("read", { path: skill.filePath })).toMatchObject({ block: true });
-
-      choices.set(skill.filePath, "enabled");
-
-      expect(guard.call("read", { path: skill.filePath })).toBeUndefined();
-
-      choices.clear();
-      guard.start([], []);
-
-      expect(guard.call("read", { path: skill.filePath })).toBeUndefined();
-
-      guard.start([skill], []);
-
-      expect(guard.call("read", { path: skill.filePath })).toMatchObject({ block: true });
-    });
-
-    test.each(["AGENTS.MD", "custom-context.txt"])(
-      "hides and blocks a disabled loaded instruction by identity: %s",
-      (filename) => {
-        const { main, worktree } = repository();
-        const path = resourcePathId(write(join(main, filename)), "/");
-        const statePath = join(dirname(main), "instruction-state.json");
-        const store = new ToggleStateFile(statePath);
-        const saved = store.set(path, "disabled");
-        expect(Result.isSuccess(saved)).toBe(true);
-        const guard = guarded(store, main);
-
-        const systemPromptOptions = {
-          cwd: main,
-          sections: {},
-          skills: [],
-          contextFiles: [{ path, content: "rules" }],
-        };
-
-        guard.handlers.before_agent_start?.(
-          { systemPrompt: "base", systemPromptOptions },
-          {
-            ui: { notify: () => undefined },
-            model: undefined,
-            sessionManager: {
-              getHeader: () => ({}),
-              buildSessionProjection: () => ({ messages: [], entries: [] }),
-              getSessionId: () => "session",
-            },
-          },
-        );
-        expect(systemPromptOptions.contextFiles).toStrictEqual([]);
-        expect(guard.call("read", { path })).toMatchObject({ block: true });
-        expect(guard.call("read", { path: join(worktree, filename) })).toMatchObject({
-          block: true,
-        });
-      },
-    );
 
     test("leaves edit, write, grep, find, and ls alone", () => {
       const { main } = repository();

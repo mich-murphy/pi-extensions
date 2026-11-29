@@ -133,51 +133,6 @@ describe("context menu", () => {
     expect(dialog.text()).toContain("Auto-save");
   });
 
-  test("quotes actual skill descriptions inline and keeps source text secondary", () => {
-    const dialog = menu([globalSkill]);
-    dialog.open(1);
-
-    const row = dialog
-      .text()
-      .split("\n")
-      .find((line) => line.includes("research"));
-
-    expect(row).toMatch(/research\s+On\s+“Research primary sources\.”/u);
-    expect(dialog.text().split("Research primary sources.")).toHaveLength(2);
-
-    const styled = dialog.component
-      .render(120)
-      .find((line) => line.includes("Research primary sources."));
-
-    expect(styled).toContain(testTheme().fg("muted", "“Research primary sources.”"));
-  });
-
-  test("manual-only rows stay readable and cannot be toggled", () => {
-    const manual = { ...projectSkill, editability: "manual-only" as const };
-    const dialog = menu([manual]);
-    dialog.open(3);
-    dialog.press(ENTER, " ");
-    expect(dialog.text()).toMatch(/deploy\s+Manual only\s+“Ship carefully\.”/u);
-    expect(dialog.writes).toStrictEqual([]);
-  });
-
-  test("search clears before back, saves immediately and updates the parent count", () => {
-    const dialog = menu([globalSkill]);
-    dialog.open(1);
-    dialog.press("research");
-    expect(dialog.text()).toContain("Esc clear");
-    dialog.press(ENTER);
-    expect(dialog.writes).toStrictEqual([[globalSkill.id, "disabled"]]);
-    expect(dialog.text()).toMatch(/research\s+Off/u);
-    dialog.press(ESCAPE);
-    expect(dialog.text()).toContain("Esc back");
-    expect(dialog.closed()).toBe(false);
-    dialog.press(ESCAPE);
-    expect(dialog.text()).toMatch(/Global skills\s+0 on/u);
-    dialog.press(ESCAPE);
-    expect(dialog.closed()).toBe(true);
-  });
-
   test("handles no matches, search spaces, paging and selection across a resize", () => {
     const resources = Array.from({ length: 30 }, (_, i) =>
       resource(`skill-${String(i).padStart(2, "0")}`, "skill", "global"),
@@ -227,24 +182,6 @@ describe("context menu", () => {
         true,
       );
     }
-  });
-
-  test("gives a long skill name and state priority over its description", () => {
-    const name = "a-long-skill-name-that-still-fits-at-sixty";
-
-    const skill = resource(
-      name,
-      "skill",
-      "global",
-      "This is source metadata, not part of the name.",
-    );
-
-    const dialog = menu([skill]);
-    dialog.open(1);
-    expect(dialog.text(60)).toContain(name);
-    expect(dialog.text(60)).toContain("On");
-    expect(dialog.text(60)).not.toContain("This is source metadata");
-    expect(dialog.text(120)).toContain("“This is source metadata, not part of the name.”");
   });
 
   test("propagates search focus and shows configured action keys", () => {

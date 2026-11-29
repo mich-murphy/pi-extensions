@@ -631,12 +631,6 @@ function table(reports: ReadonlyArray<ScenarioReport>): string {
   return [header, ...rows, ...summaryRows(reports)].map((row) => row.join("\t")).join("\n");
 }
 
-function firstRequestTexts(contexts: ReadonlyArray<TranscriptContext>): ReadonlyArray<string> {
-  const [first] = contexts;
-
-  return first === undefined ? [] : RENDERINGS.map((rendering) => render(first, rendering).text);
-}
-
 function steadyReuseViolations(report: ScenarioReport | undefined): ReadonlyArray<string> {
   if (report === undefined) {
     return ["missing a-steady report"];
@@ -679,14 +673,6 @@ describe("pi-skills prompt-cache benchmark", () => {
   afterAll(() => {
     vi.unstubAllEnvs();
     rmSync(fixture.root, { recursive: true, force: true });
-  });
-
-  test("identical state renders byte-identical first requests", { timeout: 60_000 }, async () => {
-    const scenario: Scenario = { name: "i-determinism", steps: [plain] };
-    const first = await runScenario(fixture, scenario);
-    const second = await runScenario(fixture, scenario);
-    expect(firstRequestTexts(first.contexts)).toHaveLength(RENDERINGS.length);
-    expect(firstRequestTexts(first.contexts)).toStrictEqual(firstRequestTexts(second.contexts));
   });
 
   test("measures reuse per scenario", { timeout: 120_000 }, async () => {

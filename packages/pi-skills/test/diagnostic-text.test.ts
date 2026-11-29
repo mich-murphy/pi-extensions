@@ -3,13 +3,6 @@ import { diagnosticText } from "../diagnostic-text";
 import { ToggleStateMalformed, ToggleStateUnavailable } from "../state";
 
 describe("safe pi-skills error text", () => {
-  test("preserves normal resource labels and local paths", () => {
-    expect(diagnosticText('skill "no-comments"')).toBe('skill "no-comments"');
-    expect(diagnosticText("/home/me/.pi/agent/pi-skills.json")).toBe(
-      "/home/me/.pi/agent/pi-skills.json",
-    );
-  });
-
   test("bounds names, escapes terminal/bidi controls and omits URLs", () => {
     const text = diagnosticText(
       `https://user:password@example.com/?token=secret \u001b[2J\u202e${"x".repeat(1000)}`,

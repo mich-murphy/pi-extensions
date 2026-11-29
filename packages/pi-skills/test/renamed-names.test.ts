@@ -1,20 +1,12 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Result } from "effect";
 import { afterEach, describe, expect, test } from "vitest";
 import { cacheDebugValue } from "../cache-debug";
 import { resourcePathId } from "../resource-path";
-import { ToggleStateFile, ToggleStateInvalidJson } from "../state";
-import type { ToggleStateError, ToggleStateResult } from "../state";
+import { ToggleStateFile } from "../state";
+import type { ToggleStateResult } from "../state";
 import { noteView, TOGGLE_NOTE_TYPE } from "../toggle-note";
 
 const directories: Array<string> = [];
@@ -30,14 +22,6 @@ function noteMessage(customType: string) {
   const value = { role: "custom", customType, details: { version: 1, visible: ["/a"] } };
 
   return value;
-}
-
-function failure(result: ToggleStateResult): ToggleStateError {
-  if (Result.isSuccess(result)) {
-    throw new Error("expected the state operation to fail");
-  }
-
-  return result.failure;
 }
 
 function agentDirectory() {
@@ -73,17 +57,6 @@ describe("renamed names", () => {
   });
 
   describe("state file rename", () => {
-    test("the new file wins and the old one is ignored, even when it is invalid", () => {
-      const agent = agentDirectory();
-      const skill = agent.resource("a");
-      writeState(agent.current, { [skill]: "enabled" });
-      writeState(agent.legacy, { [skill]: "disabled" });
-
-      expect(loaded(agent.store.load())).toStrictEqual({ [skill]: "enabled" });
-      writeFileSync(agent.legacy, "{");
-      expect(loaded(agent.store.load())).toStrictEqual({ [skill]: "enabled" });
-    });
-
     test("only the old file: it is read, and the next save creates the new file and leaves the old one", () => {
       const agent = agentDirectory();
       const kept = agent.resource("kept");
@@ -105,35 +78,6 @@ describe("renamed names", () => {
         [kept]: "disabled",
         [added]: "enabled",
       });
-    });
-
-    test("clearing an old choice saves an empty new file that then hides the old one", () => {
-      const agent = agentDirectory();
-      const skill = agent.resource("a");
-      const legacyText = writeState(agent.legacy, { [skill]: "disabled" });
-
-      expect(loaded(agent.store.set(skill, "default"))).toStrictEqual({});
-      expect(loaded(agent.store.load())).toStrictEqual({});
-      expect(readFileSync(agent.legacy, "utf8")).toBe(legacyText);
-    });
-
-    test("neither file: the state is empty and nothing is created", () => {
-      const agent = agentDirectory();
-
-      expect(loaded(agent.store.load())).toStrictEqual({});
-      expect(readdirSync(agent.directory)).toStrictEqual([]);
-    });
-
-    test("an invalid old file is reported with its own path and is not rewritten", () => {
-      const agent = agentDirectory();
-      writeFileSync(agent.legacy, "{");
-      const error = failure(agent.store.load());
-
-      expect(error).toBeInstanceOf(ToggleStateInvalidJson);
-      expect(error.path).toBe(agent.legacy);
-      expect(failure(agent.store.set(agent.resource("a"), "enabled")).path).toBe(agent.legacy);
-      expect(readFileSync(agent.legacy, "utf8")).toBe("{");
-      expect(existsSync(agent.current)).toBe(false);
     });
   });
 

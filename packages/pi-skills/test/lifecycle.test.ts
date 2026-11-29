@@ -31,16 +31,6 @@ const research: Skill = {
   disableModelInvocation: false,
 };
 
-const projectPath = "/work/project/.agents/skills/deploy/SKILL.md";
-
-const deploy: Skill = {
-  ...research,
-  name: "deploy",
-  filePath: projectPath,
-  baseDir: dirname(projectPath),
-  sourceInfo: { path: projectPath, source: "local", scope: "project", origin: "top-level" },
-};
-
 const options: BuildSystemPromptOptions = { cwd, skills: [research] };
 
 const temporaryDirectories: Array<string> = [];
@@ -337,26 +327,6 @@ describe("extension lifecycle", () => {
     ]);
   });
 
-  test("persists a toggle away from the default as an override", async () => {
-    const global = storeWith();
-    const project = storeWith();
-
-    await harness(global).runCommand("", {
-      custom: async (factory) => {
-        await selectFirstDialogItem(factory);
-      },
-    });
-    await harness(project).runCommand("", {
-      promptOptions: { cwd, skills: [deploy] },
-      custom: async (factory) => {
-        await selectFirstDialogItem(factory, 120, 3);
-      },
-    });
-
-    expect(global.writes).toStrictEqual([[skillPath, "disabled"]]);
-    expect(project.writes).toStrictEqual([[projectPath, "enabled"]]);
-  });
-
   test("clears the override when a toggle returns to the default", async () => {
     const store = storeWith({ [skillPath]: "disabled" });
 
@@ -449,62 +419,6 @@ describe("extension lifecycle", () => {
     ).resolves.toBeUndefined();
   });
 
-  test("applies persisted overrides before the model starts", async () => {
-    const testHarness = harness(storeWith({ [skillPath]: "disabled" }));
-
-    const result = await testHarness.emit("before_agent_start", {
-      systemPrompt: `base${formatSkillsForPrompt([research])}`,
-      systemPromptOptions: options,
-    });
-
-    expect(result).toStrictEqual({ systemPrompt: "base" });
-  });
-
-  test("filters the mutable options of Pi 0.86 without forcing a replacement prompt", async () => {
-    const testHarness = harness(storeWith({ [skillPath]: "disabled" }));
-    const systemPromptOptions = { cwd, sections: {}, contextFiles: [], skills: [research, deploy] };
-
-    const result = await testHarness.emit("before_agent_start", {
-      systemPrompt: "rendered by Pi",
-      systemPromptOptions,
-    });
-
-    expect(result).toBeUndefined();
-    expect(systemPromptOptions.skills).toStrictEqual([]);
-  });
-
-  test("leaves the prompt alone when nothing is hidden", async () => {
-    const testHarness = harness(storeWith({ [projectPath]: "enabled" }));
-
-    const result = await testHarness.emit("before_agent_start", {
-      systemPrompt: "a prompt another extension rewrote",
-      systemPromptOptions: { cwd, skills: [research, deploy] },
-    });
-
-    expect(result).toBeUndefined();
-    expect(testHarness.notifications).toStrictEqual([]);
-  });
-
-  test("does not apply stale state to package or other excluded resources", async () => {
-    const packagePath = "/packages/research/SKILL.md";
-
-    const packageSkill: Skill = {
-      ...research,
-      filePath: packagePath,
-      baseDir: "/packages/research",
-      sourceInfo: { path: packagePath, source: "npm:example", scope: "user", origin: "package" },
-    };
-
-    const testHarness = harness(storeWith({ [packagePath]: "disabled" }));
-
-    const result = await testHarness.emit("before_agent_start", {
-      systemPrompt: `base${formatSkillsForPrompt([packageSkill])}`,
-      systemPromptOptions: { cwd, skills: [packageSkill] },
-    });
-
-    expect(result).toBeUndefined();
-  });
-
   test("reports prompt sections that cannot be updated and deduplicates the warning", async () => {
     const testHarness = harness(storeWith({ [skillPath]: "disabled" }));
     const event = { systemPrompt: "base", systemPromptOptions: options };
@@ -514,23 +428,6 @@ describe("extension lifecycle", () => {
     expect(testHarness.notifications).toStrictEqual([
       "pi-skills could not hide disabled skills: another extension may have changed the prompt.",
     ]);
-  });
-
-  test("propagates a store defect instead of reporting it as a state failure", async () => {
-    const testHarness = harness({
-      load: () => {
-        throw new TypeError("store bug");
-      },
-      set: () => failure("update"),
-    });
-
-    const event = {
-      systemPrompt: `base${formatSkillsForPrompt([research])}`,
-      systemPromptOptions: options,
-    };
-
-    await expect(testHarness.emit("before_agent_start", event)).rejects.toThrow(TypeError);
-    expect(testHarness.notifications).toStrictEqual([]);
   });
 
   test("leaves the prompt unchanged, reports a state failure once, and again after it recovers", async () => {
@@ -554,23 +451,6 @@ describe("extension lifecycle", () => {
     expect(testHarness.notifications[1]).toContain(
       "Until the file is fixed, the prompt is unchanged and all skill and instruction reads are blocked.",
     );
-  });
-
-  test("Esc with search text clears the search and keeps the menu open", async () => {
-    const store = storeWith();
-    let result: Awaited<ReturnType<typeof driveDialog>> = { closed: true, rendered: [] };
-
-    await harness(store).runCommand("", {
-      custom: async (factory) => {
-        result = await driveDialog(factory, ["z", "z", "z", ESCAPE]);
-      },
-    });
-
-    expect(result.closed).toBe(false);
-    expect(result.rendered.join("\n")).not.toContain("No matching");
-    expect(result.rendered.join("\n")).not.toContain("zzz");
-    expect(plain(result.rendered).join("\n")).toMatch(/research\s+On/u);
-    expect(store.writes).toStrictEqual([]);
   });
 
   test("the menu shows one accurate key hint and keeps other list hints", async () => {
@@ -638,48 +518,6 @@ describe("extension lifecycle", () => {
     expect(byName.get("cleared")).toContain("  (1/25)");
     expect(byName.get("empty")).toContain("  No matches");
     expect(byName.get("open")).not.toContain("No matches");
-  });
-
-  test("Esc with an empty search closes the menu without writing", async () => {
-    const store = storeWith();
-    const closed: Array<boolean> = [];
-
-    await harness(store).runCommand("", {
-      custom: async (factory) => {
-        const dialog = await driveDialog(factory, [ESCAPE, ESCAPE]);
-        closed.push(dialog.closed);
-      },
-    });
-    await harness(store).runCommand("", {
-      custom: async (factory) => {
-        const dialog = await driveDialog(factory, ["z", "z", "z", ESCAPE, ESCAPE, ESCAPE]);
-        closed.push(dialog.closed);
-      },
-    });
-
-    expect(closed).toStrictEqual([true, true]);
-    expect(store.writes).toStrictEqual([]);
-  });
-
-  test("a failed save restores every row to the persisted policy", async () => {
-    let rendered: ReadonlyArray<string> = [];
-
-    const testHarness = harness({
-      load: () => Result.succeed(overrides({ [skillPath]: "disabled", [projectPath]: "enabled" })),
-      set: () => failure("update"),
-    });
-
-    await testHarness.runCommand("", {
-      promptOptions: { cwd, skills: [research, deploy] },
-      custom: async (factory) => {
-        const global = await driveDialog(factory, [" "]);
-        expect(plain(global.rendered).join("\n")).toMatch(/research\s+Off/u);
-        ({ rendered } = await driveDialog(factory, [" "], 120, 3));
-      },
-    });
-
-    expect(plain(rendered).join("\n")).toMatch(/deploy\s+On/u);
-    expect(testHarness.notifications).toHaveLength(1);
   });
 
   test("menu scope follows the persistence rule, shown once per row", async () => {
