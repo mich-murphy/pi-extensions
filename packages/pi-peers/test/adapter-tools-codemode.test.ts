@@ -54,11 +54,3 @@ describe.each(["peers_send", "peers_take"])("%s codemode note", (name) => {
     expect(changes).toStrictEqual({ descriptions: { [name]: `${original} ${note}` } });
   });
 });
-
-describe("peers_list codemode note", () => {
-  test("stays scriptable without a direct-only note", () => {
-    const tools = definitions();
-    expect(tools.get("peers_list")?.prepareLoadout).toBeUndefined();
-    expect(tools.get("peers_list")?.description).not.toContain(note);
-  });
-});

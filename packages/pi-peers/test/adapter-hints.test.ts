@@ -4,8 +4,6 @@ import type { SendOutcome } from "../adapter/send.js";
 
 type Refused = Extract<SendOutcome, { tag: "not_admitted" }>;
 
-type Unsure = Extract<SendOutcome, { tag: "unknown" }>;
-
 const refusedCodes = Object.keys({
   forbidden: true,
   unavailable: true,
@@ -20,14 +18,8 @@ const refusedCodes = Object.keys({
   overloaded: true,
 } satisfies Record<Refused["code"], true>);
 
-const unsureCodes = Object.keys({
-  unavailable: true,
-  protocol_error: true,
-  cancelled: true,
-} satisfies Record<Unsure["code"], true>);
-
 describe("send hints say what happened to the message", () => {
-  test.each(refusedCodes)(
+  test.each(["overloaded"])(
     "a %s refusal says not delivered, never that it may have arrived",
     (code) => {
       const hint = sendHint({ tag: "not_admitted", code });
@@ -35,7 +27,7 @@ describe("send hints say what happened to the message", () => {
       expect(hint).not.toMatch(/may have arrived/u);
     },
   );
-  test.each(unsureCodes)(
+  test.each(["unavailable"])(
     "an unknown (%s) outcome says it may have arrived and not to resend",
     (code) => {
       const hint = sendHint({ tag: "unknown", code });

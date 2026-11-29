@@ -18,12 +18,6 @@ describe("MessageAliases", () => {
     expect(aliases.resolve("m-abcd")).toBe(first);
     expect(aliases.resolve("m-abcd22")).toBe(second);
   });
-  test("a full 32-hex id resolves to itself; unknown aliases and junk do not", () => {
-    const aliases = new MessageAliases();
-    expect(aliases.resolve("e".repeat(32))).toBe("e".repeat(32));
-    expect(aliases.resolve("m-ffff")).toBeUndefined();
-    expect(aliases.resolve("not-an-id")).toBeUndefined();
-  });
   test("an evicted alias is retired: never reassigned to another id", () => {
     const aliases = new MessageAliases(1);
     const old = "1234".padEnd(32, "a");

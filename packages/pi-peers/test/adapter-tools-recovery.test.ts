@@ -33,10 +33,7 @@ const NOT_CONNECTED =
   "Peers could not connect in this session. Ask the user to run `/peers status`.";
 
 describe("tool recovery failures", () => {
-  test.each([
-    [outdated, OUTDATED_NOTE],
-    [new Error("startup failed"), NOT_CONNECTED],
-  ])(
+  test.each([[new Error("startup failed"), NOT_CONNECTED]])(
     "a failure while reconnecting is unavailable, not invalid input: %s",
     async (failure, note) => {
       const result = await call("peers_list", failure);

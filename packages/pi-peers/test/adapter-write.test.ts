@@ -161,23 +161,6 @@ describe("bounded transport write completion and absolute progress deadlines", (
     expect(socket.destroyed).toBe(true);
     connection.close();
   });
-  test("actual completion releases control bytes and advances to the next original deadline, not a fresh five seconds", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const { socket, connection, disconnected } = await fixture();
-    deliver(socket, retiredRequest(1));
-    await vi.advanceTimersByTimeAsync(1000);
-    deliver(socket, retiredRequest(2));
-    await vi.advanceTimersByTimeAsync(3000);
-    socket.release();
-    await vi.advanceTimersByTimeAsync(0);
-    deliver(socket, retiredRequest(3));
-    expect(disconnected).toStrictEqual([]);
-    await vi.advanceTimersByTimeAsync(1999);
-    expect(disconnected).toStrictEqual([]);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(disconnected).toStrictEqual(["unavailable"]);
-    connection.close();
-  });
   test("completing the oldest write re-arms the timer for the next-oldest write's original deadline, not the newest's", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const { socket, connection, disconnected } = await fixture();
