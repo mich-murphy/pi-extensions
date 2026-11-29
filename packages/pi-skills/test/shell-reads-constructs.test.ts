@@ -25,6 +25,18 @@ describe("brace expansion", () => {
     assert.deepEqual(reads("cat {a..a}"), paths("a"));
   });
 
+  test("nested alternatives", () => {
+    assert.deepEqual(reads("cat {a,{b,c}}"), paths("a", "b", "c"));
+    assert.deepEqual(reads("cat {a{b,c}}"), paths("{ab}", "{ac}"));
+    assert.deepEqual(reads("cat {x{a,b}"), paths("{xa", "{xb"));
+    assert.deepEqual(reads("cat {a}b{c,d}"), paths("{a}bc", "{a}bd"));
+  });
+
+  test("a step of zero or below is a step of one", () => {
+    assert.deepEqual(reads("cat {1..3..0}"), paths("1", "2", "3"));
+    assert.deepEqual(reads("cat {1..3..-1}"), paths("1", "2", "3"));
+  });
+
   test("zero padding", () => {
     assert.deepEqual(reads("cat {01..03}"), paths("01", "02", "03"));
     assert.deepEqual(reads("cat {1..03}"), paths("01", "02", "03"));

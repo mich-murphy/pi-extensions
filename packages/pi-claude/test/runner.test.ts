@@ -532,34 +532,44 @@ function throwUsageObserver(): void {
   throw new Error("private observer failure");
 }
 
+async function rejectUsageObserver(): Promise<void> {
+  throw new Error("private observer rejection");
+}
+
 describe("usage limit observation", () => {
-  test("isolates an observer that throws and still closes the query", async () => {
-    let closed = false;
-    let signal: AbortSignal | undefined;
+  test.each([
+    ["throws", throwUsageObserver],
+    ["rejects", rejectUsageObserver],
+  ] as const)(
+    "isolates an observer that %s and still closes the query",
+    async (_name, usageLimitObserver) => {
+      let closed = false;
+      let signal: AbortSignal | undefined;
 
-    const events = await runTurn(
-      (params) => {
-        signal = params.options?.abortController?.signal;
+      const events = await runTurn(
+        (params) => {
+          signal = params.options?.abortController?.signal;
 
-        return (async function* () {
-          try {
-            yield rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 });
-            yield usageLimitResult;
-            throw new Error("must not read after result");
-          } finally {
-            closed = true;
-          }
-        })();
-      },
-      requestFixture(),
-      { usageLimitObserver: throwUsageObserver },
-    );
+          return (async function* () {
+            try {
+              yield rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 });
+              yield usageLimitResult;
+              throw new Error("must not read after result");
+            } finally {
+              closed = true;
+            }
+          })();
+        },
+        requestFixture(),
+        { usageLimitObserver },
+      );
 
-    expectResultFailure(failureOf(events), { category: "usage-limit" });
-    expect(events.filter((event) => event.type === "failed")).toHaveLength(1);
-    expect(closed).toBe(true);
-    expect(signal?.aborted).toBe(true);
-  });
+      expectResultFailure(failureOf(events), { category: "usage-limit" });
+      expect(events.filter((event) => event.type === "failed")).toHaveLength(1);
+      expect(closed).toBe(true);
+      expect(signal?.aborted).toBe(true);
+    },
+  );
 
   test.each([["a malformed event", [{ type: "rate_limit_event", rate_limit_info: "full" }]]])(
     "reports nothing for %s",

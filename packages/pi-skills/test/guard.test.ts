@@ -355,6 +355,21 @@ describe("pi-skills guard", () => {
       expect(matcher.match(unrelated)).toBeUndefined();
     });
 
+    test("hard links to enabled files stay readable", () => {
+      const { main, other } = repository();
+      const rootAgents = instruction(join(main, "AGENTS.md"));
+
+      const matcher = disabledResourceMatcher(
+        [rootAgents],
+        overrides({ [rootAgents.id]: "enabled" }),
+        new Set(),
+      );
+
+      const copy = join(other, "notes.md");
+      linkSync(rootAgents.id, copy);
+      expect(matcher.match(copy)).toBeUndefined();
+    });
+
     test.runIf(ignoresCase)(
       "case-insensitive file systems: case variants of protected files are blocked",
       () => {

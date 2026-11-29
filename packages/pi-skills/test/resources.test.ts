@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { BuildSystemPromptOptions, Skill } from "@earendil-works/pi-coding-agent";
 import { assert, describe, expect, test } from "vitest";
+import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
 import { defaultToggleValue, ResourcePolicy, toggleResources } from "../resources";
 
@@ -120,6 +121,21 @@ describe("toggleResources", () => {
     };
 
     expect(toggleResourcesFromPrompt(options)).toStrictEqual([]);
+  });
+
+  test("deduplicates repeated discovery paths", () => {
+    const path = join(getAgentDir(), "AGENTS.md");
+
+    const resources = toggleResourcesFromPrompt({
+      cwd: "/work/project",
+      contextFiles: [
+        { path, content: "first" },
+        { path, content: "duplicate" },
+      ],
+    });
+
+    expect(resources).toHaveLength(1);
+    expect(resources[0]?.id).toBe(resourcePathId(path, "/work/project"));
   });
 
   test("hides project skills by default and lets an override win either way", () => {

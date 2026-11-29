@@ -345,6 +345,7 @@ describe("stable transcript caching", () => {
 
 describe("printed tool call heuristic", () => {
   test.each([
+    '{"content":[{},42,"ignored",{"type":"toolCall","name":"read"}]}',
     'Sure:\n{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{}}]}',
   ])("flags %j", (text) => {
     expect(endsWithPrintedToolCall(text)).toBe(true);
