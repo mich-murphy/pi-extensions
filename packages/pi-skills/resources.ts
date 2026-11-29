@@ -208,8 +208,7 @@ function skillOrigin({
     }
 
     default: {
-      const _exhaustive: never = sourceInfo.scope;
-      void _exhaustive;
+      sourceInfo.scope satisfies never;
 
       return undefined;
     }
