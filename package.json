@@ -78,7 +78,7 @@
     "@anthropic-ai/claude-agent-sdk-win32-x64": "file:./packages/pi-claude/vendor/no-bundled-claude",
     "katex": "0.19.1",
     "smol-toml": "1.9.1",
-    "undici": "8.12.3"
+    "undici": "8.13.1"
   },
   "engines": {
     "node": "^22.18.0 || >=24.0.0"
