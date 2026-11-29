@@ -126,11 +126,11 @@ export function fakePi(
     { name: "read", sourceInfo: { path: "builtin:read", source: "builtin" } },
     { name: "bash", sourceInfo: { path: "builtin:bash", source: "builtin" } },
     {
-      name: "webfetch",
-      sourceInfo: { path: `${packagesDir}/pi-web/index.ts`, source: "local" },
+      name: "pi_claude_sdk_validation_error",
+      sourceInfo: { path: `${packagesDir}/pi-claude/index.ts`, source: "local" },
       annotations: { readOnlyHint: true },
     },
-    { name: "outside", sourceInfo: { path: "/elsewhere/pi-web/index.ts", source: "local" } },
+    { name: "outside", sourceInfo: { path: "/elsewhere/pi-claude/index.ts", source: "local" } },
   ];
 
   const slashCommands = [

@@ -145,7 +145,7 @@ describe("ledger", () => {
       ["unattributed", "the search tool/tool_error", 0],
       ["pi-claude", "read: other", 0],
       ["pi-claude", "read: ENOENT", 0],
-      ["pi-web", "webfetch: Request failed (<n> Not Found).", 1],
+      ["pi-external-web", "webfetch: Request failed (<n> Not Found).", 1],
     ]);
   });
 

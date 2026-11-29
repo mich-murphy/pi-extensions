@@ -45,7 +45,7 @@ describe("harness feedback extension", () => {
     registerFeedback(pi.pi, {
       ledger,
       packagesDir: PACKAGES,
-      ownPackages: ["pi-claude", "pi-web", "pi-feedback", "pi-skills"],
+      ownPackages: ["pi-claude", "pi-feedback", "pi-skills"],
       agentDir: "/home/u/.pi/agent",
       home: "/home/u",
       piVersion: "1.6.0",
@@ -99,8 +99,8 @@ describe("harness feedback extension", () => {
   });
 
   test.each([
-    ["an extension package named first", "pi-web: webfetch rescue", "pi-web"],
-    ["a tool one of our extensions registered", "webfetch", "pi-web"],
+    ["an extension package named first", "pi-skills: saved toggles", "pi-skills"],
+    ["a tool one of our extensions registered", "pi_claude_sdk_validation_error", "pi-claude"],
     ["a Pi built-in tool", "read", "unattributed"],
     ["a tool from outside this repository", "outside", "unattributed"],
     ["an instruction file", "AGENTS.md", "unattributed"],
@@ -139,13 +139,22 @@ describe("harness feedback extension", () => {
   });
 
   test("records failed tool calls as signals and skips successes", async () => {
-    await pi.end("webfetch", true, "Request failed (404 Not Found).");
+    await pi.end(
+      "pi_claude_sdk_validation_error",
+      true,
+      "The SDK tried to call an undeclared tool.",
+    );
     await pi.end("read", true, "ENOENT: no such file '/tmp/a/b.png'");
     await pi.end("read", false, "fine");
     await pi.end(FEEDBACK_TOOL, true, "Could not record");
     const { events } = await readLedger(ledger);
     expect(events).toMatchObject([
-      { type: "signal", tool: "webfetch", owner: "pi-web", piVersion: "1.6.0" },
+      {
+        type: "signal",
+        tool: "pi_claude_sdk_validation_error",
+        owner: "pi-claude",
+        piVersion: "1.6.0",
+      },
       {
         type: "signal",
         tool: "read",

@@ -55,7 +55,6 @@
     "@effect/vitest": "4.1.7",
     "@hegeldev/hegel": "0.6.2",
     "@types/node": "26.6.11",
-    "@types/turndown": "5.0.6",
     "@vitest/coverage-v8": "5.1.2",
     "fallow": "3.49.0",
     "fallow-type-aware": "3.49.0",
@@ -97,7 +96,6 @@
       "./packages/pi-skills/index.ts",
       "./packages/pi-vim/index.ts",
       "./packages/pi-scrollback/index.ts",
-      "./packages/pi-web/index.ts",
       "./packages/pi-peers/index.ts",
       "./packages/pi-feedback/index.ts"
     ]
