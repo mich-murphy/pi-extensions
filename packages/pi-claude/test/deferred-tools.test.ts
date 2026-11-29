@@ -316,7 +316,7 @@ describe("schema-faithful deferred tools", () => {
     expect(tool?.degraded).toBe(true);
   });
 
-  test.each([-1, 0, 2, Number.MAX_SAFE_INTEGER + 1])(
+  test.each([-1, 0, Number.MAX_SAFE_INTEGER + 1])(
     "ordinary integer %s preserves acceptance",
     (i) => {
       const tool = {

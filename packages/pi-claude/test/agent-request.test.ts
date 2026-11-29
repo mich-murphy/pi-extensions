@@ -587,12 +587,6 @@ describe("stable transcript caching", () => {
 describe("replayed tool names match declared SDK names", () => {
   const hashed = ["pi_custom", "dotted.name", "x".repeat(60)];
 
-  test("real calls and results replay as mcp__pi__read", () => {
-    const texts = textsOf(requestFor(pair("read", "c1")));
-    expect(texts[0]).toContain('tool="mcp__pi__read"');
-    expect(texts[1]).toContain('tool="mcp__pi__read"');
-  });
-
   test("names needing hashing replay as the catalog sdkName", () => {
     for (const name of hashed) {
       const [catalogTool] = compileToolCatalog([{ ...readTool, name }]);

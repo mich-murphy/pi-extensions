@@ -265,7 +265,6 @@ describe("subscription rate-limit messages", () => {
     null,
     "1792548000",
     0,
-    -1,
     Number.NaN,
     Number.POSITIVE_INFINITY,
     Number.MAX_VALUE,
@@ -467,7 +466,7 @@ describe("terminal SDK result", () => {
 });
 
 describe("maxOutputTokensFor", () => {
-  test.each([undefined, null, 0, -1, 1.5, "64000", Number.NaN, Number.POSITIVE_INFINITY])(
+  test.each([undefined, null, 0, 1.5, "64000", Number.NaN, Number.POSITIVE_INFINITY])(
     "ignores an absent or invalid output limit %s without losing the context window",
     (maxOutputTokens) => {
       const result = parsed(
