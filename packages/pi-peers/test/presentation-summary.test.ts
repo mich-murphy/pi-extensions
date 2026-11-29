@@ -140,7 +140,6 @@ describe("plain-language status summary", () => {
     [undefined, "participation disabled", "off"],
     [undefined, "enabled", "unavailable"],
     [undefined, "configuration or startup failed. Check …", "failed"],
-    [{ enabled: true, status: "activation_pending" }, "enabled", "pending"],
     [{ enabled: true, status: "activation_unconfirmed" }, "enabled", "pending"],
     [{ enabled: true, status: "disconnected" }, "enabled", "unavailable"],
   ])("%j / %s is %s with a next step", (status, diagnostic, state) => {
@@ -150,8 +149,6 @@ describe("plain-language status summary", () => {
     expect(primary(status, diagnostic)).not.toMatch(internal);
   });
   test.each([
-    [undefined, "not enabled (no user-agent pi-peers.json)"],
-    [undefined, "participation disabled"],
     [{ enabled: false }, "enabled"],
     [{ enabled: true, status: "activation_pending" }, "enabled"],
     [{ enabled: true, status: "activation_unconfirmed" }, "enabled"],

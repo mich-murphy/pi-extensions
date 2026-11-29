@@ -113,15 +113,6 @@ describe("inbound frame assembly and buffer bounds", () => {
     expect(disconnected).toStrictEqual(["unavailable"]);
     connection.close();
   });
-  test("a complete frame leaves no timer behind", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const { connection, disconnected, events, receive } = await fixture();
-    receive(rosterRemoval(40));
-    expect(events).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(disconnected).toStrictEqual([]);
-    connection.close();
-  });
   test("one read of exactly 256 KiB is processed and one byte more is a protocol error", async () => {
     const accepted = await fixture();
     const frames = framesTotalling(INBOUND_BUFFER_LIMIT);

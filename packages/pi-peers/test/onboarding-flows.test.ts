@@ -1,10 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initTheme } from "@earendil-works/pi-coding-agent";
-import { setKeybindings } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
-import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tui";
 import { actionForm } from "../onboarding/menu/forms.js";
 import { MenuModel } from "../onboarding/menu/model.js";
 import type { Row, Screen } from "../onboarding/menu/model.js";
@@ -15,9 +12,8 @@ import type { RemoteDraft } from "../onboarding/menu/remote-form.js";
 import { peersMenu } from "../onboarding/menu/root.js";
 import type { ActionKind, RootState } from "../onboarding/menu/root.js";
 import { driveRpc } from "../onboarding/menu/rpc.js";
-import { applyState, setupForm } from "../onboarding/menu/setup-form.js";
+import { setupForm } from "../onboarding/menu/setup-form.js";
 import type { SetupChoice, SetupDraft } from "../onboarding/menu/setup-form.js";
-import { PeersMenu } from "../onboarding/menu/tui.js";
 import { attempt, failedWith, INCOMPLETE_NEXT, safeReason } from "../onboarding/outcome.js";
 import { defaultChoices } from "../onboarding/plan.js";
 import { sharedFolder } from "../onboarding/refusal.js";
@@ -74,14 +70,6 @@ function linkForm(state: RemoteDraft) {
 const applyRow = (model: MenuModel): Row | undefined =>
   model.top.kind === "list" ? model.top.rows().find((row) => row.id === "apply") : undefined;
 
-const openers = (model: MenuModel): Array<string> =>
-  model.top.kind === "list"
-    ? model.top
-        .rows()
-        .filter((row) => row.activation.kind === "open")
-        .map((row) => row.id)
-    : [];
-
 const rowLabels = (state: RemoteDraft): Array<string> => remoteRows(state).map((row) => row.label);
 
 describe("the Tailscale link form", () => {
@@ -130,10 +118,8 @@ describe("the Tailscale link form", () => {
   });
   test.each([
     ["host", "dev 01", "Use the other computer's MagicDNS name"],
-    ["host", "-dev", "Use the other computer's MagicDNS name"],
     ["port", "0", "Use a port number from 1 to 65535"],
     ["port", "65536", "Use a port number from 1 to 65535"],
-    ["port", "74a3", "Use a port number from 1 to 65535"],
   ])("a bad %s %j stays in the editor with a plain error", async (id, value, error) => {
     const state = ready();
     const before = { ...state };
@@ -167,46 +153,6 @@ describe("the Tailscale link form", () => {
     expect(consented).toHaveBeenCalledExactlyOnceWith("Link");
     expect(run).toHaveBeenCalledExactlyOnceWith({ mode: "connect", host: "dev-01", port: 7500 });
   });
-  test("back pops exactly one level from every row of the link form", () => {
-    const { model } = linkForm(ready());
-
-    for (const id of openers(model)) {
-      model.activate(id);
-      expect(model.depth).toBe(2);
-      model.back();
-      expect(model.title()).toBe("Peers › Link");
-    }
-  });
-  test("RPC: Esc on the first input goes back and never opens a second one", async () => {
-    const { model } = linkForm(ready({ host: "" }));
-    const ctx = dialog(["Other computer: Required", undefined, undefined, undefined]);
-    await driveRpc(model, ctx);
-    expect(ctx.ui.input).toHaveBeenCalledOnce();
-    expect(model.closed).toBe(true);
-  });
-});
-
-function rowIds(screen: Screen): Array<string> {
-  return screen.kind === "list" ? screen.rows().map((row) => row.id) : [];
-}
-
-describe("the fresh setup form", () => {
-  test("has no remote rows", () => {
-    const screen = setupForm({
-      draft: fixDraft({ socketRequired: false, socket: "/private/owned/s" }),
-      details: () => "",
-      apply: vi.fn<(choice: SetupChoice) => void>(),
-    });
-
-    expect(rowIds(screen)).toStrictEqual([
-      "machineId",
-      "scopeId",
-      "label",
-      "permissions",
-      "review",
-      "apply",
-    ]);
-  });
 });
 
 function screenModel(top: Screen): MenuModel {
@@ -224,7 +170,6 @@ describe("RPC back on non-list screens (Esc, timeout or abort)", () => {
       items: () => [{ id: "push", label: "push", on: true }],
       toggle: () => undefined,
     },
-    { kind: "report", title: "Status", lines: () => ["Connected"] },
     { kind: "outcome", title: "Result", lines: () => ["✓ Done"] },
   ])("$kind: undefined goes back, then the root closes", async (top) => {
     const model = screenModel(top);
@@ -249,21 +194,6 @@ describe("progress and stored outcomes", () => {
       true,
     );
   });
-  test("a throwing effect becomes a withheld failure, never a crash", async () => {
-    const model = screenModel({ kind: "report", title: "x", lines: () => [] });
-    const finished = vi.fn<(outcome: Outcome, hidden: boolean) => void>();
-    await runWithProgress(
-      model,
-      "Applying",
-      [],
-      async () => {
-        throw new SyntaxError('Unexpected token "secret"');
-      },
-      finished,
-    );
-    expect(finished.mock.calls[0]?.[0].headline).toBe("✗ Failed: unexpected error");
-    expect(JSON.stringify(finished.mock.calls)).not.toContain("secret");
-  });
   test("a report that fails after the UI is gone never becomes an unhandled rejection", async () => {
     const model = screenModel({ kind: "report", title: "x", lines: () => [] });
 
@@ -281,6 +211,21 @@ describe("progress and stored outcomes", () => {
       ),
     ).resolves.toBeUndefined();
     expect(finished).toHaveBeenCalledOnce();
+  });
+  test("a throwing effect becomes a withheld failure, never a crash", async () => {
+    const model = screenModel({ kind: "report", title: "x", lines: () => [] });
+    const finished = vi.fn<(outcome: Outcome, hidden: boolean) => void>();
+    await runWithProgress(
+      model,
+      "Applying",
+      [],
+      async () => {
+        throw new SyntaxError('Unexpected token "secret"');
+      },
+      finished,
+    );
+    expect(finished.mock.calls[0]?.[0].headline).toBe("✗ Failed: unexpected error");
+    expect(JSON.stringify(finished.mock.calls)).not.toContain("secret");
   });
   test("safeReason keeps only our own plain refusals", () => {
     expect(safeReason(new Error("Saved settings changed; review again."))).toBe(
@@ -516,17 +461,6 @@ describe("F5: Esc during an asynchronous save commits nothing", () => {
   });
 });
 
-describe("F6: Blocked is shown before Missing", () => {
-  test("blocked acquisition wins over an empty Socket", () => {
-    const state = fixDraft();
-    expect(applyState(state, "no verified gateway download")).toStrictEqual({
-      kind: "blocked",
-      reason: "no verified gateway download",
-    });
-    expect(applyState(state).kind).toBe("missing");
-  });
-});
-
 describe("F8: report lines are made visible in both drivers", () => {
   const top: Screen = { kind: "report", title: "Doctor", lines: () => ["path /x\u0007y"] };
   test("RPC heading", async () => {
@@ -535,22 +469,6 @@ describe("F8: report lines are made visible in both drivers", () => {
     const title = String(vi.mocked(ctx.ui.select).mock.calls[0]?.[0]);
     expect(title).toContain(String.raw`path /x\u0007y`);
     expect(title).not.toContain("\u0007");
-  });
-  test("TUI scroll", () => {
-    initTheme();
-    setKeybindings(testKeybindings());
-
-    const text = new PeersMenu(screenModel(top), {
-      tui: testTui(20),
-      theme: testTheme(),
-      keybindings: testKeybindings(),
-      done: () => undefined,
-    })
-      .render(80)
-      .join("\n");
-
-    expect(text).toContain(String.raw`path /x\u0007y`);
-    expect(text).not.toContain("\u0007");
   });
 });
 

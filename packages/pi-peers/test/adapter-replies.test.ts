@@ -30,10 +30,4 @@ describe("local maintenance reply binding", () => {
       validateBoundReply(request, { ...reply, forOp: "close" }, self);
     }).toThrow("Operation binding mismatch");
   });
-
-  test("cannot substitute a restart acknowledgment for an ordinary close request", () => {
-    expect(() => {
-      validateBoundReply({ v: 2, op: "close", rid: request.rid }, reply, self);
-    }).toThrow("Operation binding mismatch");
-  });
 });

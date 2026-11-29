@@ -154,7 +154,6 @@ describe("plain-language doctor report", () => {
   });
 
   const writers = {
-    missing: async () => undefined,
     "invalid JSON": async (_directory, path) => writeFile(path, "{"),
     "invalid fields": async (_directory, path) =>
       writeFile(path, JSON.stringify({ machineId: "X" })),

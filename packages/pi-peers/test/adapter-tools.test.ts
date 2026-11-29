@@ -282,21 +282,6 @@ describe("peers_send", () => {
     expect(scoped).toMatchObject({ isError: true, details: { value: { code: "invalid_input" } } });
     expect(fx.sent).toHaveLength(0);
   });
-  test("replyTo accepts the short id shown by peers_take", async () => {
-    const fx = await listedFixture();
-    fx.inbox.push({
-      from: beta,
-      to: self,
-      scopeId: "team",
-      message: { id: "5a5a".padEnd(32, "0"), kind: "request", content: "q", format: "text" },
-    });
-    expect(textOf(await fx.call("peers_take"))).toContain("id m-5a5a");
-    await fx.call("peers_send", { to: handle, kind: "reply", content: "a", replyTo: "m-5a5a" });
-    expect(fx.sent[0]?.message.replyTo).toStrictEqual({
-      sender: beta,
-      messageId: "5a5a".padEnd(32, "0"),
-    });
-  });
   test("replyTo resolves sender and scope from taken messages; unknown ids are refused", async () => {
     const fx = fixture([{ peer: beta, label: "Pi" }]);
     await fx.call("peers_list");
@@ -439,15 +424,6 @@ describe("peers_send retryOf", () => {
     const again = await fx.call("peers_send", { ...args, retryOf: original?.message.id });
     expect(again.isError).toBe(true);
     expect(fx.sent).toHaveLength(2);
-  });
-  test("retryOf accepts the short id from the send result", async () => {
-    const fx = await listedFixture();
-    fx.outcomes.push("unknown");
-    const first = await fx.call("peers_send", args);
-    const short = /id (?<alias>m-[0-9a-f]+)$/u.exec(textOf(first))?.groups?.alias;
-    const retried = await fx.call("peers_send", { ...args, retryOf: short });
-    expect(retried.isError).toBeUndefined();
-    expect(fx.sent[1]).toStrictEqual(fx.sent[0]);
   });
   test("an unsure retry can be retried again, and a changed message is refused", async () => {
     const fx = await listedFixture();

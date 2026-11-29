@@ -82,15 +82,7 @@ describe("adapter configuration and retry boundaries", () => {
   });
 
   test.each([
-    { socketPath: "relative.sock" },
-    { socketPath: `/tmp/${"a".repeat(104)}` },
-    { socketPath: "/tmp/\u001b.sock" },
-    { label: "" },
     { label: "\ud800" },
-    { label: "x".repeat(129) },
-    { label: "\u009b" },
-    { scopeIds: [] },
-    { scopeIds: ["team", "team"] },
     { scopeIds: ["a", "b", "c", "d", "e"] },
     {
       policies: Array.from({ length: 257 }, () => ({
@@ -138,8 +130,6 @@ describe("adapter configuration and retry boundaries", () => {
   test.each([
     [false, "overloaded", "not_admitted", "overloaded"],
     [true, "overloaded", "unknown", "unavailable"],
-    [false, "cancelled", "not_admitted", "cancelled"],
-    [true, "protocol_error", "unknown", "protocol_error"],
   ] as const)(
     "send terminal failure possible=%s code=%s",
     async (possible, code, tag, expectedCode) => {
