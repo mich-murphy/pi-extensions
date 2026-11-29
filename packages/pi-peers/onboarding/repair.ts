@@ -193,7 +193,7 @@ const STEPS = [
 ] as const;
 
 const REPAIR_TECHNICAL = (owned: Owned): string =>
-  `Missing, tampered or unsafe old file ${owned.record.executable} is NEVER executed. Only a hash-verified prior helper may receive a bounded read-only --version --json probe to check mandatory capabilities; repair never uses it for gateway, lock, key or control operations and never deletes it. Only ${owned.paths.metadata} and ${owned.paths.installed} change, under a verified NEW helper's native lock. Create-only repair-install-* acquisition staging, repair.json resumable ledger and .previous-* metadata backups may remain after interruption. Recheck unchanged configuration hashes before any metadata mutation. No configuration or key rewrite, automatic version policy, runtime replacement or uncertain-send replay. Reconnect is bounded and control-free; an already-running older gateway may reject guarded registration until it exits.`;
+  `Missing, tampered or unsafe old file ${owned.record.executable} is NEVER executed. Only a hash-verified prior helper may receive a bounded read-only --version --json probe to check mandatory capabilities; repair never uses it for gateway, lock, key or control operations and never deletes it itself. Only ${owned.paths.metadata} and ${owned.paths.installed} change, under a verified NEW helper's native lock. Create-only repair-install-* acquisition staging, repair.json resumable ledger and .previous-* metadata backups may remain after interruption; once the record is committed, the next gateway start removes superseded install folders older than an hour. Recheck unchanged configuration hashes before any metadata mutation. No configuration or key rewrite, automatic version policy, runtime replacement or uncertain-send replay. Reconnect is bounded and control-free; an already-running older gateway may reject guarded registration until it exits.`;
 
 async function repairWork(
   agentDir: string,
@@ -340,7 +340,7 @@ export async function updateRoute(
             ],
             [
               route.description,
-              `Same crash-safe install-record update as repair (repair.json ledger, .previous-* backups). Then exactly ONE machine-bound restart request through the hash-verified old program ${owned.record.executable}; an uncertain outcome is never replayed. The old program is not deleted.`,
+              `Same crash-safe install-record update as repair (repair.json ledger, .previous-* backups). Then exactly ONE machine-bound restart request through the hash-verified old program ${owned.record.executable}; an uncertain outcome is never replayed. Update does not delete the old program; the next gateway start removes its install folder once no setup record names it and it is over an hour old.`,
             ],
           ),
         detailsDescription: "What updating downloads, changes and restarts.",
