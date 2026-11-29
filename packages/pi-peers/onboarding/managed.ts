@@ -15,6 +15,7 @@ import {
   isGatewayVersion,
 } from "./catalog.js";
 import { digest, regularBytes, privateDirectory } from "./files.js";
+import { pruneSupersededInstalls } from "./installs.js";
 import { RefusalError } from "./refusal.js";
 import { decodeRecord, parseJson } from "./schema.js";
 
@@ -245,6 +246,8 @@ export function managedLauncher(
     await privateDirectory(dirname(current.gatewayPath));
     startupDemand(deadline, signal);
     await pruneStartupLogs(dirname(current.gatewayPath));
+    startupDemand(deadline, signal);
+    await pruneSupersededInstalls(dirname(current.gatewayPath), [current.executable]);
     startupDemand(deadline, signal);
 
     const log = await open(

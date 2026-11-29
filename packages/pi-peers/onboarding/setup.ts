@@ -504,7 +504,7 @@ function effectReview(
     `Platform: ${state.platform}; account UID ${process.getuid?.() ?? "unknown"} (not cross-user/root isolation).`,
     acquisition.description,
     `Private files: ${state.paths.gateway}; ${state.paths.metadata}; ${state.paths.adapter}; ${state.paths.journal}; ${state.paths.prepared}; ${state.paths.installed}; ${state.paths.lock}.`,
-    `Owned directory ${state.paths.directory}: create-only install-* staging, startup-*.log (gateway output; each start keeps the newest 20 and deletes others older than 14 days), reset.json recovery ledger, reversible .previous-*/.disabled-* snapshots. No existing directory is chmodded; unknown artifacts are not removed.`,
+    `Owned directory ${state.paths.directory}: create-only install-* staging (each gateway start removes install-*/repair-install-* folders older than an hour that neither setup.json nor installed.json names, unless a setup, reset or repair is unfinished), startup-*.log (gateway output; each start keeps the newest 20 and deletes others older than 14 days), reset.json recovery ledger, reversible .previous-*/.disabled-* snapshots. No existing directory is chmodded; other unknown artifacts are not removed.`,
     `Socket: ${socketPath}. Detached shared process, no OS service definition: the first participating Pi starts it and the last closes it.`,
     shared
       ? "A pre-existing shared socket is present (read-only observation, not live readiness). Apply saves configuration then sends exactly ONE machine-bound shared restart request. Other sessions may retain old trust until the old gateway exits. Uncertain restart or generation mismatch means configuration saved; activation pending. No control replay."
