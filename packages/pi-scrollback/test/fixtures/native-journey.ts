@@ -213,6 +213,8 @@ function readMode(): string | undefined {
 
 const first = (screen: string): string => screen.split("\n")[0] ?? "";
 
+const EDITOR_READY = /─{20,}\n *\n─{20,}\n[^\n]*\n[^\n]*\(auto\)/u;
+
 const sticky = (screen: string, prompt: string): void => {
   assert.match(first(screen), new RegExp(`^❯ ${prompt}`, "u"));
 };
@@ -384,6 +386,8 @@ try {
 
     return eventually(captureName, (current) => {
       assert.doesNotMatch(current, /Type to search/u);
+      assert.match(current, new RegExp(`TUI mode: ${expected}`, "u"));
+      assert.match(current, EDITOR_READY, "the editor has not replaced the settings selector");
       check(current);
     });
   }
