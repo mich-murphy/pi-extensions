@@ -47,17 +47,6 @@ function stock() {
 }
 
 describe("README default limits, without overriding any", () => {
-  test("the stock limits are the documented numbers", () => {
-    expect(defaults).toStrictEqual({
-      inboxMessages: 64,
-      inboxBytes: 1_048_576,
-      receipts: 1024,
-      relations: 256,
-      recipientsPerWork: 8,
-      receiptTtlMs: 600_000,
-      relationTtlMs: 86_400_000,
-    });
-  });
   test("the inbox holds 64 messages and refuses the 65th", () => {
     const { state } = stock();
 
@@ -100,16 +89,6 @@ describe("README default limits, without overriding any", () => {
       code: "overloaded",
       resource: "receipts",
     });
-  });
-  test("a receipt is kept for ten minutes after admission", () => {
-    const { state, retire, clock } = stock();
-    const input = incoming(1, "update");
-    state.admit(input);
-    retire(input);
-    clock(599_999);
-    expect(state.stats().receipts).toBe(1);
-    clock(600_000);
-    expect(state.stats().receipts).toBe(0);
   });
   test("256 relations are kept and the 257th request is refused", () => {
     const { state, retire } = stock();

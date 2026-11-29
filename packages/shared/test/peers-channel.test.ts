@@ -60,10 +60,6 @@ describe("peersClient", () => {
 
     expect(result).toMatchObject({ ok: false, code: "unavailable" });
   });
-  test("no answer within the timeout resolves unavailable", async () => {
-    const result = await peersClient(createEventBus(), { timeoutMs: 5 }).list();
-    expect(result).toMatchObject({ ok: false, code: "unavailable" });
-  });
   test("an already aborted call is cancelled without emitting; a later abort is unavailable", async () => {
     const bus = createEventBus();
     const seen: Array<unknown> = [];

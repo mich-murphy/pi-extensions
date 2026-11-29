@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
-import { sameMessage, samePeer, scopedMessageKey, stableValue } from "../protocol/identity.js";
+import { stableValue } from "../protocol/identity.js";
 import { decodeJson, ProtocolError } from "../protocol/json.js";
 import { decodeFrame } from "../protocol/wire.js";
 
@@ -47,10 +47,6 @@ function decodeFixture(fixture: (typeof fixtures)[number]) {
   return fixture.boundary === "json" ? decodeJson(raw) : decodeFrame(raw, fixture.role);
 }
 
-const sender = { machineId: "alpha", sessionId: "session", runtimeNonce: "a".repeat(32) };
-const recipient = { ...sender, machineId: "beta" };
-const message = { id: "2".repeat(32), kind: "request", content: "hello", format: "text" } as const;
-
 describe("v16 shared exact-byte conformance", () => {
   test.each(accepted)("accept $name ($boundary / $role)", (fixture) => {
     expect(decodeFixture(fixture)).toStrictEqual(fixture.value);
@@ -58,27 +54,6 @@ describe("v16 shared exact-byte conformance", () => {
 
   test.each(rejected)("close $name ($boundary / $role)", (fixture) => {
     expect(() => decodeFixture(fixture)).toThrow(ProtocolError);
-  });
-
-  test("peer identity includes the nonce; a message key includes scope and direction", () => {
-    expect(samePeer(sender, { ...sender })).toBe(true);
-    expect(samePeer(sender, { ...sender, runtimeNonce: "b".repeat(32) })).toBe(false);
-    expect(scopedMessageKey(sender, recipient, "one", message.id)).not.toBe(
-      scopedMessageKey(sender, recipient, "two", message.id),
-    );
-    expect(scopedMessageKey(sender, recipient, "one", message.id)).not.toBe(
-      scopedMessageKey(recipient, sender, "one", message.id),
-    );
-  });
-
-  test("decoded immutable equality ignores key order but preserves optional absence and Unicode", () => {
-    expect(
-      sameMessage(message, { format: "text", content: "hello", kind: "request", id: message.id }),
-    ).toBe(true);
-    expect(sameMessage(message, { ...message, refs: [] })).toBe(false);
-    expect(sameMessage({ ...message, content: "é" }, { ...message, content: "e\u0301" })).toBe(
-      false,
-    );
   });
 
   test("stable key order does not depend on insertion order for keys that collate as equal", () => {

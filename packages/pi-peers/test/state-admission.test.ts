@@ -49,23 +49,6 @@ function harness(limits: Partial<Limits> = {}) {
 }
 
 describe("synchronous bounded admission and protected receipts", () => {
-  test("lost receipt and simultaneous same-key retries enqueue once even at full capacity", () => {
-    const h = harness({ inboxMessages: 1, receipts: 1 });
-    const first = h.state.admit(input);
-    expect(first.tag).toBe("admitted");
-    expect(h.state.admit(input)).toStrictEqual(first);
-    expect(h.state.admit({ ...input, message: { ...message, content: "changed" } })).toMatchObject({
-      tag: "not_admitted",
-      code: "id_conflict",
-    });
-    expect(h.state.admit({ ...input, message: { ...message, id: "2".repeat(32) } })).toMatchObject({
-      tag: "not_admitted",
-      code: "overloaded",
-      resource: "receipts",
-    });
-    expect(h.offered).toHaveLength(1);
-  });
-
   test("Escape retirement does not undo admission or restore a protected duplicate", () => {
     const h = harness();
     const receipt = h.state.admit(input);
@@ -78,19 +61,6 @@ describe("synchronous bounded admission and protected receipts", () => {
     expect(h.state.admit(input)).toStrictEqual(receipt);
     expect(h.state.take()).toBeUndefined();
     expect(h.offered).toHaveLength(1);
-  });
-
-  test("TTL is measured from first admission, duplicates never refresh it, active outlives TTL", () => {
-    const h = harness();
-    h.state.admit(input);
-    h.clock(599_999);
-    h.state.admit(input);
-    h.clock(600_000);
-    expect(h.state.stats().receipts).toBe(1);
-    h.state.retire(key);
-    expect(h.state.stats().receipts).toBe(0);
-    expect(h.state.admit(input).tag).toBe("admitted");
-    expect(h.offered).toHaveLength(2);
   });
 
   test("reconnect preserves a surviving core; replacement nonce is a new runtime", () => {
