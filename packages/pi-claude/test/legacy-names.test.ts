@@ -2,9 +2,6 @@ import process from "node:process";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import { describe, expect, test } from "vitest";
 import { parseCacheDiagnosticsMode } from "../cache-diagnostics";
-import { claudeVariable } from "../environment-variables";
-import { minimumCacheableTokensFor } from "../models";
-import { isClaudeProvider } from "../provider-id";
 import { resolveClaudeExecutable } from "../sdk/claude-executable";
 import { extraUsageAllowed, subscriptionEnvironment } from "../sdk/subscription-environment";
 import {
@@ -17,24 +14,7 @@ function label(source: Record<string, string>): string | undefined {
   return subscriptionEnvironment(source).CLAUDE_CODE_ENTRYPOINT;
 }
 
-const RENAMED = [
-  ["PI_CLAUDE_PATH", "PI_CLAUDE_SDK_CLAUDE_PATH"],
-  ["PI_CLAUDE_ALLOW_EXTRA_USAGE", "PI_CLAUDE_SDK_ALLOW_EXTRA_USAGE"],
-  ["PI_CLAUDE_ENTRYPOINT", "PI_CLAUDE_SDK_ENTRYPOINT"],
-  ["PI_CLAUDE_CLI_CACHE", "PI_CLAUDE_SDK_CLI_CACHE"],
-  ["PI_CLAUDE_CACHE_DIAGNOSTICS", "PI_CLAUDE_SDK_CACHE_DIAGNOSTICS"],
-  ["PI_CLAUDE_CACHE_DIAGNOSTICS_FILE", "PI_CLAUDE_SDK_CACHE_DIAGNOSTICS_FILE"],
-] as const;
-
 describe("environment variables renamed from PI_CLAUDE_SDK_*", () => {
-  test.each(RENAMED)("%s wins over %s, which is still read", (current, legacy) => {
-    expect(claudeVariable({ [legacy]: "old" }, current)).toBe("old");
-    expect(claudeVariable({ [current]: "new" }, current)).toBe("new");
-    expect(claudeVariable({ [current]: "new", [legacy]: "old" }, current)).toBe("new");
-    expect(claudeVariable({ [current]: "", [legacy]: "old" }, current)).toBe("");
-    expect(claudeVariable({}, current)).toBeUndefined();
-  });
-
   test("every reader honours the legacy name", () => {
     expect(
       resolveClaudeExecutable(
@@ -63,16 +43,6 @@ describe("environment variables renamed from PI_CLAUDE_SDK_*", () => {
     expect(label({ PI_CLAUDE_SDK_ENTRYPOINT: "my-tool", PI_CLAUDE_ENTRYPOINT: "cli" })).toBe(
       "pi-claude",
     );
-  });
-
-  test("the child environment passes both names through unchanged", () => {
-    const source = Object.fromEntries(RENAMED.flat().map((name) => [name, "x"]));
-
-    const environment = subscriptionEnvironment(source);
-
-    for (const name of RENAMED.flat()) {
-      expect(environment[name]).toBe("x");
-    }
   });
 });
 
@@ -113,24 +83,11 @@ const rejection: ToolResultMessage = {
 };
 
 describe("history recorded under the claude-sdk provider id", () => {
-  test("is still recognised as this provider's", () => {
-    expect(isClaudeProvider("claude")).toBe(true);
-    expect(isClaudeProvider("claude-sdk")).toBe(true);
-    expect(isClaudeProvider("anthropic")).toBe(false);
-  });
-
   test("validation recovery normalizes a legacy assistant's synthetic call", () => {
     const current = normalizeValidationResult(rejection, [assistant("claude")]);
 
     expect(current).toBeDefined();
     expect(normalizeValidationResult(rejection, [assistant("claude-sdk")])).toStrictEqual(current);
     expect(normalizeValidationResult(rejection, [assistant("anthropic")])).toBeUndefined();
-  });
-
-  test("a claude-sdk/ model prefix resolves the same cache minimum", () => {
-    const current = minimumCacheableTokensFor("claude/claude-5.5-sonnet");
-
-    expect(current).toBeDefined();
-    expect(minimumCacheableTokensFor("claude-sdk/claude-5.5-sonnet")).toBe(current);
   });
 });

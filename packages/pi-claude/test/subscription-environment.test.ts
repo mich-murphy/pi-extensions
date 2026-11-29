@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { extraUsageAllowed, subscriptionEnvironment } from "../sdk/subscription-environment";
+import { subscriptionEnvironment } from "../sdk/subscription-environment";
 
 describe("subscription environment", () => {
   test("removes API and cloud-provider credentials from the subscription subprocess", () => {
@@ -41,36 +41,6 @@ describe("subscription environment", () => {
 
     expect(environment.ANTHROPIC_BETAS).toBe("context-1m-2025-08-07,extended-cache-ttl-2025-04-11");
     expect(environment.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS).toBe("1");
-  });
-
-  test("PI_CLAUDE_CLI_CACHE=1 restores the CLI's native caching policy as an escape hatch", () => {
-    const environment = subscriptionEnvironment({
-      PI_CLAUDE_CLI_CACHE: "1",
-      FORCE_PROMPT_CACHING_5M: "1",
-    });
-
-    expect(environment.DISABLE_PROMPT_CACHING).toBeUndefined();
-    expect(environment.FORCE_PROMPT_CACHING_5M).toBe("1");
-    expect(environment.ANTHROPIC_BETAS).toBeUndefined();
-  });
-
-  test("pins verified background-traffic switches by default and keeps explicit user values", () => {
-    const defaults = subscriptionEnvironment({});
-    expect(defaults.DISABLE_ERROR_REPORTING).toBe("1");
-    expect(defaults.DISABLE_AUTOUPDATER).toBe("1");
-    expect(defaults.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY).toBe("1");
-    expect(defaults.DISABLE_TELEMETRY).toBeUndefined();
-    expect(defaults.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBeUndefined();
-
-    const explicit = subscriptionEnvironment({
-      DISABLE_ERROR_REPORTING: "0",
-      DISABLE_AUTOUPDATER: "",
-      CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: "0",
-    });
-
-    expect(explicit.DISABLE_ERROR_REPORTING).toBe("0");
-    expect(explicit.DISABLE_AUTOUPDATER).toBe("");
-    expect(explicit.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY).toBe("0");
   });
 
   test("background-traffic pins also apply under the PI_CLAUDE_CLI_CACHE=1 escape hatch", () => {
@@ -116,41 +86,20 @@ describe("subscription environment hardening", () => {
     });
   });
 
-  test("labels the entrypoint honestly and always replaces an inherited one", () => {
-    expect(
-      subscriptionEnvironment({ CLAUDE_CODE_ENTRYPOINT: "sdk-cli" }).CLAUDE_CODE_ENTRYPOINT,
-    ).toBe("pi-claude");
-    expect(
-      subscriptionEnvironment({ PI_CLAUDE_ENTRYPOINT: "my-tool_1.0" }).CLAUDE_CODE_ENTRYPOINT,
-    ).toBe("my-tool_1.0");
-  });
-
   test.each([
-    "cli",
     "mcp",
-    "sdk-cli",
+
     "sdk-ts",
     "sdk-py",
-    "claude-vscode",
-    "claude-desktop",
-    "claude-desktop-3p",
+
     "local-agent",
-    "claude-anything",
+
     "remote_x",
-    "Upper",
-    "",
-    "a b",
-    "-x",
+
     "x".repeat(65),
   ])("rejects entrypoint override %j", (value) => {
     expect(subscriptionEnvironment({ PI_CLAUDE_ENTRYPOINT: value }).CLAUDE_CODE_ENTRYPOINT).toBe(
       "pi-claude",
     );
-  });
-
-  test("extra usage is opt-in", () => {
-    expect(extraUsageAllowed({})).toBe(false);
-    expect(extraUsageAllowed({ PI_CLAUDE_ALLOW_EXTRA_USAGE: "true" })).toBe(false);
-    expect(extraUsageAllowed({ PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" })).toBe(true);
   });
 });

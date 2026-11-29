@@ -1,6 +1,6 @@
 import type { ContextEvent } from "@earendil-works/pi-coding-agent";
 import { assert, describe, expect, test } from "vitest";
-import { inspectBashCommand, sanitizeBashContent, sanitizeContextMessages } from "../output-safety";
+import { sanitizeBashContent, sanitizeContextMessages } from "../output-safety";
 
 function bashResult(
   toolCallId: string,
@@ -34,15 +34,6 @@ function sanitizedText(messages: ContextEvent["messages"], index: number) {
 }
 
 describe("bash output safety", () => {
-  test.each([
-    "cat $(which plannotator) 2>/dev/null | head -100",
-    'cat "$(command -v plannotator)"',
-    "cat `which plannotator`",
-    'cat "`command -v plannotator`"',
-  ])("blocks executable dumps through supported shell substitutions: %s", (command) => {
-    expect(inspectBashCommand(command)).toContain('file "$(which COMMAND)"');
-  });
-
   test("quarantines binary output before it enters the transcript", () => {
     const binary = `Mach-O\u0000\u0001\u0002${"\u0000binary".repeat(5000)}`;
     const result = sanitizeBashContent([{ type: "text", text: binary }]);

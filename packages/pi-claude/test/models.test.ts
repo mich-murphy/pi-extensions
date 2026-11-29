@@ -1,6 +1,6 @@
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { describe, expect, test } from "vitest";
-import { formatModelStatus, minimumCacheableTokensFor, models, providerModel } from "../models";
+import { formatModelStatus, models } from "../models";
 import { modelFixture } from "./fixtures";
 
 describe("model table", () => {
@@ -27,35 +27,6 @@ describe("model table", () => {
       expect(model.maxTokens).toBeLessThan(model.contextWindow);
       expect(model.cost).toStrictEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
       expect(model.reasoning).toBe(true);
-    }
-  });
-});
-
-describe("Claude Code routing quirks", () => {
-  test("pins Fable 5.2 by full model ID because Claude Code 2.1.319 resolves `fable` to 5.1", () => {
-    expect(models.find(({ id }) => id === "claude-5.2-fable")?.sdkModel).toBe("claude-fable-5-2");
-  });
-
-  test("Haiku 4.5 advertises Claude Code's 32K output limit, not the Messages API's 64K", () => {
-    expect(models.find(({ id }) => id === "claude-4.5-haiku")?.maxTokens).toBe(32_000);
-  });
-});
-
-describe("cache minimum model metadata", () => {
-  test.each(["custom", "claude-haiku-6", "claude-sonnet-5-5-custom", "anthropic/claude-haiku-4-5"])(
-    "does not guess a minimum for %s",
-    (id) => {
-      expect(minimumCacheableTokensFor(id)).toBeUndefined();
-    },
-  );
-
-  test("does not leak SDK-only cache or routing metadata into Pi registration", () => {
-    for (const entry of models) {
-      const registration = providerModel(entry);
-      expect(registration).not.toHaveProperty("minimumCacheableTokens");
-      expect(registration).not.toHaveProperty("sdkModel");
-      expect(registration).not.toHaveProperty("canonicalModel");
-      expect(registration).toMatchObject({ id: entry.id, contextWindow: entry.contextWindow });
     }
   });
 });

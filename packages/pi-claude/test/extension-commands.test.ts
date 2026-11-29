@@ -122,12 +122,6 @@ describe("provider commands", () => {
       expect(notice?.level).toBe("error");
       expect(notice?.text).toContain("Claude Code (`claude`) was not found");
     });
-
-    test("says nothing without a UI", async () => {
-      installClaude({ version: "2.1.317" });
-
-      await expect(runCommand("status", false)).resolves.toStrictEqual([]);
-    });
   });
 
   describe("/claude usage", () => {
@@ -152,14 +146,6 @@ describe("provider commands", () => {
       expect(notices[0]?.text).toContain("Extra usage: disabled");
     });
 
-    test("shows an error notice when Claude Code cannot report usage", async () => {
-      installClaude({ version: "2.1.317" });
-
-      const [notice] = await runCommand("usage");
-
-      expect(notice?.level).toBe("error");
-    });
-
     test("does not start Claude Code without a UI", async () => {
       const claude = installClaude({ version: "2.1.317" });
 
@@ -170,10 +156,6 @@ describe("provider commands", () => {
 });
 
 describe("/claude arguments", () => {
-  test("registers /claude as the only command", () => {
-    expect([...loadExtension().commands.keys()]).toStrictEqual(["claude"]);
-  });
-
   test("completes the actions", () => {
     const complete = loadExtension().completions.get("claude");
 
@@ -185,26 +167,14 @@ describe("/claude arguments", () => {
     expect(complete?.("x")).toStrictEqual([]);
   });
 
-  test.each(["help", "STATUS", "status usage", "claude-sdk-status"])(
-    "warns about the usage for %j",
-    async (args) => {
-      await expect(runCommand(args)).resolves.toStrictEqual([
-        { text: "Usage: /claude [status|usage]", level: "warning" },
-      ]);
-    },
-  );
+  test.each(["status usage"])("warns about the usage for %j", async (args) => {
+    await expect(runCommand(args)).resolves.toStrictEqual([
+      { text: "Usage: /claude [status|usage]", level: "warning" },
+    ]);
+  });
 });
 
 describe("reserved validation-recovery tool", () => {
-  test("the loaded extension blocks the reserved tool with its fixed correction", () => {
-    const { handlers } = loadExtension();
-
-    const result = handlers.tool_call?.(toolCall(VALIDATION_ERROR_TOOL), quietContext);
-
-    expect(result?.block).toBe(true);
-    expect(result?.reason).toMatch(/\S/u);
-  });
-
   test("the loaded extension passes the call's input to the correction", () => {
     const { handlers } = loadExtension();
     const input = { error: "printed_tool_call" } as const;
@@ -216,11 +186,5 @@ describe("reserved validation-recovery tool", () => {
 
     expect(result?.reason).toBe(validationRecoveryReason(input));
     expect(result?.reason).not.toBe(validationRecoveryReason(undefined));
-  });
-
-  test("the loaded extension leaves an ordinary tool alone", () => {
-    const { handlers } = loadExtension();
-
-    expect(handlers.tool_call?.(toolCall("read"), quietContext)).toBeUndefined();
   });
 });

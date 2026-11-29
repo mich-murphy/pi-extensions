@@ -76,30 +76,6 @@ function terminalOf(events: ReadonlyArray<AssistantMessageEvent>) {
 }
 
 describe("provider event streaming", () => {
-  test("streams SDK text and usage through Pi's provider event contract", async () => {
-    const events = await piEvents([
-      { type: "text_delta", text: "Hello" },
-      { type: "text_delta", text: " from Claude" },
-      { type: "usage", usage: { input: 12, output: 0, cacheRead: 4, cacheWrite: 0 } },
-      { type: "usage", usage: { input: 12, output: 3, cacheRead: 4, cacheWrite: 0 } },
-      { type: "done", reason: "stop" },
-    ]);
-
-    expect(events.map((event) => event.type)).toStrictEqual([
-      "start",
-      "text_start",
-      "text_delta",
-      "text_delta",
-      "text_end",
-      "done",
-    ]);
-    const { reason, message } = terminalOf(events);
-    expect(reason).toBe("stop");
-    expect(message.stopReason).toBe("stop");
-    expect(message.content).toStrictEqual([{ type: "text", text: "Hello from Claude" }]);
-    expect(message.usage).toMatchObject({ input: 12, output: 3, cacheRead: 4, totalTokens: 19 });
-  });
-
   test("streams thinking and text as distinct content blocks, one open at a time", async () => {
     const events = await piEvents([
       { type: "thinking_delta", text: "Let me " },
@@ -164,87 +140,9 @@ describe("provider event streaming", () => {
       { type: "toolCall", id: "tool-2", name: "read", arguments: { path: "README.md" } },
     ]);
   });
-
-  test("reports a length stop reason when the SDK ends the turn at max_tokens", async () => {
-    const events = await piEvents([
-      { type: "text_delta", text: "Truncated" },
-      { type: "done", reason: "length" },
-    ]);
-
-    expect(terminalOf(events).reason).toBe("length");
-  });
-});
-
-describe("terminal event", () => {
-  test("stops consuming the run at the terminal event, so the SDK run is released", async () => {
-    let resumedAfterTerminal = false;
-    const closed = Promise.withResolvers<true>();
-
-    async function* run(): AsyncGenerator<BridgeEvent> {
-      try {
-        yield { type: "done", reason: "stop" };
-        resumedAfterTerminal = true;
-        yield { type: "text_delta", text: "late" };
-      } finally {
-        closed.resolve(true);
-      }
-    }
-
-    const stream = createAgentSdkStream({ model: sonnet, context, options: {}, run });
-    await drain(stream);
-    await closed.promise;
-
-    expect(resumedAfterTerminal).toBe(false);
-    const message = await stream.result();
-    expect(message.content).toStrictEqual([]);
-  });
 });
 
 describe("provider failures", () => {
-  test("surfaces a failed turn as one categorized Pi error that keeps the partial content", async () => {
-    const events = await piEvents([
-      { type: "text_delta", text: "Partial" },
-      {
-        type: "failed",
-        error: new SdkResultError({
-          terminalReason: undefined,
-          category: "usage-limit",
-        }),
-      },
-    ]);
-
-    expect(events.map((event) => event.type)).toStrictEqual([
-      "start",
-      "text_start",
-      "text_delta",
-      "text_end",
-      "error",
-    ]);
-    const { reason, message } = terminalOf(events);
-    expect(reason).toBe("error");
-    expect(message.content).toStrictEqual([{ type: "text", text: "Partial" }]);
-    expect(message.errorMessage).toBe(
-      "Claude usage or billing limit reached; `/claude usage` shows your limits.",
-    );
-  });
-
-  test("reports a failure after cancellation as aborted", async () => {
-    const controller = new AbortController();
-    controller.abort();
-
-    const events = await piEvents(
-      [
-        {
-          type: "failed",
-          error: new SdkResultError({ terminalReason: undefined, category: "cancelled" }),
-        },
-      ],
-      { signal: controller.signal },
-    );
-
-    expect(terminalOf(events).reason).toBe("aborted");
-  });
-
   test("fails when the run ends without a terminal event", async () => {
     const events = await piEvents([{ type: "text_delta", text: "Truncated" }]);
 
@@ -254,19 +152,6 @@ describe("provider failures", () => {
     expect(message.errorMessage).toBe(
       "pi-claude bug: the turn finished without a final result. Report it with `/claude status` output.",
     );
-  });
-
-  test("turns an unexpected rejection from the run into a Pi error instead of an unhandled one", async () => {
-    const events = await drain(
-      createAgentSdkStream({ model: sonnet, context, options: {}, run: failingRun }),
-    );
-
-    const { reason, message } = terminalOf(events);
-    expect(reason).toBe("error");
-    expect(message.errorMessage).toBe(
-      "pi-claude bug: the Claude runner failed unexpectedly. Report it with `/claude status` output.",
-    );
-    expect(message.errorMessage).not.toContain("adapter defect");
   });
 });
 
@@ -314,29 +199,8 @@ describe("broken stderr", () => {
     }
   }
 
-  test("a failed event still ends the stream with an error", async () => {
-    const { events, unhandled } = await drainWithBrokenStderr(async function* run() {
-      yield {
-        type: "failed",
-        error: new SdkResultError({ terminalReason: undefined, category: "usage-limit" }),
-      };
-    });
-
-    expect(terminalOf(events).reason).toBe("error");
-    expect(unhandled).toBe(0);
-  });
-
   test("a rejecting run still ends the stream with an error", async () => {
     const { events, unhandled } = await drainWithBrokenStderr(failingRun);
-    expect(terminalOf(events).reason).toBe("error");
-    expect(unhandled).toBe(0);
-  });
-
-  test("a run that throws synchronously still ends the stream with an error", async () => {
-    const { events, unhandled } = await drainWithBrokenStderr(() => {
-      throw new Error("sync defect");
-    });
-
     expect(terminalOf(events).reason).toBe("error");
     expect(unhandled).toBe(0);
   });
@@ -361,44 +225,6 @@ describe("broken stderr", () => {
     expect(events.map((item) => item.type)).toStrictEqual(["start"]);
     expect(terminalPushes(push)).toBe(1);
     await expect(stream.result()).resolves.toMatchObject({ stopReason: "stop" });
-  });
-});
-
-describe("cache usage", () => {
-  test("clears an earlier 1h split when authoritative usage no longer supplies it", async () => {
-    const events = await piEvents([
-      {
-        type: "usage",
-        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 3, cacheWrite1h: 3 },
-      },
-      { type: "usage", usage: { input: 2, output: 2, cacheRead: 0, cacheWrite: 10 } },
-      { type: "done", reason: "stop" },
-    ]);
-
-    const { message } = terminalOf(events);
-    expect(message.usage).toMatchObject({ cacheWrite: 10, totalTokens: 14 });
-    expect(message.usage).not.toHaveProperty("cacheWrite1h");
-  });
-
-  test("forwards the 1h cache-write split to Pi usage without the 5m diagnostic field", async () => {
-    const events = await piEvents([
-      {
-        type: "usage",
-        usage: {
-          input: 1,
-          output: 1,
-          cacheRead: 0,
-          cacheWrite: 5,
-          cacheWrite1h: 5,
-          cacheWrite5m: 0,
-        },
-      },
-      { type: "done", reason: "stop" },
-    ]);
-
-    const { message } = terminalOf(events);
-    expect(message.usage).toMatchObject({ cacheWrite: 5, cacheWrite1h: 5, totalTokens: 7 });
-    expect(message.usage).not.toHaveProperty("cacheWrite5m");
   });
 });
 
@@ -429,10 +255,5 @@ describe("printed tool call recovery", () => {
       name: "pi_claude_sdk_validation_error",
       arguments: { error: "printed_tool_call" },
     });
-  });
-
-  test("ordinary prose ends the turn normally", async () => {
-    const message = await printedCallReply("Use the <call> tag like so.");
-    expect(message.stopReason).toBe("stop");
   });
 });

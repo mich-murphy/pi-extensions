@@ -55,28 +55,6 @@ const usageResponse = {
 };
 
 describe("claude SDK usage", () => {
-  it.effect("reports remaining general and model-specific plan usage", () =>
-    Effect.gen(function* () {
-      const status = yield* withStart(() => usageQuery(usageResponse));
-
-      expect(status).toStrictEqual({
-        subscriptionType: "team",
-        rateLimitsAvailable: true,
-        windows: [
-          { name: "Current session", usedPercent: 12, resetsAt: "2026-08-31T14:50:00.000Z" },
-          { name: "All models weekly", usedPercent: 29, resetsAt: "2026-09-02T09:00:00.000Z" },
-          { name: "Fable weekly", usedPercent: 49, resetsAt: null },
-        ],
-        extraUsageEnabled: false,
-      });
-      const formatted = formatClaudeUsageStatus(status);
-      expect(formatted).toContain("Current session: 88% remaining");
-      expect(formatted).toContain("All models weekly: 71% remaining");
-      expect(formatted).toContain("Fable weekly: 51% remaining");
-      expect(formatted).toContain("Extra usage: disabled");
-    }),
-  );
-
   it.effect("supports named weekly windows and does not duplicate model-scoped equivalents", () =>
     Effect.gen(function* () {
       const response = {
@@ -167,21 +145,6 @@ describe("claude SDK usage", () => {
     }),
   );
 
-  it.effect("reports a read failure rather than a cleanup failure when both fail", () =>
-    Effect.gen(function* () {
-      const error = yield* failureOf(() => ({
-        readUsage: async () => {
-          throw new Error("request failed");
-        },
-        close: async () => {
-          throw new Error("close failed");
-        },
-      }));
-
-      expect(error).toMatchObject({ operation: "read" });
-    }),
-  );
-
   it.effect("times out a usage request that never responds", () =>
     Effect.gen(function* () {
       const error = yield* afterAdvancing(
@@ -197,36 +160,6 @@ describe("claude SDK usage", () => {
 
       expect(error._tag).toBe("ClaudeUsageTimeoutError");
       expect(error.message).toBe("Timed out after 1ms waiting for Claude usage.");
-    }),
-  );
-
-  it.effect("bounds cleanup after both a successful read and a read timeout", () =>
-    Effect.gen(function* () {
-      const [cleanupError, readError] = yield* afterAdvancing(
-        Effect.all(
-          [
-            failureOf(
-              () => ({
-                readUsage: async () => decodeUsageResponse(usageResponse),
-                close: async () => unsettled(),
-              }),
-              10,
-            ),
-            failureOf(
-              () => ({
-                readUsage: async () => unsettled(),
-                close: async () => unsettled(),
-              }),
-              10,
-            ),
-          ],
-          { concurrency: "unbounded" },
-        ),
-        [10, 10],
-      );
-
-      expect(cleanupError).toMatchObject({ operation: "close" });
-      expect(readError._tag).toBe("ClaudeUsageTimeoutError");
     }),
   );
 

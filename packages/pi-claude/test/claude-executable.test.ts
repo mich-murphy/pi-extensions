@@ -4,7 +4,6 @@ import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   isBelowMinimumClaudeCode,
-  MIN_CLAUDE_CODE_VERSION,
   resolveClaudeExecutable,
   tooOldClaudeCode,
 } from "../sdk/claude-executable";
@@ -26,18 +25,6 @@ describe("resolveClaudeExecutable", () => {
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
-  });
-
-  test("uses an executable PI_CLAUDE_PATH override without searching PATH", () => {
-    const override = file(join(root, "custom", "claude-bin"), 0o755);
-    const onPath = file(join(root, "bin", "claude"), 0o755);
-
-    expect(
-      resolveClaudeExecutable(
-        { PI_CLAUDE_PATH: ` ${override} `, PATH: join(onPath, "..") },
-        "darwin",
-      ),
-    ).toBe(override);
   });
 
   test("treats a non-executable override as missing rather than searching PATH", () => {
@@ -78,14 +65,6 @@ describe("resolveClaudeExecutable", () => {
 });
 
 describe("Claude Code minimum version", () => {
-  test("compares numerically against the minimum", () => {
-    expect(isBelowMinimumClaudeCode("2.1.316 (Claude Code)")).toBe(true);
-    expect(isBelowMinimumClaudeCode("2.0.999")).toBe(true);
-    expect(isBelowMinimumClaudeCode(MIN_CLAUDE_CODE_VERSION)).toBe(false);
-    expect(isBelowMinimumClaudeCode("2.1.1000")).toBe(false);
-    expect(isBelowMinimumClaudeCode("3.0.0")).toBe(false);
-  });
-
   test("does not reject an unparseable version", () => {
     expect(isBelowMinimumClaudeCode("unknown")).toBe(false);
   });

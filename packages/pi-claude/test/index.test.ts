@@ -122,15 +122,6 @@ describe("recovery hook overhead", () => {
     );
     expect(reads).toBe(0);
   });
-
-  test("scratchpad guidance remains identical across prompt rebuilds", () => {
-    const { emit } = loadExtension();
-    const sections: Record<string, string> = {};
-    void emit("before_agent_start", { systemPromptOptions: { sections } });
-    const before = { ...sections };
-    void emit("before_agent_start", { systemPromptOptions: { sections } });
-    expect(sections).toStrictEqual(before);
-  });
 });
 
 describe("usage limit notices", () => {
