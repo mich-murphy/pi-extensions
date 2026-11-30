@@ -725,8 +725,7 @@ impl Daemon {
             .clients
             .get(&id)
             .and_then(|client| client.remote.as_ref())
-            .map(|remote| remote.peer.caps.scopes(Verb::Discover))
-            .unwrap_or_default();
+            .map_or_default(|remote| remote.peer.caps.scopes(Verb::Discover));
         let scopes: Vec<String> = request["scopeIds"]
             .as_array()
             .into_iter()
