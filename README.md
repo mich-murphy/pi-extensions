@@ -41,6 +41,43 @@ You can also switch individual extensions on and off with `pi config`.
 | [pi-peers](packages/pi-peers) | Lets live Pi sessions message each other | Shared local gateway; reviewed `/peers setup`, optional mTLS peer; fresh acquisition awaits a published trusted pin |
 | [pi-feedback](packages/pi-feedback) | Records harness friction that agents report and failed tool calls in a local ledger | |
 
+## Web search and fetch
+
+Pi's native MCP support can search the web and fetch pages through Exa and Parallel. Add these entries to `~/.pi/agent/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "exa": {
+      "url": "https://mcp.exa.ai/mcp?login&tools=web_search_exa,web_fetch_exa",
+      "exposure": "codemode",
+      "description": "Exa web search and page fetch. For documentation or release notes, pass maxCharacters of about 10000 to web_fetch_exa."
+    },
+    "parallel": {
+      "url": "https://mcp.parallel.ai/mcp?login&tools=web_search,web_fetch",
+      "exposure": "codemode",
+      "description": "Parallel web search and page fetch."
+    }
+  }
+}
+```
+
+Or add both servers from the shell instead of editing the file:
+
+```sh
+pi mcp add exa --url 'https://mcp.exa.ai/mcp?login&tools=web_search_exa,web_fetch_exa' \
+  --exposure codemode \
+  --description 'Exa web search and page fetch. For documentation or release notes, pass maxCharacters of about 10000 to web_fetch_exa.'
+pi mcp add parallel --url 'https://mcp.parallel.ai/mcp?login&tools=web_search,web_fetch' \
+  --exposure codemode --description 'Parallel web search and page fetch.'
+```
+
+To sign in, run `pi mcp login exa` and `pi mcp login parallel`. Pi opens your browser for OAuth and stores tokens in `~/.pi/agent/mcp-auth.json`. To use either server without signing in, remove `login&` from its URL (keep `?tools=…`) and skip its login command. Keyless users share a free rate limit on each server.
+
+With `codemode` exposure, the model discovers the tools before calling either server from a script; the script can filter results before they enter the model's context. If you want the model to call Exa's tools without codemode, set Exa's exposure to `direct` instead. When using `web_fetch_exa` for documentation or release notes, pass `maxCharacters` of about 10,000.
+
+Run `/reload` in an open Pi session, then check both connections with `/mcp`. If a server still needs sign-in, select it there or rerun its login command.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), including [why the quality gates are set where they are](CONTRIBUTING.md#why-these-gates). To report a vulnerability, see [SECURITY.md](SECURITY.md).
