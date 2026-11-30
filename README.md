@@ -19,7 +19,7 @@ To load only some of them, edit the package entry in `~/.pi/agent/settings.json`
   "packages": [
     {
       "source": "git:github.com/mich-murphy/pi-extensions",
-      "extensions": ["packages/pi-vim/index.ts", "packages/pi-web/index.ts"]
+      "extensions": ["packages/pi-vim/index.ts", "packages/pi-feedback/index.ts"]
     }
   ]
 }
@@ -37,7 +37,6 @@ You can also switch individual extensions on and off with `pi config`.
 | [pi-skills](packages/pi-skills) | Switches skills and instruction files on or off without deleting them | |
 | [pi-vim](packages/pi-vim) | Adds Vim keys to the prompt editor | |
 | [pi-scrollback](packages/pi-scrollback) | Keeps your prompt visible while you scroll back through history | Fullscreen mode |
-| [pi-web](packages/pi-web) | Adds web search and fetch tools that work without an API key | |
 | [pi-peers](packages/pi-peers) | Lets live Pi sessions message each other | Shared local gateway; reviewed `/peers setup`, optional mTLS peer; fresh acquisition awaits a published trusted pin |
 | [pi-feedback](packages/pi-feedback) | Records harness friction that agents report and failed tool calls in a local ledger | |
 
@@ -77,6 +76,12 @@ To sign in, run `pi mcp login exa` and `pi mcp login parallel`. Pi opens your br
 With `codemode` exposure, the model discovers the tools before calling either server from a script; the script can filter results before they enter the model's context. If you want the model to call Exa's tools without codemode, set Exa's exposure to `direct` instead. When using `web_fetch_exa` for documentation or release notes, pass `maxCharacters` of about 10,000.
 
 Run `/reload` in an open Pi session, then check both connections with `/mcp`. If a server still needs sign-in, select it there or rerun its login command.
+
+### Migrate from pi-web
+
+Before updating, run `/logout` in Pi and select `pi-web-exa`, `pi-web-parallel` and `pi-web-brave` in turn if you have stored keys for them. Then set up the MCP servers above. There is no Brave replacement in this setup.
+
+If a subagent has a tool allowlist, replace the old web tool names with `mcp__exa__web_search_exa`, `mcp__exa__web_fetch_exa`, `mcp__parallel__web_search` and `mcp__parallel__web_fetch`. Keep `codemode` in the allowlist to call servers with `codemode` exposure.
 
 ## Contributing
 
