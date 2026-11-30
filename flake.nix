@@ -16,7 +16,7 @@
   }: let
     systems = ["aarch64-darwin" "aarch64-linux" "x86_64-linux"];
     forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-    rustVersion = "1.98.0";
+    rustVersion = "1.100.1";
     gatewayMetadata = builtins.fromTOML (builtins.readFile ./packages/pi-peers/gateway/Cargo.toml);
     toolchainFor = pkgs: (pkgs.extend (import rust-overlay)).rust-bin.stable.${rustVersion}.minimal;
     gatewayChannel = (builtins.fromTOML (builtins.readFile ./packages/pi-peers/gateway/rust-toolchain.toml)).toolchain.channel;

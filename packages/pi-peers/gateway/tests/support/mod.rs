@@ -37,10 +37,6 @@ pub(crate) fn parse_test_cases(raw: Option<&str>, default: u64) -> Result<u64, S
 }
 
 /// Prints the seed and case count. libtest shows captured output with a failure, so they reach the log.
-#[expect(
-    clippy::print_stderr,
-    reason = "the seed must appear in a failing run's output"
-)]
 fn announce(seed: u64, test_cases: u64) {
     eprintln!("Hegel property: HEGEL_SEED={seed} HEGEL_TEST_CASES={test_cases}");
 }
