@@ -7,6 +7,7 @@ import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
 import type { FeedbackParams, FeedbackResult } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { FEEDBACK_OUTPUT } from "../output.ts";
+import { deriveGroups } from "../queue.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 
@@ -103,6 +104,18 @@ describe("harness feedback under codemode", () => {
       { tool: "read", owner: "pi-claude", cause: "parallel-batch" },
     ]);
     await expect(signals(ledger)).resolves.toHaveLength(1);
+  });
+
+  test("excludes a nested MCP web failure without counting the script's repeated error", async () => {
+    const tool = "mcp__parallel__web_fetch";
+    const error = "HTTP 503 Service Unavailable";
+    pi.nestedStart("cm", "cm/1", tool, {});
+    await pi.nestedEnd("cm", "cm/1", tool, true, error);
+    await pi.end("codemode", true, `Script failed\nScript error:\n${error}`, "cm");
+
+    const events = await signals(ledger);
+    expect(events).toMatchObject([{ type: "signal", tool, error }]);
+    expect(deriveGroups(events)).toMatchObject([{ records: 0, excluded: 1, ready: false }]);
   });
 
   test("leaves a nested read after its writer finished unmarked", async () => {

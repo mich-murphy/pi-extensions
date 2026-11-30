@@ -122,6 +122,21 @@ describe("Pi core label properties", () => {
     });
   });
 
+  test.each([
+    { tool: "mcp__exa__web_search_exa", excluded: 1 },
+    { tool: "mcp__exa__web_fetch_exa", excluded: 1 },
+    { tool: "mcp__parallel__web_search", excluded: 1 },
+    { tool: "mcp__parallel__web_fetch", excluded: 1 },
+    { tool: "mcp__linear__list_issues", excluded: 0 },
+  ])("counts HTTP 5xx from $tool as expected", ({ tool, excluded }) => {
+    assertHegel(settings, (tc) => {
+      const status = tc.draw(integers({ minValue: 500, maxValue: 599 }), "HTTP status");
+      const [group] = deriveGroups([signal({ n: 1, session: "a", tool, error: `HTTP ${status}` })]);
+      assert.equal(group?.excluded, excluded);
+      assert.equal(group?.records, 1 - excluded);
+    });
+  });
+
   test("ignores older verdicts", () => {
     assertHegel(settings, (tc) => {
       const { events } = drawEvents(tc);
