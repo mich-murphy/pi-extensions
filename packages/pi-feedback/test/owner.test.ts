@@ -7,9 +7,12 @@ const PACKAGES = "/repo/packages";
 const tools: ReadonlyArray<ToolSource> = [
   { name: "read", sourceInfo: { path: "builtin:read", source: "builtin" } },
   { name: "bash", sourceInfo: { path: "builtin:bash", source: "builtin" } },
-  { name: "webfetch", sourceInfo: { path: `${PACKAGES}/pi-web/index.ts`, source: "local" } },
-  { name: "outside", sourceInfo: { path: "/elsewhere/pi-web/index.ts", source: "local" } },
-  { name: "relative", sourceInfo: { path: "pi-web/index.ts", source: "local" } },
+  {
+    name: "pi_claude_sdk_validation_error",
+    sourceInfo: { path: `${PACKAGES}/pi-claude/index.ts`, source: "local" },
+  },
+  { name: "outside", sourceInfo: { path: "/elsewhere/pi-claude/index.ts", source: "local" } },
+  { name: "relative", sourceInfo: { path: "pi-claude/index.ts", source: "local" } },
 ];
 
 const commands = [
@@ -19,7 +22,7 @@ const commands = [
 
 const settings: OwnerSettings = {
   packagesDir: PACKAGES,
-  ownPackages: ["pi-claude", "pi-web", "pi-skills"],
+  ownPackages: ["pi-claude", "pi-skills"],
   agentDir: "/home/u/.pi/agent",
   home: "/home/u",
 };
@@ -33,7 +36,12 @@ function attribution(overrides: Partial<OwnerSettings> = {}) {
 
 describe("signal owner", () => {
   test.each([
-    ["a tool our extension registered", "webfetch", "Request failed (404).", { owner: "pi-web" }],
+    [
+      "a tool our extension registered",
+      "pi_claude_sdk_validation_error",
+      "The SDK tried to call an undeclared tool.",
+      { owner: "pi-claude" },
+    ],
     [
       "a Claude scratch path",
       "bash",
@@ -83,7 +91,7 @@ describe("signal owner", () => {
   });
 
   test("leaves Claude paths unattributed when pi-claude is not installed", () => {
-    const owners = attribution({ ownPackages: ["pi-web"] });
+    const owners = attribution({ ownPackages: ["pi-skills"] });
     expect(owners.forSignal("bash", "/tmp/claude-501/x/scratchpad/a: ENOENT")).toStrictEqual({
       owner: "unattributed",
     });
@@ -136,14 +144,19 @@ describe("Pi paths named in an error", () => {
 
 describe("report owner", () => {
   test.each([
-    ["an extension named first", "pi-web: webfetch", "", { owner: "pi-web" }],
+    ["an extension named first", "pi-skills: saved toggles", "", { owner: "pi-skills" }],
     ["an extension's command", "/skills", "", { owner: "pi-skills" }],
     ["an extension's command with an argument", "/skills project", "", { owner: "pi-skills" }],
     ["a bare word that is also a command name", "skills", "", { owner: "unattributed" }],
     ["a bare command word with more words", "skills menu", "", { owner: "unattributed" }],
     ["a command this repository does not own", "/skill:tidy", "", { owner: "unattributed" }],
     ["a Pi command", "/compact", "", { owner: "unattributed" }],
-    ["a tool our extension registered", "webfetch", "", { owner: "pi-web" }],
+    [
+      "a tool our extension registered",
+      "pi_claude_sdk_validation_error",
+      "",
+      { owner: "pi-claude" },
+    ],
     ["a skill outside this repository", "tidy", "", { owner: "unattributed" }],
     ["an instruction file", "AGENTS.md", "", { owner: "unattributed" }],
     [

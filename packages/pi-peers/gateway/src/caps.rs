@@ -234,7 +234,7 @@ mod tests {
         ]))
         .expect("bounded");
         assert_eq!(granted.scopes(Verb::Discover), vec!["a".to_owned()]);
-        assert!(granted.scopes(Verb::Push).is_empty());
+        assert_eq!(granted.scopes(Verb::Push), Vec::<String>::new());
         assert_eq!(ignored.verbs, 4);
     }
 

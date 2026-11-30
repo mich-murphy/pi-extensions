@@ -206,7 +206,6 @@ Some packages have an agent skill that drives a real, isolated Pi session. Run t
 | [verify-pi-claude](.agents/skills/verify-pi-claude/SKILL.md) | The Claude provider or the pinned Agent SDK. Needs a Claude subscription |
 | [verify-pi-retry](.agents/skills/verify-pi-retry/SKILL.md) | Resume or retry behaviour |
 | [verify-pi-skills](.agents/skills/verify-pi-skills/SKILL.md) | The toggle menu, saved state, prompt filtering or the read guard |
-| [verify-pi-web](.agents/skills/verify-pi-web/SKILL.md) | Login, logout or web configuration |
 
 ## Dependencies
 
@@ -230,9 +229,9 @@ Each extension is named `pi-<word>`, where one word says what it does: `pi-vim`,
 | Slash command | At most one, `/<word>`, with actions as tab-completed arguments | `/claude [status\|usage]` |
 | Session toggle | `/<word> [on\|off]`, built with `packages/shared/on-off-command.ts` | `/coffee off` |
 | Model tools | `<word>_<action>` | `peers_send` |
-| Environment variables | `PI_<WORD>_<SETTING>` | `PI_WEB_PROVIDERS` |
+| Environment variables | `PI_<WORD>_<SETTING>` | `PI_CLAUDE_PATH` |
 | Files in the agent directory | `pi-<word>.json` or `pi-<word>/` | `pi-skills.json` |
-| Commit scope | `<word>` | `fix(web): …` |
+| Commit scope | `<word>` | `fix(peers): …` |
 
 Check a new command against Pi's built-in commands (type `/` in Pi) first. Pi adds numeric suffixes to duplicate names, so a second `/resume` would turn both into `/resume:1` and `/resume:2`.
 
@@ -240,7 +239,7 @@ When you rename something saved in a session, a settings file or the agent direc
 
 ## Pull requests
 
-- Write commit messages as `type(scope): summary`, for example `fix(web): handle empty results`.
+- Write commit messages as `type(scope): summary`, for example `fix(peers): handle empty messages`.
 - Keep each pull request to one change.
 - Update the package README when you change what a user sees or configures.
 

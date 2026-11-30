@@ -3,7 +3,14 @@ import { UNATTRIBUTED } from "./owner.ts";
 
 const PI_CORE_MIN_SESSIONS = 2;
 
-const NETWORK_TOOLS: ReadonlySet<string> = new Set(["webfetch", "websearch"]);
+const NETWORK_TOOLS: ReadonlySet<string> = new Set([
+  "webfetch",
+  "websearch",
+  "mcp__exa__web_search_exa",
+  "mcp__exa__web_fetch_exa",
+  "mcp__parallel__web_search",
+  "mcp__parallel__web_fetch",
+]);
 
 const OUTSIDE_FAILURE =
   /Request failed \(\d{3}\b|Connection (?:refused|reset) by|Could not resolve host|TLS certificate error for|timed out|rate.?limit|too many requests|HTTP 5\d{2}\b|\b429\b|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/iu;

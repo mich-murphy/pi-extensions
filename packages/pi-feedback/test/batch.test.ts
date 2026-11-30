@@ -65,7 +65,7 @@ describe("isReadOnlyTool", () => {
     [
       "a tool marked read-only",
       {
-        name: "webfetch",
+        name: "mcp__exa__web_fetch_exa",
         sourceInfo: { path: "/x.ts", source: "local" },
         annotations: { readOnlyHint: true },
       },

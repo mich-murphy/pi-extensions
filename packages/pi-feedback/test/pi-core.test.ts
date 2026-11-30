@@ -17,7 +17,6 @@ const tools: ReadonlyArray<ToolSource> = [
   { name: "bash", sourceInfo: { path: "builtin:bash", source: "builtin" } },
   { name: "edit", sourceInfo: { path: "builtin:edit", source: "builtin" } },
   { name: "codemode", sourceInfo: { path: "/elsewhere/codemode/index.ts", source: "local" } },
-  { name: "webfetch", sourceInfo: { path: `${PACKAGES}/pi-web/index.ts`, source: "local" } },
   {
     name: "pi_claude_sdk_validation_error",
     sourceInfo: { path: `${PACKAGES}/pi-claude/index.ts`, source: "local" },
@@ -28,7 +27,7 @@ const owners = createAttribution(
   { getAllTools: () => tools, getCommands: () => [] },
   {
     packagesDir: PACKAGES,
-    ownPackages: ["pi-claude", "pi-web", "pi-skills"],
+    ownPackages: ["pi-claude", "pi-skills"],
     agentDir: `${HOME}/.pi/agent`,
     home: HOME,
   },
@@ -99,13 +98,13 @@ const FIXTURES: ReadonlyArray<Fixture> = [
   {
     label: "outside web page missing",
     piCore: false,
-    tool: "webfetch",
+    tool: "mcp__exa__web_fetch_exa",
     error: "Request failed (404 Not Found).",
   },
   {
     label: "outside host refusing the connection",
     piCore: false,
-    tool: "webfetch",
+    tool: "mcp__parallel__web_fetch",
     error: "Connection refused by learn.microsoft.com",
   },
   {
