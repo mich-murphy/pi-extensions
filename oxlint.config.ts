@@ -262,12 +262,6 @@ export default defineConfig({
       },
     },
     {
-      files: ["packages/pi-web/collapsed-text.ts"],
-      rules: {
-        "unicorn/prefer-code-point": "off",
-      },
-    },
-    {
       files: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
       rules: {
         "eslint/constructor-super": "error",

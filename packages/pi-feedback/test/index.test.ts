@@ -29,10 +29,19 @@ describe("extension factory", () => {
     piFeedback(pi.pi);
     expect(pi.tools.map((tool) => tool.name)).toStrictEqual([FEEDBACK_TOOL]);
 
-    await pi.end("webfetch", true, "Request failed (404 Not Found).");
+    await pi.end(
+      "pi_claude_sdk_validation_error",
+      true,
+      "The SDK tried to call an undeclared tool.",
+    );
     const { events } = await readLedger(ledgerPath(root));
     expect(events).toMatchObject([
-      { type: "signal", tool: "webfetch", owner: "pi-web", piVersion: VERSION },
+      {
+        type: "signal",
+        tool: "pi_claude_sdk_validation_error",
+        owner: "pi-claude",
+        piVersion: VERSION,
+      },
     ]);
   });
 });
