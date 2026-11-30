@@ -43,7 +43,7 @@
     "test:tooling": "node --experimental-strip-types --test test-support/repository-quality.test.ts test-support/no-comments.test.ts test-support/synchronized-output.test.ts"
   },
   "dependencies": {
-    "effect": "4.1.6"
+    "effect": "4.1.7"
   },
   "devDependencies": {
     "@antithesishq/bombadil": "0.8.0",
@@ -52,12 +52,12 @@
     "@earendil-works/pi-ai": "1.6.1",
     "@earendil-works/pi-coding-agent": "1.6.1",
     "@earendil-works/pi-tui": "1.6.1",
-    "@effect/vitest": "4.1.6",
+    "@effect/vitest": "4.1.7",
     "@hegeldev/hegel": "0.6.2",
     "@types/node": "26.6.11",
     "@types/turndown": "5.0.6",
     "@vitest/coverage-v8": "5.1.2",
-    "fallow": "3.49.0",
+    "fallow": "3.51.0",
     "fallow-type-aware": "3.49.0",
     "jiti": "2.7.0",
     "markdownlint-cli2": "0.24.2",
