@@ -18,7 +18,17 @@ const USAGE = `Usage:
   pi-feedback reopen <group> <reason>
 `;
 
-const HEADER = ["READY", "RANK", "SESSIONS", "RECORDS", "STATUS", "OWNER", "GROUP", "EXAMPLE"];
+const HEADER = [
+  "READY",
+  "RANK",
+  "SESSIONS",
+  "PARENT/SELF",
+  "RECORDS",
+  "STATUS",
+  "OWNER",
+  "GROUP",
+  "EXAMPLE",
+];
 type View = "queue" | "reports";
 
 function isLayer(value: string | undefined): value is Layer {
@@ -34,11 +44,22 @@ async function readAll(files: ReadonlyArray<string>): Promise<LedgerRead> {
   };
 }
 
+function lineageCount(group: Group): string {
+  if (group.parentOrSelfSessions === null) {
+    return "?";
+  }
+
+  const prefix = group.parentOrSelfRecords < group.records ? ">=" : "";
+
+  return `${prefix}${group.parentOrSelfSessions}`;
+}
+
 function row(group: Group): Array<string> {
   return [
     group.ready ? "yes" : "no",
     String(group.rank),
     String(group.sessions),
+    lineageCount(group),
     String(group.records),
     group.status,
     group.piCore ? "pi-core" : group.owner,

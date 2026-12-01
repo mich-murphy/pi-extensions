@@ -30,9 +30,19 @@ const stamp = {
 
 const Owner = matching(/^[a-z0-9][a-z0-9-]{0,63}$/u);
 
+const SessionId = Line.pipe(
+  Schema.check(Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/u)),
+);
+const isSessionId = Schema.is(SessionId);
+
+export function canRecordSessionId(id: string): boolean {
+  return isSessionId(id) && redact(id) === id;
+}
+
 const recorded = {
   ...stamp,
   session: Line,
+  parentOrSelf: Schema.optionalKey(SessionId),
   owner: Owner,
   fingerprint: Line,
   model: Schema.optionalKey(Line),

@@ -52,9 +52,11 @@ describe("pi-feedback commands", () => {
 
   test("prints the queue as a table", async () => {
     await expect(run("queue")).resolves.toBe(0);
-    expect(io.stdout.split("\n")[0]).toMatch(/^READY\s+RANK\s+SESSIONS\s+RECORDS\s+STATUS/u);
+    expect(io.stdout.split("\n")[0]).toMatch(
+      /^READY\s+RANK\s+SESSIONS\s+PARENT\/SELF\s+RECORDS\s+STATUS/u,
+    );
     expect(io.stdout).toContain(
-      `yes    4     2         2        open    pi-claude  ${claudeGroup}`,
+      `yes    4     2         ?            2        open    pi-claude  ${claudeGroup}`,
     );
   });
 
@@ -67,22 +69,39 @@ describe("pi-feedback commands", () => {
     ]);
     await run("queue");
     expect(io.stdout).toContain(
-      `no     4     2         2        open    pi-core    ${groupId("unattributed", fingerprint)}`,
+      `no     4     2         ?            2        open    pi-core    ${groupId("unattributed", fingerprint)}`,
     );
   });
 
   test("prints the queue as JSON", async () => {
     await run("queue", "--json");
-    expect(JSON.parse(io.stdout)).toMatchObject([{ id: claudeGroup, ready: true }]);
+    expect(JSON.parse(io.stdout)).toMatchObject([
+      { id: claudeGroup, ready: true, parentOrSelfSessions: null, parentOrSelfRecords: 0 },
+    ]);
   });
 
   test("reads several ledgers together and reports unreadable lines", async () => {
     const other = join(root, "other.jsonl");
-    write(other, [signal({ n: 3, session: "c" })]);
+    write(other, [{ ...signal({ n: 3, session: "c" }), parentOrSelf: "c" }]);
     appendFileSync(other, "{broken\n");
     await run("queue", "--json", io.ledger, other);
-    expect(JSON.parse(io.stdout)).toMatchObject([{ sessions: 3, records: 3 }]);
+    expect(JSON.parse(io.stdout)).toMatchObject([
+      { sessions: 3, parentOrSelfSessions: 1, records: 3 },
+    ]);
     expect(io.stderr).toBe("Skipped 1 unreadable ledger lines.\n");
+  });
+
+  test("prints a lower bound for mixed lineage and an exact count for complete lineage", async () => {
+    const file = join(root, "new.jsonl");
+    write(file, [
+      { ...signal({ n: 3, session: "child-a" }), parentOrSelf: "parent" },
+      { ...signal({ n: 4, session: "child-b" }), parentOrSelf: "parent" },
+    ]);
+
+    await expect(run("queue", io.ledger, file)).resolves.toBe(0);
+    expect(io.stdout).toMatch(/^yes\s+16\s+4\s+>=1\s+4\s+open/mu);
+    await expect(run("queue", file)).resolves.toBe(0);
+    expect(io.stdout).toMatch(/^yes\s+4\s+2\s+1\s+2\s+open/mu);
   });
 
   test("lists only reports, newest first, including reports in resolved groups", async () => {

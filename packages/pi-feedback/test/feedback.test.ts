@@ -1,6 +1,16 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from "vitest";
 import {
@@ -84,6 +94,7 @@ describe("harness feedback extension", () => {
       {
         type: "report",
         session: "session-a",
+        parentOrSelf: "session-a",
         owner: "pi-claude",
         workaround: "Re-created the file",
         model: "claude/claude-opus-5-5",
@@ -96,6 +107,50 @@ describe("harness feedback extension", () => {
         data: { group, owner: "pi-claude", summary: params.summary },
       },
     ]);
+  });
+
+  test("reads parentSession as a bare ID from pi-subagents task sessions or a file path from Pi's session-format.md", async () => {
+    const id = "01a1e335-0775-7abc-8123-2b3e1ac040af";
+    const file = join(root, "private-session-storage", `2026-12-01T04-12-21-030Z_${id}.jsonl`);
+    pi.sessionManager.newSession({ id: "child-a", parentSession: id });
+    await pi.call(params);
+    pi.sessionManager.newSession({ id: "child-b", parentSession: file });
+    await pi.end("read", true, "ENOENT");
+    pi.sessionManager.newSession({ id: "child-c", parentSession: file.replaceAll("/", "\\") });
+    await pi.call(params);
+
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { type: "report", session: "child-a", parentOrSelf: id },
+      { type: "signal", session: "child-b", parentOrSelf: id },
+      { type: "report", session: "child-c", parentOrSelf: id },
+    ]);
+    expect(readFileSync(ledger, "utf8")).not.toContain("private-session-storage");
+  });
+
+  test("omits the parent from a Pi-managed filename with a non-UUID ID", async () => {
+    const id = "parent_a.1";
+    const parentSession = SessionManager.create(root, root, { id }).getSessionFile();
+    assert.ok(parentSession !== undefined);
+    pi.sessionManager.newSession({ id: "child", parentSession });
+    await pi.end("read", true, "ENOENT");
+    const events = await ledgerEvents(ledger);
+    expect(events).toHaveLength(1);
+    expect(events[0]).not.toHaveProperty("parentOrSelf");
+    expect(readFileSync(ledger, "utf8")).not.toContain(id);
+  });
+
+  test.each([
+    "/private/renamed-session.jsonl",
+    "/private/other_file.jsonl",
+    "/private/2026-12-01T04-12-21-030Z_sk-ant-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl",
+    "not-a-uuid",
+    "",
+  ])("keeps recording but omits an unrecognised or unsafe parent: %s", async (parentSession) => {
+    pi.sessionManager.newSession({ id: "child", parentSession });
+    await expect(pi.call(params)).resolves.toMatchObject({ details: { status: "recorded" } });
+    const events = await ledgerEvents(ledger);
+    expect(events).toHaveLength(1);
+    expect(events[0]).not.toHaveProperty("parentOrSelf");
   });
 
   test.each([

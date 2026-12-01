@@ -41,10 +41,8 @@ export function signal({
   evidence,
   pathExisted,
   cause,
-}: SignalOptions): LedgerEvent {
-  type Signal = Extract<LedgerEvent, { type: "signal" }>;
-
-  const event: Types.Mutable<Signal> = {
+}: SignalOptions): Extract<LedgerEvent, { type: "signal" }> {
+  const event: Types.Mutable<ReturnType<typeof signal>> = {
     type: "signal",
     id: eventId(n),
     at: eventAt(n),

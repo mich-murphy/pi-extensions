@@ -99,6 +99,15 @@ describe("ledger", () => {
     expect(parseLedger(text)).toStrictEqual({ events: [good], skipped: 2 });
   });
 
+  test("accepts optional lineage IDs but not paths in the lineage field", () => {
+    const legacy = signal({ n: 1, session: "s" });
+    const known = { ...signal({ n: 2, session: "child" }), parentOrSelf: "parent_id" };
+    const path = { ...legacy, parentOrSelf: "/private/sessions/session.jsonl" };
+    const text = [legacy, known, path].map((event) => JSON.stringify(event)).join("\n");
+
+    expect(parseLedger(text)).toStrictEqual({ events: [legacy, known], skipped: 1 });
+  });
+
   test("reads a verdict written with the old path-existed score", () => {
     const old = {
       type: "verdict",
