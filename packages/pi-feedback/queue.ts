@@ -1,5 +1,5 @@
 import { groupId } from "./fingerprint.ts";
-import type { LedgerEvent, RecordEvent } from "./ledger.ts";
+import type { LedgerEvent, RecordEvent, Report } from "./ledger.ts";
 import { PI_CORE, UNATTRIBUTED } from "./owner.ts";
 import { isExcluded, isPiCore } from "./verdict.ts";
 
@@ -41,8 +41,8 @@ type Builder = {
 
 const order = (a: string, b: string): number => Number(a > b) - Number(a < b);
 
-function canonical(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<LedgerEvent> {
-  const byId = new Map<string, LedgerEvent>();
+function canonical<Event extends LedgerEvent>(events: ReadonlyArray<Event>): ReadonlyArray<Event> {
+  const byId = new Map<string, Event>();
 
   for (const event of events) {
     const kept = byId.get(event.id);
@@ -163,4 +163,10 @@ export function deriveGroups(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<
   }
 
   return [...builders.values()].map((builder) => finish(builder)).toSorted(byPriority);
+}
+
+export function listReports(events: ReadonlyArray<LedgerEvent>) {
+  return canonical(events.filter((event): event is Report => event.type === "report"))
+    .toReversed()
+    .map((event) => ({ ...event, group: groupId(event.owner, event.fingerprint) }));
 }

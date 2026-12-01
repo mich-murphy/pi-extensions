@@ -1,6 +1,6 @@
 # pi-feedback
 
-Lets agents report friction with Pi's tools, extensions, skills and instructions, and records failed tool calls next to those reports. Both go to a local ledger that you read with a small command-line tool.
+Lets agents report friction with Pi's tools, extensions, skills and instructions, and records failed tool calls next to those reports. Both go to a local ledger. Use `pi-feedback reports` to see explicit reports without failed tool calls, or `pi-feedback queue` to see groups ranked for triage.
 
 ## Install
 
@@ -80,16 +80,17 @@ Code matches the error text: an HTTP status (`Request failed (404 Not Found)`, `
 
 Records are appended to `~/.pi/agent/harness-feedback/ledger.jsonl` (or under `PI_CODING_AGENT_DIR`). The directory is readable only by you. Secrets are replaced with `<secret>` whatever their length: common token formats (OpenAI, Anthropic, GitHub, GitLab, Slack, AWS, Google, npm, Stripe, Hugging Face, JWTs, private keys and Slack webhook URLs), the password in a URL such as `postgres://user:pass@host`, the credential after `Authorization:` or `Bearer`, `Cookie:` and `Set-Cookie:` values, the password in `curl -u user:pass`, and values given to names containing key, secret, password, pwd, token, credential, auth, session ID or cookie. A value counts when it follows `=`, `:=`, a quoted key with `:`, `--name` or `--name=`, or an unquoted `name:` that ends its line. The user name, host, label and scheme are kept. Placeholders such as `${API_KEY}`, `<your-key>`, `$TOKEN`, `***` and `process.env.X` are kept, and so are names such as `max_tokens`, `api_key_file` and `secret_name`. A password in plain prose, such as `the password is hunter2`, is not found. Each text field is cut to 2,000 characters. Nothing leaves the machine.
 
-## Queue
+## Reports and queue
 
-Read the ledger with the `pi-feedback` script:
+Read the ledger with the `pi-feedback` script. Start with `reports` to review what agents filed:
 
 ```sh
-node --experimental-strip-types packages/pi-feedback/cli.ts queue
+node --experimental-strip-types packages/pi-feedback/cli.ts reports
 ```
 
 | Command | Effect |
 | --- | --- |
+| `reports [--json] [ledger.jsonl ...]` | Lists explicit reports newest first, including those in resolved groups. Use `--json` for all saved, redacted fields, including what was expected, what happened and any workaround. Pass several ledgers to list their reports together without duplicates. |
 | `queue [--all] [--json] [ledger.jsonl ...]` | Lists open groups, ready ones first. `--all` includes resolved groups. Pass several ledgers, such as copies from other machines, to read them together; a record seen in more than one counts once. |
 | `resolve <group> <commit> <architecture\|types\|lint\|test\|docs>` | Marks a group fixed by a commit, at the layer the fix changed. |
 | `reopen <group> <reason>` | Reopens a resolved group. |

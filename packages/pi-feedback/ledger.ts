@@ -120,7 +120,9 @@ const LedgerEvent = Schema.Union([
 
 export type LedgerEvent = typeof LedgerEvent.Type;
 
-export type RecordEvent = Extract<LedgerEvent, { readonly type: "report" | "signal" }>;
+export type Report = typeof ReportEvent.Type;
+
+export type RecordEvent = Report | typeof SignalEvent.Type;
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 

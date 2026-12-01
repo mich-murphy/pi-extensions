@@ -7,9 +7,9 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
 import type { CliIo } from "../commands.ts";
 import { groupId } from "../fingerprint.ts";
-import { ledgerPath, readLedger } from "../ledger.ts";
+import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent } from "../ledger.ts";
-import { signal } from "./events.ts";
+import { fakeClock, report, resolveEvent, signal } from "./events.ts";
 
 const execFileAsync = promisify(execFile);
 const CLI = new URL("../cli.ts", import.meta.url).pathname;
@@ -85,6 +85,59 @@ describe("pi-feedback commands", () => {
     expect(io.stderr).toBe("Skipped 1 unreadable ledger lines.\n");
   });
 
+  test("lists only reports, newest first, including reports in resolved groups", async () => {
+    const first = report({ n: 3, session: "c" });
+    const second = { ...report({ n: 4, session: "d" }), summary: "Newest\nreport" };
+    const group = groupId(first.owner, first.fingerprint);
+    const copy = join(root, "copy.jsonl");
+    write(io.ledger, [first, second, resolveEvent(5, group), signal({ n: 6, session: "e" })]);
+    write(copy, [second]);
+    appendFileSync(copy, "{broken\n");
+
+    await expect(run("reports", io.ledger, copy)).resolves.toBe(0);
+    const lines = io.stdout.trimEnd().split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toContain("Newest report");
+    expect(lines[2]).toContain(first.summary);
+    expect(lines[1]).toContain(group);
+    expect(io.stderr).toBe("Skipped 1 unreadable ledger lines.\n");
+    await expect(run("reports", "--json", io.ledger, copy)).resolves.toBe(0);
+    expect(JSON.parse(io.stdout)).toStrictEqual([
+      { ...second, group },
+      { ...first, group },
+    ]);
+  });
+
+  test("shows full saved report details in JSON without the original secrets", async () => {
+    const secret = `sk-ant-${"a".repeat(32)}`;
+    const expected = "x".repeat(1000);
+    const draft = {
+      ...report({ n: 3, session: "c", impact: "blocked" }),
+      expected,
+      actual: `First line\n${secret}`,
+      workaround: "Used a fallback",
+    };
+    const saved = await appendEvent(io.ledger, draft, fakeClock(5));
+
+    await expect(run("reports", "--json")).resolves.toBe(0);
+    expect(io.stdout).not.toContain(secret);
+    expect(JSON.parse(io.stdout)).toStrictEqual([
+      { ...saved, group: groupId(draft.owner, draft.fingerprint) },
+    ]);
+    expect(saved).toMatchObject({
+      expected,
+      actual: "First line\n<secret>",
+      workaround: draft.workaround,
+    });
+  });
+
+  test("shows an empty reports result when the ledger contains only signals", async () => {
+    await expect(run("reports")).resolves.toBe(0);
+    expect(io.stdout).toBe("No reports.\n");
+    await expect(run("reports", "--json")).resolves.toBe(0);
+    expect(JSON.parse(io.stdout)).toStrictEqual([]);
+  });
+
   test("resolves a group, hides it, and shows it with --all", async () => {
     await expect(run("resolve", claudeGroup, "abc1234", "types")).resolves.toBe(0);
     expect(io.stdout).toBe(`Resolved ${claudeGroup} with abc1234 (types).\n`);
@@ -115,6 +168,7 @@ describe("pi-feedback commands", () => {
     [["resolve", claudeGroup, "abc1234", "types", "extra"]],
     [["reopen", claudeGroup]],
     [["queue", "--verbose"]],
+    [["reports", "--all"]],
     [["unknown"]],
   ])("rejects bad arguments: %j", async (args) => {
     await expect(run(...args)).resolves.toBe(2);
