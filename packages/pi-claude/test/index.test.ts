@@ -146,28 +146,45 @@ describe("usage limit notices", () => {
 });
 
 describe("bash output safety hooks", () => {
-  test("adds the bash output rule as a section and keeps other extensions' sections", () => {
+  const noModel = { hasUI: false, ui: { notify: () => undefined } };
+
+  test.each([
+    { provider: "claude", expected: ["bash-output-safety", "claude-scratchpad", "mm-mode"] },
+    { provider: "claude-sdk", expected: ["bash-output-safety", "claude-scratchpad", "mm-mode"] },
+    { provider: "openai", expected: ["bash-output-safety", "mm-mode"] },
+  ])(
+    "adds scratchpad guidance for provider $provider only when it is Claude, and keeps other sections",
+    ({ provider, expected }) => {
+      const sections = { "mm-mode": "Router." };
+
+      const result = loadExtension().emit(
+        "before_agent_start",
+        { systemPromptOptions: { sections } },
+        { ...noModel, model: { provider } },
+      );
+
+      expect(result).toBeUndefined();
+      expect(Object.keys(sections).toSorted()).toStrictEqual(expected);
+      expect(sections["mm-mode"]).toBe("Router.");
+      expect(sections).toHaveProperty(
+        "bash-output-safety",
+        expect.stringMatching(/^Bash output safety: never cat/u),
+      );
+    },
+  );
+
+  test("adds only the bash output rule when no model is selected", () => {
     const sections = { "mm-mode": "Router." };
 
-    const result = loadExtension().emit("before_agent_start", {
-      systemPromptOptions: { sections },
-    });
+    const result = loadExtension().emit(
+      "before_agent_start",
+      { systemPromptOptions: { sections } },
+      noModel,
+    );
 
     expect(result).toBeUndefined();
-    expect(Object.keys(sections).toSorted()).toStrictEqual([
-      "bash-output-safety",
-      "claude-scratchpad",
-      "mm-mode",
-    ]);
-    expect(sections["mm-mode"]).toBe("Router.");
-    expect(sections).toHaveProperty(
-      "bash-output-safety",
-      expect.stringMatching(/^Bash output safety: never cat/u),
-    );
-    expect(sections).toHaveProperty(
-      "claude-scratchpad",
-      expect.stringContaining("native session IDs"),
-    );
+
+    expect(Object.keys(sections).toSorted()).toStrictEqual(["bash-output-safety", "mm-mode"]);
   });
 
   test("blocks a bash command that dumps a discovered executable, and nothing else", () => {

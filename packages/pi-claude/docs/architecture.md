@@ -132,6 +132,7 @@ result retry rule is added. The user reviews completed work and explicitly sends
 user-controlled continuation, not rollback or an exactly-once execution promise.
 
 The native scratchpad identity also changes with every query. Stable bridge
-prompt guidance tells the model to reuse paths recorded in Pi history and not
-move/delete files merely to match a new native ID. No directories are created,
+prompt guidance, added only for Claude providers, tells the model to reuse
+paths recorded in Pi history and not move/delete files merely to match a new
+native ID. No directories are created,
 renamed or removed by this guidance, and SDK persistence remains disabled.

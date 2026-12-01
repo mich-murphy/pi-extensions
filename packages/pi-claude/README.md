@@ -82,7 +82,7 @@ The provider removes API-key, Bedrock, Vertex and Foundry variables from the Cla
 - Images must be JPEG, PNG, GIF or WebP. Other images become text notes.
 - Pi records subscription cost as zero.
 - Thinking blocks stream to Pi but are not replayed on later turns.
-- Each SDK query uses a fresh native session ID. Pi owns continuity: reuse scratch paths recorded in the Pi conversation, not a native per-query scratchpad suggestion. A new SDK ID is not a reason to move or delete earlier scratch files. The provider does not enable SDK session persistence.
+- Each SDK query uses a fresh native session ID. For Claude models only, the system prompt says Pi owns continuity: reuse scratch paths recorded in the Pi conversation, not a native per-query scratchpad suggestion. A new SDK ID is not a reason to move or delete earlier scratch files. The provider does not enable SDK session persistence.
 
 ## Troubleshooting
 
