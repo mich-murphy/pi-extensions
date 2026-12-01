@@ -18,7 +18,7 @@ import type { Static } from "typebox";
 import { isParallelBatch, isReadOnlyTool } from "./batch.ts";
 import type { BatchCall } from "./batch.ts";
 import { groupId, reportFingerprint, signalFingerprint } from "./fingerprint.ts";
-import { appendEvent, IMPACTS, KINDS } from "./ledger.ts";
+import { appendEvent, canRecordSessionId, IMPACTS, KINDS } from "./ledger.ts";
 import type { Clock, EventDraft, RecordEvent } from "./ledger.ts";
 import { createNestedTracker } from "./nested.ts";
 import { FEEDBACK_OUTPUT } from "./output.ts";
@@ -69,7 +69,7 @@ export type FeedbackResult = {
 };
 
 export type FeedbackContext = {
-  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId">;
+  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getHeader" | "getSessionId">;
   readonly model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "id"> | undefined;
 };
 
@@ -191,6 +191,36 @@ async function withPathFact(
   return { ...attribution, pathExisted: found.every(Boolean) };
 }
 
+type SessionFacts = Pick<RecordEvent, "session" | "parentOrSelf">;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const SESSION_FILENAME = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_(?<id>.+)\.jsonl$/u;
+
+function sessionFacts(manager: FeedbackContext["sessionManager"]): SessionFacts {
+  const session = manager.getSessionId();
+  const header = manager.getHeader();
+
+  if (header?.id !== session) {
+    return { session };
+  }
+
+  const parent: unknown = header.parentSession;
+  let id: string | undefined;
+
+  if (parent === undefined) {
+    id = session;
+  } else if (typeof parent === "string") {
+    const filename = parent.split(/[/\\]/u).at(-1) ?? "";
+    const candidate = SESSION_FILENAME.exec(filename)?.groups?.id ?? parent;
+
+    if (UUID.test(candidate)) {
+      id = candidate;
+    }
+  }
+
+  return id !== undefined && canRecordSessionId(id) ? { session, parentOrSelf: id } : { session };
+}
+
 function recordProvenance(
   draft: Types.Mutable<Pick<RecordEvent, "evidence" | "pathExisted" | "piVersion" | "model">>,
   ctx: FeedbackContext,
@@ -216,13 +246,13 @@ function reportDraft(
   ctx: FeedbackContext,
   piVersion: string,
   params: FeedbackParams,
-  record: Pick<RecordEvent, "session" | "fingerprint"> & { attribution: Attribution },
+  record: { session: SessionFacts; fingerprint: string; attribution: Attribution },
 ): EventDraft {
   type ReportDraft = Extract<EventDraft, { type: "report" }>;
 
   const report: Types.Mutable<ReportDraft> = {
     type: "report",
-    session: record.session,
+    ...record.session,
     owner: record.attribution.owner,
     fingerprint: record.fingerprint,
     kind: params.kind,
@@ -246,15 +276,15 @@ function signalDraft(
   ctx: FeedbackContext,
   piVersion: string,
   attribution: Attribution,
-  failure: { tool: string; error: string; ordered: boolean },
+  failure: { session: SessionFacts; tool: string; error: string; ordered: boolean },
 ): EventDraft {
   type SignalDraft = Extract<EventDraft, { type: "signal" }>;
 
-  const { tool, error, ordered } = failure;
+  const { session, tool, error, ordered } = failure;
 
   const signal: Types.Mutable<SignalDraft> = {
     type: "signal",
-    session: ctx.sessionManager.getSessionId(),
+    ...session,
     owner: attribution.owner,
     fingerprint: signalFingerprint(tool, error),
     tool,
@@ -311,7 +341,8 @@ export function registerFeedback(
   });
 
   const record = async (ctx: FeedbackContext, params: FeedbackParams): Promise<FeedbackResult> => {
-    const session = ctx.sessionManager.getSessionId();
+    const facts = sessionFacts(ctx.sessionManager);
+    const { session } = facts;
     const fingerprint = reportFingerprint(params.component, params.kind);
     const key = `${fingerprint}\n${params.summary.trim().toLowerCase()}`;
     const filed = filedBySession.get(session) ?? new Set<string>();
@@ -338,7 +369,7 @@ export function registerFeedback(
     try {
       const event = await appendEvent(
         ledger,
-        reportDraft(ctx, piVersion, params, { session, fingerprint, attribution }),
+        reportDraft(ctx, piVersion, params, { session: facts, fingerprint, attribution }),
         clock,
       );
 
@@ -420,6 +451,7 @@ export function registerFeedback(
       return;
     }
 
+    const session = sessionFacts(ctx.sessionManager);
     const calls = ended.batch ?? batch;
     const failing = calls.find((call) => call.id === event.toolCallId);
     const ordered = failing !== undefined && isParallelBatch(failing, error, calls, readOnly);
@@ -429,7 +461,7 @@ export function registerFeedback(
     try {
       await appendEvent(
         ledger,
-        signalDraft(ctx, piVersion, attribution, { tool: event.toolName, error, ordered }),
+        signalDraft(ctx, piVersion, attribution, { session, tool: event.toolName, error, ordered }),
         clock,
       );
     } catch {

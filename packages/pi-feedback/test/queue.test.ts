@@ -22,8 +22,41 @@ describe("deriveGroups", () => {
   test("is ready only after two sessions", () => {
     const one = deriveGroups([signal({ n: 1, session: "a" }), signal({ n: 2, session: "a" })]);
     const two = deriveGroups([signal({ n: 1, session: "a" }), signal({ n: 2, session: "b" })]);
-    expect(one[0]?.ready).toBe(false);
+    expect(one[0]).toMatchObject({
+      ready: false,
+      parentOrSelfSessions: null,
+      parentOrSelfRecords: 0,
+    });
     expect(two[0]?.ready).toBe(true);
+  });
+
+  test("counts distinct direct parents or selves only for live records with lineage", () => {
+    const events = [
+      { ...signal({ n: 1, session: "parent" }), parentOrSelf: "parent" },
+      { ...signal({ n: 2, session: "child-a" }), parentOrSelf: "parent" },
+      { ...signal({ n: 3, session: "child-b" }), parentOrSelf: "parent" },
+      { ...signal({ n: 4, session: "grandchild" }), parentOrSelf: "child-a" },
+      signal({ n: 5, session: "legacy" }),
+      {
+        ...signal({ n: 6, session: "excluded", cause: "parallel-batch" }),
+        parentOrSelf: "excluded",
+      },
+    ];
+
+    expect(deriveGroups(events)[0]).toMatchObject({
+      sessions: 5,
+      parentOrSelfSessions: 2,
+      parentOrSelfRecords: 4,
+      records: 5,
+      excluded: 1,
+      ready: true,
+      rank: 25,
+    });
+    expect(deriveGroups([...events, resolveEvent(7, claudeGroup)])[0]).toMatchObject({
+      sessions: 0,
+      parentOrSelfSessions: 0,
+      parentOrSelfRecords: 0,
+    });
   });
 
   test("ranks by sessions times records and doubles a blocked group", () => {

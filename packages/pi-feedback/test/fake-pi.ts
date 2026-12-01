@@ -197,7 +197,7 @@ export function fakePi(
   };
 
   const ctx = (): FeedbackContext => ({
-    sessionManager: { getSessionId: () => sessionManager.getSessionId() },
+    sessionManager,
     model: { provider: "claude", id: "claude-opus-5-5" },
   });
 

@@ -20,6 +20,8 @@ export type Group = {
   readonly records: number;
   readonly excluded: number;
   readonly sessions: number;
+  readonly parentOrSelfSessions: number | null;
+  readonly parentOrSelfRecords: number;
   readonly piCore: boolean;
   readonly blocked: boolean;
   readonly lastAt: string;
@@ -120,6 +122,7 @@ function finish(builder: Builder): Group {
   const live = builder.live.filter((event) => !isExcluded(event));
   const excluded = builder.live.filter((event) => isExcluded(event));
   const sessions = new Set(live.map((event) => event.session)).size;
+  const lineage = live.flatMap((event) => event.parentOrSelf ?? []);
   const blocked = live.some((event) => event.type === "report" && event.impact === "blocked");
   const latest = live.at(-1);
   const open = status !== "resolved";
@@ -136,6 +139,8 @@ function finish(builder: Builder): Group {
     records: live.length,
     excluded: excluded.length,
     sessions,
+    parentOrSelfSessions: lineage.length === 0 && live.length > 0 ? null : new Set(lineage).size,
+    parentOrSelfRecords: lineage.length,
     piCore,
     blocked,
     lastAt: latest?.at ?? builder.resolution?.at ?? "",
