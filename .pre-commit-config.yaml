@@ -5,6 +5,8 @@ minimum_prek_version: "0.5.0"
 default_install_hook_types: [pre-commit, pre-push]
 priorities:
   hygiene: 0
+  lint-fix: 4
+  format: 6
   checks: 10
   build: 20
   tests: 30
@@ -30,30 +32,28 @@ repos:
         stages: [pre-commit]
   - repo: local
     hooks:
-      # --- pre-commit: fast, whole-repository checks ---
-      - id: format-check
-        name: format-check
-        entry: "npm run format:check"
-        language: system
-        always_run: true
-        pass_filenames: false
-        priority: checks
-        stages: [pre-commit]
+      # --- pre-commit: fixers on the changed files, then whole-program checks ---
       - id: lint
-        name: lint
-        entry: "npm run lint"
+        name: lint (oxlint --fix)
+        entry: node_modules/.bin/oxlint --fix --threads=2
         language: system
         types_or: [javascript, jsx, ts, tsx]
-        pass_filenames: false
-        priority: checks
+        require_serial: true
+        priority: lint-fix
+        stages: [pre-commit]
+      - id: format
+        name: format (oxfmt)
+        entry: node_modules/.bin/oxfmt --threads=2 --no-error-on-unmatched-pattern
+        language: system
+        files: \.([cm]?[jt]sx?|jsonc?|ya?ml|toml|html?|css|scss|less|vue|graphql|gql)$
+        priority: format
         stages: [pre-commit]
       - id: markdownlint
-        name: markdownlint
-        entry: "npm run markdownlint"
+        name: markdownlint (--fix)
+        entry: node_modules/.bin/markdownlint-cli2 --config config/markdownlint-cli2.yaml --no-globs --fix
         language: system
-        pass_filenames: false
-        always_run: true
-        priority: checks
+        types: [markdown]
+        priority: format
         stages: [pre-commit]
       - id: typecheck
         name: typecheck
@@ -89,10 +89,10 @@ repos:
         priority: checks
         stages: [pre-commit]
       - id: test-tooling
-        name: repository-quality tooling tests
+        name: lint rule and tooling tests
         entry: "npm run test:tooling"
         language: system
-        files: ^(scripts/repository-quality\.ts|test-support/repository-quality\.test\.ts|\.pre-commit-config\.yaml)$
+        files: ^(config/oxlint/|test-support/)
         pass_filenames: false
         priority: checks
         stages: [pre-commit]

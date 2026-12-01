@@ -53,8 +53,10 @@
     "projects": ["tsconfig.json"],
     "require": "best-effort"
   },
-  // The pi-scrollback journey drives the system tmux and skips without it off CI.
-  "ignoreBinaries": ["tmux"],
+  // The pi-scrollback journey drives the system tmux and skips without it off CI; prek comes from the flake dev shell.
+  "ignoreBinaries": ["tmux", "prek"],
+  // prek runs markdownlint-cli2 from .pre-commit-config.yaml, which fallow does not read.
+  "ignoreDependencies": ["markdownlint-cli2"],
   "health": {
     "coverage": "coverage/coverage-final.json"
   },

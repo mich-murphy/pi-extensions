@@ -71,6 +71,7 @@
             pkgs.nodejs_26
             rustToolchain
             pkgs.git
+            pkgs.prek
           ];
           CARGO_BUILD_JOBS = "2";
           RUST_TEST_THREADS = "2";
