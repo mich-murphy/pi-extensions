@@ -45,6 +45,10 @@ The provider advertises each Pi tool through an in-process MCP server with its r
 
 Later turns collapse a reserved call and its result into one fixed text note. Replaying the call verbatim would teach the model to call an undeclared tool.
 
+To investigate rejections captured by SDK hooks, look for `pi-claude-rejected-tool` in the session's assistant diagnostics and match `details.toolCallId` to the synthetic call. `details.attemptedToolName` is present only for a current SDK alias (`declared`), an exact SDK built-in (`sdk_builtin`), or a current bare Pi name (`bare_pi`). All other calls have kind `unrecognized` and omit the name. The diagnostics exclude inputs and are not replayed to the model.
+
+Older traces cannot recover the attempted name. New diagnostics say what the hook saw, not why the model chose that name or whether Claude Code offered the tool.
+
 SDK tool names are `mcp__pi__<name>`, or `mcp__pi__pi_<hash>` for names the SDK cannot carry.
 
 ## Isolation from host config

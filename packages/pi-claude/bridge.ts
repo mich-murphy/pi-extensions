@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { calculateCost, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import {
+  appendAssistantMessageDiagnostic,
+  calculateCost,
+  createAssistantMessageEventStream,
+} from "@earendil-works/pi-ai";
 import type {
   Api,
   AssistantMessage,
@@ -37,10 +41,15 @@ export type ReadonlyJsonValue =
 
 export type ReadonlyJsonObject = { readonly [key: string]: ReadonlyJsonValue };
 
+export type RejectedToolIdentity =
+  | { readonly kind: "declared" | "sdk_builtin" | "bare_pi"; readonly attemptedToolName: string }
+  | { readonly kind: "unrecognized" };
+
 export type DeferredCall = {
   readonly id: string;
   readonly name: string;
   readonly arguments: ReadonlyJsonObject;
+  readonly rejection?: RejectedToolIdentity;
 };
 
 export type BridgeEvent =
@@ -256,7 +265,17 @@ class AssistantMessageWriter {
 
   private appendToolCall(call: DeferredCall): void {
     this.closeOpenBlock();
-    const toolCall = { ...call, type: "toolCall" as const, arguments: { ...call.arguments } };
+    const { id, name, arguments: args, rejection } = call;
+
+    if (rejection !== undefined) {
+      appendAssistantMessageDiagnostic(this.output, {
+        type: "pi-claude-rejected-tool",
+        timestamp: this.output.timestamp,
+        details: { toolCallId: id, ...rejection },
+      });
+    }
+
+    const toolCall = { type: "toolCall" as const, id, name, arguments: { ...args } };
     this.output.content.push(toolCall);
     const position = { contentIndex: this.lastIndex, partial: this.output };
     this.stream.push({ type: "toolcall_start", ...position });

@@ -139,6 +139,7 @@ describe("schema-faithful deferred tools", () => {
         id: "bad",
         name: "pi_claude_sdk_validation_error",
         arguments: { error: "invalid_tool_input" },
+        rejection: { kind: "declared", attemptedToolName: "mcp__pi__read" },
       },
     ]);
   });
@@ -215,6 +216,26 @@ describe("schema-faithful deferred tools", () => {
     expect(compileToolCatalog(tools)[0]?.schema.safeParse({ n: 3, i: 2.5 }).success).toBe(false);
   });
 
+  test.each([
+    ["read", { kind: "bare_pi", attemptedToolName: "read" }],
+    ["mcp__pi__untrusted_name", { kind: "unrecognized" }],
+    ["mcp__other__untrusted_name", { kind: "unrecognized" }],
+    ["Bash_private_suffix", { kind: "unrecognized" }],
+  ])("records only trusted identity or a fixed kind for %s", async (name, rejection) => {
+    const capture = createDeferredCallCapture(compileToolCatalog([declaration]));
+    await deliverToolUse(capture.hook, { id: "bad", toolName: name, input: { path: "secret" } });
+
+    expect(capture.calls).toStrictEqual([
+      {
+        id: "bad",
+        name: "pi_claude_sdk_validation_error",
+        arguments: { error: "unexpected_sdk_tool" },
+        rejection,
+      },
+    ]);
+    expect(capture.unexpectedToolCalls).toBe(1);
+  });
+
   test("unhooked valid input is a lifecycle failure, not invalid input", async () => {
     const capture = createDeferredCallCapture(compileToolCatalog([declaration]));
     await capture.batchHook(
@@ -237,6 +258,7 @@ describe("schema-faithful deferred tools", () => {
         id: "unhooked",
         name: "pi_claude_sdk_validation_error",
         arguments: { error: "uncaptured_tool_batch" },
+        rejection: { kind: "declared", attemptedToolName: "mcp__pi__read" },
       },
     ]);
   });

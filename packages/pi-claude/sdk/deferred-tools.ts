@@ -1,8 +1,9 @@
+import { BUILTIN_TOOL_NAMES } from "@anthropic-ai/claude-agent-sdk";
 import type { HookCallback, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { Tool } from "@earendil-works/pi-ai";
 import { z } from "zod";
-import type { DeferredCall } from "../bridge";
+import type { DeferredCall, RejectedToolIdentity } from "../bridge";
 import { VALIDATION_ERROR_TOOL } from "../validation-recovery";
 import type { CatalogTool } from "./tool-catalog";
 
@@ -63,6 +64,25 @@ export type DeferredCallCapture = {
   readonly uncapturedBatchCalls: number;
   readonly sdkRejectedCalls: number;
 };
+
+function unexpectedToolIdentity(
+  catalog: ReadonlyArray<CatalogTool>,
+  toolName: string,
+): RejectedToolIdentity {
+  const builtin = BUILTIN_TOOL_NAMES.find((name) => name === toolName);
+
+  if (builtin !== undefined) {
+    return { kind: "sdk_builtin", attemptedToolName: builtin };
+  }
+
+  const piName = catalog.find((entry) => entry.declaration.name === toolName)?.declaration.name;
+
+  if (piName !== undefined) {
+    return { kind: "bare_pi", attemptedToolName: piName };
+  }
+
+  return { kind: "unrecognized" };
+}
 
 export function createDeferredCallCapture(
   catalog: ReadonlyArray<CatalogTool>,
@@ -126,7 +146,14 @@ export function createDeferredCallCapture(
       unexpectedToolCalls += 1;
     }
 
-    calls.set(id, { id, name: VALIDATION_ERROR_TOOL, arguments: { error: reason } });
+    calls.set(id, {
+      id,
+      name: VALIDATION_ERROR_TOOL,
+      arguments: { error: reason },
+      rejection: selected
+        ? { kind: "declared", attemptedToolName: selected.sdkName }
+        : unexpectedToolIdentity(catalog, toolName),
+    });
   };
 
   const hook: HookCallback = async (input) => {

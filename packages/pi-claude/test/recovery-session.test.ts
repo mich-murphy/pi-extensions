@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAgentLoop } from "@earendil-works/pi-agent-core";
@@ -33,6 +33,8 @@ import {
   textDelta,
 } from "./fixtures";
 
+const privateInput = "private-input-sentinel";
+
 async function runSessionRecovery() {
   const dir = await mkdtemp(join(tmpdir(), "sdk-recovery-session-"));
 
@@ -64,14 +66,29 @@ async function runSessionRecovery() {
     expect(counts.executions).toBe(1);
     expect(counts.rejectedExecutions).toBe(0);
 
-    const corrected = SessionManager.open(sessionFile(manager))
-      .getEntries()
-      .find(
-        (entry) =>
-          entry.type === "message" &&
-          entry.message.role === "toolResult" &&
-          entry.message.toolCallId === "corrected",
-      );
+    const file = sessionFile(manager);
+    const entries = SessionManager.open(file).getEntries();
+    const assistant = entries.find(
+      (entry) => entry.type === "message" && entry.message.role === "assistant",
+    );
+    expect(assistant).toMatchObject({
+      message: {
+        diagnostics: [
+          {
+            type: "pi-claude-rejected-tool",
+            details: { toolCallId: "bad", kind: "sdk_builtin", attemptedToolName: "Bash" },
+          },
+        ],
+      },
+    });
+    await expect(readFile(file, "utf8")).resolves.not.toContain(privateInput);
+
+    const corrected = entries.find(
+      (entry) =>
+        entry.type === "message" &&
+        entry.message.role === "toolResult" &&
+        entry.message.toolCallId === "corrected",
+    );
 
     expect(corrected).toMatchObject({
       type: "message",
@@ -203,9 +220,10 @@ async function verifyPersistedRejection(
       content: [{ type: "text", text: validationRecoveryReason({ error: "unexpected_sdk_tool" }) }],
     },
   });
-  const replay = await drain(sdkPromptFixture(prompt));
-  expect(JSON.stringify(replay)).toContain("nothing executed (unexpected_sdk_tool)");
-  expect(JSON.stringify(replay)).not.toContain(`Tool ${VALIDATION_ERROR_TOOL} not found`);
+  const replay = JSON.stringify(await drain(sdkPromptFixture(prompt)));
+  expect(replay).toContain("nothing executed (unexpected_sdk_tool)");
+  expect(replay).not.toContain(`Tool ${VALIDATION_ERROR_TOOL} not found`);
+  expect(replay).not.toContain("attemptedToolName");
 }
 
 const rejectedMessage = {
@@ -285,7 +303,11 @@ function recoveryRunner(manager: SessionManager, counts: Counts) {
       });
 
       if (counts.queries === 1) {
-        await deliverToolUse(installedHook(params), { id: "bad", toolName: "Bash", input: {} });
+        await deliverToolUse(installedHook(params), {
+          id: "bad",
+          toolName: "Bash",
+          input: { command: privateInput },
+        });
         yield resultMessage({ terminal_reason: "tool_deferred" });
       } else if (counts.queries === 2) {
         await verifyPersistedRejection(manager, params.prompt);
