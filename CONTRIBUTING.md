@@ -80,6 +80,8 @@ The native adapter test needs the built gateway, which `npm run check:rust` buil
 
 Pi extensions share the TUI process, so console output can corrupt the screen and exiting kills Pi. Default exports are allowed where Pi or a tool loads them. Tests can sequence awaits to pin down ordering, and `@effect/vitest`'s `it.effect` and `it.live` count as test blocks without allowing plain `it`.
 
+`pi-notify/max-length` limits `notify` text that is known at lint time to 100 characters, so a notification fits on one line.
+
 Small maps favor immutable values over in-place mutation. `unicorn/throw-new-error` would flag Effect's `Schema.TaggedError` factory; `unicorn/new-for-builtins` still catches calls to `Error` without `new`, and TypeScript catches calls to classes without `new`.
 
 Fix findings rather than silencing them:
