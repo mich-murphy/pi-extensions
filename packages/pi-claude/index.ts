@@ -25,6 +25,7 @@ import { createCommandRunner } from "./command-runtime";
 import type { CommandRunner } from "./command-runtime";
 import { formatModelStatus, models, providerModel } from "./models";
 import { inspectBashCommand, sanitizeBashContent, sanitizeContextMessages } from "./output-safety";
+import { isClaudeProvider } from "./provider-id";
 import { ClaudeUsageQueries, formatClaudeUsageStatus, inspectClaudeUsage } from "./sdk-usage";
 import {
   ClaudeSdkVersionSources,
@@ -61,6 +62,7 @@ export type ClaudeHandlers = {
     event: ClaudeEvents[K],
     ctx: ClaudeContext & {
       readonly sessionManager?: Pick<ExtensionContext["sessionManager"], "getBranch">;
+      readonly model?: Pick<NonNullable<ExtensionContext["model"]>, "provider"> | undefined;
     },
   ) => {
     readonly before_agent_start: undefined;
@@ -157,9 +159,14 @@ function registerClaudeCommand(
 }
 
 function registerSafetyHooks(pi: ClaudeRegistration): void {
-  pi.on("before_agent_start", (event) => {
+  pi.on("before_agent_start", (event, ctx) => {
     event.systemPromptOptions.sections["bash-output-safety"] =
       "Bash output safety: never cat an executable or print raw binary/base64 data. Use file, otool, or strings for executables, and inspect encoded files via metadata instead of stdout.";
+
+    if (ctx.model === undefined || !isClaudeProvider(ctx.model.provider)) {
+      return undefined;
+    }
+
     event.systemPromptOptions.sections["claude-scratchpad"] =
       "Claude SDK queries are stateless: native session IDs and suggested scratchpad directories change each turn. Pi owns conversation continuity. Reuse scratch files explicitly recorded in this Pi conversation; a changed native session ID does not make earlier files foreign. Do not move or delete scratch directories just to match a new SDK session ID.";
 
