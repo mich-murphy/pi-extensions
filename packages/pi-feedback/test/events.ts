@@ -1,5 +1,5 @@
 import type { Types } from "effect";
-import type { Clock, LedgerEvent } from "../ledger.ts";
+import type { Clock, LedgerEvent, Report } from "../ledger.ts";
 
 function eventId(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -94,7 +94,7 @@ export function report({
   owner = "pi-claude",
   fingerprint = "pi-claude/workaround",
   impact = "slowed",
-}: ReportOptions): LedgerEvent {
+}: ReportOptions): Report {
   return {
     type: "report",
     id: eventId(n),

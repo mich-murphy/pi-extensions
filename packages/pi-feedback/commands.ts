@@ -1,6 +1,6 @@
 import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
-import { deriveGroups } from "./queue.ts";
+import { deriveGroups, listReports } from "./queue.ts";
 import type { Group } from "./queue.ts";
 
 export type CliIo = {
@@ -13,12 +13,13 @@ type Layer = (typeof LAYERS)[number];
 
 const USAGE = `Usage:
   pi-feedback queue [--all] [--json] [ledger.jsonl ...]
+  pi-feedback reports [--json] [ledger.jsonl ...]
   pi-feedback resolve <group> <commit> <${LAYERS.join("|")}>
   pi-feedback reopen <group> <reason>
 `;
 
 const HEADER = ["READY", "RANK", "SESSIONS", "RECORDS", "STATUS", "OWNER", "GROUP", "EXAMPLE"];
-const QUEUE_OPTIONS: ReadonlySet<string> = new Set(["--all", "--json"]);
+type View = "queue" | "reports";
 
 function isLayer(value: string | undefined): value is Layer {
   return LAYERS.some((layer) => layer === value);
@@ -46,18 +47,22 @@ function row(group: Group): Array<string> {
   ];
 }
 
-function formatGroups(groups: ReadonlyArray<Group>): string {
-  if (groups.length === 0) {
-    return "No open groups.\n";
-  }
+function formatTable(
+  header: ReadonlyArray<string>,
+  body: ReadonlyArray<ReadonlyArray<string>>,
+): string {
+  const rows = [header, ...body];
+  const widths = header.map((label, column) => {
+    let width = label.length;
 
-  const rows = [HEADER, ...groups.map((group) => row(group))];
+    for (const cells of body) {
+      width = Math.max(width, cells[column]?.length ?? 0);
+    }
 
-  const widths = HEADER.map((_, column) =>
-    Math.max(...rows.map((cells) => cells[column]?.length ?? 0)),
-  );
+    return width;
+  });
 
-  const last = HEADER.length - 1;
+  const last = header.length - 1;
 
   const lines = rows.map((cells) =>
     cells
@@ -68,9 +73,38 @@ function formatGroups(groups: ReadonlyArray<Group>): string {
   return `${lines.join("\n")}\n`;
 }
 
-async function queue(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
+function formatGroups(groups: ReadonlyArray<Group>): string {
+  return groups.length === 0
+    ? "No open groups.\n"
+    : formatTable(
+        HEADER,
+        groups.map((group) => row(group)),
+      );
+}
+
+function json(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function formatReports(reports: ReturnType<typeof listReports>): string {
+  if (reports.length === 0) {
+    return "No reports.\n";
+  }
+
+  const rows = reports.map(({ at, group, owner, impact, summary }) => {
+    const line = summary.replaceAll(/[\p{Cc}\s]+/gu, " ").trim();
+
+    return [at, group, owner, impact, line];
+  });
+
+  return formatTable(["AT", "GROUP", "OWNER", "IMPACT", "SUMMARY"], rows);
+}
+
+async function readView(view: View, args: ReadonlyArray<string>, io: CliIo): Promise<number> {
   const options = new Set(args.filter((arg) => arg.startsWith("--")));
-  const unknown = [...options].find((option) => !QUEUE_OPTIONS.has(option));
+  const unknown = [...options].find(
+    (option) => option !== "--json" && !(view === "queue" && option === "--all"),
+  );
 
   if (unknown !== undefined) {
     io.err(`Unknown option ${unknown}.\n${USAGE}`);
@@ -85,11 +119,18 @@ async function queue(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
     io.err(`Skipped ${skipped} unreadable ledger lines.\n`);
   }
 
+  if (view === "reports") {
+    const reports = listReports(events);
+    io.out(options.has("--json") ? json(reports) : formatReports(reports));
+
+    return 0;
+  }
+
   const groups = deriveGroups(events).filter(
     (group) => options.has("--all") || group.status !== "resolved",
   );
 
-  io.out(options.has("--json") ? `${JSON.stringify(groups, null, 2)}\n` : formatGroups(groups));
+  io.out(options.has("--json") ? json(groups) : formatGroups(groups));
 
   return 0;
 }
@@ -145,7 +186,14 @@ async function reopen(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
   return 0;
 }
 
-const COMMANDS = new Map(Object.entries({ queue, resolve, reopen }));
+const COMMANDS = new Map(
+  Object.entries({
+    queue: readView.bind(undefined, "queue"),
+    reports: readView.bind(undefined, "reports"),
+    resolve,
+    reopen,
+  }),
+);
 
 export async function runCli(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
   const [command = "help", ...rest] = args;
