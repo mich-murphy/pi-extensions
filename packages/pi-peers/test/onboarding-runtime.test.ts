@@ -398,7 +398,7 @@ describe("actual setup plan/apply lifecycle", () => {
     const session = new AdapterSession(
       selected.adapter,
       { machineId: selected.adapter.machineId, sessionId: freshId(), runtimeNonce: freshId() },
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => undefined,
       () => undefined,
       gate.ensure,

@@ -9,10 +9,15 @@ const LIMIT = 8;
 const config = decodeConfiguration(parseJson(readFileSync(process.argv[2] ?? "")));
 const self = { machineId: config.machineId, sessionId: "scripted-peer", runtimeNonce: freshId() };
 
-const runtime = await createAdapterRuntime(config, self, { sendMessage: () => undefined }, () => ({
-  isIdle: () => true,
-  ui: { setStatus: () => undefined },
-}));
+const runtime = await createAdapterRuntime(
+  config,
+  self,
+  { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
+  () => ({
+    isIdle: () => true,
+    ui: { setStatus: () => undefined },
+  }),
+);
 
 let sent = 0;
 

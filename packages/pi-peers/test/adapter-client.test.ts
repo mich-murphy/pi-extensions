@@ -4,6 +4,16 @@ import { createConnection, createServer } from "node:net";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveTranscriptTools } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  initTheme,
+  ModelRuntime,
+  SessionManager,
+  SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -512,7 +522,7 @@ describe("an older gateway still running", () => {
       const session = new AdapterSession(
         fixture.config,
         peer,
-        { sendMessage: () => undefined },
+        { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
         () => undefined,
         () => undefined,
       );
@@ -592,7 +602,7 @@ describe("public adapter transport and notice accounting", () => {
     const session = new AdapterSession(
       fixture.config,
       peer,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => undefined,
       () => undefined,
       ensureGateway,
@@ -1224,7 +1234,7 @@ describe("public adapter transport and notice accounting", () => {
     const owned = await createAdapterRuntime(
       fixture.config,
       peer,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => ({ isIdle: () => true, ui: { setStatus: () => undefined } }),
     );
 
@@ -1268,7 +1278,7 @@ describe("public adapter transport and notice accounting", () => {
     const owned = await createAdapterRuntime(
       fixture.config,
       peer,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => ({ isIdle: () => true, ui: { setStatus: () => undefined } }),
     );
 
@@ -1290,7 +1300,7 @@ describe("public adapter transport and notice accounting", () => {
     const owned = await createAdapterRuntime(
       fixture.config,
       peer,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => ({ isIdle: () => true, ui: { setStatus: () => undefined } }),
     );
 
@@ -1478,6 +1488,7 @@ describe("public adapter transport and notice accounting", () => {
       fixture.config,
       peer,
       {
+        getActiveTools: () => ["peers_take"],
         sendMessage: (message, options) => {
           notices.push(message);
           wakes.push(options);
@@ -1567,6 +1578,7 @@ describe("public adapter transport and notice accounting", () => {
       fixture.config,
       peer,
       {
+        getActiveTools: () => ["peers_take"],
         sendMessage: (message) => {
           notices.push(message);
         },
@@ -1611,6 +1623,7 @@ describe("public adapter transport and notice accounting", () => {
       fixture.config,
       peer,
       {
+        getActiveTools: () => ["peers_take"],
         sendMessage: (message) => {
           notices.push(message);
         },
@@ -1659,7 +1672,7 @@ describe("public adapter transport and notice accounting", () => {
     const session = new AdapterSession(
       fixture.config,
       peer,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => ({
         isIdle: () => false,
         ui: {
@@ -1699,7 +1712,7 @@ describe("public adapter transport and notice accounting", () => {
     const session = new AdapterSession(
       fixture.config,
       peer,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => ({ isIdle: () => false, ui: { setStatus: () => undefined } }),
       () => undefined,
     );
@@ -1731,7 +1744,7 @@ describe("public adapter transport and notice accounting", () => {
     const closing = new AdapterSession(
       fixture.config,
       { ...peer, runtimeNonce: "9".repeat(32) },
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => undefined,
       () => undefined,
     );
@@ -1748,6 +1761,7 @@ describe("public adapter transport and notice accounting", () => {
       fixture.config,
       peer,
       {
+        getActiveTools: () => ["peers_take"],
         sendMessage: (message) => {
           notices.push(message);
         },
@@ -1788,7 +1802,7 @@ describe("public adapter transport and notice accounting", () => {
     const session = new AdapterSession(
       fixture.config,
       peer,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => undefined,
       () => undefined,
       ensureGateway,
@@ -1848,7 +1862,7 @@ describe("public adapter transport and notice accounting", () => {
     const session = new AdapterSession(
       fixture.config,
       peer,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => undefined,
       () => undefined,
       vi.fn<EnsureGateway>().mockResolvedValue({ gatewaySha256: "a".repeat(64) }),
@@ -1877,7 +1891,7 @@ describe("public adapter transport and notice accounting", () => {
     const session = new AdapterSession(
       fixture.config,
       peer,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       () => ({ isIdle: () => false, ui: { setStatus: () => undefined } }),
       () => undefined,
     );
@@ -2087,6 +2101,7 @@ describe("public adapter transport and notice accounting", () => {
       fixture.config,
       peer,
       {
+        getActiveTools: () => ["peers_take"],
         sendMessage: (value) => {
           notices.push(value);
         },
@@ -2164,5 +2179,137 @@ describe("public adapter transport and notice accounting", () => {
     session.close();
     session.afterCompaction();
     expect(session.beforeSettle({ entries: [] })).toBeUndefined();
+  });
+});
+
+async function offlinePeersSession(tools: Array<string>) {
+  const fixture = await gateway(() => undefined);
+  const directory = await mkdtemp(join(tmpdir(), "psc-sdk-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = directory;
+  cleanups.push(async () => {
+    restoreAgentDir(previous);
+    await rm(directory, { recursive: true, force: true });
+  });
+  await writeFile(join(directory, "pi-peers.json"), JSON.stringify(fixture.config));
+  const authPath = join(directory, "auth.json");
+  await writeFile(authPath, JSON.stringify({ faux: { type: "api_key", key: "faux" } }));
+  const faux = fauxProvider({ provider: "faux" });
+  const modelRuntime = await ModelRuntime.create({
+    authPath,
+    modelsPath: null,
+    refreshOnCreate: false,
+  });
+  modelRuntime.registerNativeProvider(faux.provider);
+  const settingsManager = SettingsManager.inMemory({
+    retry: { enabled: false },
+    compaction: { enabled: false },
+  });
+  settingsManager.setProjectTrusted(true);
+  const resourceLoader = new DefaultResourceLoader({
+    cwd: directory,
+    agentDir: directory,
+    settingsManager,
+    extensionFactories: [
+      (pi) => {
+        sessionCommunication(pi);
+      },
+    ],
+  });
+  await resourceLoader.reload();
+  const manager = SessionManager.inMemory(directory);
+  const { session } = await createAgentSession({
+    cwd: directory,
+    agentDir: directory,
+    model: faux.getModel(),
+    modelRuntime,
+    settingsManager,
+    resourceLoader,
+    sessionManager: manager,
+    tools,
+  });
+  cleanups.push(async () => {
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    session.dispose();
+  });
+  const errors: Array<string> = [];
+  initTheme();
+  await session.bindExtensions({
+    onError: ({ error }) => {
+      errors.push(error);
+    },
+  });
+  await expect.poll(() => fixture.requests[0]?.op).toBe("register");
+  const registration = fixture.requests[0];
+  assert(registration?.op === "register");
+
+  const deliver = async (key: string) => {
+    const rid = key.repeat(32);
+    fixture.sendFrame({
+      v: 2,
+      op: "deliver",
+      rid,
+      from: other,
+      to: { ...peer, sessionId: registration.sessionId, runtimeNonce: registration.runtimeNonce },
+      scopeId: "team",
+      budgetMs: 15_000,
+      message: authored(rid),
+    });
+    await expect
+      .poll(() => fixture.replies.find((reply) => reply.rid === rid)?.outcome)
+      .toMatchObject({ tag: "admitted" });
+  };
+  const notices = () =>
+    manager
+      .getEntries()
+      .filter((entry) => entry.type === "custom_message" && entry.customType === NOTICE_TYPE);
+
+  return { session, faux, deliver, notices, errors };
+}
+
+const taskReport = "W7 completed the queue apart from the approved holds.";
+
+function unavailableTakeReply() {
+  return fauxAssistantMessage("I don’t have access to peers_take in this session.");
+}
+
+describe("Peers wake eligibility in a real Pi SDK session (offline)", () => {
+  afterEach(async () => {
+    for (const close of cleanups.splice(0).toReversed()) {
+      await close();
+    }
+  });
+
+  test("a restricted child keeps its task result when mail arrives during the final answer and while idle", async () => {
+    const { session, faux, deliver, notices, errors } = await offlinePeersSession([
+      "read",
+      "bash",
+      "edit",
+      "write",
+      "grep",
+      "find",
+      "ls",
+    ]);
+    faux.setResponses([
+      async (context) => {
+        expect(
+          resolveTranscriptTools(context.messages, "none").requestTools.map((tool) => tool.name),
+        ).toStrictEqual(["read", "bash", "edit", "write", "grep", "find", "ls"]);
+        await deliver("a");
+
+        return fauxAssistantMessage(taskReport);
+      },
+      unavailableTakeReply,
+      unavailableTakeReply,
+    ]);
+    await session.prompt("Complete W7 and report the outcome.");
+    expect(session.getLastAssistantText()).toBe(taskReport);
+    expect(session.isIdle).toBe(true);
+    await deliver("b");
+    await session.waitForIdle();
+    expect(notices()).toHaveLength(0);
+    expect(faux.state.callCount).toBe(1);
+    expect(session.getLastAssistantText()).toBe(taskReport);
+    expect(errors).toStrictEqual([]);
   });
 });

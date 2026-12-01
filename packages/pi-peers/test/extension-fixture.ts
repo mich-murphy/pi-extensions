@@ -23,6 +23,7 @@ export function extensionFixture(overrides: Partial<PeersHost> = {}) {
       commands.set(name, options);
     },
     sendMessage: () => undefined,
+    getActiveTools: () => ["peers_take"],
     appendEntry: () => undefined,
     registerEntryRenderer: () => undefined,
     ...overrides,
