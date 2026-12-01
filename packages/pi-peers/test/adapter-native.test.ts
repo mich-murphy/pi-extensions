@@ -223,7 +223,7 @@ describe("production adapter / native local gateway vertical slice", () => {
     const left = await createAdapterRuntime(
       gateway.config,
       sender,
-      { sendMessage: () => undefined },
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
       host,
     );
 
@@ -231,6 +231,7 @@ describe("production adapter / native local gateway vertical slice", () => {
       gateway.config,
       receiver,
       {
+        getActiveTools: () => ["peers_take"],
         sendMessage: (notice) => {
           notices.push(notice);
         },

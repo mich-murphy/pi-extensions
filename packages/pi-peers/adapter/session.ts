@@ -63,7 +63,7 @@ export class AdapterSession {
   constructor(
     readonly config: Configuration,
     readonly peer: PeerRef,
-    private readonly pi: Pick<ExtensionAPI, "sendMessage">,
+    private readonly pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools">,
     private readonly context: () => AdapterHost | undefined,
     private readonly signalPump: () => void,
     ensureGateway?: EnsureGateway,
@@ -194,13 +194,11 @@ export class AdapterSession {
       outcome: { tag: "error", code: "forbidden" },
     });
   }
+  private canWake(): boolean {
+    return !this.disposed && this.wakeNeeded && this.pi.getActiveTools().includes("peers_take");
+  }
   pumpIdle(): void {
-    if (
-      this.disposed ||
-      !this.wakeNeeded ||
-      this.notice !== undefined ||
-      this.context()?.isIdle() !== true
-    ) {
+    if (!this.canWake() || this.notice !== undefined || this.context()?.isIdle() !== true) {
       return;
     }
 
@@ -224,7 +222,7 @@ export class AdapterSession {
   beforeSettle(
     event: Pick<AgentBeforeSettleEvent, "entries">,
   ): { entries: AgentBeforeSettleEvent["entries"]; continue: boolean } | undefined {
-    if (this.disposed || !this.wakeNeeded) {
+    if (!this.canWake()) {
       return undefined;
     }
 

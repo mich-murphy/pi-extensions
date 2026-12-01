@@ -133,7 +133,10 @@ export type PeersEvents = {
     : Promise<void> | void;
 };
 
-export type PeersHost = Pick<ExtensionAPI, "sendMessage" | "registerEntryRenderer"> &
+export type PeersHost = Pick<
+  ExtensionAPI,
+  "sendMessage" | "getActiveTools" | "registerEntryRenderer"
+> &
   Partial<Pick<ExtensionAPI, "appendEntry" | "events">> &
   ToolHost & {
     registerCommand: (name: string, options: PeersCommand) => void;

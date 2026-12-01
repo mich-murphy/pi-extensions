@@ -145,7 +145,7 @@ async function setup(grants: ReadonlyArray<string>, managed = true) {
   const session = new AdapterSession(
     config,
     peer,
-    { sendMessage: () => undefined },
+    { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
     () => undefined,
     () => undefined,
     managed ? ensure : undefined,

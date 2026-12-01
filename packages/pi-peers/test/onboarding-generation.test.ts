@@ -266,7 +266,7 @@ describe("managed generation admission with actual native helper", () => {
       const session = new AdapterSession(
         plan.adapter,
         { machineId: plan.adapter.machineId, sessionId: freshId(), runtimeNonce: freshId() },
-        { sendMessage: () => undefined },
+        { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
         () => undefined,
         () => undefined,
         reloadManagedLauncher(agent, plan.adapter, setup),
@@ -341,7 +341,7 @@ describe("managed generation admission with actual native helper", () => {
       const session = new AdapterSession(
         plan.adapter,
         { machineId: plan.adapter.machineId, sessionId: freshId(), runtimeNonce: freshId() },
-        { sendMessage: () => undefined },
+        { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
         () => undefined,
         () => undefined,
         reloadManagedLauncher(agent, plan.adapter, setup),

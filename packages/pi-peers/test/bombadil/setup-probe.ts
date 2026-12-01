@@ -263,6 +263,7 @@ export function probedPeers(pi: ExtensionAPI, backend: SetupBackend, description
       registerTool: pi.registerTool.bind(pi),
       registerEntryRenderer: pi.registerEntryRenderer.bind(pi),
       sendMessage: pi.sendMessage.bind(pi),
+      getActiveTools: pi.getActiveTools.bind(pi),
       registerCommand,
       appendEntry,
     },

@@ -13,7 +13,7 @@ class AdapterService extends Context.Service<AdapterService, AdapterSession>()(
 export async function createAdapterRuntime(
   config: Configuration,
   peer: PeerRef,
-  pi: Pick<ExtensionAPI, "sendMessage">,
+  pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools">,
   context: () => AdapterHost | undefined,
   ensureGateway?: EnsureGateway,
 ) {

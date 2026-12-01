@@ -158,7 +158,7 @@ including when it is connected:
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `peers ⋯ setting up`         | Apply is running.                                                                                                                  |
 | `peers ✓`                    | This session is connected and its inbox is empty.                                                                                  |
-| `peers ● 2`                  | Connected, with 2 unread peer messages. The agent is woken to read them.                                                           |
+| `peers ● 2`                  | Connected, with 2 unread peer messages. Pi wakes the agent only if `peers_take` is active.                                         |
 | `peers ✓ waiting…`           | `peers_take` is waiting for a message.                                                                                             |
 | `peers ✓ ! dev-01 down`      | Connected locally, but the link to `dev-01` is down; the gateway keeps retrying. Sends to that machine fail fast with `link_down`. |
 | `peers ! activation pending` | Settings are saved but the gateway hasn't picked them up. Open Setup to activate them.                                             |
@@ -205,7 +205,7 @@ Pi reads `pi-peers.json` from its agent directory, `~/.pi/agent` by default. If 
 
 ## First call
 
-Start two Pi sessions on the same machine. Both use the same config and gateway. In one, ask the model: "Call `peers_list`." The other session appears with a handle such as `s-4f2a` and its label. Then ask the model to send it a message with `peers_send`. The receiving session is woken and reads it with `peers_take`.
+Start two Pi sessions on the same machine. Both use the same config and gateway. In one, ask the model: "Call `peers_list`." The other session appears with a handle such as `s-4f2a` and its label. Then ask the model to send it a message with `peers_send`. Only sessions with `peers_take` active are woken to read messages.
 
 ## Tools
 
