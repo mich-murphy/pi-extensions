@@ -1,8 +1,9 @@
 name: Tests audit
 
 # Reports the tests in the test files changed in the past week that add no detection: every code
-# change that they catch, another test catches too. The report is the job summary. It never fails
-# on a finding and removes nothing; a person reads each test first (CONTRIBUTING.md).
+# change that they catch, another test catches too. Each package's report is its job summary. A
+# finding never fails a job and nothing is removed; a person reads each test first
+# (CONTRIBUTING.md). A job fails when Fallow cannot run.
 on:
   schedule:
     - cron: "41 4 * * 1"
@@ -22,12 +23,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  audit:
-    name: Tests that add no detection
+  changes:
+    name: Find the test files changed this week
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 5
+    outputs:
+      packages: ${{ steps.find.outputs.packages }}
     env:
-      CARGO_BUILD_JOBS: 2
       SINCE_INPUT: ${{ inputs.since }}
     steps:
       - name: Check out repository
@@ -35,6 +37,38 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: List them by package
+        id: find
+        run: |
+          since="${SINCE_INPUT:-7 days ago}"
+          git log --since="$since" --diff-filter=AM --name-only --format= HEAD -- 'packages/*/test/*.test.ts' 'packages/*/test/**/*.test.ts' \
+            | sort -u | while read -r file; do [ -f "$file" ] && echo "$file"; done > "$RUNNER_TEMP/changed-tests.txt"
+          echo "Test files changed since ${since}:"
+          cat "$RUNNER_TEMP/changed-tests.txt"
+          # A test file can kill mutants in its own package only; one job per package.
+          packages=$(jq -Rnc '[inputs | select(length > 0)] | group_by(split("/")[1])
+            | map({package: (.[0] | split("/")[1]), files: join(" ")})' < "$RUNNER_TEMP/changed-tests.txt")
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+
+  audit:
+    name: Tests that add no detection (${{ matrix.package }})
+    needs: changes
+    if: ${{ needs.changes.outputs.packages != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.packages) }}
+    env:
+      CARGO_BUILD_JOBS: 2
+      PACKAGE: ${{ matrix.package }}
+      FILES: ${{ matrix.files }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Nix
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
@@ -44,43 +78,27 @@ jobs:
             cores = 2
       - name: Install dependencies
         run: nix develop -c npm ci
-      - name: Find the test files changed this week
-        run: |
-          since="${SINCE_INPUT:-7 days ago}"
-          git log --since="$since" --diff-filter=AM --name-only --format= HEAD -- 'packages/*/test/*.test.ts' 'packages/*/test/**/*.test.ts' \
-            | sort -u | while read -r file; do [ -f "$file" ] && echo "$file"; done > changed-tests.txt
-          echo "Test files changed since ${since}:"
-          cat changed-tests.txt
       - name: Build the gateway for the pi-peers tests
-        if: ${{ hashFiles('changed-tests.txt') != '' }}
-        run: |
-          if grep -q '^packages/pi-peers/' changed-tests.txt; then
-            nix develop -c bash -c 'cd packages/pi-peers/gateway && cargo build --locked'
-          fi
+        if: ${{ matrix.package == 'pi-peers' }}
+        run: nix develop -c bash -c 'cd packages/pi-peers/gateway && cargo build --locked'
       - name: Run the kill matrix of each changed test file
-        timeout-minutes: 100
+        timeout-minutes: 40
         run: |
-          mkdir -p .fallow/reports
-          # A test file can kill mutants in its own package only; one run per package.
-          for package in $(cut -d/ -f2 changed-tests.txt | sort -u); do
-            targets=()
-            while read -r file; do targets+=(--kill-matrix-for "$file"); done < <(grep "^packages/${package}/" changed-tests.txt)
-            # The runner is a throwaway VM, so mutants near file, process and network calls run too.
-            nix develop -c npx fallow mutation "packages/${package}" -c config/fallow-mutation.jsonc \
-              "${targets[@]}" --allow-side-effects --concurrency 2 --time-budget 20m \
-              --format json --quiet --output-file ".fallow/reports/${package}.json" \
-              || echo "::warning::fallow mutation for ${package} exited $?"
-          done
+          # The report stays outside the checkout: Fallow refuses to mutate a dirty worktree.
+          mkdir -p "$RUNNER_TEMP/reports"
+          targets=()
+          for file in $FILES; do targets+=(--kill-matrix-for "$file"); done
+          # The runner is a throwaway VM, so mutants near file, process and network calls run too.
+          nix develop -c npx fallow mutation "packages/${PACKAGE}" -c config/fallow-mutation.jsonc \
+            "${targets[@]}" --allow-side-effects --concurrency 2 --time-budget 20m \
+            --format json --quiet --output-file "$RUNNER_TEMP/reports/${PACKAGE}.json"
       - name: Write the job summary
-        if: ${{ !cancelled() }}
-        run: |
-          shopt -s nullglob
-          nix develop -c node --experimental-strip-types scripts/tests-audit.ts .fallow/reports/*.json >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep the reports
+        run: nix develop -c node --experimental-strip-types scripts/tests-audit.ts "$RUNNER_TEMP/reports/${PACKAGE}.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: tests-audit-${{ github.run_id }}
-          path: .fallow/reports/
+          name: tests-audit-${{ matrix.package }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/reports/
           if-no-files-found: ignore
           retention-days: 30
