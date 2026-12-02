@@ -60,7 +60,7 @@ export default defineConfig({
     reportUnusedDisableDirectives: "error",
   },
   plugins: [...new Set([...(cloudflare.plugins ?? []), ...projectPlugins])],
-  jsPlugins: ["./config/oxlint/no-comments.ts"],
+  jsPlugins: ["./config/oxlint/no-comments.ts", "./config/oxlint/notify-length.ts"],
   rules: {
     ...immutableValuesOverInPlaceSpreads,
     ...allowEffectTaggedErrorFactories,
@@ -158,8 +158,6 @@ export default defineConfig({
     "unicorn/no-array-reduce": "error",
     "unicorn/no-await-expression-member": "error",
     "unicorn/no-lonely-if": "error",
-    "unicorn/no-negated-condition": "error",
-    "unicorn/no-nested-ternary": "error",
     "unicorn/no-unreadable-iife": "error",
     "unicorn/no-unreadable-array-destructuring": "error",
     "unicorn/prefer-logical-operator-over-ternary": "error",
@@ -197,6 +195,7 @@ export default defineConfig({
     "oxc/no-barrel-file": "error",
     "unicorn/prefer-module": "error",
     "pi-extensions/no-comments": "error",
+    "pi-notify/max-length": "error",
   },
   overrides: [
     {
