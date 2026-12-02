@@ -34,18 +34,19 @@ import { onOffCommand } from "../shared/on-off-command";
 import { USAGE_LIMIT_CHANNEL, readUsageLimitNotice } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
 
-export const RETRY_TYPE = "retry";
+const RETRY_TYPE = "retry";
 
-export const LEGACY_RETRY_TYPE = "auto-resume";
+const LEGACY_RETRY_TYPE = "auto-resume";
 
-export const SETTING_TYPE = "pi-retry-toggle";
+const SETTING_TYPE = "pi-retry-toggle";
 
 const MARKER_TYPES: ReadonlySet<string> = new Set([RETRY_TYPE, LEGACY_RETRY_TYPE]);
 
 const CLAUDE_PROVIDER_IDS: ReadonlySet<string> = new Set(["claude", "claude-sdk"]);
 
-export const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
+const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
 
+// fallow-ignore-next-line test-only-export -- tests step fake timers by the check interval
 export const CHECK_INTERVAL_MS = 60 * 1000;
 
 const MINUTE_MS = 60 * 1000;
@@ -62,6 +63,7 @@ export type TransientSettings = {
   readonly windowMinutes: number;
 };
 
+// fallow-ignore-next-line test-only-export -- tests build expected settings from the defaults; transient.test pins them literally
 export const DEFAULT_TRANSIENT_SETTINGS: TransientSettings = {
   enabled: true,
   delaysMinutes: [1, 2, 5, 10, 15],
@@ -180,6 +182,7 @@ const isTransientSettings = is(
   }),
 );
 
+// fallow-ignore-next-line test-only-export -- the settings property draws open-ended JSON; the public path needs a full retry cycle per case
 export function readTransientSettings(settings: unknown): TransientSettings | undefined {
   const section =
     ownField(settings, "piRetry")?.value ?? ownField(settings, "autoResume")?.value ?? {};

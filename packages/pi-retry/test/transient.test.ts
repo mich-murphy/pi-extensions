@@ -3,7 +3,6 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { assert, describe, expect, test } from "vitest";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import {
-  RETRY_TYPE,
   CHECK_INTERVAL_MS,
   DEFAULT_TRANSIENT_SETTINGS,
   readTransientSettings,
@@ -11,6 +10,8 @@ import {
 } from "../retry";
 import type { RetrySettingsInput } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
+
+const RETRY_TYPE = "retry";
 
 const MINUTE = CHECK_INTERVAL_MS;
 const CONNECTION_ERROR = "Connection error.";
@@ -261,7 +262,12 @@ describe("cancelling and superseding a transient wait", () => {
 
 describe("piRetry.transient settings", () => {
   test("defaults apply when the key is absent", () => {
-    expect(readTransientSettings({})).toStrictEqual(DEFAULT_TRANSIENT_SETTINGS);
+    expect(readTransientSettings({})).toStrictEqual({
+      enabled: true,
+      delaysMinutes: [1, 2, 5, 10, 15],
+      maxAttempts: 8,
+      windowMinutes: 120,
+    });
     expect(readTransientSettings({ piRetry: {} })).toStrictEqual(DEFAULT_TRANSIENT_SETTINGS);
   });
 

@@ -6,16 +6,14 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
-import {
-  RETRY_TYPE,
-  CHECK_INTERVAL_MS,
-  LEGACY_RETRY_TYPE,
-  MAX_WAIT_MS,
-  SETTING_TYPE,
-  registerRetry,
-} from "../retry";
+import { CHECK_INTERVAL_MS, registerRetry } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
 import type { TestUsageNotice } from "./fake-pi";
+
+const RETRY_TYPE = "retry";
+const LEGACY_RETRY_TYPE = "auto-resume";
+const SETTING_TYPE = "pi-retry-toggle";
+const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
 
 const MINUTE = CHECK_INTERVAL_MS;
 const RESETS_AT = 90 * MINUTE;
@@ -487,7 +485,6 @@ describe("the resume marker", () => {
     const user: AgentMessage = { role: "user", content: "go", timestamp: 0 };
     const legacy: AgentMessage = { ...marker, customType: LEGACY_RETRY_TYPE };
 
-    expect(LEGACY_RETRY_TYPE).toBe("auto-resume");
     expect(pi.context([user, legacy, marker])).toStrictEqual({ messages: [user] });
   });
 
