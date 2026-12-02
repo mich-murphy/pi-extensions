@@ -79,6 +79,16 @@ repos:
         pass_filenames: false
         priority: checks
         stages: [pre-commit]
+      # Shows findings the staged change introduces, such as new complexity or weakened tests.
+      - id: fallow-audit
+        name: fallow audit (staged change)
+        entry: node_modules/.bin/fallow audit --staged --quiet
+        language: system
+        types_or: [javascript, jsx, ts, tsx, json]
+        pass_filenames: false
+        verbose: true
+        priority: checks
+        stages: [pre-commit]
       - id: cargo-fmt
         name: cargo fmt (gateway)
         entry: "bash -c 'cd packages/pi-peers/gateway && cargo fmt --all -- --check'"

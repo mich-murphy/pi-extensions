@@ -17,13 +17,13 @@ import { afterEach, assert, describe, expect, test } from "vitest";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
 import type { ToggleOverrides } from "../resources";
-import { ToggleStateFile, ToggleStateMalformed } from "../state";
-import type {
-  ToggleStateError,
+import {
+  ToggleStateFile,
   ToggleStateInvalidJson,
-  ToggleStateResult,
+  ToggleStateMalformed,
   ToggleStateTooNew,
 } from "../state";
+import type { ToggleStateError, ToggleStateResult } from "../state";
 
 const FILE_NAME_MAX_BYTES = 255;
 const temporaryDirectories: Array<string> = [];
@@ -120,20 +120,21 @@ describe("toggleStateFile", () => {
       StateDocument,
       typeof ToggleStateInvalidJson | typeof ToggleStateTooNew | typeof ToggleStateMalformed,
     ]
-  >([["array overrides", { version: 7, repositories: {}, files: [] }, ToggleStateMalformed]])(
-    "returns %s as a typed failure without replacing the file",
-    (_name, malformed, errorClass) => {
-      const context = testContext();
-      context.writeState(malformed);
-      const before = readFileSync(context.statePath, "utf8");
+  >([
+    ["array overrides", { version: 7, repositories: {}, files: [] }, ToggleStateMalformed],
+    ["invalid JSON", "{", ToggleStateInvalidJson],
+    ["a newer version", { version: 8, repositories: {}, files: {} }, ToggleStateTooNew],
+  ])("returns %s as a typed failure without replacing the file", (_name, malformed, errorClass) => {
+    const context = testContext();
+    context.writeState(malformed);
+    const before = readFileSync(context.statePath, "utf8");
 
-      expect(failureOf(context.store.load())).toBeInstanceOf(errorClass);
-      expect(
-        failureOf(context.store.set(context.resourceFile("skill"), "disabled")),
-      ).toBeInstanceOf(errorClass);
-      expect(readFileSync(context.statePath, "utf8")).toBe(before);
-    },
-  );
+    expect(failureOf(context.store.load())).toBeInstanceOf(errorClass);
+    expect(failureOf(context.store.set(context.resourceFile("skill"), "disabled"))).toBeInstanceOf(
+      errorClass,
+    );
+    expect(readFileSync(context.statePath, "utf8")).toBe(before);
+  });
 
   test("tells the user exactly what is wrong with the file", () => {
     const context = testContext();

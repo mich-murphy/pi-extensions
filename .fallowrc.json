@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
-  "minimumVersion": "3.32.0",
+  "minimumVersion": "3.52.0",
   // Real Pi subprocess/evaluation entrypoints are launched outside the TS import graph.
   "framework": [
     {
@@ -34,7 +34,27 @@
     "re-export-cycle": "error",
     "stale-suppressions": "error",
     "require-suppression-reason": "error",
-    "private-type-leaks": "error"
+    "private-type-leaks": "error",
+    // Clean today; at error so they cannot come back.
+    "unused-namespace-members": "error",
+    "unused-effect-layers": "error",
+    "unused-tagged-errors": "error",
+    "unproduced-catch-tags": "error",
+    "unlisted-binaries": "error",
+    "duplicate-export-aliases": "error",
+    "deprecated-exports-in-use": "error",
+    "namespace-escapes": "error",
+    "unused-protected-class-members": "error",
+    // An export that no test reaches, even through other modules.
+    "coverage-gaps": "error",
+    // Each package stands alone; no layers or rule packs to enforce.
+    "boundary-violation": "off",
+    "policy-violation": "off",
+    // fallow audit: a person reviews each of these, so they report without failing.
+    "weakened-tests": "warn",
+    "added-suppression": "warn",
+    "test-only-branch": "warn",
+    "diverged-clone-sibling": "warn"
   },
   // A stray export from a package entry is dead too: Pi reads only the default export
   "includeEntryExports": true,
@@ -57,9 +77,6 @@
   "ignoreBinaries": ["tmux", "prek"],
   // prek runs markdownlint-cli2 from .pre-commit-config.yaml, which fallow does not read.
   "ignoreDependencies": ["markdownlint-cli2"],
-  "health": {
-    "coverage": "coverage/coverage-final.json"
-  },
   // Every operator, opt-in ones included: the default set misses changes such as `every` to `some`.
   "mutation": {
     "runner": "vitest",
