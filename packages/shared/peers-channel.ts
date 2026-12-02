@@ -118,6 +118,7 @@ function sent(reply: PeersReply): PeersSent {
   return !reply.ok || "messageId" in reply ? reply : unavailable(reply.id, MISMATCH);
 }
 
+// fallow-ignore-next-line test-only-export -- owner decision pending: delete or move to test-support
 export function peersClient(events: PeersEvents, options: PeersClientOptions = {}): PeersClient {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
