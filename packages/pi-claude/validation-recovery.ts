@@ -10,6 +10,7 @@ import { isClaudeProvider } from "./provider-id";
 
 export const VALIDATION_ERROR_TOOL = "pi_claude_sdk_validation_error";
 
+// fallow-ignore-next-line test-only-export -- the property draws every reason from it; satisfies keeps it in sync with the messages
 export const VALIDATION_REASONS = [
   "invalid_tool_input",
   "unexpected_sdk_tool",
@@ -35,7 +36,7 @@ const recoveryReasons = {
   invalid_tool_input: `The tool did not run: its parameters do not match its schema. Call the declared mcp__pi__ tool again with valid parameters. Do not call ${VALIDATION_ERROR_TOOL}.`,
 } satisfies Record<ValidationInput["error"], string>;
 
-export function validationRecoveryReason(input: ValidationInput | undefined): string {
+function validationRecoveryReason(input: ValidationInput | undefined): string {
   return recoveryReasons[input?.error ?? "invalid_tool_input"];
 }
 

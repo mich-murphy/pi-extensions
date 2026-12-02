@@ -5,9 +5,10 @@ import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
 import type { ClaudeContext, ClaudeHandlers, ClaudeRegistration } from "../index";
 import registerClaudeProvider from "../index";
-import { VALIDATION_ERROR_TOOL, validationRecoveryReason } from "../validation-recovery";
+import { VALIDATION_ERROR_TOOL } from "../validation-recovery";
 import { installFakeClaude } from "./fake-claude-cli";
 import type { FakeClaude, FakeClaudeBehaviour } from "./fake-claude-cli";
+import { recoveryReason } from "./fixtures";
 
 type Notice = { readonly text: string; readonly level: string | undefined };
 
@@ -184,7 +185,7 @@ describe("reserved validation-recovery tool", () => {
       quietContext,
     );
 
-    expect(result?.reason).toBe(validationRecoveryReason(input));
-    expect(result?.reason).not.toBe(validationRecoveryReason(undefined));
+    expect(result?.reason).toBe(recoveryReason(input));
+    expect(result?.reason).not.toBe(recoveryReason(undefined));
   });
 });

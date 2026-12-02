@@ -4,11 +4,8 @@ import { describe, expect, test } from "vitest";
 import { parseCacheDiagnosticsMode } from "../cache-diagnostics";
 import { resolveClaudeExecutable } from "../sdk/claude-executable";
 import { extraUsageAllowed, subscriptionEnvironment } from "../sdk/subscription-environment";
-import {
-  normalizeValidationResult,
-  VALIDATION_ERROR_TOOL,
-  validationRecoveryReason,
-} from "../validation-recovery";
+import { normalizeValidationResult, VALIDATION_ERROR_TOOL } from "../validation-recovery";
+import { recoveryReason } from "./fixtures";
 
 function label(source: Record<string, string>): string | undefined {
   return subscriptionEnvironment(source).CLAUDE_CODE_ENTRYPOINT;
@@ -77,7 +74,7 @@ const rejection: ToolResultMessage = {
   role: "toolResult",
   toolCallId: "call-1",
   toolName: VALIDATION_ERROR_TOOL,
-  content: [{ type: "text", text: validationRecoveryReason({ error: "printed_tool_call" }) }],
+  content: [{ type: "text", text: recoveryReason({ error: "printed_tool_call" }) }],
   isError: true,
   timestamp: 0,
 };

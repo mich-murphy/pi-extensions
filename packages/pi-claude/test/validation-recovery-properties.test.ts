@@ -6,11 +6,8 @@ import { Option } from "effect";
 import type { Schema } from "effect";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import {
-  VALIDATION_REASONS,
-  decodeValidationInput,
-  validationRecoveryReason,
-} from "../validation-recovery";
+import { VALIDATION_REASONS, decodeValidationInput } from "../validation-recovery";
+import { recoveryReason } from "./fixtures";
 
 const settings = propertySettings(200);
 const MAX_REASON_LENGTH = 400;
@@ -43,14 +40,14 @@ function assertTotalBoundedValueFree(tc: TestCase): void {
   const marker = drawMarker(tc);
 
   for (const error of VALIDATION_REASONS) {
-    const reason = validationRecoveryReason(
+    const reason = recoveryReason(
       Option.getOrUndefined(decodeValidationInput({ error, message: marker, [marker]: marker })),
     );
 
     assert.ok(!reason.includes(marker), reason);
   }
 
-  const reason = validationRecoveryReason(
+  const reason = recoveryReason(
     Option.getOrUndefined(decodeValidationInput(drawInput(tc, marker))),
   );
 
@@ -64,16 +61,16 @@ function assertReasonsDistinct(tc: TestCase): void {
   const noise = tc.draw(sampledFrom([{}, { extra: marker }, { nested: { error: marker } }]));
 
   const messages = new Map(
-    VALIDATION_REASONS.map((error) => [error, validationRecoveryReason({ ...noise, error })]),
+    VALIDATION_REASONS.map((error) => [error, recoveryReason({ ...noise, error })]),
   );
 
-  const fallback = validationRecoveryReason(
+  const fallback = recoveryReason(
     Option.getOrUndefined(decodeValidationInput({ ...noise, error: marker })),
   );
 
   const shared = messages.get("invalid_tool_input");
   assert.equal(shared, fallback);
-  assert.equal(shared, validationRecoveryReason(undefined));
+  assert.equal(shared, recoveryReason(undefined));
 
   const others = VALIDATION_REASONS.filter((reason) => reason !== "invalid_tool_input").map(
     (reason) => messages.get(reason),

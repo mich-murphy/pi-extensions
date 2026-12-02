@@ -18,7 +18,11 @@ import type {
 import { Schema } from "effect";
 import { Type } from "typebox";
 import type { AgentRequest, ImageAttachment, PromptBlock } from "../agent-request";
+import type { SdkTurnFailure } from "../sdk/errors";
+import { writeSdkFailureDiagnostic } from "../sdk/failure-diagnostics";
 import type { RunSdkQuery } from "../sdk/runner";
+import { blockValidationRecovery, VALIDATION_ERROR_TOOL } from "../validation-recovery";
+import type { ValidationInput } from "../validation-recovery";
 
 export async function drain<T>(iterable: AsyncIterable<T>): Promise<Array<T>> {
   const items: Array<T> = [];
@@ -275,4 +279,36 @@ export function sdkContentRecords(message: SDKUserMessage | undefined): Array<Sd
 
     return { ...block };
   });
+}
+
+const diagnosticShape = Schema.Struct({
+  schemaVersion: Schema.Literal(1),
+  kind: Schema.String,
+  errorTag: Schema.String,
+});
+
+const isDiagnostic = Schema.is(diagnosticShape);
+
+export function diagnosticOf(error: SdkTurnFailure): typeof diagnosticShape.Type {
+  const lines: Array<string> = [];
+  writeSdkFailureDiagnostic(error, (line) => {
+    lines.push(line);
+  });
+  const parsed: unknown = JSON.parse(lines.join("").replace(/^\[claude-error\] /u, ""));
+
+  if (lines.length !== 1 || !isDiagnostic(parsed)) {
+    throw new TypeError(`not one diagnostic line: ${lines.join("")}`);
+  }
+
+  return parsed;
+}
+
+export function recoveryReason(input: ValidationInput | undefined): string {
+  const reason = blockValidationRecovery(VALIDATION_ERROR_TOOL, input)?.reason;
+
+  if (typeof reason !== "string") {
+    throw new TypeError(`no recovery reason for ${JSON.stringify(input)}`);
+  }
+
+  return reason;
 }

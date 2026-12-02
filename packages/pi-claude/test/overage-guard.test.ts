@@ -1,10 +1,10 @@
 import { describe, expect, test } from "vitest";
 import type { BridgeEvent } from "../bridge";
 import { SdkOverageError } from "../sdk/errors";
-import { diagnoseSdkRunError, formatSdkRunError } from "../sdk/failure-diagnostics";
+import { formatSdkRunError } from "../sdk/failure-diagnostics";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunSdkQuery } from "../sdk/runner";
-import { drain, requestFixture, resultMessage, sonnet } from "./fixtures";
+import { diagnosticOf, drain, requestFixture, resultMessage, sonnet } from "./fixtures";
 
 type RateLimitInfo = {
   readonly status: string;
@@ -63,7 +63,7 @@ describe("Extra Usage guard", () => {
     expect(error.message).toBe(
       `Plan limit hit until ${new Date(RESET * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC; stopped to avoid Extra Usage. To allow it, set \`PI_CLAUDE_ALLOW_EXTRA_USAGE=1\` and restart Pi.`,
     );
-    expect(diagnoseSdkRunError(error).kind).toBe("usage-limit");
+    expect(diagnosticOf(error).kind).toBe("usage-limit");
     expect(formatSdkRunError(error)).toContain("Extra Usage");
     expect(signal?.aborted).toBe(true);
   });

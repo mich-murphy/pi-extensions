@@ -35,7 +35,7 @@ const rateLimitsSchema = Schema.Struct({
   extra_usage: Schema.optional(Schema.NullOr(Schema.Struct({ is_enabled: Schema.Boolean }))),
 });
 
-export const decodeUsageResponse = Schema.decodeUnknownResult(
+const decodeUsageResponse = Schema.decodeUnknownResult(
   Schema.Struct({
     subscription_type: Schema.NullOr(Schema.String),
     rate_limits_available: Schema.Boolean,
@@ -89,7 +89,7 @@ class ClaudeUsageTimeoutError extends Schema.TaggedError<ClaudeUsageTimeoutError
 }
 
 export type ClaudeUsageQuery = {
-  readonly readUsage: () => Promise<ReturnType<typeof decodeUsageResponse>>;
+  readonly readUsage: () => Promise<Schema.Json>;
   readonly close: () => Promise<void>;
 };
 
@@ -131,10 +131,7 @@ function defaultStartClaudeUsageQuery(abortController: AbortController): ClaudeU
   });
 
   return {
-    readUsage: async () =>
-      decodeUsageResponse(
-        await sdkQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(),
-      ),
+    readUsage: async () => sdkQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(),
     close: async () => {
       await sdkQuery.return();
     },
@@ -169,8 +166,10 @@ export class ClaudeUsageQueries extends Context.Service<
 }
 
 function parseUsageResponse(
-  parsed: ReturnType<typeof decodeUsageResponse>,
+  response: Schema.Json,
 ): Result.Result<ClaudeUsageStatus, ClaudeUsageInspectionError> {
+  const parsed = decodeUsageResponse(response);
+
   if (Result.isFailure(parsed)) {
     return Result.fail(
       new ClaudeUsageInspectionError({ operation: "parse", cause: parsed.failure }),

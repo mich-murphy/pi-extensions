@@ -19,7 +19,6 @@ import {
   blockValidationRecovery,
   decodeValidationInput,
   VALIDATION_ERROR_TOOL,
-  validationRecoveryReason,
 } from "../validation-recovery";
 import type { ValidationInput } from "../validation-recovery";
 import {
@@ -31,6 +30,7 @@ import {
   sonnet,
   textDelta,
   streamEvent,
+  recoveryReason,
 } from "./fixtures";
 
 async function postBatch(
@@ -178,7 +178,7 @@ const isBadResult = (message: AgentMessage): boolean =>
 function rejectionText(rejectionKind: ValidationInput["error"], inactive: boolean): string {
   return inactive
     ? `Tool ${VALIDATION_ERROR_TOOL} not found`
-    : validationRecoveryReason({ error: rejectionKind });
+    : recoveryReason({ error: rejectionKind });
 }
 
 async function runRecoveryScenario(path: RecoveryPath, inactive: boolean) {

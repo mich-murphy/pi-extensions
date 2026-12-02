@@ -4,8 +4,6 @@ import { Result } from "effect";
 import { assert, describe, expect, test } from "vitest";
 import type { BridgeEvent } from "../bridge";
 import {
-  InvalidDeferredCallError,
-  InvalidDeferredCallLimitError,
   SdkInstrumentationError,
   SdkInternalContinuationError,
   SdkMissingResultError,
@@ -18,13 +16,21 @@ import {
   SdkToolContractError,
 } from "../sdk/errors";
 import type { SdkTurnFailure } from "../sdk/errors";
-import { diagnoseSdkRunError, formatSdkRunError } from "../sdk/failure-diagnostics";
+import { formatSdkRunError } from "../sdk/failure-diagnostics";
 import { parseSdkMessage } from "../sdk/messages";
 import { ResultFailureCategory } from "../sdk/result-failure";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunSdkQuery } from "../sdk/runner";
 import { subscriptionEnvironment } from "../sdk/subscription-environment";
-import { drain, requestFixture, resultMessage, sonnet, streamEvent, textDelta } from "./fixtures";
+import {
+  diagnosticOf,
+  drain,
+  requestFixture,
+  resultMessage,
+  sonnet,
+  streamEvent,
+  textDelta,
+} from "./fixtures";
 
 type SdkQueryParameters = Parameters<RunSdkQuery>[0];
 
@@ -266,9 +272,7 @@ describe("stream lifecycle parsing", () => {
   });
 
   test("diagnoses an interruption with its evidence and nothing else", () => {
-    expect(
-      diagnoseSdkRunError(new SdkStreamInterruptedError({ evidence: "api-retry" })),
-    ).toStrictEqual({
+    expect(diagnosticOf(new SdkStreamInterruptedError({ evidence: "api-retry" }))).toStrictEqual({
       schemaVersion: 1,
       kind: "stream-interrupted",
       errorTag: "SdkStreamInterruptedError",
@@ -311,12 +315,6 @@ const failuresByTag = {
   SdkToolContractError: [
     new SdkToolContractError({ reason: "naming" }),
     new SdkToolContractError({ reason: "schema" }),
-  ],
-  InvalidDeferredCallLimitError: [
-    new InvalidDeferredCallLimitError({
-      attempts: 4,
-      lastError: new InvalidDeferredCallError({ requestedName: "x", reason: "unknown tool" }),
-    }),
   ],
   SdkOverageError: [new SdkOverageError({ resetsAt: undefined })],
   SdkInstrumentationError: (["payload", "replacement", "event", "cancelled"] as const).map(

@@ -17,11 +17,7 @@ import { createAgentSdkStream } from "../bridge";
 import registerClaudeProvider from "../index";
 import type { RunSdkQuery } from "../sdk/runner";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
-import {
-  VALIDATION_ERROR_TOOL,
-  normalizeValidationResult,
-  validationRecoveryReason,
-} from "../validation-recovery";
+import { VALIDATION_ERROR_TOOL, normalizeValidationResult } from "../validation-recovery";
 import {
   deliverToolUse,
   drain,
@@ -31,6 +27,7 @@ import {
   sonnet,
   streamEvent,
   textDelta,
+  recoveryReason,
 } from "./fixtures";
 
 const privateInput = "private-input-sentinel";
@@ -123,7 +120,7 @@ function checkNegativeResults() {
   expect(result?.message).toStrictEqual({
     ...message,
     details: { retained: true },
-    content: [{ type: "text", text: validationRecoveryReason({ error: "unexpected_sdk_tool" }) }],
+    content: [{ type: "text", text: recoveryReason({ error: "unexpected_sdk_tool" }) }],
   });
 }
 
@@ -217,7 +214,7 @@ async function verifyPersistedRejection(
       toolName: VALIDATION_ERROR_TOOL,
       toolCallId: "bad",
       isError: true,
-      content: [{ type: "text", text: validationRecoveryReason({ error: "unexpected_sdk_tool" }) }],
+      content: [{ type: "text", text: recoveryReason({ error: "unexpected_sdk_tool" }) }],
     },
   });
   const replay = JSON.stringify(await drain(sdkPromptFixture(prompt)));

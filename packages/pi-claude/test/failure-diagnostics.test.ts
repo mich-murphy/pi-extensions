@@ -4,8 +4,7 @@ import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { describe, expect, test } from "vitest";
 import {
-  InvalidDeferredCallError,
-  InvalidDeferredCallLimitError,
+  SdkInstrumentationError,
   SdkMissingResultError,
   SdkInternalContinuationError,
   SdkProtocolError,
@@ -15,12 +14,9 @@ import {
   SdkStreamInterruptedError,
   SdkToolContractError,
 } from "../sdk/errors";
-import {
-  diagnoseSdkRunError,
-  formatSdkRunError,
-  writeSdkFailureDiagnostic,
-} from "../sdk/failure-diagnostics";
+import { formatSdkRunError, writeSdkFailureDiagnostic } from "../sdk/failure-diagnostics";
 import { ResultFailureCategory } from "../sdk/result-failure";
+import { diagnosticOf } from "./fixtures";
 
 type ProcessFailure = {
   readonly errorClass: string;
@@ -44,13 +40,6 @@ describe("claude SDK failure diagnostics", () => {
       new SdkProtocolError({ messageType: "result", detail: "unsupported stop_reason future" }),
       "protocol",
     ],
-    [
-      new InvalidDeferredCallLimitError({
-        attempts: 4,
-        lastError: new InvalidDeferredCallError({ requestedName: "missing", reason: "unknown" }),
-      }),
-      "tool-contract",
-    ],
 
     [SdkQueryError.fromCause("iterate", new Error("Request timed out")), "timeout"],
     [
@@ -62,14 +51,33 @@ describe("claude SDK failure diagnostics", () => {
     [new SdkMissingResultError(), "provider"],
     [new SdkProviderDefect({ reason: "no-terminal-event" }), "defect"],
   ] as const)("classifies %s as %s", (error, expectedKind) => {
-    expect(diagnoseSdkRunError(error).kind).toBe(expectedKind);
+    expect(diagnosticOf(error).kind).toBe(expectedKind);
   });
+
+  test.each([
+    ["an instrumentation failure", new SdkInstrumentationError({ operation: "payload" }), []],
+    ["a provider defect", new SdkProviderDefect({ reason: "no-terminal-event" }), []],
+    ["a tool contract failure", new SdkToolContractError({ reason: "naming" }), ["toolContract"]],
+    [
+      "a stream interruption",
+      new SdkStreamInterruptedError({ evidence: "api-retry" }),
+      ["streamInterruption"],
+    ],
+    ["a query failure", SdkQueryError.fromCause("iterate", new Error("x")), ["operation"]],
+  ] as const)(
+    "the diagnostic line of %s carries only its own routing fields",
+    (_name, error, extra) => {
+      expect(Object.keys(diagnosticOf(error)).toSorted()).toStrictEqual(
+        ["errorTag", "kind", "schemaVersion", ...extra].toSorted(),
+      );
+    },
+  );
 
   test.each([
     ["schema", "A tool's parameter schema cannot be sent to Claude, so nothing was sent."],
   ] as const)("catalog %s failures have bounded value-free diagnostics", (reason, expected) => {
     const error = new SdkToolContractError({ reason });
-    expect(diagnoseSdkRunError(error)).toStrictEqual({
+    expect(diagnosticOf(error)).toStrictEqual({
       schemaVersion: 1,
       kind: "tool-contract",
       errorTag: "SdkToolContractError",
@@ -179,7 +187,7 @@ describe("claude SDK failure diagnostics", () => {
     expect(message).toContain("Restart Pi from an existing folder");
     expect(message).not.toContain("/secret");
     expect(message).not.toContain("executable not found");
-    expect(diagnoseSdkRunError(error)).toStrictEqual({
+    expect(diagnosticOf(error)).toStrictEqual({
       schemaVersion: 1,
       kind: "provider",
       errorTag: "SdkQueryError",

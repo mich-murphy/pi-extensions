@@ -14,7 +14,7 @@ import type { Schema } from "effect";
 import { Effect } from "effect";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { ClaudeUsageQueries, decodeUsageResponse, inspectClaudeUsage } from "../sdk-usage";
+import { ClaudeUsageQueries, inspectClaudeUsage } from "../sdk-usage";
 import type { ClaudeUsageStatus } from "../sdk-usage";
 
 const settings = propertySettings(200);
@@ -43,7 +43,7 @@ async function inspect(rateLimits: Schema.Json): Promise<Outcome> {
   };
 
   const layer = ClaudeUsageQueries.fromStart(() => ({
-    readUsage: async () => decodeUsageResponse(response),
+    readUsage: async () => response,
     close: async () => undefined,
   }));
 

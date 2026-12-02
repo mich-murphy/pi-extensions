@@ -74,6 +74,7 @@ export type ClaudeHandlers = {
   }[K];
 };
 
+// fallow-ignore-next-line test-only-export -- its payload is the pi-retry contract; reaching it through index needs a fake SDK usage-limit run
 export function usageLimitPublisher(
   events: Pick<ExtensionAPI["events"], "emit">,
 ): (limit: UsageLimitObservation) => void {

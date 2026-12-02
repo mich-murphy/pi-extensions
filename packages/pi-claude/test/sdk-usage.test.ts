@@ -2,12 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
 import type { Duration, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import {
-  ClaudeUsageQueries,
-  decodeUsageResponse,
-  formatClaudeUsageStatus,
-  inspectClaudeUsage,
-} from "../sdk-usage";
+import { ClaudeUsageQueries, formatClaudeUsageStatus, inspectClaudeUsage } from "../sdk-usage";
 import type { ClaudeUsageQuery, StartClaudeUsageQuery } from "../sdk-usage";
 import { unsettled } from "./fixtures";
 
@@ -32,7 +27,7 @@ const afterAdvancing = Effect.fnUntraced(function* <A, E>(
 
 function usageQuery(response: Schema.Json): ClaudeUsageQuery {
   return {
-    readUsage: async () => decodeUsageResponse(response),
+    readUsage: async () => response,
     close: async () => undefined,
   };
 }
@@ -128,7 +123,7 @@ describe("claude SDK usage", () => {
       }));
 
       const close = yield* failureOf(() => ({
-        readUsage: async () => decodeUsageResponse(usageResponse),
+        readUsage: async () => usageResponse,
         close: async () => {
           throw new Error("close failed");
         },
