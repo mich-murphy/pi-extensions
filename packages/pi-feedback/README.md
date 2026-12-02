@@ -100,3 +100,7 @@ Records with the same owner and fingerprint form a group. Ledgers written by old
 `SESSIONS` counts the distinct sessions of records that count towards a group. `PARENT/SELF` counts distinct IDs from those same records when lineage is available: the direct parent ID for a child, or the session's own ID when its header has no parent. Siblings with the same parent count once; the count does not follow grandparents. For parent references, the extension accepts UUIDs on their own or in Pi-managed filenames. It reads only the current session's in-memory header and saves IDs, not transcript paths, for lineage.
 
 `?` means the group has records but none have lineage. `>=N` means some records lack lineage, so `N` is a lower bound. In JSON, `parentOrSelfSessions` is `null` for `?` and numeric otherwise. Compare `parentOrSelfRecords` (records with lineage) with `records` to see coverage. Old records are not backfilled, and lineage does not affect readiness or rank.
+
+## Further reading
+
+- [Pi Durable mapping](docs/pi-durable.md)
