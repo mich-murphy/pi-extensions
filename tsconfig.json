@@ -12,6 +12,8 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsc.tsbuildinfo",
     // Bombadil bundles specifications itself and resolves only real file paths, so a spec imports
     // shared helpers as `.ts`. Type checking never emits, so this changes nothing at runtime.
     "allowImportingTsExtensions": true,
