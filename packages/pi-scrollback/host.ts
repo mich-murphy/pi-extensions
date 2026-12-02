@@ -255,6 +255,7 @@ function buildPrompts(
   return { document, width, raw, lines, users, spans, index: labelPrompts(spans, texts) };
 }
 
+// fallow-ignore-next-line test-only-export -- a property compares the incremental cache with a full rebuild; the host needs a real terminal
 export function promptIndexCache(): (
   document: Pick<Component, "render">,
   lines: ReadonlyArray<string>,

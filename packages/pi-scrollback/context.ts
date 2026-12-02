@@ -61,10 +61,6 @@ export function labelPrompts(
   }));
 }
 
-function indexPrompts(lines: ReadonlyArray<string>, texts?: ReadonlyArray<string>): PromptIndex {
-  return labelPrompts(promptSpans(lines), texts);
-}
-
 export function selectPrompt(index: PromptIndex, scrollTop: number): string | undefined {
   let low = 0;
   let high = index.length;
@@ -86,14 +82,6 @@ export function selectPrompt(index: PromptIndex, scrollTop: number): string | un
   }
 
   return prompt.text.trim().length === 0 ? undefined : prompt.text;
-}
-
-export function selectContext(
-  lines: ReadonlyArray<string>,
-  scrollTop: number,
-  texts?: ReadonlyArray<string>,
-): string | undefined {
-  return selectPrompt(indexPrompts(lines, texts), scrollTop);
 }
 
 export function contextRow(text: string, width: number): string {

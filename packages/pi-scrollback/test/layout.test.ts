@@ -18,8 +18,12 @@ import {
 } from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
 import type { LayoutComponent } from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
 import { testTui } from "../../../test-support/pi-tui";
-import { contextRow, selectContext } from "../context";
+import { contextRow, labelPrompts, promptSpans, selectPrompt } from "../context";
 import { createHostAdapter } from "../host";
+
+function contextAt(lines: ReadonlyArray<string>, scrollTop: number): string | undefined {
+  return selectPrompt(labelPrompts(promptSpans(lines)), scrollTop);
+}
 
 initTheme("dark");
 
@@ -338,10 +342,10 @@ describe("native prompt boundaries and row", () => {
     const user = new UserMessageComponent("same\n\nlast");
     const block = user.render(30);
     const lines = [...block, "answer", ...block, "answer"];
-    expect(selectContext(lines, 1)).toBeUndefined();
-    expect(selectContext(lines, block.length)).toBe("same last");
-    expect(selectContext(lines, block.length + 2)).toBeUndefined();
-    expect(selectContext(lines, block.length * 2 + 1)).toBe("same last");
+    expect(contextAt(lines, 1)).toBeUndefined();
+    expect(contextAt(lines, block.length)).toBe("same last");
+    expect(contextAt(lines, block.length + 2)).toBeUndefined();
+    expect(contextAt(lines, block.length * 2 + 1)).toBe("same last");
   });
   test.each([1, 2])("fits Unicode and strips ANSI at width %s", (width) => {
     const row = contextRow(
