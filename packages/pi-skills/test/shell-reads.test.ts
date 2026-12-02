@@ -19,6 +19,8 @@ describe("pathsReadByCommand reports content reads", () => {
 
     ["grep -e x -e y AGENTS.md", ["/repo/AGENTS.md"]],
     ["cat < AGENTS.md", ["/repo/AGENTS.md"]],
+    ["cat 2>/dev/null AGENTS.md", ["/repo/AGENTS.md"]],
+    ["cat 2024-notes.md", ["/repo/2024-notes.md"]],
 
     ["cd -P -- web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],
     ["cd -LP web && cat AGENTS.md", ["/repo/web/AGENTS.md"]],

@@ -1,0 +1,20 @@
+{
+  "schema_version": "1",
+  "verdicts": [
+    {
+      "review_key": "1315bf165398ab6b",
+      "verdict": "equivalent",
+      "note": "pi-claude failure-diagnostics streamInterruption: undefined is dropped by JSON.stringify, so the written diagnostic is identical"
+    },
+    {
+      "review_key": "3a447a274728f112",
+      "verdict": "equivalent",
+      "note": "pi-claude failure-diagnostics terminalReason: undefined is dropped by JSON.stringify, so the written diagnostic is identical"
+    },
+    {
+      "review_key": "fcad57c0653e4793",
+      "verdict": "equivalent",
+      "note": "pi-skills shell-reads NO_OPTIONS.long: longOption only sees names that start with --, so [\"fallow\"] never matches"
+    }
+  ]
+}

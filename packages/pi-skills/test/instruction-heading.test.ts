@@ -1,10 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { instructionHeading, readInstructionHeading } from "../instruction-heading";
 
 const directories: Array<string> = [];
+
+function openDescriptors(): number {
+  return readdirSync("/dev/fd").length;
+}
 
 describe("instruction headings", () => {
   afterEach(() => {
@@ -48,5 +52,19 @@ describe("instruction headings", () => {
     await expect(readInstructionHeading(join(directory, "missing.md"))).resolves.toBe("");
     writeFileSync(path, `${"body\n".repeat(20_000)}# Too late\n`);
     await expect(readInstructionHeading(path)).resolves.toBe("");
+  });
+
+  test("closes the file after reading its heading", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "pi-heading-"));
+    directories.push(directory);
+    const path = join(directory, "AGENTS.md");
+    writeFileSync(path, "# Title\n");
+    const before = openDescriptors();
+
+    for (let read = 0; read < 20; read += 1) {
+      await expect(readInstructionHeading(path)).resolves.toBe("Title");
+    }
+
+    expect(openDescriptors()).toBe(before);
   });
 });
