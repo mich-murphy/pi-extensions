@@ -430,3 +430,4 @@ Unknown sends must never be resent as a new message ID.
 - [Connect two machines](docs/remote-setup.md)
 - [Gateway reference](gateway/README.md)
 - [Design](docs/design.md)
+- [Pi Durable mapping](docs/pi-durable.md)

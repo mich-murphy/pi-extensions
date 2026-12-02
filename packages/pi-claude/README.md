@@ -102,6 +102,7 @@ The provider removes API-key, Bedrock, Vertex and Foundry variables from the Cla
 - [Cache and error diagnostics](docs/diagnostics.md)
 - [Runner API for extension authors](docs/runner-api.md)
 - [SDK upgrade steps for maintainers](docs/sdk-upgrade.md)
+- [Pi Durable mapping](docs/pi-durable.md)
 
 ## Migrating from pi-claude-sdk
 
