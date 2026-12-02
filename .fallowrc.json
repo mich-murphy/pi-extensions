@@ -17,6 +17,13 @@
       "entryPoints": ["scripts/verify-gateway-native.ts"],
       "entryPointRole": "support"
     },
+    // Pi loads each extension from package.json `pi.extensions`, which fallow does not read.
+    {
+      "name": "pi-extension-entries",
+      "enablers": ["@earendil-works/pi-coding-agent"],
+      "entryPoints": ["packages/*/index.ts"],
+      "entryPointRole": "runtime"
+    },
     // Bombadil loads a specification and reads every export as a property or action generator.
     {
       "name": "bombadil-terminal-specifications",
@@ -64,8 +71,12 @@
     // of test-only extensions and fixtures.
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
     // Pi loads a test fixture extension with -e and reads its default export.
-    { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
+    { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] },
+    // Pi reads the default export of each extension entry.
+    { "file": "packages/*/index.ts", "exports": ["default"] }
   ],
+  // Test helpers and the Bombadil launcher sit outside test globs, but only tests run them.
+  "production": { "ignore": ["test-support/**", "scripts/bombadil-*.ts"] },
   "failOnParseError": true,
   "usedClassMembers": [{ "extends": "Error", "members": ["_tag"] }],
   "typeAware": {
