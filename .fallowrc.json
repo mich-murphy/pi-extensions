@@ -45,6 +45,8 @@
     "deprecated-exports-in-use": "error",
     "namespace-escapes": "error",
     "unused-protected-class-members": "error",
+    // An export that no test reaches, even through other modules.
+    "coverage-gaps": "error",
     // Each package stands alone; no layers or rule packs to enforce.
     "boundary-violation": "off",
     "policy-violation": "off",
