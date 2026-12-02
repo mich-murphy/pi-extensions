@@ -128,6 +128,7 @@ export default function piSkills(pi: ToggleRegistration): void {
   registerPiSkills(pi, new ToggleStateFile());
 }
 
+// fallow-ignore-next-line test-only-export -- tests inject a fake toggle-state store; the default export hard-codes ToggleStateFile
 export function registerPiSkills(
   pi: ToggleRegistration,
   store: ToggleStateStore,
@@ -162,7 +163,7 @@ export function registerPiSkills(
   }
 }
 
-export function isSubagentSession(ctx: Pick<GuardContext, "sessionManager">): boolean {
+function isSubagentSession(ctx: Pick<GuardContext, "sessionManager">): boolean {
   return parentSessionId(ctx.sessionManager) !== undefined;
 }
 

@@ -26,6 +26,7 @@ const SYSTEM_ERROR_REASONS = new Map(
   }),
 );
 
+// fallow-ignore-next-line test-only-export -- fake toggle-state stores in tests fail with the store's own error type
 export class ToggleStateUnavailable extends Error {
   readonly _tag = "ToggleStateUnavailable" as const;
 
@@ -46,6 +47,7 @@ export class ToggleStateUnavailable extends Error {
   }
 }
 
+// fallow-ignore-next-line test-only-export -- tests check that a corrupt state file fails with this error type
 export class ToggleStateInvalidJson extends Error {
   readonly _tag = "ToggleStateInvalidJson" as const;
 
@@ -60,6 +62,7 @@ export class ToggleStateInvalidJson extends Error {
   }
 }
 
+// fallow-ignore-next-line test-only-export -- tests check that a state file from a newer version fails with this error type
 export class ToggleStateTooNew extends Error {
   readonly _tag = "ToggleStateTooNew" as const;
 
@@ -74,6 +77,7 @@ export class ToggleStateTooNew extends Error {
   }
 }
 
+// fallow-ignore-next-line test-only-export -- fake stores and the state tests fail with the store's own error type
 export class ToggleStateMalformed extends Error {
   readonly _tag = "ToggleStateMalformed" as const;
 

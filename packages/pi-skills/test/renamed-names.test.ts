@@ -2,12 +2,33 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Result } from "effect";
-import { afterEach, describe, expect, test } from "vitest";
-import { cacheDebugValue } from "../cache-debug";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { cacheDebugSink } from "../cache-debug";
 import { resourcePathId } from "../resource-path";
 import { ToggleStateFile } from "../state";
 import type { ToggleStateResult } from "../state";
-import { noteView, TOGGLE_NOTE_TYPE } from "../toggle-note";
+import { noteView } from "../toggle-note";
+
+type DebugEnv = {
+  readonly PI_SKILLS_CACHE_DEBUG?: string;
+  readonly PI_SKILL_TOGGLE_CACHE_DEBUG?: string;
+};
+
+function debugTarget(env: DebugEnv): ReadonlyArray<string> {
+  vi.stubEnv("PI_SKILLS_CACHE_DEBUG", env.PI_SKILLS_CACHE_DEBUG);
+  vi.stubEnv("PI_SKILL_TOGGLE_CACHE_DEBUG", env.PI_SKILL_TOGGLE_CACHE_DEBUG);
+  const paths: Array<string> = [];
+
+  try {
+    cacheDebugSink(undefined, (path) => {
+      paths.push(path);
+    })?.({ type: "discover", contributed: 0, cwd: "/project", durationMs: 0 });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+
+  return paths;
+}
 
 const directories: Array<string> = [];
 
@@ -83,7 +104,6 @@ describe("renamed names", () => {
 
   describe("toggle note type rename", () => {
     test("notes use the new type and old notes are still recognised", () => {
-      expect(TOGGLE_NOTE_TYPE).toBe("skills");
       expect(noteView(noteMessage("skills"))).toStrictEqual(new Set(["/a"]));
       expect(noteView(noteMessage("pi-skill-toggle"))).toStrictEqual(new Set(["/a"]));
       expect(noteView(noteMessage("pi-skills"))).toBeUndefined();
@@ -92,14 +112,17 @@ describe("renamed names", () => {
 
   describe("cache debug variable rename", () => {
     test("PI_SKILLS_CACHE_DEBUG wins and the old name is the fallback", () => {
-      expect(cacheDebugValue({})).toBeUndefined();
-      expect(cacheDebugValue({ PI_SKILL_TOGGLE_CACHE_DEBUG: "1" })).toBe("1");
+      expect(debugTarget({})).toStrictEqual([]);
+      expect(debugTarget({ PI_SKILL_TOGGLE_CACHE_DEBUG: "/old" })).toStrictEqual(["/old"]);
       expect(
-        cacheDebugValue({ PI_SKILLS_CACHE_DEBUG: "/x", PI_SKILL_TOGGLE_CACHE_DEBUG: "1" }),
-      ).toBe("/x");
+        debugTarget({ PI_SKILLS_CACHE_DEBUG: "/x", PI_SKILL_TOGGLE_CACHE_DEBUG: "/old" }),
+      ).toStrictEqual(["/x"]);
       expect(
-        cacheDebugValue({ PI_SKILLS_CACHE_DEBUG: "0", PI_SKILL_TOGGLE_CACHE_DEBUG: "1" }),
-      ).toBe("0");
+        debugTarget({ PI_SKILLS_CACHE_DEBUG: "0", PI_SKILL_TOGGLE_CACHE_DEBUG: "/old" }),
+      ).toStrictEqual([]);
+      expect(
+        debugTarget({ PI_SKILLS_CACHE_DEBUG: "", PI_SKILL_TOGGLE_CACHE_DEBUG: "/old" }),
+      ).toStrictEqual([]);
     });
   });
 });

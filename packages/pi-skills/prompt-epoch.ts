@@ -91,7 +91,7 @@ function responseModel(entry: ProjectedEntry["sourceEntry"]): Selection | null |
   return Option.getOrUndefined(decodeSelection({ provider, modelId }));
 }
 
-export function modelView(
+function modelView(
   messages: ReadonlyArray<TranscriptMessage>,
   sections: PromptSections,
   resources: ReadonlyArray<PromptResource>,

@@ -18,7 +18,7 @@ import { afterEach, assert, describe, expect, test } from "vitest";
 import { resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js";
 import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tui";
 import { disabledResourceMatcher, toolPath } from "../guard";
-import { isSubagentSession, registerPiSkills } from "../index";
+import { registerPiSkills } from "../index";
 import type { GuardContext, GuardedToolCall, ToggleDialogFactory, ToggleHandlers } from "../index";
 import { resourcePathId } from "../resource-path";
 import { emptyOverrides, ResourcePolicy } from "../resources";
@@ -109,12 +109,6 @@ function overrides(entries: Readonly<Record<string, ToggleValue>>): ToggleOverri
 
   return loaded.success;
 }
-
-const header = (parentSession?: string): Pick<GuardContext, "sessionManager"> => ({
-  sessionManager: {
-    getHeader: () => (parentSession === undefined ? {} : { parentSession }),
-  },
-});
 
 function guarded(stateStore: ToggleStateStore, cwd: string) {
   const handlers: Partial<ToggleHandlers> = {};
@@ -431,14 +425,29 @@ describe("pi-skills guard", () => {
     });
   });
 
-  describe("isSubagentSession", () => {
+  describe("subagent sessions", () => {
     test("keeps main sessions, forks, and new sessions as main sessions", () => {
-      expect(isSubagentSession(header())).toBe(false);
-      expect(isSubagentSession(header(""))).toBe(false);
-      expect(isSubagentSession(header("/home/dev/.pi/agent/sessions/x/2026_abc.jsonl"))).toBe(
-        false,
-      );
-      expect(isSubagentSession({ sessionManager: { getHeader: () => null } })).toBe(false);
+      const { main } = repository();
+      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
+      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
+      const read = { command: "cat AGENTS.md" };
+      expect(guard.call("bash", read, subagent)).toMatchObject({ block: true });
+
+      for (const parent of [
+        undefined,
+        "",
+        "/home/dev/.pi/agent/sessions/x/2026_abc.jsonl",
+        "relative/2026_abc.jsonl",
+      ]) {
+        expect(guard.call("bash", read, parent)).toBeUndefined();
+      }
+
+      expect(
+        guard.handlers.tool_call?.(
+          { toolName: "bash", input: read },
+          { cwd: main, ui: { notify: () => undefined }, sessionManager: { getHeader: () => null } },
+        ),
+      ).toBeUndefined();
     });
   });
 
