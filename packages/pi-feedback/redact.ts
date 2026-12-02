@@ -1,4 +1,4 @@
-export const REDACTED = "<secret>";
+const REDACTED = "<secret>";
 
 const TOKENS: ReadonlyArray<RegExp> = [
   /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/gu,

@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
-import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_TOOL, fakePi } from "./fake-pi.ts";
 
 const PACKAGES = "/repo/packages";
 const FEEDBACK_TOGGLE_TYPE = "pi-feedback-toggle";

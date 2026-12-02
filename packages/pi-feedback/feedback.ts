@@ -27,9 +27,9 @@ import type { Attribution, CommandSource, ToolSource } from "./owner.ts";
 import { registerFeedbackToggle } from "./toggle.ts";
 import type { FeedbackExposure, ToggleRegistration } from "./toggle.ts";
 
-export const FEEDBACK_TOOL = "harness_feedback";
-export const FEEDBACK_NOTE_TYPE = "feedback-report";
-export const REPORTS_PER_SESSION = 5;
+const FEEDBACK_TOOL = "harness_feedback";
+const FEEDBACK_NOTE_TYPE = "feedback-report";
+const REPORTS_PER_SESSION = 5;
 
 const SHORT_TEXT = 200;
 const LONG_TEXT = 1000;
@@ -163,7 +163,7 @@ const decodeToolResult = Schema.decodeUnknownOption(
   Schema.Struct({ content: Schema.Array(Schema.Unknown) }),
 );
 
-export function errorText(toolResult: unknown): string {
+function errorText(toolResult: unknown): string {
   const decoded = decodeToolResult(toolResult);
 
   return Option.isSome(decoded)

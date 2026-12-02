@@ -13,7 +13,7 @@ import { assertHegel, propertySettings } from "../../../test-support/hegel-setti
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import type { Group } from "../queue.ts";
-import { isOutsideService } from "../verdict.ts";
+import { isExcluded } from "../verdict.ts";
 import { signal, verdictEvent, withoutClassifierEvents } from "./events.ts";
 import type { SignalOptions } from "./events.ts";
 
@@ -117,7 +117,7 @@ describe("Pi core label properties", () => {
       const { events, records } = drawEvents(tc);
 
       for (const group of deriveGroups(events).filter((candidate) => candidate.piCore)) {
-        assert.ok(recordsOf(group, records).every((record) => !isOutsideService(record)));
+        assert.ok(recordsOf(group, records).every((record) => !isExcluded(record)));
       }
     });
   });

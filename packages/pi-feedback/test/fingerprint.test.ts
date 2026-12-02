@@ -1,26 +1,24 @@
 import { describe, expect, test } from "vitest";
-import {
-  groupId,
-  normalizeErrorText,
-  reportFingerprint,
-  signalFingerprint,
-} from "../fingerprint.ts";
+import { groupId, reportFingerprint, signalFingerprint } from "../fingerprint.ts";
 
-describe("normalizeErrorText", () => {
+describe("signalFingerprint normalization", () => {
   test("replaces paths, ids, urls and numbers", () => {
     expect(
-      normalizeErrorText(
+      signalFingerprint(
+        "t",
         "ENOENT: access '/private/tmp/x/7e0777d7-a1e1-45c0-8968-e805f55cf491/a.png' after 2.4 s, see https://example.com/a?b=1 at 4757a8f",
       ),
-    ).toBe("ENOENT: access '<path>' after <n> s, see <url> at <id>");
+    ).toBe("t: ENOENT: access '<path>' after <n> s, see <url> at <id>");
   });
 
   test("gives two scratchpad misses the same text", () => {
-    const first = normalizeErrorText(
+    const first = signalFingerprint(
+      "t",
       "ENOENT: '/tmp/a/0f1e2d3c-0000-4000-8000-000000000001/z5.png'",
     );
 
-    const second = normalizeErrorText(
+    const second = signalFingerprint(
+      "t",
       "ENOENT: '/tmp/b/9a8b7c6d-0000-4000-8000-000000000002/zr60.png'",
     );
 
@@ -28,11 +26,11 @@ describe("normalizeErrorText", () => {
   });
 
   test("keeps words that only look like hex", () => {
-    expect(normalizeErrorText("deadbeefcafe failed")).toBe("deadbeefcafe failed");
+    expect(signalFingerprint("t", "deadbeefcafe failed")).toBe("t: deadbeefcafe failed");
   });
 
   test("collapses whitespace", () => {
-    expect(normalizeErrorText("  a\n\n\tb  ")).toBe("a b");
+    expect(signalFingerprint("t", "  a\n\n\tb  ")).toBe("t: a b");
   });
 });
 

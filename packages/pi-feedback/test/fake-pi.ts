@@ -67,6 +67,10 @@ function renderText(component: Component | undefined): string {
     .trim();
 }
 
+export const FEEDBACK_TOOL = "harness_feedback";
+
+export const FEEDBACK_NOTE_TYPE = "feedback-report";
+
 export function fakePi(
   packagesDir: string,
   agentDir = "/home/u/.pi/agent",
@@ -301,6 +305,19 @@ export function fakePi(
 
       for (const handler of messageHandlers) {
         handler({ message });
+      }
+    },
+    endResult: async (toolName: string, isError: boolean, result: unknown) => {
+      const event: ToolExecutionEndEvent = {
+        type: "tool_execution_end",
+        toolCallId: "call-2",
+        toolName,
+        result,
+        isError,
+      };
+
+      for (const handler of endHandlers) {
+        await handler(event, ctx());
       }
     },
     end: async (toolName: string, isError: boolean, text: string, toolCallId = "call-2") => {

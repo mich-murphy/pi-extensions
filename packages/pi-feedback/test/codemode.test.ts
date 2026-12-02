@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams, FeedbackResult } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { FEEDBACK_OUTPUT } from "../output.ts";
 import { deriveGroups } from "../queue.ts";
 import { fakeClock } from "./events.ts";
-import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_TOOL, fakePi } from "./fake-pi.ts";
 
 const PACKAGES = "/repo/packages";
 const SCRATCH = "/tmp/claude-1/-home-u-dev-x/0a1b/scratchpad";

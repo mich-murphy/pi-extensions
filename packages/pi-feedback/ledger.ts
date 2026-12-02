@@ -5,7 +5,7 @@ import { Option, Schema } from "effect";
 import { errnoCode } from "../shared/errno.ts";
 import { redact } from "./redact.ts";
 
-export const FIELD_LIMIT = 2000;
+const FIELD_LIMIT = 2000;
 
 export const KINDS = [
   "tool_error",
@@ -195,7 +195,7 @@ function parseJson(line: string): Option.Option<unknown> {
   }
 }
 
-export function parseLedger(text: string): LedgerRead {
+function parseLedger(text: string): LedgerRead {
   const events: Array<LedgerEvent> = [];
   let skipped = 0;
 

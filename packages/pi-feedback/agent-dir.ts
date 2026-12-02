@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const AGENT_DIR_VARIABLE = "PI_CODING_AGENT_DIR";
+const AGENT_DIR_VARIABLE = "PI_CODING_AGENT_DIR";
 
 export function agentDir(
   env: Readonly<Record<string, string | undefined>>,

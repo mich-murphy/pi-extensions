@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
+import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./fake-pi.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../..", import.meta.url));
 const PI_PACKAGE = join(REPOSITORY, "node_modules/@earendil-works/pi-coding-agent");

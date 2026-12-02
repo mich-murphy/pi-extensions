@@ -3,11 +3,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { appendEvent, FIELD_LIMIT, ledgerPath, parseLedger, readLedger } from "../ledger.ts";
+import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
 import type { EventDraft } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
-import { REDACTED } from "../redact.ts";
 import { fakeClock, signal } from "./events.ts";
+
+const FIELD_LIMIT = 2000;
+const REDACTED = "<secret>";
 
 const CLASSIFIER_LEDGER = fileURLToPath(
   new URL("fixtures/classifier-ledger.jsonl", import.meta.url),
@@ -35,6 +37,13 @@ describe("ledger", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  async function readText(text: string) {
+    const path = join(root, "text.jsonl");
+    writeFileSync(path, text);
+
+    return readLedger(path);
+  }
+
   test("lives under the agent directory", () => {
     expect(ledgerPath("/agent")).toBe("/agent/harness-feedback/ledger.jsonl");
   });
@@ -43,7 +52,7 @@ describe("ledger", () => {
     const clock = fakeClock();
     const first = await appendEvent(file, draft, clock);
     const second = await appendEvent(file, { ...draft, session: "session-b" }, clock);
-    expect(parseLedger(readFileSync(file, "utf8"))).toStrictEqual({
+    await expect(readLedger(file)).resolves.toStrictEqual({
       events: [first, second],
       skipped: 0,
     });
@@ -68,7 +77,7 @@ describe("ledger", () => {
     const written = readFileSync(file, "utf8");
     expect(written).not.toContain(secret);
     expect(written).toContain(REDACTED);
-    expect(parseLedger(written).events).toStrictEqual([event]);
+    await expect(readLedger(file)).resolves.toStrictEqual({ events: [event], skipped: 0 });
     expect(event).toHaveProperty(
       "error",
       expect.stringMatching(new RegExp(`^.{${FIELD_LIMIT}}$`, "su")),
@@ -89,26 +98,26 @@ describe("ledger", () => {
     });
   });
 
-  test("skips lines it cannot read and counts them", () => {
+  test("skips lines it cannot read and counts them", async () => {
     const good = signal({ n: 1, session: "s" });
 
     const text = ["{not json", JSON.stringify(good), "", JSON.stringify({ type: "other" })].join(
       "\n",
     );
 
-    expect(parseLedger(text)).toStrictEqual({ events: [good], skipped: 2 });
+    await expect(readText(text)).resolves.toStrictEqual({ events: [good], skipped: 2 });
   });
 
-  test("accepts optional lineage IDs but not paths in the lineage field", () => {
+  test("accepts optional lineage IDs but not paths in the lineage field", async () => {
     const legacy = signal({ n: 1, session: "s" });
     const known = { ...signal({ n: 2, session: "child" }), parentOrSelf: "parent_id" };
     const path = { ...legacy, parentOrSelf: "/private/sessions/session.jsonl" };
     const text = [legacy, known, path].map((event) => JSON.stringify(event)).join("\n");
 
-    expect(parseLedger(text)).toStrictEqual({ events: [legacy, known], skipped: 1 });
+    await expect(readText(text)).resolves.toStrictEqual({ events: [legacy, known], skipped: 1 });
   });
 
-  test("reads a verdict written with the old path-existed score", () => {
+  test("reads a verdict written with the old path-existed score", async () => {
     const old = {
       type: "verdict",
       id: "00000000-0000-4000-8000-000000000001",
@@ -120,7 +129,7 @@ describe("ledger", () => {
       outsideService: 0.02,
     };
 
-    expect(parseLedger(JSON.stringify(old))).toStrictEqual({
+    await expect(readText(JSON.stringify(old))).resolves.toStrictEqual({
       events: [
         {
           type: "verdict",
@@ -158,10 +167,10 @@ describe("ledger", () => {
     ]);
   });
 
-  test("skips JSON lines that are not ledger events", () => {
+  test("skips JSON lines that are not ledger events", async () => {
     const good = signal({ n: 1, session: "s" });
     const text = ["null", "[1]", '"text"', "{}", JSON.stringify(good)].join("\n");
-    expect(parseLedger(text)).toStrictEqual({ events: [good], skipped: 4 });
+    await expect(readText(text)).resolves.toStrictEqual({ events: [good], skipped: 4 });
   });
 
   test("keeps line and paragraph separators inside strings", async () => {

@@ -13,18 +13,14 @@ import { dirname, join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from "vitest";
-import {
-  errorText,
-  FEEDBACK_NOTE_TYPE,
-  FEEDBACK_TOOL,
-  registerFeedback,
-  REPORTS_PER_SESSION,
-} from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams, FeedbackRegistration } from "../feedback.ts";
 import { groupId, reportFingerprint } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
-import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL, fakePi } from "./fake-pi.ts";
+
+const REPORTS_PER_SESSION = 5;
 
 const PACKAGES = "/repo/packages";
 
@@ -362,7 +358,7 @@ describe("whether a named Pi path existed", () => {
   });
 });
 
-describe("errorText", () => {
+describe("tool result text", () => {
   test.each([
     [
       { content: [{ type: "text", text: "a" }, { type: "image" }, { type: "text", text: "b" }] },
@@ -370,7 +366,27 @@ describe("errorText", () => {
     ],
     [{ content: [{ type: "text", text: 1 }, null, { type: "text", text: "valid" }] }, "valid"],
     [{ content: "not a list" }, ""],
-  ])("reads %j as %j", (input, expected) => {
-    expect(errorText(input)).toBe(expected);
+  ])("records %j as the error %j", async (result, expected) => {
+    const root = mkdtempSync(join(tmpdir(), "pi-feedback-text-"));
+    const ledger = ledgerPath(root);
+    const pi = fakePi(PACKAGES);
+    registerFeedback(pi.pi, {
+      ledger,
+      packagesDir: PACKAGES,
+      ownPackages: ["pi-claude"],
+      agentDir: "/home/u/.pi/agent",
+      home: "/home/u",
+      piVersion: "1.6.0",
+      clock: fakeClock(),
+    });
+
+    try {
+      await pi.endResult("read", true, result);
+      await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+        { type: "signal", tool: "read", error: expected },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

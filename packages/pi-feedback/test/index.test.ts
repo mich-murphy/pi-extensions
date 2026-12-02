@@ -4,10 +4,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { FEEDBACK_TOOL } from "../feedback.ts";
 import piFeedback from "../index.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
-import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_TOOL, fakePi } from "./fake-pi.ts";
 
 const PACKAGES_DIR = fileURLToPath(new URL("../..", import.meta.url));
 
