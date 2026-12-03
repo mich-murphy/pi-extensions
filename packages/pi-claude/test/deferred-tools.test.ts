@@ -15,6 +15,23 @@ const declaration = {
   parameters: Type.Object({ path: Type.String({ minLength: 1 }) }, { additionalProperties: false }),
 };
 
+async function deliverBatch(
+  capture: ReturnType<typeof createDeferredCallCapture>,
+  call: { readonly id: string; readonly toolName: string; readonly input: Schema.Json },
+): Promise<void> {
+  await capture.batchHook(
+    {
+      hook_event_name: "PostToolBatch",
+      session_id: "fixture",
+      transcript_path: "/dev/null",
+      cwd: "/",
+      tool_calls: [{ tool_use_id: call.id, tool_name: call.toolName, tool_input: call.input }],
+    },
+    undefined,
+    { signal: new AbortController().signal },
+  );
+}
+
 function expectedPiCall(
   tool: Tool,
   input: Parameters<typeof validateToolArguments>[1]["arguments"],
@@ -238,19 +255,11 @@ describe("schema-faithful deferred tools", () => {
 
   test("unhooked valid input is a lifecycle failure, not invalid input", async () => {
     const capture = createDeferredCallCapture(compileToolCatalog([declaration]));
-    await capture.batchHook(
-      {
-        hook_event_name: "PostToolBatch",
-        session_id: "fixture",
-        transcript_path: "/dev/null",
-        cwd: "/",
-        tool_calls: [
-          { tool_use_id: "unhooked", tool_name: "mcp__pi__read", tool_input: { path: "fixture" } },
-        ],
-      },
-      undefined,
-      { signal: new AbortController().signal },
-    );
+    await deliverBatch(capture, {
+      id: "unhooked",
+      toolName: "mcp__pi__read",
+      input: { path: "fixture" },
+    });
     expect(capture.invalidGatewayCalls).toBe(0);
     expect(capture.uncapturedBatchCalls).toBe(1);
     expect(capture.calls).toStrictEqual([
@@ -261,6 +270,53 @@ describe("schema-faithful deferred tools", () => {
         rejection: { kind: "declared", attemptedToolName: "mcp__pi__read" },
       },
     ]);
+  });
+
+  test("a bare Pi name that Claude Code could not resolve is handed to Pi as the declared tool", async () => {
+    const capture = createDeferredCallCapture(compileToolCatalog([declaration]));
+    await deliverBatch(capture, { id: "bare", toolName: "read", input: { path: "fixture" } });
+
+    expect(capture.calls).toStrictEqual([
+      { id: "bare", name: "read", arguments: { path: "fixture" } },
+    ]);
+    expect([
+      capture.unexpectedToolCalls,
+      capture.invalidGatewayCalls,
+      capture.uncapturedBatchCalls,
+      capture.sdkRejectedCalls,
+    ]).toStrictEqual([0, 0, 0, 0]);
+  });
+
+  test("a bare Pi name with input that Pi rejects is corrected, not run", async () => {
+    const capture = createDeferredCallCapture(compileToolCatalog([declaration]));
+    await deliverBatch(capture, { id: "bare", toolName: "read", input: { path: "" } });
+
+    expect(capture.calls).toStrictEqual([
+      {
+        id: "bare",
+        name: "pi_claude_sdk_validation_error",
+        arguments: { error: "invalid_tool_input" },
+        rejection: { kind: "bare_pi", attemptedToolName: "read" },
+      },
+    ]);
+    expect(capture.invalidGatewayCalls).toBe(1);
+  });
+
+  test("a bare name that is also a Claude Code built-in is never handed to Pi", async () => {
+    const capture = createDeferredCallCapture(
+      compileToolCatalog([{ ...declaration, name: "Bash" }]),
+    );
+    await deliverBatch(capture, { id: "builtin", toolName: "Bash", input: { path: "fixture" } });
+
+    expect(capture.calls).toStrictEqual([
+      {
+        id: "builtin",
+        name: "pi_claude_sdk_validation_error",
+        arguments: { error: "unexpected_sdk_tool" },
+        rejection: { kind: "sdk_builtin", attemptedToolName: "Bash" },
+      },
+    ]);
+    expect(capture.unexpectedToolCalls).toBe(1);
   });
 
   test("preserves literal object data instead of normalizing it as a schema (degraded, not failed)", () => {

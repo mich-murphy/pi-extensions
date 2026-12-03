@@ -19,7 +19,7 @@ function skipReason(): string | undefined {
 }
 
 describe("production Pi loop through actual offline SDK", () => {
-  test.for(["siblings", "schema", "malformed", "cancelled", "invalid-terminal"])(
+  test.for(["siblings", "bare", "schema", "malformed", "cancelled", "invalid-terminal"])(
     "%s preserves execution ownership, durable recovery and one terminal per turn",
     { timeout: 120_000 },
     async (scenario, context) => {

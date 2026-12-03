@@ -22,6 +22,29 @@ const cleanToolArguments = z.record(z.string(), z.json());
 
 type ToolInvocation = Pick<PreToolUseHookInput, "tool_use_id" | "tool_name" | "tool_input">;
 
+function isBuiltin(toolName: string): boolean {
+  return BUILTIN_TOOL_NAMES.some((name) => name === toolName);
+}
+
+function piArguments(tool: CatalogTool, id: string, input: unknown) {
+  try {
+    const args = cleanToolArguments.parse(
+      validateToolArguments(tool.declaration, {
+        type: "toolCall",
+        id,
+        name: tool.declaration.name,
+        arguments: cleanToolArguments.parse(input),
+      }),
+    );
+
+    tool.schema.parse(args);
+
+    return args;
+  } catch {
+    return undefined;
+  }
+}
+
 function parametersLine(parameters: Tool["parameters"]): string {
   const json = JSON.stringify(parameters) ?? "{}";
 
@@ -94,6 +117,30 @@ export function createDeferredCallCapture(
   let lifecycleCalls = 0;
   let sdkRejectedCalls = 0;
 
+  const rejectionReason = (known: boolean, valid: boolean, handedToPi: boolean) => {
+    if (!known) {
+      unexpectedToolCalls += 1;
+
+      return "unexpected_sdk_tool";
+    }
+
+    if (valid) {
+      lifecycleCalls += 1;
+
+      return "uncaptured_tool_batch";
+    }
+
+    if (handedToPi) {
+      invalidCalls += 1;
+
+      return "invalid_tool_input";
+    }
+
+    sdkRejectedCalls += 1;
+
+    return "sdk_input_rejected";
+  };
+
   const capture = (
     { tool_use_id: id, tool_name: toolName, tool_input: input }: ToolInvocation,
     preToolUse: boolean,
@@ -102,56 +149,29 @@ export function createDeferredCallCapture(
       return;
     }
 
-    const selected = catalog.find((entry) => entry.sdkName === toolName);
+    const declared = catalog.find((entry) => entry.sdkName === toolName);
 
-    let reason:
-      | "unexpected_sdk_tool"
-      | "invalid_tool_input"
-      | "uncaptured_tool_batch"
-      | "sdk_input_rejected" = "unexpected_sdk_tool";
+    const bare =
+      preToolUse || declared !== undefined || isBuiltin(toolName)
+        ? undefined
+        : catalog.find((entry) => entry.declaration.name === toolName);
 
-    if (selected) {
-      try {
-        const args = cleanToolArguments.parse(
-          validateToolArguments(selected.declaration, {
-            type: "toolCall",
-            id,
-            name: selected.declaration.name,
-            arguments: cleanToolArguments.parse(input),
-          }),
-        );
+    const selected = declared ?? bare;
+    const handedToPi = preToolUse || bare !== undefined;
+    const args = selected === undefined ? undefined : piArguments(selected, id, input);
 
-        selected.schema.parse(args);
+    if (selected !== undefined && args !== undefined && handedToPi) {
+      calls.set(id, { id, name: selected.declaration.name, arguments: args });
 
-        if (preToolUse) {
-          calls.set(id, { id, name: selected.declaration.name, arguments: args });
-
-          return;
-        }
-
-        reason = "uncaptured_tool_batch";
-      } catch {
-        reason = "invalid_tool_input";
-      }
-
-      if (reason === "uncaptured_tool_batch") {
-        lifecycleCalls += 1;
-      } else if (preToolUse) {
-        invalidCalls += 1;
-      } else {
-        reason = "sdk_input_rejected";
-        sdkRejectedCalls += 1;
-      }
-    } else {
-      unexpectedToolCalls += 1;
+      return;
     }
 
     calls.set(id, {
       id,
       name: VALIDATION_ERROR_TOOL,
-      arguments: { error: reason },
-      rejection: selected
-        ? { kind: "declared", attemptedToolName: selected.sdkName }
+      arguments: { error: rejectionReason(selected !== undefined, args !== undefined, handedToPi) },
+      rejection: declared
+        ? { kind: "declared", attemptedToolName: declared.sdkName }
         : unexpectedToolIdentity(catalog, toolName),
     });
   };

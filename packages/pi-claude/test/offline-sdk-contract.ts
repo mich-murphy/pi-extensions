@@ -26,7 +26,14 @@ import { modelFixture } from "./fixtures";
 
 export const offlineContractPath = import.meta.filename;
 
-const scenarioSchema = z.enum(["siblings", "schema", "malformed", "cancelled", "invalid-terminal"]);
+const scenarioSchema = z.enum([
+  "siblings",
+  "bare",
+  "schema",
+  "malformed",
+  "cancelled",
+  "invalid-terminal",
+]);
 
 type Scenario = z.infer<typeof scenarioSchema>;
 
@@ -125,7 +132,7 @@ function emitCalls(emit: Emit, proof: Proof): void {
       content_block: {
         type: "tool_use",
         id: `call-${proof.requests}-${index}`,
-        name: "mcp__pi__probe",
+        name: proof.scenario === "bare" ? "probe" : "mcp__pi__probe",
         input: {},
       },
     });
@@ -392,6 +399,11 @@ function assertProof(proof: Proof): void {
     assert.deepEqual(proof.executions.toSorted(), ["sibling-0", "sibling-1"]);
     assert.equal(proof.preHooks, 2);
     assert.deepEqual(proof.released[0], ["probe", "probe"]);
+    assert.equal(proof.requests, 2);
+  } else if (proof.scenario === "bare") {
+    assert.deepEqual(proof.executions, ["sibling-0"]);
+    assert.deepEqual([proof.preHooks, proof.batches], [0, 1]);
+    assert.deepEqual(proof.released[0], ["probe"]);
     assert.equal(proof.requests, 2);
   } else if (recovering(proof.scenario)) {
     assertRecovery(proof);
