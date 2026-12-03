@@ -39,7 +39,6 @@ You can also switch individual extensions on and off with `pi config`.
 | [pi-scrollback](packages/pi-scrollback) | Keeps your prompt visible while you scroll back through history | Fullscreen mode |
 | [pi-peers](packages/pi-peers) | Lets live Pi sessions message each other | Shared local gateway; reviewed `/peers setup`, optional mTLS peer; fresh acquisition awaits a published trusted pin |
 | [pi-feedback](packages/pi-feedback) | Records harness friction that agents report and failed tool calls in a local ledger | |
-| [pi-checks](packages/pi-checks) | Runs the repository's prek pre-commit hooks on files Pi edited, and sends failures back to Pi | prek on `PATH` |
 
 ## Web search and fetch
 
