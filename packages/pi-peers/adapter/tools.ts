@@ -11,12 +11,13 @@ import { refusalText } from "../onboarding/outcome.js";
 import { RefusalError } from "../onboarding/refusal.js";
 import { samePeer } from "../protocol/identity.js";
 import { MAX_AUTHORED_BYTES } from "../protocol/schema.js";
-import type { Message } from "../protocol/schema.js";
+import type { Message, PeerRef } from "../protocol/schema.js";
 import { validateFrame } from "../protocol/wire.js";
 import type { Delivery } from "../state/types.js";
 import { permits, plainText, visibleText } from "./config.js";
 import type { Bound } from "./handles.js";
 import { failureHint, sendHint } from "./hints.js";
+import type { SendTarget } from "./hints.js";
 import { toolPresentation } from "./presentation.js";
 import { SEND_BUDGET_MS } from "./send.js";
 import type { AdapterSession, TakenMessages, Waited } from "./session.js";
@@ -474,6 +475,7 @@ async function send(
     throw new Error("The send frame is invalid");
   }
 
+  const destination = sendTarget(session, frame);
   const outcome = await session.send(frame.to, frame.scopeId, frame.message, signal);
 
   if (outcome.tag === "unknown") {
@@ -485,18 +487,31 @@ async function send(
     });
   }
 
-  return sent(session, { handle: args.to, machine: frame.to.machineId }, frame.message.id, outcome);
+  return sent(session, { handle: args.to, target: destination }, frame.message.id, outcome);
+}
+
+function sendTarget(
+  session: ToolSession,
+  outgoing: { to: PeerRef; scopeId: string; message: Message },
+): SendTarget {
+  return {
+    machine: outgoing.to.machineId,
+    scopeId: outgoing.scopeId,
+    local: outgoing.to.machineId === session.peer.machineId,
+    joined: session.client.effectiveScopes().has(outgoing.scopeId),
+    answer: outgoing.message.kind !== "request" && outgoing.message.replyTo !== undefined,
+  };
 }
 
 type Sent = Awaited<ReturnType<AdapterSession["send"]>>;
 
 function sent(
   session: ToolSession,
-  to: { handle: string; machine: string },
+  to: { handle: string; target: SendTarget },
   messageId: string,
   outcome: Sent,
 ): Shown {
-  const note = sendHint(outcome, to.machine);
+  const note = sendHint(outcome, to.target);
   const id = session.aliases.alias(messageId);
 
   return { value: { to: to.handle, id, messageId, outcome, note }, text: `${note}\nid ${id}` };
@@ -538,13 +553,14 @@ async function resend(
     );
   }
 
+  const target = sendTarget(session, entry);
   const outcome = await session.send(entry.to, entry.scopeId, entry.message, signal);
 
   if (outcome.tag !== "unknown") {
     session.unsure.settle(entry.message.id);
   }
 
-  return sent(session, { handle: args.to, machine: entry.to.machineId }, entry.message.id, outcome);
+  return sent(session, { handle: args.to, target }, entry.message.id, outcome);
 }
 
 function takenEntry(session: ToolSession, delivery: TakenDelivery) {

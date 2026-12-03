@@ -44,9 +44,33 @@ export type HintOutcome = {
   resource?: string;
 };
 
+export type SendTarget = {
+  machine: string;
+  scopeId: string;
+  local: boolean;
+  joined: boolean;
+  answer: boolean;
+};
+
+function refusalHint(to: SendTarget): string {
+  if (!to.joined) {
+    return failureHint("unavailable");
+  }
+
+  if (to.local) {
+    return `This machine's peers configuration does not grant \`push\` in scope ${to.scopeId}. Do not retry; tell the user, who can turn it on under Permissions in \`/peers setup\`.`;
+  }
+
+  if (to.answer) {
+    return `${to.machine} refused it: the tailnet policy does not grant this machine \`push\` on ${to.machine} in scope ${to.scopeId}, and either does not grant \`reply\` or the message it answers has no open reply window (one reply and at most 8 updates, within 600 seconds of being sent). Do not retry; tell the user.`;
+  }
+
+  return `${to.machine} refused it: the tailnet policy does not grant this machine \`push\` on ${to.machine} in scope ${to.scopeId}, so at most a reply to a message that session sent you can go through. Do not retry; tell the user, who can add \`push\` to the grant or pass the message on.`;
+}
+
 const SAFE = new Set(["no_route", "link_down", "expired"]);
 
-export function sendHint(outcome: HintOutcome, machine?: string): string {
+export function sendHint(outcome: HintOutcome, to: SendTarget): string {
   if (outcome.tag === "admitted") {
     return "Delivered to their inbox; not yet read, accepted or done.";
   }
@@ -56,9 +80,11 @@ export function sendHint(outcome: HintOutcome, machine?: string): string {
   }
 
   if (outcome.code === "link_down") {
-    const link = machine === undefined ? "The link to that machine" : `The link to ${machine}`;
+    return `Not delivered. The link to ${to.machine} is down; the session may still exist. Sending again cannot duplicate it; try later, or wait for replies with peers_take and waitSeconds.`;
+  }
 
-    return `Not delivered. ${link} is down; the session may still exist. Sending again cannot duplicate it; try later, or wait for replies with peers_take and waitSeconds.`;
+  if (outcome.code === "forbidden") {
+    return `Not delivered. ${refusalHint(to)}`;
   }
 
   const hint = failureHint(outcome.code ?? "unavailable", outcome.resource);
