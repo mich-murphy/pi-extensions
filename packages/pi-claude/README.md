@@ -39,7 +39,7 @@ The 5.x models cannot turn thinking off. Haiku 4.5 uses manual thinking budgets 
 
 | Command | Effect |
 | --- | --- |
-| `/claude [status\|usage]` | `status` (the default) shows the Agent SDK and Claude Code versions, and for each model the Claude Code alias it sends and the model that actually answered. It flags a mismatch. `usage` shows the remaining subscription allowance and reset time for each rate-limit window. It sends no model prompt. Any other argument shows `Usage: /claude [status\|usage]`. |
+| `/claude [status\|usage\|extra-usage [on\|off]]` | `status` (the default) shows the Agent SDK and Claude Code versions, and for each model the Claude Code alias it sends and the model that actually answered. It flags a mismatch. `usage` shows the remaining subscription allowance and reset time for each rate-limit window. It sends no model prompt. `extra-usage` shows whether turns may bill to Extra Usage; `on` or `off` switches it until Pi exits, without a restart. See the guard below. Any other argument shows the usage line. |
 
 ## Configuration
 
@@ -48,7 +48,7 @@ Set these environment variables before you start Pi:
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `PI_CLAUDE_PATH` | search `PATH` | Path to the Claude Code executable. An invalid path fails the turn. |
-| `PI_CLAUDE_ALLOW_EXTRA_USAGE` | unset | `1` lets turns bill to Extra Usage. See the guard below. |
+| `PI_CLAUDE_ALLOW_EXTRA_USAGE` | unset | `1` lets turns bill to Extra Usage from startup. `/claude extra-usage on\|off` overrides it while Pi runs. See the guard below. |
 | `PI_CLAUDE_ENTRYPOINT` | `pi-claude` | Label that tells Claude which client sent the request, via `CLAUDE_CODE_ENTRYPOINT`. It must match `^[a-z0-9][a-z0-9._-]{0,63}$`. Labels that name Anthropic's own clients are ignored, so the provider never impersonates them. |
 | `PI_CLAUDE_CLI_CACHE` | unset | `1` restores Claude Code's own caching instead of the provider's breakpoints. |
 | `PI_CLAUDE_CACHE_DIAGNOSTICS` | unset | `1` writes cache records to redirected stderr. See [diagnostics](docs/diagnostics.md). |
@@ -60,6 +60,8 @@ Each variable is also read under its old `PI_CLAUDE_SDK_` name when the new name
 
 > [!WARNING]
 > By default, a turn fails when Claude reports it would bill to Extra Usage, instead of continuing at pay-as-you-go rates. The event arrives after Claude Code has sent the request, so the request that triggers the guard may already be billed. The guard only stops later requests.
+>
+> Run `/claude extra-usage on` to let turns continue on Extra Usage, and `/claude extra-usage off` to stop them again. The switch takes effect at once, even during a running turn, and lasts until Pi exits. Your organisation's Extra Usage setting still decides whether Claude bills or rejects the request.
 
 ## Subscription-only routing
 

@@ -34,6 +34,7 @@ import {
 } from "./sdk-version-status";
 import { createClaudeAgentSdkRunner } from "./sdk/runner";
 import type { UsageLimitObservation } from "./sdk/runner";
+import { extraUsageAllowed } from "./sdk/subscription-environment";
 import {
   blockValidationRecovery,
   decodeValidationInput,
@@ -109,20 +110,39 @@ const commandLayer: Layer.Layer<CommandServices> = Layer.mergeAll(
   ClaudeUsageQueries.layer,
 );
 
-const CLAUDE_ACTIONS = ["status", "usage"] as const;
+const CLAUDE_ACTIONS = [
+  "status",
+  "usage",
+  "extra-usage",
+  "extra-usage on",
+  "extra-usage off",
+] as const;
 
-function isClaudeAction(value: string): value is (typeof CLAUDE_ACTIONS)[number] {
+type ClaudeAction = (typeof CLAUDE_ACTIONS)[number];
+
+const CLAUDE_USAGE = "Usage: /claude [status|usage|extra-usage [on|off]]";
+
+function isClaudeAction(value: string): value is ClaudeAction {
   return CLAUDE_ACTIONS.some((action) => action === value);
+}
+
+type ExtraUsageSwitch = { allowed: boolean };
+
+function extraUsageNotice(allowed: boolean): string {
+  return allowed
+    ? "Extra Usage allowed: turns continue at pay-as-you-go rates when the plan limit is hit, if your organisation permits it. `/claude extra-usage off` stops them."
+    : "Extra Usage blocked: turns stop when the plan limit is hit. `/claude extra-usage on` allows them.";
 }
 
 function registerClaudeCommand(
   pi: ClaudeRegistration,
   observedModels: ReadonlyMap<string, string>,
   commands: CommandRunner<CommandServices>,
+  extraUsage: ExtraUsageSwitch,
 ): void {
   pi.registerCommand("claude", {
     description:
-      "Show Agent SDK versions and observed model mappings (status, the default) or remaining Claude subscription usage (usage)",
+      "Show Agent SDK versions and observed model mappings (status, the default), remaining Claude subscription usage (usage), or show or switch whether turns may bill to Extra Usage (extra-usage [on|off])",
     getArgumentCompletions: (prefix) =>
       CLAUDE_ACTIONS.flatMap((value) =>
         value.startsWith(prefix) ? [{ value, label: value }] : [],
@@ -132,10 +152,23 @@ function registerClaudeCommand(
         return;
       }
 
-      const action = args.trim() === "" ? "status" : args.trim();
+      const action = args.trim() === "" ? "status" : args.trim().split(/\s+/u).join(" ");
 
       if (!isClaudeAction(action)) {
-        ctx.ui.notify("Usage: /claude [status|usage]", "warning");
+        ctx.ui.notify(CLAUDE_USAGE, "warning");
+
+        return;
+      }
+
+      if (action.startsWith("extra-usage")) {
+        if (action !== "extra-usage") {
+          extraUsage.allowed = action === "extra-usage on";
+        }
+
+        ctx.ui.notify(
+          extraUsageNotice(extraUsage.allowed),
+          extraUsage.allowed ? "warning" : "info",
+        );
 
         return;
       }
@@ -249,6 +282,7 @@ function registerProvider(pi: ClaudeRegistration, runClaudeAgentSdk: AgentSdkRun
 export default function registerClaudeProvider(pi: ClaudeRegistration): void {
   pi.registerTool(validationRecoveryTool);
   const observedModels = new Map<string, string>();
+  const extraUsage: ExtraUsageSwitch = { allowed: extraUsageAllowed(process.env) };
 
   const runClaudeAgentSdk = createClaudeAgentSdkRunner({
     validationRecovery: "pi-tool-loop",
@@ -259,13 +293,14 @@ export default function registerClaudeProvider(pi: ClaudeRegistration): void {
       observedModels.set(observation.selector, observation.canonicalModel);
     },
     usageLimitObserver: usageLimitPublisher(pi.events),
+    allowExtraUsage: () => extraUsage.allowed,
   });
 
   const commands = createCommandRunner(commandLayer);
   pi.on("session_shutdown", async () => {
     await commands.dispose();
   });
-  registerClaudeCommand(pi, observedModels, commands);
+  registerClaudeCommand(pi, observedModels, commands, extraUsage);
   registerSafetyHooks(pi);
   registerProvider(pi, runClaudeAgentSdk);
 }

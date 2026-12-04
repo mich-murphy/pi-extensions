@@ -42,6 +42,23 @@ function loadExtension() {
   return { commands, completions, handlers };
 }
 
+async function lastNotice(
+  command: CommandOptions["handler"],
+  args: string,
+): Promise<Notice | undefined> {
+  const notices: Array<Notice> = [];
+  await command(args, {
+    hasUI: true,
+    ui: { notify: (text, level) => notices.push({ text, level }) },
+  });
+
+  return notices.at(-1);
+}
+
+function completionItems(...values: Array<string>) {
+  return values.map((value) => ({ value, label: value }));
+}
+
 async function runCommand(args: string, hasUI = true): Promise<Array<Notice>> {
   const { commands } = loadExtension();
   const command = commands.get("claude");
@@ -155,21 +172,60 @@ describe("provider commands", () => {
   });
 });
 
+describe("/claude extra-usage", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  test.each([
+    [{}, "blocked"],
+    [{ PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" }, "allowed"],
+  ])("starts from the environment %j", async (environment, state) => {
+    vi.stubEnv("PI_CLAUDE_ALLOW_EXTRA_USAGE", undefined);
+
+    for (const [name, value] of Object.entries(environment)) {
+      vi.stubEnv(name, value);
+    }
+
+    const notice = await runCommand("extra-usage");
+
+    expect(notice[0]?.text).toContain(`Extra Usage ${state}`);
+  });
+
+  test("switches on and off for the rest of the session", async () => {
+    vi.stubEnv("PI_CLAUDE_ALLOW_EXTRA_USAGE", undefined);
+    const command = loadExtension().commands.get("claude");
+    assert(command !== undefined, "test setup: /claude is not registered");
+
+    const on = await lastNotice(command, "extra-usage  on");
+    const shown = await lastNotice(command, "extra-usage");
+    const off = await lastNotice(command, "extra-usage off");
+
+    expect(on?.text).toContain("Extra Usage allowed");
+    expect(on?.level).toBe("warning");
+    expect(shown?.text).toContain("Extra Usage allowed");
+    expect(off?.text).toContain("Extra Usage blocked");
+    expect(off?.level).toBe("info");
+  });
+});
+
 describe("/claude arguments", () => {
   test("completes the actions", () => {
     const complete = loadExtension().completions.get("claude");
 
-    expect(complete?.("")).toStrictEqual([
-      { value: "status", label: "status" },
-      { value: "usage", label: "usage" },
-    ]);
-    expect(complete?.("u")).toStrictEqual([{ value: "usage", label: "usage" }]);
+    expect(complete?.("")).toStrictEqual(
+      completionItems("status", "usage", "extra-usage", "extra-usage on", "extra-usage off"),
+    );
+    expect(complete?.("u")).toStrictEqual(completionItems("usage"));
+    expect(complete?.("extra-usage o")).toStrictEqual(
+      completionItems("extra-usage on", "extra-usage off"),
+    );
     expect(complete?.("x")).toStrictEqual([]);
   });
 
-  test.each(["status usage"])("warns about the usage for %j", async (args) => {
+  test.each(["status usage", "extra-usage maybe"])("warns about the usage for %j", async (args) => {
     await expect(runCommand(args)).resolves.toStrictEqual([
-      { text: "Usage: /claude [status|usage]", level: "warning" },
+      { text: "Usage: /claude [status|usage|extra-usage [on|off]]", level: "warning" },
     ]);
   });
 });

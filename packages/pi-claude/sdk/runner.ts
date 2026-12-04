@@ -53,6 +53,7 @@ export type RunnerOptions = {
   readonly cacheDiagnostics?: CacheDiagnosticTracker | undefined;
   readonly modelObserver?: (observation: ModelObservation) => void;
   readonly usageLimitObserver?: (limit: UsageLimitObservation) => void | Promise<void>;
+  readonly allowExtraUsage?: () => boolean;
 };
 
 export type UsageLimitObservation = {
@@ -523,9 +524,9 @@ const HALTED: QueryItem = { _tag: "Halted" };
 function stopBeforeAdvance(
   progress: QueryProgress,
   message: SdkMessage,
-  extraUsage: boolean,
+  extraUsage: () => boolean,
 ): SdkRunError | undefined {
-  if (message.type === "usage_limit" && message.overage && !extraUsage) {
+  if (message.type === "usage_limit" && message.overage && !extraUsage()) {
     return new SdkOverageError({ resetsAt: message.overage.resetsAt });
   }
 
@@ -535,7 +536,7 @@ function stopBeforeAdvance(
 function step(
   capture: QueryCapture,
   callerSignal: AbortSignal | undefined,
-  extraUsage: boolean,
+  extraUsage: () => boolean,
 ): (
   progress: QueryProgress,
   item: QueryItem,
@@ -619,7 +620,7 @@ function querySteps(
   capture: QueryCapture,
   abortController: AbortController,
   turn: Turn,
-  extraUsage: boolean,
+  extraUsage: () => boolean,
 ): Stream.Stream<QueryStep> {
   return Stream.fromAsyncIterable(abortOnClose(messages, abortController), (error) =>
     iterationFailure(capture, abortController.signal, error),
@@ -812,6 +813,7 @@ const runTurn = Effect.fnUntraced(function* (
     usageLimitObserver,
     createMcpServer,
     validationRecovery,
+    allowExtraUsage,
   }: Collaborators,
   turn: Turn,
 ): Effect.fn.Return<Stream.Stream<BridgeEvent>, never, Scope.Scope> {
@@ -926,7 +928,7 @@ const runTurn = Effect.fnUntraced(function* (
     capture,
     abortController,
     appliedTurn,
-    extraUsageAllowed(sdkEnvironment),
+    allowExtraUsage ?? (() => extraUsageAllowed(sdkEnvironment)),
   ).pipe(
     Stream.map(
       QueryStep.$match({
