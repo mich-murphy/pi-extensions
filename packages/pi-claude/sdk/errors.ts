@@ -228,7 +228,7 @@ export class SdkOverageError extends Schema.TaggedError<SdkOverageError>()("SdkO
         ? "it resets"
         : `${new Date(this.resetsAt).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
-    return `Plan limit hit until ${until}; stopped to avoid Extra Usage. To allow it, set \`PI_CLAUDE_ALLOW_EXTRA_USAGE=1\` and restart Pi.`;
+    return `Plan limit hit until ${until}; stopped to avoid Extra Usage. To allow it, run \`/claude extra-usage on\`.`;
   }
 }
 

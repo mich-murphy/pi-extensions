@@ -17,6 +17,7 @@ The runner is in `sdk/runner.ts`. All options are optional.
 | `sdkEnvironment` | Environment for the subprocess. |
 | `cacheDiagnostics` | Cache diagnostics tracker. |
 | `modelObserver` | Receives the concrete model, context window and output limit seen on a terminal result. |
+| `allowExtraUsage` | Called each time Claude reports a request billed to Extra Usage. `true` lets the turn continue; `false` fails it. Defaults to `PI_CLAUDE_ALLOW_EXTRA_USAGE=1` in `sdkEnvironment`. |
 | `usageLimitObserver` | Receives `{ resetsAt }` (epoch milliseconds). A throw is ignored. |
 | `runSdkQuery`, `createMcpServer` | Injection points for tests. |
 

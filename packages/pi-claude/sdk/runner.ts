@@ -53,6 +53,7 @@ export type RunnerOptions = {
   readonly cacheDiagnostics?: CacheDiagnosticTracker | undefined;
   readonly modelObserver?: (observation: ModelObservation) => void;
   readonly usageLimitObserver?: (limit: UsageLimitObservation) => void | Promise<void>;
+  readonly allowExtraUsage?: () => boolean;
 };
 
 export type UsageLimitObservation = {
@@ -62,7 +63,9 @@ export type UsageLimitObservation = {
 type SdkQueryParameters = Parameters<RunSdkQuery>[0];
 
 type Collaborators = RunnerOptions &
-  Required<Pick<RunnerOptions, "runSdkQuery" | "sdkEnvironment" | "createMcpServer">>;
+  Required<
+    Pick<RunnerOptions, "runSdkQuery" | "sdkEnvironment" | "createMcpServer" | "allowExtraUsage">
+  >;
 
 function failed(error: SdkRunError): BridgeEvent {
   return { type: "failed", error };
@@ -523,9 +526,9 @@ const HALTED: QueryItem = { _tag: "Halted" };
 function stopBeforeAdvance(
   progress: QueryProgress,
   message: SdkMessage,
-  extraUsage: boolean,
+  extraUsage: () => boolean,
 ): SdkRunError | undefined {
-  if (message.type === "usage_limit" && message.overage && !extraUsage) {
+  if (message.type === "usage_limit" && message.overage && !extraUsage()) {
     return new SdkOverageError({ resetsAt: message.overage.resetsAt });
   }
 
@@ -535,7 +538,7 @@ function stopBeforeAdvance(
 function step(
   capture: QueryCapture,
   callerSignal: AbortSignal | undefined,
-  extraUsage: boolean,
+  extraUsage: () => boolean,
 ): (
   progress: QueryProgress,
   item: QueryItem,
@@ -619,7 +622,7 @@ function querySteps(
   capture: QueryCapture,
   abortController: AbortController,
   turn: Turn,
-  extraUsage: boolean,
+  extraUsage: () => boolean,
 ): Stream.Stream<QueryStep> {
   return Stream.fromAsyncIterable(abortOnClose(messages, abortController), (error) =>
     iterationFailure(capture, abortController.signal, error),
@@ -812,6 +815,7 @@ const runTurn = Effect.fnUntraced(function* (
     usageLimitObserver,
     createMcpServer,
     validationRecovery,
+    allowExtraUsage,
   }: Collaborators,
   turn: Turn,
 ): Effect.fn.Return<Stream.Stream<BridgeEvent>, never, Scope.Scope> {
@@ -921,13 +925,7 @@ const runTurn = Effect.fnUntraced(function* (
     );
   }
 
-  return querySteps(
-    started.success,
-    capture,
-    abortController,
-    appliedTurn,
-    extraUsageAllowed(sdkEnvironment),
-  ).pipe(
+  return querySteps(started.success, capture, abortController, appliedTurn, allowExtraUsage).pipe(
     Stream.map(
       QueryStep.$match({
         event: ({ event }) => event,
@@ -938,11 +936,13 @@ const runTurn = Effect.fnUntraced(function* (
 });
 
 export function createClaudeAgentSdkRunner(options: RunnerOptions = {}): AgentSdkRun {
+  const sdkEnvironment = options.sdkEnvironment ?? subscriptionEnvironment();
   const collaborators: Collaborators = {
     runSdkQuery: query,
     createMcpServer: createSdkMcpServer,
-    sdkEnvironment: subscriptionEnvironment(),
+    allowExtraUsage: () => extraUsageAllowed(sdkEnvironment),
     ...options,
+    sdkEnvironment,
   };
 
   return (request, model, streamOptions) =>

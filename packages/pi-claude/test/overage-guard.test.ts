@@ -1,9 +1,10 @@
+import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import type { BridgeEvent } from "../bridge";
 import { SdkOverageError } from "../sdk/errors";
 import { diagnoseSdkRunError, formatSdkRunError } from "../sdk/failure-diagnostics";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
-import type { RunSdkQuery } from "../sdk/runner";
+import type { RunnerOptions, RunSdkQuery } from "../sdk/runner";
 import { drain, requestFixture, resultMessage, sonnet } from "./fixtures";
 
 type RateLimitInfo = {
@@ -20,7 +21,11 @@ function limit(info: RateLimitInfo) {
   return { type: "rate_limit_event", rate_limit_info: info, uuid: "u", session_id: "s" };
 }
 
-async function run(messages: ReadonlyArray<unknown>, allow: boolean) {
+async function run(
+  messages: ReadonlyArray<unknown>,
+  allow: boolean,
+  allowExtraUsage?: () => boolean,
+) {
   let signal: AbortSignal | undefined;
 
   async function* query(params: Parameters<RunSdkQuery>[0]) {
@@ -28,13 +33,17 @@ async function run(messages: ReadonlyArray<unknown>, allow: boolean) {
     yield* messages;
   }
 
-  const events = await drain(
-    createClaudeAgentSdkRunner({
-      runSdkQuery: query,
-      claudeExecutable: "/usr/bin/claude",
-      sdkEnvironment: allow ? { PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" } : {},
-    })(requestFixture(), sonnet, {}),
-  );
+  const options: Types.Mutable<RunnerOptions> = {
+    runSdkQuery: query,
+    claudeExecutable: "/usr/bin/claude",
+    sdkEnvironment: allow ? { PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" } : {},
+  };
+
+  if (allowExtraUsage !== undefined) {
+    options.allowExtraUsage = allowExtraUsage;
+  }
+
+  const events = await drain(createClaudeAgentSdkRunner(options)(requestFixture(), sonnet, {}));
 
   return { events, signal };
 }
@@ -61,7 +70,7 @@ describe("Extra Usage guard", () => {
     const error = lastFailure(events);
     expect(error).toBeInstanceOf(SdkOverageError);
     expect(error.message).toBe(
-      `Plan limit hit until ${new Date(RESET * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC; stopped to avoid Extra Usage. To allow it, set \`PI_CLAUDE_ALLOW_EXTRA_USAGE=1\` and restart Pi.`,
+      `Plan limit hit until ${new Date(RESET * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC; stopped to avoid Extra Usage. To allow it, run \`/claude extra-usage on\`.`,
     );
     expect(diagnoseSdkRunError(error).kind).toBe("usage-limit");
     expect(formatSdkRunError(error)).toContain("Extra Usage");
@@ -71,6 +80,39 @@ describe("Extra Usage guard", () => {
   test("lets the turn finish when opted in", async () => {
     const { events } = await run([overage, resultMessage({})], true);
     expect(failureTags(events)).not.toContain("SdkOverageError");
+  });
+
+  test.each([
+    [true, false, "SdkOverageError"],
+    [false, true, undefined],
+  ])(
+    "a live switch overrides the environment (environment %s, switch %s)",
+    async (environment, live, tag) => {
+      const { events } = await run([overage, resultMessage({})], environment, () => live);
+      expect(failureTags(events).at(0)).toBe(tag);
+    },
+  );
+
+  test("reads the live switch when Extra Usage is reported, not when the turn starts", async () => {
+    let allowed = false;
+
+    async function* query() {
+      yield { type: "system", subtype: "init", claude_code_version: "2.1.317" };
+      allowed = true;
+      yield overage;
+      yield resultMessage({});
+    }
+
+    const events = await drain(
+      createClaudeAgentSdkRunner({
+        runSdkQuery: query,
+        claudeExecutable: "/usr/bin/claude",
+        sdkEnvironment: {},
+        allowExtraUsage: () => allowed,
+      })(requestFixture(), sonnet, {}),
+    );
+
+    expect(failureTags(events)).toStrictEqual([]);
   });
 
   test.each([

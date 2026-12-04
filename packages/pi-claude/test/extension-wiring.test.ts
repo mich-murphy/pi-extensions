@@ -99,6 +99,37 @@ describe("extension wiring", () => {
   );
 
   test(
+    "`/claude extra-usage on` lets the next turn continue on Extra Usage without a restart",
+    { timeout: 30_000 },
+    async () => {
+      installClaude({
+        version: "2.1.317",
+        turn: [
+          { type: "system", subtype: "init", claude_code_version: "2.1.317" },
+          {
+            type: "rate_limit_event",
+            rate_limit_info: { status: "allowed", isUsingOverage: true },
+            uuid: "u",
+            session_id: "s",
+          },
+          resultMessage({}),
+        ],
+      });
+      const { commands, providers } = loadExtension();
+      const config = providers.get("claude");
+      assert(config?.streamSimple !== undefined, "test setup: provider not registered");
+      const context = contextFixture({ messages: [{ role: "user", content: "hi" }], tools: [] });
+
+      const blocked = await drain(config.streamSimple(sonnet, context, {}));
+      await notices(commands.get("claude"), "extra-usage on");
+      const allowed = await drain(config.streamSimple(sonnet, context, {}));
+
+      expect(blocked.at(-1)?.type).toBe("error");
+      expect(allowed.at(-1)?.type).toBe("done");
+    },
+  );
+
+  test(
     "session shutdown interrupts a command that is still running",
     { timeout: 30_000 },
     async () => {
