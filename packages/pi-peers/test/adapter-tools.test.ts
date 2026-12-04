@@ -44,7 +44,7 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
   const waits: Array<number> = [];
   let waited: Waited = "timed_out";
   let clock = 0;
-  const outcomes: Array<"unknown"> = [];
+  const outcomes: Array<"unknown" | "forbidden"> = [];
   const sent: Array<Sent> = [];
   const inbox: Array<Incoming> = [];
   const taken = new TakenIndex();
@@ -78,6 +78,10 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
     send: async (to, scopeId, message) => {
       sent.push({ to, scopeId, message });
       const tag = outcomes.shift() ?? "admitted";
+
+      if (tag === "forbidden") {
+        return { tag: "not_admitted", messageId: message.id, code: tag };
+      }
 
       return tag === "admitted"
         ? { tag, messageId: message.id, correlation: "none", durable: false }
@@ -323,6 +327,82 @@ describe("peers_send", () => {
     expect(stale.isError).toBe(true);
     expect(stale.content[0]?.text).toContain("has restarted");
     expect(fx.sent).toHaveLength(1);
+  });
+});
+
+describe("a forbidden peers_send says which rule refused it", () => {
+  const question = {
+    from: beta,
+    to: self,
+    scopeId: "team",
+    message: { id: "e".repeat(32), kind: "request", content: "do it", format: "text" },
+  } as const;
+
+  async function refusedFixture() {
+    const fx = fixture([
+      { peer: beta, label: "Pi" },
+      { peer: neighbour, label: "Next" },
+    ]);
+
+    await fx.call("peers_list");
+    fx.inbox.push(question);
+    await fx.call("peers_take");
+
+    return fx;
+  }
+
+  test.each([
+    [
+      "a new message to another machine",
+      { to: handle, kind: "request" },
+      /^Not delivered\. beta refused it: the tailnet policy does not grant this machine `push` on beta in scope team, so at most a reply /u,
+    ],
+    [
+      "a request that quotes a message is still a new message",
+      { to: handle, kind: "request", replyTo: question.message.id },
+      /^Not delivered\. beta refused it: the tailnet policy does not grant this machine `push` on beta in scope team, so at most a reply /u,
+    ],
+    [
+      "a reply to another machine",
+      { to: handle, kind: "reply", replyTo: question.message.id },
+      /^Not delivered\. beta refused it: the tailnet policy does not grant this machine `push` on beta in scope team, and either does not grant `reply` or /u,
+    ],
+    [
+      "an update that answers a message from another machine",
+      { to: handle, kind: "update", replyTo: question.message.id },
+      /^Not delivered\. beta refused it: the tailnet policy does not grant this machine `push` on beta in scope team, and either does not grant `reply` or /u,
+    ],
+    [
+      "a message to a session on this machine",
+      { to: local, kind: "update" },
+      /^Not delivered\. This machine's peers configuration does not grant `push` in scope team\. /u,
+    ],
+    [
+      "a scope this session has not joined",
+      { to: handle, kind: "update", scope: "other" },
+      /^Not delivered\. Peers is not connected, or that scope is not available to this session\. /u,
+    ],
+  ])("%s", async (_name, args, note) => {
+    const fx = await refusedFixture();
+    fx.outcomes.push("forbidden");
+    const result = await fx.call("peers_send", { content: "x", ...args });
+    expect(result).toMatchObject({
+      isError: true,
+      details: { value: { outcome: { tag: "not_admitted", code: "forbidden" } } },
+    });
+    expect(textOf(result)).toMatch(note);
+    expect(textOf(result)).toMatch(/\nid m-[0-9a-f]{4}$/u);
+    expect(textOf(result)).not.toContain("The peers configuration does not allow this");
+  });
+  test("a retry that is refused says so too", async () => {
+    const fx = await refusedFixture();
+    const args = { to: handle, kind: "request", content: "x" };
+    fx.outcomes.push("unknown", "forbidden");
+    await fx.call("peers_send", args);
+    const retried = await fx.call("peers_send", { ...args, retryOf: fx.sent[0]?.message.id });
+    expect(textOf(retried)).toMatch(
+      /^Not delivered\. beta refused it: .* `push` on beta in scope team/u,
+    );
   });
 });
 
