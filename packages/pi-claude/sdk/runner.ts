@@ -63,7 +63,9 @@ export type UsageLimitObservation = {
 type SdkQueryParameters = Parameters<RunSdkQuery>[0];
 
 type Collaborators = RunnerOptions &
-  Required<Pick<RunnerOptions, "runSdkQuery" | "sdkEnvironment" | "createMcpServer">>;
+  Required<
+    Pick<RunnerOptions, "runSdkQuery" | "sdkEnvironment" | "createMcpServer" | "allowExtraUsage">
+  >;
 
 function failed(error: SdkRunError): BridgeEvent {
   return { type: "failed", error };
@@ -923,13 +925,7 @@ const runTurn = Effect.fnUntraced(function* (
     );
   }
 
-  return querySteps(
-    started.success,
-    capture,
-    abortController,
-    appliedTurn,
-    allowExtraUsage ?? (() => extraUsageAllowed(sdkEnvironment)),
-  ).pipe(
+  return querySteps(started.success, capture, abortController, appliedTurn, allowExtraUsage).pipe(
     Stream.map(
       QueryStep.$match({
         event: ({ event }) => event,
@@ -940,11 +936,13 @@ const runTurn = Effect.fnUntraced(function* (
 });
 
 export function createClaudeAgentSdkRunner(options: RunnerOptions = {}): AgentSdkRun {
+  const sdkEnvironment = options.sdkEnvironment ?? subscriptionEnvironment();
   const collaborators: Collaborators = {
     runSdkQuery: query,
     createMcpServer: createSdkMcpServer,
-    sdkEnvironment: subscriptionEnvironment(),
+    allowExtraUsage: () => extraUsageAllowed(sdkEnvironment),
     ...options,
+    sdkEnvironment,
   };
 
   return (request, model, streamOptions) =>
