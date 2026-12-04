@@ -43,25 +43,25 @@
     "test:tooling": "node --experimental-strip-types --test test-support/no-comments.test.ts test-support/notify-length.test.ts test-support/synchronized-output.test.ts"
   },
   "dependencies": {
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@antithesishq/bombadil": "0.8.0",
     "@cloudflare/oxlint-config": "0.2.0",
-    "@earendil-works/pi-agent-core": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-tui": "1.7.0",
-    "@effect/vitest": "4.1.7",
-    "@hegeldev/hegel": "0.6.2",
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
+    "@effect/vitest": "4.2.0",
+    "@hegeldev/hegel": "0.6.3",
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.2",
-    "fallow": "3.52.0",
-    "fallow-type-aware": "3.52.0",
+    "fallow": "3.53.0",
+    "fallow-type-aware": "3.53.0",
     "jiti": "2.7.0",
     "markdownlint-cli2": "0.24.2",
-    "oxfmt": "0.80.0",
-    "oxlint": "1.95.0",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2",
     "vitest": "5.1.2"

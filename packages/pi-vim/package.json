@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "devDependencies": {
-    "@hegeldev/hegel": "0.6.2"
+    "@hegeldev/hegel": "0.6.3"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

@@ -11,10 +11,10 @@
   "license": "MIT",
   "type": "module",
   "dependencies": {
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   },
   "devDependencies": {
-    "@hegeldev/hegel": "0.6.2"
+    "@hegeldev/hegel": "0.6.3"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
