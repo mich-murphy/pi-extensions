@@ -4,6 +4,7 @@ export const UNATTRIBUTED = "unattributed";
 export const PI_CORE = "pi-core";
 
 const CLAUDE = "pi-claude";
+const CLAUDE_REJECTED_CALL = "pi_claude_sdk_validation_error";
 const CLAUDE_SCRATCH = /\/(?:private\/)?tmp\/claude-\d+\//u;
 const PATH_END = /[\s'"`(),;]/u;
 const TRAILING_PUNCTUATION = /[.:]+$/u;
@@ -110,7 +111,9 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
   };
 
   const forSignal = (toolName: string, error: string): Attribution =>
-    attribute(toolNamed(toolName), error);
+    toolName === CLAUDE_REJECTED_CALL && own.has(CLAUDE)
+      ? { owner: CLAUDE }
+      : attribute(toolNamed(toolName), error);
 
   const commandNamed = (name: string): CommandSource | undefined =>
     sources

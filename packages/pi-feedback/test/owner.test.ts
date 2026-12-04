@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { VALIDATION_ERROR_TOOL } from "../../pi-claude/validation-recovery";
 import { createAttribution } from "../owner.ts";
 import type { OwnerSettings, ToolSource } from "../owner.ts";
 
@@ -88,6 +89,23 @@ describe("signal owner", () => {
     ["an ordinary built-in failure", "bash", "make: *** [all] Error 2", { owner: "unattributed" }],
   ])("attributes %s", (_name, tool, error, expected) => {
     expect(attribution().forSignal(tool, error)).toStrictEqual(expected);
+  });
+
+  test("attributes pi-claude's rejected-call tool in a session that did not register it", () => {
+    const unregistered = createAttribution(
+      { getAllTools: () => [], getCommands: () => [] },
+      settings,
+    );
+
+    expect(
+      unregistered.forSignal(VALIDATION_ERROR_TOOL, `Tool ${VALIDATION_ERROR_TOOL} not found`),
+    ).toStrictEqual({ owner: "pi-claude" });
+    expect(
+      createAttribution(
+        { getAllTools: () => [], getCommands: () => [] },
+        { ...settings, ownPackages: ["pi-skills"] },
+      ).forSignal(VALIDATION_ERROR_TOOL, `Tool ${VALIDATION_ERROR_TOOL} not found`),
+    ).toStrictEqual({ owner: "unattributed" });
   });
 
   test("leaves Claude paths unattributed when pi-claude is not installed", () => {
