@@ -4,7 +4,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   # Official Rust binaries, pinned independently of nixpkgs.
   inputs.rust-overlay = {
-    url = "github:oxalica/rust-overlay/1928353e39033deab9c4e158c48ece41258878ce";
+    url = "github:oxalica/rust-overlay/3c1261f35bbe790053bfd44c4878ff968f70842e";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
