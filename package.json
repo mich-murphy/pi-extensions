@@ -46,7 +46,7 @@
     "effect": "4.2.0"
   },
   "devDependencies": {
-    "@antithesishq/bombadil": "0.8.0",
+    "@antithesishq/bombadil": "0.8.1",
     "@cloudflare/oxlint-config": "0.2.0",
     "@earendil-works/pi-agent-core": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
