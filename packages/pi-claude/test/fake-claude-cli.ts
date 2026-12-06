@@ -7,6 +7,7 @@ export type FakeClaudeBehaviour = {
   readonly version: string;
   readonly usage?: unknown;
   readonly turn?: ReadonlyArray<unknown>;
+  readonly observeEnvironment?: ReadonlyArray<string>;
 };
 
 export type FakeClaude = {
@@ -30,6 +31,19 @@ if (args.includes("--version")) {
   process.exit(0);
 }
 fs.appendFileSync(path.join(__dirname, "spawned.jsonl"), JSON.stringify(args) + "\\n");
+const record = (entry) => {
+  if (behaviour.observeEnvironment === undefined) return;
+  fs.appendFileSync(path.join(__dirname, "observed.jsonl"), JSON.stringify(entry) + "\\n");
+};
+if (behaviour.observeEnvironment !== undefined) {
+  record({
+    type: "environment",
+    present: Object.fromEntries(behaviour.observeEnvironment.map((key) => [key, key in process.env])),
+    marker: process.env.PI_SPAWN_FIXTURE_MARKER === "synthetic-marker",
+  });
+  process.on("exit", () => record({ type: "exit" }));
+  process.on("SIGTERM", () => process.exit(0));
+}
 const respond = (requestId, response) =>
   console.log(JSON.stringify({
     type: "control_response",
@@ -45,6 +59,7 @@ process.stdin.on("data", (chunk) => {
     const message = JSON.parse(line);
     fs.appendFileSync(path.join(__dirname, "stdin.jsonl"), line + "\\n");
     if (message.type === "user") {
+      record({ type: "user" });
       for (const reply of behaviour.turn ?? []) console.log(JSON.stringify(reply));
       continue;
     }

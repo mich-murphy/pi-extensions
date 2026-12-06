@@ -31,7 +31,7 @@ export function offlineSdkSkipReason(): string | undefined {
   return reason;
 }
 
-async function sandboxedOutput(
+export async function sandboxedOutput(
   command: string,
   args: ReadonlyArray<string>,
   variables: Readonly<Record<string, string | undefined>>,
