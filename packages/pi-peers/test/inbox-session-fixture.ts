@@ -4,6 +4,7 @@ import type { Configuration } from "../adapter/config.js";
 import { AdapterSession } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
 import type { Connection, Reply, Request } from "../adapter/transport.js";
+import { MAX_BUDGET_MS } from "../protocol/schema.js";
 import type { Message } from "../protocol/schema.js";
 import { toolRecorder } from "./adapter-tool-fixture.js";
 
@@ -18,7 +19,7 @@ export function wireDelivery(index: number, message?: Partial<Message>): WireDel
     v: 2,
     op: "deliver",
     rid: "0".repeat(32),
-    budgetMs: 1000,
+    budgetMs: MAX_BUDGET_MS,
     scopeId: "team",
     from: inboxSender,
     to: inboxSelf,
