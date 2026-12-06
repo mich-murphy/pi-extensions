@@ -9,11 +9,19 @@ const ledgerLimit = 32;
 
 export const attemptSchema = z.object({
   query: z.number(),
-  method: z.enum(["post", "other"]),
-  route: z.enum(["messages", "other"]),
-  auth: z.enum(["dummy", "invalid"]),
-  size: z.enum(["pending", "bounded", "oversized"]),
-  outcome: z.enum(["incomplete", "accepted", "unexpected", "surplus", "malformed", "oversized"]),
+  method: z.enum(["post", "head", "other"]),
+  route: z.enum(["messages", "hello", "other"]),
+  auth: z.enum(["dummy", "absent", "invalid"]),
+  size: z.enum(["pending", "empty", "bounded", "oversized"]),
+  outcome: z.enum([
+    "incomplete",
+    "accepted",
+    "warmup",
+    "unexpected",
+    "surplus",
+    "malformed",
+    "oversized",
+  ]),
 });
 
 type Attempt = z.infer<typeof attemptSchema>;
@@ -23,15 +31,33 @@ export type FixtureReply = (
   response: ServerResponse,
 ) => void;
 
+const routes = new Map<string, Attempt["route"]>([
+  ["/v1/messages", "messages"],
+  ["/api/hello", "hello"],
+]);
+
+function classifyAuth(request: IncomingMessage): Attempt["auth"] {
+  if (request.headers.authorization !== undefined) {
+    return "invalid";
+  }
+
+  const key = request.headers["x-api-key"];
+
+  if (key === undefined) {
+    return "absent";
+  }
+
+  return key === offlineApiKey ? "dummy" : "invalid";
+}
+
 function classify(request: IncomingMessage, query: number): Attempt {
+  const otherMethod = request.method === "HEAD" ? "head" : "other";
+
   return {
     query,
-    method: request.method === "POST" ? "post" : "other",
-    route: request.url?.split("?")[0] === "/v1/messages" ? "messages" : "other",
-    auth:
-      request.headers["x-api-key"] === offlineApiKey && request.headers.authorization === undefined
-        ? "dummy"
-        : "invalid",
+    method: request.method === "POST" ? "post" : otherMethod,
+    route: routes.get(request.url?.split("?")[0] ?? "") ?? "other",
+    auth: classifyAuth(request),
     size: "pending",
     outcome: "incomplete",
   };
@@ -62,10 +88,16 @@ function readBody(
       return;
     }
 
-    attempt.size = "bounded";
+    attempt.size = bytes === 0 ? "empty" : "bounded";
 
     if (attempt.outcome !== "incomplete") {
       response.writeHead(400).end();
+      return;
+    }
+
+    if (attempt.route === "hello") {
+      attempt.outcome = bytes === 0 ? "warmup" : "malformed";
+      response.writeHead(bytes === 0 ? 204 : 400).end();
       return;
     }
 
@@ -80,9 +112,27 @@ function readBody(
   });
 }
 
-export async function startOfflineTransport(currentQuery: () => number, reply: FixtureReply) {
+export type Traffic = "messages-only" | "messages-with-hello";
+
+function expectedAttempt(attempt: Attempt, traffic: Traffic): boolean {
+  if (attempt.query === 0) {
+    return false;
+  }
+
+  if (traffic === "messages-with-hello" && attempt.route === "hello") {
+    return attempt.method === "head" && attempt.auth === "absent";
+  }
+
+  return attempt.route === "messages" && attempt.method === "post" && attempt.auth === "dummy";
+}
+
+export async function startOfflineTransport(
+  currentQuery: () => number,
+  reply: FixtureReply,
+  traffic: Traffic = "messages-only",
+) {
   const attempts: Array<Attempt> = [];
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   let count = 0;
 
   const server = createServer((request, response) => {
@@ -96,17 +146,13 @@ export async function startOfflineTransport(currentQuery: () => number, reply: F
 
     attempts.push(attempt);
 
-    if (
-      attempt.method !== "post" ||
-      attempt.route !== "messages" ||
-      attempt.auth !== "dummy" ||
-      attempt.query === 0
-    ) {
+    const key = `${attempt.query}:${attempt.route}`;
+    if (!expectedAttempt(attempt, traffic)) {
       attempt.outcome = "unexpected";
-    } else if (seen.has(attempt.query)) {
+    } else if (seen.has(key)) {
       attempt.outcome = "surplus";
     } else {
-      seen.add(attempt.query);
+      seen.add(key);
     }
     readBody(request, response, attempt, reply);
   });

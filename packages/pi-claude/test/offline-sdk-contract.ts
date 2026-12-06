@@ -23,6 +23,7 @@ import {
 } from "../validation-recovery";
 import { testClaudeExecutable } from "./claude-cli";
 import { modelFixture } from "./fixtures";
+import { cachePlanSchema, runCachePlan } from "./offline-sdk-cache";
 import { livePlanSchema, runLivePlan } from "./offline-sdk-live";
 import { offlineEnvironment, summarizeResult } from "./offline-sdk-observations";
 import { replySse, splitAt } from "./offline-sdk-sse";
@@ -50,6 +51,7 @@ const planSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("siblings"), count: z.number().int().min(2).max(4) }),
   recoverySchema,
   livePlanSchema,
+  cachePlanSchema,
 ]);
 
 function readPlan() {
@@ -596,6 +598,8 @@ async function runContract(): Promise<void> {
     process.stdout.write(JSON.stringify({ schema, malformed }));
   } else if (plan.kind === "live") {
     process.stdout.write(JSON.stringify(await runLivePlan(plan)));
+  } else if (plan.kind === "cache") {
+    process.stdout.write(JSON.stringify(await runCachePlan(plan)));
   } else {
     process.stdout.write(
       JSON.stringify(await runScenario(createProof(home, plan.kind, plan.count))),
