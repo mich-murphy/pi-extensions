@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { Container, Text } from "@earendil-works/pi-tui";
+import { Container, Text, stripTerminalSequences } from "@earendil-works/pi-tui";
 import type { TestCase } from "@hegeldev/hegel";
 import { integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { initTheme } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme";
-import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
+import { reachRun } from "../../../test-support/hegel-reach";
+import {
+  assertHegel,
+  propertySettings,
+  propertyTimeout,
+} from "../../../test-support/hegel-settings";
+import { selectPrompt } from "../context";
 import { promptIndexCache } from "../host";
 
 initTheme("dark");
@@ -128,7 +134,97 @@ function edit(tc: TestCase, document: Container, width: number, made: Made): num
   return HANDLERS[operation]({ tc, document, made, word, width });
 }
 
+type Leaf = { component: Component; label?: string };
+
+function structuralPrompts(leaves: ReadonlyArray<Leaf>, width: number) {
+  let offset = 0;
+
+  return leaves.flatMap(({ component, label }) => {
+    const lines = component.render(width);
+    const start = offset;
+    offset += lines.length;
+    const last = lines.findLastIndex((line) => stripTerminalSequences(line).trim() !== "");
+
+    return label === undefined || lines.length === 0
+      ? []
+      : [{ start, lastText: last < 0 ? -1 : start + last, text: label }];
+  });
+}
+
+function assertOwners(f: ReturnType<typeof ownerDocument>, leaves: Array<Leaf>, width: number) {
+  const { document, index } = f;
+  const expected = structuralPrompts(leaves, width);
+  const got = index(document, document.render(width), width);
+  assert.deepEqual(
+    got.map(({ start, lastText, text }) => ({ start, lastText, text })),
+    expected,
+  );
+
+  for (const { lastText, text } of expected) {
+    assert.equal(selectPrompt(got, lastText), undefined, "visible owner must not be duplicated");
+    assert.equal(selectPrompt(got, lastText + 1), text, "first row past the actual user text");
+  }
+}
+
+function ownerDocument(word: string) {
+  const placeholder = `same display ${word} `.repeat(3).trim();
+  const first = new UserMessageComponent(`first  ${word}`, undefined, 1, [() => placeholder]);
+  const second = new UserMessageComponent(`second ${word}`, undefined, 1, [() => placeholder]);
+  const blank = new UserMessageComponent("");
+  const filler = new Text(placeholder, 0, 0);
+  const nested = new Container();
+  const document = new Container();
+  nested.addChild(blank);
+  nested.addChild(first);
+  document.addChild(nested);
+  document.addChild(filler);
+  document.addChild(second);
+
+  return { document, nested, blank, first, second, filler, index: promptIndexCache() };
+}
+
+function checkOwnerEdits(tc: TestCase, hit: (label: string) => void): void {
+  const word = tc.draw(sampledFrom(["alpha", "beta", "delta"]), "source word");
+  const narrow = tc.draw(integers({ minValue: 12, maxValue: 24 }), "reflow width");
+  const f = ownerDocument(word);
+  const { document, nested, blank, first, second, filler } = f;
+  const firstLeaf = { component: first, label: `first ${word}` };
+  const secondLeaf = { component: second, label: `second ${word}` };
+  const leaves = [{ component: blank }, firstLeaf, { component: filler }, secondLeaf];
+
+  assert.deepEqual(first.render(64), second.render(64));
+  hit("distinct source, same render");
+  assert.deepEqual(blank.render(64), []);
+  hit("blank before valid");
+  assertOwners(f, leaves, 64);
+
+  Reflect.set(first, "text", `renamed\n\t${word}`);
+  firstLeaf.label = `renamed ${word}`;
+  const appended = { component: new Text("appended output", 0, 0) };
+  document.addChild(appended.component);
+  assertOwners(f, [...leaves, appended], 64);
+  document.removeChild(nested);
+  document.addChild(nested);
+  assert.ok(first.render(narrow).length > first.render(64).length);
+  assertOwners(
+    f,
+    [{ component: filler }, secondLeaf, appended, { component: blank }, firstLeaf],
+    narrow,
+  );
+  hit("nested reflow");
+}
+
 describe("prompt index properties", () => {
+  test(
+    "the prompt owner follows component order rather than identical rendered text",
+    async () =>
+      reachRun(
+        settings,
+        ["distinct source, same render", "blank before valid", "nested reflow"],
+        checkOwnerEdits,
+      ),
+    propertyTimeout(5000, 100),
+  );
   test("the incremental prompt index equals a full rebuild after every edit", () => {
     assertHegel(settings, (tc) => {
       const document = new Container();
