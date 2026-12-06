@@ -115,6 +115,12 @@ const installReach = [
 ] as const;
 type InstallHit = (label: (typeof installReach)[number]) => void;
 
+function hasExternalRecord(input: Install) {
+  return (
+    input.layout === "external" && input.record !== "unrecorded" && input.ledger === "finished"
+  );
+}
+
 function markInstall(hit: InstallHit, input: Install, old: boolean, removed: boolean) {
   hit(input.record);
   hit(input.ledger);
@@ -122,12 +128,7 @@ function markInstall(hit: InstallHit, input: Install, old: boolean, removed: boo
   if (input.offset === (old ? 1 : -1)) {
     hit(old ? "old edge" : "young edge");
   }
-  if (
-    input.layout === "external" &&
-    input.record !== "unrecorded" &&
-    old &&
-    input.ledger === "finished"
-  ) {
+  if (old && hasExternalRecord(input)) {
     hit("recorded external");
   }
   if (input.layout === "drifted" && removed) {
