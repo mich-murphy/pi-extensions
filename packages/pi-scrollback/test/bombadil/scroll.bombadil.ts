@@ -2,10 +2,10 @@ import { always, eventually } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { CharSet } from "@antithesishq/bombadil/actions";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
-import type { State } from "@antithesishq/bombadil/terminal";
+import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
 import { typeFromSet } from "@antithesishq/bombadil/terminal/defaults/actions";
 import { screenRows } from "../../../../test-support/bombadil-screen.ts";
-import { PROMPTS } from "./scroll-prompts.ts";
+import { LATEST_PROMPT_LAST_ROW, PROMPTS } from "./scroll-prompts.ts";
 
 export { noReplacementChars } from "@antithesishq/bombadil/terminal/defaults/properties";
 
@@ -13,7 +13,7 @@ const LINE = CharSet.fromLiterals("\u001B[17~", "\u001B[18~");
 const PAGE = CharSet.fromLiterals("\u001B[5~", "\u001B[6~", "\u001B[21~", "\u001B[23~");
 const ENDS = CharSet.fromLiterals("\u001B[19~", "\u001B[20~");
 
-export const scrollActions = weighted([
+const randomScrollActions = weighted([
   [25, typeFromSet(LINE)],
   [15, typeFromSet(PAGE)],
   [5, typeFromSet(ENDS)],
@@ -151,3 +151,139 @@ export const shownOverReply: Formula = always(() => {
 
   return top?.kind !== "reply" || current.contextTurn === top.turn;
 });
+
+const NARROW = { Resize: { columns: 76, rows: 20 } } satisfies ActionTemplate;
+const WIDE = { Resize: { columns: 100, rows: 48 } } satisfies ActionTemplate;
+const scrollKey = (key: string): ActionTemplate => ({
+  TypeText: { CharSet: CharSet.fromLiterals(key) },
+});
+const UP = scrollKey("\u001B[17~");
+const DOWN = scrollKey("\u001B[18~");
+const LIVE = scrollKey("\u001B[20~");
+
+type Phase =
+  | "start"
+  | "narrow"
+  | "upReply"
+  | "upOwner"
+  | "upReflow"
+  | "upEarlier"
+  | "downOwner"
+  | "downReply"
+  | "live"
+  | "restore"
+  | "done";
+
+const GUIDE_ACTIONS: Record<Phase, ActionTemplate> = {
+  start: WIDE,
+  narrow: NARROW,
+  upReply: UP,
+  upOwner: UP,
+  upReflow: UP,
+  upEarlier: UP,
+  downOwner: DOWN,
+  downReply: DOWN,
+  live: LIVE,
+  restore: WIDE,
+  done: WIDE,
+};
+
+function latestPromptHeight(current: View): number {
+  const start = current.transcript.findIndex((row) => /^\s*P12:/u.test(row));
+  const last = current.transcript.findIndex((row) => row.trim() === LATEST_PROMPT_LAST_ROW);
+
+  return start < 0 || last < start ? 0 : last - start + 1;
+}
+
+function stickyMatchesOwner(current: View): boolean {
+  if (!current.behind) {
+    return current.contextRows === 0;
+  }
+
+  const first = current.transcript[0] ?? "";
+  if (first.trim() === LATEST_PROMPT_LAST_ROW || PROMPT_ROW.test(first)) {
+    return current.contextRows === 0;
+  }
+
+  const turn = REPLY_ROW.exec(first)?.groups?.turn;
+
+  return turn === undefined || (current.contextRows === 1 && current.contextTurn === Number(turn));
+}
+
+type TravelPhase = Exclude<Phase, "start" | "done">;
+
+const PHASE_AFTER: Record<TravelPhase, Phase> = {
+  narrow: "upReply",
+  upReply: "upOwner",
+  upOwner: "upReflow",
+  upReflow: "upEarlier",
+  upEarlier: "downOwner",
+  downOwner: "downReply",
+  downReply: "live",
+  live: "restore",
+  restore: "done",
+};
+
+function advanceAcrossOwner(phase: TravelPhase, current: View, wideHeight: number): Phase {
+  const first = current.transcript[0] ?? "";
+  const turn = REPLY_ROW.exec(first)?.groups?.turn;
+  const ownerVisible = first.trim() === LATEST_PROMPT_LAST_ROW;
+  const reached = {
+    narrow: current.columns === NARROW.Resize.columns,
+    upReply: turn === "12" && current.behind,
+    upOwner: ownerVisible,
+    upReflow: latestPromptHeight(current) > wideHeight,
+    upEarlier: turn === "11",
+    downOwner: ownerVisible,
+    downReply: turn === "12",
+    live: !current.behind && current.transcript.some((row) => row.includes("T12L025")),
+    restore: current.columns === WIDE.Resize.columns && !current.behind,
+  };
+
+  return reached[phase] ? PHASE_AFTER[phase] : phase;
+}
+
+function ownerCrossing() {
+  let phase: Phase = "start";
+  let live: Array<string> = [];
+  let wideHeight = 0;
+
+  return extract((state: State) => {
+    const current = readView(state);
+
+    if (current === null || phase === "done") {
+      return { phase, matched: true };
+    }
+
+    let matched = stickyMatchesOwner(current);
+
+    if (phase === "start") {
+      const height = latestPromptHeight(current);
+      if (state.grid.size.rows === WIDE.Resize.rows && height > 0 && !current.behind) {
+        live = current.transcript;
+        wideHeight = height;
+        phase = "narrow";
+      }
+    } else {
+      phase = advanceAcrossOwner(phase, current, wideHeight);
+    }
+
+    if (phase === "done") {
+      matched &&= JSON.stringify(current.transcript) === JSON.stringify(live);
+    }
+
+    return { phase, matched };
+  });
+}
+
+const crossing = ownerCrossing();
+const crossingDone = (): boolean => crossing.current.phase === "done";
+
+export const scrollActions = weighted([
+  [1, randomScrollActions.when(crossingDone)],
+  [1, actions(() => [GUIDE_ACTIONS[crossing.current.phase]]).when(() => !crossingDone())],
+]);
+
+export const stickyContextFollowsOwnerVisibility: Formula = always(
+  () => crossing.current.matched,
+).and(eventually(crossingDone).within(30, "seconds"));

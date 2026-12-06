@@ -1,5 +1,7 @@
 const FILLER = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod";
 
+export const LATEST_PROMPT_LAST_ROW = "Q12-LAST";
+
 export const PROMPTS: ReadonlyArray<string> = [
   "P01: alpha",
   `P02: ${"long ascii prompt that wraps ".repeat(6)}end`,
@@ -12,7 +14,7 @@ export const PROMPTS: ReadonlyArray<string> = [
   "P09: short",
   `P10: mixed é 漢 🚀 ${"medium length text ".repeat(3)}`,
   "P11: penultimate",
-  `P12: LATEST ${"final prompt text ".repeat(4)}`,
+  `P12: LATEST ${"final prompt text ".repeat(4).trimEnd()}\n${LATEST_PROMPT_LAST_ROW}`,
 ];
 
 const REPLY_LINES: ReadonlyArray<number> = [4, 30, 12, 2, 45, 8, 20, 3, 35, 10, 6, 25];

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import type { TestCase } from "@hegeldev/hegel";
 import { Hegel } from "@hegeldev/hegel";
 import {
   arrays,
@@ -10,6 +11,7 @@ import {
   text as textGen,
 } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { contextRow, selectContext } from "../context";
 
@@ -108,6 +110,64 @@ const fragments = [
   " ",
 ];
 
+const rowWidths = oneOf(sampledFrom([1, 2, 3]), integers({ minValue: 1, maxValue: 40 }));
+
+const knownCells = [
+  { input: "a", display: "a", cells: 1 },
+  { input: "界", display: "界", cells: 2 },
+  { input: "é", display: "é", cells: 1 },
+  { input: "\u001B[31mr\u001B[0m", display: "r", cells: 1 },
+  { input: "\u0080", display: " ", cells: 1 },
+];
+
+function expectedRow(tokens: ReadonlyArray<(typeof knownCells)[number]>, width: number) {
+  const total = 2 + tokens.reduce((sum, token) => sum + token.cells, 0);
+  const fits = total <= width;
+  const budget = width - Number(!fits);
+  let text = "❯ ".slice(0, budget);
+  let used = text.length;
+
+  for (const token of tokens) {
+    if (used + token.cells > budget) {
+      break;
+    }
+    text += token.display;
+    used += token.cells;
+  }
+
+  return `${text}${fits ? "" : "…"}${" ".repeat(budget - used)}`;
+}
+
+function checkRow(tc: TestCase, hit: (label: string) => void) {
+  const text = tc
+    .draw(arrays(oneOf(sampledFrom(fragments), textGen({ maxSize: 4 })), { maxSize: 12 }))
+    .join("");
+
+  const width = tc.draw(rowWidths, "width");
+  assertRow(text, width);
+
+  const tokens = tc.draw(arrays(sampledFrom(knownCells), { minSize: 1, maxSize: 8 }), "label");
+  const input = tokens.map((token) => token.input).join("");
+  assert.equal(contextRow(input, width), expectedRow(tokens, width));
+
+  const fullWidth = 2 + tokens.reduce((sum, token) => sum + token.cells, 0);
+  if (width <= 2) {
+    hit("tiny");
+  }
+  if (width === fullWidth) {
+    hit("exact fit");
+  }
+  if (width < fullWidth) {
+    hit("truncated");
+  }
+  if (width >= fullWidth && input.includes("\u001B")) {
+    hit("SGR");
+  }
+  if (width >= fullWidth && input.includes("\u0080")) {
+    hit("C1");
+  }
+}
+
 describe("scroll context properties", () => {
   test("selectContext returns the last prompt starting at or above scrollTop", () => {
     new Hegel((tc) => {
@@ -119,16 +179,7 @@ describe("scroll context properties", () => {
       .runSync();
   });
 
-  test("contextRow is exactly width cells with no escapes or controls", () => {
-    new Hegel((tc) => {
-      const text = tc
-        .draw(arrays(oneOf(sampledFrom(fragments), textGen({ maxSize: 4 })), { maxSize: 12 }))
-        .join("");
-
-      const width = tc.draw(integers({ minValue: 3, maxValue: 40 }));
-      assertRow(text, width);
-    })
-      .settings(settings)
-      .runSync();
+  test("contextRow is exactly width cells with no escapes or controls", async () => {
+    await reachRun(settings, ["tiny", "exact fit", "truncated", "SGR", "C1"], checkRow);
   });
 });
