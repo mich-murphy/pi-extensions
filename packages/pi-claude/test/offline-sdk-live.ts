@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import type { BridgeEvent } from "../bridge";
 import { undatedModelId } from "../models";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunSdkQuery } from "../sdk/runner";
@@ -24,9 +25,9 @@ export const livePlanSchema = z.strictObject({
 type LivePlan = z.infer<typeof livePlanSchema>;
 
 const selectorCases = [
+  { id: "claude-5.2-fable", canonical: "claude-fable-5-2" },
   { id: "claude-5.5-sonnet", canonical: "claude-sonnet-5-5" },
   { id: "claude-5.5-opus", canonical: "claude-opus-5-5" },
-  { id: "claude-5.2-fable", canonical: "claude-fable-5-2" },
   { id: "claude-5.5-haiku", canonical: "claude-haiku-5-5" },
   { id: "claude-4.5-haiku", canonical: "claude-haiku-4-5" },
 ] as const;
@@ -38,7 +39,7 @@ type Probe = (typeof selectorCases)[number] & {
 
 function probes(plan: LivePlan): ReadonlyArray<Probe> {
   const marker = `OFFLINE_TEXT_${plan.suffix}`;
-  const fable = selectorCases[2];
+  const fable = selectorCases[0];
   const legacy = selectorCases[4];
 
   return [
@@ -111,6 +112,10 @@ async function observeProbe(probe: Probe, baseUrl: string, executable: string, v
   const events = await drain(
     run(requestFor(probe), modelFixture(probe), { signal: AbortSignal.timeout(5000) }),
   );
+  return { results, initMatches, ...summarizeProbe(probe, events) };
+}
+
+function summarizeProbe(probe: Probe, events: ReadonlyArray<BridgeEvent>) {
   const chunks = events.flatMap((event) => (event.type === "text_delta" ? [event.text] : []));
   const terminal = events.at(-1);
   const tool = probe.tool;
@@ -118,8 +123,6 @@ async function observeProbe(probe: Probe, baseUrl: string, executable: string, v
     terminal?.type === "tool_calls" && terminal.calls.length === 1 ? terminal.calls[0] : undefined;
 
   return {
-    results,
-    initMatches,
     cleanText:
       terminal?.type === "done" && terminal.reason === "stop" && chunks.join("") === probe.marker,
     deltas: chunks.length,
@@ -184,6 +187,10 @@ export async function runLivePlan(plan: z.infer<typeof livePlanSchema>) {
     for (const probe of script) {
       current += 1;
       observed.push(await observeProbe(probe, transport.baseUrl, executable, version));
+
+      if (wire[current - 1]?.modelMatches === false) {
+        break;
+      }
     }
 
     return { observed, wire, ledger: transport.report() };

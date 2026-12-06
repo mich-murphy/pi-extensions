@@ -47,20 +47,13 @@ const recoverySchema = z.strictObject({
   split: z.number().int().min(1).max(32),
 });
 
-const planSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("siblings"), count: z.number().int().min(2).max(4) }),
-  recoverySchema,
-  livePlanSchema,
-  cachePlanSchema,
-]);
+const planSchema = z.discriminatedUnion("kind", [recoverySchema, livePlanSchema, cachePlanSchema]);
 
 function readPlan() {
   const encoded = z.string().max(4096).parse(process.env.PI_SDK_OFFLINE_PLAN);
   const raw: unknown = JSON.parse(encoded);
 
-  return typeof raw === "string"
-    ? { kind: scenarioSchema.parse(raw), count: 2 }
-    : planSchema.parse(raw);
+  return typeof raw === "string" ? { kind: scenarioSchema.parse(raw) } : planSchema.parse(raw);
 }
 
 export type OfflineInput = z.infer<typeof scenarioSchema> | z.infer<typeof planSchema>;
@@ -82,7 +75,6 @@ type QueryProof = {
 
 type Proof = {
   readonly scenario: Scenario;
-  readonly siblingCount: number;
   readonly recovery: RecoveryPlan | undefined;
   readonly turns: Array<QueryProof>;
   readonly diagnostics: Array<number | undefined>;
@@ -177,7 +169,7 @@ function responseBlocks(proof: Proof, callTurn: boolean): ReadonlyArray<SseBlock
     return [{ kind: "text", parts: [expectedMarker(proof)] }];
   }
 
-  const count = proof.scenario === "siblings" ? proof.siblingCount : 1;
+  const count = proof.scenario === "siblings" ? 2 : 1;
 
   return Array.from({ length: count }, (_, index) => {
     const input = fixtureInput(proof, index);
@@ -419,16 +411,9 @@ function assertProof(proof: Proof): void {
   assert.equal(proof.reservedExecutions, 0);
 
   if (proof.scenario === "siblings") {
-    const indexes = Array.from({ length: proof.siblingCount }, (_, index) => index);
-    assert.deepEqual(
-      proof.executions.toSorted(),
-      indexes.map((index) => `sibling-${index}`),
-    );
-    assert.equal(proof.preHooks, proof.siblingCount);
-    assert.deepEqual(
-      proof.released[0],
-      indexes.map(() => "probe"),
-    );
+    assert.deepEqual(proof.executions.toSorted(), ["sibling-0", "sibling-1"]);
+    assert.equal(proof.preHooks, 2);
+    assert.deepEqual(proof.released[0], ["probe", "probe"]);
     assert.equal(proof.requests, 2);
   } else if (proof.scenario === "bare") {
     assert.deepEqual(proof.executions, ["sibling-0"]);
@@ -450,15 +435,9 @@ function persistEvent(session: SessionManager, event: AgentEvent): void {
   }
 }
 
-function createProof(
-  home: string,
-  scenario: Scenario,
-  siblingCount: number,
-  recovery?: RecoveryPlan,
-): Proof {
+function createProof(home: string, scenario: Scenario, recovery?: RecoveryPlan): Proof {
   return {
     scenario,
-    siblingCount,
     recovery,
     turns: [],
     diagnostics: [],
@@ -593,17 +572,15 @@ async function runContract(): Promise<void> {
   if (plan.kind === "recovery") {
     const schemaHome = await mkdtemp(join(home, "schema-"));
     const malformedHome = await mkdtemp(join(home, "malformed-"));
-    const schema = await runScenario(createProof(schemaHome, "schema", 1, plan));
-    const malformed = await runScenario(createProof(malformedHome, "malformed", 1, plan));
+    const schema = await runScenario(createProof(schemaHome, "schema", plan));
+    const malformed = await runScenario(createProof(malformedHome, "malformed", plan));
     process.stdout.write(JSON.stringify({ schema, malformed }));
   } else if (plan.kind === "live") {
     process.stdout.write(JSON.stringify(await runLivePlan(plan)));
   } else if (plan.kind === "cache") {
     process.stdout.write(JSON.stringify(await runCachePlan(plan)));
   } else {
-    process.stdout.write(
-      JSON.stringify(await runScenario(createProof(home, plan.kind, plan.count))),
-    );
+    process.stdout.write(JSON.stringify(await runScenario(createProof(home, plan.kind))));
   }
 }
 

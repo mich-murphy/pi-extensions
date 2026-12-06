@@ -25,8 +25,20 @@ const reportSchema = z.object({
   wire: z.array(z.object({ modelMatches: z.boolean(), toolAdvertised: z.boolean() })),
   ledger: ledgerSchema,
 });
-const textLabels = ["sonnet", "opus", "fable", "haiku", "legacy-haiku"] as const;
+const textLabels = ["fable", "sonnet", "opus", "haiku", "legacy-haiku"] as const;
 const toolLabels = ["contract-deferred", "coding-read-deferred", "legacy-bash-deferred"] as const;
+const probes = [...textLabels, ...toolLabels];
+
+function assertWire(wire: z.infer<typeof reportSchema>["wire"]) {
+  for (const [index, request] of wire.entries()) {
+    assert(
+      request.modelMatches,
+      `${probes[index] ?? "unexpected probe"}: outbound canonical model`,
+    );
+    assert(request.toolAdvertised, `${probes[index] ?? "unexpected probe"}: tool advertised`);
+  }
+  expect(wire).toHaveLength(probes.length);
+}
 
 function assertCleanResults(observed: z.infer<typeof reportSchema>["observed"]) {
   expect(observed).toHaveLength(8);
@@ -70,12 +82,11 @@ describe("offline SDK live-contract proxies", () => {
           };
           tc.note(JSON.stringify(plan));
           const { observed, wire, ledger } = await runOfflineSdk(plan, reportSchema);
+          assertWire(wire);
           expectRequestLedger(ledger, 8);
           assertCleanResults(observed);
-          expect(wire).toHaveLength(8);
 
           for (const [index, label] of textLabels.entries()) {
-            assert.deepEqual(wire[index], { modelMatches: true, toolAdvertised: true }, label);
             assert(observed[index]?.cleanText === true, `${label}: exact text and stop`);
             expect(observed[index]?.deltas).toBeGreaterThanOrEqual(2);
             hit(label);
@@ -85,7 +96,6 @@ describe("offline SDK live-contract proxies", () => {
           for (const [index, label] of toolLabels.entries()) {
             const position = textLabels.length + index;
             const turn = observed[position];
-            assert.deepEqual(wire[position], { modelMatches: true, toolAdvertised: true }, label);
             assert(turn?.intactCall === true, `${label}: intact arguments and deferred call`);
             assertDeferred(turn.results[0], label);
             hit(label);
