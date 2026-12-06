@@ -93,8 +93,8 @@ export function inboxFixture(policies: Configuration["policies"] = []) {
     sends,
     notices,
     host,
-    register: (scopes = config.scopeIds) => {
-      session.client[acceptRegistration](wireConnection(sends), {
+    register: (scopes = config.scopeIds, connection = wireConnection(sends)) => {
+      session.client[acceptRegistration](connection, {
         v: 2,
         op: "result",
         rid: "0".repeat(32),
