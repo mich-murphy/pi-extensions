@@ -24,15 +24,12 @@ export function splitAt(value: string, index: number): ReadonlyArray<string> {
   return [value.slice(0, position), value.slice(position)];
 }
 
-export function replySse(
-  response: ServerResponse,
-  { serial, model, stop, blocks, usage }: SseResponse,
+function emitMessageStart(
+  emit: (type: string, data: Readonly<Record<string, Schema.Json>>) => void,
+  serial: number,
+  model: string,
+  usage: SseResponse["usage"],
 ): void {
-  response.writeHead(200, { "content-type": "text/event-stream" });
-  function emit(type: string, data: Readonly<Record<string, Schema.Json>>): void {
-    response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-  }
-
   emit("message_start", {
     message: {
       id: `offline-${serial}`,
@@ -50,6 +47,18 @@ export function replySse(
       },
     },
   });
+}
+
+export function replySse(
+  response: ServerResponse,
+  { serial, model, stop, blocks, usage }: SseResponse,
+): void {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  function emit(type: string, data: Readonly<Record<string, Schema.Json>>): void {
+    response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+  }
+
+  emitMessageStart(emit, serial, model, usage);
   for (const [index, block] of blocks.entries()) {
     if (block.kind === "text") {
       emit("content_block_start", { index, content_block: { type: "text", text: "" } });

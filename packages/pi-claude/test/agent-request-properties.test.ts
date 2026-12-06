@@ -611,7 +611,52 @@ async function cacheSnapshot(
   return { request, wire, end };
 }
 
-async function assertCacheReplay(tc: TestCase, hit: Hit<(typeof AC_REACH)[number]>): Promise<void> {
+type CacheSnapshot = Awaited<ReturnType<typeof cacheSnapshot>>;
+
+function assertFreshSession(prior: CacheSnapshot, fresh: CacheSnapshot): void {
+  assert.deepEqual(prior.wire[0], fresh.wire[0], "fresh sessions share the marked preamble");
+  assert.notDeepEqual(prior.wire[1], fresh.wire[1]);
+  assert.equal(prior.request.systemPrompt, fresh.request.systemPrompt);
+  assert.deepEqual(prior.request.tools, fresh.request.tools);
+}
+
+function assertReusedPrefix(prior: CacheSnapshot, current: CacheSnapshot, count: number): void {
+  const grouped = current.wire[prior.end + 2];
+  assert.equal(grouped?.type, "text");
+  assert.equal(countMatches(grouped?.text ?? "", /^<result id="call-/gmu), count);
+  assert.deepEqual(
+    current.wire.slice(0, prior.end + 1).map((block) => unmark(block)),
+    prior.wire.slice(0, prior.end + 1).map((block) => unmark(block)),
+    "content through the previous tail is unchanged",
+  );
+  assert.equal(current.request.systemPrompt, prior.request.systemPrompt);
+  assert.deepEqual(current.request.tools, prior.request.tools);
+}
+
+type CacheHit = Hit<(typeof AC_REACH)[number]>;
+
+function markCacheTurn(
+  retention: Retention,
+  {
+    turn,
+    gap,
+    count,
+    resultImages,
+  }: { turn: number; gap: number; count: number; resultImages: number },
+  hit: CacheHit,
+): void {
+  if (retention.control) {
+    hit("steady");
+    if (turn === 2) {
+      hit(gap > 20 ? "intermediate-needed" : "no-intermediate-needed");
+    }
+  }
+  if (count === 25 && resultImages === 0) {
+    hit("grouped-25");
+  }
+}
+
+async function assertCacheReplay(tc: TestCase, hit: CacheHit): Promise<void> {
   const retention = tc.draw(sampledFrom(RETENTION), "retention");
   const turns = tc.draw(integers({ minValue: 2, maxValue: 5 }), "turns");
   const gap = tc.draw(sampledFrom([19, 20, 21, 22, 24]), "second turn wire gap");
@@ -631,10 +676,7 @@ async function assertCacheReplay(tc: TestCase, hit: Hit<(typeof AC_REACH)[number
     [1, 1],
     undefined,
   );
-  assert.deepEqual(prior.wire[0], fresh.wire[0], "fresh sessions share the marked preamble");
-  assert.notDeepEqual(prior.wire[1], fresh.wire[1]);
-  assert.equal(prior.request.systemPrompt, fresh.request.systemPrompt);
-  assert.deepEqual(prior.request.tools, fresh.request.tools);
+  assertFreshSession(prior, fresh);
   hit("new-session");
 
   for (let turn = 2; turn <= turns; turn += 1) {
@@ -652,25 +694,8 @@ async function assertCacheReplay(tc: TestCase, hit: Hit<(typeof AC_REACH)[number
       `turn ${turn}: ${count} grouped results, widths ${widths.join(",")}, previous wire tail ${prior.end}`,
     );
     const current = await cacheSnapshot(history, retention, widths, prior.end);
-    const grouped = current.wire[prior.end + 2];
-    assert.equal(grouped?.type, "text");
-    assert.equal(countMatches(grouped?.text ?? "", /^<result id="call-/gmu), count);
-    assert.deepEqual(
-      current.wire.slice(0, prior.end + 1).map((block) => unmark(block)),
-      prior.wire.slice(0, prior.end + 1).map((block) => unmark(block)),
-      "content through the previous tail is unchanged",
-    );
-    assert.equal(current.request.systemPrompt, prior.request.systemPrompt);
-    assert.deepEqual(current.request.tools, prior.request.tools);
-    if (retention.control) {
-      hit("steady");
-      if (turn === 2) {
-        hit(gap > 20 ? "intermediate-needed" : "no-intermediate-needed");
-      }
-    }
-    if (count === 25 && resultImages === 0) {
-      hit("grouped-25");
-    }
+    assertReusedPrefix(prior, current, count);
+    markCacheTurn(retention, { turn, gap, count, resultImages }, hit);
     prior = current;
   }
   if (retention.setting === "none") {

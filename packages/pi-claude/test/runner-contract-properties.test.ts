@@ -8,7 +8,7 @@ import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
-import type { DeferredCall, TokenUsage } from "../bridge";
+import type { BridgeEvent, DeferredCall, TokenUsage } from "../bridge";
 import type { CacheUsageMetadata } from "../cache-tracker";
 import { models } from "../models";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
@@ -203,7 +203,9 @@ function protocol(turn: Turn): RunSdkQuery {
   };
 }
 
-function markTurn(turn: Turn, terminal: Terminal, hit: Hit<(typeof AT_REACH)[number]>): void {
+type TurnHit = Hit<(typeof AT_REACH)[number]>;
+
+function markHandoff(turn: Turn, terminal: Terminal, hit: TurnHit): void {
   if (turn.row.hook === "pre" && terminal === "tool_calls") {
     hit("defer");
   }
@@ -213,6 +215,10 @@ function markTurn(turn: Turn, terminal: Terminal, hit: Hit<(typeof AT_REACH)[num
   if (turn.row.hook !== "none" && terminal === "SdkResultError") {
     hit("failed-with-capture");
   }
+}
+
+function markTurn(turn: Turn, terminal: Terminal, hit: TurnHit): void {
+  markHandoff(turn, terminal, hit);
   if (turn.row.result?.stop_reason === "max_tokens" && turn.row.hook === "batch") {
     hit("length-with-marker");
   }
@@ -235,30 +241,11 @@ function expectedTerminal(turn: Turn): Terminal {
     : expected;
 }
 
-async function assertTurn(tc: TestCase, hit: Hit<(typeof AT_REACH)[number]>): Promise<void> {
-  const turn = drawTurn(tc);
-  const { call, numTurns, result, total, usages } = turn;
-  const diagnostics: Array<{
-    usage: TokenUsage | undefined;
-    metadata: CacheUsageMetadata | undefined;
-  }> = [];
-  const runner = propertyRunner(protocol(turn), {
-    cacheDiagnostics: () => (usage, metadata) => {
-      diagnostics.push({ usage, metadata });
-    },
-  });
-  const tools = [
-    {
-      name: call.name,
-      description: "Echo a string",
-      parameters: Type.Object({ value: Type.String() }),
-    },
-  ];
-  const events = await drain(
-    runner(requestFixture({ tools, toolNames: new Set([call.name]) }), sonnet, {}),
-  );
-  const expected = expectedTerminal(turn);
-  tc.note(`expected terminal: ${expected}; request IDs: ${turn.ids.join(", ") || "none"}`);
+function assertTerminal(
+  events: ReadonlyArray<BridgeEvent>,
+  expected: Terminal,
+  call: DeferredCall,
+) {
   const ends = events.filter(
     (event) => event.type === "done" || event.type === "failed" || event.type === "tool_calls",
   );
@@ -276,11 +263,11 @@ async function assertTurn(tc: TestCase, hit: Hit<(typeof AT_REACH)[number]>): Pr
     assert.deepEqual(end.calls, [call]);
   }
 
-  assert.deepEqual(
-    events.filter((event) => event.type === "text_delta"),
-    [{ type: "text_delta", text: call.arguments.value }],
-  );
+  return end;
+}
 
+function assertUsage(events: ReadonlyArray<BridgeEvent>, turn: Turn): Array<TokenUsage> {
+  const { usages, total } = turn;
   const seen = events.flatMap((event) => (event.type === "usage" ? [event.usage] : []));
   const reported = [...usages];
   const firstUsage = usages[0];
@@ -291,12 +278,58 @@ async function assertTurn(tc: TestCase, hit: Hit<(typeof AT_REACH)[number]>): Pr
     reported.push(total);
   }
   assert.deepEqual(seen, reported, "usage events contain only reported totals");
+  return seen;
+}
+
+type Diagnostic = {
+  usage: TokenUsage | undefined;
+  metadata: CacheUsageMetadata | undefined;
+};
+
+function assertDiagnostics(
+  diagnostics: ReadonlyArray<Diagnostic>,
+  turn: Turn,
+  outcome: "failed" | "completed",
+  seen: ReadonlyArray<TokenUsage>,
+): void {
+  const { result, numTurns } = turn;
   assert.equal(diagnostics.length, 1);
   const [record] = diagnostics;
-  assert.equal(record?.metadata?.query?.modelRequests, new Set(turn.ids).size);
-  assert.equal(record?.metadata?.query?.numTurns, result && numTurns);
-  assert.equal(record?.metadata?.query?.outcome, end.type === "failed" ? "failed" : "completed");
+  const query = record?.metadata?.query;
+  assert.equal(query?.modelRequests, new Set(turn.ids).size);
+  assert.equal(query?.numTurns, result && numTurns);
+  assert.equal(query?.outcome, outcome);
   assert.deepEqual(record?.usage, seen.at(-1));
+}
+
+async function assertTurn(tc: TestCase, hit: TurnHit): Promise<void> {
+  const turn = drawTurn(tc);
+  const { call } = turn;
+  const diagnostics: Array<Diagnostic> = [];
+  const runner = propertyRunner(protocol(turn), {
+    cacheDiagnostics: () => (usage, metadata) => {
+      diagnostics.push({ usage, metadata });
+    },
+  });
+  const tools = [
+    {
+      name: call.name,
+      description: "Echo a string",
+      parameters: Type.Object({ value: Type.String() }),
+    },
+  ];
+  const events = await drain(
+    runner(requestFixture({ tools, toolNames: new Set([call.name]) }), sonnet, {}),
+  );
+  const expected = expectedTerminal(turn);
+  tc.note(`expected terminal: ${expected}; request IDs: ${turn.ids.join(", ") || "none"}`);
+  const end = assertTerminal(events, expected, call);
+  assert.deepEqual(
+    events.filter((event) => event.type === "text_delta"),
+    [{ type: "text_delta", text: call.arguments.value }],
+  );
+  const seen = assertUsage(events, turn);
+  assertDiagnostics(diagnostics, turn, end.type === "failed" ? "failed" : "completed", seen);
   markTurn(turn, expected, hit);
 }
 
@@ -332,13 +365,12 @@ function drawObservation(tc: TestCase) {
   return { selected, canonical, dated, model, shape, contextWindow, maxOutputTokens };
 }
 
-async function assertObservation(tc: TestCase, hit: Hit<(typeof AO_REACH)[number]>): Promise<void> {
-  const { selected, canonical, dated, model, shape, contextWindow, maxOutputTokens } =
-    drawObservation(tc);
-  const other = "claude-other-1";
+type Observation = ReturnType<typeof drawObservation>;
+const other = "claude-other-1";
+
+function observationProtocol(observation: Observation): RunSdkQuery {
+  const { shape, canonical, model, contextWindow, maxOutputTokens } = observation;
   const named = shape !== "unnamed";
-  const hasResult = shape !== "missing-result";
-  const observations: Array<ModelObservation> = [];
   const modelUsage = {
     [other]: { contextWindow: 40, maxOutputTokens: 50 },
     [canonical]: {
@@ -346,28 +378,36 @@ async function assertObservation(tc: TestCase, hit: Hit<(typeof AO_REACH)[number
       ...(maxOutputTokens !== undefined && { maxOutputTokens }),
     },
   };
-  const runner = propertyRunner(
-    async function* () {
-      yield streamEvent({
-        type: "message_start",
-        message: { id: "msg_only", usage: {}, ...(named && shape !== "named-later" && { model }) },
-      });
-      if (shape === "named-later") {
-        yield { type: "assistant", message: { usage: {}, model } };
-      }
-      if (named) {
-        yield { type: "assistant", message: { usage: {}, model: other } };
-      }
-      if (hasResult) {
-        yield resultMessage({ modelUsage });
-      }
+  return async function* () {
+    yield streamEvent({
+      type: "message_start",
+      message: { id: "msg_only", usage: {}, ...(named && shape !== "named-later" && { model }) },
+    });
+    if (shape === "named-later") {
+      yield { type: "assistant", message: { usage: {}, model } };
+    }
+    if (named) {
+      yield { type: "assistant", message: { usage: {}, model: other } };
+    }
+    if (shape !== "missing-result") {
+      yield resultMessage({ modelUsage });
+    }
+  };
+}
+
+type ObservationHit = Hit<(typeof AO_REACH)[number]>;
+
+async function assertObservation(tc: TestCase, hit: ObservationHit): Promise<void> {
+  const observation = drawObservation(tc);
+  const { selected, model, shape, contextWindow, maxOutputTokens } = observation;
+  const named = shape !== "unnamed";
+  const hasResult = shape !== "missing-result";
+  const observations: Array<ModelObservation> = [];
+  const runner = propertyRunner(observationProtocol(observation), {
+    modelObserver: (observed) => {
+      observations.push(observed);
     },
-    {
-      modelObserver: (observation) => {
-        observations.push(observation);
-      },
-    },
-  );
+  });
   await drain(runner(requestFixture(), modelFixture({ id: selected.id }), {}));
   const expected =
     named && hasResult
@@ -381,13 +421,18 @@ async function assertObservation(tc: TestCase, hit: Hit<(typeof AO_REACH)[number
     expected,
     "observe only the first reported model and its own limits",
   );
-  if (!named) {
+  markObservation(observation, observations.length, hit);
+}
+
+function markObservation(observation: Observation, observationCount: number, hit: ObservationHit) {
+  const { selected, dated, model, shape, contextWindow, maxOutputTokens } = observation;
+  if (shape === "unnamed") {
     hit("no-model");
   }
-  if (!hasResult) {
+  if (shape === "missing-result") {
     hit("no-result");
   }
-  if (observations.length === 1) {
+  if (observationCount === 1) {
     if (dated) {
       hit("dated-match");
     }
