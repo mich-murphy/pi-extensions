@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { Hegel } from "@hegeldev/hegel";
-import { arrays, integers, record, sampledFrom } from "@hegeldev/hegel/generators";
+import type { TestCase } from "@hegeldev/hegel";
+import { arrays, booleans, integers, record, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { CaffeinateProcessError, registerCoffee } from "../coffee-lifecycle";
 import type { CaffeinateNotice } from "../coffee-lifecycle";
@@ -22,6 +25,7 @@ type Action = (typeof ACTIONS)[number];
 
 class Child {
   stopped = false;
+  stops = 0;
   ended = false;
   private listener: ((end: CaffeinateNotice) => void) | undefined;
   onNotice(listener: (end: CaffeinateNotice) => void): void {
@@ -29,6 +33,7 @@ class Child {
   }
   stop(): void {
     this.stopped = true;
+    this.stops += 1;
   }
   get live(): boolean {
     return !this.stopped && !this.ended;
@@ -36,6 +41,9 @@ class Child {
   exit(): void {
     this.ended = true;
     this.listener?.({ _tag: "exited", code: 1, signal: null });
+  }
+  stopError(code: string): void {
+    this.listener?.({ _tag: "failed", error: new CaffeinateProcessError("stop", code, null) });
   }
   fail(): void {
     this.ended = true;
@@ -46,8 +54,8 @@ class Child {
 
 type Model = { heldChildIndex: number | undefined; budget: number; spawns: number; notes: number };
 
-function setup() {
-  const pi = fakePi();
+function setup(hasUI = true) {
+  const pi = fakePi(hasUI);
   const children: Array<Child> = [];
   registerCoffee(pi.pi, {
     platform: "darwin",
@@ -179,5 +187,242 @@ describe("coffee lifecycle properties", () => {
     })
       .settings(propertySettings())
       .runSync();
+  });
+});
+
+const CONTROL_ACTIONS = [
+  "start",
+  "idle",
+  "busy",
+  "settle",
+  "off",
+  "on",
+  "toggle",
+  "lateExit",
+] as const;
+type ControlAction = (typeof CONTROL_ACTIONS)[number];
+
+type ControlModel = {
+  enabled: boolean;
+  idle: boolean;
+  held: number | undefined;
+  children: Array<"held" | "off" | "settled" | "exited">;
+};
+
+function controlModel(): ControlModel {
+  return { enabled: true, idle: true, held: undefined, children: [] };
+}
+
+function acquireControl(model: ControlModel): void {
+  model.held ??= model.children.push("held") - 1;
+}
+
+function releaseControl(model: ControlModel, reason: "off" | "settled"): void {
+  if (model.held !== undefined) {
+    model.children[model.held] = reason;
+    model.held = undefined;
+  }
+}
+
+async function commandControl(
+  model: ControlModel,
+  pi: ReturnType<typeof fakePi>,
+  command: "off" | "on" | "toggle",
+): Promise<void> {
+  model.enabled = command === "toggle" ? !model.enabled : command === "on";
+  if (!model.enabled) {
+    releaseControl(model, "off");
+  } else if (!model.idle) {
+    acquireControl(model);
+  }
+  await pi.command(command === "toggle" ? "" : command);
+}
+
+function lateControlExit(model: ControlModel, children: Array<Child>): void {
+  const child = model.children.indexOf("off");
+  if (child >= 0) {
+    model.children[child] = "exited";
+    children[child]?.exit();
+  }
+}
+
+async function controlStep(
+  model: ControlModel,
+  { pi, children }: ReturnType<typeof setup>,
+  action: ControlAction,
+): Promise<void> {
+  const actions: Record<ControlAction, () => void | Promise<void>> = {
+    start: async () => {
+      if (model.enabled) {
+        acquireControl(model);
+      }
+      await pi.emit("agent_start");
+    },
+    idle: () => {
+      model.idle = true;
+      pi.setIdle(true);
+    },
+    busy: () => {
+      model.idle = false;
+      pi.setIdle(false);
+    },
+    settle: async () => {
+      if (model.idle) {
+        releaseControl(model, "settled");
+      }
+      await pi.emit("agent_settled");
+    },
+    on: async () => commandControl(model, pi, "on"),
+    off: async () => commandControl(model, pi, "off"),
+    toggle: async () => commandControl(model, pi, "toggle"),
+    lateExit: () => {
+      lateControlExit(model, children);
+    },
+  };
+  await actions[action]();
+}
+
+const CONTROL_REACH = [
+  "off-held-then-late-exit",
+  "off-at-start",
+  "on-busy",
+  "on-idle",
+  "off-idle-before-settle",
+  "other-runtime-still-held",
+] as const;
+type ControlLabel = (typeof CONTROL_REACH)[number];
+
+function markControl(
+  model: ControlModel,
+  other: ControlModel,
+  action: ControlAction,
+  hit: (label: ControlLabel) => void,
+): void {
+  markCommand(model, other, action, hit);
+  if (action === "start" && !model.enabled) {
+    hit("off-at-start");
+  }
+  if (action === "lateExit" && model.children.includes("off")) {
+    hit("off-held-then-late-exit");
+  }
+}
+
+function markCommand(
+  model: ControlModel,
+  other: ControlModel,
+  action: ControlAction,
+  hit: Hit<ControlLabel>,
+): void {
+  const toggled = model.enabled ? "off" : "on";
+  const command = action === "toggle" ? toggled : action;
+  if (command === "on" && !model.enabled) {
+    hit(model.idle ? "on-idle" : "on-busy");
+  }
+  if (command === "off" && model.held !== undefined) {
+    markOff(model, other, hit);
+  }
+}
+
+function markOff(model: ControlModel, other: ControlModel, hit: Hit<ControlLabel>): void {
+  if (model.idle) {
+    hit("off-idle-before-settle");
+  }
+  if (other.held !== undefined) {
+    hit("other-runtime-still-held");
+  }
+}
+
+function assertControl(model: ControlModel, env: ReturnType<typeof setup>): void {
+  assert.deepEqual(
+    env.children.map(({ stops }) => stops),
+    model.children.map((state) => Number(state !== "held")),
+  );
+  assert.deepEqual(
+    env.children.flatMap((child, index) => (child.live ? [index] : [])),
+    model.held === undefined ? [] : [model.held],
+  );
+  assert.ok(env.pi.notifications.every(({ level }) => level === "info"));
+}
+
+async function assertControlTrace(tc: TestCase, hit: Hit<ControlLabel>): Promise<void> {
+  const steps = tc.draw(
+    arrays(record({ actor: booleans(), action: sampledFrom([...CONTROL_ACTIONS]) }), {
+      minSize: 5,
+      maxSize: 35,
+    }),
+  );
+  const first = { model: controlModel(), env: setup() };
+  const second = { model: controlModel(), env: setup() };
+  for (const step of steps) {
+    const [active, other] = step.actor ? [first, second] : [second, first];
+    tc.note(`${step.actor ? "first" : "second"}: ${step.action}`);
+    markControl(active.model, other.model, step.action, hit);
+    await controlStep(active.model, active.env, step.action);
+    assertControl(active.model, active.env);
+    assertControl(other.model, other.env);
+  }
+}
+
+describe("Coffee command ownership", () => {
+  test("CF02 interleaved Coffee commands match independent session ownership models", async () => {
+    await reachRun(propertySettings(), CONTROL_REACH, async (tc, hit) =>
+      assertControlTrace(tc, hit),
+    );
+  });
+});
+
+const FAULT_REACH = [
+  "late-stop-error-before-successor",
+  "late-stop-error-after-successor",
+  "new-run-after-start-error",
+  "headless",
+] as const;
+
+async function assertFaultTrace(
+  tc: TestCase,
+  hit: Hit<(typeof FAULT_REACH)[number]>,
+): Promise<void> {
+  const hasUI = tc.draw(booleans());
+  const afterSuccessor = tc.draw(booleans());
+  const code = tc.draw(sampledFrom(["EPERM", "EACCES", "ESRCH"]));
+  const repeats = tc.draw(integers({ minValue: 1, maxValue: 4 }));
+  tc.note(`stop ${code} x${repeats}; successor=${String(afterSuccessor)}; UI=${String(hasUI)}`);
+  const { pi, children } = setup(hasUI);
+  await pi.emit("agent_start");
+  children[0]?.fail();
+  assert.equal(children.length, 1, "a failed start must not restart");
+  assert.deepEqual(
+    pi.notifications.map(({ level }) => level),
+    hasUI ? ["error"] : [],
+  );
+  await pi.emit("agent_start");
+  hit("new-run-after-start-error");
+  const released = children[1];
+  assert.ok(released !== undefined);
+  await pi.emit("agent_settled");
+  assert.equal(released.stops, 1);
+  if (afterSuccessor) {
+    await pi.emit("agent_start");
+  }
+  hit(afterSuccessor ? "late-stop-error-after-successor" : "late-stop-error-before-successor");
+  const before = children.length;
+  for (let index = 0; index < repeats; index += 1) {
+    released.stopError(code);
+  }
+  released.exit();
+  assert.equal(children.length, before, "late notices must not spawn");
+  await pi.emit("agent_start");
+  assert.equal(children.length, 3, "the successor must still be held");
+  await pi.emit("agent_settled");
+  assert.equal(children[2]?.stops, 1);
+  if (!hasUI) {
+    assert.deepEqual(pi.notifications, []);
+    hit("headless");
+  }
+}
+
+describe("Coffee child faults", () => {
+  test("CF04 released stop errors cannot restart a child or displace its successor", async () => {
+    await reachRun(propertySettings(), FAULT_REACH, async (tc, hit) => assertFaultTrace(tc, hit));
   });
 });
