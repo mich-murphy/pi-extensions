@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, integers, oneOf, optional, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach.js";
 import {
   assertHegel,
   propertySettings,
   propertyTimeout,
 } from "../../../test-support/hegel-settings";
+import { MessageAliases } from "../adapter/aliases.js";
 import { decodeConfiguration, plainText } from "../adapter/config.js";
 import { Handles } from "../adapter/handles.js";
+import type { Bound } from "../adapter/handles.js";
 import { composeLabel } from "../adapter/label.js";
 import type { PeerRef } from "../protocol/schema.js";
 
@@ -184,4 +188,140 @@ describe("Hegel session identity properties", () => {
       });
     },
   );
+});
+
+const collisionSessions = ["collision-59226", "collision-72697", "collision-82180"];
+const handleReach = [
+  "four to six",
+  "six to eight",
+  "cross-machine session",
+  "retained and replaced",
+] as const;
+
+function scopedEntry(machineId: string, sessionId: string, nonce: string, scopeId: string): Bound {
+  return { peer: { machineId, sessionId, runtimeNonce: nonce.repeat(32) }, scopeId };
+}
+
+function assertCollisionTrace(tc: TestCase, hit: (label: (typeof handleReach)[number]) => void) {
+  const start = tc.draw(integers({ minValue: 0, maxValue: 2 }), "rotation");
+  const scope = tc.draw(sampledFrom(["team", "other"]), "initial scope");
+  const nextScope = scope === "team" ? "other" : "team";
+  const entries = [...collisionSessions.slice(start), ...collisionSessions.slice(0, start)].map(
+    (sessionId) => scopedEntry("beta", sessionId, "1", scope),
+  );
+  const base = entries[0];
+  assert(base);
+  const elsewhere = scopedEntry("gamma", base.peer.sessionId, "1", nextScope);
+  const second = scopedEntry("beta", base.peer.sessionId, "2", scope);
+  const handles = new Handles();
+  const listed = handles.list([...entries, elsewhere, second]);
+  assertCollisionBases(listed);
+  hit("four to six");
+  hit("six to eight");
+  const otherDigest = createHash("sha256")
+    .update([elsewhere.peer.machineId, elsewhere.peer.sessionId].join("\n"))
+    .digest("hex");
+  assert.equal(listed[3]?.handle, `s-${otherDigest.slice(0, 4)}`);
+  hit("cross-machine session");
+  assertReordered(handles, listed, nextScope);
+  hit("retained and replaced");
+}
+
+type ListedBinding = Bound & { handle: string; restarted: boolean };
+
+function assertCollisionBases(listed: ReadonlyArray<ListedBinding>) {
+  for (const [index, entry] of listed.slice(0, 3).entries()) {
+    const { machineId, sessionId } = entry.peer;
+    const hex = createHash("sha256").update([machineId, sessionId].join("\n")).digest("hex");
+    assert.equal(hex.slice(0, 6), "ea721c");
+    assert.equal(entry.handle, `s-${hex.slice(0, 4 + 2 * index)}`);
+  }
+  assert.equal(new Set(listed.map(({ handle }) => handle)).size, listed.length);
+}
+
+function assertReordered(
+  handles: Handles,
+  previous: ReadonlyArray<ListedBinding>,
+  scopeId: string,
+) {
+  const [first, ...kept] = previous;
+  assert(first);
+  const replacement = scopedEntry(first.peer.machineId, first.peer.sessionId, "3", scopeId);
+  const reversed = kept.toReversed();
+  const roster = [...reversed.map(({ peer }) => ({ peer, scopeId })), replacement];
+  const relisted = handles.list(roster);
+  for (const [index, entry] of relisted.entries()) {
+    const prior: ListedBinding = reversed[index] ?? first;
+    assert.equal(entry.handle, prior.handle);
+    assert.equal(entry.restarted, prior === first);
+    assert.deepStrictEqual(handles.resolve(entry.handle), roster[index]);
+  }
+}
+
+const aliasReach = [
+  "retired prefix challenged",
+  "evicted id reintroduced",
+  "multiple prefix growth",
+] as const;
+
+function aliasLedger(limit: number) {
+  const history = new Map<string, string>();
+  const active = new Map<string, string>();
+  const aliases = new MessageAliases(limit);
+  return (id: string) => {
+    const previouslyActive = active.get(id);
+    const alias = aliases.alias(id);
+    assert(id.startsWith(alias.slice(2)));
+    assert.equal(history.get(alias) ?? id, id, "a displayed alias was reassigned");
+    if (previouslyActive === undefined) {
+      active.set(id, alias);
+      const oldest = active.keys().next().value;
+      if (oldest !== undefined && active.size > limit) {
+        active.delete(oldest);
+      }
+    } else {
+      assert.equal(alias, previouslyActive);
+    }
+    history.set(alias, id);
+    for (const [shown, owner] of history) {
+      assert.equal(aliases.resolve(shown), active.get(owner) === shown ? owner : undefined);
+      assert.equal(aliases.resolve(owner), owner);
+    }
+    return alias;
+  };
+}
+
+function assertAliasTrace(tc: TestCase, hit: (label: (typeof aliasReach)[number]) => void) {
+  const common = tc.draw(integers({ minValue: 0, maxValue: 0xff_ff_ff }), "shared prefix");
+  const limit = tc.draw(integers({ minValue: 1, maxValue: 3 }), "alias capacity");
+  const tail = tc.draw(
+    arrays(integers({ minValue: 0, maxValue: 7 }), { maxSize: 10 }),
+    "extra ids",
+  );
+  const id = (serial: number) =>
+    `${common.toString(16).padStart(6, "0")}${serial.toString(16).padStart(2, "0")}`.padEnd(
+      32,
+      "0",
+    );
+  const show = aliasLedger(limit);
+  const first = show(id(0));
+  const second = show(id(1));
+  const third = show(id(2));
+  assert.deepStrictEqual([first.length, second.length, third.length], [6, 8, 10]);
+  hit("multiple prefix growth");
+  show(id(3));
+  hit("retired prefix challenged");
+  assert.notEqual(show(id(0)), first);
+  hit("evicted id reintroduced");
+  for (const serial of tail) {
+    show(id(serial));
+  }
+}
+
+describe("handle collisions and retired aliases", () => {
+  test("colliding handles retain exact runtime and scope bindings across machines and relists", async () =>
+    reachRun(propertySettings(), handleReach, assertCollisionTrace));
+
+  test("eviction and reintroduction never reassign a displayed alias to a different raw id", async () =>
+    reachRun(propertySettings(), aliasReach, assertAliasTrace));
 });
