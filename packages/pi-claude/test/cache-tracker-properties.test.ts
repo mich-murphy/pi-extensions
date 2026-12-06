@@ -4,6 +4,7 @@ import type { TestCase } from "@hegeldev/hegel";
 import { arrays, booleans, integers, just, oneOf, sampledFrom } from "@hegeldev/hegel/generators";
 import { Clock, Effect } from "effect";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
 import {
   assertHegel,
   propertySettings,
@@ -18,6 +19,7 @@ import type {
   CacheRequestDiagnostic,
   CacheUsageDiagnostic,
 } from "../cache-tracker";
+import { queryDiagnostics } from "../sdk/query-diagnostics";
 
 const settings = propertySettings(200);
 const MODELS = ["claude/sonnet", "claude/claude-haiku-4-5", "other"] as const;
@@ -296,6 +298,10 @@ function checkUsage(usage: TokenUsage, pending: Pending, event: CacheUsageDiagno
   assert.equal(event.turn, pending.turn);
   assert.equal(event.promptTokens, prompt);
   assert.ok(event.cacheReadPercent >= 0 && event.cacheReadPercent <= 100);
+  assert.equal(
+    event.cacheReadPercent,
+    prompt === 0 ? 0 : Math.round((usage.cacheRead / prompt) * 10_000) / 100,
+  );
   assert.equal(event.minimumCacheableTokens, MINIMUMS.get(pending.model));
   const low = prompt === 0 || usage.cacheRead * 2 < prompt;
 
@@ -424,4 +430,200 @@ describe("cache tracker properties", () => {
     },
     propertyTimeout(60_000),
   );
+});
+
+const warmWrite = { input: 10_000, output: 0, cacheRead: 0, cacheWrite: 1024 };
+const coldRead = { ...warmWrite, cacheWrite: 0 };
+const privateText = "synthetic-private-preamble";
+const privateImage = "synthetic-private-image";
+const privateTools = "synthetic-private-tools";
+const preamble = { text: privateText, images: [] };
+
+function markRequest(
+  machine: Machine,
+  promptBlocks: ReadonlyArray<PromptBlock>,
+  cacheBreakpoints: ReadonlyArray<number>,
+  ttl: Ttl,
+) {
+  const reportUsage = machine.tracker(
+    "claude/sonnet",
+    { promptBlocks, cacheBreakpoints, toolDescription: privateTools },
+    { ttl },
+  );
+  const request = lastRequest(machine);
+  assert.deepEqual(request.breakpoints, cacheBreakpoints);
+  return { reportUsage, request };
+}
+
+function missCause(machine: Machine, reportUsage: ReturnType<CacheDiagnosticTracker>) {
+  reportUsage(coldRead);
+  const usage = machine.events.at(-1);
+  assert.equal(usage?.type, "usage");
+  return usage.likelyMissCause;
+}
+
+function checkFingerprints(before: CacheRequestDiagnostic, after: CacheRequestDiagnostic) {
+  for (const fingerprint of [
+    after.contentFingerprint,
+    after.systemFingerprint,
+    after.reusablePrefixFingerprint,
+    after.toolsFingerprint,
+  ]) {
+    assert.match(fingerprint ?? "", /^[0-9a-f]{16}$/u);
+  }
+  assert.equal(after.systemFingerprint, before.systemFingerprint);
+  assert.equal(after.toolsFingerprint, before.toolsFingerprint);
+  assert.notEqual(after.contentFingerprint, before.contentFingerprint);
+}
+
+function withImage(suffix: string): PromptBlock {
+  return {
+    text: "same text",
+    images: [{ mediaType: "image/png", data: `${privateImage}-${suffix}` }],
+  };
+}
+
+function checkChangedImage(machine: Machine, blocks: ReadonlyArray<PromptBlock>, ttl: Ttl) {
+  const { request: original } = markRequest(machine, [...blocks, withImage("a")], [0], ttl);
+  const { request: changed } = markRequest(machine, [...blocks, withImage("b")], [0], ttl);
+  checkFingerprints(original, changed);
+  assert.equal(changed.commonPrefixBlocks, blocks.length);
+  assert.equal(changed.reusablePrefixFingerprint, original.reusablePrefixFingerprint);
+  const dumped = JSON.stringify(machine.events);
+  for (const canary of [privateText, privateImage, privateTools]) {
+    assert.ok(!dumped.includes(canary));
+  }
+}
+
+const distances = [19, 20, 21] as const;
+const timeEdges = ["boundary", "expired", "disabled"] as const;
+
+function checkLookback(
+  tc: TestCase,
+  hit: (label: `${(typeof distances)[number]}` | (typeof timeEdges)[number]) => void,
+) {
+  const distance = tc.draw(sampledFrom(distances), "wire distance");
+  const images = tc.draw(integers({ minValue: 2, maxValue: 8 }), "images in an appended entry");
+  const ttl = tc.draw(sampledFrom(["5m", "1h"] as const), "prior write TTL");
+  const edge = tc.draw(sampledFrom(timeEdges), "elapsed case");
+  const machine = createMachine();
+  const prior = markRequest(machine, [preamble], [0], ttl);
+  prior.reportUsage(warmWrite);
+  machine.clock.time = TTL_MS[ttl] + Number(edge === "expired");
+
+  const entries = Array.from({ length: distance - images }, (_, i) => ({
+    text: `entry ${i}`,
+    images:
+      i === 0
+        ? Array.from({ length: images }, () => ({ mediaType: "image/png", data: privateImage }))
+        : [],
+  }));
+  const current = markRequest(
+    machine,
+    [preamble, ...entries],
+    [entries.length],
+    edge === "disabled" ? "none" : ttl,
+  );
+  checkFingerprints(prior.request, current.request);
+  assert.equal(current.request.commonPrefixBlocks, 1);
+  assert.notEqual(
+    current.request.reusablePrefixFingerprint,
+    prior.request.reusablePrefixFingerprint,
+  );
+  assert.equal(
+    missCause(machine, current.reportUsage),
+    {
+      boundary: distance <= 20 ? undefined : "lookback",
+      expired: "ttl-expired",
+      disabled: "caching-disabled",
+    }[edge],
+  );
+  if (edge === "boundary") {
+    hit(`${distance}`);
+  }
+  hit(edge);
+  checkChangedImage(machine, [preamble, ...entries], ttl);
+}
+
+function transitionedCause(prior: Ttl, current: Ttl, elapsed: number) {
+  const machine = createMachine();
+  markRequest(machine, [preamble], [0], prior).reportUsage(warmWrite);
+  machine.clock.time = elapsed;
+  return missCause(machine, markRequest(machine, [preamble], [0], current).reportUsage);
+}
+
+const observed = [
+  { label: "not observed", model: undefined, minimum: 512 },
+  { label: "known observation", model: "claude-haiku-4-5-20251001", minimum: 4096 },
+  { label: "unknown observation", model: "synthetic-private-observed", minimum: undefined },
+] as const;
+
+const emptyQuery = queryDiagnostics({
+  outcome: "failed",
+  modelUsage: {},
+  assistantToolUses: 0,
+  maxAssistantToolUses: 0,
+  errorToolResults: 0,
+  invalidGatewayCalls: 0,
+  unexpectedToolCalls: 0,
+  fallbackCalls: 0,
+});
+
+function checkCompletion(tc: TestCase, hit: (label: (typeof observed)[number]["label"]) => void) {
+  const machine = createMachine();
+  const requestCount = tc.draw(integers({ minValue: 2, maxValue: 5 }), "requests");
+  const delayed = tc.draw(integers({ minValue: 1, maxValue: requestCount - 1 }), "delayed turn");
+  const observation = tc.draw(sampledFrom(observed), "observed model");
+  const usage = { input: 1000, output: drawTokens(tc, "output"), cacheRead: 0, cacheWrite: 0 };
+  const requests = Array.from(
+    { length: requestCount },
+    () => markRequest(machine, [preamble], [0], "5m").reportUsage,
+  );
+  requests.at(-1)?.(
+    usage,
+    observation.model === undefined ? {} : { observedModel: observation.model },
+  );
+  const last = machine.events.at(-1);
+  assert.equal(last?.type, "usage");
+  assert.equal(last.turn, requestCount);
+  assert.equal(last.minimumCacheableTokens, observation.minimum);
+  assert.equal(
+    last.likelyMissCause,
+    observation.label === "known observation" ? "below-minimum" : undefined,
+  );
+  const reportDelayed = requests[delayed - 1];
+  assert.ok(reportDelayed);
+  reportDelayed(undefined, { query: emptyQuery });
+  assert.deepEqual(machine.events.at(-1), { type: "query", turn: delayed, query: emptyQuery });
+  reportDelayed(undefined);
+  assert.equal(machine.events.length, requestCount + 2);
+  assert.ok(!JSON.stringify(machine.events).includes("synthetic-private-observed"));
+  hit(observation.label);
+}
+
+describe("cache diagnostic breakpoint and completion traces", () => {
+  test("breakpoint diagnostics use wire distance and fingerprint only reusable content", async () => {
+    await reachRun(propertySettings(130), ["19", "20", "21", ...timeEdges], checkLookback);
+  });
+
+  test.fails("TTL attribution follows the previous write across retention changes", () => {
+    assert.deepEqual(
+      [transitionedCause("5m", "1h", 300_001), transitionedCause("1h", "5m", 300_001)],
+      ["ttl-expired", undefined],
+    );
+  });
+
+  test.fails("an explicitly unmarked request is diagnosed as caching-disabled", () => {
+    const machine = createMachine();
+    const { reportUsage } = markRequest(machine, [preamble], [], "5m");
+    assert.equal(missCause(machine, reportUsage), "caching-disabled");
+  });
+
+  test("late completion retains its originating turn and does not invent usage", async () => {
+    await reachRun(
+      propertySettings(95),
+      observed.map(({ label }) => label),
+      checkCompletion,
+    );
+  });
 });
