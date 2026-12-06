@@ -34,6 +34,7 @@ const journeySchema = z.object({
   fallbackCalls: z.number(),
   reservedExecutions: z.number(),
   injections: z.number(),
+  invalidResponses: z.number(),
   finalClean: z.boolean(),
 });
 const reportSchema = z.object({ schema: journeySchema, malformed: journeySchema });
@@ -53,6 +54,18 @@ function assertJourney(journey: z.infer<typeof journeySchema>) {
     finalClean: true,
   });
   expect(journey.turns).toHaveLength(3);
+  expect(journey.turns[1]).toMatchObject({
+    pre: 1,
+    batch: 0,
+    errorResults: 0,
+    results: [expect.objectContaining({ terminal: "tool_deferred" })],
+  });
+  expect(journey.turns[2]).toMatchObject({
+    pre: 0,
+    batch: 0,
+    errorResults: 0,
+    results: [expect.objectContaining({ stop: "end_turn" })],
+  });
 
   for (const turn of journey.turns) {
     expect(turn.results).toHaveLength(1);
@@ -89,13 +102,14 @@ describe("offline SDK recovery property", () => {
           tc.note(JSON.stringify(plan));
           const { schema, malformed } = await runOfflineSdk(plan, reportSchema);
 
-          expect(schema.injections).toBe(1);
+          expect(schema).toMatchObject({ injections: 1, invalidResponses: 0 });
           expect(schema.turns[0]).toMatchObject({
             pre: 1,
+            batch: 0,
             results: [expect.objectContaining({ terminal: "tool_deferred" })],
           });
           hit("hook-replacement");
-          expect(malformed.injections).toBe(0);
+          expect(malformed).toMatchObject({ injections: 0, invalidResponses: 1 });
           expect(malformed.turns[0]).toMatchObject({
             pre: 0,
             batch: 1,

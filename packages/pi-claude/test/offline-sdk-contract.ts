@@ -79,6 +79,7 @@ type Proof = {
   readonly turns: Array<QueryProof>;
   readonly diagnostics: Array<number | undefined>;
   injections: number;
+  invalidResponses: number;
   readonly session: SessionManager;
   readonly controller: AbortController;
   readonly executions: Array<string>;
@@ -139,7 +140,10 @@ function assertAdvertised(body: unknown): void {
   assert.deepEqual(advertised.input_schema.properties.value, { type: "string" });
   assert.deepEqual(advertised.input_schema.required, ["value"]);
   assert.notEqual(advertised.defer_loading, true);
-  assert(payload.tools.every((tool) => tool.name !== `mcp__pi__${VALIDATION_ERROR_TOOL}`));
+  assert.deepEqual(
+    payload.tools.map((tool) => tool.name).filter((name) => name.startsWith("mcp__pi__")),
+    ["mcp__pi__probe"],
+  );
 }
 
 function correction(proof: Proof): string {
@@ -152,6 +156,7 @@ function expectedMarker(proof: Proof): string {
 
 function fixtureInput(proof: Proof, index: number): string {
   if (proof.requests === 1 && proof.scenario === "malformed") {
+    proof.invalidResponses += 1;
     return `{"value":INVALID_JSON_${proof.recovery?.suffix ?? "fixture"}}`;
   }
 
@@ -442,6 +447,7 @@ function createProof(home: string, scenario: Scenario, recovery?: RecoveryPlan):
     turns: [],
     diagnostics: [],
     injections: 0,
+    invalidResponses: 0,
     session: SessionManager.create(home, home),
     controller: new AbortController(),
     executions: [],
@@ -556,6 +562,7 @@ function scenarioReport(
     fallbackCalls: proof.fallbackCalls,
     reservedExecutions: proof.reservedExecutions,
     injections: proof.injections,
+    invalidResponses: proof.invalidResponses,
     diagnostics: proof.diagnostics,
     turns: proof.turns.map(({ seen: _seen, ...turn }) => turn),
     finalClean:

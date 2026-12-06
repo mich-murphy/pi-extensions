@@ -115,21 +115,26 @@ async function observeProbe(probe: Probe, baseUrl: string, executable: string, v
   return { results, initMatches, ...summarizeProbe(probe, events) };
 }
 
+function matchesDeferredCall(terminal: BridgeEvent | undefined, tool: Probe["tool"]): boolean {
+  if (terminal?.type !== "tool_calls" || terminal.calls.length !== 1 || tool === undefined) {
+    return false;
+  }
+  const call = terminal.calls[0];
+
+  return (
+    call?.name === tool.name && isDeepStrictEqual(call.arguments, { [tool.field]: tool.value })
+  );
+}
+
 function summarizeProbe(probe: Probe, events: ReadonlyArray<BridgeEvent>) {
   const chunks = events.flatMap((event) => (event.type === "text_delta" ? [event.text] : []));
   const terminal = events.at(-1);
-  const tool = probe.tool;
-  const call =
-    terminal?.type === "tool_calls" && terminal.calls.length === 1 ? terminal.calls[0] : undefined;
 
   return {
     cleanText:
       terminal?.type === "done" && terminal.reason === "stop" && chunks.join("") === probe.marker,
     deltas: chunks.length,
-    intactCall:
-      tool !== undefined &&
-      call?.name === tool.name &&
-      isDeepStrictEqual(call.arguments, { [tool.field]: tool.value }),
+    intactCall: matchesDeferredCall(terminal, probe.tool),
   };
 }
 

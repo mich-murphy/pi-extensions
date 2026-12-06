@@ -31,10 +31,13 @@ export type FixtureReply = (
   response: ServerResponse,
 ) => void;
 
-const routes = new Map<string, Attempt["route"]>([
-  ["/v1/messages", "messages"],
-  ["/api/hello", "hello"],
-]);
+function routeOf(url: string | undefined): Attempt["route"] {
+  if (url === "/api/hello") {
+    return "hello";
+  }
+
+  return url?.split("?")[0] === "/v1/messages" ? "messages" : "other";
+}
 
 function classifyAuth(request: IncomingMessage): Attempt["auth"] {
   if (request.headers.authorization !== undefined) {
@@ -56,7 +59,7 @@ function classify(request: IncomingMessage, query: number): Attempt {
   return {
     query,
     method: request.method === "POST" ? "post" : otherMethod,
-    route: routes.get(request.url?.split("?")[0] ?? "") ?? "other",
+    route: routeOf(request.url),
     auth: classifyAuth(request),
     size: "pending",
     outcome: "incomplete",
