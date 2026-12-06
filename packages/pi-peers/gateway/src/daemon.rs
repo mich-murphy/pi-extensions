@@ -1762,3 +1762,7 @@ mod remote_properties;
 #[cfg(test)]
 #[path = "refresh_properties.rs"]
 mod refresh_properties;
+
+#[cfg(test)]
+#[path = "watch_properties.rs"]
+mod watch_properties;
