@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ZodType } from "zod";
-import { resolveClaudeExecutable } from "../sdk/claude-executable";
+import { isBelowMinimumClaudeCode, resolveClaudeExecutable } from "../sdk/claude-executable";
 import type { OfflineInput } from "./offline-sdk-contract";
 import { offlineContractPath } from "./offline-sdk-contract";
 
@@ -31,7 +31,12 @@ export function offlineSdkSkipReason(): string | undefined {
   return reason;
 }
 
-export async function runOfflineSdk<T>(input: OfflineInput, report: ZodType<T>): Promise<T> {
+async function sandboxedOutput(
+  command: string,
+  args: ReadonlyArray<string>,
+  variables: Readonly<Record<string, string | undefined>>,
+  timeout: number,
+): Promise<string> {
   const home = await mkdtemp(resolve(tmpdir(), "pi-sdk-contract-"));
 
   try {
@@ -41,37 +46,62 @@ export async function runOfflineSdk<T>(input: OfflineInput, report: ZodType<T>):
       '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))',
     );
 
-    const result = await execute(
-      sandbox,
-      [
-        "-f",
-        profile,
-        process.execPath,
-        resolve("node_modules/jiti/lib/jiti-cli.mjs"),
-        offlineContractPath,
-      ],
-      {
-        timeout: 45_000,
-        maxBuffer: 65_536,
-        cwd: home,
-        env: {
-          PATH: process.env.PATH,
-          HOME: home,
-          PI_CLAUDE_PATH: resolveClaudeExecutable(),
-          PI_CODING_AGENT_DIR: resolve(home, "agent"),
-          PI_OFFLINE: "1",
-          PI_SKIP_VERSION_CHECK: "1",
-          PI_TELEMETRY: "0",
-          PI_SDK_OFFLINE_CHILD: "1",
-          PI_SDK_OFFLINE_PLAN: JSON.stringify(input),
-        },
+    const result = await execute(sandbox, ["-f", profile, command, ...args], {
+      timeout,
+      maxBuffer: 65_536,
+      cwd: home,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        PI_CODING_AGENT_DIR: resolve(home, "agent"),
+        PI_OFFLINE: "1",
+        PI_SKIP_VERSION_CHECK: "1",
+        PI_TELEMETRY: "0",
+        ...variables,
       },
-    ).catch(() => {
+    }).catch(() => {
       throw new Error("sandboxed SDK fixture failed to return a report");
     });
 
-    return report.parse(JSON.parse(result.stdout));
+    return result.stdout;
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+}
+
+export async function describeOfflineClaude() {
+  const reason = unavailableReason();
+  const executable = resolveClaudeExecutable();
+  if (reason !== undefined || executable === undefined) {
+    throw new Error(reason ?? "Claude Code is unavailable");
+  }
+
+  const path = resolve(executable);
+  const output = await sandboxedOutput(path, ["--version"], {}, 10_000);
+  const version = /^\d+\.\d+\.\d+/u.exec(output.trim())?.[0];
+  if (version === undefined || isBelowMinimumClaudeCode(version)) {
+    throw new Error("sandboxed Claude Code did not report a supported version");
+  }
+
+  return { path, version };
+}
+
+export async function runOfflineSdk<T>(input: OfflineInput, report: ZodType<T>): Promise<T> {
+  const executable = resolveClaudeExecutable();
+  if (executable === undefined) {
+    throw new Error("the offline fixture requires a Claude Code executable");
+  }
+
+  const output = await sandboxedOutput(
+    process.execPath,
+    [resolve("node_modules/jiti/lib/jiti-cli.mjs"), offlineContractPath],
+    {
+      PI_CLAUDE_PATH: resolve(executable),
+      PI_SDK_OFFLINE_CHILD: "1",
+      PI_SDK_OFFLINE_PLAN: JSON.stringify(input),
+    },
+    45_000,
+  );
+
+  return report.parse(JSON.parse(output));
 }
