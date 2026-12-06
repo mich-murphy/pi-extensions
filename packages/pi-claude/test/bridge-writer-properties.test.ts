@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, composite, integers, just, oneOf, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { createAgentSdkStream } from "../bridge";
 import type { BridgeEvent, TokenUsage } from "../bridge";
@@ -17,7 +17,7 @@ const context = contextFixture({
   tools: [],
 });
 
-const TERMINALS: ReadonlyArray<BridgeEvent> = [
+const TERMINALS = [
   { type: "done", reason: "stop" },
   { type: "done", reason: "length" },
   { type: "tool_calls", calls: [{ id: "c1", name: "read", arguments: {} }] },
@@ -25,7 +25,9 @@ const TERMINALS: ReadonlyArray<BridgeEvent> = [
     type: "failed",
     error: new SdkResultError({ terminalReason: undefined, category: "cancelled" }),
   },
-];
+] as const satisfies ReadonlyArray<BridgeEvent>;
+
+type Terminal = (typeof TERMINALS)[number];
 
 function tokens(tc: TestCase): number {
   return tc.draw(
@@ -61,7 +63,7 @@ function deltas(events: ReadonlyArray<BridgeEvent>, kind: "text_delta" | "thinki
 
 function checkRun(
   before: ReadonlyArray<BridgeEvent>,
-  terminal: BridgeEvent,
+  terminal: Terminal,
   out: Awaited<ReturnType<typeof collect>>,
 ): void {
   const { events, message } = out;
@@ -105,20 +107,104 @@ async function collect(events: ReadonlyArray<BridgeEvent>) {
   return { events: seen, message: await stream.result() };
 }
 
+function referenceRuns(events: ReadonlyArray<BridgeEvent>) {
+  const runs: Array<{ kind: "text_delta" | "thinking_delta"; text: string }> = [];
+  for (const event of events) {
+    if (event.type === "text_delta" || event.type === "thinking_delta") {
+      const previous = runs.at(-1);
+      if (previous?.kind === event.type) {
+        previous.text += event.text;
+      } else {
+        runs.push({ kind: event.type, text: event.text });
+      }
+    }
+  }
+  return runs;
+}
+
+function checkChronology(
+  before: ReadonlyArray<BridgeEvent>,
+  terminal: Terminal,
+  { events, message }: Awaited<ReturnType<typeof collect>>,
+) {
+  const runs = referenceRuns(before);
+  const blocks = runs.map(({ kind, text }) =>
+    kind === "text_delta" ? { type: "text", text } : { type: "thinking", thinking: text },
+  );
+  assert.deepEqual(message.content, [
+    ...blocks,
+    ...(terminal.type === "tool_calls"
+      ? terminal.calls.map((call) => ({ type: "toolCall", ...call }))
+      : []),
+  ]);
+  const ends = events.flatMap((event) =>
+    event.type === "text_end" || event.type === "thinking_end"
+      ? [{ type: event.type, index: event.contentIndex, content: event.content }]
+      : [],
+  );
+  assert.deepEqual(
+    ends,
+    runs.map(({ kind, text }, index) => ({
+      type: kind === "text_delta" ? "text_end" : "thinking_end",
+      index,
+      content: text,
+    })),
+  );
+}
+
+function terminalReason(terminal: Terminal) {
+  if (terminal.type === "done") {
+    return terminal.reason;
+  }
+  return terminal.type === "failed" ? "error" : "toolUse";
+}
+
+function checkTerminal(
+  terminal: Terminal,
+  { events, message }: Awaited<ReturnType<typeof collect>>,
+) {
+  const reason = terminalReason(terminal);
+  assert.equal(message.stopReason, reason);
+  assert.deepEqual(
+    events.at(-1),
+    reason === "error"
+      ? { type: "error", reason, error: message }
+      : { type: "done", reason, message },
+  );
+}
+
+const bridgeReach = ["alternating", "stop", "length", "toolUse", "error"] as const;
+
+function markChronology(
+  before: ReadonlyArray<BridgeEvent>,
+  hit: (label: (typeof bridgeReach)[number]) => void,
+) {
+  if (referenceRuns(before).length >= 3) {
+    hit("alternating");
+  }
+}
+
 describe("bridge writer properties", () => {
   test("one terminal event, deltas concatenate, stopReason and usage follow the last event", async () => {
-    await new Hegel(async (tc) => {
-      const before = tc.draw(arrays(composite(drawEvent), { maxSize: 8 }));
-      assert.ok(before.length <= 8);
-      const terminal = tc.draw(sampledFrom(TERMINALS));
+    await reachRun(
+      settings,
+      ["alternating", "stop", "length", "toolUse", "error"],
+      async (tc, hit) => {
+        const before = tc.draw(arrays(composite(drawEvent), { maxSize: 8 }));
+        assert.ok(before.length <= 8);
+        const terminal = tc.draw(sampledFrom(TERMINALS));
 
-      const after = Array.from({ length: tc.draw(integers({ minValue: 0, maxValue: 3 })) }, () =>
-        drawEvent(tc),
-      );
+        const after = Array.from({ length: tc.draw(integers({ minValue: 0, maxValue: 3 })) }, () =>
+          drawEvent(tc),
+        );
 
-      checkRun(before, terminal, await collect([...before, terminal, ...after]));
-    })
-      .settings(settings)
-      .run();
+        const out = await collect([...before, terminal, ...after]);
+        checkRun(before, terminal, out);
+        checkChronology(before, terminal, out);
+        checkTerminal(terminal, out);
+        markChronology(before, hit);
+        hit(terminalReason(terminal));
+      },
+    );
   });
 });

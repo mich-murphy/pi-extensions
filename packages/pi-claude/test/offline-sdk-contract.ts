@@ -29,6 +29,12 @@ import { offlineEnvironment, summarizeResult } from "./offline-sdk-observations"
 import { replySse, splitAt } from "./offline-sdk-sse";
 import type { SseBlock } from "./offline-sdk-sse";
 import { startOfflineTransport } from "./offline-sdk-transport";
+import {
+  isolationPlanSchema,
+  retryPlanSchema,
+  runRetryContract,
+  runWireContract,
+} from "./offline-sdk-wire";
 
 export const offlineContractPath = import.meta.filename;
 
@@ -47,7 +53,13 @@ const recoverySchema = z.strictObject({
   split: z.number().int().min(1).max(32),
 });
 
-const planSchema = z.discriminatedUnion("kind", [recoverySchema, livePlanSchema, cachePlanSchema]);
+const planSchema = z.discriminatedUnion("kind", [
+  recoverySchema,
+  livePlanSchema,
+  cachePlanSchema,
+  isolationPlanSchema,
+  retryPlanSchema,
+]);
 
 function readPlan() {
   const encoded = z.string().max(4096).parse(process.env.PI_SDK_OFFLINE_PLAN);
@@ -586,6 +598,10 @@ async function runContract(): Promise<void> {
     process.stdout.write(JSON.stringify(await runLivePlan(plan)));
   } else if (plan.kind === "cache") {
     process.stdout.write(JSON.stringify(await runCachePlan(plan)));
+  } else if (plan.kind === "isolation") {
+    process.stdout.write(JSON.stringify(await runWireContract(home)));
+  } else if (plan.kind === "retry") {
+    process.stdout.write(JSON.stringify(await runRetryContract(plan)));
   } else {
     process.stdout.write(JSON.stringify(await runScenario(createProof(home, plan.kind))));
   }

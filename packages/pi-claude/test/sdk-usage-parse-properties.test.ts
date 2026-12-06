@@ -13,6 +13,7 @@ import {
 import type { Schema } from "effect";
 import { Effect } from "effect";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { ClaudeUsageQueries, decodeUsageResponse, inspectClaudeUsage } from "../sdk-usage";
 import type { ClaudeUsageStatus } from "../sdk-usage";
@@ -190,6 +191,101 @@ async function assertResetDate(tc: TestCase): Promise<void> {
   assert.equal("status" in outcome, valid, resets);
 }
 
+const resetVariants = [
+  "positive offset",
+  "negative offset",
+  "fraction",
+  "null",
+  "no zone",
+  "24 hour",
+  "minute 60",
+  "second 60",
+  "offset hour 24",
+  "offset minute 60",
+  "empty fraction",
+  "wrong type",
+] as const;
+const utilizationVariants = [
+  "finite",
+  "null utilization",
+  "nonfinite",
+  "wrong utilization type",
+] as const;
+const timestampReach = [...resetVariants, ...utilizationVariants] as const;
+
+function drawTimestamp(tc: TestCase) {
+  const year = tc.draw(integers({ minValue: 1970, maxValue: 9999 }));
+  const month = tc.draw(integers({ minValue: 1, maxValue: 12 }));
+  const day = tc.draw(integers({ minValue: 1, maxValue: 28 }));
+  const hour = tc.draw(integers({ minValue: 0, maxValue: 23 }));
+  const minute = tc.draw(integers({ minValue: 0, maxValue: 59 }));
+  const second = tc.draw(integers({ minValue: 0, maxValue: 59 }));
+  const offsetHour = tc.draw(integers({ minValue: 0, maxValue: 23 }));
+  const offsetMinute = tc.draw(integers({ minValue: 0, maxValue: 59 }));
+  const fraction = tc.draw(integers({ minValue: 0, maxValue: 999_999 }));
+  const date = `${year}-${pad(month)}-${pad(day)}T`;
+  const time = `${pad(hour)}:${pad(minute)}:${pad(second)}`;
+  const offset = `${pad(offsetHour)}:${pad(offsetMinute)}`;
+  const variant = tc.draw(sampledFrom(resetVariants), "reset variant");
+  const resets = {
+    "positive offset": [`${date}${time}+${offset}`, true],
+    "negative offset": [`${date}${time}-${offset}`, true],
+    fraction: [`${date}${time}.${pad(fraction, 6)}Z`, true],
+    null: [null, true],
+    "no zone": [`${date}${time}`, false],
+    "24 hour": [`${date}24:${pad(minute)}:${pad(second)}Z`, false],
+    "minute 60": [`${date}${pad(hour)}:60:${pad(second)}Z`, false],
+    "second 60": [`${date}${pad(hour)}:${pad(minute)}:60Z`, false],
+    "offset hour 24": [`${date}${time}+24:${pad(offsetMinute)}`, false],
+    "offset minute 60": [`${date}${time}-${pad(offsetHour)}:60`, false],
+    "empty fraction": [`${date}${time}.Z`, false],
+    "wrong type": [year, false],
+  } as const;
+  const [reset, valid] = resets[variant];
+  return { reset, valid, variant, goodReset: `${date}${time}Z` };
+}
+
+function drawUtilization(tc: TestCase) {
+  const finite = tc.draw(integers({ minValue: 0, maxValue: 10_000 })) / 100;
+  const nonfinite = tc.draw(
+    sampledFrom([Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY]),
+  );
+  const variant = tc.draw(sampledFrom(utilizationVariants), "utilization variant");
+  const values = {
+    finite: [finite, true],
+    "null utilization": [null, true],
+    nonfinite: [nonfinite, false],
+    "wrong utilization type": [`${finite}`, false],
+  } as const;
+  const [value, valid] = values[variant];
+  return { value, valid, variant };
+}
+
+async function checkUsageFields(reset: Schema.Json, utilization: Schema.Json, valid: boolean) {
+  const withFields = await inspect({ five_hour: { utilization, resets_at: reset } });
+  if (!valid) {
+    assert.deepEqual(withFields, { failed: "parse" });
+    return;
+  }
+  assert.ok("status" in withFields);
+  assert.deepEqual(withFields.status.windows, [
+    { name: "Current session", usedPercent: utilization, resetsAt: reset },
+  ]);
+}
+
+async function assertTimestamp(
+  tc: TestCase,
+  hit: (label: (typeof timestampReach)[number]) => void,
+) {
+  const reset = drawTimestamp(tc);
+  const utilization = drawUtilization(tc);
+  tc.note(`reset=${String(reset.reset)} utilization=${String(utilization.value)}`);
+  await checkUsageFields(reset.reset, 0, reset.valid);
+  await checkUsageFields(reset.goodReset, utilization.value, utilization.valid);
+  hit(reset.variant);
+  hit(utilization.variant);
+}
+
 describe("usage response parsing properties", () => {
   test("window names are unique case-insensitively, first wins, model-scoped last", async () => {
     await new Hegel(async (tc) => assertDedupe(tc)).settings(settings).run();
@@ -201,5 +297,11 @@ describe("usage response parsing properties", () => {
 
   test("reset dates are accepted exactly when they are real calendar dates", async () => {
     await new Hegel(async (tc) => assertResetDate(tc)).settings(settings).run();
+  });
+
+  test("validates clock, offset, fractional syntax and utilization types without rewriting resets", async () => {
+    await reachRun(propertySettings(100), timestampReach, async (tc, hit) =>
+      assertTimestamp(tc, hit),
+    );
   });
 });

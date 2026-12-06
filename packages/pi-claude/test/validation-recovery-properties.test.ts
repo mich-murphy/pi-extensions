@@ -1,16 +1,23 @@
 import assert from "node:assert/strict";
+import type { Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
 import { integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { Option } from "effect";
 import type { Schema } from "effect";
 import { describe, test } from "vitest";
+import type { Hit } from "../../../test-support/hegel-reach";
+import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import {
+  VALIDATION_ERROR_TOOL,
   VALIDATION_REASONS,
   decodeValidationInput,
+  normalizeValidationResult,
   validationRecoveryReason,
 } from "../validation-recovery";
+import type { MessageFixture } from "./fixtures";
+import { transcriptFixture } from "./fixtures";
 
 const settings = propertySettings(200);
 const MAX_REASON_LENGTH = 400;
@@ -98,5 +105,121 @@ describe("validation recovery reason properties", () => {
     })
       .settings(settings)
       .runSync();
+  });
+});
+
+const correlationRows = {
+  current: {},
+  legacy: { provider: "claude-sdk" },
+  foreign: { provider: "anthropic" },
+  "not a tool turn": { stopReason: "stop" },
+  "earlier match only": { callId: "earlier-only" },
+  "wrong call name": { callName: "other-tool" },
+  "unknown reason": { arguments: { error: "unknown" } },
+  "extra argument": { extra: true },
+  "wrong reason type": { arguments: { error: 0 } },
+  "wrong result ID": { resultId: "not-in-history" },
+  "wrong result name": { resultName: "other-tool" },
+  cancelled: { resultText: "Tool execution was cancelled" },
+  typo: { resultText: `Tool ${VALIDATION_ERROR_TOOL} not found!` },
+  successful: { isError: false },
+  "multiple blocks": { extraBlock: true },
+} satisfies Record<
+  string,
+  {
+    provider?: string;
+    stopReason?: "stop";
+    callId?: string;
+    callName?: string;
+    arguments?: Readonly<Record<string, string | number>>;
+    extra?: boolean;
+    resultId?: string;
+    resultName?: string;
+    resultText?: string;
+    isError?: boolean;
+    extraBlock?: boolean;
+  }
+>;
+
+type CorrelationRow = keyof typeof correlationRows;
+const correlationLabels = Object.keys(correlationRows).filter((key): key is CorrelationRow =>
+  Object.hasOwn(correlationRows, key),
+);
+type CorrelationEdits = (typeof correlationRows)[CorrelationRow];
+
+function correlatedAssistant(
+  id: string,
+  error: (typeof VALIDATION_REASONS)[number],
+  row: CorrelationEdits = {},
+): MessageFixture {
+  return {
+    role: "assistant",
+    stopReason: "stopReason" in row ? row.stopReason : "toolUse",
+    provider: "provider" in row ? row.provider : "claude",
+    content: [
+      { type: "toolCall", id: `${id}-sibling`, name: "other-tool", arguments: {} },
+      {
+        type: "toolCall",
+        id: "callId" in row ? row.callId : id,
+        name: "callName" in row ? row.callName : VALIDATION_ERROR_TOOL,
+        arguments:
+          "arguments" in row ? row.arguments : { error, ...("extra" in row && { extra: id }) },
+      },
+    ],
+  };
+}
+
+function correlatedResult(
+  id: string,
+  stamp: number,
+  text: string,
+  row: CorrelationEdits,
+): ToolResultMessage {
+  return {
+    role: "toolResult",
+    toolCallId: "resultId" in row ? row.resultId : id,
+    toolName: "resultName" in row ? row.resultName : VALIDATION_ERROR_TOOL,
+    isError: !("isError" in row),
+    content: [
+      { type: "text", text: "resultText" in row ? row.resultText : text },
+      ...("extraBlock" in row ? [{ type: "text" as const, text: id }] : []),
+    ],
+    timestamp: stamp,
+    durationMs: stamp / 2,
+    details: { marker: id },
+    nestedCalls: { calls: [], complete: true },
+  };
+}
+
+function checkCorrelation(tc: TestCase, hit: Hit<CorrelationRow>) {
+  const label = tc.draw(sampledFrom(correlationLabels), "history or result variant");
+  const error = tc.draw(sampledFrom(VALIDATION_REASONS), "canonical reason");
+  const stamp = tc.draw(integers({ minValue: 0, maxValue: 50_000 }), "execution metadata");
+  const id = drawMarker(tc);
+  const reason = validationRecoveryReason({ error });
+  const original = tc.draw(
+    sampledFrom([reason, `Tool ${VALIDATION_ERROR_TOOL} not found`]),
+    "Pi rejection text",
+  );
+  const row = correlationRows[label];
+  const result = correlatedResult(id, stamp, original, row);
+  const history: ReadonlyArray<Message> = transcriptFixture([
+    correlatedAssistant(id, error),
+    correlatedAssistant(id, error, row),
+    { role: "user", content: "later non-assistant frame" },
+  ]).messages;
+  const snapshot = structuredClone([result, history]);
+  const expected =
+    label === "current" || label === "legacy"
+      ? { message: { ...result, content: [{ type: "text", text: reason }] } }
+      : undefined;
+  assert.deepStrictEqual(normalizeValidationResult(result, history), expected);
+  assert.deepStrictEqual([result, history], snapshot);
+  hit(label);
+}
+
+describe("validation recovery correlation", () => {
+  test("normalizes only recognized results correlated with the latest Claude call", async () => {
+    await reachRun(propertySettings(), correlationLabels, checkCorrelation);
   });
 });
