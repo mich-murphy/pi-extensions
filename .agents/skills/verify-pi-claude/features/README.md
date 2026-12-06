@@ -41,3 +41,6 @@ A filtered live test cannot update/replace the full live attestation requirement
   explicitly not live quota exhaustion or SDK/CLI message-generation proof.
 - [Reuse the prompt cache](cache.md): live multi-turn cache read shares, no
   hidden side requests, cross-session and fan-out reuse.
+- [Offline replacement gate](offline-gate.md): property tests over the real
+  SDK and Claude Code on a loopback fixture; stands in for live, recovery and
+  cache only when the account blocks them.
