@@ -2,7 +2,7 @@ import { always, eventually, next } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { CharSet } from "@antithesishq/bombadil/actions";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
-import type { State } from "@antithesishq/bombadil/terminal";
+import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
 import { typeFromSet } from "@antithesishq/bombadil/terminal/defaults/actions";
 import { screenRows, typedText } from "../../../../test-support/bombadil-screen.ts";
 
@@ -193,11 +193,122 @@ const menuKeys = weighted([
 
 const resize = actions(() => [{ Resize: { columns: [60, 160], rows: [15, 50] } }]);
 
+const TARGET = "alpha-review";
+const DOWN = "\u001B[B";
+const SUBMIT = "\r";
+const HOLD: ActionTemplate = { ScrollDown: {} };
+type Phase = "space" | "space-settle" | "navigate" | "close" | "enter" | "enter-settle" | "done";
+let phase: Phase = "space";
+
+const guideNext: Record<Phase, (view: Menu, input: string | null) => Phase> = {
+  space: (_view, input) => (input === " " ? "space-settle" : "space"),
+  "space-settle": (view) => (targetSelected(view, "Off") ? "navigate" : "space-settle"),
+  navigate: (view) => (navigatedFromTarget(view) ? "close" : "navigate"),
+  close: (view) => (view.level === null ? "enter" : "close"),
+  enter: (view, input) => (input === SUBMIT && view.search === TARGET ? "enter-settle" : "enter"),
+  "enter-settle": (view) => (targetSelected(view, "On") ? "done" : "enter-settle"),
+  done: () => "done",
+};
+
+function targetSelected(view: Menu, value: string): boolean {
+  const row = selected(view);
+  return row?.name === TARGET && row.state === value;
+}
+
+function navigatedFromTarget(view: Menu): boolean {
+  const row = selected(view);
+  return (
+    row !== null &&
+    row.name !== TARGET &&
+    view.items.some((item) => item.name === TARGET && item.state === "Off")
+  );
+}
+
+const guide = extract((state: State) => {
+  const view = menuNow(state);
+  const key = typedText(state);
+  const rows = screenRows(state).map((row) => row.trim());
+  phase = guideNext[phase](view, key);
+  return {
+    phase,
+    view,
+    key,
+    held: state.lastAction !== null && "ScrollDown" in state.lastAction,
+    globalSkillsSelected: rows.some((row) => /^→ Global skills\s{2,}/u.test(row)),
+    commandReady: rows.includes("/skills"),
+  };
+});
+
+type Guide = NonNullable<typeof guide.current>;
+
+function typeKey(value: string): ActionTemplate {
+  return { TypeText: { CharSet: CharSet.fromLiterals(value) } };
+}
+
+function revealTarget(current: Guide): ActionTemplate {
+  if (current.view.level === "root") {
+    return typeKey(current.globalSkillsSelected ? SUBMIT : DOWN);
+  }
+
+  if (current.commandReady) {
+    return typeKey(SUBMIT);
+  }
+
+  return current.key === SUBMIT ? HOLD : typeKey("\u0015/skills");
+}
+
+function activateTarget(current: Guide, filtered: boolean): ActionTemplate {
+  if (current.view.level !== "list") {
+    return revealTarget(current);
+  }
+
+  if (selected(current.view)?.name !== TARGET) {
+    return typeKey(DOWN);
+  }
+
+  if (!current.held) {
+    return HOLD;
+  }
+
+  if (filtered && current.view.search === "") {
+    return typeKey(TARGET);
+  }
+
+  const [query, value, key] = filtered ? [TARGET, "Off", SUBMIT] : ["", "On", " "];
+  return current.view.search === query && targetSelected(current.view, value) ? typeKey(key) : HOLD;
+}
+
+const guidedActions: Record<Phase, (view: Guide) => ActionTemplate> = {
+  space: (view) => activateTarget(view, false),
+  "space-settle": () => HOLD,
+  navigate: () => typeKey(DOWN),
+  close: () => typeKey(ESCAPE),
+  enter: (view) => activateTarget(view, true),
+  "enter-settle": () => HOLD,
+  done: () => HOLD,
+};
+
+const guidedKeys = actions(() => {
+  const current = guide.current;
+  return current === null || current.phase === "done"
+    ? []
+    : [guidedActions[current.phase](current)];
+});
+
+const fuzz = (): boolean => guide.current?.phase === "done";
+
 export const skillsKeys = weighted([
-  [6, open],
-  [30, menuKeys],
-  [1, resize],
+  [1, guidedKeys],
+  [6, open.when(fuzz)],
+  [30, menuKeys.when(fuzz)],
+  [1, resize.when(fuzz)],
 ]);
+
+export const spaceShowsTheFlippedRow: Formula = eventually(
+  () => guide.current?.phase === "navigate",
+).within(15, "seconds");
+
+export const filteredEnterShowsTheFlippedRow: Formula = eventually(fuzz).within(35, "seconds");
 
 export const listReached: Formula = eventually(() => ui.current?.level === "list").within(
   30,
