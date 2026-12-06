@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BombadilFixture } from "../../../../test-support/bombadil.ts";
 
@@ -59,6 +59,25 @@ function skill(root: string, name: string, description: string, manual = false):
   );
 }
 
+function observeChoices(agent: string) {
+  const journal = process.env.PI_SKILLS_BOMBADIL_JOURNAL;
+  if (journal === undefined) {
+    return undefined;
+  }
+
+  const filename = "pi-skills.json";
+  const state = join(agent, filename);
+  appendFileSync(journal, `${new Date().toISOString()} watching ${state}\n`);
+  return watch(agent, { persistent: false }, (_event, name) => {
+    if (name === filename && existsSync(state)) {
+      appendFileSync(
+        journal,
+        `${new Date().toISOString()} ${readFileSync(state, "utf8").trim()}\n`,
+      );
+    }
+  });
+}
+
 const fixture: BombadilFixture = (root) => {
   write(join(root.agent, "AGENTS.md"), "# Personal rules for every project\n");
 
@@ -87,7 +106,11 @@ const fixture: BombadilFixture = (root) => {
   git("init", "--quiet");
   git("add", "AGENTS.md", "docs/AGENTS.md");
 
+  const observer = observeChoices(root.agent);
   return {
+    dispose: () => {
+      observer?.close();
+    },
     omitDefaults: ["--no-skills", "--no-context-files"],
     settings: { defaultProjectTrust: "always" },
   };

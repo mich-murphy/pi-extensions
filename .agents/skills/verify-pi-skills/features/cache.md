@@ -46,8 +46,13 @@ Preconditions:
   overridden by the latest note). With `PI_SKILLS_CACHE_DEBUG=1`, each run
   also writes `cache-debug.jsonl` and the report adds a `debug` row (epochs,
   notes, state-load failures, fingerprints, usage).
-- **Expected.** `--strict` passes: 100% reuse after request 1 and no system
-  patch in any run. Un-reused chars grow only by the new turn and the note.
+- **Expected.** Require the offline `--strict` report for pinned Pi upgrades
+  and frozen-prompt changes. For each frozen transition in `toggle-mid`,
+  `toggle-back`, `toggle-twice` and `instruction-off`, both renderings must
+  preserve the exact previous request up to its append boundary, with no
+  system patch. The new user turn must be followed by exactly one expected
+  note on a toggle turn and no extra note on an unchanged turn. This includes
+  the revert note and the second, standalone `toggle-twice` note.
 - **Compare.** `"$M" compare --evidence "$E" --baseline <earlier report.json>`
   prints reuse, un-reused chars, and patch changes per run.
 

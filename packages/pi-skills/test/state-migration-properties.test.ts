@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import type { TestCase } from "@hegeldev/hegel";
 import { arrays, booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import type { PrintableGenerator } from "@hegeldev/hegel/generators";
 import { Result } from "effect";
 import type { Schema } from "effect";
-import { describe, test } from "vitest";
-import { propertyTimeout } from "../../../test-support/hegel-settings";
+import { describe, test, vi } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import { resourcePathId } from "../resource-path";
+import { ResourcePolicy } from "../resources";
 import type { ToggleValue } from "../resources";
 import { ToggleStateFile } from "../state";
 import type { ToggleStateResult } from "../state";
 import { assertProperty } from "./hegel-property";
+import { withPolicyDirectory } from "./policy-property-fixture";
+import { fixtureFile, prunedWorktree, realWorktrees } from "./state-repository-fixture";
 import { timeoutOverTenfold } from "./test-timeouts";
 
 const NAMES = ["a", "b", "c", "d", "e"];
@@ -292,3 +297,117 @@ describe(
     });
   },
 );
+
+const conflictLabels = ["main-conflict", "linked-only-conflict", "pruned-not-main"] as const;
+const conflictChoices = sampledFrom<ToggleValue>(["enabled", "disabled"]);
+const conflictPaths = { preferMain: "AGENTS.md", preferFirst: "nested/AGENTS.md" };
+
+function conflictLayout(root: string) {
+  const git = realWorktrees(root);
+  const stale = prunedWorktree(git);
+  const absolute = fixtureFile(join(git.main, ".agent-fixture", "AGENTS.md"));
+  const stalePath = fixtureFile(join(stale, conflictPaths.preferFirst));
+  const unrelated = fixtureFile(join(git.other, conflictPaths.preferMain));
+  const extra = fixtureFile(join(root, "new-toggle.md"));
+  return { ...git, absolute, stalePath, unrelated, extra, path: join(root, "migration.json") };
+}
+
+function drawConflict(tc: TestCase, layout: ReturnType<typeof conflictLayout>) {
+  const version = tc.draw(versions, "legacy version");
+  const main = tc.draw(conflictChoices, "main winner");
+  const first = tc.draw(conflictChoices, "lexical winner");
+  const absolute = tc.draw(conflictChoices, "global choice");
+  const other = tc.draw(conflictChoices, "independent repository choice");
+  const rivalMain = main === "enabled" ? "disabled" : "enabled";
+  const rivalFirst = first === "enabled" ? "disabled" : "enabled";
+  const { preferMain, preferFirst } = conflictPaths;
+  const entries: ReadonlyArray<readonly [string, ToggleValue]> = [
+    [join(layout.main, preferMain), main],
+    [join(layout.first, preferMain), rivalMain],
+    [join(layout.second, preferMain), rivalMain],
+    [join(layout.first, preferFirst), first],
+    [join(layout.second, preferFirst), rivalFirst],
+    [layout.stalePath, rivalFirst],
+    [layout.absolute, absolute],
+    [layout.unrelated, other],
+  ];
+  const shuffled = entries
+    .map((entry) => ({
+      entry,
+      order: tc.draw(integers({ minValue: 0, maxValue: 15 }), "JSON order rank"),
+    }))
+    .toSorted((a, b) => a.order - b.order);
+  const document = legacyDocument(
+    version,
+    Object.fromEntries(
+      shuffled.map(({ entry: [path, value] }) => [path, legacyEntry(version, value, {})]),
+    ),
+  );
+  const files = new Map([
+    [layout.absolute, absolute],
+    [layout.stalePath, rivalFirst],
+  ]);
+  const repositories = new Map([
+    [
+      layout.common,
+      new Map([
+        [preferMain, main],
+        [preferFirst, first],
+      ]),
+    ],
+    [join(layout.other, ".git"), new Map([[preferMain, other]])],
+  ]);
+  tc.note(`expected winners: main=${main}, first-linked=${first}`);
+  return { bytes: JSON.stringify(document, null, 2), files, repositories };
+}
+
+function assertConflictLoad(
+  store: ToggleStateFile,
+  expected: ReturnType<typeof drawConflict>,
+  layout: ReturnType<typeof conflictLayout>,
+) {
+  const result = store.load();
+  assert.ok(Result.isSuccess(result));
+  assert.deepEqual(result.success, { files: expected.files, repositories: expected.repositories });
+  const policy = new ResourcePolicy(result.success);
+  const shared = expected.repositories.get(layout.common);
+  assert.ok(shared);
+  for (const checkout of [layout.main, layout.first, layout.second]) {
+    for (const [key, value] of shared) {
+      assert.equal(policy.override(resourcePathId(join(checkout, key), "/")), value);
+    }
+  }
+}
+
+describe("legacy worktree migration properties", () => {
+  test(
+    "unordered legacy entries migrate read-only by main then lexical checkout priority",
+    async () => {
+      await withPolicyDirectory(async (root) => {
+        const layout = conflictLayout(root);
+        vi.stubEnv("PI_CODING_AGENT_DIR", dirname(layout.absolute));
+        vi.stubEnv("HOME", root);
+        try {
+          await reachRun(propertySettings(100), conflictLabels, (tc, hit) => {
+            const expected = drawConflict(tc, layout);
+            const store = new ToggleStateFile(layout.path);
+            writeFileSync(layout.path, expected.bytes);
+            assertConflictLoad(store, expected, layout);
+            assert.equal(readFileSync(layout.path, "utf8"), expected.bytes);
+            const save = store.set(resourcePathId(layout.extra, "/"), "disabled");
+            assert.ok(Result.isSuccess(save));
+            assert.match(readFileSync(layout.path, "utf8"), /"version":\s*7/u);
+            expected.files.set(layout.extra, "disabled");
+            assertConflictLoad(new ToggleStateFile(layout.path), expected, layout);
+            for (const label of conflictLabels) {
+              hit(label);
+            }
+          });
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      });
+    },
+    propertyTimeout(5000, 100),
+  );
+});
