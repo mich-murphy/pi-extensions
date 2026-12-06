@@ -270,12 +270,16 @@ function activateTarget(current: Guide, filtered: boolean): ActionTemplate {
     return HOLD;
   }
 
-  if (filtered && current.view.search === "") {
+  return activationKey(current.view, filtered);
+}
+
+function activationKey(view: Menu, filtered: boolean): ActionTemplate {
+  if (filtered && view.search === "") {
     return typeKey(TARGET);
   }
 
   const [query, value, key] = filtered ? [TARGET, "Off", SUBMIT] : ["", "On", " "];
-  return current.view.search === query && targetSelected(current.view, value) ? typeKey(key) : HOLD;
+  return view.search === query && targetSelected(view, value) ? typeKey(key) : HOLD;
 }
 
 const guidedActions: Record<Phase, (view: Guide) => ActionTemplate> = {
