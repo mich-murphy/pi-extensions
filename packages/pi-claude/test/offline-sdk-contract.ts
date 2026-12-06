@@ -26,7 +26,7 @@ import { modelFixture } from "./fixtures";
 
 export const offlineContractPath = import.meta.filename;
 
-const scenarioSchema = z.enum([
+export const scenarioSchema = z.enum([
   "siblings",
   "bare",
   "schema",
@@ -35,10 +35,26 @@ const scenarioSchema = z.enum([
   "invalid-terminal",
 ]);
 
+const planSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("siblings"), count: z.number().int().min(2).max(4) }),
+]);
+
+function readPlan() {
+  const encoded = z.string().max(4096).parse(process.env.PI_SDK_OFFLINE_PLAN);
+  const raw: unknown = JSON.parse(encoded);
+
+  return typeof raw === "string"
+    ? { kind: scenarioSchema.parse(raw), count: 2 }
+    : planSchema.parse(raw);
+}
+
+export type OfflineInput = z.infer<typeof scenarioSchema> | z.infer<typeof planSchema>;
+
 type Scenario = z.infer<typeof scenarioSchema>;
 
 type Proof = {
   readonly scenario: Scenario;
+  readonly siblingCount: number;
   readonly session: SessionManager;
   readonly controller: AbortController;
   readonly executions: Array<string>;
@@ -124,7 +140,7 @@ function fixtureInput(scenario: Scenario, request: number, index: number): strin
 }
 
 function emitCalls(emit: Emit, proof: Proof): void {
-  const count = proof.scenario === "siblings" ? 2 : 1;
+  const count = proof.scenario === "siblings" ? proof.siblingCount : 1;
 
   for (let index = 0; index < count; index += 1) {
     emit("content_block_start", {
@@ -396,9 +412,16 @@ function assertProof(proof: Proof): void {
   assert.equal(proof.reservedExecutions, 0);
 
   if (proof.scenario === "siblings") {
-    assert.deepEqual(proof.executions.toSorted(), ["sibling-0", "sibling-1"]);
-    assert.equal(proof.preHooks, 2);
-    assert.deepEqual(proof.released[0], ["probe", "probe"]);
+    const indexes = Array.from({ length: proof.siblingCount }, (_, index) => index);
+    assert.deepEqual(
+      proof.executions.toSorted(),
+      indexes.map((index) => `sibling-${index}`),
+    );
+    assert.equal(proof.preHooks, proof.siblingCount);
+    assert.deepEqual(
+      proof.released[0],
+      indexes.map(() => "probe"),
+    );
     assert.equal(proof.requests, 2);
   } else if (proof.scenario === "bare") {
     assert.deepEqual(proof.executions, ["sibling-0"]);
@@ -423,8 +446,10 @@ function persistEvent(session: SessionManager, event: AgentEvent): void {
 async function runContract(): Promise<void> {
   const home = z.string().includes("pi-sdk-contract-").parse(process.env.HOME);
 
+  const plan = readPlan();
   const proof: Proof = {
-    scenario: scenarioSchema.parse(process.env.PI_SDK_OFFLINE_CASE),
+    scenario: plan.kind,
+    siblingCount: plan.count,
     session: SessionManager.create(home, home),
     controller: new AbortController(),
     executions: [],

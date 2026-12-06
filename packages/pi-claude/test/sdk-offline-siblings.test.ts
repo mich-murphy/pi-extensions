@@ -1,70 +1,57 @@
-import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { integers } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
-import { resolveClaudeExecutable } from "../sdk/claude-executable";
-import { offlineContractPath } from "./offline-sdk-contract";
+import { z } from "zod";
+import { reachRun } from "../../../test-support/hegel-reach";
+import { propertySettings } from "../../../test-support/hegel-settings";
+import { scenarioSchema } from "./offline-sdk-contract";
+import { offlineSdkSkipReason, runOfflineSdk } from "./offline-sdk-launcher";
 
-const claudeCodeInstalled = resolveClaudeExecutable({ PATH: process.env.PATH }) !== undefined;
+const report = z.object({
+  scenario: scenarioSchema,
+  requests: z.number(),
+  preHooks: z.number(),
+  executions: z.number(),
+  fallbackCalls: z.number(),
+});
 
-function skipReason(): string | undefined {
-  if (process.platform !== "darwin") {
-    return "the offline SDK contract uses sandbox-exec, which exists only on macOS";
-  }
-
-  return claudeCodeInstalled
-    ? undefined
-    : "Claude Code is not installed on PATH; the offline SDK contract runs the real executable";
+function skipUnlessSandboxed(context: { skip: (condition: boolean, reason?: string) => void }) {
+  const reason = offlineSdkSkipReason();
+  context.skip(reason !== undefined, reason);
 }
 
 describe("production Pi loop through actual offline SDK", () => {
-  test.for(["siblings", "bare", "schema", "malformed", "cancelled", "invalid-terminal"])(
+  test.for(scenarioSchema.options)(
     "%s preserves execution ownership, durable recovery and one terminal per turn",
-    { timeout: 120_000 },
+    { timeout: 60_000 },
     async (scenario, context) => {
-      const reason = skipReason();
-      context.skip(reason !== undefined, reason);
-      const home = await mkdtemp(join(tmpdir(), "pi-sdk-contract-"));
+      skipUnlessSandboxed(context);
+      await expect(runOfflineSdk(scenario, report)).resolves.toMatchObject({
+        scenario,
+        fallbackCalls: 0,
+      });
+    },
+  );
 
-      try {
-        const profile = join(home, "network.sb");
-        await writeFile(
-          profile,
-          '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))',
-        );
-
-        const result = spawnSync(
-          "/usr/bin/sandbox-exec",
-          [
-            "-f",
-            profile,
-            process.execPath,
-            resolve("node_modules/jiti/lib/jiti-cli.mjs"),
-            offlineContractPath,
-          ],
-          {
-            timeout: 100_000,
-            encoding: "utf8",
-            env: {
-              PATH: process.env.PATH,
-              HOME: home,
-              PI_OFFLINE: "1",
-              PI_SKIP_VERSION_CHECK: "1",
-              PI_TELEMETRY: "0",
-              PI_SDK_OFFLINE_CHILD: "1",
-              PI_SDK_OFFLINE_CASE: scenario,
-            },
-          },
-        );
-
-        expect(result.stderr).not.toContain("AssertionError");
-        expect(result.stderr).not.toContain("Error:");
-        expect(result.status).toBe(0);
-        expect(JSON.parse(result.stdout)).toMatchObject({ scenario, fallbackCalls: 0 });
-      } finally {
-        await rm(home, { recursive: true, force: true });
-      }
+  test(
+    "generated siblings preserve their count through the same child entry point",
+    { timeout: 60_000 },
+    async (context) => {
+      skipUnlessSandboxed(context);
+      await reachRun(
+        { ...propertySettings(1), testCases: 1 },
+        ["batch executed"],
+        async (tc, hit) => {
+          const count = tc.draw(integers({ minValue: 2, maxValue: 4 }), "sibling count");
+          tc.note(`sibling count: ${count}`);
+          await expect(runOfflineSdk({ kind: "siblings", count }, report)).resolves.toMatchObject({
+            scenario: "siblings",
+            requests: 2,
+            preHooks: count,
+            executions: count,
+          });
+          hit("batch executed");
+        },
+      );
     },
   );
 });
