@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
 import {
   arrays,
@@ -15,8 +14,11 @@ import {
   weightedBooleans,
 } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { readTransientSettings, registerRetry } from "../retry";
+import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
+import { readTransientSettings, registerRetry, RETRY_TYPE } from "../retry";
 import type { RetrySettingsInput, TransientSettings } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
 
@@ -39,31 +41,47 @@ const TRANSIENT_MESSAGES = [
   "Claude Code failed to start with an unexpected error.",
 ] as const;
 
-type Step = { jump: number; event: "none" | "tree" | "shutdown"; error: string };
+const TICKS_EXCLUDING_BUSY_ACROSS_EXPIRY = ["due", "busy-until-expiry"] as const;
+const KNOWN_IDLE_EXPIRY_CASE = "idle-past-expiry";
+const EVENTS = [
+  "none",
+  "none",
+  "extension",
+  "completed",
+  "rpc",
+  "interactive",
+  "tree",
+  "shutdown",
+] as const;
+
+type Step = {
+  jump: number;
+  event: (typeof EVENTS)[number];
+  error: string;
+  tick: (typeof TICKS_EXCLUDING_BUSY_ACROSS_EXPIRY)[number] | typeof KNOWN_IDLE_EXPIRY_CASE;
+};
 
 type Plan = { delaysMinutes: Array<number>; maxAttempts: number; windowMinutes: number };
+type StreakModel = { startedAt: number; attempts: number };
 
-function expectedOutcomes(
-  plan: Plan,
-  times: ReadonlyArray<number>,
-  resets: ReadonlyArray<boolean>,
-) {
-  const out: Array<{ gaveUp: boolean; attempt: number; resetsAt: number }> = [];
-  let attempts = 0;
-  let first = 0;
-
-  for (const [index, now] of times.entries()) {
-    attempts = resets[index] === true ? 0 : attempts;
-    const attempt = attempts + 1;
-    first = attempts === 0 ? now : first;
-    const delays = plan.delaysMinutes;
-    const resetsAt = now + (delays[Math.min(attempt, delays.length) - 1] ?? 0) * MINUTE;
-    const gaveUp = attempt > plan.maxAttempts || resetsAt > first + plan.windowMinutes * MINUTE;
-    out.push({ gaveUp, attempt, resetsAt });
-    attempts = gaveUp ? 0 : attempt;
-  }
-
-  return out;
+function expectedOutcome(plan: Plan, now: number, streak?: StreakModel) {
+  const startedAt = streak?.startedAt ?? now;
+  const attempt = (streak?.attempts ?? 0) + 1;
+  const delay = plan.delaysMinutes.at(attempt - 1) ?? plan.delaysMinutes.at(-1);
+  assert.ok(delay !== undefined);
+  const resetsAt = now + delay * MINUTE;
+  const expiresAt = startedAt + plan.windowMinutes * MINUTE;
+  const attemptCap = attempt > plan.maxAttempts;
+  const windowCap = resetsAt > expiresAt;
+  return {
+    startedAt,
+    attempt,
+    resetsAt,
+    expiresAt,
+    attemptCap,
+    windowCap,
+    gaveUp: attemptCap || windowCap,
+  };
 }
 
 function setup(transient: Plan, mode: Mode) {
@@ -78,7 +96,8 @@ function failOnce(pi: ReturnType<typeof setup>, at: number, error: string): stri
   const before = pi.notifications.length;
   pi.startRun();
 
-  const result = pi.settle("error", [userEntry("u"), assistantEntry("a", "error", error)]);
+  const result = settleError(pi, error);
+  assert.deepEqual(result, result === undefined ? undefined : omitted("a"));
 
   assert.equal(pi.notifications.length, before + 1);
   const message = pi.notifications[before]?.message ?? "";
@@ -108,61 +127,200 @@ function assertNeverSchedules(plan: Plan, mode: Mode, steps: ReadonlyArray<Step>
   assert.deepEqual(pi.appended, []);
 }
 
-function assertSchedule(plan: Plan, mode: Mode, steps: ReadonlyArray<Step>): void {
-  const times: Array<number> = [];
-  let at = 0;
+function omitted(id: string) {
+  return { entries: [{ type: "context_edit", targetId: id, replacement: null }] };
+}
 
-  for (const { jump } of steps) {
-    at += jump * MINUTE;
-    times.push(at);
+function settleError(pi: Host, error: string = TRANSIENT_MESSAGES[0]) {
+  return pi.settle("error", [userEntry("u"), assistantEntry("a", "error", error)]);
+}
+
+const scheduleLabels = [
+  ...MODES,
+  "repeat-last-custom",
+  "attempt-only-cap",
+  "window-only-cap",
+  "equal-window",
+  "fractional-before-due",
+  "expiry-equality",
+  "success-reset-after-retry",
+  "rpc-reset-after-retry",
+  "extension-keeps-after-retry",
+] as const;
+type ScheduleHit = Hit<(typeof scheduleLabels)[number]>;
+type Host = ReturnType<typeof setup>;
+type Due = ReturnType<typeof expectedOutcome>;
+
+const resetEvents = {
+  none: () => undefined,
+  extension: (pi: Host) => pi.input("extension"),
+  completed: (pi: Host) => {
+    pi.startRun();
+    assert.equal(pi.settle("completed", []), undefined);
+  },
+  rpc: (pi: Host) => pi.input("rpc"),
+  interactive: (pi: Host) => pi.input("interactive"),
+  tree: (pi: Host) => {
+    pi.navigateTree();
+  },
+  shutdown: (pi: Host) => {
+    pi.shutdown();
+  },
+};
+
+function markSchedule(hit: ScheduleHit, plan: Plan, want: Due): void {
+  if (want.attemptCap && !want.windowCap) {
+    hit("attempt-only-cap");
+  }
+  if (want.windowCap && !want.attemptCap) {
+    hit("window-only-cap");
+  }
+  if (want.gaveUp) {
+    return;
+  }
+  if (want.attempt > plan.delaysMinutes.length) {
+    hit("repeat-last-custom");
+  }
+  if (want.resetsAt === want.expiresAt) {
+    hit("equal-window");
+  }
+}
+
+function markReset(hit: ScheduleHit, streak: StreakModel | undefined, event: Step["event"]): void {
+  if (streak === undefined) {
+    return;
+  }
+  if (event === "completed") {
+    hit("success-reset-after-retry");
+  }
+  if (event === "rpc") {
+    hit("rpc-reset-after-retry");
+  }
+  if (event === "extension") {
+    hit("extension-keeps-after-retry");
+  }
+}
+
+function assertScheduleNotice(message: string, want: Due): void {
+  const { attempt, gaveUp, resetsAt } = want;
+  assert.equal(
+    message,
+    gaveUp
+      ? `Provider error persists after ${attempt - 1} automatic retries. Send a message to continue.`
+      : `Provider error. Pi will retry at t+${resetsAt / MINUTE}m (attempt ${attempt}); \`/retry off\` cancels.`,
+  );
+}
+
+function checkSubmission(
+  pi: Host,
+  want: Pick<Due, "resetsAt" | "expiresAt" | "attempt">,
+  tick: Step["tick"],
+  hit?: ScheduleHit,
+): number {
+  const { resetsAt, expiresAt, attempt } = want;
+  const before = pi.sent.length;
+  pi.advanceTo(resetsAt - 1);
+  assert.equal(pi.sent.length, before, "no retry before the modeled due time");
+  assert.equal(pi.timerCount(), 1);
+
+  if (tick.startsWith("busy")) {
+    pi.setIdle(false);
+    pi.advanceTo(resetsAt);
+    assert.equal(pi.sent.length, before, "no retry during a busy tick");
+    pi.setIdle(true);
   }
 
-  const pi = setup(plan, mode);
-
-  const expected = expectedOutcomes(
-    plan,
-    times,
-    steps.map(({ event }) => event !== "none"),
+  const launchAt = tick === "due" ? resetsAt : expiresAt + Number(tick.endsWith("past-expiry"));
+  pi.advanceTo(launchAt);
+  const inWindow = launchAt <= expiresAt;
+  assert.deepEqual(
+    pi.sent.slice(before),
+    inWindow
+      ? [
+          {
+            message: {
+              customType: RETRY_TYPE,
+              display: true,
+              content: `Retried after a transient provider error (attempt ${attempt})`,
+            },
+            options: { triggerTurn: true },
+          },
+        ]
+      : [],
+    "exact retry submission within the configured window",
   );
+  assert.equal(pi.timerCount(), 0, "no timer after submission or expiry");
+  if (launchAt === expiresAt) {
+    hit?.("expiry-equality");
+  }
+  return launchAt;
+}
 
-  for (const [index, when] of times.entries()) {
-    const event = steps[index]?.event;
-
-    if (event === "tree") {
-      pi.navigateTree();
-    }
-
+function assertSchedule(
+  plan: Plan,
+  mode: Mode,
+  steps: ReadonlyArray<Step>,
+  hit: ScheduleHit,
+): void {
+  let pi = setup(plan, mode);
+  let now = 0;
+  let streak: StreakModel | undefined;
+  for (const { jump, event, error, tick } of steps) {
+    resetEvents[event](pi);
     if (event === "shutdown") {
-      pi.shutdown();
+      pi = setup(plan, mode);
     }
-
-    const message = failOnce(pi, when, steps[index]?.error ?? "");
-    const want = expected[index];
-    assert.ok(want);
-
-    if (want.gaveUp) {
-      assert.equal(
-        message,
-        `Provider error persists after ${want.attempt - 1} automatic retries. Send a message to continue.`,
-      );
-    } else {
-      assert.equal(
-        message,
-        `Provider error. Pi will retry at t+${want.resetsAt / MINUTE}m (attempt ${want.attempt}); \`/retry off\` cancels.`,
-      );
-      assert.ok(want.attempt <= plan.maxAttempts);
+    markReset(hit, streak, event);
+    if (event !== "none" && event !== "extension") {
+      streak = undefined;
+    }
+    now += jump * MINUTE;
+    const want = expectedOutcome(plan, now, streak);
+    assertScheduleNotice(failOnce(pi, now, error), want);
+    assert.equal(pi.timerCount(), Number(!want.gaveUp), "timer armed only for a qualifying retry");
+    markSchedule(hit, plan, want);
+    streak = want.gaveUp ? undefined : { startedAt: want.startedAt, attempts: want.attempt };
+    if (!want.gaveUp) {
+      if ((want.resetsAt - now) % MINUTE !== 0) {
+        hit("fractional-before-due");
+      }
+      now = checkSubmission(pi, want, tick, hit);
     }
   }
 }
 
-function drawPlan(tc: TestCase): Plan {
-  return {
-    delaysMinutes: tc.draw(
-      arrays(integers({ minValue: 1, maxValue: 30 }), { minSize: 1, maxSize: 6 }),
-    ),
-    maxAttempts: tc.draw(integers({ minValue: 1, maxValue: 12 })),
-    windowMinutes: tc.draw(integers({ minValue: 1, maxValue: 240 })),
+const fractional = integers({ minValue: 1, maxValue: 240 }).map((eighths) => eighths / 8);
+const profiles = ["attempt-cap", "window-cap", "exact-window", "general"] as const;
+
+function drawPlan(tc: TestCase, profile: (typeof profiles)[number]): Plan {
+  const delay = tc.draw(fractional);
+  const plans = {
+    "attempt-cap": () => ({ delaysMinutes: [delay], maxAttempts: 2, windowMinutes: delay * 4 }),
+    "window-cap": () => ({ delaysMinutes: [delay], maxAttempts: 5, windowMinutes: delay * 1.5 }),
+    "exact-window": () => ({ delaysMinutes: [delay], maxAttempts: 5, windowMinutes: delay }),
+    general: () => ({
+      delaysMinutes: tc.draw(arrays(fractional, { minSize: 1, maxSize: 6 })),
+      maxAttempts: tc.draw(integers({ minValue: 1, maxValue: 12 })),
+      windowMinutes: tc.draw(integers({ minValue: 1, maxValue: 240 })),
+    }),
   };
+  return plans[profile]();
+}
+
+function drawSteps(tc: TestCase, profile: (typeof profiles)[number]): Array<Step> {
+  const steps = tc.draw(
+    arrays(
+      record({
+        jump: integers({ minValue: 0, maxValue: 20 }),
+        event: sampledFrom(EVENTS),
+        error: sampledFrom(TRANSIENT_MESSAGES),
+        tick: sampledFrom(TICKS_EXCLUDING_BUSY_ACROSS_EXPIRY),
+      }),
+      { minSize: 1, maxSize: 15 },
+    ),
+  );
+  const opening = { jump: 0, event: "none", error: TRANSIENT_MESSAGES[0], tick: "due" } as const;
+  return profile === "general" ? steps : [opening, opening, opening, ...steps];
 }
 
 type SettingsLeaf = number | string | boolean | null | Array<number>;
@@ -271,49 +429,259 @@ function wrap<Fields extends RetrySettingsInput | TestFields | { transient: Test
   return copy;
 }
 
-function assertModeOutcome(plan: Plan, mode: Mode, steps: ReadonlyArray<Step>): void {
-  const check = SCHEDULING_MODES.has(mode) ? assertSchedule : assertNeverSchedules;
-  check(plan, mode, steps);
+const documentedDefaults: TransientSettings = {
+  enabled: true,
+  delaysMinutes: [1, 2, 5, 10, 15],
+  maxAttempts: 8,
+  windowMinutes: 120,
+};
+
+const readerLabels = [
+  "legacy-only",
+  "valid-current-vs-valid-legacy",
+  "bad-current-vs-valid-legacy",
+  "positive-fraction",
+] as const;
+
+function drawPartialSettings(tc: TestCase) {
+  return tc.draw(
+    record({
+      enabled: oneOf(booleans(), just(null), just(undefined)),
+      delaysMinutes: oneOf(
+        arrays(fractional, { minSize: 1, maxSize: 4 }),
+        just(null),
+        just(undefined),
+      ),
+      maxAttempts: oneOf(integers({ minValue: 1, maxValue: 7 }), just(undefined)),
+      windowMinutes: oneOf(fractional, just(null), just(undefined)),
+    }),
+  );
 }
 
-function assertEveryModeGenerated(seen: ReadonlySet<Mode>): void {
-  if ((settings.testCases ?? 0) < 50) {
-    return;
-  }
+const invalidValues = {
+  enabled: "false",
+  delaysMinutes: [1, 0],
+  maxAttempts: 0.5,
+  windowMinutes: -1,
+};
 
-  assert.deepEqual([...seen].toSorted(), [...MODES].toSorted(), "every mode is generated");
+function checkSettingsPrecedence(tc: TestCase, hit: Hit<(typeof readerLabels)[number]>): void {
+  const current = drawPartialSettings(tc);
+  const legacy = drawPartialSettings(tc);
+  const field = tc.draw(sampledFrom(fieldNames));
+  const autoResume = { transient: { ...legacy, maxAttempts: 15 } };
+  const legacyExpected = { ...mergeSettings(legacy), maxAttempts: 15 };
+  tc.note(JSON.stringify({ current, autoResume, invalidField: field }));
+  const absent = tc.draw(sampledFrom([{}, { piRetry: undefined }, { piRetry: null }]));
+  assert.deepEqual(readTransientSettings({ ...absent, autoResume }), legacyExpected);
+  hit("legacy-only");
+  assert.deepEqual(
+    readTransientSettings({ piRetry: { transient: current }, autoResume }),
+    mergeSettings(current),
+  );
+  hit("valid-current-vs-valid-legacy");
+  assert.equal(
+    readTransientSettings({
+      piRetry: { transient: { ...current, [field]: invalidValues[field] } },
+      autoResume,
+    }),
+    undefined,
+  );
+  hit("bad-current-vs-valid-legacy");
+  if (current.delaysMinutes?.some((delay) => !Number.isInteger(delay)) === true) {
+    hit("positive-fraction");
+  }
+}
+
+function mergeSettings(partial: ReturnType<typeof drawPartialSettings>): TransientSettings {
+  return {
+    ...documentedDefaults,
+    ...Object.fromEntries(
+      Object.entries(partial).filter(([, value]) => value !== null && value !== undefined),
+    ),
+  };
+}
+
+const classifications = [
+  { label: "unavailable", error: "503 Service Unavailable", retry: true },
+  { label: "oauth-transport", error: "OAuth refresh failed for openai: fetch failed", retry: true },
+  { label: "quota-with-throttle", error: '429 {"code":"insufficient_quota"}', retry: false },
+  { label: "overflow-with-transport", error: "prompt is too long: fetch failed", retry: false },
+  { label: "auth-rejection", error: "401 Unauthorized: invalid x-api-key", retry: false },
+  {
+    label: "invalid-request",
+    error: "400 invalid_request_error: messages: field required",
+    retry: false,
+  },
+  { label: "budget", error: "Claude reached its budget limit and stopped.", retry: false },
+  { label: "cancellation", error: "Request was cancelled by the user.", retry: false },
+  { label: "sdk-exact", error: TRANSIENT_MESSAGES[5], retry: true },
+  { label: "sdk-exact", error: TRANSIENT_MESSAGES[6], retry: true },
+  { label: "sdk-near-miss", error: TRANSIENT_MESSAGES[5], retry: false },
+  { label: "sdk-near-miss", error: TRANSIENT_MESSAGES[6], retry: false },
+] as const;
+
+function checkClassification(
+  tc: TestCase,
+  hit: Hit<(typeof classifications)[number]["label"]>,
+): void {
+  const { label, error, retry } = tc.draw(sampledFrom(classifications));
+  const mode = tc.draw(sampledFrom(["tui", "rpc"] as const));
+  const provider = tc.draw(sampledFrom(["claude", "claude-sdk", "openai", "cerebras"]));
+  const suffix = tc.draw(sampledFrom([" (request id abc)", " [request xyz]", ": no details"]));
+  const prefix = tc.draw(sampledFrom(["", "Provider response: ", "Upstream: "]));
+  const sdkForms: Partial<Record<typeof label, string>> = {
+    "sdk-exact": error,
+    "sdk-near-miss": `${error}${suffix}`,
+  };
+  const errorText = sdkForms[label] ?? `${prefix}${error}${suffix}`;
+  const prior = tc.draw(booleans()) ? [assistantEntry("old", "error", "Connection error.")] : [];
+  tc.note(JSON.stringify({ label, mode, provider, errorText }));
+  const pi = fakePi(mode);
+  registerRetry(pi.pi, pi.deps);
+  pi.startRun();
+  assert.deepEqual(
+    pi.settle("error", [
+      ...prior,
+      userEntry("u"),
+      assistantEntry("a", "error", errorText, provider),
+    ]),
+    retry ? omitted("a") : undefined,
+  );
+  assert.equal(pi.timerCount(), Number(retry));
+  assert.equal(pi.notifications.length, Number(retry));
+  pi.shutdown();
+  hit(label);
+}
+
+const substitutionLabels = [
+  "invalid-after-valid",
+  "second-invalid-no-warning",
+  "disabled-transient-valid-usage",
+] as const;
+
+function settingsFailure(pi: Host, transient: unknown, delay: number, attempt: number): void {
+  pi.setSettings({ piRetry: { transient } });
+  pi.input("extension");
+  pi.startRun();
+  assert.deepEqual(settleError(pi), omitted("a"));
+  const due = pi.deps.now() + delay * MINUTE;
+  checkSubmission(pi, { resetsAt: due, expiresAt: due, attempt }, "due");
+}
+
+function checkSettingsWarnings(pi: Host): void {
+  assert.deepEqual(
+    pi.notifications.filter(({ message }) => message.startsWith("Invalid piRetry")),
+    [
+      {
+        message: "Invalid piRetry.transient settings; using the defaults.",
+        level: "warning",
+      },
+    ],
+  );
+}
+
+function withUsageNotice(pi: Host, delay: number) {
+  pi.startRun();
+  pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: pi.deps.now() + delay });
+  return settleError(pi);
+}
+
+async function checkSubstitution(
+  tc: TestCase,
+  hit: Hit<(typeof substitutionLabels)[number]>,
+): Promise<void> {
+  const delay = tc.draw(fractional) + 3;
+  const badFields = tc.draw(arrays(sampledFrom(fieldNames), { minSize: 2, maxSize: 2 }));
+  const pi = setup({ delaysMinutes: [delay], windowMinutes: 120, maxAttempts: 12 }, "rpc");
+  tc.note(JSON.stringify({ delay, badFields }));
+  settingsFailure(pi, { delaysMinutes: [delay] }, delay, 1);
+  for (const [index, field] of badFields.entries()) {
+    const invalid = {
+      delaysMinutes: [delay],
+      maxAttempts: 1,
+      windowMinutes: 0.125,
+      enabled: false,
+      [field]: invalidValues[field],
+    };
+    settingsFailure(pi, invalid, index === 0 ? 2 : 5, index + 2);
+    checkSettingsWarnings(pi);
+    hit(index === 0 ? "invalid-after-valid" : "second-invalid-no-warning");
+  }
+  settingsFailure(pi, { delaysMinutes: [delay + 1] }, delay + 1, 4);
+  pi.setSettings({ piRetry: { transient: { enabled: false } } });
+  pi.startRun();
+  assert.equal(settleError(pi), undefined);
+  assert.equal(pi.timerCount(), 0);
+  assert.deepEqual(withUsageNotice(pi, delay * MINUTE), omitted("a"));
+  hit("disabled-transient-valid-usage");
+  assert.equal(pi.timerCount(), 1);
+  await pi.command("off");
+  assert.equal(withUsageNotice(pi, delay * MINUTE), undefined);
+  assert.equal(pi.timerCount(), 0);
+}
+
+function checkScheduleTrace(tc: TestCase, hit: ScheduleHit): void {
+  const profile = tc.draw(sampledFrom(profiles));
+  const plan = drawPlan(tc, profile);
+  const mode = tc.draw(sampledFrom(MODES));
+  const steps = drawSteps(tc, profile);
+  tc.note(JSON.stringify({ mode, plan, steps }));
+  if (SCHEDULING_MODES.has(mode)) {
+    assertSchedule(plan, mode, steps, hit);
+  } else {
+    assertNeverSchedules(plan, mode, steps);
+  }
+  hit(mode);
 }
 
 describe("transient backoff properties", () => {
-  test("schedule matches the independent model in every mode", () => {
-    const seenModes = new Set<Mode>();
-
-    new Hegel((tc) => {
-      const plan = drawPlan(tc);
-      const mode = tc.draw(sampledFrom(MODES));
-      seenModes.add(mode);
-
-      const steps = tc.draw(
-        arrays(
-          record({
-            jump: integers({ minValue: 0, maxValue: 20 }),
-            event: sampledFrom(["none", "none", "none", "tree", "shutdown"] as const),
-            error: sampledFrom(TRANSIENT_MESSAGES),
-          }),
-          { minSize: 1, maxSize: 15 },
-        ),
-      );
-
-      assertModeOutcome(plan, mode, steps);
-    })
-      .settings(settings)
-      .runSync();
-
-    assertEveryModeGenerated(seenModes);
+  test("schedule matches the independent model in every mode", async () => {
+    await reachRun(settings, scheduleLabels, checkScheduleTrace);
   });
 
-  test("reader never throws, only returns valid settings, ignores prototype keys", () => {
-    new Hegel((tc) => {
+  test.fails("RT04 does not submit at the first idle check after the window", () => {
+    assertSchedule(
+      { delaysMinutes: [0.125], maxAttempts: 2, windowMinutes: 0.5 },
+      "tui",
+      [
+        {
+          jump: 0,
+          event: "none",
+          error: TRANSIENT_MESSAGES[0],
+          tick: KNOWN_IDLE_EXPIRY_CASE,
+        },
+      ],
+      () => undefined,
+    );
+  });
+
+  test.fails("RT03 a finite delay and window cannot crash retry scheduling", () => {
+    const delay = 1e12;
+    const pi = fakePi("tui", {
+      piRetry: { transient: { delaysMinutes: [delay], windowMinutes: delay } },
+    });
+    const clockTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+    registerRetry(pi.pi, { ...pi.deps, formatTime: (at) => clockTime.format(at) });
+    pi.startRun();
+    assert.doesNotThrow(() => settleError(pi));
+    pi.shutdown();
+  });
+
+  test("RT01 classifies labeled terminal provider failures", async () => {
+    await reachRun(
+      propertySettings(100),
+      classifications.map(({ label }) => label),
+      checkClassification,
+    );
+  });
+
+  test("RT14 substitutes whole defaults and rereads settings without disabling usage retries", async () => {
+    await reachRun(propertySettings(65), substitutionLabels, checkSubstitution);
+  });
+
+  test("reader never throws, only returns valid settings, ignores prototype keys", async () => {
+    await reachRun(settings, readerLabels, (tc, hit) => {
       const fields = drawFields(tc);
       const settingsCase = tc.draw(integers({ minValue: 0, maxValue: 2 }));
 
@@ -324,8 +692,7 @@ describe("transient backoff properties", () => {
       );
 
       assertReader(settingsCase, fields, junk);
-    })
-      .settings(settings)
-      .runSync();
+      checkSettingsPrecedence(tc, hit);
+    });
   });
 });
