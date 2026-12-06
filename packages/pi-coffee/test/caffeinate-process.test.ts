@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +6,8 @@ import { assert, describe, expect, test, vi } from "vitest";
 import { caffeinateSpawner } from "../caffeinate-process";
 import type { CaffeinateNotice, CaffeinateProcess } from "../coffee-lifecycle";
 import coffee from "../index";
+import { commandLine, fromRepo, onAC, waitForHold, waitForRelease, withHost } from "./darwin-host";
+import type { Host } from "./darwin-host";
 import { fakePi } from "./fake-pi";
 
 const KILL_GRACE_MS = 50;
@@ -19,10 +20,6 @@ async function ended(child: CaffeinateProcess): Promise<CaffeinateNotice> {
   return new Promise((resolve) => {
     child.onNotice(resolve);
   });
-}
-
-function caffeinateIsRunning(): boolean {
-  return spawnSync("pgrep", ["-f", `caffeinate -i -s -w ${process.pid}`]).status === 0;
 }
 
 describe("caffeinate process adapter", () => {
@@ -103,26 +100,6 @@ describe("caffeinate process adapter", () => {
 });
 
 describe("coffee entry point", () => {
-  test.runIf(process.platform === "darwin")(
-    "holds a real caffeinate assertion while the agent works",
-    async () => {
-      const pi = fakePi();
-      coffee(pi.pi);
-
-      await pi.emit("agent_start");
-      await vi.waitFor(() => {
-        expect(caffeinateIsRunning()).toBe(true);
-      }, POLL_UNTIL_TRUE_WITH_LOADED_MACHINE_HANG_GUARD);
-
-      await pi.emit("agent_settled");
-      await vi.waitFor(() => {
-        expect(caffeinateIsRunning()).toBe(false);
-      }, POLL_UNTIL_TRUE_WITH_LOADED_MACHINE_HANG_GUARD);
-      expect(pi.notifications).toStrictEqual([]);
-    },
-    OBSERVE_TEST_TIMEOUT_MS,
-  );
-
   test.runIf(process.platform !== "darwin")("registers only /coffee outside macOS", () => {
     const pi = fakePi();
     coffee(pi.pi);
@@ -131,3 +108,70 @@ describe("coffee entry point", () => {
     expect(pi.registeredCommands()).toStrictEqual(["coffee"]);
   });
 });
+
+const HOST = [
+  fromRepo("node_modules/.bin/jiti"),
+  fromRepo("packages/pi-coffee/test/fixtures/coffee-host.ts"),
+];
+
+async function event(host: Host, type: string) {
+  const index = host.rows.length;
+  host.send(type);
+  return host.wait((row) => row.type === type && host.rows.indexOf(row) === index, type);
+}
+
+async function acquire(host: Host): Promise<number> {
+  await event(host, "agent_start");
+  const pid = host.pids().at(-1);
+  assert(pid !== undefined && host.child.pid !== undefined);
+  await waitForHold(pid);
+  return pid;
+}
+
+async function checkAssertions(pid: number, hostPid: number | undefined): Promise<void> {
+  const held = await waitForHold(pid);
+  expect(held.join("\n")).not.toMatch(/DisplaySleep|UserIsActive/u);
+  const required = onAC() ? / PreventSystemSleep /u : / PreventUserIdleSystemSleep /u;
+  expect(held.join("\n")).toMatch(required);
+  expect(commandLine(pid)).toBe(`/usr/bin/caffeinate -i -s -w ${String(hostPid)}`);
+}
+
+describe.skipIf(process.platform !== "darwin")(
+  "Coffee ownership (requires macOS power assertions)",
+  () => {
+    test("CF07 holds real sleep assertions and releases on settle, shutdown, and off", async () => {
+      await withHost(HOST, {}, async (host) => {
+        const phases = [
+          { release: "agent_settled", after: [] },
+          { release: "off", after: ["agent_settled", "on"] },
+          { release: "session_shutdown", after: [] },
+        ];
+        for (const [index, { release, after }] of phases.entries()) {
+          const pid = await acquire(host);
+          expect(host.pids()).toHaveLength(index + 1);
+          await checkAssertions(pid, host.child.pid);
+          await event(host, release);
+          await waitForRelease(pid);
+          expect(host.child.exitCode).toBeNull();
+          expect(host.child.signalCode).toBeNull();
+          for (const next of after) {
+            await event(host, next);
+          }
+        }
+        expect(host.rows.at(-1)?.notes).toStrictEqual([
+          { message: "Coffee is off for this session.", level: "info" },
+          { message: "Coffee is on for this session.", level: "info" },
+        ]);
+      });
+    }, 23_000);
+
+    test("CF08 the watched host dies by SIGKILL and the real assertion disappears", async () => {
+      await withHost(HOST, {}, async (host) => {
+        const pid = await acquire(host);
+        expect(host.pids()).toStrictEqual([pid]);
+        await expect(host.kill()).resolves.toBe("SIGKILL");
+        await waitForRelease(pid);
+      });
+    }, 8000);
+  },
+);

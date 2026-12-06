@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { env } from "node:process";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import type { AssistantMessage, ToolCall } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentTools } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ToolCall, TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
 
@@ -34,6 +34,16 @@ function stepCalls(index: number): ReadonlyArray<ToolCall> {
   }));
 }
 
+function recordSnapshot(context: TranscriptContext): void {
+  const snapshot = env.PI_FEEDBACK_SNAPSHOT;
+  if (snapshot !== undefined && snapshot !== "") {
+    appendFileSync(
+      snapshot,
+      `${JSON.stringify({ messages: context.messages, tools: getCurrentTools(context.messages).map(({ name }) => name) })}\n`,
+    );
+  }
+}
+
 export default function scriptedModel(pi: ExtensionAPI): void {
   pi.registerProvider("feedback-e2e", {
     name: "Offline scripted model",
@@ -52,6 +62,7 @@ export default function scriptedModel(pi: ExtensionAPI): void {
       },
     ],
     streamSimple: (model, context) => {
+      recordSnapshot(context);
       const stream = createAssistantMessageEventStream();
       const index = context.messages.filter(({ role }) => role === "assistant").length;
       const toolCalls = stepCalls(index);

@@ -293,6 +293,39 @@ def common_prefix(a, b):
     return i
 
 
+def note_matches(scenario, turn, note):
+    if scenario == 'toggle-back' and turn == 5:
+        return note.splitlines()[-1] == "The system prompt's skills and project instructions apply as listed."
+    if scenario == 'instruction-off':
+        return any(line.startswith('Disabled instructions (disregard): ') and line.endswith('/agent/AGENTS.md')
+                   for line in note.splitlines())
+    disabled = ['code-review, research'] if scenario == 'toggle-twice' and turn == 4 else ['research']
+    if not any(line.removeprefix(prefix) in disabled
+               for prefix in DISABLED_SKILL_PREFIXES for line in note.splitlines() if line.startswith(prefix)):
+        return False
+    return scenario == 'toggle-twice' or 'Enabled skills:\n' in note and '<name>proj-deploy</name>' in note
+
+
+def frozen_checks(scenario, prompts, requests):
+    checks = []
+    planned_turns = PLANS[scenario]
+    for i, (previous, current) in enumerate(zip(requests, requests[1:]), 1):
+        old, new = previous['messages'], current['messages']
+        mid = bool((current.get('compat') or {}).get('supportsMidConvoSystemMessages'))
+        prefix = render(new, mid).startswith(render(old, mid) + '\n</>\n')
+        checks.append({'name': f'frozen request {i + 1}: exact previous rendered prefix', 'passed': prefix})
+        tail = new[len(old):]
+        needs_note = i in planned_turns
+        expected_roles = ['assistant', 'user'] + (['user'] if needs_note else [])
+        order = [m['role'] for m in tail] == expected_roles
+        user_turn = order and any_text(tail[1].get('content', '')) == prompts[i]
+        added = notes(tail)
+        note = len(added) == int(needs_note) and (not needs_note or note_matches(scenario, i + 1, added[0]))
+        checks.append({'name': f'frozen request {i + 1}: new user turn then expected note only',
+                       'passed': user_turn and note})
+    return checks
+
+
 def analyse_run(run_dir, steady_min, strict=False):
     recorded = [json.loads(x) for x in (run_dir / 'requests.jsonl').read_text().splitlines() if x]
     meta = json.loads((run_dir / 'run.json').read_text())
@@ -325,6 +358,8 @@ def analyse_run(run_dir, steady_min, strict=False):
     if strict:
         checks.append({'name': 'strict: no system patch after request 1',
                        'passed': all(r['systemPatchMessages'] == 0 for r in rows + child_rows)})
+        if meta['scenario'] in ('toggle-mid', 'toggle-back', 'toggle-twice', 'instruction-off'):
+            checks.extend(frozen_checks(meta['scenario'], meta['prompts'], lines))
     outcomes = []
     if meta['scenario'] in EXPECTED_CALLS:
         outcomes = tool_outcomes(children if meta['scenario'] == 'subagent' else lines)

@@ -1,13 +1,16 @@
 import type { TestCase } from "@hegeldev/hegel";
 import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
+import type { DialogContext } from "../onboarding/dialog.js";
 import { actionForm } from "../onboarding/menu/forms.js";
 import type { Progress } from "../onboarding/menu/forms.js";
 import { MenuModel } from "../onboarding/menu/model.js";
 import type { Screen } from "../onboarding/menu/model.js";
 import { peersMenu } from "../onboarding/menu/root.js";
-import type { RootState } from "../onboarding/menu/root.js";
+import type { ActionKind, RootState } from "../onboarding/menu/root.js";
+import { driveRpc } from "../onboarding/menu/rpc.js";
 import { setupForm } from "../onboarding/menu/setup-form.js";
 import type { SetupFormOptions } from "../onboarding/menu/setup-form.js";
 import { defaultChoices } from "../onboarding/plan.js";
@@ -267,5 +270,184 @@ describe("peers menu model properties", () => {
       expect(unconsented(events)).toStrictEqual([]);
       expect(events.length * Number(blocked)).toBe(0);
     });
+  });
+});
+
+const actions = {
+  reset: { row: "Turn off peers", consent: "Disable" },
+  reconnect: { row: "Reconnect", consent: "Reconnect" },
+} as const;
+type MenuAction = keyof typeof actions;
+type Reply = DialogContext["ui"]["select"];
+
+function rpc(reply: Reply, signal?: AbortSignal): DialogContext {
+  return {
+    mode: "rpc",
+    hasUI: true,
+    signal,
+    ui: { select: reply, input: async () => undefined, notify: () => undefined },
+  };
+}
+
+function consentMenu() {
+  const events: Array<string> = [];
+  const release = Promise.withResolvers<undefined>();
+  let running: { kind: ActionKind; done: Promise<void> } | undefined;
+  const work = (kind: MenuAction) => async () => {
+    events.push(`start:${kind}`);
+    await release.promise;
+    return { ok: true, headline: "Saved", facts: [] };
+  };
+  const busy = () => running !== undefined;
+  const open = (kind: MenuAction) =>
+    peersMenu(
+      {
+        state: () => ({
+          status: { value: "Connected", lines: [] },
+          doctor: [],
+          setup: {
+            value: "Manage",
+            description: "Saved setup",
+            configured: true,
+            cancelled: () => NO_CHANGES,
+          },
+          resettable: true,
+          busy: busy(),
+        }),
+        reset: work("reset"),
+        reconnect: work("reconnect"),
+        started: (startedKind, done) => {
+          running = { kind: startedKind, done };
+        },
+        finished: (_outcome, hidden, finishedKind) => {
+          events.push(`finish:${finishedKind}:${String(hidden)}`);
+          running = undefined;
+        },
+        guard: { canAct: () => !busy(), busy: "Another action is running" },
+      },
+      { consented: (action) => events.push(`consent:${action}`) },
+      kind === "reset" ? kind : undefined,
+    );
+  const finish = () => {
+    release.resolve(undefined);
+  };
+  return { open, events, busy, release: finish, running: () => running };
+}
+
+type ConsentMenu = ReturnType<typeof consentMenu>;
+const noAnswer = ["cancelled", "invalid answer", "unanswered", "aborted"] as const;
+
+async function refuseReply(menu: ConsentMenu, kind: MenuAction, reason: (typeof noAnswer)[number]) {
+  const controller = new AbortController();
+  const row = actions[kind].row;
+  const replies = {
+    cancelled: async () => undefined,
+    "invalid answer": async () => `${row} `,
+    unanswered: async (timeout: number | undefined) => {
+      expect(timeout).toBe(120_000);
+      return new Promise<undefined>((resolve) => {
+        setTimeout(resolve, timeout);
+      });
+    },
+    aborted: async () => {
+      controller.abort();
+      return row;
+    },
+  };
+  const command = driveRpc(
+    menu.open(kind),
+    rpc(async (_title, options, settings) => {
+      return options.includes(row) ? replies[reason](settings?.timeout) : undefined;
+    }, controller.signal),
+  );
+  if (reason === "unanswered") {
+    await vi.advanceTimersByTimeAsync(120_000);
+  }
+  await command;
+  expect(menu.events).toStrictEqual([]);
+  expect(menu.busy()).toBe(false);
+}
+
+function holdReply(menu: ConsentMenu, kind: MenuAction) {
+  const answer = Promise.withResolvers<string>();
+  const shown = Promise.withResolvers<undefined>();
+  const row = actions[kind].row;
+  let offered = false;
+  const command = driveRpc(
+    menu.open(kind),
+    rpc(async (_title, options) => {
+      if (offered || !options.includes(row)) {
+        return undefined;
+      }
+      offered = true;
+      shown.resolve(undefined);
+      return answer.promise;
+    }),
+  );
+  const accept = () => {
+    answer.resolve(row);
+  };
+  return { shown: shown.promise, command, accept };
+}
+
+async function checkMenuOverlap(menu: ConsentMenu, winner: MenuAction, hidden: boolean) {
+  const stale = holdReply(menu, winner === "reset" ? "reconnect" : "reset");
+  await stale.shown;
+  expect(menu.events).toStrictEqual([]);
+  const current = menu.open(winner);
+  current.activate(winner === "reset" ? "disable" : "reconnect");
+  const expected = [`consent:${actions[winner].consent}`, `start:${winner}`];
+  expect(menu.events).toStrictEqual(expected);
+  const running = menu.running();
+  expect(running?.kind).toBe(winner);
+  stale.accept();
+  await stale.command;
+  expect(menu.events).toStrictEqual(expected);
+  if (hidden) {
+    current.back();
+  }
+  expect(menu.busy()).toBe(true);
+  menu.release();
+  await running?.done;
+  expect(menu.events).toStrictEqual([...expected, `finish:${winner}:${String(hidden)}`]);
+  expect(menu.busy()).toBe(false);
+  expect(current.closed).toBe(hidden);
+}
+
+const consentReach = [...noAnswer, "hidden", "visible", "reset", "reconnect"] as const;
+
+async function assertConsentTrace(
+  tc: TestCase,
+  hit: (label: (typeof consentReach)[number]) => void,
+) {
+  const reason = tc.draw(sampledFrom(noAnswer));
+  const winner = tc.draw(sampledFrom(["reset", "reconnect"] as const));
+  const hidden = tc.draw(booleans());
+  tc.note(`${winner}; ${reason}; hidden progress ${String(hidden)}`);
+  const menu = consentMenu();
+  try {
+    await refuseReply(menu, winner, reason);
+    hit(reason);
+    await checkMenuOverlap(menu, winner, hidden);
+    hit(winner);
+    hit(hidden ? "hidden" : "visible");
+  } finally {
+    menu.release();
+  }
+}
+
+describe("setup menu choices", () => {
+  test("a setup menu records only the accepted current choice while progress owns the action", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    vi.setSystemTime(0);
+    try {
+      await reachRun(propertySettings(80), consentReach, async (tc, hit) =>
+        assertConsentTrace(tc, hit),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

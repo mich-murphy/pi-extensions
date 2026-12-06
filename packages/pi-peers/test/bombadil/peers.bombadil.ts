@@ -2,13 +2,15 @@ import { always, eventually } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { CharSet } from "@antithesishq/bombadil/actions";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
-import type { State } from "@antithesishq/bombadil/terminal";
+import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
 import { typeFromSet } from "@antithesishq/bombadil/terminal/defaults/actions";
-import { screenRows } from "../../../../test-support/bombadil-screen.ts";
+import { screenRows, typedText } from "../../../../test-support/bombadil-screen.ts";
 
 export { noReplacementChars } from "@antithesishq/bombadil/terminal/defaults/properties";
 
 const TOKEN = /peer-msg-\d+/gu;
+const INBOX = /inbox admitted=(?<admitted>\d*) taken=(?<taken>\d*) phase=(?<phase>\w+)/u;
+const BURST = "12345678";
 const PROBE = /peers-probe taken=(?<taken>\d+) dup=(?<dup>\S+) final=(?<final>yes|no)/u;
 
 const view = extract((state: State) => {
@@ -39,12 +41,113 @@ const exitStatus = extract((state: State) => state.exitStatus);
 
 const connectedShown = (): boolean => view.current?.status?.trim() === "Runtime status: connected";
 
+function inbox(rows: ReadonlyArray<string>) {
+  const probe = rows.map((row) => INBOX.exec(row)?.groups).find(Boolean);
+
+  return {
+    admitted: probe?.admitted ?? "",
+    taken: probe?.taken ?? "",
+    phase: probe?.phase ?? "",
+    offline: rows.some((row) => row.includes("peers ✕ offline")),
+    reconnected: rows.some((row) => row.trimStart().startsWith("✓ Reconnected")),
+    connected: rows.some((row) => row.trim() === "Runtime status: connected"),
+  };
+}
+
+type Inbox = ReturnType<typeof inbox>;
+type GuideStep = {
+  ready: (shown: Inbox) => boolean;
+  action: ActionTemplate;
+  applied: (state: State) => boolean;
+};
+
+function text(value: string): ActionTemplate {
+  return { TypeText: { Regexp: value } };
+}
+
+function input(value: string, ready: GuideStep["ready"] = () => true): GuideStep {
+  return { ready, action: text(value), applied: (state) => typedText(state) === value };
+}
+
+const DIVIDER = /^─{10,}$/u;
+
+function editorRows(state: State): ReadonlyArray<string> {
+  const rows = screenRows(state);
+  const end = rows.findLastIndex((row) => DIVIDER.test(row));
+  const start = rows.slice(0, end).findLastIndex((row) => DIVIDER.test(row));
+
+  return rows.slice(start + 1, end);
+}
+
+function submit(command: string): GuideStep {
+  return {
+    ...input("\r"),
+    applied: (state) =>
+      typedText(state) === "\r" && !editorRows(state).some((row) => row.trim() === command),
+  };
+}
+
+const guide: ReadonlyArray<GuideStep> = [
+  input("/peers status", (shown) => shown.phase === "ready"),
+  submit("/peers status"),
+  input("hold inbox", (shown) => shown.connected),
+  input("\r"),
+  {
+    ready: (shown) => shown.admitted === BURST && shown.phase === "hold",
+    action: { Resize: { columns: [100, 125], rows: [35, 45] } },
+    applied: (state) => state.lastAction !== null && "Resize" in state.lastAction,
+  },
+  input("\u001B"),
+  input("/peers reconnect", (shown) => shown.offline && shown.phase === "aborted"),
+  submit("/peers reconnect"),
+  input("take inbox", (shown) => shown.reconnected),
+  input("\r"),
+  input("/peers status", (shown) => shown.phase === "drained"),
+  submit("/peers status"),
+];
+
+let step = 0;
+let completed = false;
+const burst = extract((state: State) => {
+  const shown = inbox(screenRows(state));
+
+  if (guide[step]?.applied(state) === true) {
+    step += 1;
+  }
+
+  completed ||= step === guide.length && shown.phase === "drained" && shown.connected;
+
+  return { shown, step, completed };
+});
+
+export const burstKeys = actions(() => {
+  const current = burst.current;
+  const next = guide[current?.step ?? 0];
+
+  return [
+    next !== undefined && current !== undefined && next.ready(current.shown)
+      ? next.action
+      : text("\u0015"),
+  ];
+}).when(() => !burst.current?.completed);
+
+export const burstDrainReached: Formula = eventually(() => burst.current?.completed).within(
+  65,
+  "seconds",
+);
+
+export const burstTakenInOrder: Formula = always(() => {
+  const current = burst.current;
+
+  return !current?.completed || current.shown.taken === current.shown.admitted;
+});
+
 export const peerKeys = weighted([
   [10, actions(() => [{ TypeText: { Regexp: String.raw`\x15/peers (status|reconnect)` } }])],
   [10, typeFromSet(CharSet.fromLiterals("\r"))],
   [2, typeFromSet(CharSet.fromLiterals("\u001B"))],
   [1, actions(() => [{ Resize: { columns: [80, 140], rows: [24, 50] } }])],
-]);
+]).when(() => burst.current?.completed);
 
 export const piKeepsRunning: Formula = always(() => exitStatus.current === null);
 

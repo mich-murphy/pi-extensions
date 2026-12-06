@@ -1,0 +1,446 @@
+import assert from "node:assert/strict";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
+import type { TestCase } from "@hegeldev/hegel";
+import { arrays, booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import type { Hit } from "../../../test-support/hegel-reach";
+import { propertySettings } from "../../../test-support/hegel-settings";
+import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
+import { LEGACY_RETRY_TYPE, MAX_WAIT_MS, RETRY_TYPE, registerRetry } from "../retry";
+import { assistantEntry, fakePi, userEntry } from "./fake-pi";
+
+const MINUTE = 60_000;
+const CONNECTION_ERROR = "Connection error.";
+const reasons = ["usage", "transient"] as const;
+type Reason = (typeof reasons)[number];
+type Host = ReturnType<typeof fakePi>;
+type Marker = Host["sent"][number];
+
+function host(mode: "tui" | "rpc", windowMinutes = 120) {
+  const pi = fakePi(mode, { piRetry: { transient: { delaysMinutes: [1], windowMinutes } } });
+  registerRetry(pi.pi, pi.deps);
+  return pi;
+}
+
+function fail(pi: Host, reason: Reason, due: number) {
+  pi.startRun();
+  if (reason === "usage") {
+    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: due });
+  }
+  return pi.settle("error", [assistantEntry("failed", "error", CONNECTION_ERROR)]);
+}
+
+function marker(reason: Reason, due: number, attempt: number): Marker {
+  const content =
+    reason === "usage"
+      ? `Retried after the usage limit reset at t+${String(due / MINUTE)}m`
+      : `Retried after a transient provider error (attempt ${String(attempt)})`;
+  return {
+    message: { customType: RETRY_TYPE, display: true, content },
+    options: { triggerTurn: true },
+  };
+}
+
+function checkWait(pi: Host, pending: boolean, sent: ReadonlyArray<Marker>): void {
+  assert.deepStrictEqual(pi.sent, sent, "exact retry submissions");
+  assert.equal(pi.timerCount(), Number(pending), "active retry timers");
+  assert.equal(pi.widgetText(RETRY_TYPE) !== undefined, pending, "wait widget visibility");
+}
+
+function lifecycle(pi: Host, start: number) {
+  const sent: Array<Marker> = [];
+  let now = start;
+  let attempt = 0;
+  let pending: { due: number; marker: Marker } | undefined;
+  pi.advanceTo(now);
+
+  return {
+    acquire(reason: Reason, delay: number) {
+      const due = now + delay;
+      if (reason === "transient") {
+        attempt++;
+      }
+      assert.ok(fail(pi, reason, due), "retry wait acquired");
+      pending = { due, marker: marker(reason, due, attempt) };
+      checkWait(pi, true, sent);
+      return due;
+    },
+    tick(at: number, idle: boolean) {
+      now = at;
+      pi.setIdle(idle);
+      pi.advanceTo(at);
+      if (pending !== undefined && at >= pending.due && idle) {
+        sent.push(pending.marker);
+        pending = undefined;
+      }
+      checkWait(pi, pending !== undefined, sent);
+    },
+    cancel() {
+      pending = undefined;
+      checkWait(pi, false, sent);
+    },
+  };
+}
+
+function duration(tc: TestCase): number {
+  return tc.draw(integers({ minValue: 1, maxValue: MINUTE }));
+}
+
+const resumeLabels = [
+  "busy-at-due",
+  "first-idle-tick",
+  "usage-usage",
+  "usage-transient",
+  "transient-usage",
+  "transient-transient",
+] as const;
+
+async function assertLifecycle() {
+  await reachRun(propertySettings(65), resumeLabels, (tc, hit) => {
+    const sequence = tc.draw(arrays(sampledFrom(reasons), { minSize: 2, maxSize: 4 }));
+    const run = lifecycle(host(tc.draw(sampledFrom(["tui", "rpc"]))), duration(tc));
+    tc.note(`successive run failures: ${sequence.join(", ")}`);
+    let previous: Reason | undefined;
+    for (const reason of sequence) {
+      const due = run.acquire(reason, reason === "usage" ? duration(tc) : MINUTE);
+      const busy = tc.draw(booleans());
+      run.tick(due - 1, true);
+      run.tick(due, !busy);
+      if (busy) {
+        hit("busy-at-due");
+      }
+      run.tick(due + (busy ? duration(tc) : 0), true);
+      hit("first-idle-tick");
+      run.tick(due + MINUTE, true);
+      if (previous !== undefined) {
+        hit(`${previous}-${reason}`);
+      }
+      previous = reason;
+    }
+  });
+}
+
+function assertWindow() {
+  const pi = host("rpc", 1);
+  assert.ok(fail(pi, "transient", MINUTE));
+  pi.setIdle(false);
+  pi.advanceTo(MINUTE);
+  assert.equal(pi.sent.length, 0);
+  pi.setIdle(true);
+  pi.advanceTo(MINUTE + 1);
+  assert.deepStrictEqual(pi.sent, [], "retry must not start outside the one-minute window");
+}
+
+const cancellers = {
+  rpc: (pi: Host) => pi.input("rpc"),
+  interactive: (pi: Host) => pi.input("interactive"),
+  replacement: (pi: Host) => {
+    pi.startRun();
+  },
+  tree: (pi: Host) => {
+    pi.navigateTree();
+  },
+  shutdown: (pi: Host) => {
+    pi.shutdown();
+  },
+  off: async (pi: Host) => pi.command("off"),
+};
+const cancelLabels = [
+  "rpc",
+  "interactive",
+  "replacement",
+  "tree",
+  "shutdown",
+  "off-due-busy",
+  "submit-wins",
+] as const;
+
+async function assertCancellation() {
+  await reachRun(propertySettings(65), cancelLabels, async (tc, hit) => {
+    const source = tc.draw(
+      sampledFrom(["rpc", "interactive", "replacement", "tree", "shutdown", "off"] as const),
+    );
+    const order = source === "off" ? "busy" : tc.draw(sampledFrom(["before", "busy", "submitted"]));
+    const runMode = source === "rpc" ? "rpc" : "tui";
+    const pi = host(runMode);
+    const run = lifecycle(pi, duration(tc));
+    const due = run.acquire("usage", duration(tc));
+    tc.note(`${source} cancellation ${order}; due ${String(due)}`);
+    run.tick(order === "before" ? due - 1 : due, order !== "busy");
+    await cancellers[source](pi);
+    run.cancel();
+    run.tick(due + duration(tc), true);
+    const pendingLabel = source === "off" ? "off-due-busy" : source;
+    hit(order === "submitted" ? "submit-wins" : pendingLabel);
+    if (source === "off") {
+      await pi.command("on");
+    }
+    if (source !== "shutdown") {
+      run.tick(run.acquire("usage", duration(tc)), true);
+    }
+  });
+}
+
+const pairings = [
+  { label: "alias-reverse", failedProvider: "claude-sdk", noticeProvider: "claude", matches: true },
+  { label: "same-generic", failedProvider: "generic", noticeProvider: "generic", matches: true },
+  { label: "unscoped", failedProvider: "generic", noticeProvider: undefined, matches: true },
+  {
+    label: "mismatch-retryable",
+    failedProvider: "generic",
+    noticeProvider: "claude",
+    matches: false,
+  },
+] as const;
+const noticeSources = [
+  "current",
+  "replace-notice",
+  "malformed-replaces",
+  "old-turn",
+  "old-run",
+] as const;
+const noticeLabels = [
+  ...pairings.map(({ label }) => label),
+  ...noticeSources,
+  "notice-at-cap",
+  "aborted-with-error",
+  "stale-suppresses",
+  "far-suppresses",
+] as const;
+
+function drawNoticeTrace(tc: TestCase) {
+  const pairing = tc.draw(sampledFrom(pairings));
+  const source = tc.draw(sampledFrom(noticeSources));
+  const now = tc.draw(integers({ minValue: 1000, maxValue: 10_000_000 }));
+  const delta = tc.draw(sampledFrom([-1, 0, 1, MAX_WAIT_MS, MAX_WAIT_MS + 1]));
+  const outcome = tc.draw(
+    sampledFrom(["error", "error", "error", "aborted", "completed"] as const),
+  );
+  const tail = tc.draw(sampledFrom(["error", "error", "error", "user", "stop"] as const));
+  return { pairing, source, now, delta, outcome, tail };
+}
+
+type NoticeTrace = ReturnType<typeof drawNoticeTrace>;
+
+function publishTrace(pi: Host, { source, pairing, now, delta }: NoticeTrace): void {
+  pi.startRun();
+  if (source === "replace-notice") {
+    pi.publish(USAGE_LIMIT_CHANNEL, { provider: "irrelevant", resetsAt: now + 2 });
+  }
+  if (source === "current" || source === "replace-notice") {
+    const { noticeProvider } = pairing;
+    const reset = { resetsAt: now + delta };
+    pi.publish(
+      USAGE_LIMIT_CHANNEL,
+      noticeProvider === undefined ? reset : { ...reset, provider: noticeProvider },
+    );
+    return;
+  }
+  pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: now + 2 });
+  ({
+    "old-turn": () => {
+      pi.startTurn();
+    },
+    "old-run": () => {
+      pi.startRun();
+    },
+    "malformed-replaces": () => {
+      pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: "not an epoch" });
+    },
+  })[source]();
+}
+
+function expectedNoticeWait({
+  outcome,
+  tail,
+  source,
+  pairing,
+  delta,
+}: NoticeTrace): Reason | undefined {
+  if (outcome !== "error" || tail !== "error") {
+    return undefined;
+  }
+  if (source !== "current" && source !== "replace-notice") {
+    return "transient";
+  }
+  if (pairing.matches && delta > 0 && delta <= MAX_WAIT_MS) {
+    return "usage";
+  }
+  return undefined;
+}
+
+function omission(id: string) {
+  return { entries: [{ type: "context_edit", targetId: id, replacement: null }] };
+}
+
+function checkNoticeTrace(pi: Host, trace: NoticeTrace): void {
+  pi.advanceTo(trace.now);
+  publishTrace(pi, trace);
+  const { tail, outcome, pairing } = trace;
+  const entry =
+    tail === "user"
+      ? userEntry("latest")
+      : assistantEntry("latest", tail, CONNECTION_ERROR, pairing.failedProvider);
+  const expected = expectedNoticeWait(trace);
+  const result = pi.settle(outcome, [assistantEntry("earlier", "error", CONNECTION_ERROR), entry]);
+  assert.deepStrictEqual(result, expected === undefined ? undefined : omission("latest"));
+  checkWait(pi, expected !== undefined, []);
+  assert.deepStrictEqual(pi.appended, []);
+  assert.equal(pi.notifications.length, Number(expected !== undefined));
+  const prefix = expected === "usage" ? "Usage limit reached." : "Provider error.";
+  if (expected !== undefined) {
+    assert.ok(
+      pi.notifications[0]?.message.startsWith(prefix) === true,
+      `expected a ${expected} wait: ${JSON.stringify(pi.notifications)}`,
+    );
+  }
+  pi.startRun();
+  assert.equal(
+    pi.settle("error", [assistantEntry("next-run", "error")]),
+    undefined,
+    "must not reuse the previous notice",
+  );
+  checkWait(pi, false, []);
+}
+
+function markCurrentNotice(
+  pairing: NoticeTrace["pairing"],
+  delta: number,
+  hit: Hit<(typeof noticeLabels)[number]>,
+): void {
+  if (delta > 0 && delta <= MAX_WAIT_MS) {
+    hit(pairing.label);
+  }
+  if (!pairing.matches) {
+    return;
+  }
+  if (delta === MAX_WAIT_MS) {
+    hit("notice-at-cap");
+  }
+  if (delta <= 0) {
+    hit("stale-suppresses");
+  }
+  if (delta > MAX_WAIT_MS) {
+    hit("far-suppresses");
+  }
+}
+
+async function assertNotice() {
+  await reachRun(propertySettings(150), noticeLabels, (tc, hit) => {
+    const trace = drawNoticeTrace(tc);
+    tc.note(JSON.stringify(trace));
+    checkNoticeTrace(host(tc.draw(sampledFrom(["tui", "rpc"]))), trace);
+    const { tail, outcome, pairing, source, delta } = trace;
+    if (tail !== "error") {
+      return;
+    }
+    if (outcome === "aborted") {
+      hit("aborted-with-error");
+    }
+    if (outcome !== "error") {
+      return;
+    }
+    hit(source);
+    if (source !== "current" && source !== "replace-notice") {
+      return;
+    }
+    markCurrentNotice(pairing, delta, hit);
+  });
+}
+
+function metadata(id: string): ProjectedSessionEntry {
+  return {
+    sourceEntry: {
+      type: "custom",
+      id,
+      parentId: null,
+      timestamp: "",
+      customType: "fixture-metadata",
+      data: id,
+    },
+    messages: [],
+  };
+}
+
+function customMessage(customType: string, text: string): AgentMessage {
+  return { role: "custom", customType, content: text, display: true, timestamp: 0 };
+}
+
+const contextLabels = [
+  "old-error-remains",
+  "non-conversational-suffix",
+  "marker-adjacent-to-custom",
+  "newer-user-prevents-omission",
+] as const;
+
+async function assertContext() {
+  await reachRun(propertySettings(65), contextLabels, (tc, hit) => {
+    const id = String(tc.draw(integers({ minValue: 0, maxValue: 10_000_000 })));
+    const newerUser = tc.draw(booleans());
+    const decorations = tc.draw(
+      arrays(sampledFrom([RETRY_TYPE, LEGACY_RETRY_TYPE, "other"]), { maxSize: 6 }),
+    );
+    tc.note(
+      `history ${id}; newer user=${String(newerUser)}; custom types=${decorations.join(",")}`,
+    );
+    const pi = host("rpc");
+    const old = assistantEntry(`old-${id}`, "error", CONNECTION_ERROR);
+    const latest = assistantEntry(`latest-${id}`, "error", CONNECTION_ERROR);
+    const history = [old, userEntry(`user-${id}`), latest];
+    if (newerUser) {
+      history.push(userEntry(`newer-${id}`));
+    }
+    history.push(metadata(`metadata-${id}`));
+    pi.startRun();
+    assert.deepStrictEqual(
+      pi.settle("error", history),
+      newerUser ? undefined : omission(latest.sourceEntry.id),
+    );
+    hit(newerUser ? "newer-user-prevents-omission" : "non-conversational-suffix");
+    const custom = customMessage("other", "keep this adjacent custom message");
+    const adjacent = [
+      customMessage(RETRY_TYPE, "current marker"),
+      custom,
+      customMessage(LEGACY_RETRY_TYPE, "legacy marker"),
+    ];
+    const trailing = decorations.map((type, index) => ({
+      type,
+      message: customMessage(type, `custom-${String(index)}`),
+    }));
+    const expected = [
+      ...old.messages,
+      custom,
+      ...trailing.filter(({ type }) => type === "other").map(({ message }) => message),
+    ];
+    const context = [...old.messages, ...adjacent, ...trailing.map(({ message }) => message)];
+    const before = [...context];
+    assert.deepStrictEqual(pi.context(context), { messages: expected });
+    assert.deepStrictEqual(context, before, "context filtering does not remove transcript records");
+    hit("old-error-remains");
+    hit("marker-adjacent-to-custom");
+  });
+}
+
+describe("retry lifecycle properties", () => {
+  test("RT06 submits each marker exactly once on the first due idle tick", async () => {
+    await assertLifecycle();
+  });
+
+  test.fails("RT06 never starts a transient retry after the configured window while Pi was busy", () => {
+    assertWindow();
+  });
+
+  test("RT07 cancellation disposes the current wait without affecting a replacement", async () => {
+    await assertCancellation();
+  });
+
+  test("RT02 uses only the current eligible notice without falling back from an unusable valid notice", async () => {
+    await assertNotice();
+  });
+
+  test("RT09 targets only the terminal assistant failure and filters only retry markers in order", async () => {
+    await assertContext();
+  });
+});

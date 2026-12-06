@@ -1,0 +1,359 @@
+import assert from "node:assert/strict";
+import { copyFileSync, existsSync, linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { TestCase } from "@hegeldev/hegel";
+import { arrays, booleans, integers, sampledFrom, tuples } from "@hegeldev/hegel/generators";
+import { Result } from "effect";
+import { describe, expect, test } from "vitest";
+import { resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js";
+import { reachRun } from "../../../test-support/hegel-reach";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import { disabledResourceMatcher, toolPath } from "../guard";
+import type { ResourceMatcher } from "../guard";
+import type { ToggleResource, ToggleValue } from "../resources";
+import {
+  fileChoices,
+  fixtureResource,
+  fixtureSkill,
+  guardCall,
+  policyHooks,
+  withPolicyDirectory,
+} from "./policy-property-fixture";
+
+const values = sampledFrom<ToggleValue>(["enabled", "disabled"]);
+const skillLabel = ({ label }: ToggleResource) => `skill "${label}"`;
+const includesWhenDisabled = (value: ToggleValue, label: string) =>
+  value === "disabled" ? label : undefined;
+
+function drawTree(tc: TestCase, root: string) {
+  const depth = tc.draw(integers({ minValue: 2, maxValue: 5 }), "nesting depth");
+  const base = join(root, tc.draw(sampledFrom(["outer", "outer space", "outer-é"])));
+  const sharedLabel = tc.draw(booleans(), "same display labels");
+  const branches = Array.from({ length: depth }, (_, index) =>
+    fixtureResource(
+      join(base, ...Array.from({ length: index }, (_component, i) => `inner${i}`), "SKILL.md"),
+      "skill",
+      sharedLabel ? "shared" : `skill${index}`,
+    ),
+  );
+  const statuses = branches.map((_, i) => tc.draw(values, `level ${i}`));
+  const ordered = branches
+    .map((resource) => ({ resource, rank: tc.draw(integers({ minValue: 0, maxValue: 20 })) }))
+    .toSorted((a, b) => a.rank - b.rank)
+    .map(({ resource }) => resource);
+  const standalone = fixtureResource(join(base, "manual.md"), "skill", "manual");
+  const instruction = fixtureResource(
+    join(root, "instructions", "AGENTS.md"),
+    "instruction",
+    "instructions",
+  );
+  const persisted = join(`${base}-persisted`, "SKILL.md");
+  return { base, branches, statuses, ordered, standalone, instruction, persisted };
+}
+
+function treeMatcher(tree: ReturnType<typeof drawTree>): ResourceMatcher {
+  const choices = fileChoices([
+    ...tree.branches.map(({ id }, i) => [id, tree.statuses[i] ?? "enabled"] as const),
+    [tree.standalone.id, "enabled"],
+    [tree.instruction.id, "disabled"],
+    [tree.persisted, "disabled"],
+  ]);
+  return disabledResourceMatcher(
+    [tree.standalone, tree.instruction, ...tree.ordered],
+    choices,
+    new Set(),
+  );
+}
+
+const levelLabel = (statuses: ReadonlyArray<ToggleValue>, i: number, resource: ToggleResource) =>
+  includesWhenDisabled(statuses[i] ?? "enabled", skillLabel(resource));
+
+const treeLabels = [
+  "inner-enabled-outer-disabled",
+  "inner-disabled-outer-enabled",
+  "standalone-in-disabled",
+  "unloaded-persisted-owner",
+  "sibling-same-prefix",
+] as const;
+
+describe("resource ownership", () => {
+  test(
+    "nearest loaded skill owns each subtree independently of order and display name",
+    async () => {
+      await withPolicyDirectory(async (root) =>
+        reachRun(propertySettings(100), treeLabels, (tc, hit) => {
+          const tree = drawTree(tc, root);
+          const matcher = treeMatcher(tree);
+          tc.note(`loaded order: ${tree.ordered.map(({ id }) => id).join(", ")}`);
+          for (const [i, resource] of tree.branches.entries()) {
+            const expected = levelLabel(tree.statuses, i, resource);
+            expect(matcher.match(resource.id)).toBe(expected);
+            expect(matcher.match(join(dirname(resource.id), "refs/page.md"))).toBe(expected);
+          }
+          expect(matcher.match(tree.standalone.id)).toBeUndefined();
+          expect(matcher.match(`${tree.base}-sibling/refs/page.md`)).toBeUndefined();
+          expect(matcher.match(tree.instruction.id)).toBe(tree.instruction.id);
+          expect(
+            matcher.match(join(dirname(tree.instruction.id), "nested/AGENTS.md")),
+          ).toBeUndefined();
+          expect(matcher.match(join(dirname(tree.persisted), "refs/page.md"))).toBe(
+            `skill "${relative(root, dirname(tree.persisted))}"`,
+          );
+          hit("sibling-same-prefix");
+          hit("unloaded-persisted-owner");
+          markTreeReach(tree.statuses, hit);
+        }),
+      );
+    },
+    propertyTimeout(5000, 100),
+  );
+});
+
+function markTreeReach(
+  statuses: ReadonlyArray<ToggleValue>,
+  hit: (label: (typeof treeLabels)[number]) => void,
+) {
+  if (statuses[0] === "disabled") {
+    hit("standalone-in-disabled");
+    if (statuses.slice(1).includes("enabled")) {
+      hit("inner-enabled-outer-disabled");
+    }
+  } else if (statuses.slice(1).includes("disabled")) {
+    hit("inner-disabled-outer-enabled");
+  }
+}
+
+function write(path: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "fixture");
+  return path;
+}
+
+function aliasFixture(root: string) {
+  const target = fixtureResource(write(join(root, "target space-é/SKILL.md")), "skill", "target");
+  const other = fixtureResource(write(join(root, "other/SKILL.md")), "skill", "other");
+  const ref = write(join(dirname(target.id), "refs/info.md"));
+  const edge = join(dirname(other.id), "edge.md");
+  const directory = join(root, "dir alias");
+  const hard = join(root, "hard.md");
+  const copy = join(root, "copy.md");
+  symlinkSync(ref, edge);
+  symlinkSync(dirname(target.id), directory);
+  linkSync(target.id, hard);
+  copyFileSync(target.id, copy);
+  const caseAlias = target.id.replace(/SKILL\.md$/u, "skill.md");
+  return {
+    target,
+    other,
+    edge,
+    ref,
+    directory,
+    hard,
+    copy,
+    caseAlias: existsSync(caseAlias) ? caseAlias : undefined,
+  };
+}
+
+const aliasLabels = ["symlink-ref", "hardlink-primary", "enabled-alias", "encoded-url"] as const;
+const caseLabel = "case-alias";
+const unicodeSpace = sampledFrom(["\u00a0", "\u2003", "\u3000"]);
+
+function checkSpelling(tc: TestCase, root: string, path: string) {
+  const relativePath = relative(root, path);
+  const forms = [
+    path,
+    pathToFileURL(path).href,
+    `@./${relativePath}`,
+    relativePath.replaceAll(" ", tc.draw(unicodeSpace)),
+  ];
+  const input = tc.draw(sampledFrom(forms), "read spelling");
+  expect(toolPath(input, root)).toBe(resolveToCwd(input, root));
+  return toolPath(input, root);
+}
+
+function aliasReachLabels(path: string | undefined) {
+  return path === undefined ? aliasLabels : ([...aliasLabels, caseLabel] as const);
+}
+
+function checkAliasReach(
+  path: string | undefined,
+  matcher: ResourceMatcher,
+  value: ToggleValue,
+  expected: string | undefined,
+  hit: (label: "enabled-alias" | typeof caseLabel) => void,
+) {
+  if (value === "enabled") {
+    hit("enabled-alias");
+  }
+  if (path !== undefined) {
+    assert.equal(matcher.match(path), expected);
+    hit(caseLabel);
+  }
+}
+
+describe("path aliases", () => {
+  test(
+    "aliases retain target protection even from inside another enabled skill",
+    async () => {
+      await withPolicyDirectory(async (root) => {
+        const f = aliasFixture(root);
+        return reachRun<(typeof aliasLabels)[number] | typeof caseLabel>(
+          propertySettings(100),
+          aliasReachLabels(f.caseAlias),
+          (tc, hit) => {
+            const value = tc.draw(values, "target choice");
+            const matcher = disabledResourceMatcher(
+              [f.target, f.other],
+              fileChoices([
+                [f.target.id, value],
+                [f.other.id, "enabled"],
+              ]),
+              new Set(),
+            );
+            const expected = includesWhenDisabled(value, skillLabel(f.target));
+            for (const path of [
+              f.target.id,
+              f.ref,
+              f.edge,
+              join(f.directory, "refs/info.md"),
+              f.hard,
+            ]) {
+              assert.equal(matcher.match(checkSpelling(tc, root, path)), expected, path);
+            }
+            const url = `@${pathToFileURL(f.target.id).href}`;
+            expect(toolPath(url, root)).toBe(resolveToCwd(url, root));
+            expect(matcher.match(toolPath(url, root))).toBe(expected);
+            expect(matcher.match(f.copy)).toBeUndefined();
+            hit("encoded-url");
+            hit("symlink-ref");
+            hit("hardlink-primary");
+            checkAliasReach(f.caseAlias, matcher, value, expected, hit);
+          },
+        );
+      });
+    },
+    propertyTimeout(5000, 100),
+  );
+});
+
+function routingFixture(root: string) {
+  const enabled = fixtureResource(write(join(root, "allow/SKILL.md")), "skill", "allowed-resource");
+  const first = fixtureResource(write(join(root, "one/SKILL.md")), "skill", "first-disabled");
+  const second = fixtureResource(write(join(root, "two/SKILL.md")), "skill", "second-disabled");
+  const alias = join(root, "alias.md");
+  symlinkSync(first.id, alias);
+  return { enabled, first, second, alias };
+}
+
+function drawRoute(tc: TestCase, root: string, f: ReturnType<typeof routingFixture>) {
+  const paths = [f.enabled.id, f.first.id, f.second.id, f.alias, join(root, "unrelated")];
+  const slots = tc.draw(
+    arrays(integers({ minValue: 0, maxValue: 4 }), { maxSize: 6 }),
+    "operand slots (enabled, first, second, alias, unknown)",
+  );
+  const [withBlocks, firstTarget] = tc.draw(
+    tuples(booleans(), integers({ minValue: 0, maxValue: 1 })),
+  );
+  const selected = withBlocks ? [0, 1 + firstTarget, 2 - firstTarget, 3, ...slots] : [0, 4];
+  const reader = tc.draw(sampledFrom(["cat", "head -n 2", "sort"]));
+  const command = `${reader} ${selected.map((slot) => relative(root, paths[slot] ?? paths[0] ?? root)).join(" ")}`;
+  const labels: ReadonlyArray<string | undefined> = [
+    undefined,
+    skillLabel(f.first),
+    skillLabel(f.second),
+    skillLabel(f.first),
+  ];
+  const blocked = [...new Set(selected.flatMap((slot) => labels[slot] ?? []))];
+  return { command, blocked };
+}
+
+const routeLabels = [
+  "main-bash-real-reader",
+  "fork-is-main",
+  "child-multiple-targets",
+  "guarded-read",
+  "unrelated-command",
+] as const;
+
+function checkShellRoute(
+  response: ReturnType<ReturnType<typeof guardCall>>,
+  blocked: ReadonlyArray<string>,
+  hit: (label: (typeof routeLabels)[number]) => void,
+) {
+  if (blocked.length === 0) {
+    assert.equal(response, undefined);
+    return;
+  }
+  assert.ok(
+    response?.reason.includes(`reads ${blocked.join(", ")}, which the user disabled`) === true,
+  );
+  hit("child-multiple-targets");
+  hit("main-bash-real-reader");
+  hit("fork-is-main");
+}
+
+describe("tool routing", () => {
+  test(
+    "only child shell reads and read-tool calls consult policy for their operands",
+    async () => {
+      await withPolicyDirectory(async (root) => {
+        const f = routingFixture(root);
+        return reachRun(propertySettings(100), routeLabels, (tc, hit) => {
+          let loads = 0;
+          const result = Result.succeed(fileChoices([[f.enabled.id, "enabled"]]));
+          const hooks = policyHooks({
+            load: () => {
+              loads += 1;
+              return result;
+            },
+            set: () => result,
+          });
+          hooks.prompt(
+            {
+              systemPrompt: "base",
+              systemPromptOptions: {
+                cwd: root,
+                sections: {},
+                skills: [f.enabled, f.first, f.second].map((resource) => fixtureSkill(resource)),
+              },
+            },
+            {
+              model: undefined,
+              ui: { notify: () => undefined },
+              sessionManager: {
+                getSessionId: () => "property-routing",
+                buildSessionProjection: () => ({ messages: [], entries: [] }),
+              },
+            },
+          );
+          try {
+            const call = guardCall(root, hooks.tool);
+            const child = { parentSession: "offline-parent" };
+            const { command, blocked } = drawRoute(tc, root, f);
+            const bash = { toolName: "bash", input: { command } };
+            const prior = loads;
+            expect(call(bash, null)).toBeUndefined();
+            expect(call(bash, { parentSession: join(root, "fork.jsonl") })).toBeUndefined();
+            expect(
+              call({ toolName: "bash", input: { command: `wc -l ${f.first.id}` } }, child),
+            ).toBeUndefined();
+            const toolName = tc.draw(sampledFrom(["edit", "write", "grep", "find", "ls"]));
+            expect(call({ toolName, input: { path: f.alias, command } }, child)).toBeUndefined();
+            expect(loads).toBe(prior);
+            const response = call(bash, child);
+            checkShellRoute(response, blocked, hit);
+            const read = { toolName: "read", input: { path: f.alias } };
+            expect(call(read, null)?.block).toBe(true);
+            expect(call(read, child)?.block).toBe(true);
+            hit("guarded-read");
+            hit("unrelated-command");
+          } finally {
+            hooks.close();
+          }
+        });
+      });
+    },
+    propertyTimeout(5000, 100),
+  );
+});

@@ -9,12 +9,14 @@ import {
 } from "@hegeldev/hegel/generators";
 import type { Types } from "effect";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach.ts";
+import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import type { Group } from "../queue.ts";
 import { isOutsideService } from "../verdict.ts";
-import { signal, verdictEvent, withoutClassifierEvents } from "./events.ts";
+import { report, signal, verdictEvent, withoutClassifierEvents } from "./events.ts";
 import type { SignalOptions } from "./events.ts";
 
 const OWNERS = ["pi-claude", "unattributed"] as const;
@@ -142,5 +144,115 @@ describe("Pi core label properties", () => {
       const { events } = drawEvents(tc);
       assert.deepEqual(deriveGroups(events), deriveGroups(withoutClassifierEvents(events)));
     });
+  });
+});
+
+const vetoes = [
+  "none",
+  "path missing",
+  "unmarked",
+  "one session",
+  "batch",
+  "outside",
+  "owned",
+] as const;
+
+function evidenceSignal(n: number, session: string, options: Partial<SignalOptions> = {}) {
+  return signal({
+    n,
+    session,
+    owner: "unattributed",
+    evidence: "pi-path",
+    pathExisted: true,
+    ...options,
+  });
+}
+
+function checkVeto(tc: TestCase, hit: Hit<(typeof vetoes)[number]>) {
+  const veto = tc.draw(sampledFrom(vetoes), "veto");
+  const n = tc.draw(integers({ minValue: 1, maxValue: 99 }), "first record id");
+  const owner = veto === "owned" ? "pi-claude" : "unattributed";
+  const first = evidenceSignal(n, "a", { owner });
+  const second = evidenceSignal(n + 1, veto === "one session" ? "a" : "b", { owner });
+  const { evidence: _evidence, pathExisted: _exists, ...unmarked } = second;
+  const variants = {
+    none: second,
+    "path missing": { ...second, pathExisted: false },
+    unmarked,
+    "one session": second,
+    batch: evidenceSignal(n + 2, "c", { cause: "parallel-batch" }),
+    outside: evidenceSignal(n + 2, "c", { tool: "webfetch", error: "HTTP 503" }),
+    owned: second,
+  };
+  const events =
+    veto === "batch" || veto === "outside"
+      ? [first, second, variants[veto]]
+      : [first, variants[veto]];
+  const groups = deriveGroups(events);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0]?.piCore, veto === "none");
+  if (veto !== "owned") {
+    assert.equal(groups[0]?.ready, false);
+  }
+  hit(veto);
+}
+
+const providerCases = ["single", "unanimous", "first", "middle", "last", "wrong tool"] as const;
+
+function checkProviders(tc: TestCase, hit: Hit<(typeof providerCases)[number]>) {
+  const variant = tc.draw(sampledFrom(providerCases), "aggregate case");
+  const count =
+    variant === "single" ? 1 : tc.draw(integers({ minValue: 3, maxValue: 7 }), "providers");
+  const inside = {
+    single: -1,
+    unanimous: -1,
+    first: 0,
+    middle: Math.floor(count / 2),
+    last: count - 1,
+    "wrong tool": -1,
+  }[variant];
+  const attempts = Array.from({ length: count }, (_, i) => {
+    const error =
+      i === inside
+        ? tc.draw(
+            sampledFrom(["invalid response (missing results)", "key rejected (HTTP 401)"]),
+            "inside failure",
+          )
+        : tc.draw(
+            sampledFrom([
+              "rejected (HTTP 503)",
+              "getaddrinfo ENOTFOUND host.invalid",
+              "timed out after 3s",
+            ]),
+            "outside failure",
+          );
+    return `provider-${i}: ${error}`;
+  });
+  const tool = variant === "wrong tool" ? "websearch_preview" : "websearch";
+  const error = `All search providers failed (${attempts.join("; ")}).`;
+  assert.equal(
+    isOutsideService(signal({ n: 1, session: "a", tool, error })),
+    inside === -1 && variant !== "wrong tool",
+  );
+  hit(variant);
+}
+
+describe("pi core properties", () => {
+  test("labels a repeated Pi-path signal group exactly when no veto applies", async () =>
+    reachRun(settings, vetoes, checkVeto));
+
+  test("requires outside errors from every websearch provider, not just the first attempts", async () =>
+    reachRun(settings, providerCases, checkProviders));
+
+  test.fails("does not label two explicit reports with path evidence as Pi core", () => {
+    const records = ["a", "b"].map((session, index) => ({
+      ...report({ n: index + 1, session, owner: "unattributed", fingerprint: "read/workaround" }),
+      component: "read",
+      actual: "Read failed at /fixture/agent/sessions/thread.jsonl",
+      evidence: "pi-path" as const,
+      pathExisted: true,
+    }));
+    const [group] = deriveGroups(records);
+    assert.equal(group?.piCore, false);
   });
 });
