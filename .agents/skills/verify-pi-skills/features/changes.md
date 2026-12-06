@@ -10,7 +10,7 @@ skills, and see their saved choices after reload and a fresh Pi process.
 - `changes-instruction`: a nested instruction can be disabled independently.
 - `changes-manual`: Enter and Space cannot change manual-only rows or state.
 - `changes-save`: file persistence occurs while the menu is still open.
-- `changes-restart`: Escape, reload, and process restart retain choices.
+- `changes-restart`: reopening, reloading, and restarting retain choices.
 
 ## How to get to it (user POV)
 
@@ -27,6 +27,9 @@ Preconditions:
 - Global skill is enabled; project skill is disabled; nested instruction is enabled.
 
 - **Run.** From the checkout root, execute `.agents/skills/verify-pi-skills/scripts/verify.py drive --feature changes`.
+  Require a passing run when accepting a pinned Pi upgrade or a change to menu
+  persistence. If an isolated tmux server is unavailable, report the journey as
+  blocked; unit tests do not substitute for it.
 - **Read-only.** The driver selects `verify-manual` and presses Enter and Space.
   `changes-manual-*.txt` show manual-only unchanged; state bytes remain identical.
 - **Enter.** Search `verify-project`, press Enter. `changes-project-enter.txt`
@@ -41,9 +44,10 @@ Preconditions:
 - **Escape.** With the instruction query still active, one Escape clears the
   search and stays in its category (`changes-escape-clears-search*.txt`); backing
   out to Context and closing returns to the editor (`changes-escape.txt`).
-- **Reload and restart.** Run `/reload`, reopen, quit, and launch a fresh
-  process in the main fixture. `changes-reloaded-*.txt`, `changes-restarted-*.txt`
-  and the reload/restart state snapshots retain all three editable choices.
+- **Reopen, reload and restart.** Reopen the menu without reloading, repeat
+  after `/reload`, then quit and launch a fresh Pi process. All three stages
+  check the exact rows and unchanged saved bytes. `changes-processes.json`
+  records the shared original/reloaded pane PID and the distinct restarted PID.
 - **Proof.** `side-effects.json` confirms instruction/skill contents were not
   edited; `result.json` proves cleanup. Menu-only layout/search and scope journeys
   are not executed in this mode; guard is not executed either.
