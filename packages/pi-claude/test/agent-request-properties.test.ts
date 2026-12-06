@@ -13,15 +13,18 @@ import {
 } from "@hegeldev/hegel/generators";
 import { Type } from "typebox";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import {
   buildAgentRequest,
   endsWithPrintedToolCall,
   MAX_CACHE_BREAKPOINTS,
 } from "../agent-request";
+import { buildPromptStream, cacheTtlFor } from "../sdk/prompt-stream";
 import { VALIDATION_ERROR_TOOL } from "../validation-recovery";
-import { contextFixture } from "./fixtures";
-import type { MessageFixture } from "./fixtures";
+import { contextFixture, drain, sdkContentRecords } from "./fixtures";
+import type { MessageFixture, SdkPromptBlock } from "./fixtures";
 
 const settings = propertySettings(200);
 const CONTINUE = "Continue from the final conversation entry above.";
@@ -494,4 +497,196 @@ describe("endsWithPrintedToolCall properties", () => {
   test("a call tag after prose is printed unless an unclosed fence encloses it", () => {
     property(assertFenceRule);
   });
+});
+
+const AC_REACH = [
+  "steady",
+  "new-session",
+  "grouped-25",
+  "no-intermediate-needed",
+  "intermediate-needed",
+  "cache-off",
+  "long-ttl",
+] as const;
+
+const RETENTION = [
+  { setting: "none", control: undefined },
+  { setting: "short", control: { type: "ephemeral" } },
+  { setting: "long", control: { type: "ephemeral", ttl: "1h" } },
+] as const;
+
+type Retention = (typeof RETENTION)[number];
+
+function padding(count: number, image: ImageBlock): Array<ImageBlock> {
+  return Array.from({ length: count }, () => image);
+}
+
+function userEntry(text: string, images: Array<ImageBlock>): MessageFixture {
+  return { role: "user", content: [{ type: "text", text }, ...images] };
+}
+
+function exchange(
+  turn: number,
+  count: number,
+  images: Array<ImageBlock>,
+  text: string,
+): Array<MessageFixture> {
+  const calls = Array.from({ length: count }, (_, index) => ({
+    type: "toolCall" as const,
+    id: `call-${turn}-${index}`,
+    name: "read",
+    arguments: {},
+  }));
+  return [
+    { role: "assistant", content: calls, stopReason: "toolUse" },
+    ...calls.map(({ id, name }, index): MessageFixture => ({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: name,
+      isError: false,
+      content: [{ type: "text", text: `${index}: ${text}` }, ...(index === 0 ? images : [])],
+    })),
+  ];
+}
+
+function expectedCacheTails(
+  tails: ReadonlyArray<number>,
+  previous: number | undefined,
+  last: number,
+): Array<number> {
+  if (previous === undefined) {
+    return [0, last];
+  }
+
+  const anchors = [0, previous, last];
+  const cuts = [
+    [previous, last],
+    [0, previous],
+  ] as const;
+  const extra = cuts
+    .flatMap(([start, end]) =>
+      end - start <= 20
+        ? []
+        : tails.filter((tail) => tail > start && tail < end && tail >= end - 20),
+    )
+    .at(0);
+
+  return extra === undefined ? anchors : [...anchors, extra].toSorted((a, b) => a - b);
+}
+
+const unmark = ({ cache_control: _cache, ...content }: SdkPromptBlock) => content;
+
+async function cacheSnapshot(
+  messages: ReadonlyArray<MessageFixture>,
+  retention: Retention,
+  widths: ReadonlyArray<number>,
+  previous: number | undefined,
+) {
+  const request = build(messages);
+  const [message] = await drain(
+    buildPromptStream(
+      request.promptBlocks,
+      request.cacheBreakpoints,
+      cacheTtlFor(retention.setting),
+    ),
+  );
+  const wire = sdkContentRecords(message);
+  let end = -1;
+  const tails = widths.map((width) => (end += width));
+  const expected = expectedCacheTails(tails, previous, end);
+  assert.equal(
+    wire.length,
+    end + 2,
+    "one wire text block per prompt entry, plus image padding and continuation",
+  );
+  assert.deepEqual(wire.at(-1), { type: "text", text: CONTINUE });
+  const marks = wire.flatMap((block, index) =>
+    block.cache_control ? [[index, block.cache_control]] : [],
+  );
+  assert.deepEqual(
+    marks,
+    retention.control ? expected.map((tail) => [tail, retention.control]) : [],
+    "wire cache anchors and TTL",
+  );
+  return { request, wire, end };
+}
+
+async function assertCacheReplay(tc: TestCase, hit: Hit<(typeof AC_REACH)[number]>): Promise<void> {
+  const retention = tc.draw(sampledFrom(RETENTION), "retention");
+  const turns = tc.draw(integers({ minValue: 2, maxValue: 5 }), "turns");
+  const gap = tc.draw(sampledFrom([19, 20, 21, 22, 24]), "second turn wire gap");
+  const first = drawText(tc);
+  const images = tc.draw(integers({ minValue: 0, maxValue: 2 }), "first user image count");
+  const image: ImageBlock = {
+    type: "image",
+    mimeType: "image/png",
+    data: tc.draw(sampledFrom(["AA==", "QQ=="])),
+  };
+  const history = [userEntry(`session A ${first}`, padding(images, image))];
+  const widths = [1, 1 + images];
+  let prior = await cacheSnapshot(history, retention, widths, undefined);
+  const fresh = await cacheSnapshot(
+    [userEntry(`session B ${first}`, [])],
+    retention,
+    [1, 1],
+    undefined,
+  );
+  assert.deepEqual(prior.wire[0], fresh.wire[0], "fresh sessions share the marked preamble");
+  assert.notDeepEqual(prior.wire[1], fresh.wire[1]);
+  assert.equal(prior.request.systemPrompt, fresh.request.systemPrompt);
+  assert.deepEqual(prior.request.tools, fresh.request.tools);
+  hit("new-session");
+
+  for (let turn = 2; turn <= turns; turn += 1) {
+    const count = tc.draw(sampledFrom([1, 2, 4, 25]), "grouped results");
+    const resultImages = turn === 2 ? Math.max(0, gap - 21) : 0;
+    const userImages =
+      turn === 2 ? gap - resultImages - 3 : tc.draw(integers({ minValue: 0, maxValue: 3 }));
+    const text = drawText(tc);
+    history.push(
+      ...exchange(turn, count, padding(resultImages, image), text),
+      userEntry(`turn ${turn} ${text}`, padding(userImages, image)),
+    );
+    widths.push(1, 1 + resultImages, 1 + userImages);
+    tc.note(
+      `turn ${turn}: ${count} grouped results, widths ${widths.join(",")}, previous wire tail ${prior.end}`,
+    );
+    const current = await cacheSnapshot(history, retention, widths, prior.end);
+    const grouped = current.wire[prior.end + 2];
+    assert.equal(grouped?.type, "text");
+    assert.equal(countMatches(grouped?.text ?? "", /^<result id="call-/gmu), count);
+    assert.deepEqual(
+      current.wire.slice(0, prior.end + 1).map((block) => unmark(block)),
+      prior.wire.slice(0, prior.end + 1).map((block) => unmark(block)),
+      "content through the previous tail is unchanged",
+    );
+    assert.equal(current.request.systemPrompt, prior.request.systemPrompt);
+    assert.deepEqual(current.request.tools, prior.request.tools);
+    if (retention.control) {
+      hit("steady");
+      if (turn === 2) {
+        hit(gap > 20 ? "intermediate-needed" : "no-intermediate-needed");
+      }
+    }
+    if (count === 25 && resultImages === 0) {
+      hit("grouped-25");
+    }
+    prior = current;
+  }
+  if (retention.setting === "none") {
+    hit("cache-off");
+  }
+  if (retention.setting === "long") {
+    hit("long-ttl");
+  }
+}
+
+describe("provider cache reuse proxy", () => {
+  test(
+    "growing history preserves the previous reusable boundary",
+    { timeout: propertyTimeout(5000, 100) },
+    async () => {
+      await reachRun(propertySettings(100), AC_REACH, assertCacheReplay);
+    },
+  );
 });
