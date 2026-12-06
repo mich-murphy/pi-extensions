@@ -4,6 +4,9 @@ use serde_json::{Value, json};
 
 mod support;
 
+#[path = "support/reach.rs"]
+mod reach;
+
 fn valid() -> Value {
     json!({"machineId":"alpha","socketPath":"/private/tmp/not-bound","scopeIds":["team"],"policies":[{"machineId":"alpha","scopeId":"team","permissions":["discover","read","push","interest"]}]})
 }
@@ -162,4 +165,109 @@ fn permissions_grant_exactly_their_live_members(tc: hegel::TestCase) {
             "local policy never grants another machine"
         );
     }
+}
+
+fn config_with_scopes(count: usize, first: u32) -> Value {
+    let mut config = valid();
+    let scopes: Vec<_> = (0..count)
+        .map(|index| format!("s-{first}-{index}"))
+        .collect();
+    config["scopeIds"] = json!(scopes);
+    config["policies"] = json!(scopes.iter().map(|scope| {
+        json!({"machineId":"alpha","scopeId":scope,"permissions":["discover"],"direction":"outgoing"})
+    }).collect::<Vec<_>>());
+    config
+}
+
+fn config_with_size(length: usize) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec(&valid()).unwrap();
+    assert!(bytes.len() < length);
+    bytes.resize(length, b' ');
+    bytes
+}
+
+fn check_scope_boundary(tc: &hegel::TestCase) {
+    use hegel::generators as gs;
+    let first = tc.draw(gs::integers::<u32>());
+    let mut config = config_with_scopes(64, first);
+    let extra = json!(format!("s-{first}-64"));
+    assert!(
+        Config::parse(&serde_json::to_vec(&config).unwrap()).is_ok(),
+        "64 unique scopes and grants fit"
+    );
+    config["scopeIds"].as_array_mut().unwrap().push(extra);
+    assert!(
+        Config::parse(&serde_json::to_vec(&config).unwrap()).is_err(),
+        "65 unique scopes do not fit with only 64 grants"
+    );
+}
+
+fn check_duplicate_grant(tc: &hegel::TestCase) {
+    use hegel::generators as gs;
+    let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(63));
+    let index = tc.draw(gs::integers::<usize>().max_value(count - 1));
+    let mut config = config_with_scopes(count, 0);
+    assert!(Config::parse(&serde_json::to_vec(&config).unwrap()).is_ok());
+    let scope = config["scopeIds"][index].clone();
+    config["policies"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"machineId":"alpha","scopeId":scope,"permissions":["push"]}));
+    assert!(
+        Config::parse(&serde_json::to_vec(&config).unwrap()).is_err(),
+        "a second grant for the same scope is refused even with different permissions"
+    );
+}
+
+fn check_remote_port(tc: &hegel::TestCase) {
+    use hegel::generators as gs;
+    let octet = tc.draw(gs::integers::<u8>().min_value(1).max_value(254));
+    let port = tc.draw(gs::integers::<u16>().min_value(1));
+    let mut config = valid();
+    config["remote"] =
+        json!({"endpoint":{"mode":"connect","address":format!("100.64.0.{octet}:{port}")}});
+    assert!(Config::parse(&serde_json::to_vec(&config).unwrap()).is_ok());
+    config["remote"]["endpoint"]["address"] = json!(format!("100.64.0.{octet}:0"));
+    assert!(Config::parse(&serde_json::to_vec(&config).unwrap()).is_err());
+    config["remote"]["endpoint"]["mode"] = json!("listen");
+    assert!(Config::parse(&serde_json::to_vec(&config).unwrap()).is_ok());
+}
+
+fn check_config_size(tc: &hegel::TestCase) {
+    use hegel::generators as gs;
+    let padding = tc.draw(gs::integers::<usize>().max_value(64));
+    assert!(Config::parse(&config_with_size(32_764 - padding)).is_ok());
+    assert!(Config::parse(&config_with_size(32_769 + padding)).is_err());
+}
+
+#[test]
+fn whole_configuration_fields_follow_their_limits() {
+    use hegel::generators as gs;
+    type Check = (&'static str, fn(&hegel::TestCase));
+    let checks: [Check; 4] = [
+        ("64-and-65-scopes", check_scope_boundary),
+        ("duplicate-grant-otherwise-valid", check_duplicate_grant),
+        ("connect-port-zero", check_remote_port),
+        ("past-byte-cap", check_config_size),
+    ];
+    reach::reach_run(
+        support::property_settings(110, 12345),
+        &checks.map(|(label, _)| label),
+        move |tc, hit| {
+            let index = tc.draw(gs::integers::<usize>().max_value(checks.len() - 1));
+            let (label, check) = checks[index];
+            tc.note(label);
+            check(tc);
+            hit(label);
+        },
+    );
+}
+
+#[test]
+#[should_panic(expected = "configuration below the documented 32 KiB limit must parse")]
+fn configuration_one_byte_past_the_frame_body_limit_still_fits_the_file_limit() {
+    assert!(
+        Config::parse(&config_with_size(32_765)).is_ok(),
+        "configuration below the documented 32 KiB limit must parse"
+    );
 }

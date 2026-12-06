@@ -319,3 +319,7 @@ mod tests {
         assert_eq!(replies.len(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "replies_properties.rs"]
+mod replies_properties;

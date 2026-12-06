@@ -1750,3 +1750,23 @@ mod tests {
         std::fs::remove_dir_all(directory).expect("cleanup");
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_properties.rs"]
+mod daemon_properties;
+
+#[cfg(test)]
+#[path = "remote_properties.rs"]
+mod remote_properties;
+
+#[cfg(test)]
+#[path = "refresh_properties.rs"]
+mod refresh_properties;
+
+#[cfg(test)]
+#[path = "watch_properties.rs"]
+mod watch_properties;
+
+#[cfg(test)]
+#[path = "operation_properties.rs"]
+mod operation_properties;

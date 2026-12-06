@@ -120,3 +120,92 @@ fn interning_shrinks_a_cross_machine_send() {
     assert_eq!(frame, json!({"from":0,"to":0}));
     assert!(frame.to_string().len() + 100 < before);
 }
+
+#[path = "support/reach.rs"]
+mod reach;
+
+fn check_numbering(link: &Link, n: u16, expected: Option<u16>) -> Value {
+    let mut frame = link.compressed(n, n);
+    let from = peer("alpha", n);
+    let to = peer("beta", n);
+    assert_eq!(
+        frame["from"],
+        expected.map_or_else(|| from.clone(), Value::from)
+    );
+    assert_eq!(
+        frame["to"],
+        expected.map_or_else(|| to.clone(), Value::from)
+    );
+    let compressed = frame.clone();
+    link.beta.expand(&mut frame).expect("matching import order");
+    assert_eq!(frame["from"], from);
+    assert_eq!(frame["to"], to);
+    compressed
+}
+
+fn announce_both(link: &mut Link, n: u16) {
+    link.apply(Step::Export(n));
+    link.apply(Step::Import(n));
+}
+
+fn numbering_case(tc: &hegel::TestCase, hit: &dyn Fn(&'static str)) {
+    use hegel::generators as gs;
+    let offset = tc.draw(gs::integers::<u16>());
+    let edge = tc.draw(gs::integers::<u8>().max_value(15)) == 0;
+    let mut link = if edge {
+        Link {
+            alpha: Refs::default(),
+            beta: Refs::default(),
+            cap: 1024,
+        }
+    } else {
+        Link::new(tc.draw(gs::integers::<usize>().min_value(2).max_value(16)))
+    };
+    let cap = u16::try_from(link.cap).expect("bounded fixture cap");
+    let duplicate = tc.draw(gs::integers::<u16>().max_value(cap - 2));
+    tc.note(&format!(
+        "cap {cap}, peer order XOR {offset}, duplicate index {duplicate}"
+    ));
+    for index in 0..cap - 1 {
+        announce_both(&mut link, index ^ offset);
+    }
+    announce_both(&mut link, duplicate ^ offset);
+    check_numbering(&link, duplicate ^ offset, Some(duplicate));
+    let last = (cap - 1) ^ offset;
+    announce_both(&mut link, last);
+    let mut stale = check_numbering(&link, last, Some(cap - 1));
+    hit("duplicate-does-not-advance");
+    if edge {
+        hit("id-1023-assigned");
+    }
+    let extra = cap ^ offset;
+    announce_both(&mut link, extra);
+    check_numbering(&link, extra, None);
+    if edge {
+        hit("1025th-stays-literal");
+    }
+    check_numbering(&link, last, Some(cap - 1));
+    link.apply(Step::Reconnect);
+    assert!(
+        link.beta.expand(&mut stale).is_err(),
+        "old link number must be unknown"
+    );
+    announce_both(&mut link, extra);
+    check_numbering(&link, extra, Some(0));
+    check_numbering(&link, last, None);
+    hit("fresh-zero-after-reset");
+}
+
+#[test]
+fn references_follow_distinct_announcement_order_to_the_production_ceiling() {
+    reach::reach_run(
+        support::property_settings(150, 12345),
+        &[
+            "id-1023-assigned",
+            "1025th-stays-literal",
+            "duplicate-does-not-advance",
+            "fresh-zero-after-reset",
+        ],
+        numbering_case,
+    );
+}
