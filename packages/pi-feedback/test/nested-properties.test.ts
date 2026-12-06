@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import type { TestCase } from "@hegeldev/hegel";
-import { booleans, integers } from "@hegeldev/hegel/generators";
+import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach.ts";
+import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import { createNestedTracker } from "../nested.ts";
 
@@ -103,4 +105,49 @@ describe("nested call tracking", () => {
       assert.equal(tracker.end(parent, scriptError(rethrown)).suppressed, false);
     });
   });
+});
+
+const scopeCases = ["failure", "success", "empty failure"] as const;
+
+function checkScopes(tc: TestCase, hit: Hit<(typeof scopeCases)[number]>) {
+  const tracker = createNestedTracker();
+  const root = tc.draw(integers({ minValue: 1, maxValue: 999 }), "root suffix");
+  const variant = tc.draw(sampledFrom(scopeCases), "child result");
+  const parent = `script-${root}`;
+  const other = `other-${root}`;
+  const children = ["sequential", "target", "overlap", "foreign"].map((toolCallId) => ({
+    toolCallId,
+    toolName: "read",
+    parentToolCallId: toolCallId === "foreign" ? other : parent,
+    args: { path: `${toolCallId}.txt` },
+  }));
+  const [earlier, target, overlap, foreign] = children;
+  assert.ok(earlier && target && overlap && foreign);
+  tracker.start(earlier);
+  tracker.end({ ...earlier, isError: false }, "");
+  tracker.start(target);
+  tracker.start(overlap);
+  tracker.start(foreign);
+  const repeated = variant === "empty failure" ? 'Tool "read" failed' : `Target error ${root}`;
+  const ended = tracker.end(
+    { ...target, isError: variant !== "success" },
+    variant === "empty failure" ? "" : repeated,
+  );
+  assert.deepEqual(
+    ended.batch?.map((call) => call.id),
+    ["target", "overlap"],
+  );
+  const top = { toolName: "codemode", isError: true };
+  assert.equal(tracker.end({ ...top, toolCallId: other }, scriptError(repeated)).suppressed, false);
+  const ownParent = { ...top, toolCallId: parent };
+  assert.equal(tracker.end(ownParent, scriptError(repeated)).suppressed, variant !== "success");
+  tracker.start(target);
+  tracker.end({ ...target, isError: true }, "A new child error");
+  assert.equal(tracker.end(ownParent, scriptError(repeated)).suppressed, false);
+  hit(variant);
+}
+
+describe("nested properties", () => {
+  test("isolates overlapping roots and clears rethrow history when a parent ends", async () =>
+    reachRun(settings, scopeCases, checkScopes));
 });
