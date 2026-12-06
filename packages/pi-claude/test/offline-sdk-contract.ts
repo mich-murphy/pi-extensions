@@ -8,7 +8,6 @@ import type { AgentEvent, AgentMessage, AgentTool, StreamFn } from "@earendil-wo
 import type { Message } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Effect, Option } from "effect";
-import type { Schema } from "effect";
 import { Type } from "typebox";
 import { z } from "zod";
 import { createAgentSdkStream } from "../bridge";
@@ -24,7 +23,10 @@ import {
 } from "../validation-recovery";
 import { testClaudeExecutable } from "./claude-cli";
 import { modelFixture } from "./fixtures";
+import { livePlanSchema, runLivePlan } from "./offline-sdk-live";
 import { offlineEnvironment, summarizeResult } from "./offline-sdk-observations";
+import { replySse, splitAt } from "./offline-sdk-sse";
+import type { SseBlock } from "./offline-sdk-sse";
 import { startOfflineTransport } from "./offline-sdk-transport";
 
 export const offlineContractPath = import.meta.filename;
@@ -47,6 +49,7 @@ const recoverySchema = z.strictObject({
 const planSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("siblings"), count: z.number().int().min(2).max(4) }),
   recoverySchema,
+  livePlanSchema,
 ]);
 
 function readPlan() {
@@ -95,16 +98,6 @@ type Proof = {
   reservedExecutions: number;
   durableBeforeCorrection: boolean;
 };
-
-type StreamEventFields = {
-  readonly index?: number;
-  readonly message?: Schema.JsonObject;
-  readonly content_block?: Schema.JsonObject;
-  readonly delta?: Schema.JsonObject;
-  readonly usage?: Schema.JsonObject;
-};
-
-type Emit = (type: string, data: StreamEventFields) => void;
 
 function isMessage(message: AgentMessage): message is Message {
   return ["system", "user", "assistant", "toolResult"].includes(message.role);
@@ -177,69 +170,22 @@ function fixtureInput(proof: Proof, index: number): string {
   });
 }
 
-function emitCalls(emit: Emit, proof: Proof): void {
+function responseBlocks(proof: Proof, callTurn: boolean): ReadonlyArray<SseBlock> {
+  if (!callTurn) {
+    return [{ kind: "text", parts: [expectedMarker(proof)] }];
+  }
+
   const count = proof.scenario === "siblings" ? proof.siblingCount : 1;
 
-  for (let index = 0; index < count; index += 1) {
-    emit("content_block_start", {
-      index,
-      content_block: {
-        type: "tool_use",
-        id: `call-${proof.requests}-${index}`,
-        name: proof.scenario === "bare" ? "probe" : "mcp__pi__probe",
-        input: {},
-      },
-    });
+  return Array.from({ length: count }, (_, index) => {
     const input = fixtureInput(proof, index);
-    const split = Math.min(proof.recovery?.split ?? input.length, input.length - 1);
 
-    for (const partial of [input.slice(0, split), input.slice(split)]) {
-      emit("content_block_delta", {
-        index,
-        delta: { type: "input_json_delta", partial_json: partial },
-      });
-    }
-    emit("content_block_stop", { index });
-  }
-}
-
-function emitResponse(emit: Emit, proof: Proof): void {
-  emit("message_start", {
-    message: {
-      id: `offline-${proof.requests}`,
-      type: "message",
-      role: "assistant",
-      model: "claude-haiku-4-5-20251001",
-      content: [],
-      stop_reason: null,
-      stop_sequence: null,
-      usage: { input_tokens: 100, output_tokens: 0 },
-    },
+    return {
+      kind: "tool",
+      name: proof.scenario === "bare" ? "probe" : "mcp__pi__probe",
+      parts: proof.recovery === undefined ? [input] : splitAt(input, proof.recovery.split),
+    };
   });
-  const callTurn = proof.requests === 1 || (recovering(proof.scenario) && proof.requests === 2);
-
-  if (callTurn) {
-    emitCalls(emit, proof);
-  } else {
-    emit("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
-    emit("content_block_delta", {
-      index: 0,
-      delta: { type: "text_delta", text: expectedMarker(proof) },
-    });
-    emit("content_block_stop", { index: 0 });
-  }
-
-  let stopReason = callTurn ? "tool_use" : "end_turn";
-
-  if (proof.scenario === "invalid-terminal") {
-    stopReason = "max_tokens";
-  }
-
-  emit("message_delta", {
-    delta: { stop_reason: stopReason, stop_sequence: null },
-    usage: { output_tokens: 20 },
-  });
-  emit("message_stop", {});
 }
 
 function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof, turn: QueryProof) {
@@ -536,11 +482,14 @@ async function runScenario(proof: Proof) {
     (body, response) => {
       assertAdvertised(body);
       proof.requests += 1;
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      emitResponse((type, data) => {
-        response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-      }, proof);
-      response.end();
+      const callTurn = proof.requests === 1 || (recovering(proof.scenario) && proof.requests === 2);
+      const normalStop = callTurn ? "tool_use" : "end_turn";
+      replySse(response, {
+        serial: proof.requests,
+        model: "claude-haiku-4-5-20251001",
+        blocks: responseBlocks(proof, callTurn),
+        stop: proof.scenario === "invalid-terminal" ? "max_tokens" : normalStop,
+      });
     },
   );
 
@@ -645,6 +594,8 @@ async function runContract(): Promise<void> {
     const schema = await runScenario(createProof(schemaHome, "schema", 1, plan));
     const malformed = await runScenario(createProof(malformedHome, "malformed", 1, plan));
     process.stdout.write(JSON.stringify({ schema, malformed }));
+  } else if (plan.kind === "live") {
+    process.stdout.write(JSON.stringify(await runLivePlan(plan)));
   } else {
     process.stdout.write(
       JSON.stringify(await runScenario(createProof(home, plan.kind, plan.count))),
