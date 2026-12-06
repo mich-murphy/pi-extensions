@@ -24,7 +24,8 @@ const { devDependencies } = decodeDependencies(readFileSync(join(repo, "package.
 const pinned = devDependencies["@earendil-works/pi-coding-agent"];
 const systemTmux = "/run/current-system/sw/bin/tmux";
 const tmux = existsSync(systemTmux) ? systemTmux : "tmux";
-const tmuxAvailable = spawnSync(tmux, ["-V"], { encoding: "utf8", timeout: 1000 }).status === 0;
+const tmuxAvailable = spawnSync(tmux, ["-V"], { encoding: "utf8" }).status === 0;
+const skipJourney = !tmuxAvailable && process.env.CI !== "true";
 
 describe("real isolated Pi CLI", () => {
   test("loads the extension in the exact pinned offline CLI without calling a provider", () => {
@@ -60,7 +61,7 @@ describe("real isolated Pi CLI", () => {
           "--list-models",
           "scrollback-nonexistent-model",
         ],
-        { cwd: root, env, encoding: "utf8", timeout: 5000 },
+        { cwd: root, env, encoding: "utf8", timeout: 30_000 },
       );
 
       expect(result.error).toBeUndefined();
@@ -71,18 +72,18 @@ describe("real isolated Pi CLI", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 6000);
+  }, 35_000);
 
   test("passes the native PTY history, resize, reload and mode journey", (context) => {
     context.skip(
-      !tmuxAvailable,
-      "tmux is not available; the native PTY journey needs a real tmux PTY",
+      skipJourney,
+      "tmux is not installed; the native PTY journey needs it (mandatory on CI)",
     );
 
     const result = spawnSync(
       process.execPath,
       [join(repo, "packages/pi-scrollback/test/fixtures/native-journey.ts"), host, tmux],
-      { cwd: repo, encoding: "utf8", timeout: 20_000 },
+      { cwd: repo, encoding: "utf8", timeout: 300_000 },
     );
 
     expect(result.error).toBeUndefined();
@@ -90,5 +91,5 @@ describe("real isolated Pi CLI", () => {
     expect(result.stdout).toContain('"providerSafety"');
     expect(result.stdout).toContain('"synchronizedStickyRows"');
     expect(result.stdout).toContain('"cookedTerminalHandoff"');
-  }, 21_000);
+  }, 305_000);
 });

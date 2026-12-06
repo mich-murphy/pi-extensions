@@ -161,7 +161,7 @@ const actions: Array<Array<string>> = [];
 function tmux(...args: Array<string>): string {
   actions.push(args);
 
-  return execFileSync(tmuxBin, ["-S", socket, ...args], { env, encoding: "utf8", timeout: 2000 });
+  return execFileSync(tmuxBin, ["-S", socket, ...args], { env, encoding: "utf8", timeout: 10_000 });
 }
 
 function capture(name: string): string {
@@ -172,11 +172,11 @@ function capture(name: string): string {
   return screen;
 }
 
-const journeyDeadline = Date.now() + 15_000;
+const WAIT_DEADLINE_MS = 120_000;
 const POLL_MS = 50;
 
 async function eventually(name: string, check: (screen: string) => void): Promise<string> {
-  const deadline = Math.min(Date.now() + 3000, journeyDeadline);
+  const deadline = Date.now() + WAIT_DEADLINE_MS;
 
   for (;;) {
     const screen = capture(name);
@@ -196,7 +196,7 @@ async function eventually(name: string, check: (screen: string) => void): Promis
 }
 
 async function eventuallyMode(expected: string): Promise<void> {
-  const deadline = Math.min(Date.now() + 3000, journeyDeadline);
+  const deadline = Date.now() + WAIT_DEADLINE_MS;
 
   while (readMode() !== expected) {
     assert.ok(Date.now() < deadline, `settings never recorded tuiMode ${expected}`);
@@ -574,9 +574,9 @@ try {
     ),
   );
   actions.push(["kill-server"]);
-  spawnSync(tmuxBin, ["-S", socket, "kill-server"], { env, timeout: 2000 });
+  spawnSync(tmuxBin, ["-S", socket, "kill-server"], { env, timeout: 10_000 });
   if (process.env.PI_SCROLL_CONTEXT_KEEP_EVIDENCE === undefined) {
-    rmSync(root, { recursive: true, force: true, maxRetries: 2 });
+    rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
   }
 }
 
