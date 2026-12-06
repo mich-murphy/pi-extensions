@@ -86,7 +86,11 @@ export async function describeOfflineClaude() {
   return { path, version };
 }
 
-export async function runOfflineSdk<T>(input: OfflineInput, report: ZodType<T>): Promise<T> {
+export async function runOfflineSdk<T>(
+  input: OfflineInput,
+  report: ZodType<T>,
+  timeout = 45_000,
+): Promise<T> {
   const executable = resolveClaudeExecutable();
   if (executable === undefined) {
     throw new Error("the offline fixture requires a Claude Code executable");
@@ -100,7 +104,7 @@ export async function runOfflineSdk<T>(input: OfflineInput, report: ZodType<T>):
       PI_SDK_OFFLINE_CHILD: "1",
       PI_SDK_OFFLINE_PLAN: JSON.stringify(input),
     },
-    45_000,
+    timeout,
   );
 
   return report.parse(JSON.parse(output));

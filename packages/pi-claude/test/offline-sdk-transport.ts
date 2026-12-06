@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import { z } from "zod";
 
@@ -29,6 +29,7 @@ type Attempt = z.infer<typeof attemptSchema>;
 export type FixtureReply = (
   payload: z.infer<ReturnType<typeof z.json>>,
   response: ServerResponse,
+  headers: IncomingHttpHeaders,
 ) => void;
 
 function routeOf(url: string | undefined): Attempt["route"] {
@@ -106,7 +107,7 @@ function readBody(
 
     try {
       const payload = z.json().parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      reply(payload, response);
+      reply(payload, response, request.headers);
       attempt.outcome = "accepted";
     } catch {
       attempt.outcome = "malformed";
