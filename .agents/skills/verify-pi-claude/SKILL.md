@@ -10,6 +10,10 @@ this skill's complete `all` run passes.** Partial, filtered, mocked, and blocked
 runs do not satisfy the user's merge requirement. Never claim live success from
 unit tests, metadata, an old attestation, or a command's acceptance response.
 
+One exception: when the account itself blocks `live`, `recovery` and `cache`
+(`all` exits 2), the [offline replacement gate](features/offline-gate.md) stands
+in for those three stages. Report it as the offline gate, never as live success.
+
 ## Launch
 
 Prerequisites: this checkout's existing `node_modules`, Node >=22, Python 3,
@@ -129,6 +133,11 @@ cleanup. Exit 0 means requested journeys passed; 2 means blocked; 1 means failed
 Only `all` exit 0 with **doctor, catalog, status, usage, metadata, usage-limit, live, recovery, cache all passed**
 satisfies the merge gate. A single feature's exit 0 is only that feature's proof.
 Unexpected API/schema/protocol errors remain failures, not automatic skips.
+
+If the run exits 2 because the account blocks the prompting stages, keep the
+evidence and run `npm run test:claude-offline-gate` on macOS. Read
+[offline gate](features/offline-gate.md) for what must pass and what stays
+unverified.
 
 ## Evidence
 

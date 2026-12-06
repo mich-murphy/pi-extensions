@@ -35,3 +35,13 @@ npm run test:live -- --testNamePattern="model metadata"
 ```
 
 For provider and Pi-level checks before merging, use the [verification skill](../../../.agents/skills/verify-pi-claude/SKILL.md).
+
+## When the account blocks the skill's live stages
+
+The skill's `live`, `recovery` and `cache` stages refuse to run while the account reports paid extra usage enabled or an exhausted allowance. Run the offline gate on macOS instead:
+
+```sh
+PI_CLAUDE_PATH=/absolute/path/to/claude npm run test:claude-offline-gate
+```
+
+It drives the installed SDK and that Claude Code binary against a loopback fixture and sends no prompt. The [offline gate page](../../../.agents/skills/verify-pi-claude/features/offline-gate.md) lists what it checks and what stays unverified. It does not write the attestation, so step 3 still applies.

@@ -25,6 +25,7 @@
     "test:bombadil:scrollback": "bombadil terminal test --exit-on-violation --specification packages/pi-scrollback/test/bombadil/scroll.bombadil.ts --time-limit \"${BOMBADIL_TIME_LIMIT:-2m}\" --quiescence-timeout-ms 100 -- node --experimental-strip-types scripts/bombadil-pi.ts --fixture packages/pi-scrollback/test/bombadil/scroll.fixture.ts packages/pi-scrollback/index.ts",
     "test:bombadil:skills": "bombadil terminal test --exit-on-violation --specification packages/pi-skills/test/bombadil/menu.bombadil.ts --time-limit \"${BOMBADIL_TIME_LIMIT:-2m}\" --quiescence-timeout-ms 100 -- node --experimental-strip-types scripts/bombadil-pi.ts --fixture packages/pi-skills/test/bombadil/menu.fixture.ts packages/pi-skills/index.ts",
     "bench:skills-cache": "vitest run packages/pi-skills/test/cache-benchmark.test.ts",
+    "test:claude-offline-gate": "export PI_CLAUDE_OFFLINE_GATE=1 HEGEL_SEED=\"${HEGEL_SEED:-12345}\"; jiti packages/pi-claude/test/offline-sdk-gate.ts && vitest run packages/pi-claude/test/*-properties.test.ts packages/pi-claude/test/sdk-offline-siblings.test.ts",
     "test:claude-pin": "vitest run packages/pi-claude/test/sdk-release-contract.test.ts",
     "test:live": "vitest run --config vitest.live.config.ts",
     "test:claude-upgrade": "npm run test:live && npm run test:claude-pin",

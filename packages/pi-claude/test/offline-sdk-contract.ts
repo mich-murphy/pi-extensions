@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { mkdtemp } from "node:fs/promises";
+import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { runAgentLoop } from "@earendil-works/pi-agent-core";
@@ -7,7 +8,6 @@ import type { AgentEvent, AgentMessage, AgentTool, StreamFn } from "@earendil-wo
 import type { Message } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Effect, Option } from "effect";
-import type { Schema } from "effect";
 import { Type } from "typebox";
 import { z } from "zod";
 import { createAgentSdkStream } from "../bridge";
@@ -23,10 +23,16 @@ import {
 } from "../validation-recovery";
 import { testClaudeExecutable } from "./claude-cli";
 import { modelFixture } from "./fixtures";
+import { cachePlanSchema, runCachePlan } from "./offline-sdk-cache";
+import { livePlanSchema, runLivePlan } from "./offline-sdk-live";
+import { offlineEnvironment, summarizeResult } from "./offline-sdk-observations";
+import { replySse, splitAt } from "./offline-sdk-sse";
+import type { SseBlock } from "./offline-sdk-sse";
+import { startOfflineTransport } from "./offline-sdk-transport";
 
 export const offlineContractPath = import.meta.filename;
 
-const scenarioSchema = z.enum([
+export const scenarioSchema = z.enum([
   "siblings",
   "bare",
   "schema",
@@ -35,10 +41,45 @@ const scenarioSchema = z.enum([
   "invalid-terminal",
 ]);
 
+const recoverySchema = z.strictObject({
+  kind: z.literal("recovery"),
+  suffix: z.string().regex(/^[a-z0-9]{1,16}$/u),
+  split: z.number().int().min(1).max(32),
+});
+
+const planSchema = z.discriminatedUnion("kind", [recoverySchema, livePlanSchema, cachePlanSchema]);
+
+function readPlan() {
+  const encoded = z.string().max(4096).parse(process.env.PI_SDK_OFFLINE_PLAN);
+  const raw: unknown = JSON.parse(encoded);
+
+  return typeof raw === "string" ? { kind: scenarioSchema.parse(raw) } : planSchema.parse(raw);
+}
+
+export type OfflineInput = z.infer<typeof scenarioSchema> | z.infer<typeof planSchema>;
+
 type Scenario = z.infer<typeof scenarioSchema>;
+
+type RecoveryPlan = z.infer<typeof recoverySchema>;
+
+type QueryProof = {
+  readonly seen: Set<string>;
+  readonly results: Array<ReturnType<typeof summarizeResult>>;
+  pre: number;
+  batch: number;
+  unhooked: number;
+  errorResults: number;
+  parseErrors: number;
+  stopped: boolean;
+};
 
 type Proof = {
   readonly scenario: Scenario;
+  readonly recovery: RecoveryPlan | undefined;
+  readonly turns: Array<QueryProof>;
+  readonly diagnostics: Array<number | undefined>;
+  injections: number;
+  invalidResponses: number;
   readonly session: SessionManager;
   readonly controller: AbortController;
   readonly executions: Array<string>;
@@ -52,16 +93,6 @@ type Proof = {
   reservedExecutions: number;
   durableBeforeCorrection: boolean;
 };
-
-type StreamEventFields = {
-  readonly index?: number;
-  readonly message?: Schema.JsonObject;
-  readonly content_block?: Schema.JsonObject;
-  readonly delta?: Schema.JsonObject;
-  readonly usage?: Schema.JsonObject;
-};
-
-type Emit = (type: string, data: StreamEventFields) => void;
 
 function isMessage(message: AgentMessage): message is Message {
   return ["system", "user", "assistant", "toolResult"].includes(message.role);
@@ -82,7 +113,7 @@ function recovering(scenario: Scenario): boolean {
   return scenario === "schema" || scenario === "malformed";
 }
 
-function assertAdvertised(chunks: ReadonlyArray<Buffer>): void {
+function assertAdvertised(body: unknown): void {
   const payload = z
     .object({
       tools: z.array(
@@ -102,148 +133,61 @@ function assertAdvertised(chunks: ReadonlyArray<Buffer>): void {
       ),
     })
     .loose()
-    .parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    .parse(body);
 
   const advertised = payload.tools.find((tool) => tool.name === "mcp__pi__probe");
   assert(advertised !== undefined);
   assert.deepEqual(advertised.input_schema.properties.value, { type: "string" });
   assert.deepEqual(advertised.input_schema.required, ["value"]);
   assert.notEqual(advertised.defer_loading, true);
+  assert.deepEqual(
+    payload.tools.map((tool) => tool.name).filter((name) => name.startsWith("mcp__pi__")),
+    ["mcp__pi__probe"],
+  );
 }
 
-function fixtureInput(scenario: Scenario, request: number, index: number): string {
-  if (request === 1 && scenario === "malformed") {
-    return '{"value":INVALID_JSON}';
+function correction(proof: Proof): string {
+  return proof.recovery === undefined ? "corrected" : `corrected-${proof.recovery.suffix}`;
+}
+
+function expectedMarker(proof: Proof): string {
+  return proof.recovery === undefined ? "OFFLINE_OK" : `OFFLINE_OK_${proof.recovery.suffix}`;
+}
+
+function fixtureInput(proof: Proof, index: number): string {
+  if (proof.requests === 1 && proof.scenario === "malformed") {
+    proof.invalidResponses += 1;
+    return `{"value":INVALID_JSON_${proof.recovery?.suffix ?? "fixture"}}`;
   }
 
-  if (request === 1 && scenario === "schema") {
+  if (proof.requests === 1 && proof.scenario === "schema" && proof.recovery === undefined) {
     return "{}";
   }
 
-  return JSON.stringify({ value: recovering(scenario) ? "corrected" : `sibling-${index}` });
+  return JSON.stringify({
+    value: recovering(proof.scenario) ? correction(proof) : `sibling-${index}`,
+  });
 }
 
-function emitCalls(emit: Emit, proof: Proof): void {
+function responseBlocks(proof: Proof, callTurn: boolean): ReadonlyArray<SseBlock> {
+  if (!callTurn) {
+    return [{ kind: "text", parts: [expectedMarker(proof)] }];
+  }
+
   const count = proof.scenario === "siblings" ? 2 : 1;
 
-  for (let index = 0; index < count; index += 1) {
-    emit("content_block_start", {
-      index,
-      content_block: {
-        type: "tool_use",
-        id: `call-${proof.requests}-${index}`,
-        name: proof.scenario === "bare" ? "probe" : "mcp__pi__probe",
-        input: {},
-      },
-    });
-    emit("content_block_delta", {
-      index,
-      delta: {
-        type: "input_json_delta",
-        partial_json: fixtureInput(proof.scenario, proof.requests, index),
-      },
-    });
-    emit("content_block_stop", { index });
-  }
+  return Array.from({ length: count }, (_, index) => {
+    const input = fixtureInput(proof, index);
+
+    return {
+      kind: "tool",
+      name: proof.scenario === "bare" ? "probe" : "mcp__pi__probe",
+      parts: proof.recovery === undefined ? [input] : splitAt(input, proof.recovery.split),
+    };
+  });
 }
 
-function emitResponse(emit: Emit, proof: Proof): void {
-  emit("message_start", {
-    message: {
-      id: `offline-${proof.requests}`,
-      type: "message",
-      role: "assistant",
-      model: "claude-haiku-4-5-20251001",
-      content: [],
-      stop_reason: null,
-      stop_sequence: null,
-      usage: { input_tokens: 100, output_tokens: 0 },
-    },
-  });
-  const callTurn = proof.requests === 1 || (recovering(proof.scenario) && proof.requests === 2);
-
-  if (callTurn) {
-    emitCalls(emit, proof);
-  } else {
-    emit("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
-    emit("content_block_delta", { index: 0, delta: { type: "text_delta", text: "OFFLINE_OK" } });
-    emit("content_block_stop", { index: 0 });
-  }
-
-  let stopReason = callTurn ? "tool_use" : "end_turn";
-
-  if (proof.scenario === "invalid-terminal") {
-    stopReason = "max_tokens";
-  }
-
-  emit("message_delta", {
-    delta: { stop_reason: stopReason, stop_sequence: null },
-    usage: { output_tokens: 20 },
-  });
-  emit("message_stop", {});
-}
-
-async function startTransport(proof: Proof) {
-  const server = createServer((request, response) => {
-    let bytes = 0;
-    const chunks: Array<Buffer> = [];
-    request.on("data", (chunk: Buffer) => {
-      bytes += chunk.length;
-      chunks.push(chunk);
-
-      if (bytes > 1_048_576) {
-        request.destroy();
-      }
-    });
-    request.on("end", () => {
-      if (
-        request.method !== "POST" ||
-        request.url?.split("?")[0] !== "/v1/messages" ||
-        request.headers["x-api-key"] !== "pi-offline-dummy" ||
-        request.headers.authorization !== undefined ||
-        proof.requests >= 3
-      ) {
-        response.writeHead(400).end();
-
-        return;
-      }
-
-      assertAdvertised(chunks);
-      proof.requests += 1;
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      emitResponse((type, data) => {
-        response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-      }, proof);
-      response.end();
-    });
-  });
-
-  server.requestTimeout = 5000;
-  server.headersTimeout = 5000;
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  assert(address !== null && typeof address !== "string");
-
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    async close() {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
-        });
-      });
-    },
-  };
-}
-
-function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof) {
+function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof, turn: QueryProof) {
   const pre = params.options?.hooks?.PreToolUse?.[0]?.hooks?.[0];
   const batch = params.options?.hooks?.PostToolBatch?.[0]?.hooks?.[0];
   assert(pre && batch);
@@ -253,10 +197,30 @@ function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof) {
       {
         ...params.options?.hooks?.PreToolUse?.[0],
         hooks: [
-          async (...args: Parameters<typeof pre>) => {
+          async (...[input, id, options]: Parameters<typeof pre>) => {
             proof.preHooks += 1;
+            turn.pre += 1;
 
-            return pre(...args);
+            if (input.hook_event_name === "PreToolUse") {
+              turn.seen.add(input.tool_use_id);
+
+              if (
+                proof.recovery &&
+                proof.scenario === "schema" &&
+                proof.queries === 1 &&
+                input.tool_name === "mcp__pi__probe" &&
+                proof.injections === 0
+              ) {
+                const args = z.object({ value: z.string() }).safeParse(input.tool_input);
+
+                if (args.data?.value === correction(proof)) {
+                  proof.injections += 1;
+                  return pre({ ...input, tool_input: {} }, id, options);
+                }
+              }
+            }
+
+            return pre(input, id, options);
           },
         ],
       },
@@ -265,10 +229,20 @@ function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof) {
       {
         ...params.options?.hooks?.PostToolBatch?.[0],
         hooks: [
-          async (...args: Parameters<typeof batch>) => {
+          async (...[input, id, options]: Parameters<typeof batch>) => {
             proof.batches += 1;
+            turn.batch += 1;
 
-            return batch(...args);
+            if (input.hook_event_name === "PostToolBatch") {
+              turn.unhooked += input.tool_calls.filter(
+                (call) => !turn.seen.has(call.tool_use_id),
+              ).length;
+            }
+
+            const output = await batch(input, id, options);
+            turn.stopped ||= "continue" in output && !output.continue;
+
+            return output;
           },
         ],
       },
@@ -294,26 +268,72 @@ function terminalFixture(message: SDKMessage, proof: Proof) {
   return message;
 }
 
+function durablePair(history: ReadonlyArray<Message>, name: string, isError: boolean): boolean {
+  return history.some(
+    (message, index) =>
+      message.role === "assistant" &&
+      message.content.some(
+        (call) =>
+          call.type === "toolCall" &&
+          call.name === name &&
+          history
+            .slice(index + 1)
+            .some(
+              (result) =>
+                result.role === "toolResult" &&
+                result.toolCallId === call.id &&
+                result.toolName === name &&
+                result.isError === isError,
+            ),
+      ),
+  );
+}
+
+function observeSdkMessage(message: SDKMessage, turn: QueryProof): void {
+  if (message.type === "result") {
+    turn.results.push(summarizeResult(message));
+  }
+
+  if (message.type === "user" && Array.isArray(message.message.content)) {
+    for (const block of message.message.content) {
+      if (block.type === "tool_result" && block.is_error === true) {
+        turn.errorResults += 1;
+        if (/JSON.*pars|pars.*JSON|invalid JSON/iu.test(JSON.stringify(block.content))) {
+          turn.parseErrors += 1;
+        }
+      }
+    }
+  }
+}
+
 function observedQuery(proof: Proof): RunSdkQuery {
   return async function* (params) {
     proof.queries += 1;
     assert(proof.queries <= 3);
 
     if (recovering(proof.scenario) && proof.queries === 2) {
-      proof.durableBeforeCorrection = persisted(proof.session).some(
-        (message) =>
-          message.role === "toolResult" &&
-          message.toolName === VALIDATION_ERROR_TOOL &&
-          message.isError,
-      );
-      assert(proof.durableBeforeCorrection);
-      assert.equal(proof.executions.length, 0);
+      proof.durableBeforeCorrection =
+        proof.executions.length === 0 &&
+        durablePair(persisted(proof.session), VALIDATION_ERROR_TOOL, true);
     }
+
+    const turn: QueryProof = {
+      seen: new Set(),
+      results: [],
+      pre: 0,
+      batch: 0,
+      unhooked: 0,
+      errorResults: 0,
+      parseErrors: 0,
+      stopped: false,
+    };
+    proof.turns.push(turn);
 
     for await (const message of query({
       ...params,
-      options: { ...params.options, hooks: observeHooks(params, proof) },
+      options: { ...params.options, hooks: observeHooks(params, proof, turn) },
     })) {
+      observeSdkMessage(message, turn);
       yield terminalFixture(message, proof);
     }
   };
@@ -368,7 +388,7 @@ function observedStream(proof: Proof, run: AgentSdkRun): StreamFn {
 }
 
 function assertRecovery(proof: Proof): void {
-  assert.deepEqual(proof.executions, ["corrected"]);
+  assert.deepEqual(proof.executions, [correction(proof)]);
   assert(proof.durableBeforeCorrection);
   assert.deepEqual(proof.released[0], [VALIDATION_ERROR_TOOL]);
 
@@ -420,11 +440,14 @@ function persistEvent(session: SessionManager, event: AgentEvent): void {
   }
 }
 
-async function runContract(): Promise<void> {
-  const home = z.string().includes("pi-sdk-contract-").parse(process.env.HOME);
-
-  const proof: Proof = {
-    scenario: scenarioSchema.parse(process.env.PI_SDK_OFFLINE_CASE),
+function createProof(home: string, scenario: Scenario, recovery?: RecoveryPlan): Proof {
+  return {
+    scenario,
+    recovery,
+    turns: [],
+    diagnostics: [],
+    injections: 0,
+    invalidResponses: 0,
     session: SessionManager.create(home, home),
     controller: new AbortController(),
     executions: [],
@@ -438,8 +461,24 @@ async function runContract(): Promise<void> {
     reservedExecutions: 0,
     durableBeforeCorrection: false,
   };
+}
 
-  const transport = await startTransport(proof);
+async function runScenario(proof: Proof) {
+  const transport = await startOfflineTransport(
+    () => proof.queries,
+    (body, response) => {
+      assertAdvertised(body);
+      proof.requests += 1;
+      const callTurn = proof.requests === 1 || (recovering(proof.scenario) && proof.requests === 2);
+      const normalStop = callTurn ? "tool_use" : "end_turn";
+      replySse(response, {
+        serial: proof.requests,
+        model: "claude-haiku-4-5-20251001",
+        blocks: responseBlocks(proof, callTurn),
+        stop: proof.scenario === "invalid-terminal" ? "max_tokens" : normalStop,
+      });
+    },
+  );
 
   const run = createClaudeAgentSdkRunner({
     claudeExecutable: testClaudeExecutable(),
@@ -449,16 +488,13 @@ async function runContract(): Promise<void> {
       createCacheDiagnosticTracker((record) => {
         if (record.type === "query" || record.type === "usage") {
           proof.fallbackCalls += record.query?.fallbackCalls ?? 0;
+          proof.diagnostics.push(record.query?.modelRequests);
         }
       }),
     ),
     sdkEnvironment: {
-      ...process.env,
-      ANTHROPIC_BASE_URL: transport.baseUrl,
-      ANTHROPIC_API_KEY: "pi-offline-dummy",
-      ANTHROPIC_AUTH_TOKEN: undefined,
+      ...offlineEnvironment(transport.baseUrl),
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: "2048",
-      DISABLE_PROMPT_CACHING: "1",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     },
   });
@@ -468,12 +504,12 @@ async function runContract(): Promise<void> {
   }, 30_000);
 
   try {
-    await runAgentLoop(
+    const messages = await runAgentLoop(
       [{ role: "user", content: "Offline fixture", timestamp: 0 }],
       { messages: [], tools: toolsFor(proof) },
       {
         model: modelFixture({ id: "claude-4.5-haiku", reasoning: false }),
-        convertToLlm: (messages) => messages.filter((message) => isMessage(message)),
+        convertToLlm: (history) => history.filter((message) => isMessage(message)),
         beforeToolCall: async ({ toolCall, args }) =>
           blockValidationRecovery(
             toolCall.name,
@@ -486,20 +522,14 @@ async function runContract(): Promise<void> {
       proof.controller.signal,
       observedStream(proof, run),
     );
-    assertProof(proof);
-    process.stdout.write(
-      JSON.stringify({
-        scenario: proof.scenario,
-        requests: proof.requests,
-        queries: proof.queries,
-        preHooks: proof.preHooks,
-        batches: proof.batches,
-        terminals: proof.terminals,
-        executions: proof.executions.length,
-        durableBeforeCorrection: proof.durableBeforeCorrection,
-        fallbackCalls: proof.fallbackCalls,
-      }),
-    );
+    if (proof.recovery === undefined) {
+      assertProof(proof);
+      const { count, attempts } = transport.report();
+      assert.equal(count, proof.requests);
+      assert(attempts.every((attempt) => attempt.outcome === "accepted"));
+    }
+
+    return scenarioReport(proof, transport.report(), messages);
   } finally {
     clearTimeout(timer);
     proof.controller.abort();
@@ -507,6 +537,64 @@ async function runContract(): Promise<void> {
   }
 }
 
+function scenarioReport(
+  proof: Proof,
+  ledger: Awaited<ReturnType<typeof startOfflineTransport>> extends { report: () => infer R }
+    ? R
+    : never,
+  messages: ReadonlyArray<AgentMessage>,
+) {
+  const final = messages.at(-1);
+  const history = proof.recovery === undefined ? [] : persisted(proof.session);
+
+  return {
+    scenario: proof.scenario,
+    ledger,
+    requests: proof.requests,
+    queries: proof.queries,
+    preHooks: proof.preHooks,
+    batches: proof.batches,
+    terminals: proof.terminals,
+    executions: proof.executions.length,
+    corrected: proof.executions.length === 1 && proof.executions[0] === correction(proof),
+    durableBeforeCorrection: proof.durableBeforeCorrection,
+    durableCorrection: durablePair(history, "probe", false),
+    fallbackCalls: proof.fallbackCalls,
+    reservedExecutions: proof.reservedExecutions,
+    injections: proof.injections,
+    invalidResponses: proof.invalidResponses,
+    diagnostics: proof.diagnostics,
+    turns: proof.turns.map(({ seen: _seen, ...turn }) => turn),
+    finalClean:
+      final?.role === "assistant" &&
+      final.stopReason === "stop" &&
+      final.content.some((block) => block.type === "text" && block.text === expectedMarker(proof)),
+  };
+}
+
+async function runContract(): Promise<void> {
+  const home = z.string().includes("pi-sdk-contract-").parse(process.env.HOME);
+  const plan = readPlan();
+
+  if (plan.kind === "recovery") {
+    const schemaHome = await mkdtemp(join(home, "schema-"));
+    const malformedHome = await mkdtemp(join(home, "malformed-"));
+    const schema = await runScenario(createProof(schemaHome, "schema", plan));
+    const malformed = await runScenario(createProof(malformedHome, "malformed", plan));
+    process.stdout.write(JSON.stringify({ schema, malformed }));
+  } else if (plan.kind === "live") {
+    process.stdout.write(JSON.stringify(await runLivePlan(plan)));
+  } else if (plan.kind === "cache") {
+    process.stdout.write(JSON.stringify(await runCachePlan(plan)));
+  } else {
+    process.stdout.write(JSON.stringify(await runScenario(createProof(home, plan.kind))));
+  }
+}
+
 if (process.env.PI_SDK_OFFLINE_CHILD === "1") {
-  await runContract();
+  try {
+    await runContract();
+  } catch {
+    process.exitCode = 1;
+  }
 }
