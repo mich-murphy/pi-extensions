@@ -7,9 +7,9 @@ use std::task::{Context, Poll, Waker};
 use tokio::io::ReadBuf;
 
 #[path = "../tests/support/reach.rs"]
-mod reach;
+pub(crate) mod reach;
 #[path = "../tests/support/mod.rs"]
-mod support;
+pub(crate) mod support;
 
 const DESTINATION: ConnectionId = ConnectionId(1);
 

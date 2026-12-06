@@ -1754,3 +1754,7 @@ mod tests {
 #[cfg(test)]
 #[path = "daemon_properties.rs"]
 mod daemon_properties;
+
+#[cfg(test)]
+#[path = "remote_properties.rs"]
+mod remote_properties;

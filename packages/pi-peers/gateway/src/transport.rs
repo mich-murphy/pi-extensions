@@ -552,4 +552,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "transport_properties.rs"]
-mod transport_properties;
+pub(crate) mod transport_properties;

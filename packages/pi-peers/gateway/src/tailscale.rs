@@ -455,6 +455,10 @@ pub(crate) fn identify(
 }
 
 #[cfg(test)]
+#[path = "tailscale_properties.rs"]
+mod tailscale_properties;
+
+#[cfg(test)]
 pub(crate) mod fake {
     //! A fake `tailscale` script for unit tests: owner-only, answering from files beside it.
     use std::os::unix::fs::PermissionsExt;
