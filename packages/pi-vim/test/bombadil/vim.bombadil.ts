@@ -177,7 +177,14 @@ const UNCHANGED_SIZE_WAITS_UNTIL_SESSION_START_INSTALLS_THE_VIM_EDITOR = {
 } satisfies ActionTemplate;
 
 export const vimKeys = weighted([
-  [100, keys],
+  [100, keys.when(() => resizeTrialsFinished())],
+  [
+    100,
+    actions(() => {
+      const step = resizeTrials[resizeProgress.current.index];
+      return step === undefined ? [] : [step.action];
+    }).when(() => labelShown() && !resizeTrialsFinished()),
+  ],
   [
     1,
     actions(() => [UNCHANGED_SIZE_WAITS_UNTIL_SESSION_START_INSTALLS_THE_VIM_EDITOR]).when(
@@ -319,3 +326,110 @@ export const submitReturnsToInsert: Formula = always(() => {
     );
   });
 });
+
+const ESC = "\u001B";
+const DRAFT = "alpha  omega";
+const NARROW = { Resize: { columns: 62, rows: 24 } } satisfies ActionTemplate;
+const WIDE = UNCHANGED_SIZE_WAITS_UNTIL_SESSION_START_INSTALLS_THE_VIM_EDITOR;
+
+type ResizeTrialStep = {
+  action: ActionTemplate;
+  prefix?: string;
+  outcome?: "baseline" | "compare";
+  cancelled?: boolean;
+};
+
+const press = (key: string): ResizeTrialStep => ({
+  action: { TypeText: { CharSet: CharSet.fromLiterals(key) } },
+});
+
+function resizeTrial(prefix: string, suffix: string, resize: boolean): Array<ResizeTrialStep> {
+  const leading = prefix.length === 2 ? [press(prefix.slice(0, 1))] : [];
+
+  return [
+    press(ESC),
+    press("i"),
+    press("\u0001"),
+    press("\u000B"),
+    press(DRAFT),
+    press(ESC),
+    press("0"),
+    ...leading,
+    { ...press(prefix.slice(-1)), prefix },
+    ...(resize ? [{ action: NARROW, prefix }] : []),
+    { ...press(suffix), outcome: resize ? "compare" : "baseline", cancelled: suffix === ESC },
+  ];
+}
+
+const resizeTrials = ["c", "d", "ci", "di"].flatMap((prefix) =>
+  ["w", ESC].flatMap((suffix) => [
+    { action: WIDE },
+    ...resizeTrial(prefix, suffix, false),
+    ...resizeTrial(prefix, suffix, true),
+  ]),
+);
+
+function draftSnapshot(screen: Screen | null) {
+  if (screen === null || screen.clipped) {
+    return null;
+  }
+
+  return {
+    mode: screen.mode,
+    pending: screen.pending,
+    text: screen.rows.map((row) => row.join("")).join("\n"),
+  };
+}
+
+type DraftSnapshot = ReturnType<typeof draftSnapshot>;
+
+function prefixMatches(step: ResizeTrialStep, state: State, snapshot: DraftSnapshot): boolean {
+  const { columns, rows } = state.grid.size;
+  const sized =
+    !("Resize" in step.action) ||
+    (columns === step.action.Resize.columns && rows === step.action.Resize.rows);
+
+  return (
+    sized &&
+    snapshot?.mode === "NORMAL" &&
+    snapshot.pending === step.prefix &&
+    snapshot.text === DRAFT
+  );
+}
+
+function resizeTrialProgress() {
+  let index = -1;
+  let baseline: DraftSnapshot = null;
+
+  return extract((state: State) => {
+    const step = resizeTrials[index];
+    const screen = index < resizeTrials.length ? readEditor(state) : null;
+    const snapshot = draftSnapshot(screen);
+    let matched = true;
+
+    if (step?.prefix !== undefined) {
+      matched = prefixMatches(step, state, snapshot);
+    } else if (step?.outcome === "baseline") {
+      baseline = snapshot;
+      matched =
+        snapshot !== null &&
+        snapshot.pending === "" &&
+        (snapshot.text === DRAFT) === step.cancelled;
+    } else if (step?.outcome === "compare") {
+      matched = snapshot !== null && JSON.stringify(snapshot) === JSON.stringify(baseline);
+    }
+
+    if (screen !== null) {
+      index++;
+    }
+
+    return { index, matched };
+  });
+}
+
+const resizeProgress = resizeTrialProgress();
+const resizeTrialsFinished = (): boolean => resizeProgress.current.index === resizeTrials.length;
+
+export const pendingResizeMatchesNoResize: Formula = always(
+  () => resizeProgress.current.matched,
+).and(eventually(resizeTrialsFinished).within(35, "seconds"));
