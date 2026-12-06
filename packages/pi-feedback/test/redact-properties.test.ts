@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, fromRegex, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach.ts";
 import {
   assertHegel,
   propertySettings,
@@ -258,4 +259,77 @@ describe("redact assigned values", () => {
     },
     propertyTimeout(5000),
   );
+});
+
+const tokenShapes = [
+  ["sk-", 20],
+  ["ghp_", 20],
+  ["github_pat_", 20],
+  ["xoxb-", 10],
+  ["AKIA", 16],
+  ["AIza", 35],
+  ["npm_", 36],
+  ["rk_test_", 10],
+  ["glpat-", 20],
+  ["hf_", 34],
+] as const;
+
+function drawCredentialBlock(tc: TestCase) {
+  const [tokenPrefix, tokenLength] = tc.draw(sampledFrom(tokenShapes), "token shape");
+  const label = tc.draw(sampledFrom(["SYNTHETIC", "TEST", "FAKE"]), "fake marker");
+  const word = label.padEnd(12, "0");
+  tc.note(`token family=${tokenPrefix}, body length=${tokenLength}`);
+  const token = tokenPrefix + label.padEnd(tokenLength, "0");
+  const headers = tc.draw(
+    sampledFrom(["Authorization: Basic ", "Proxy-Authorization: Token "]),
+    "header label",
+  );
+  const cookie = tc.draw(sampledFrom(["Cookie:", "Set-Cookie:"]), "cookie label");
+  const user = tc.draw(sampledFrom(["test-user", "test_admin"]), "user");
+  const curl = tc.draw(sampledFrom(["-u", "--user"]), "curl option");
+  const placeholder = tc.draw(
+    sampledFrom(["${FAKE}", "$FAKE", "<your-fake>", "***", "process.env.FAKE"]),
+    "placeholder",
+  );
+  const safeName = tc.draw(sampledFrom(["max_tokens", "api_key_file", "secret_name"]), "safe name");
+  const render = (value: string, renderedToken: string, renderedCookie: string): string =>
+    [
+      `found (${renderedToken}), but not embedded a${token}`,
+      `postgres://${user}:${value}@db.example.invalid/test`,
+      `curl ${curl} '${user}:${value}' https://example.invalid`,
+      `"${headers}${value}"`,
+      `${cookie} ${renderedCookie}`,
+      `Bearer ${value}!`,
+      `password='${placeholder}' ${safeName}=${word}`,
+    ].join("\n");
+  return {
+    tokenPrefix,
+    raw: render(word, token, `sid=${word}; mode=test`),
+    sanitized: render("<secret>", "<secret>", "<secret>"),
+  };
+}
+
+describe("composed credential redaction", () => {
+  test(
+    "redacts only sensitive spans in a mixed credential block",
+    async () =>
+      reachRun(
+        settings,
+        tokenShapes.map(([prefix]) => prefix),
+        (tc, hit) => {
+          const { tokenPrefix, raw, sanitized } = drawCredentialBlock(tc);
+          assert.equal(redact(raw), sanitized);
+          hit(tokenPrefix);
+        },
+      ),
+    propertyTimeout(5000),
+  );
+
+  test.fails("redacts a short standalone Bearer credential", () => {
+    assert.equal(redact("Bearer Z"), "Bearer <secret>");
+  });
+
+  test.fails("redacts a quoted password across internal whitespace", () => {
+    assert.equal(redact('password="FAKE Z"'), 'password="<secret>"');
+  });
 });
