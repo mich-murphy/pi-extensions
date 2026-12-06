@@ -15,6 +15,14 @@ const manifest = readManifest(join(host, "package.json"));
 const { bin } = manifest;
 const root = mkdtempSync(join(tmpdir(), "pi-scrollback-native-"));
 const socket = join(root, "tmux.sock");
+const tmuxBin = process.argv[3] ?? "tmux";
+const rawPath = join(root, "pane-output.log");
+const baselineRawPath = join(root, "baseline-output.log");
+const ttyBefore = join(root, "tty-before");
+const ttyAfter = join(root, "tty-after");
+const cookedSentinel = "PTY_COOKED_SENTINEL";
+const shellReady = "PTY_RETURN_STATUS=";
+const shellAck = "PTY_SHELL_READ=";
 
 for (const part of ["home", "agent", "sessions", "cwd", "tmp"]) {
   mkdirSync(join(root, part));
@@ -26,6 +34,7 @@ const env = {
   PI_CODING_AGENT_DIR: join(root, "agent"),
   PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"),
   TMPDIR: join(root, "tmp"),
+  NODE_DISABLE_COMPILE_CACHE: "1",
   TERM: "xterm-256color",
   SHELL: "/bin/sh",
   PI_OFFLINE: "1",
@@ -40,6 +49,7 @@ const settings = {
   defaultProjectTrust: "never",
   enableInstallTelemetry: false,
   tuiMode: "fullscreen",
+  fullscreenExitOutput: "resume-hint",
   fullscreenScrollbar: "hidden",
   cacheWarming: "off",
 };
@@ -151,7 +161,7 @@ const actions: Array<Array<string>> = [];
 function tmux(...args: Array<string>): string {
   actions.push(args);
 
-  return execFileSync("tmux", ["-S", socket, ...args], { env, encoding: "utf8", timeout: 10_000 });
+  return execFileSync(tmuxBin, ["-S", socket, ...args], { env, encoding: "utf8", timeout: 2000 });
 }
 
 function capture(name: string): string {
@@ -162,11 +172,11 @@ function capture(name: string): string {
   return screen;
 }
 
-const WAIT_DEADLINE_MS = 120_000;
+const journeyDeadline = Date.now() + 15_000;
 const POLL_MS = 50;
 
 async function eventually(name: string, check: (screen: string) => void): Promise<string> {
-  const deadline = Date.now() + WAIT_DEADLINE_MS;
+  const deadline = Math.min(Date.now() + 3000, journeyDeadline);
 
   for (;;) {
     const screen = capture(name);
@@ -186,7 +196,7 @@ async function eventually(name: string, check: (screen: string) => void): Promis
 }
 
 async function eventuallyMode(expected: string): Promise<void> {
-  const deadline = Date.now() + WAIT_DEADLINE_MS;
+  const deadline = Math.min(Date.now() + 3000, journeyDeadline);
 
   while (readMode() !== expected) {
     assert.ok(Date.now() < deadline, `settings never recorded tuiMode ${expected}`);
@@ -223,13 +233,104 @@ const noSticky = (screen: string): void => {
   assert.doesNotMatch(first(screen), /^❯ /u);
 };
 
+function shellCommand(argv: Array<string>): string {
+  return [
+    "IFS= read -r start",
+    `stty -g > ${quote(ttyBefore)}`,
+    argv.map((value) => quote(value)).join(" "),
+    "status=$?",
+    `stty -g > ${quote(ttyAfter)}`,
+    `printf '\\n${shellReady}%s\\n' "$status"`,
+    "IFS= read -r cooked",
+    `printf '${shellAck}%s\\n' "$cooked"`,
+    "IFS= read -r stop",
+  ].join("; ");
+}
+
+const rawOutput = (): string => readFileSync(rawPath, "utf8");
+const escape = "\u001B";
+const clearFirstRow = `${escape}[1;1H${escape}[2K`;
+const syncBegin = `${escape}[?2026h`;
+const syncEnd = `${escape}[?2026l`;
+const nativeLinkReset = `${escape}]8;;\u0007`;
+const sgr = new RegExp(`${escape}\\[[0-9;:]*m`, "gu");
+
+function afterLastFrame(): number {
+  const end = rawOutput().lastIndexOf(syncEnd);
+
+  return end < 0 ? 0 : end + syncEnd.length;
+}
+
+function assertSynchronizedRow(raw: string, expected: string): void {
+  const [prefix = "", ...frames] = raw.split(syncBegin);
+  assert.ok(!prefix.includes(clearFirstRow), "first row written before synchronized output");
+  const present = frames
+    .flatMap((frame) => rowInFrame(frame))
+    .map((line) => line.slice(0, -nativeLinkReset.length).replaceAll(sgr, "").replace(/ +$/u, ""));
+  assert.ok(
+    present.includes(expected.trimEnd()),
+    "first-row update is missing, not synchronized, or contains unexpected bytes",
+  );
+}
+
+function rowInFrame(frame: string): Array<string> {
+  const finish = frame.indexOf(syncEnd);
+  const start = frame.indexOf(clearFirstRow);
+  if (finish < 0 || start < 0) {
+    return [];
+  }
+  assert.ok(
+    !frame.slice(finish + syncEnd.length).includes(clearFirstRow),
+    "first row written after synchronized output",
+  );
+  const next = frame.indexOf(`${escape}[2;1H`, start + clearFirstRow.length);
+  if (next < 0 || next > finish) {
+    return [];
+  }
+  const row = frame.slice(start + clearFirstRow.length, next);
+
+  return row.endsWith(nativeLinkReset) ? [row] : [];
+}
+
+function assertRestoredMode(raw: string, mode: number, restored: "h" | "l"): void {
+  const prefix = `${escape}[?${mode}`;
+  const changed = raw.lastIndexOf(prefix);
+  assert.ok(changed >= 0, `missing final DEC ${mode} mode write`);
+  assert.equal(raw[changed + prefix.length], restored, `final DEC ${mode} mode`);
+}
+
+function assertHandoff(raw: string, active: string): void {
+  assert.equal(
+    readFileSync(ttyAfter, "utf8"),
+    readFileSync(ttyBefore, "utf8"),
+    "Pi must restore the shell's termios state",
+  );
+  assertRestoredMode(raw, 1049, "l");
+  assertRestoredMode(raw, 25, "h");
+  assertRestoredMode(raw, 7, "h");
+  assertRestoredMode(raw, 2004, "l");
+  for (const mode of [1000, 1002, 1003, 1004, 1006]) {
+    assertRestoredMode(raw, mode, "l");
+  }
+  if (active.includes(`${escape}[>7u`)) {
+    assert.ok(raw.includes(`${escape}[<u`), "release the keyboard protocol stack entry");
+  }
+  if (active.includes(`${escape}[>4;2m`)) {
+    assert.ok(raw.includes(`${escape}[>4;0m`), "release negotiated xterm modified keys");
+  }
+}
+
 const passed: Array<string> = [];
 let bottomFirstRow: string;
 
 try {
   process.stdout.write(`Native evidence: ${root}\n`);
 
-  async function launch(argv: Array<string>, captureName: string): Promise<string> {
+  async function launch(
+    argv: Array<string>,
+    captureName: string,
+    tapPath: string,
+  ): Promise<string> {
     tmux(
       "-f",
       tmuxConfig,
@@ -243,8 +344,11 @@ try {
       "28",
       "-c",
       join(root, "cwd"),
-      argv.map((value) => quote(value)).join(" "),
+      shellCommand(argv),
     );
+    writeFileSync(tapPath, "");
+    tmux("pipe-pane", "-O", "-t", "journey:0.0", `exec /bin/cat >> ${quote(tapPath)}`);
+    key("Enter");
     let previous: string | undefined;
 
     return eventually(captureName, (screen) => {
@@ -257,9 +361,10 @@ try {
     });
   }
 
-  const baseline = await launch(baseCommand, "baseline-without-extension");
+  const baseline = await launch(baseCommand, "baseline-without-extension", baselineRawPath);
+  assert.doesNotMatch(readFileSync(baselineRawPath, "utf8"), /❯ (?:LATEST|OLDER)_CONTEXT/u);
   tmux("kill-session", "-t", "journey");
-  const screen = await launch(command, "startup");
+  const screen = await launch(command, "startup", rawPath);
   assert.equal(
     first(screen),
     first(baseline),
@@ -272,9 +377,11 @@ try {
   passed.push(
     "long transcript live bottom has no sticky row (positive offset inferred from 170 transcript lines)",
   );
+  const beforeShow = afterLastFrame();
   text("\u001B[<64;10;5M");
   await eventually("wheel-up", (current) => {
     sticky(current, "LATEST_CONTEXT");
+    assertSynchronizedRow(rawOutput().slice(beforeShow), first(current));
   });
   key("F9");
   await eventually("wheel-return-to-bottom", noSticky);
@@ -314,10 +421,12 @@ try {
     sticky(current, "LATEST_CONTEXT");
   });
   passed.push("down-history retains sticky context");
+  const beforeReplace = afterLastFrame();
   key("F6", 75);
   await eventually("older-turn", (current) => {
     sticky(current, "OLDER_CONTEXT");
     assert.match(current, /TURN_1_LINE_/u);
+    assertSynchronizedRow(rawOutput().slice(beforeReplace), first(current));
   });
   passed.push("older assistant uses preceding older prompt, not latest prompt");
   key("F8");
@@ -326,13 +435,18 @@ try {
     noSticky(current);
   });
   passed.push("original visible prompt suppresses duplicate");
+  const beforeHide = afterLastFrame();
   key("F9");
   await eventually("bottom-reclaimed", (current) => {
     noSticky(current);
     assert.equal(first(current), bottomFirstRow);
     assert.match(current, /TURN_2_LINE_085/u);
+    assertSynchronizedRow(rawOutput().slice(beforeHide), first(current));
   });
-  passed.push("bottom hides header and restores original top transcript row");
+  passed.push(
+    "synchronizedStickyRows",
+    "bottom hides header and restores original top transcript row",
+  );
   key("F6");
   await eventually("one-row-up-before-resize", (current) => {
     sticky(current, "LATEST_CONTEXT");
@@ -398,11 +512,42 @@ try {
   await eventuallyMode("fullscreen");
   key("F9");
   await eventually("fullscreen-bottom", noSticky);
+  const beforeRestore = afterLastFrame();
   key("F6");
   await eventually("fullscreen-restored", (current) => {
     sticky(current, "LATEST_CONTEXT");
+    assertSynchronizedRow(rawOutput().slice(beforeRestore), first(current));
   });
   passed.push("native regular/fullscreen switches detach and reattach correctly");
+
+  const activeOutput = rawOutput();
+  assert.ok(activeOutput.includes(`${escape}[?1049h`));
+  assert.ok(activeOutput.includes(`${escape}[?2004h`));
+  key("C-d");
+  await eventually("quit-handoff", (current) => {
+    assert.ok(current.includes(`${shellReady}0`), "Pi did not return successfully to its shell");
+  });
+  await eventually("quit-output", () => {
+    const quitOutput = rawOutput().slice(activeOutput.length);
+    assert.ok(
+      quitOutput.includes(`${shellReady}0`),
+      "shell marker has not reached the raw PTY tap",
+    );
+    assertHandoff(quitOutput, activeOutput.slice(activeOutput.lastIndexOf(`${escape}[?1049h`)));
+  });
+  text(cookedSentinel);
+  key("Enter");
+  await eventually("cooked-input", (current) => {
+    assert.ok(
+      current.includes(`${shellAck}${cookedSentinel}`),
+      "same shell must read cooked input",
+    );
+    assert.ok(
+      current.split("\n").includes(cookedSentinel),
+      "terminal line discipline must echo input",
+    );
+  });
+  passed.push("cookedTerminalHandoff");
 } catch (error) {
   writeFileSync(
     join(root, "failure.txt"),
@@ -429,7 +574,10 @@ try {
     ),
   );
   actions.push(["kill-server"]);
-  spawnSync("tmux", ["-S", socket, "kill-server"], { env, timeout: 10_000 });
+  spawnSync(tmuxBin, ["-S", socket, "kill-server"], { env, timeout: 2000 });
+  if (process.env.PI_SCROLL_CONTEXT_KEEP_EVIDENCE === undefined) {
+    rmSync(root, { recursive: true, force: true, maxRetries: 2 });
+  }
 }
 
 process.stdout.write(
@@ -444,18 +592,3 @@ process.stdout.write(
     2,
   ),
 );
-
-if (process.env.PI_SCROLL_CONTEXT_KEEP_EVIDENCE === undefined) {
-  const removalDeadline = Date.now() + WAIT_DEADLINE_MS;
-
-  for (;;) {
-    try {
-      rmSync(root, { recursive: true, force: true });
-      break;
-    } catch (error) {
-      const code = error instanceof Error && "code" in error ? error.code : undefined;
-      assert.ok(code === "ENOTEMPTY" && Date.now() < removalDeadline, String(error));
-      await delay(POLL_MS);
-    }
-  }
-}

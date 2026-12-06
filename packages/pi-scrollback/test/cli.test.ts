@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Schema } from "effect";
@@ -22,8 +22,9 @@ const decodeDependencies = Schema.decodeUnknownSync(
 
 const { devDependencies } = decodeDependencies(readFileSync(join(repo, "package.json"), "utf8"));
 const pinned = devDependencies["@earendil-works/pi-coding-agent"];
-const tmuxAvailable = spawnSync("tmux", ["-V"], { encoding: "utf8" }).status === 0;
-const skipJourney = !tmuxAvailable && process.env.CI !== "true";
+const systemTmux = "/run/current-system/sw/bin/tmux";
+const tmux = existsSync(systemTmux) ? systemTmux : "tmux";
+const tmuxAvailable = spawnSync(tmux, ["-V"], { encoding: "utf8", timeout: 1000 }).status === 0;
 
 describe("real isolated Pi CLI", () => {
   test("loads the extension in the exact pinned offline CLI without calling a provider", () => {
@@ -59,7 +60,7 @@ describe("real isolated Pi CLI", () => {
           "--list-models",
           "scrollback-nonexistent-model",
         ],
-        { cwd: root, env, encoding: "utf8", timeout: 30_000 },
+        { cwd: root, env, encoding: "utf8", timeout: 5000 },
       );
 
       expect(result.error).toBeUndefined();
@@ -70,22 +71,24 @@ describe("real isolated Pi CLI", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 35_000);
+  }, 6000);
 
   test("passes the native PTY history, resize, reload and mode journey", (context) => {
     context.skip(
-      skipJourney,
-      "tmux is not installed; the native PTY journey needs it (mandatory on CI)",
+      !tmuxAvailable,
+      "tmux is not available; the native PTY journey needs a real tmux PTY",
     );
 
     const result = spawnSync(
       process.execPath,
-      [join(repo, "packages/pi-scrollback/test/fixtures/native-journey.ts"), host],
-      { cwd: repo, encoding: "utf8", timeout: 300_000 },
+      [join(repo, "packages/pi-scrollback/test/fixtures/native-journey.ts"), host, tmux],
+      { cwd: repo, encoding: "utf8", timeout: 20_000 },
     );
 
     expect(result.error).toBeUndefined();
     assert.equal(result.status, 0, result.stderr + result.stdout);
     expect(result.stdout).toContain('"providerSafety"');
-  }, 305_000);
+    expect(result.stdout).toContain('"synchronizedStickyRows"');
+    expect(result.stdout).toContain('"cookedTerminalHandoff"');
+  }, 21_000);
 });
