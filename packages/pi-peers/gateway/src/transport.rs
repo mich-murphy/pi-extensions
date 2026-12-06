@@ -549,3 +549,7 @@ mod tests {
         drop(send);
     }
 }
+
+#[cfg(test)]
+#[path = "transport_properties.rs"]
+mod transport_properties;
