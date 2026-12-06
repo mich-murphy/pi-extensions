@@ -4,12 +4,13 @@ import type { Skill } from "@earendil-works/pi-coding-agent";
 import { stateful } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
 import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
-import { describe, test } from "vitest";
-import { propertyTimeout } from "../../../test-support/hegel-settings";
+import { describe, expect, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import { planPrompt, promptSnapshot } from "../prompt-epoch";
-import type { PromptPlan, PromptSnapshot } from "../prompt-epoch";
-import { isInPrompt, RESOURCE_SECTIONS } from "../prompt-view";
-import type { PromptResource } from "../prompt-view";
+import type { PromptPlan, PromptSnapshot, TranscriptMessage } from "../prompt-epoch";
+import { isInPrompt, RESOURCE_SECTIONS, skillReader } from "../prompt-view";
+import type { PromptResource, SkillReader } from "../prompt-view";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
 import { noteView } from "../toggle-note";
@@ -282,5 +283,249 @@ describe("prompt-epoch properties", () => {
         },
       );
     },
+  );
+});
+
+type Branch = {
+  items: Array<TranscriptMessage>;
+  listed: Set<ResourcePath>;
+  view: Set<ResourcePath>;
+};
+
+type ReplayWorld = {
+  resources: ReadonlyArray<PromptResource>;
+  left: Branch;
+  right: Branch;
+  branch: "left" | "right";
+};
+
+function applySelection(set: Set<ResourcePath>, id: ResourcePath, show: boolean) {
+  if (show) {
+    set.add(id);
+  } else {
+    set.delete(id);
+  }
+}
+
+function checkBranch(world: ReplayWorld, hidden: ReadonlySet<ResourcePath>) {
+  const branch = world[world.branch];
+  const snapshot = promptSnapshot({ entries: [], messages: branch.items }, world.resources);
+  assert.equal(snapshot.epoch, "frozen");
+  assert.deepEqual(
+    [...snapshot.view].toSorted(),
+    [...branch.view].toSorted(),
+    "current branch visibility",
+  );
+  const plan = planPrompt({
+    ...snapshot,
+    resources: world.resources,
+    desiredHidden: hidden,
+    reader: "read",
+  });
+  const desired = world.resources.filter(({ id }) => !hidden.has(id));
+  const changed = world.resources.some(({ id }) => branch.view.has(id) === hidden.has(id));
+  assert.deepEqual(
+    [...plan.hidden].toSorted(),
+    ids(world.resources.filter(({ id }) => !branch.listed.has(id))),
+  );
+  assert.equal(plan.note !== undefined, changed, "note only when the branch view differs");
+  if (plan.note !== undefined) {
+    assert.deepEqual(
+      plan.note.details.visible,
+      ids(desired),
+      "standalone note contains full desired visibility",
+    );
+    branch.items.push({ ...plan.note, role: "custom" } satisfies Extract<Item, { role: "custom" }>);
+    branch.view = new Set(desired.map(({ id }) => id));
+  }
+}
+
+function compactBranch(branch: Branch) {
+  const lastCustom = branch.items.findLastIndex(({ role }) => role === "custom");
+  branch.items = branch.items.filter(
+    ({ role }, index) => role !== "custom" || index === lastCustom,
+  );
+}
+
+const replayMachine: stateful.StateMachine<ReplayWorld> = {
+  rules: {
+    checkout: (_tc, world) => {
+      world.branch = world.branch === "left" ? "right" : "left";
+      const on = world[world.branch].view;
+      checkBranch(world, new Set(world.resources.flatMap(({ id }) => (on.has(id) ? [] : [id]))));
+    },
+    compact: (_tc, world) => {
+      compactBranch(world[world.branch]);
+    },
+    plan: (tc, world) => {
+      const hidden = new Set(
+        world.resources.flatMap(({ id }) => (tc.draw(booleans()) ? [id] : [])),
+      );
+      checkBranch(world, hidden);
+    },
+  },
+};
+
+const replayLabels = [
+  "latest-legacy-note",
+  "patch-overrides-one-kind",
+  "latest-alone",
+  "branch-diverged",
+  "toggle-back-without-send",
+] as const;
+
+function branchPrefix(tc: TestCase) {
+  const index = tc.draw(integers({ minValue: 0, maxValue: 64 }));
+  const skill = resourceAt(index, true);
+  const instruction = resourceAt(index, false);
+  const resources = [skill, instruction];
+  const baseline = new Set([instruction.id]);
+  const left: Branch = {
+    items: [systemMessage(resources, baseline, new Set(["skill", "instruction"]))],
+    listed: baseline,
+    view: new Set(baseline),
+  };
+  const world: ReplayWorld = { resources, left, right: left, branch: "left" };
+  checkBranch(world, new Set());
+  world.right = { items: [...left.items], listed: new Set(left.listed), view: new Set(left.view) };
+  return { world, skill, instruction };
+}
+
+function replayHistory(tc: TestCase, hit: (label: (typeof replayLabels)[number]) => void) {
+  const { world, skill, instruction } = branchPrefix(tc);
+  world.branch = "right";
+  const { right } = world;
+  const legacy = { role: "custom", customType: "pi-skill-toggle", details: { visible: [] } };
+  right.items.push(legacy);
+  right.view.clear();
+  checkBranch(world, new Set([skill.id, instruction.id]));
+  hit("latest-legacy-note");
+  const patch = new Set([skill.id]);
+  right.items.push(systemMessage(world.resources, patch, new Set(["skill"])));
+  applySelection(right.listed, skill.id, true);
+  applySelection(right.view, skill.id, true);
+  checkBranch(world, new Set([instruction.id]));
+  hit("patch-overrides-one-kind");
+  compactBranch(right);
+  checkBranch(world, new Set([instruction.id]));
+  hit("latest-alone");
+  world.branch = "left";
+  checkBranch(world, new Set());
+  hit("branch-diverged");
+  const unsent = new Set<ResourcePath>();
+  applySelection(unsent, skill.id, true);
+  applySelection(unsent, skill.id, false);
+  checkBranch(world, unsent);
+  hit("toggle-back-without-send");
+  stateful.run(tc, replayMachine, world, { stepCount: 5 });
+}
+
+const noteLabels = [
+  "read",
+  "bash",
+  "indirect",
+  "restates-earlier-enabled-skill",
+  "instruction-body-only-if-enabled",
+  "revert",
+] as const;
+const toolOptions = {
+  read: { selectedTools: ["bash", "read"] },
+  bash: { selectedTools: ["read", "bash", "edit"], hiddenTools: ["read"] },
+  indirect: { selectedTools: ["read", "bash", "edit"], hiddenTools: ["read", "bash"] },
+};
+
+function drawNote(tc: TestCase) {
+  const reader = tc.draw(sampledFrom<SkillReader>(["read", "bash", "indirect"]));
+  const offset = tc.draw(integers({ minValue: 0, maxValue: 40 })) * 10;
+  const marker = tc.draw(
+    sampledFrom(['sample <tag> & quote "', "multi-line\nexcerpt", "quote ' & >"]),
+  );
+  const prior = resourceAt(offset, true);
+  const added = { ...resourceAt(offset + 1, true), body: `new skill body ${marker}` };
+  const removed = resourceAt(offset + 2, true);
+  const dropped = { ...resourceAt(offset + 3, false), body: `removed instruction ${marker}` };
+  const restored = { ...resourceAt(offset + 4, false), body: `restored instruction ${marker}` };
+  return { reader, prior, added, removed, dropped, restored };
+}
+
+function renderedNote(draw: ReturnType<typeof drawNote>) {
+  const { reader, prior, added, removed, dropped, restored } = draw;
+  const resources = [restored, removed, added, dropped, prior];
+  const baseline = new Set([removed.id, dropped.id]);
+  const head = systemMessage(resources, baseline, new Set(["skill", "instruction"]));
+  const priorNote = {
+    role: "custom",
+    customType: "skills",
+    details: { visible: [...baseline, prior.id] },
+  };
+  const snapshot = promptSnapshot({ entries: [], messages: [head, priorNote] }, resources);
+  const selectedReader = skillReader(toolOptions[reader]);
+  const plan = (desiredHidden: Set<ResourcePath>) =>
+    planPrompt({ ...snapshot, reader: selectedReader, resources, desiredHidden });
+  const changed = plan(new Set([removed.id, dropped.id])).note;
+  assert.ok(changed);
+  assert.deepEqual(changed.details.visible, ids([prior, added, restored]));
+  assert.equal(changed.display, false);
+  const revert = plan(new Set([prior.id, added.id, restored.id])).note;
+  assert.match(
+    revert?.content ?? "",
+    /\nThe system prompt's skills and project instructions apply as listed\.$/u,
+  );
+  assert.doesNotMatch(revert?.content ?? "", /(?:Enabled|Disabled) (?:skills|instructions)/u);
+  return changed.content;
+}
+
+function assertRenderedNote(draw: ReturnType<typeof drawNote>) {
+  const { reader, prior, added, removed, dropped, restored } = draw;
+  const content = renderedNote(draw);
+  const skillBlock = /\nEnabled skills:\n(?<skills>[\s\S]+?)\nEnabled instructions:/u.exec(content)
+    ?.groups?.skills;
+  assert.equal(
+    skillBlock,
+    formatSkillsForPrompt([skillOf(prior), skillOf(added)], reader).trim(),
+    "Pi reader-specific enabled skill block",
+  );
+  assert.ok(
+    content.includes(
+      `Disabled skills (do not load unless the user invokes /skill:<name>): ${removed.name}\n`,
+    ),
+  );
+  assert.ok(content.includes(`Disabled instructions (disregard): ${dropped.path}\n`));
+  assert.ok(
+    content.includes(
+      `<project_instructions path="${restored.path}">\n${restored.body}\n</project_instructions>`,
+    ),
+  );
+  assert.ok(!content.includes(dropped.body));
+}
+
+const replayCases = 80;
+
+describe("prompt branch replay and note text properties", () => {
+  test(
+    "replays the latest note and section patch of the checked-out branch after compaction",
+    async () => {
+      const hits = await reachRun(propertySettings(replayCases), replayLabels, (tc, hit) => {
+        replayHistory(tc, hit);
+      });
+      expect(hits.size).toBe(replayLabels.length);
+    },
+    propertyTimeout(5000, replayCases),
+  );
+
+  test(
+    "standalone notes render Pi reader-specific skills and only enabled instruction bodies",
+    async () => {
+      const hits = await reachRun(propertySettings(replayCases), noteLabels, (tc, hit) => {
+        const draw = drawNote(tc);
+        assertRenderedNote(draw);
+        hit(draw.reader);
+        hit("restates-earlier-enabled-skill");
+        hit("instruction-body-only-if-enabled");
+        hit("revert");
+      });
+      expect(hits.size).toBe(noteLabels.length);
+    },
+    propertyTimeout(5000, replayCases),
   );
 });
