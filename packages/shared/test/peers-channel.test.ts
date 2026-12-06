@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
-import { sampledFrom } from "@hegeldev/hegel/generators";
+import type { TestCase } from "@hegeldev/hegel";
+import { booleans, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { Schema } from "effect";
+import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import type { Hit } from "../../../test-support/hegel-reach";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import {
   PEERS_REPLY_CHANNEL,
@@ -134,6 +138,165 @@ describe("peersClient", () => {
       assert.deepEqual(decode(request), request);
       assert.deepEqual(decode({ id: "x", op: "list", scope }), { id: "x", op: "list", scope });
       assert.throws(() => decode({ ...request, scope: `${scope} bad` }));
+    });
+  });
+});
+
+const KEY_CHARS = "aZ9_-";
+const MACHINE_CHARS = "az9-";
+const HEX_CHARS = "0123456789abcdef";
+const FORMATS = ["markdown", "text", "git-diff", "git-format-patch"] as const;
+const STATUSES = [
+  "accepted",
+  "declined",
+  "needs_clarification",
+  "planned",
+  "in_progress",
+  "blocked",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;
+
+function drawKey(tc: TestCase): string {
+  const size = tc.draw(sampledFrom([1, 64, tc.draw(integers({ minValue: 2, maxValue: 63 }))]));
+  return tc.draw(text({ alphabet: KEY_CHARS, minSize: size, maxSize: size }));
+}
+
+function drawHex(tc: TestCase): string {
+  return tc.draw(text({ alphabet: HEX_CHARS, minSize: 32, maxSize: 32 }));
+}
+
+function drawPeer(tc: TestCase) {
+  const length = tc.draw(sampledFrom([0, 31, tc.draw(integers({ minValue: 1, maxValue: 30 }))]));
+  return {
+    machineId: `a${tc.draw(text({ alphabet: MACHINE_CHARS, minSize: length, maxSize: length }))}`,
+    sessionId: tc.draw(text({ minSize: 1, maxSize: 24 })),
+    runtimeNonce: drawHex(tc),
+  };
+}
+
+type Send = Extract<PeersRequest, { op: "send" }>;
+type List = Types.Mutable<Extract<PeersRequest, { op: "list" }>>;
+
+function drawMessage(tc: TestCase): Send["message"] {
+  const message: Types.Mutable<Send["message"]> = {
+    kind: tc.draw(sampledFrom(["request", "reply", "update"] as const)),
+    content: tc.draw(text({ minSize: 1, maxSize: 48 })),
+  };
+  if (tc.draw(booleans())) {
+    message.format = tc.draw(sampledFrom(FORMATS));
+  }
+  if (tc.draw(booleans())) {
+    message.status = tc.draw(sampledFrom(STATUSES));
+  }
+  if (tc.draw(booleans())) {
+    message.replyTo = { sender: drawPeer(tc), messageId: drawHex(tc) };
+  }
+  return message;
+}
+
+function drawSend(tc: TestCase): Send {
+  const request: Types.Mutable<Send> = {
+    op: "send",
+    id: drawKey(tc),
+    scope: drawKey(tc),
+    to: drawPeer(tc),
+    message: drawMessage(tc),
+  };
+  if (tc.draw(booleans())) {
+    request.messageId = drawHex(tc);
+  }
+  return request;
+}
+
+const INVALID = [
+  "request-key",
+  "scope-key",
+  "machine-start",
+  "machine-length",
+  "empty-session",
+  "short-id",
+  "empty-content",
+  "invalid-optional-enum",
+  "nested-bad-hex",
+  "extra-root",
+  "extra-sender",
+] as const;
+const STRICT_REACH = [
+  "boundary-key",
+  "scoped-list",
+  "unscoped-list",
+  "bare-send",
+  "with-optionals",
+  ...INVALID,
+] as const;
+type StrictLabel = (typeof STRICT_REACH)[number];
+
+function invalidRequests(request: ReturnType<typeof drawSend>) {
+  const { message, to } = request;
+  const replyTo = { sender: to, messageId: "b".repeat(32), ...message.replyTo };
+  return {
+    "request-key": { ...request, id: "x".repeat(65) },
+    "scope-key": { id: request.id, op: "list", scope: "" },
+    "machine-start": { ...request, to: { ...to, machineId: `A${to.machineId.slice(1)}` } },
+    "machine-length": { ...request, to: { ...to, machineId: "a".repeat(33) } },
+    "empty-session": { ...request, to: { ...to, sessionId: "" } },
+    "short-id": { ...request, messageId: to.runtimeNonce.slice(1) },
+    "empty-content": { ...request, message: { ...message, content: "" } },
+    "invalid-optional-enum": { ...request, message: { ...message, status: "pending" } },
+    "nested-bad-hex": {
+      ...request,
+      message: { ...message, replyTo: { ...replyTo, messageId: `A${replyTo.messageId.slice(1)}` } },
+    },
+    "extra-root": { ...request, extra: true },
+    "extra-sender": {
+      ...request,
+      message: { ...message, replyTo: { ...replyTo, sender: { ...replyTo.sender, extra: true } } },
+    },
+  };
+}
+
+function markSend(send: ReturnType<typeof drawSend>, hit: Hit<StrictLabel>): void {
+  if (send.id.length === 1 || send.scope.length === 64) {
+    hit("boundary-key");
+  }
+  const optionals = [
+    send.messageId,
+    send.message.replyTo,
+    send.message.format,
+    send.message.status,
+  ];
+  const count = optionals.filter((value) => value !== undefined).length;
+  if (count === 0) {
+    hit("bare-send");
+  }
+  if (count === optionals.length) {
+    hit("with-optionals");
+  }
+}
+
+function assertStrictRequest(tc: TestCase, hit: Hit<StrictLabel>): void {
+  const send = drawSend(tc);
+  const scoped = tc.draw(booleans());
+  const list: List = { id: send.id, op: "list" };
+  if (scoped) {
+    list.scope = send.scope;
+  }
+  const invalid = tc.draw(sampledFrom(INVALID));
+  tc.note(`invalid field: ${invalid}; valid send: ${JSON.stringify(send)}`);
+  assert.deepEqual(decode(send), send);
+  assert.deepEqual(decode(list), list);
+  assert.throws(() => decode(invalidRequests(send)[invalid]));
+  markSend(send, hit);
+  hit(scoped ? "scoped-list" : "unscoped-list");
+  hit(invalid);
+}
+
+describe("Peers request decoder", () => {
+  test("SH05 preserves generated wire fields and rejects a single malformed field", async () => {
+    await reachRun(propertySettings(), STRICT_REACH, (tc, hit) => {
+      assertStrictRequest(tc, hit);
     });
   });
 });
