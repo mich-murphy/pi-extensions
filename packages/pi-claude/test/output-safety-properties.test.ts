@@ -10,6 +10,7 @@ import {
   text as textGen,
 } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { inspectBashCommand, sanitizeBashContent, sanitizeContextMessages } from "../output-safety";
 import type { ContextMessage as Message, SuspiciousOutputKind } from "../output-safety";
@@ -292,5 +293,179 @@ describe("output safety properties", () => {
     })
       .settings(settings)
       .runSync();
+  });
+});
+
+function drawDiscovery(tc: TestCase) {
+  const name = `__pi_fixture_${tc.draw(integers({ minValue: 0, maxValue: 9999 }), "lookup token")}`;
+  return tc.draw(
+    sampledFrom([`$(which ${name})`, `$(command -p -v ${name})`, `\`command -v ${name}\``]),
+    "discovery syntax",
+  );
+}
+
+function assertRedirectRoles(tc: TestCase) {
+  const discovery = drawDiscovery(tc);
+  const quote = tc.draw(sampledFrom(["", '"']), "operand quote");
+  const stdin = tc.draw(sampledFrom(["", "0", "00"]), "input descriptor");
+  const output = tc.draw(sampledFrom(["", "1", "2", "17"]), "output descriptor");
+  const args = tc.draw(sampledFrom(["", " -n", " --"]), "cat flags");
+  const separator = tc.draw(sampledFrom(["; ", " && ", "\n"]), "command boundary");
+  const operand = `${quote}${discovery}${quote}`;
+  const cat = `cat${args}`;
+  const input = `${stdin}< ${operand}`;
+  const second = `${stdin}< "\${TMPDIR:?}/pi-fixture-input"`;
+  for (const command of [
+    `${cat} ${input}`,
+    `${input} ${cat} ${second}`,
+    `${cat} ${input} ${second}`,
+  ]) {
+    assert.notEqual(inspectBashCommand(command), undefined, command);
+  }
+  for (const command of [
+    `${cat} ${output}> ${operand}`,
+    `${cat} ${second}${separator}printf '%s' ${operand}`,
+  ]) {
+    assert.equal(inspectBashCommand(command), undefined, command);
+  }
+}
+
+function assertQueuedDocuments(tc: TestCase) {
+  const discovery = drawDiscovery(tc);
+  const suffix = tc.draw(integers({ minValue: 0, maxValue: 9999 }), "delimiter suffix");
+  const quoted = tc.draw(sampledFrom(["single", "ANSI-C"]), "literal delimiter quoting");
+  const tabbed = tc.draw(booleans(), "tab-stripping docs");
+  const continued = tc.draw(booleans(), "continued body line");
+  const open = tabbed ? "<<-" : "<<";
+  const indent = tabbed ? "\t" : "";
+  const first = `FIRST${suffix}`;
+  const second = `SECOND${suffix}`;
+  const cat = continued ? "ca\\\nt" : "cat";
+  const quote = quoted === "ANSI-C" ? "$'" : "'";
+  const render = (delimiter: string, body: string) =>
+    `cat ${open}${quote}${first}' ${open}${delimiter}\n${indent}cat ${discovery}\n${indent}${first}\n${indent}${body}\n${indent}${second}\n`;
+  const literal = `cat ${discovery}`;
+  const expansion = `'$( ${cat} "${discovery}" )'`;
+  assert.equal(inspectBashCommand(render(`${quote}${second}'`, literal)), undefined);
+  assert.equal(inspectBashCommand(render(`${quote}${second}'`, expansion)), undefined);
+  assert.notEqual(inspectBashCommand(render(second, expansion)), undefined);
+  assert.notEqual(inspectBashCommand(render(`$"${second}"`, literal)), undefined);
+}
+
+function assertDepthAcrossHeredoc(tc: TestCase) {
+  const groups = tc.draw(integers({ minValue: 1, maxValue: 6 }), "enclosing shell scopes");
+  const arithmetic = tc.draw(booleans(), "arithmetic as innermost expansion");
+  const source = (depth: number) => {
+    const nested = "$(printf '%s' ".repeat(depth - Number(arithmetic));
+    const text = arithmetic ? "$((1 + 2))" : "fixture";
+    return `${"( ".repeat(groups)}cat <<DOC\n${nested}${text}${")".repeat(depth - Number(arithmetic))}\nDOC\n${" )".repeat(groups)}`;
+  };
+  assert.equal(inspectBashCommand(source(100 - groups)), undefined);
+  assert.notEqual(inspectBashCommand(source(101 - groups)), undefined);
+}
+
+const encodingRows = [
+  "base64 minimum",
+  "base64 density",
+  "base64 interior padding",
+  "binary minimum",
+  "binary density",
+] as const;
+const offsets = [-1, 0, 1] as const;
+type EncodingRow = (typeof encodingRows)[number];
+type BoundaryOffset = (typeof offsets)[number];
+
+function drawQuarantine(tc: TestCase, row: EncodingRow, offset: BoundaryOffset) {
+  const seed = tc.draw(integers({ minValue: 0, maxValue: 9999 }), "payload marker suffix");
+  const marker = `xQYYZPQP${seed}ZxQYYZPQP`;
+  const split = tc.draw(integers({ minValue: marker.length, maxValue: 2000 }), "repartition point");
+  const padding = tc.draw(integers({ minValue: 0, maxValue: 2 }), "trailing padding");
+  const control = tc.draw(sampledFrom(["\uFFFD", "\u0001", "\u001F"]), "binary-like unit");
+  const size = tc.draw(integers({ minValue: 9, maxValue: 15 }), "boundary scale");
+  const compactLength = row === "base64 minimum" ? 8192 + offset : 19 * (432 + size) + offset;
+  const body = marker
+    .repeat(Math.ceil(compactLength / marker.length))
+    .slice(0, compactLength - padding);
+  const paddingAtEnd = `${body}${"=".repeat(padding)}`;
+  const interiorPadding = `${body.slice(0, 27)}=${paddingAtEnd.slice(28)}`;
+  const spaces = "\t".repeat(row === "base64 minimum" ? 0 : 431 + size);
+  const binaryLength = (row === "binary minimum" ? 4096 : 500 * size) + offset;
+  const binary = `${marker}${control.repeat(size)}\r\t${prose(binaryLength - 1 - marker.length - size - 2)}`;
+  const paired =
+    row === "base64 interior padding"
+      ? `${paddingAtEnd.slice(0, split)}\n${spaces}${paddingAtEnd.slice(split)}`
+      : undefined;
+  const output = row === "base64 interior padding" ? interiorPadding : paddingAtEnd;
+  const left = row.startsWith("binary") ? binary.slice(0, split) : output.slice(0, split);
+  const right = row.startsWith("binary") ? binary.slice(split) : `${spaces}${output.slice(split)}`;
+  return { marker, left, right, paired };
+}
+
+function thresholdVerdict(
+  row: EncodingRow,
+  offset: BoundaryOffset,
+): SuspiciousOutputKind | undefined {
+  const boundary = {
+    "base64 minimum": offset >= 0 ? "base64" : undefined,
+    "base64 density": offset >= 0 ? "base64" : undefined,
+    "base64 interior padding": undefined,
+    "binary minimum": offset >= 0 ? "binary" : undefined,
+    "binary density": offset <= 0 ? "binary" : undefined,
+  } as const;
+  return boundary[row];
+}
+
+function checkRepartition(tc: TestCase, hit: (label: `${EncodingRow}: ${BoundaryOffset}`) => void) {
+  const row = tc.draw(sampledFrom(encodingRows), "boundary");
+  const offset = tc.draw(sampledFrom(offsets), "distance from boundary");
+  const { left, right, marker, paired } = drawQuarantine(tc, row, offset);
+  const text = `${left}\n${right}`;
+  const split: Array<Block> = [{ type: "text", text: left }, IMAGE, { type: "text", text: right }];
+  const expected = thresholdVerdict(row, offset);
+  const whole: Array<Block> = [{ type: "text", text }];
+  for (const blocks of [whole, split]) {
+    assertVerdict(blocks, { text, expected });
+    const result = sanitizeBashContent(blocks);
+    if (expected !== undefined) {
+      assert.ok(!noticeOf(result.content).includes(marker));
+      assert.deepStrictEqual(sanitizeBashContent(result.content), {
+        content: result.content,
+        detected: undefined,
+      });
+      assert.deepStrictEqual(result, sanitizeBashContent(whole));
+    }
+  }
+  if (paired !== undefined) {
+    assert.equal(
+      sanitizeBashContent([{ type: "text", text: paired }]).detected,
+      offset >= 0 ? "base64" : undefined,
+    );
+  }
+  hit(`${row}: ${offset}`);
+}
+
+describe("output safety compound boundaries", () => {
+  test("discovery in a cat input redirect is not lost to another redirect or a command separator", () => {
+    new Hegel((tc) => {
+      assertRedirectRoles(tc);
+    })
+      .settings(settings)
+      .runSync();
+  });
+
+  test("drains all queued heredocs and shares the nesting limit with expanding bodies", () => {
+    new Hegel((tc) => {
+      assertQueuedDocuments(tc);
+      assertDepthAcrossHeredoc(tc);
+    })
+      .settings(settings)
+      .runSync();
+  });
+
+  test("quarantines exact binary and base64 boundaries across real block splits", async () => {
+    const reach = encodingRows.flatMap((row) =>
+      offsets.map((offset) => `${row}: ${offset}` as const),
+    );
+    await reachRun(settings, reach, checkRepartition);
   });
 });

@@ -1,6 +1,8 @@
 import { Hegel } from "@hegeldev/hegel";
+import type { TestCase } from "@hegeldev/hegel";
 import { arrays, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { inspectBashCommand } from "../output-safety";
 
@@ -84,5 +86,52 @@ describe("explicit executable wrapper semantics", () => {
     })
       .settings(propertySettings(200))
       .runSync();
+  });
+});
+
+const wrapperFamilies = {
+  command: ["command -p --", "command --"],
+  env: ["env --unset cat -- FIXTURE=1", "env -i --unset=cat FIXTURE=1"],
+  sudo: ["sudo -n -u cat --", "sudo -g cat -H --"],
+  exec: ["exec -a cat --", "exec -c -l --"],
+  nohup: ["nohup", "nohup --"],
+  time: ["time --", "time -p --"],
+};
+type WrapperFamily = keyof typeof wrapperFamilies;
+const wrapperLabels = Object.keys(wrapperFamilies).filter((name): name is WrapperFamily =>
+  Object.hasOwn(wrapperFamilies, name),
+);
+
+function checkWrapperChain(tc: TestCase, hit: (label: WrapperFamily) => void) {
+  const family = tc.draw(sampledFrom(wrapperLabels), "inner wrapper family");
+  const wrapper = tc.draw(sampledFrom(wrapperFamilies[family]), "inner option form");
+  const outer = tc.draw(
+    arrays(sampledFrom(["command --", "env -i", "nohup --", "time -p"]), {
+      minSize: 1,
+      maxSize: 4,
+    }),
+    "outer wrapper chain",
+  );
+  const middle = tc.draw(
+    sampledFrom(["", "exec -a cat --", "env -u cat --"]),
+    "transparent intermediate wrapper",
+  );
+  const opaque = tc.draw(sampledFrom(["command -V", "env -S", "sudo -l"]), "opaque mode");
+  const space = tc.draw(sampledFrom([" ", "\t", "  "]), "word separator");
+  const marker = tc.draw(sampledFrom(["__pi_fixture_x", "__pi_fixture_y"]), "lookup token");
+  const prefix = [...outer, wrapper, middle].filter(Boolean).join(space);
+  const operand = `"$(command -v ${marker})"`;
+  const source = `${prefix} cat ${operand}`;
+  tc.note(source);
+  expect(inspectBashCommand(source)).toBeDefined();
+  expect(inspectBashCommand(`${prefix} ${opaque} cat ${operand}`)).toBeUndefined();
+  expect(inspectBashCommand(`${prefix} printf '%s' ${operand}`)).toBeUndefined();
+  expect(inspectBashCommand(`printf '%s' '${source}'`)).toBeUndefined();
+  hit(family);
+}
+
+describe("composition of wrapper options", () => {
+  test("consumes option operands and -- at the right level of a nested chain", async () => {
+    await reachRun(propertySettings(), wrapperLabels, checkWrapperChain);
   });
 });
