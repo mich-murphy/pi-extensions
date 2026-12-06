@@ -13,8 +13,12 @@ import { defaultChoices, localPlan } from "../onboarding/plan.js";
 
 const savedStates = ["outside setup", "changed program", "retired link"] as const;
 const liveStates = ["unavailable", "up", "down"] as const;
-const executable = "/usr/bin/false";
 const cases = 100;
+
+type Program = {
+  readonly path: string;
+  readonly sha: string;
+};
 
 function drawDiagnostic(tc: TestCase) {
   const saved = tc.draw(sampledFrom(savedStates));
@@ -27,7 +31,7 @@ function drawDiagnostic(tc: TestCase) {
 
 type Diagnostic = ReturnType<typeof drawDiagnostic>;
 
-async function projectSetup(agent: string, input: Diagnostic, executableSha256: string) {
+async function projectSetup(agent: string, input: Diagnostic, program: Program) {
   const paths = setupPaths(agent);
   const socketPath = join(agent, "unused.sock");
   const plan = localPlan(defaultChoices("laptop"), socketPath);
@@ -48,8 +52,8 @@ async function projectSetup(agent: string, input: Diagnostic, executableSha256: 
       paths.metadata,
       JSON.stringify({
         version: 1,
-        executable,
-        executableSha256: input.saved === "changed program" ? "a".repeat(64) : executableSha256,
+        executable: program.path,
+        executableSha256: input.saved === "changed program" ? "a".repeat(64) : program.sha,
         adapterSha256: digest(adapter),
         gatewaySha256: digest(gateway),
         gatewayPath: paths.gateway,
@@ -112,27 +116,42 @@ async function withProfile(run: (agent: string) => Promise<void>) {
   }
 }
 
+async function withProgram(run: (program: Program) => Promise<void>) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "pd-program-")));
+  const path = join(directory, "pi-gateway");
+  try {
+    await writeFile(path, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await run({ path, sha: await executableDigest(path) });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 describe("Doctor remote diagnostic reports", () => {
   test(
     "an unavailable or retired diagnostic does not report saved peer data or local activation",
     async () => {
-      const sha = await executableDigest(executable);
-      await reachRun(propertySettings(cases), reach, async (tc, hit) => {
-        const input = drawDiagnostic(tc);
-        await withProfile(async (agent) => {
-          await projectSetup(agent, input, sha);
-          const { remote, gateway, technical, text } = await diagnose(agent, input);
-          const [level, message, detail] = expectation[input.saved];
-          expect(remote?.level).toBe(level);
-          expect(remote?.value).toContain(message);
-          expect(gateway?.value).toContain("Not running");
-          expect(technical).toContain(detail);
-          const disclosed = [input.machineId, input.address, "old-private-key", "StableID"].filter(
-            (fact) => text.includes(fact),
-          );
-          expect(disclosed).toStrictEqual([]);
+      await withProgram(async (program) => {
+        await reachRun(propertySettings(cases), reach, async (tc, hit) => {
+          const input = drawDiagnostic(tc);
+          await withProfile(async (agent) => {
+            await projectSetup(agent, input, program);
+            const { remote, gateway, technical, text } = await diagnose(agent, input);
+            const [level, message, detail] = expectation[input.saved];
+            expect(remote?.level).toBe(level);
+            expect(remote?.value).toContain(message);
+            expect(gateway?.value).toContain("Not running");
+            expect(technical).toContain(detail);
+            const disclosed = [
+              input.machineId,
+              input.address,
+              "old-private-key",
+              "StableID",
+            ].filter((fact) => text.includes(fact));
+            expect(disclosed).toStrictEqual([]);
+          });
+          markDiagnostic(input, hit);
         });
-        markDiagnostic(input, hit);
       });
     },
     propertyTimeout(5000, cases),
