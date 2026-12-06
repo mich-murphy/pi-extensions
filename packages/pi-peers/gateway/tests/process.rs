@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "support/reach.rs"]
+mod reach;
 mod support;
 
 static DIRECTORY: AtomicU64 = AtomicU64::new(1);
@@ -506,7 +508,7 @@ struct World {
     receiver: UnixStream,
     receiver_peer: Value,
     receiver_scopes: Vec<&'static str>,
-    _gateway: Gateway,
+    gateway: Gateway,
 }
 fn draw_world(tc: &hegel::TestCase) -> World {
     let mut policies = Vec::new();
@@ -537,7 +539,7 @@ fn draw_world(tc: &hegel::TestCase) -> World {
         receiver,
         receiver_peer,
         receiver_scopes,
-        _gateway: gateway,
+        gateway,
     }
 }
 /// The live receiver, the same session after a restart, or a session on a machine with no route.
@@ -573,12 +575,25 @@ fn assert_nothing_queued(stream: &mut UnixStream, number: u64) {
     );
 }
 
-#[hegel::test(support::property_settings(100, 56789))]
-fn send_and_discover_follow_the_local_grants_exactly(tc: hegel::TestCase) {
+#[test]
+fn send_and_discover_follow_the_local_grants_exactly() {
+    reach::reach_run(
+        support::property_settings(100, 56789),
+        &[
+            "mixed-membership-projection",
+            "all-requested-authorized",
+            "watch-hidden-churn",
+            "visible-remove",
+        ],
+        check_send_and_discover,
+    );
+}
+
+fn check_send_and_discover(tc: &hegel::TestCase, hit: &dyn Fn(&'static str)) {
     use hegel::generators as gs;
-    let mut world = draw_world(&tc);
+    let mut world = draw_world(tc);
     let scope = tc.draw(gs::sampled_from(SCOPES.to_vec()));
-    let target = draw_target(&tc, &world.receiver_peer);
+    let target = draw_target(tc, &world.receiver_peer);
     let machine = target["machineId"].as_str().unwrap_or("");
     // Sends to another machine are left to its gateway; local ones need a local push grant.
     let authorized = world.sender_scopes.contains(&scope)
@@ -610,20 +625,103 @@ fn send_and_discover_follow_the_local_grants_exactly(tc: hegel::TestCase) {
             "an unauthorized send is forbidden before any route lookup; an authorized one without a live member is no_route"
         );
     }
-    let scopes = subset(&tc, &SCOPES, 1);
+    let scopes = subset(tc, &SCOPES, 1);
+    check_discovery(&mut world, &scopes, hit);
+    assert_nothing_queued(&mut world.receiver, 22);
+}
+
+fn selected(joined: &[&str], requested: &[&str]) -> Vec<Value> {
+    joined
+        .iter()
+        .copied()
+        .filter(|scope| requested.contains(scope))
+        .map(Value::from)
+        .collect()
+}
+
+fn expected_roster(world: &World, scopes: &[&str]) -> Vec<String> {
+    [
+        (&world.sender_peer, "sender", &world.sender_scopes),
+        (&world.receiver_peer, "receiver", &world.receiver_scopes),
+    ]
+    .into_iter()
+    .filter_map(|(peer, label, joined)| {
+        let selection = selected(joined, scopes);
+        (!selection.is_empty())
+            .then(|| json!({"peer":peer,"label":label,"scopeIds":selection}).to_string())
+    })
+    .collect()
+}
+
+fn check_discovery(world: &mut World, scopes: &[&str], hit: &dyn Fn(&'static str)) {
     let visible = scopes.iter().all(|scope| {
         world.sender_scopes.contains(scope) && granted(&world.policies, "alpha", scope, "discover")
     });
-    write(
-        &mut world.sender,
-        &json!({"v":2,"op":"discover","rid":rid(21),"scopeIds":scopes,"watch":false}),
-    );
+    let mut expected = expected_roster(world, scopes);
+    expected.sort();
+    for (watch, number) in [(false, 21), (true, 23)] {
+        write(
+            &mut world.sender,
+            &json!({"v":2,"op":"discover","rid":rid(number),"scopeIds":scopes,"watch":watch}),
+        );
+        let frame = read(&mut world.sender);
+        assert_eq!(frame["rid"], rid(number));
+        assert_eq!(frame["forOp"], "discover");
+        let outcome = &frame["outcome"];
+        if visible {
+            assert_eq!(outcome["tag"], "ok");
+            assert_eq!(outcome["value"]["watching"], watch);
+            let mut actual: Vec<_> = outcome["value"]["peers"]
+                .as_array()
+                .expect("roster array")
+                .iter()
+                .map(Value::to_string)
+                .collect();
+            actual.sort();
+            assert_eq!(
+                actual, expected,
+                "discover returns exactly the projected descriptors"
+            );
+        } else {
+            assert_eq!(outcome, &json!({"tag":"error","code":"forbidden"}));
+        }
+    }
+    if visible {
+        hit("all-requested-authorized");
+        if scopes.len() == 1 && world.receiver_scopes.len() == 2 {
+            hit("mixed-membership-projection");
+        }
+        check_watch_churn(world, scopes, hit);
+    }
+}
+
+fn close_peer(stream: &mut UnixStream) {
+    write(stream, &json!({"v":2,"op":"close","rid":rid(24)}));
+    assert_eq!(read(stream)["outcome"], json!({"tag":"ok","value":{}}));
+}
+
+fn check_watch_churn(world: &mut World, scopes: &[&str], hit: &dyn Fn(&'static str)) {
+    if let Some(hidden) = SCOPES.iter().copied().find(|scope| !scopes.contains(scope)) {
+        let mut hidden_peer = world.gateway.connect();
+        register(&mut hidden_peer, "hidden", 50, &[hidden]);
+        close_peer(&mut hidden_peer);
+        hit("watch-hidden-churn");
+    }
+    let mut marker = world.gateway.connect();
+    let peer = register(&mut marker, "marker", 51, &SCOPES);
     assert_eq!(
-        read(&mut world.sender)["outcome"]["tag"],
-        if visible { "ok" } else { "error" },
-        "discover succeeds exactly when every requested scope is joined and granted"
+        read(&mut world.sender),
+        json!({"v":2,"op":"roster.event","rid":rid(23),
+        "event":{"tag":"upsert","peer":{"peer":peer,"label":"marker","scopeIds":selected(&SCOPES, scopes)}}}),
+        "no hidden event can precede the visible upsert marker"
     );
-    assert_nothing_queued(&mut world.receiver, 22);
+    close_peer(&mut marker);
+    assert_eq!(
+        read(&mut world.sender),
+        json!({"v":2,"op":"roster.event","rid":rid(23),
+        "event":{"tag":"remove","peer":peer}})
+    );
+    hit("visible-remove");
 }
 
 #[hegel::test(support::property_settings(100, 67890))]
