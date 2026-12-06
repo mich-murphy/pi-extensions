@@ -1766,3 +1766,7 @@ mod refresh_properties;
 #[cfg(test)]
 #[path = "watch_properties.rs"]
 mod watch_properties;
+
+#[cfg(test)]
+#[path = "operation_properties.rs"]
+mod operation_properties;
