@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
+import type { TestCase } from "@hegeldev/hegel";
+import { arrays, booleans, integers, sampledFrom, tuples } from "@hegeldev/hegel/generators";
+import { Result } from "effect";
+import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import type { SessionProjection } from "../prompt-epoch";
+import { ToggleStateUnavailable } from "../state";
+import {
+  fileChoices,
+  fixtureResource,
+  fixtureSkill,
+  guardCall,
+  policyHooks,
+  withPolicyDirectory,
+} from "./policy-property-fixture";
+
+const choices = tuples(booleans(), booleans(), booleans());
+type Visibility = [boolean, boolean, boolean];
+
+function lifecycle(root: string, suffix: number) {
+  const path = join(root, "AGENTS.md");
+  const skills = ["alpha", "beta"].map((label) =>
+    fixtureSkill(fixtureResource(join(root, `${label}-${suffix}`, "SKILL.md"), "skill", label)),
+  );
+  const contextFiles = [{ path, content: "Project guidance" }];
+  const ids = [path, ...skills.map(({ filePath }) => filePath)];
+  const failure = Result.fail(
+    new ToggleStateUnavailable(
+      "load",
+      join(root, "state.json"),
+      "EACCES",
+      new Error("fixture load error"),
+    ),
+  );
+  let unavailable = true;
+  let desired: Visibility = [true, true, true];
+  let messages: SessionProjection["messages"] = [];
+  const current = () =>
+    fileChoices(ids.map((id, i) => [id, desired[i] === true ? "enabled" : "disabled"]));
+  const hooks = policyHooks({
+    load: () => (unavailable ? failure : Result.succeed(current())),
+    set: () => Result.succeed(current()),
+  });
+  const context = {
+    model: undefined,
+    ui: { notify: () => undefined },
+    sessionManager: {
+      getSessionId: () => "property-recovery",
+      buildSessionProjection: () => ({ messages, entries: [] }),
+    },
+  };
+  const call = guardCall(root, hooks.tool);
+
+  return {
+    step(fault: boolean, selection: Visibility) {
+      unavailable = fault;
+      desired = selection;
+    },
+    prompt() {
+      const options = { cwd: root, sections: {}, skills, contextFiles };
+      const result = hooks.prompt({ systemPrompt: "base", systemPromptOptions: options }, context);
+      return {
+        result,
+        listed: [
+          ...options.contextFiles.map((file) => file.path),
+          ...options.skills.map((skill) => skill.filePath),
+        ],
+      };
+    },
+    freeze(visibility: Visibility) {
+      const sections = {
+        project_context: visibility[0]
+          ? `<project_instructions path="${path}">Project guidance</project_instructions>`
+          : null,
+        skills: formatSkillsForPrompt(skills.filter((_, i) => visibility[i + 1] === true)),
+      };
+      const systemMessage = { role: "system", content: "", sections, timestamp: 1 };
+      messages = [systemMessage, { role: "assistant" }];
+    },
+    reads(fault: boolean, visibility: Visibility) {
+      for (const [i, id] of ids.entries()) {
+        const result = call({ toolName: "read", input: { path: id } }, null);
+        assert.equal(result?.block ?? false, fault || visibility[i] !== true, id);
+        if (fault) {
+          assert.match(result?.reason ?? "", /could not read its settings/u);
+        }
+      }
+      assert.equal(call({ toolName: "read", input: { path: "unrelated.md" } }, null), undefined);
+    },
+    ids,
+    close: hooks.close,
+  };
+}
+
+function checkFrozen(
+  run: ReturnType<typeof lifecycle>,
+  frozen: Visibility,
+  fault: boolean,
+  desired: Visibility,
+): void {
+  run.step(fault, desired);
+  const { listed, result } = run.prompt();
+  assert.deepEqual(
+    listed,
+    run.ids.filter((_, i) => frozen[i] === true),
+  );
+  const changed = desired.some((visible, i) => visible !== frozen[i]);
+  if (fault || !changed) {
+    assert.equal(result, undefined);
+  } else {
+    assert.deepEqual(
+      result !== undefined && "message" in result ? result.message.details.visible : undefined,
+      run.ids.filter((_, i) => desired[i] === true).toSorted(),
+    );
+  }
+  run.reads(fault, desired);
+}
+
+function drawLifecycle(tc: TestCase) {
+  const initial = tc.draw(choices, "policy before first answer");
+  const invert: Visibility = [!initial[0], !initial[1], !initial[2]];
+  const tail = tc.draw(
+    arrays(tuples(sampledFrom(["fault", "recover"]), choices), { maxSize: 3 }),
+    "frozen policy transitions",
+  );
+  return { initial, invert, tail, suffix: tc.draw(integers({ minValue: 0, maxValue: 31 })) };
+}
+
+const lifecycleLabels = [
+  "initial-fault",
+  "frozen-fault-after-toggle",
+  "recovered-read",
+  "unrelated-during-fault",
+] as const;
+
+describe("policy lifecycle properties", () => {
+  test(
+    "state faults preserve initial and frozen prompts while reads fail closed and recover",
+    async () => {
+      await withPolicyDirectory(async (root) =>
+        reachRun(propertySettings(100), lifecycleLabels, (tc, hit) => {
+          const { initial, invert, tail, suffix } = drawLifecycle(tc);
+          const run = lifecycle(root, suffix);
+          try {
+            assert.deepEqual(run.prompt(), { result: undefined, listed: run.ids });
+            run.reads(true, initial);
+            hit("initial-fault");
+            hit("unrelated-during-fault");
+            run.step(false, initial);
+            assert.deepEqual(
+              run.prompt().listed,
+              run.ids.filter((_, i) => initial[i] === true),
+            );
+            run.freeze(initial);
+            checkFrozen(run, initial, true, invert);
+            hit("frozen-fault-after-toggle");
+            checkFrozen(run, initial, false, [true, invert[1], invert[2]]);
+            hit("recovered-read");
+            for (const [mode, desired] of tail) {
+              checkFrozen(run, initial, mode === "fault", desired);
+            }
+          } finally {
+            run.close();
+          }
+        }),
+      );
+    },
+    propertyTimeout(5000, 100),
+  );
+});
