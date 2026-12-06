@@ -5,6 +5,7 @@ import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { scenarioSchema } from "./offline-sdk-contract";
 import { offlineSdkSkipReason, runOfflineSdk } from "./offline-sdk-launcher";
+import { attemptSchema } from "./offline-sdk-transport";
 
 const report = z.object({
   scenario: scenarioSchema,
@@ -12,6 +13,7 @@ const report = z.object({
   preHooks: z.number(),
   executions: z.number(),
   fallbackCalls: z.number(),
+  ledger: z.object({ count: z.number(), attempts: z.array(attemptSchema) }),
 });
 
 function skipUnlessSandboxed(context: { skip: (condition: boolean, reason?: string) => void }) {

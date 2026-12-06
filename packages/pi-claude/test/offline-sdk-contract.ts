@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { runAgentLoop } from "@earendil-works/pi-agent-core";
@@ -23,6 +22,7 @@ import {
 } from "../validation-recovery";
 import { testClaudeExecutable } from "./claude-cli";
 import { modelFixture } from "./fixtures";
+import { offlineApiKey, startOfflineTransport } from "./offline-sdk-transport";
 
 export const offlineContractPath = import.meta.filename;
 
@@ -98,7 +98,7 @@ function recovering(scenario: Scenario): boolean {
   return scenario === "schema" || scenario === "malformed";
 }
 
-function assertAdvertised(chunks: ReadonlyArray<Buffer>): void {
+function assertAdvertised(body: unknown): void {
   const payload = z
     .object({
       tools: z.array(
@@ -118,7 +118,7 @@ function assertAdvertised(chunks: ReadonlyArray<Buffer>): void {
       ),
     })
     .loose()
-    .parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    .parse(body);
 
   const advertised = payload.tools.find((tool) => tool.name === "mcp__pi__probe");
   assert(advertised !== undefined);
@@ -197,66 +197,6 @@ function emitResponse(emit: Emit, proof: Proof): void {
     usage: { output_tokens: 20 },
   });
   emit("message_stop", {});
-}
-
-async function startTransport(proof: Proof) {
-  const server = createServer((request, response) => {
-    let bytes = 0;
-    const chunks: Array<Buffer> = [];
-    request.on("data", (chunk: Buffer) => {
-      bytes += chunk.length;
-      chunks.push(chunk);
-
-      if (bytes > 1_048_576) {
-        request.destroy();
-      }
-    });
-    request.on("end", () => {
-      if (
-        request.method !== "POST" ||
-        request.url?.split("?")[0] !== "/v1/messages" ||
-        request.headers["x-api-key"] !== "pi-offline-dummy" ||
-        request.headers.authorization !== undefined ||
-        proof.requests >= 3
-      ) {
-        response.writeHead(400).end();
-
-        return;
-      }
-
-      assertAdvertised(chunks);
-      proof.requests += 1;
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      emitResponse((type, data) => {
-        response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-      }, proof);
-      response.end();
-    });
-  });
-
-  server.requestTimeout = 5000;
-  server.headersTimeout = 5000;
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  assert(address !== null && typeof address !== "string");
-
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    async close() {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
-        });
-      });
-    },
-  };
 }
 
 function observeHooks(params: Parameters<RunSdkQuery>[0], proof: Proof) {
@@ -464,7 +404,18 @@ async function runContract(): Promise<void> {
     durableBeforeCorrection: false,
   };
 
-  const transport = await startTransport(proof);
+  const transport = await startOfflineTransport(
+    () => proof.queries,
+    (body, response) => {
+      assertAdvertised(body);
+      proof.requests += 1;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      emitResponse((type, data) => {
+        response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+      }, proof);
+      response.end();
+    },
+  );
 
   const run = createClaudeAgentSdkRunner({
     claudeExecutable: testClaudeExecutable(),
@@ -480,7 +431,7 @@ async function runContract(): Promise<void> {
     sdkEnvironment: {
       ...process.env,
       ANTHROPIC_BASE_URL: transport.baseUrl,
-      ANTHROPIC_API_KEY: "pi-offline-dummy",
+      ANTHROPIC_API_KEY: offlineApiKey,
       ANTHROPIC_AUTH_TOKEN: undefined,
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: "2048",
       DISABLE_PROMPT_CACHING: "1",
@@ -512,9 +463,13 @@ async function runContract(): Promise<void> {
       observedStream(proof, run),
     );
     assertProof(proof);
+    const ledger = transport.report();
+    assert.equal(ledger.count, proof.requests);
+    assert(ledger.attempts.every((attempt) => attempt.outcome === "accepted"));
     process.stdout.write(
       JSON.stringify({
         scenario: proof.scenario,
+        ledger,
         requests: proof.requests,
         queries: proof.queries,
         preHooks: proof.preHooks,
