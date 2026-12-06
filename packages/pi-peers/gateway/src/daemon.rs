@@ -1758,3 +1758,7 @@ mod daemon_properties;
 #[cfg(test)]
 #[path = "remote_properties.rs"]
 mod remote_properties;
+
+#[cfg(test)]
+#[path = "refresh_properties.rs"]
+mod refresh_properties;
