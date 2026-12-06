@@ -12,6 +12,7 @@ export const attemptSchema = z.object({
   method: z.enum(["post", "other"]),
   route: z.enum(["messages", "other"]),
   auth: z.enum(["dummy", "invalid"]),
+  size: z.enum(["pending", "bounded", "oversized"]),
   outcome: z.enum(["incomplete", "accepted", "unexpected", "surplus", "malformed", "oversized"]),
 });
 
@@ -31,6 +32,7 @@ function classify(request: IncomingMessage, query: number): Attempt {
       request.headers["x-api-key"] === offlineApiKey && request.headers.authorization === undefined
         ? "dummy"
         : "invalid",
+    size: "pending",
     outcome: "incomplete",
   };
 }
@@ -48,6 +50,7 @@ function readBody(
     bytes += chunk.length;
 
     if (bytes > bodyLimit) {
+      attempt.size = "oversized";
       attempt.outcome = "oversized";
       request.destroy();
     } else {
@@ -56,6 +59,13 @@ function readBody(
   });
   request.on("end", () => {
     if (attempt.outcome === "oversized") {
+      return;
+    }
+
+    attempt.size = "bounded";
+
+    if (attempt.outcome !== "incomplete") {
+      response.writeHead(400).end();
       return;
     }
 
@@ -93,17 +103,11 @@ export async function startOfflineTransport(currentQuery: () => number, reply: F
       attempt.query === 0
     ) {
       attempt.outcome = "unexpected";
-      response.writeHead(400).end();
-      return;
-    }
-
-    if (seen.has(attempt.query)) {
+    } else if (seen.has(attempt.query)) {
       attempt.outcome = "surplus";
-      response.writeHead(400).end();
-      return;
+    } else {
+      seen.add(attempt.query);
     }
-
-    seen.add(attempt.query);
     readBody(request, response, attempt, reply);
   });
 
