@@ -240,6 +240,9 @@ export function fakePi(
     useSession: (id: string) => {
       sessionManager.newSession({ id });
     },
+    registerTestTool: (name: string, exposure: NonNullable<FeedbackTool["exposure"]>) => {
+      register(name, exposure, true);
+    },
     registerLate: (name: string) => {
       register(name, "direct", false);
     },
