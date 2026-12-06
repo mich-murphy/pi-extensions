@@ -5,6 +5,7 @@ import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
 import { CharSets, typeFromSet } from "@antithesishq/bombadil/terminal/defaults/actions";
 import { screenRows, typedText } from "../../../../test-support/bombadil-screen.ts";
+import { ACCEPTED, SENTINEL } from "./vim-submit.ts";
 
 export { noReplacementChars } from "@antithesishq/bombadil/terminal/defaults/properties";
 
@@ -119,7 +120,7 @@ const VIM_KEYS = CharSet.fromLiterals(..."iaAIoOhjklwb0$xDCudc".split(""));
 const ESCAPE = CharSet.fromLiterals("\u001B");
 
 const EDITING_KEYS = {
-  enterSubmitsAndReportsMissingModel: "\r",
+  enter: "\r",
   backspace: "\u007F",
   ctrlA: "\u0001",
   ctrlE: "\u0005",
@@ -177,14 +178,8 @@ const UNCHANGED_SIZE_WAITS_UNTIL_SESSION_START_INSTALLS_THE_VIM_EDITOR = {
 } satisfies ActionTemplate;
 
 export const vimKeys = weighted([
-  [100, keys.when(() => resizeTrialsFinished())],
-  [
-    100,
-    actions(() => {
-      const step = resizeTrials[resizeProgress.current.index];
-      return step === undefined ? [] : [step.action];
-    }).when(() => labelShown() && !resizeTrialsFinished()),
-  ],
+  [100, keys.when(() => submitFinished())],
+  [100, actions(guidedAction).when(() => labelShown() && !submitFinished())],
   [
     1,
     actions(() => [UNCHANGED_SIZE_WAITS_UNTIL_SESSION_START_INSTALLS_THE_VIM_EDITOR]).when(
@@ -339,10 +334,10 @@ type ResizeTrialStep = {
   cancelled?: boolean;
 };
 
-const press = (key: string): ResizeTrialStep => ({
-  action: { TypeText: { CharSet: CharSet.fromLiterals(key) } },
+const typeKey = (key: string): ActionTemplate => ({
+  TypeText: { CharSet: CharSet.fromLiterals(key) },
 });
-
+const press = (key: string): ResizeTrialStep => ({ action: typeKey(key) });
 function resizeTrial(prefix: string, suffix: string, resize: boolean): Array<ResizeTrialStep> {
   const leading = prefix.length === 2 ? [press(prefix.slice(0, 1))] : [];
 
@@ -397,39 +392,91 @@ function prefixMatches(step: ResizeTrialStep, state: State, snapshot: DraftSnaps
   );
 }
 
-function resizeTrialProgress() {
-  let index = -1;
+function baselineResolved(snapshot: DraftSnapshot, cancelled: boolean | undefined): boolean {
+  return snapshot !== null && snapshot.pending === "" && (snapshot.text === DRAFT) === cancelled;
+}
+
+function resizeOracle() {
   let baseline: DraftSnapshot = null;
 
-  return extract((state: State) => {
-    const step = resizeTrials[index];
-    const screen = index < resizeTrials.length ? readEditor(state) : null;
-    const snapshot = draftSnapshot(screen);
-    let matched = true;
-
+  return (step: ResizeTrialStep | undefined, state: State, snapshot: DraftSnapshot): boolean => {
     if (step?.prefix !== undefined) {
-      matched = prefixMatches(step, state, snapshot);
-    } else if (step?.outcome === "baseline") {
-      baseline = snapshot;
-      matched =
-        snapshot !== null &&
-        snapshot.pending === "" &&
-        (snapshot.text === DRAFT) === step.cancelled;
-    } else if (step?.outcome === "compare") {
-      matched = snapshot !== null && JSON.stringify(snapshot) === JSON.stringify(baseline);
+      return prefixMatches(step, state, snapshot);
     }
 
-    if (screen !== null) {
+    if (step?.outcome === "baseline") {
+      baseline = snapshot;
+      return baselineResolved(snapshot, step.cancelled);
+    }
+
+    return (
+      step?.outcome !== "compare" ||
+      (snapshot !== null && JSON.stringify(snapshot) === JSON.stringify(baseline))
+    );
+  };
+}
+
+const NEXT_DRAFT = "fresh vim draft";
+const SUBMIT_SETUP = ["i", "\u0001", "\u000B", SENTINEL, ESC, "\r"].map((key) => typeKey(key));
+const WAIT_FOR_ACK = resizeTrials.length + SUBMIT_SETUP.length;
+const CHECK_NEXT_DRAFT = WAIT_FOR_ACK + 1;
+const FINISHED = CHECK_NEXT_DRAFT + 1;
+const guideActions = [
+  ...resizeTrials.map(({ action }) => action),
+  ...SUBMIT_SETUP,
+  NARROW,
+  typeKey(NEXT_DRAFT),
+];
+
+function insertDraftMatches(snapshot: DraftSnapshot, text: string): boolean {
+  return snapshot?.mode === "INSERT" && snapshot.pending === "" && snapshot.text === text;
+}
+
+function submitCheck(index: number, state: State, snapshot: DraftSnapshot) {
+  if (index === WAIT_FOR_ACK) {
+    const acknowledged = screenRows(state).some((row) => row.trim() === ACCEPTED);
+
+    return { advance: acknowledged, matched: !acknowledged || insertDraftMatches(snapshot, "") };
+  }
+
+  return {
+    advance: true,
+    matched: index !== CHECK_NEXT_DRAFT || insertDraftMatches(snapshot, NEXT_DRAFT),
+  };
+}
+
+function guideProgress() {
+  let index = -1;
+  const resizeMatches = resizeOracle();
+
+  return extract((state: State) => {
+    const screen = index < FINISHED ? readEditor(state) : null;
+    const snapshot = draftSnapshot(screen);
+    const resizedMatchesBaseline = resizeMatches(resizeTrials[index], state, snapshot);
+    const submit = submitCheck(index, state, snapshot);
+
+    if (submit.advance && screen !== null) {
       index++;
     }
 
-    return { index, matched };
+    return { index, resizedMatchesBaseline, acceptedDraftMatches: submit.matched };
   });
 }
 
-const resizeProgress = resizeTrialProgress();
-const resizeTrialsFinished = (): boolean => resizeProgress.current.index === resizeTrials.length;
+const progress = guideProgress();
+const resizeTrialsFinished = (): boolean => progress.current.index >= resizeTrials.length;
+const submitFinished = (): boolean => progress.current.index === FINISHED;
+
+function guidedAction(): Array<ActionTemplate> {
+  const action = guideActions[progress.current.index];
+
+  return action === undefined ? [] : [action];
+}
 
 export const pendingResizeMatchesNoResize: Formula = always(
-  () => resizeProgress.current.matched,
+  () => progress.current.resizedMatchesBaseline,
 ).and(eventually(resizeTrialsFinished).within(35, "seconds"));
+
+export const acceptedPromptStartsNextDraft: Formula = always(
+  () => progress.current.acceptedDraftMatches,
+).and(eventually(submitFinished).within(45, "seconds"));
