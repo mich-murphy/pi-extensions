@@ -1,7 +1,8 @@
-import { execFile } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
@@ -12,12 +13,42 @@ import type { LedgerEvent } from "../ledger.ts";
 import { fakeClock, report, resolveEvent, signal } from "./events.ts";
 
 const execFileAsync = promisify(execFile);
-const CLI = new URL("../cli.ts", import.meta.url).pathname;
+const CLI = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const claudeGroup = groupId("pi-claude", "read: ENOENT");
 
 function write(file: string, events: ReadonlyArray<LedgerEvent>): void {
   mkdirSync(dirname(file), { recursive: true });
   appendFileSync(file, events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+}
+
+function child(home: string, agent: string, ...args: Array<string>) {
+  const {
+    status,
+    stdout,
+    stderr,
+    error,
+    signal: termination,
+  } = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", CLI, ...args], {
+    encoding: "utf8",
+    env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH, PI_CODING_AGENT_DIR: agent },
+    killSignal: "SIGKILL",
+    timeout: 3000,
+  });
+  expect(error).toBeUndefined();
+  expect(termination).toBeNull();
+
+  return { status, stdout, stderr };
+}
+
+function expectAppend(file: string, prefix: string, control: Partial<LedgerEvent>): string {
+  const bytes = readFileSync(file, "utf8");
+  expect(bytes.startsWith(prefix)).toBe(true);
+  const addition = bytes.slice(prefix.length).split("\n");
+  expect(addition).toHaveLength(2);
+  expect(addition[1]).toBe("");
+  expect(JSON.parse(addition[0] ?? "")).toMatchObject(control);
+
+  return bytes;
 }
 
 describe("pi-feedback commands", () => {
@@ -214,5 +245,94 @@ describe("pi-feedback commands", () => {
     );
 
     expect(JSON.parse(stdout)).toMatchObject([{ id: claudeGroup, records: 1 }]);
+  });
+  test("routes explicit ledger views to stdout and unreadable-line diagnostics to stderr", () => {
+    const decoy = ledgerPath(root);
+    write(decoy, [report({ n: 9, owner: "decoy", session: "decoy" })]);
+    const first = join(root, "first ledger.jsonl");
+    const second = join(root, "second ledger.jsonl");
+    const saved = report({ n: 3, session: "explicit" });
+    const group = groupId(saved.owner, saved.fingerprint);
+    write(first, [saved, resolveEvent(4, group)]);
+    write(second, [saved]);
+    appendFileSync(second, "{broken\n");
+
+    const queue = child(root, root, "queue", "--all", "--json", first, second);
+    expect(queue).toMatchObject({ status: 0, stderr: "Skipped 1 unreadable ledger lines.\n" });
+    expect(JSON.parse(queue.stdout)).toMatchObject([{ id: group, records: 0, status: "resolved" }]);
+
+    const reports = child(root, root, "reports", "--json", first, second);
+    expect(reports).toMatchObject({ status: 0, stderr: queue.stderr });
+    expect(JSON.parse(reports.stdout)).toStrictEqual([{ ...saved, group }]);
+  });
+
+  test("persists exactly one resolve and reopen control for fresh CLI readers", () => {
+    const agent = join(root, "selected agent");
+    const file = ledgerPath(agent);
+    const saved = { ...report({ n: 1, session: "explicit" }), at: "2000-01-01T00:00:00.000Z" };
+    const group = groupId(saved.owner, saved.fingerprint);
+    write(file, [saved]);
+    const original = readFileSync(file, "utf8");
+    const other = readFileSync(io.ledger);
+
+    expect(child(root, agent, "resolve", group, "abc1234", "types")).toStrictEqual({
+      status: 0,
+      stdout: `Resolved ${group} with abc1234 (types).\n`,
+      stderr: "",
+    });
+    const resolved = expectAppend(file, original, {
+      type: "resolve",
+      group,
+      commit: "abc1234",
+      layer: "types",
+    });
+    expect(child(root, agent, "queue", file)).toStrictEqual({
+      status: 0,
+      stdout: "No open groups.\n",
+      stderr: "",
+    });
+    const all = child(root, agent, "queue", "--all", "--json", file);
+    expect(all).toMatchObject({ status: 0, stderr: "" });
+    expect(JSON.parse(all.stdout)).toMatchObject([{ id: group, status: "resolved" }]);
+    const reports = child(root, agent, "reports", "--json", file);
+    expect(reports).toMatchObject({ status: 0, stderr: "" });
+    expect(JSON.parse(reports.stdout)).toStrictEqual([{ ...saved, group }]);
+
+    const reason = "still  happens after restart";
+    expect(child(root, agent, "reopen", group, reason)).toStrictEqual({
+      status: 0,
+      stdout: `Reopened ${group}.\n`,
+      stderr: "",
+    });
+    const reopened = expectAppend(file, resolved, { type: "reopen", group, reason });
+    const queue = child(root, agent, "queue", "--json", file);
+    expect(queue).toMatchObject({ status: 0, stderr: "" });
+    expect(JSON.parse(queue.stdout)).toMatchObject([{ id: group, status: "reopened" }]);
+    expect(readFileSync(file, "utf8")).toBe(reopened);
+    expect(readFileSync(io.ledger)).toStrictEqual(other);
+  });
+
+  test("exits with 0 for help, 1 for an unknown group and 2 for an invalid commit without writing", () => {
+    const file = ledgerPath(root);
+    write(file, [signal({ n: 1, session: "local" })]);
+    const original = readFileSync(file);
+    const help = child(root, root, "--help");
+    expect(help).toMatchObject({ status: 0, stderr: "" });
+    expect(help.stdout).toMatch(/^Usage:\n/u);
+    expect(readFileSync(file)).toStrictEqual(original);
+
+    expect(child(root, root, "reopen", "0123456789ab", "still happens")).toStrictEqual({
+      status: 1,
+      stdout: "",
+      stderr: `No group 0123456789ab in ${file}.\n`,
+    });
+    expect(readFileSync(file)).toStrictEqual(original);
+
+    expect(child(root, root, "resolve", claudeGroup, "not-a-commit", "types")).toStrictEqual({
+      status: 2,
+      stdout: "",
+      stderr: "Not a valid resolve event for the feedback ledger.\n",
+    });
+    expect(readFileSync(file)).toStrictEqual(original);
   });
 });

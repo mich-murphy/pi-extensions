@@ -220,6 +220,12 @@ export function fakePi(
     return first;
   };
 
+  const emitEnd = async (event: ToolExecutionEndEvent): Promise<void> => {
+    for (const handler of endHandlers) {
+      await handler(event, ctx());
+    }
+  };
+
   return {
     pi,
     tools,
@@ -233,6 +239,9 @@ export function fakePi(
     pending: () => [...pending],
     useSession: (id: string) => {
       sessionManager.newSession({ id });
+    },
+    registerTestTool: (name: string, exposure: NonNullable<FeedbackTool["exposure"]>) => {
+      register(name, exposure, true);
     },
     registerLate: (name: string) => {
       register(name, "direct", false);
@@ -303,6 +312,7 @@ export function fakePi(
         handler({ message });
       }
     },
+    emitEnd,
     end: async (toolName: string, isError: boolean, text: string, toolCallId = "call-2") => {
       const event: ToolExecutionEndEvent = {
         type: "tool_execution_end",
@@ -312,9 +322,7 @@ export function fakePi(
         isError,
       };
 
-      for (const handler of endHandlers) {
-        await handler(event, ctx());
-      }
+      await emitEnd(event);
     },
     nestedStart: (
       parentToolCallId: string,
@@ -350,9 +358,7 @@ export function fakePi(
         parentToolCallId,
       };
 
-      for (const handler of endHandlers) {
-        await handler(event, ctx());
-      }
+      await emitEnd(event);
     },
     command: async (args: string) => {
       const command = commands.get("feedback");

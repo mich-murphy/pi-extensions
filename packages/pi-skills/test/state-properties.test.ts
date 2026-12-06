@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
-import {
+import fs, {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { TestCase } from "@hegeldev/hegel";
@@ -25,14 +31,19 @@ import {
 } from "@hegeldev/hegel/generators";
 import type { PrintableGenerator, RecursiveOptions } from "@hegeldev/hegel/generators";
 import { Result } from "effect";
-import { describe, test } from "vitest";
-import { propertyTimeout } from "../../../test-support/hegel-settings";
+import { describe, test, vi } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import { disabledResourceMatcher } from "../guard";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
-import type { ToggleValue } from "../resources";
+import { ResourcePolicy } from "../resources";
+import type { ToggleOverrides, ToggleResource, ToggleValue } from "../resources";
 import { ToggleStateFile } from "../state";
 import type { ToggleStateResult } from "../state";
 import { assertProperty } from "./hegel-property";
+import { fixtureResource, withPolicyDirectory } from "./policy-property-fixture";
+import { fixtureFile, realWorktrees } from "./state-repository-fixture";
 import { timeoutOverTenfold } from "./test-timeouts";
 
 const ERROR_TAGS = new Set([
@@ -420,3 +431,413 @@ describe("state properties", () => {
     });
   });
 });
+
+const v7Values = sampledFrom<ToggleValue>(["enabled", "disabled"]);
+
+function drawV7(tc: TestCase, root: string) {
+  const token = tc.draw(integers({ minValue: 0, maxValue: 999 }), "path suffix");
+  const absolute = join(root, `global-${token}.md`);
+  const repo = join(root, `repo-${token}`, ".git");
+  const suffix = tc.draw(sampledFrom(["AGENTS.md", "web/AGENTS.md", "café/SKILL.md"]));
+  const fileValue = tc.draw(v7Values);
+  const repoValue = tc.draw(v7Values);
+  const files = { [absolute]: fileValue };
+  const relativeChoices = { [suffix]: repoValue };
+  const repositories = { [repo]: relativeChoices };
+  const valid = { version: 7, files, repositories };
+  const expected = {
+    files: new Map([[absolute, fileValue]]),
+    repositories: new Map([[repo, new Map([[suffix, repoValue]])]]),
+  };
+  const invalid = {
+    "duplicate-file": { ...valid, files: { ...files, [`${absolute}/`]: repoValue } },
+    "duplicate-repo": {
+      ...valid,
+      repositories: { ...repositories, [`${repo}/`]: { other: fileValue } },
+    },
+    "duplicate-relative": {
+      ...valid,
+      repositories: { [repo]: { ...relativeChoices, [`${suffix}/`]: fileValue } },
+    },
+    "bad-value": { ...valid, files: { [absolute]: "default" } },
+    "relative-file-key": { ...valid, files: { [suffix]: fileValue } },
+    "absolute-relative-key": { ...valid, repositories: { [repo]: { [absolute]: repoValue } } },
+    "escaping-relative-key": {
+      ...valid,
+      repositories: { [repo]: { [`../${suffix}`]: repoValue } },
+    },
+  };
+  return { valid, expected, invalid };
+}
+
+const v7Labels = [
+  "duplicate-file",
+  "duplicate-repo",
+  "duplicate-relative",
+  "valid-v7-nonempty",
+  "corrupt-current-with-legacy",
+] as const;
+
+function assertRefusesUpdate(store: ToggleStateFile, path: string, bytes: string, tag: string) {
+  writeFileSync(path, bytes);
+  const load = store.load();
+  const change = store.set(resourcePathId(join(dirname(path), "unused.md"), "/"), "enabled");
+  assert.ok(Result.isFailure(load));
+  assert.ok(Result.isFailure(change));
+  assert.equal(load.failure._tag, tag);
+  assert.equal(change.failure._tag, tag);
+  assert.equal(readFileSync(path, "utf8"), bytes);
+}
+
+function v7Fixture(root: string) {
+  const path = join(root, "current.json");
+  const legacy = join(root, "legacy.json");
+  writeFileSync(
+    legacy,
+    JSON.stringify({ version: 6, overrides: { [join(root, "legacy.md")]: "enabled" } }),
+  );
+  return { path, store: new ToggleStateFile(path, legacy) };
+}
+
+function assertLoaded(result: ToggleStateResult) {
+  assert.ok(Result.isSuccess(result));
+  return result.success;
+}
+
+function drawAtomicDocument(tc: TestCase, root: string) {
+  const first = tc.draw(v7Values, "previous choice");
+  const side = tc.draw(v7Values, "untouched choice");
+  const suffix = tc.draw(integers({ minValue: 0, maxValue: 100 }), "file suffix");
+  return {
+    first,
+    next: opposite(first),
+    slot: resourcePathId(join(root, `atomic-${suffix}.md`), "/"),
+    side,
+    other: resourcePathId(join(root, "keep.md"), "/"),
+    path: join(root, "atomic.json"),
+  };
+}
+
+function atomicSave(
+  fixture: ReturnType<typeof drawAtomicDocument>,
+  hit: (label: (typeof atomicLabels)[number]) => void,
+) {
+  const { path, slot, first, next, other, side } = fixture;
+  const store = new ToggleStateFile(path);
+  rmSync(path, { force: true });
+  writeFileSync(other, "keep");
+  assertLoaded(store.set(other, side));
+  assertLoaded(store.set(slot, first));
+  const oldBytes = readFileSync(path, "utf8");
+  const fd = openSync(path, "r");
+  try {
+    assertLoaded(store.set(slot, next));
+    assert.equal(readFileSync(fd, "utf8"), oldBytes);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {
+      version: 7,
+      files: { [slot]: next, [other]: side },
+      repositories: {},
+    });
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    hit("old-fd-after-replace");
+  } finally {
+    closeSync(fd);
+  }
+  const failure = checkRenameFailure(store, fixture);
+  hit("rename-fault-after-write");
+  return failure;
+}
+
+function checkRenameFailure(
+  store: ToggleStateFile,
+  fixture: ReturnType<typeof drawAtomicDocument>,
+) {
+  const { path, slot, first, other, side } = fixture;
+  const saved = readFileSync(path, "utf8");
+  const directoryBefore = readdirSync(dirname(path)).toSorted();
+  const io = vi.spyOn(fs, "renameSync").mockImplementationOnce((source, destination) => {
+    assert.equal(destination, path);
+    assert.deepEqual(JSON.parse(readFileSync(source, "utf8")), {
+      version: 7,
+      files: { [slot]: first, [other]: side },
+      repositories: {},
+    });
+    throw Object.assign(new Error("fixture I/O failure"), { code: "EIO", syscall: "rename" });
+  });
+  try {
+    syncBuiltinESMExports();
+    const result = store.set(slot, first);
+    assert.ok(Result.isFailure(result));
+    assert.equal(result.failure._tag, "ToggleStateUnavailable");
+    assert.equal(io.mock.calls.length, 1);
+    assert.equal(readFileSync(path, "utf8"), saved);
+    assert.deepEqual(readdirSync(dirname(path)).toSorted(), directoryBefore);
+    return result.failure;
+  } finally {
+    io.mockRestore();
+    syncBuiltinESMExports();
+  }
+}
+
+const atomicLabels = ["old-fd-after-replace", "rename-fault-after-write"] as const;
+const opposite = (value: ToggleValue): ToggleValue =>
+  value === "enabled" ? "disabled" : "enabled";
+
+const repoPaths = ["AGENTS.md", "nested/AGENTS.md"] as const;
+type RepoChoice = ToggleValue | "default";
+
+function policyWorkspace(root: string) {
+  const git = realWorktrees(root);
+  const checkouts = [git.main, git.first, git.second, git.other];
+  const project = checkouts.map((checkout) =>
+    repoPaths.map((key) => fixtureResource(fixtureFile(join(checkout, key)), "instruction", key)),
+  );
+  const globalSuffix = ".fixture-agent/AGENTS.md";
+  const globals = checkouts.map((checkout) =>
+    fixtureResource(fixtureFile(join(checkout, globalSuffix)), "instruction", globalSuffix),
+  );
+  const head = globals[0];
+  assert.ok(head);
+  const global = { ...head, origin: "global" as const };
+  const globalProbes = [global, ...globals.slice(1)];
+  return { ...git, project, global, globalProbes, path: join(root, "choices.json") };
+}
+
+type RepoWorkspace = ReturnType<typeof policyWorkspace>;
+
+function repoModel(workspace: RepoWorkspace) {
+  const choices = new Map<string, ToggleValue>();
+  const commons = [
+    workspace.common,
+    workspace.common,
+    workspace.common,
+    join(workspace.other, ".git"),
+  ];
+  const store = new ToggleStateFile(workspace.path);
+  rmSync(workspace.path, { force: true });
+
+  function set(checkout: number, slot: number, value: RepoChoice) {
+    const resource = slot === 2 ? workspace.global : workspace.project[checkout]?.[slot];
+    const common = commons[checkout];
+    assert.ok(resource && common !== undefined);
+    const key = slot === 2 ? resource.id : `${common}\0${resource.label}`;
+    assertLoaded(store.set(resource.id, value));
+    if (value === "default") {
+      choices.delete(key);
+    } else {
+      choices.set(key, value);
+    }
+  }
+
+  function check(resources: ReadonlyArray<ToggleResource>) {
+    const loaded = assertLoaded(new ToggleStateFile(workspace.path).load());
+    const actual = new Map<string, ToggleValue>(loaded.files);
+    for (const [common, byPath] of loaded.repositories) {
+      for (const [path, value] of byPath) {
+        actual.set(`${common}\0${path}`, value);
+      }
+    }
+    assert.deepEqual(actual, choices);
+    checkRepoPolicy(workspace, loaded, resources, choices);
+  }
+  return { set, check };
+}
+
+function checkRepoPolicy(
+  workspace: RepoWorkspace,
+  loaded: ToggleOverrides,
+  resources: ReadonlyArray<ToggleResource>,
+  choices: ReadonlyMap<string, ToggleValue>,
+) {
+  const policy = new ResourcePolicy(loaded);
+  const matcher = disabledResourceMatcher(resources, loaded, new Set());
+  for (const resource of resources) {
+    const common = resource.id.startsWith(`${workspace.other}/`)
+      ? join(workspace.other, ".git")
+      : workspace.common;
+    const key = resource.origin === "global" ? resource.id : `${common}\0${resource.label}`;
+    const expected = choices.get(key) ?? "enabled";
+    assert.equal(policy.value(resource), expected, resource.id);
+    assert.equal(
+      matcher.match(resource.id),
+      expected === "disabled" ? resource.label : undefined,
+      resource.id,
+    );
+  }
+}
+
+const repoLabels = [
+  "linked-writes-main-reads",
+  "linked-reset",
+  "other-repo-same-key",
+  "global-in-git",
+  "missing-repo-entry-survives",
+] as const;
+
+function worktreeSequence(
+  tc: TestCase,
+  workspace: RepoWorkspace,
+  hit: (label: (typeof repoLabels)[number]) => void,
+) {
+  const writer = tc.draw(integers({ minValue: 1, maxValue: 2 }), "linked writer");
+  const suffix = tc.draw(integers({ minValue: 0, maxValue: 1 }), "relative path index");
+  const tail = tc.draw(
+    arrays(
+      tuples(
+        integers({ minValue: 0, maxValue: 3 }),
+        integers({ minValue: 0, maxValue: 2 }),
+        sampledFrom<RepoChoice>(["enabled", "disabled", "default"]),
+      ),
+      { maxSize: 3 },
+    ),
+    "additional toggles",
+  );
+  const model = repoModel(workspace);
+  model.set(writer, suffix, "disabled");
+  model.check(
+    selectProbes(workspace, [
+      [0, suffix],
+      [3 - writer, suffix],
+      [0, 1 - suffix],
+    ]),
+  );
+  hit("linked-writes-main-reads");
+  whileRepositoryMissing(workspace, () => {
+    model.set(3, 1 - suffix, "disabled");
+  });
+  model.check(
+    selectProbes(workspace, [
+      [2, suffix],
+      [3, 1 - suffix],
+    ]),
+  );
+  hit("missing-repo-entry-survives");
+  model.set(3, suffix, "enabled");
+  model.set(0, 2, "disabled");
+  model.check([...selectProbes(workspace, [[3, suffix]]), ...workspace.globalProbes]);
+  hit("other-repo-same-key");
+  hit("global-in-git");
+  model.set(3 - writer, suffix, "default");
+  model.check(
+    selectProbes(workspace, [
+      [writer, suffix],
+      [0, suffix],
+    ]),
+  );
+  hit("linked-reset");
+  for (const step of tail) {
+    model.set(...step);
+    const [checkout, slot] = step;
+    model.check(
+      selectProbes(workspace, [
+        [checkout, slot],
+        [0, slot],
+      ]),
+    );
+  }
+}
+
+function selectProbes(workspace: RepoWorkspace, slots: ReadonlyArray<readonly [number, number]>) {
+  return slots.map(([checkout, slot]) => {
+    const resource = slot === 2 ? workspace.global : workspace.project[checkout]?.[slot];
+    assert.ok(resource);
+    return resource;
+  });
+}
+
+function whileRepositoryMissing(workspace: RepoWorkspace, run: () => void) {
+  const moved = join(workspace.root, "away");
+  renameSync(workspace.main, moved);
+  try {
+    assert.equal(existsSync(workspace.common), false);
+    run();
+  } finally {
+    renameSync(moved, workspace.main);
+  }
+}
+
+describe("v7 state and worktree properties", () => {
+  test(
+    "v7 loads exact choices and refuses malformed updates without fallback or rewrite",
+    async () => {
+      await withPolicyDirectory(async (root) => {
+        const { path, store } = v7Fixture(root);
+        return reachRun(propertySettings(100), v7Labels, (tc, hit) => {
+          const { valid, expected, invalid } = drawV7(tc, root);
+          writeFileSync(path, JSON.stringify(valid));
+          assert.deepEqual(assertLoaded(store.load()), expected);
+          hit("valid-v7-nonempty");
+          const kind = tc.draw(
+            sampledFrom<keyof typeof invalid>([
+              "duplicate-file",
+              "duplicate-repo",
+              "duplicate-relative",
+              "bad-value",
+              "relative-file-key",
+              "absolute-relative-key",
+              "escaping-relative-key",
+            ]),
+            "malformation",
+          );
+          assertRefusesUpdate(store, path, JSON.stringify(invalid[kind]), "ToggleStateMalformed");
+          markInvalidV7(kind, hit);
+          const broken = tc.draw(
+            sampledFrom(["{", '{"version":7,', "[invalid]"]),
+            "corrupt current state",
+          );
+          assertRefusesUpdate(store, path, broken, "ToggleStateInvalidJson");
+          hit("corrupt-current-with-legacy");
+        });
+      });
+    },
+    propertyTimeout(5000, 100),
+  );
+
+  test(
+    "state writes replace the old inode privately and preserve it across failed rename",
+    async () => {
+      await withPolicyDirectory(async (root) =>
+        reachRun(propertySettings(100), atomicLabels, (tc, hit) => {
+          const failure = atomicSave(drawAtomicDocument(tc, root), hit);
+          assert.equal(failure.operation, "update");
+          assert.equal(failure.code, "EIO");
+        }),
+      );
+    },
+    propertyTimeout(5000, 100),
+  );
+
+  test(
+    "linked worktree action traces share only corresponding repository choices",
+    async () => {
+      await withPolicyDirectory(async (root) => {
+        const workspace = policyWorkspace(root);
+        vi.stubEnv("PI_CODING_AGENT_DIR", dirname(workspace.global.id));
+        vi.stubEnv("HOME", root);
+        try {
+          await reachRun(propertySettings(100), repoLabels, (tc, hit) => {
+            worktreeSequence(tc, workspace, hit);
+          });
+          assert.ok(existsSync(workspace.common));
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      });
+    },
+    propertyTimeout(5000, 100),
+  );
+});
+
+function markInvalidV7(kind: string, hit: (label: (typeof v7Labels)[number]) => void) {
+  switch (kind) {
+    case "duplicate-file":
+    case "duplicate-repo":
+    case "duplicate-relative": {
+      hit(kind);
+      break;
+    }
+    default: {
+      break;
+    }
+  }
+}

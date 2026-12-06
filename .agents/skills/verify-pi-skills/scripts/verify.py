@@ -201,7 +201,7 @@ class Run:
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", self.session,
                   "-x", str(width), "-y", str(height), "-c", str(self.scratch / directory),
                   "env", "-i", *[k + "=" + v for k, v in self.env.items()], *argv)
-        self.pids.add(int(self.tmux("display-message", "-p", "-t", self.session, "#{pane_pid}").stdout))
+        self.pids.add(self.pane_pid())
         self.tmux("set-option", "-t", self.session, "history-limit", "20000")
         self.tmux("pipe-pane", "-o", "-t", self.session,
                   "exec /bin/cat >> " + str(self.evidence / (self.session + ".terminal.log")))
@@ -215,6 +215,9 @@ class Run:
                   "cwd": str(self.scratch / directory), "stateUnchanged": before == self.state_bytes()})
         assert before == self.state_bytes(), "Doctor mutated state"
         return startup
+
+    def pane_pid(self):
+        return int(self.tmux("display-message", "-p", "-t", self.session, "#{pane_pid}").stdout)
 
     def open(self, label):
         self.command("/skills")
@@ -423,26 +426,33 @@ class Run:
         self.key("Enter")
         self.row(self.screen("changes-instruction-enter"), "web/agent/AGENTS.md", "disabled")
         self.policy("changes-instruction-immediate", project="enabled", instruction="disabled", global_skill="disabled")
+        saved = self.state_bytes()
+        before_restart = self.pane_pid()
         self.clear_search("changes-escape-clears-search", "web/agent/AGENTS.md", hidden="api/CLAUDE.md")
         self.close("changes-escape")
+        self.check_saved_choices("reopened", saved)
         self.command("/reload")
         self.wait("changes-reload-result", "Reloaded")
-        text = self.open("changes-after-reload")
-        for label, value in [("verify-project", "enabled"), ("verify-global", "disabled"),
-                             ("web/agent/AGENTS.md", "disabled")]:
-            self.inspect(label, value, "changes-reloaded-" + label.replace("/", "-"))
-        self.policy("changes-after-reload", project="enabled", instruction="disabled", global_skill="disabled")
-        self.close("changes-reload-escape")
+        assert self.pane_pid() == before_restart, "Reload unexpectedly replaced the owned Pi process"
+        self.check_saved_choices("reloaded", saved)
         self.stop()
         self.launch()
-        text = self.open("changes-restart")
+        after_restart = self.pane_pid()
+        assert after_restart != before_restart, "Restart must launch a fresh Pi process"
+        self.save("changes-processes.json", {"originalAndReloaded": before_restart, "restarted": after_restart})
+        self.check_saved_choices("restarted", saved)
+        self.stop()
+        self.results["changes"] = "passed: Enter/Space, manual-only immutable, immediate file persistence, reopen, reload, fresh-process restart"
+
+    def check_saved_choices(self, stage, saved):
+        artifact = "changes-" + stage
+        self.open(artifact)
         for label, value in [("verify-project", "enabled"), ("verify-global", "disabled"),
                              ("web/agent/AGENTS.md", "disabled"), ("verify-manual", "manual only")]:
-            self.inspect(label, value, "changes-restarted-" + label.replace("/", "-"))
-        self.policy("changes-restart", project="enabled", instruction="disabled", global_skill="disabled")
-        self.close("changes-restart-escape")
-        self.stop()
-        self.results["changes"] = "passed: Enter/Space, manual-only immutable, immediate file persistence, reload, fresh-process restart"
+            self.inspect(label, value, artifact + "-" + label.replace("/", "-"))
+        self.policy(artifact, project="enabled", instruction="disabled", global_skill="disabled")
+        self.close(artifact + "-escape")
+        assert self.state_bytes() == saved, f"{stage} changed the persisted policy bytes"
 
     def select_unfiltered(self, label, value, artifact):
         group = self.group_for(label)
@@ -524,7 +534,7 @@ class Run:
     def cleanup(self):
         # Snapshot descendants of this run's panes only. No process-name kills or default socket.
         pairs = [tuple(map(int, line.split())) for line in subprocess.run(
-            ["ps", "-axo", "pid=,ppid="], text=True, capture_output=True, check=True).stdout.splitlines()]
+            ["ps", "-axo", "pid=,ppid="], text=True, capture_output=True, check=True, timeout=5).stdout.splitlines()]
         while True:
             children = {pid for pid, parent in pairs if parent in self.pids}
             if children <= self.pids:
@@ -534,7 +544,7 @@ class Run:
         def alive():
             live = []
             for pid in self.pids:
-                result = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], text=True, capture_output=True)
+                result = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], text=True, capture_output=True, timeout=5)
                 if result.returncode == 0 and result.stdout.strip() and not result.stdout.strip().startswith("Z"):
                     live.append(pid)
             return live

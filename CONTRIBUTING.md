@@ -156,6 +156,8 @@ Turn every counterexample into a regression test with an explicit example before
 
 Do not raise a timeout to fix a slow property. Make the property cheaper. A property that is inherently long wraps its timeout in `propertyTimeout()` so it grows with `HEGEL_TEST_CASES`.
 
+The three `sdk-offline-*-properties.test.ts` files in pi-claude are the exception to `HEGEL_TEST_CASES`. Each case starts the real Claude Code binary under `sandbox-exec`, so they run at most three cases and skip outside macOS. `npm run test:claude-offline-gate` runs them with the other pi-claude properties and fails instead of skipping.
+
 ### Terminal properties
 
 Hegel tests code from inside the process. [Bombadil](https://antithesishq.github.io/bombadil/terminal/) tests the real Pi CLI from outside: it types random keys and resizes a real terminal emulator, then checks properties against what is on screen. It reaches the stdin parser, renderer and resize path that in-process tests replace with a fake terminal. It cannot see internal state.

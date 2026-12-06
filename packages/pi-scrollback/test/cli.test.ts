@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Schema } from "effect";
@@ -22,7 +22,9 @@ const decodeDependencies = Schema.decodeUnknownSync(
 
 const { devDependencies } = decodeDependencies(readFileSync(join(repo, "package.json"), "utf8"));
 const pinned = devDependencies["@earendil-works/pi-coding-agent"];
-const tmuxAvailable = spawnSync("tmux", ["-V"], { encoding: "utf8" }).status === 0;
+const systemTmux = "/run/current-system/sw/bin/tmux";
+const tmux = existsSync(systemTmux) ? systemTmux : "tmux";
+const tmuxAvailable = spawnSync(tmux, ["-V"], { encoding: "utf8" }).status === 0;
 const skipJourney = !tmuxAvailable && process.env.CI !== "true";
 
 describe("real isolated Pi CLI", () => {
@@ -80,12 +82,14 @@ describe("real isolated Pi CLI", () => {
 
     const result = spawnSync(
       process.execPath,
-      [join(repo, "packages/pi-scrollback/test/fixtures/native-journey.ts"), host],
+      [join(repo, "packages/pi-scrollback/test/fixtures/native-journey.ts"), host, tmux],
       { cwd: repo, encoding: "utf8", timeout: 300_000 },
     );
 
     expect(result.error).toBeUndefined();
     assert.equal(result.status, 0, result.stderr + result.stdout);
     expect(result.stdout).toContain('"providerSafety"');
+    expect(result.stdout).toContain('"synchronizedStickyRows"');
+    expect(result.stdout).toContain('"cookedTerminalHandoff"');
   }, 305_000);
 });
