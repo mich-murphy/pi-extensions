@@ -573,7 +573,7 @@ async function resend(
   const target = sendTarget(session, entry);
   const outcome = await session.send(entry.to, entry.scopeId, entry.message, signal);
 
-  if (outcome.tag !== "unknown") {
+  if (outcome.tag === "admitted") {
     session.unsure.settle(entry.message.id);
   }
 
