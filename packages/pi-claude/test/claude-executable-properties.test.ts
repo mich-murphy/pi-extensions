@@ -189,6 +189,7 @@ function drawVersion(tc: TestCase) {
     kind,
     old: kind.startsWith("older"),
     version: includeTrailingVersionText ? `${core} trailing text` : core,
+    numericVersion: numeric.join("."),
   };
 }
 
@@ -241,14 +242,14 @@ function markVersionReach(
 }
 
 async function checkVersion(tc: TestCase, hit: (label: (typeof versionReach)[number]) => void) {
-  const { kind, old, version } = drawVersion(tc);
+  const { kind, old, version, numericVersion } = drawVersion(tc);
   const event = tc.draw(sampledFrom(initKinds), "SDK message class");
   const message = {
     type: event === "other type" ? "progress" : "system",
     subtype: event === "other subtype" ? "status" : "init",
     claude_code_version: event === "non-string version" ? 2 : version,
   };
-  const rejected = old && event === "init" ? version : undefined;
+  const rejected = old && event === "init" ? numericVersion : undefined;
   assert.equal(isBelowMinimumClaudeCode(version), old);
   assert.equal(tooOldClaudeCode(message), rejected);
   await checkRunnerInit(message, rejected);
