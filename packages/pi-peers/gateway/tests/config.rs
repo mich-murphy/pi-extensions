@@ -7,6 +7,9 @@ mod support;
 #[path = "support/reach.rs"]
 mod reach;
 
+#[path = "support/socket_directory.rs"]
+mod socket_directory;
+
 fn valid() -> Value {
     json!({"machineId":"alpha","socketPath":"/private/tmp/not-bound","scopeIds":["team"],"policies":[{"machineId":"alpha","scopeId":"team","permissions":["discover","read","push","interest"]}]})
 }
@@ -264,10 +267,19 @@ fn whole_configuration_fields_follow_their_limits() {
 }
 
 #[test]
-#[should_panic(expected = "configuration below the documented 32 KiB limit must parse")]
 fn configuration_one_byte_past_the_frame_body_limit_still_fits_the_file_limit() {
     assert!(
         Config::parse(&config_with_size(32_765)).is_ok(),
         "configuration below the documented 32 KiB limit must parse"
     );
+}
+
+#[test]
+fn configuration_file_accepts_exactly_32_kib_but_rejects_one_more_byte() {
+    let directory = socket_directory::Directory::new();
+    let path = directory.0.join("config.json");
+    std::fs::write(&path, config_with_size(32_768)).unwrap();
+    assert!(Config::read(&path).is_ok());
+    std::fs::write(&path, config_with_size(32_769)).unwrap();
+    assert!(Config::read(&path).is_err());
 }

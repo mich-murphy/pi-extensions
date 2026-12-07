@@ -140,7 +140,11 @@ pub fn decode_frame(bytes: &[u8], role: Role) -> Result<Value, DecodeError> {
 /// # Errors
 /// Rejects invalid strict JSON, generic limits and operation-envelope violations.
 pub fn decode_json(bytes: &[u8], _role: Role) -> Result<Value, DecodeError> {
-    if bytes.is_empty() || bytes.len() > MAX_BODY {
+    decode_json_bounded(bytes, MAX_BODY)
+}
+
+pub(crate) fn decode_json_bounded(bytes: &[u8], maximum: usize) -> Result<Value, DecodeError> {
+    if bytes.is_empty() || bytes.len() > maximum {
         return Err(DecodeError);
     }
     // Bound nesting before serde recurses or allocates containers. Outside strings,
