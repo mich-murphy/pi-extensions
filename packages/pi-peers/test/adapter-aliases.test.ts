@@ -18,6 +18,19 @@ describe("MessageAliases", () => {
     expect(aliases.resolve("m-abcd")).toBe(first);
     expect(aliases.resolve("m-abcd22")).toBe(second);
   });
+  test("one wire id has distinct aliases for scoped keys even after exhausting its prefixes", () => {
+    const aliases = new MessageAliases(1);
+    const id = "a".repeat(32);
+    const issued = new Set<string>();
+    for (let scope = 0; scope < 17; scope++) {
+      const key = `${id}/scope-${scope}`;
+      const alias = aliases.alias(id, key);
+      expect(issued.has(alias)).toBe(false);
+      issued.add(alias);
+      expect(aliases.resolve(alias)).toBe(key);
+    }
+    expect(aliases.resolve(id)).toBe(id);
+  });
   test("an evicted alias is retired: never reassigned to another id", () => {
     const aliases = new MessageAliases(1);
     const old = "1234".padEnd(32, "a");

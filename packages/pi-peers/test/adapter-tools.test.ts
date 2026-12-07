@@ -7,6 +7,7 @@ import { UnsureSends } from "../adapter/retries.js";
 import type { Waited } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
 import type { ToolArguments, ToolResult, ToolSession } from "../adapter/tools.js";
+import { scopedMessageKey } from "../protocol/identity.js";
 import type { Message, PeerRef } from "../protocol/schema.js";
 import { defaults } from "../state/shared.js";
 import { toolRecorder } from "./adapter-tool-fixture.js";
@@ -88,11 +89,12 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
         : { tag, messageId: message.id, code: "unavailable" };
     },
     take: () => {
-      const messages = inbox.splice(0);
-
-      for (const delivery of messages) {
-        taken.record(delivery.message.id, { peer: delivery.from, scopeId: delivery.scopeId });
-      }
+      const messages = inbox.splice(0).map((delivery) => {
+        const { from, to, scopeId, message } = delivery;
+        const key = scopedMessageKey(from, to, scopeId, message.id);
+        taken.record(key, { peer: from, scopeId, messageId: message.id });
+        return { ...delivery, key };
+      });
 
       return { messages };
     },
@@ -380,7 +382,7 @@ describe("a forbidden peers_send says which rule refused it", () => {
     [
       "a scope this session has not joined",
       { to: handle, kind: "update", scope: "other" },
-      /^Not delivered\. Peers is not connected, or that scope is not available to this session\. /u,
+      /^Not delivered\. This session has not joined scope other\. /u,
     ],
   ])("%s", async (_name, args, note) => {
     const fx = await refusedFixture();

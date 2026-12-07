@@ -318,7 +318,7 @@ function assertHint(
     "local discover fallback": ["This machine's peers configuration", `in scope ${scope}`],
     "remote request": [`${machine} refused it`, `in scope ${scope}`, "so at most a reply"],
     "remote answer": [`${machine} refused it`, `in scope ${scope}`, "reply window"],
-    unjoined: ["Not delivered"],
+    unjoined: ["Not delivered", `This session has not joined scope ${scope}`],
     unknown: ["may have arrived", "retryOf"],
   };
   for (const clause of clauses[kind]) {
@@ -419,7 +419,7 @@ describe("adapter addressing", () => {
   test("listing binds the allowed scope and send guidance names the actual rule without promising safe replay", async () =>
     reachRun(propertySettings(), hintCases, assertGuidance));
 
-  test.fails("an unjoined scope refusal says this session has not joined the requested scope", async () => {
+  test("an unjoined scope refusal says this session has not joined the requested scope", async () => {
     const fx = addressingFixture();
     try {
       fx.register(["team"]);

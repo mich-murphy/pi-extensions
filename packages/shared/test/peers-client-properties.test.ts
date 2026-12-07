@@ -389,10 +389,10 @@ describe("Peers event client", () => {
       timeoutCollision = await serviceFailure(NO_ANSWER);
       abortCollision = await serviceFailure(ABORTED);
     });
-    test.fails("SH06/SH08 preserves a real service failure with the local timeout note", () => {
+    test("SH06/SH08 preserves a real service failure with the local timeout note", () => {
       assert.deepStrictEqual(timeoutCollision.actual, timeoutCollision.expected);
     });
-    test.fails("SH06/SH08 preserves a real service failure with the local abort note", () => {
+    test("SH06/SH08 preserves a real service failure with the local abort note", () => {
       assert.deepStrictEqual(abortCollision.actual, abortCollision.expected);
     });
   });

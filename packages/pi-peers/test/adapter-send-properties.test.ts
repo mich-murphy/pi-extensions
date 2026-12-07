@@ -145,7 +145,37 @@ describe("adapter send", () => {
     propertyTimeout(5000),
   );
 
-  test.fails("a manual retry refused before a write does not settle the original unknown send", async () => {
+  test("a manual retry refused by the gateway stays retryable until admitted", async () => {
+    const fx = inboxFixture();
+    const to = fx.session.handles.sender(wireDelivery(1).from, "team");
+    const args = { to, kind: "update", content: "x" };
+    const steps = ["cancel", "refused", "admitted"] as const;
+    let attempt = 0;
+    try {
+      fx.register(
+        ["team"],
+        transport(async (frame) => {
+          assert.ok(frame.op === "send");
+          const step = steps[attempt++];
+          assert.ok(step);
+          return respond(frame.rid, frame.message.id, step, new AbortController());
+        }),
+      );
+      const first = await fx.tool.run("peers_send", args);
+      assert.ok("outcome" in first.details.value);
+      const retryOf = first.details.value.id;
+      const refused = await fx.tool.run("peers_send", { ...args, retryOf });
+      expect(refused.details).toMatchObject({ value: { outcome: { tag: "not_admitted" } } });
+      const admitted = await fx.tool.run("peers_send", { ...args, retryOf });
+      expect(admitted.details).toMatchObject({ value: { outcome: { tag: "admitted" } } });
+      expect(fx.session.unsure.lookup(first.details.value.messageId)).toBeUndefined();
+      expect(attempt).toBe(3);
+    } finally {
+      fx.session.close();
+    }
+  });
+
+  test("a manual retry refused before a write does not settle the original unknown send", async () => {
     const fx = inboxFixture();
     const { from } = wireDelivery(1);
     const to = fx.session.handles.sender(from, "team");

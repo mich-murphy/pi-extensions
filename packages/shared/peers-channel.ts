@@ -135,8 +135,17 @@ export function peersClient(events: PeersEvents, options: PeersClientOptions = {
         resolve(reply);
       };
 
+      const finishUnanswered = (note: string): void => {
+        const reply = unavailable(id, note);
+        finish(
+          request.op === "send" && request.messageId !== undefined
+            ? { ...reply, messageId: request.messageId, note: `${note} ${MAY_HAVE_SENT}` }
+            : reply,
+        );
+      };
+
       const aborted = (): void => {
-        finish(unavailable(id, ABORTED));
+        finishUnanswered(ABORTED);
       };
 
       const stop = events.on(PEERS_REPLY_CHANNEL, (data) => {
@@ -148,7 +157,7 @@ export function peersClient(events: PeersEvents, options: PeersClientOptions = {
       });
 
       const timer = setTimeout(() => {
-        finish(unavailable(id, NO_ANSWER));
+        finishUnanswered(NO_ANSWER);
       }, timeoutMs);
 
       if (signal?.aborted === true) {
@@ -165,11 +174,7 @@ export function peersClient(events: PeersEvents, options: PeersClientOptions = {
       listed(await call(scope === undefined ? { op: "list" } : { op: "list", scope }, signal)),
     send: async (request, signal) => {
       const messageId = request.messageId ?? randomBytes(16).toString("hex");
-      const reply = sent(await call({ op: "send", ...request, messageId }, signal));
-
-      return reply.ok || (reply.note !== NO_ANSWER && reply.note !== ABORTED)
-        ? reply
-        : { ...reply, messageId, note: `${reply.note} ${MAY_HAVE_SENT}` };
+      return sent(await call({ op: "send", ...request, messageId }, signal));
     },
   };
 }

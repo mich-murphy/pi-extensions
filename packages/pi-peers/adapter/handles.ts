@@ -119,19 +119,39 @@ export class Handles {
   }
 }
 
+export type Taken = Bound & { readonly messageId: string };
+
 export class TakenIndex {
-  private readonly entries = new Map<string, Bound>();
+  private readonly entries = new Map<string, Taken>();
   constructor(private readonly limit = 256) {}
-  record(messageId: string, entry: Bound): void {
-    this.entries.delete(messageId);
-    this.entries.set(messageId, entry);
+  record(key: string, entry: Taken): void {
+    this.entries.delete(key);
+    this.entries.set(key, entry);
     const oldest = this.entries.keys().next();
 
     if (this.entries.size > this.limit && oldest.done !== true) {
       this.entries.delete(oldest.value);
     }
   }
-  find(messageId: string): Bound | undefined {
-    return this.entries.get(messageId);
+  find(reference: string): Taken | "ambiguous" | undefined {
+    const scoped = this.entries.get(reference);
+
+    if (scoped !== undefined) {
+      return scoped;
+    }
+
+    let match: Taken | undefined;
+
+    for (const entry of this.entries.values()) {
+      if (entry.messageId === reference) {
+        if (match !== undefined) {
+          return "ambiguous";
+        }
+
+        match = entry;
+      }
+    }
+
+    return match;
   }
 }

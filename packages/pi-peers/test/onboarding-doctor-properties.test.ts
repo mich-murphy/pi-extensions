@@ -245,7 +245,7 @@ describe("Doctor field budgets and config files", () => {
     },
   );
 
-  test.fails("a label with visible text and a bidi control is invalid in both startup and Doctor", () => {
+  test("a label with visible text and a bidi control is invalid in both startup and Doctor", () => {
     const authored = { ...base, label: "x\u202e" };
     expect({ accepted: accepted(authored), fields: invalidFields(authored) }).toStrictEqual({
       accepted: false,

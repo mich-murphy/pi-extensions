@@ -101,10 +101,10 @@ describe("a forbidden send says which rule refused it", () => {
     },
   );
   test.each([false, true])(
-    "a scope this session has not joined is reported as unavailable (local: %s)",
+    "a refusal names the scope this session has not joined (local: %s)",
     (local) => {
       expect(sendHint(forbidden, { ...remote, local, joined: false })).toBe(
-        "Not delivered. Peers is not connected, or that scope is not available to this session. Ask the user to run `/peers status`.",
+        "Not delivered. This session has not joined scope team. Do not retry; tell the user, who can use `/peers status` to choose a joined scope.",
       );
     },
   );
