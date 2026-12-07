@@ -42,17 +42,27 @@ const COOKIE = /(?<label>(?<![\w-])(?:Set-)?Cookie:[ \t]*)(?<value>[^\r\n"\\]*[^
 
 const BEARER = /\b(?<label>Bearer\s+)(?<value>[A-Za-z0-9._~+/=-]{12,})/giu;
 
-const ASSIGNED = valueRule(String.raw`${NAME}[ \t]*(?::=|=(?!=))[ \t]*${QUOTE}?`);
+const STANDALONE_BEARER =
+  /^(?<label>[ \t]*Bearer[ \t]+)(?<value>[A-Za-z0-9._~+/=-]+)(?=[!?;,]?[ \t]*$)/gimu;
 
-const QUOTED_KEY = valueRule(String.raw`${QUOTE}${NAME}${QUOTE}[ \t]*(?::|=(?!=))[ \t]*${QUOTE}?`);
+const QUOTED_CHAR = String.raw`(?!\k<quote>)(?:[^\\]|\\(?:\\{2}["']|(?!\\{2}["'])[\s\S]))`;
 
-const COLON_QUOTED = valueRule(String.raw`${NAME}:[ \t]+${QUOTE}`);
+const QUOTED_END = String.raw`(?=\k<quote>|(?<![,;])[,;]+\k<quote>)`;
 
-const COLON_LINE_END = valueRule(String.raw`${NAME}:[ \t]+`, LINE_END);
+function quotedValueRule(label: string): RegExp {
+  return new RegExp(
+    String.raw`(?<label>${label}(?<quote>\\?["']))(?<value>(?:${QUOTED_CHAR})+?)${QUOTED_END}`,
+    "giu",
+  );
+}
 
-const FLAG = valueRule(
-  String.raw`(?<![A-Za-z0-9_.-])--(?<name>[A-Za-z0-9_.-]*${KEYWORD}[A-Za-z0-9_.-]*)[ \t]+${QUOTE}?(?!-)`,
-);
+const ASSIGNED = String.raw`${NAME}[ \t]*(?::=|=(?!=))[ \t]*`;
+
+const QUOTED_KEY = String.raw`${QUOTE}${NAME}${QUOTE}[ \t]*(?::|=(?!=))[ \t]*`;
+
+const COLON_KEY = String.raw`${NAME}:[ \t]+`;
+
+const FLAG = String.raw`(?<![A-Za-z0-9_.-])--(?<name>[A-Za-z0-9_.-]*${KEYWORD}[A-Za-z0-9_.-]*)[ \t]+`;
 
 const VALUE_RULES: ReadonlyArray<RegExp> = [
   URL_USERINFO,
@@ -60,11 +70,16 @@ const VALUE_RULES: ReadonlyArray<RegExp> = [
   AUTHORIZATION,
   COOKIE,
   BEARER,
-  ASSIGNED,
-  QUOTED_KEY,
-  COLON_QUOTED,
-  COLON_LINE_END,
-  FLAG,
+  STANDALONE_BEARER,
+  quotedValueRule(ASSIGNED),
+  valueRule(`${ASSIGNED}${QUOTE}?`),
+  quotedValueRule(QUOTED_KEY),
+  valueRule(`${QUOTED_KEY}${QUOTE}?`),
+  quotedValueRule(COLON_KEY),
+  valueRule(`${COLON_KEY}${QUOTE}`),
+  valueRule(COLON_KEY, LINE_END),
+  quotedValueRule(FLAG),
+  valueRule(`${FLAG}${QUOTE}?(?!-)`),
 ];
 
 const SAFE_NAME =
