@@ -4,12 +4,34 @@ type Events = { [K in keyof CoffeeHandlers]: { readonly type: K } };
 
 type Command = Parameters<CoffeeRegistration["registerCommand"]>[1];
 
+export function fakeClock() {
+  const active = new Set<() => void>();
+  const scheduled: Array<() => void> = [];
+  return {
+    active,
+    scheduled,
+    every: (_intervalMs: number, tick: () => void) => {
+      active.add(tick);
+      scheduled.push(tick);
+      return () => {
+        active.delete(tick);
+      };
+    },
+    tick: () => {
+      for (const tick of active) {
+        tick();
+      }
+    },
+  };
+}
+
 export function fakePi(hasUI = true) {
   const handlers = new Map<string, Array<() => void | Promise<void>>>();
 
   const events: Events = {
     agent_start: { type: "agent_start" },
     agent_settled: { type: "agent_settled" },
+    session_before_compact: { type: "session_before_compact" },
     session_shutdown: { type: "session_shutdown" },
   };
 
@@ -17,10 +39,16 @@ export function fakePi(hasUI = true) {
   const commands = new Map<string, Command>();
   const notifications: Array<{ message: string; level: string }> = [];
   let idle = true;
+  let stale = false;
 
   const ctx = {
     hasUI,
-    isIdle: () => idle,
+    isIdle: () => {
+      if (stale) {
+        throw new Error("stale context");
+      }
+      return idle;
+    },
     ui: {
       notify: (message: string, level = "info") => notifications.push({ message, level }),
     },
@@ -63,6 +91,9 @@ export function fakePi(hasUI = true) {
     notifications,
     setIdle: (value: boolean) => {
       idle = value;
+    },
+    invalidateContext: () => {
+      stale = true;
     },
   };
 }

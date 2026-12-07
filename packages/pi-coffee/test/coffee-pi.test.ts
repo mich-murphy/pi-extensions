@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { beforeAll, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { fromRepo, waitForHold, waitForRelease, withHost } from "./darwin-host";
 import type { Host, HostSettings } from "./darwin-host";
 
@@ -37,11 +37,12 @@ function send(
   host.send(JSON.stringify(fields));
 }
 
+async function responseRow(host: Host, id: string) {
+  return host.wait((item) => item.id === id && item.type === "response", `RPC response ${id}`);
+}
+
 async function response(host: Host, id: string) {
-  const row = await host.wait(
-    (item) => item.id === id && item.type === "response",
-    `RPC response ${id}`,
-  );
+  const row = await responseRow(host, id);
   expect(row).toMatchObject({ success: true });
   return row.data;
 }
@@ -73,8 +74,8 @@ async function barrier(host: Host, title: string) {
   );
   const { id } = row;
   assert.ok(id !== undefined);
-  return () => {
-    send(host, { type: "extension_ui_response", id, confirmed: true });
+  return (confirmed = true) => {
+    send(host, { type: "extension_ui_response", id, confirmed });
   };
 }
 
@@ -109,30 +110,98 @@ describe.skipIf(process.platform !== "darwin")(
   },
 );
 
-async function observePrelude(host: Host): Promise<Array<number>> {
+async function atCompaction(host: Host, reason: "manual" | "threshold", before: number) {
+  const complete = await barrier(host, `Coffee ${reason} compaction in progress`);
+  const children = host.pids().slice(before);
+  expect(children).toHaveLength(1);
+  const [pid] = children;
+  assert.ok(pid !== undefined);
+  await waitForHold(pid);
+  return { complete, pid };
+}
+
+async function seedForCompaction(host: Host): Promise<void> {
   await seed(host, "seed", 1);
   await seed(host, "ABORTED_COFFEE", 2);
+}
+
+async function assertPrelude(host: Host): Promise<void> {
+  await seedForCompaction(host);
   const before = host.pids().length;
-  startPrompt(host, "prelude");
-  const compact = await barrier(host, "Coffee threshold compaction in progress");
-  const during = host.pids().slice(before);
-  compact();
-  await response(host, "prelude");
+  startPrompt(host, "PRELUDE_RUN_COFFEE");
+  const { complete, pid } = await atCompaction(host, "threshold", before);
+  complete();
+  const finishRun = await barrier(host, "Coffee run after compaction");
+  await response(host, "PRELUDE_RUN_COFFEE");
+  expect(host.pids().slice(before)).toStrictEqual([pid]);
+  await waitForHold(pid);
+  finishRun();
   await settled(host, 3);
-  expect(host.pids().length).toBeGreaterThan(before);
-  return during;
+  await waitForRelease(pid);
+}
+
+async function assertIdleWithoutRun(host: Host, pid: number, since: number): Promise<void> {
+  send(host, { type: "get_state", id: "idle" });
+  await expect(response(host, "idle")).resolves.toMatchObject({
+    isStreaming: false,
+    isCompacting: false,
+  });
+  await waitForRelease(pid);
+  expect(host.child.exitCode).toBeNull();
+  expect(host.child.signalCode).toBeNull();
+  expect(host.rows.slice(since).map(({ type }) => type)).not.toContain("agent_start");
+  expect(host.rows.slice(since).map(({ type }) => type)).not.toContain("agent_settled");
+}
+
+async function assertFailedPreparation(host: Host): Promise<void> {
+  await seedForCompaction(host);
+  const since = host.rows.length;
+  const before = host.pids().length;
+  const prompt = "FAILED_PREPARATION_COFFEE";
+  startPrompt(host, prompt);
+  const { complete, pid } = await atCompaction(host, "threshold", before);
+  complete();
+  const rejected = await responseRow(host, prompt);
+  expect(rejected.success).toBe(false);
+  expect(rejected.error).toContain("reading 'length'");
+  expect(host.rows.slice(since).filter(({ type }) => type === "compaction_end")).toMatchObject([
+    { result: { summary: "Synthetic summary" } },
+  ]);
+  await assertIdleWithoutRun(host, pid, since);
+}
+
+async function assertManualCompaction(host: Host, confirmed: boolean): Promise<void> {
+  await seedForCompaction(host);
+  const since = host.rows.length;
+  const before = host.pids().length;
+  send(host, { type: "compact", id: "manual" });
+  const { complete, pid } = await atCompaction(host, "manual", before);
+  complete(confirmed);
+  await expect(responseRow(host, "manual")).resolves.toMatchObject(
+    confirmed
+      ? { success: true, data: { summary: "Synthetic summary" } }
+      : { success: false, error: "Compaction cancelled" },
+  );
+  await assertIdleWithoutRun(host, pid, since);
 }
 
 describe.skipIf(process.platform !== "darwin")(
-  "Compaction before a new Pi prompt (requires macOS)",
+  "Compaction outside an agent run (requires macOS)",
   () => {
-    let during: Array<number>;
-    beforeAll(async () => {
-      during = await withHost(CLI, SETTINGS, observePrelude);
+    test("CF10 holds during pre-run compaction and keeps the same PID through settlement", async () => {
+      await withHost(CLI, SETTINGS, assertPrelude);
     }, 11_000);
 
-    test("CF10 does not hold during pre-run compaction (documented limit)", () => {
-      expect(during).toHaveLength(0);
-    });
+    test("releases after compaction succeeds but run preparation fails without settlement", async () => {
+      await withHost(CLI, SETTINGS, assertFailedPreparation);
+    }, 11_000);
+
+    test("holds during standalone RPC compaction and releases without a run", async () => {
+      await withHost(CLI, SETTINGS, async (host) => assertManualCompaction(host, true));
+    }, 11_000);
+
+    test("releases when a hook cancels standalone RPC compaction", async () => {
+      await withHost(CLI, SETTINGS, async (host) => assertManualCompaction(host, false));
+    }, 11_000);
   },
 );

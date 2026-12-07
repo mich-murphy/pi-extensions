@@ -42,22 +42,30 @@ function finish(
   stream.end();
 }
 
-async function finishRetry(
+async function finishAtBarrier(
   ctx: ExtensionContext | undefined,
   stream: ReturnType<typeof createAssistantMessageEventStream>,
   model: Model<Api>,
+  title: string,
+  reply: Reply,
 ): Promise<void> {
-  const confirmed = await ctx?.ui.confirm(
-    "Coffee core retry in progress",
-    "Release synthetic response",
-    { timeout: 3500 },
-  );
-  finish(stream, model, confirmed === true ? "threshold" : "aborted");
+  const confirmed = await ctx?.ui.confirm(title, "Release synthetic response", { timeout: 3500 });
+  finish(stream, model, confirmed === true ? reply : "aborted");
 }
 
 function syntheticProvider(pi: ExtensionAPI): void {
   let ctx: ExtensionContext | undefined;
   let retries = 0;
+  const finishRetry = (
+    stream: ReturnType<typeof createAssistantMessageEventStream>,
+    model: Model<Api>,
+  ): void => {
+    if (++retries === 1) {
+      finish(stream, model, "error");
+    } else {
+      void finishAtBarrier(ctx, stream, model, "Coffee core retry in progress", "threshold");
+    }
+  };
   pi.on("agent_start", (_event, context) => {
     ctx = context;
   });
@@ -80,11 +88,9 @@ function syntheticProvider(pi: ExtensionAPI): void {
       const stream = createAssistantMessageEventStream();
       const task = JSON.stringify(context.messages.findLast(({ role }) => role === "user"));
       if (task.includes("RETRY_COFFEE")) {
-        if (++retries === 1) {
-          finish(stream, model, "error");
-        } else {
-          void finishRetry(ctx, stream, model);
-        }
+        finishRetry(stream, model);
+      } else if (task.includes("PRELUDE_RUN_COFFEE")) {
+        void finishAtBarrier(ctx, stream, model, "Coffee run after compaction", "seed");
       } else {
         finish(stream, model, task.includes("ABORTED_COFFEE") ? "aborted" : "seed");
       }
@@ -97,6 +103,11 @@ export default function fixture(pi: ExtensionAPI): void {
   trackCaffeinate();
   coffee(pi);
   syntheticProvider(pi);
+  pi.on("before_agent_start", (event) => {
+    if (event.messageType === "user" && event.prompt.startsWith("FAILED_PREPARATION_COFFEE:")) {
+      Object.assign(event.systemPromptOptions, { selectedTools: null });
+    }
+  });
   pi.on("session_before_compact", async ({ preparation, reason }, ctx) => {
     const complete = await ctx.ui.confirm(
       `Coffee ${reason} compaction in progress`,

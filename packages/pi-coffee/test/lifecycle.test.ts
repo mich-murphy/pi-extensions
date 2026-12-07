@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { CaffeinateProcessError, registerCoffee } from "../coffee-lifecycle";
 import type { CaffeinateNotice } from "../coffee-lifecycle";
-import { fakePi } from "./fake-pi";
+import { fakeClock, fakePi } from "./fake-pi";
 
 class FakeCaffeinate {
   stops = 0;
@@ -32,10 +32,12 @@ class FakeCaffeinate {
 
 function harness(platform: NodeJS.Platform = "darwin", hasUI = true, exitsWhenStopped = true) {
   const pi = fakePi(hasUI);
+  const clock = fakeClock();
   const spawned: Array<{ args: ReadonlyArray<string>; child: FakeCaffeinate }> = [];
   registerCoffee(pi.pi, {
     platform,
     processIdCaffeinateExitsWith: 9876,
+    every: clock.every,
     spawnCaffeinate: (args) => {
       const child = new FakeCaffeinate(exitsWhenStopped);
       spawned.push({ args, child });
@@ -44,7 +46,7 @@ function harness(platform: NodeJS.Platform = "darwin", hasUI = true, exitsWhenSt
     },
   });
 
-  return { ...pi, spawned };
+  return { ...pi, clock, spawned };
 }
 
 describe("coffee lifecycle", () => {
@@ -60,6 +62,7 @@ describe("coffee lifecycle", () => {
     expect(pi.registeredEvents()).toStrictEqual([]);
     expect(pi.registeredCommands()).toStrictEqual(["coffee"]);
     expect(pi.spawned).toHaveLength(0);
+    expect(pi.clock.active.size).toBe(0);
     const unavailable = " Sleep prevention is unavailable: it works on macOS only.";
     expect(pi.notifications).toStrictEqual([
       { message: `Coffee is on for this session.${unavailable}`, level: "info" },
@@ -102,6 +105,12 @@ describe("coffee lifecycle", () => {
     await pi.emit("session_shutdown");
 
     expect(pi.spawned[0]?.child.stops).toBe(1);
+    expect(pi.clock.active.size).toBe(0);
+    pi.setIdle(false);
+    await pi.emit("session_before_compact");
+    await pi.emit("agent_start");
+    await pi.command("on");
+    expect(pi.spawned).toHaveLength(1);
   });
 
   test("keeps separate Pi runtimes independent", async () => {
@@ -118,12 +127,16 @@ describe("coffee lifecycle", () => {
 
   test("restarts once when caffeinate exits while the agent is active", async () => {
     const pi = harness();
+    pi.setIdle(false);
     await pi.emit("agent_start");
 
     pi.spawned[0]?.child.exit(0, null);
     expect(pi.spawned).toHaveLength(2);
+    expect(pi.clock.active.size).toBe(1);
     pi.spawned[1]?.child.exit(null, "SIGKILL");
+    pi.clock.tick();
 
+    expect(pi.clock.active.size).toBe(0);
     expect(pi.spawned).toHaveLength(2);
     expect(pi.notifications).toStrictEqual([
       {
@@ -139,6 +152,67 @@ describe("coffee lifecycle", () => {
 
     await pi.emit("agent_start");
     expect(pi.spawned).toHaveLength(3);
+  });
+
+  test.each<{ state: string; set: (pi: ReturnType<typeof harness>) => void }>([
+    {
+      state: "idle",
+      set: (pi) => {
+        pi.setIdle(true);
+      },
+    },
+    {
+      state: "stale",
+      set: (pi) => {
+        pi.invalidateContext();
+      },
+    },
+  ])("does not restart a child that exits with an $state context", async ({ set }) => {
+    const pi = harness();
+    pi.setIdle(false);
+    await pi.emit("session_before_compact");
+    set(pi);
+
+    pi.spawned[0]?.child.exit(0, null);
+
+    expect(pi.spawned).toHaveLength(1);
+    expect(pi.clock.active.size).toBe(0);
+    expect(pi.notifications).toStrictEqual([]);
+  });
+
+  test("an idle check with a stale context releases and never restarts", async () => {
+    const pi = harness("darwin", true, false);
+    pi.setIdle(false);
+    await pi.emit("session_before_compact");
+    expect(pi.clock.active.size).toBe(1);
+
+    pi.invalidateContext();
+    pi.clock.tick();
+    pi.spawned[0]?.child.exit(null, "SIGTERM");
+
+    expect(pi.spawned[0]?.child.stops).toBe(1);
+    expect(pi.clock.active.size).toBe(0);
+    expect(pi.spawned).toHaveLength(1);
+    expect(pi.notifications).toStrictEqual([]);
+  });
+
+  test("a late idle check cannot release a successor hold", async () => {
+    const pi = harness();
+    await pi.emit("session_before_compact");
+    const staleTick = pi.clock.scheduled[0];
+    expect(staleTick).toBeDefined();
+    await pi.command("off");
+    pi.setIdle(false);
+    await pi.command("on");
+    expect(pi.spawned).toHaveLength(2);
+    expect(pi.clock.active.size).toBe(1);
+
+    pi.setIdle(true);
+    staleTick?.();
+    expect(pi.spawned[1]?.child.stops).toBe(0);
+    pi.clock.tick();
+    expect(pi.spawned[1]?.child.stops).toBe(1);
+    expect(pi.clock.active.size).toBe(0);
   });
 
   test("names the failed operation and its code", async () => {
