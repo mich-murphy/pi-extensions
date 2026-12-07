@@ -649,6 +649,62 @@ function checkScheduleTrace(tc: TestCase, hit: ScheduleHit): void {
   hit(mode);
 }
 
+const maxDateMs = 8.64e15;
+const retryMinutes = oneOf(
+  floats({ minValue: Number.MIN_VALUE, maxValue: 300 }),
+  sampledFrom([300, 300.00000000000006, 1e12, Number.MAX_VALUE]),
+);
+const formatLabels = ["notice-formatted", "date-overflow", "out-of-range-settings"] as const;
+const retryClockTime = new Intl.DateTimeFormat("en-US", {
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
+function checkAcceptedSettingsFormat(tc: TestCase, hit: Hit<(typeof formatLabels)[number]>): void {
+  const delay = tc.draw(retryMinutes);
+  const transient = tc.draw(
+    record({
+      enabled: booleans(),
+      delaysMinutes: arrays(retryMinutes, { maxSize: 3 }).map((tail) => [delay, ...tail]),
+      maxAttempts: oneOf(integers({ minValue: 1, maxValue: 64 }), just(Number.MAX_VALUE)),
+      windowMinutes: oneOf(just(delay), retryMinutes),
+    }),
+  );
+  const input = { piRetry: { transient } };
+  const inRange = [transient.windowMinutes, ...transient.delaysMinutes].every(
+    (minutes) => minutes <= 300,
+  );
+  const accepted = readTransientSettings(input);
+  tc.note(JSON.stringify(transient));
+  assert.equal(accepted !== undefined, inRange);
+  if (accepted === undefined) {
+    hit("out-of-range-settings");
+    return;
+  }
+
+  const now = tc.draw(
+    oneOf(integers({ minValue: -maxDateMs, maxValue: maxDateMs }), just(maxDateMs)),
+  );
+  const mode = tc.draw(sampledFrom(["tui", "rpc"] as const));
+  const pi = fakePi(mode, input);
+  registerRetry(pi.pi, { ...pi.deps, formatTime: (at) => retryClockTime.format(at) });
+  pi.advanceTo(now);
+  pi.startRun();
+  const result = settleError(pi);
+  if (result !== undefined) {
+    assert.match(pi.notifications.at(-1)?.message ?? "", /Pi will retry at .+/u);
+    assert.match(pi.widgetText(RETRY_TYPE) ?? "", /retry at .+/u);
+    hit("notice-formatted");
+  }
+  if (transient.enabled && delay <= transient.windowMinutes && now + delay * MINUTE > maxDateMs) {
+    assert.equal(result, undefined);
+    assert.equal(pi.timerCount(), 0);
+    hit("date-overflow");
+  }
+  pi.shutdown();
+}
+
 describe("transient backoff properties", () => {
   test("schedule matches the independent model in every mode", async () => {
     await reachRun(settings, scheduleLabels, checkScheduleTrace);
@@ -670,7 +726,7 @@ describe("transient backoff properties", () => {
     );
   });
 
-  test.fails("RT03 a finite delay and window cannot crash retry scheduling", () => {
+  test("RT03 a finite delay and window cannot crash retry scheduling", () => {
     const delay = 1e12;
     const pi = fakePi("tui", {
       piRetry: { transient: { delaysMinutes: [delay], windowMinutes: delay } },
@@ -680,6 +736,10 @@ describe("transient backoff properties", () => {
     pi.startRun();
     assert.doesNotThrow(() => settleError(pi));
     pi.shutdown();
+  });
+
+  test("accepted settings never throw when scheduling and formatting a retry", async () => {
+    await reachRun(settings, formatLabels, checkAcceptedSettingsFormat);
   });
 
   test("RT01 classifies labeled terminal provider failures", async () => {

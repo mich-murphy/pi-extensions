@@ -29,6 +29,7 @@ import {
   declare,
   is,
   isGreaterThan,
+  isLessThanOrEqualTo,
   makeFilter,
 } from "effect/Schema";
 import { onOffCommand } from "../shared/on-off-command";
@@ -50,6 +51,8 @@ export const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
 export const CHECK_INTERVAL_MS = 60 * 1000;
 
 const MINUTE_MS = 60 * 1000;
+
+const MAX_TRANSIENT_MINUTES = MAX_WAIT_MS / MINUTE_MS;
 
 const TRANSIENT_ERROR_MESSAGES: ReadonlySet<string> = new Set([
   "Claude Code stopped with an error but did not say why.",
@@ -167,19 +170,20 @@ function isSettingsObject(input: unknown): boolean {
   return typeof input === "object" && input !== null && !Array.isArray(input);
 }
 
-function isPositive(input: unknown): input is number {
-  return typeof input === "number" && Number.isFinite(input) && input > 0;
-}
+const transientMinutes = Finite.check(isGreaterThan(0), isLessThanOrEqualTo(MAX_TRANSIENT_MINUTES));
+const isTransientMinutes = is(transientMinutes);
 
 const isTransientSettings = is(
   Struct({
     enabled: SchemaBoolean,
     delaysMinutes: declare<ReadonlyArray<number>>(
       (input): input is ReadonlyArray<number> =>
-        Array.isArray(input) && input.length > 0 && input.every((delay) => isPositive(delay)),
+        Array.isArray(input) &&
+        input.length > 0 &&
+        input.every((delay) => isTransientMinutes(delay)),
     ),
     maxAttempts: SchemaNumber.check(makeFilter(Number.isInteger), isGreaterThan(0)),
-    windowMinutes: Finite.check(isGreaterThan(0)),
+    windowMinutes: transientMinutes,
   }),
 );
 
@@ -268,6 +272,10 @@ function transientWaitPlan(settings: TransientSettings, current: number, streak?
     resetsAt: current + delayMinutes * MINUTE_MS,
     expiresAt: firstFailureAt + windowMinutes * MINUTE_MS,
   } as const;
+}
+
+function canScheduleAt(resetsAt: number, expiresAt: number): boolean {
+  return resetsAt <= expiresAt && Number.isFinite(new Date(resetsAt).getTime());
 }
 
 const renderMarker: MarkerRenderer = (message, _options, theme) =>
@@ -427,7 +435,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
 
     const { firstFailureAt, ...plan } = transientWaitPlan(settings, now(), streak);
 
-    if (plan.attempt > settings.maxAttempts || plan.resetsAt > plan.expiresAt) {
+    if (plan.attempt > settings.maxAttempts || !canScheduleAt(plan.resetsAt, plan.expiresAt)) {
       giveUp(ctx, plan.attempt - 1);
 
       return undefined;
