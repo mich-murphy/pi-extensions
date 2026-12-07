@@ -42,6 +42,11 @@
       "description": "Keep the Cloudflare preset, Oxlint, its type-aware backend and Oxfmt compatible by upgrading them in one PR",
       "matchPackageNames": ["@cloudflare/oxlint-config", "oxlint", "oxlint-tsgolint", "oxfmt"],
       "groupName": "oxc"
+    },
+    {
+      "description": "Update Effect and its Vitest companion in one PR so the exact Effect pins satisfy the companion's peer dependency",
+      "matchPackageNames": ["effect", "@effect/vitest"],
+      "groupName": "effect"
     }
   ]
 }
