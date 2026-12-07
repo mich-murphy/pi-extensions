@@ -84,4 +84,4 @@ The debug log records epochs, token usage and discovery timing, never file conte
 
 ## Further reading
 
-[Design](docs/design.md) explains scope, prompt freezing, subagents and the state file. [Pi Durable mapping](docs/pi-durable.md) records where each part would land on Pi Durable.
+[Design](docs/design.md) explains scope, prompt freezing, subagents and the state file.

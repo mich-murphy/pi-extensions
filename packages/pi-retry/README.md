@@ -103,7 +103,3 @@ that it ran. Its visible marker identifies an extension resumption.
 OpenAI/core transport text and external subagent budget messages belong to their
 providers or harnesses. This extension does not globally rewrite those errors,
 change child allowlists or migrate saved model preferences.
-
-## Further reading
-
-- [Pi Durable mapping](docs/pi-durable.md)
