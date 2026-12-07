@@ -72,6 +72,7 @@
             rustToolchain
             pkgs.git
             pkgs.prek
+            (pkgs.vale.withStyles (s: [s.google]))
           ];
           CARGO_BUILD_JOBS = "2";
           RUST_TEST_THREADS = "2";
