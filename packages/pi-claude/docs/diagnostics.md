@@ -25,7 +25,7 @@ Each record has a `type` and a `turn`.
 
 | `likelyMissCause` | Meaning |
 | --- | --- |
-| `caching-disabled` | The request sent no breakpoints. |
+| `caching-disabled` | The request has cache retention set to `none`. |
 | `below-minimum` | The prompt is below the model's cacheable minimum. |
 | `ttl-expired` | The previous write outlived its lifetime. |
 | `prefix-changed` | The prompt diverged from the previous one. |

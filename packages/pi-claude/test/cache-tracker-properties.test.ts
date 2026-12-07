@@ -617,10 +617,10 @@ describe("cache diagnostic breakpoint and completion traces", () => {
     );
   });
 
-  test.fails("an explicitly unmarked request is diagnosed as caching-disabled", () => {
+  test("a first request with cache retention and no breakpoints is diagnosed as first", () => {
     const machine = createMachine();
     const { reportUsage } = markRequest(machine, [preamble], [], "5m");
-    assert.equal(missCause(machine, reportUsage), "caching-disabled");
+    assert.equal(missCause(machine, reportUsage), "first");
   });
 
   test("late completion retains its originating turn and does not invent usage", async () => {
