@@ -80,6 +80,13 @@ function observeChoices(agent: string) {
 
 const fixture: BombadilFixture = (root) => {
   write(join(root.agent, "AGENTS.md"), "# Personal rules for every project\n");
+  write(
+    join(root.agent, "keybindings.json"),
+    JSON.stringify({
+      "tui.altScreen.pageUp": "shift+pageUp",
+      "tui.altScreen.pageDown": "shift+pageDown",
+    }),
+  );
 
   for (const [name, description] of GLOBAL_SKILLS) {
     skill(join(root.agent, "skills"), name, description);
