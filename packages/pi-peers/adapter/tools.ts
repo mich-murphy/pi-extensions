@@ -156,7 +156,7 @@ export type ToolSession = Pick<
     AdapterSession["client"],
     "isClosed" | "recoverForTool" | "effectiveScopes" | "discover" | "linkDown"
   >;
-  take: (limit: number) => TakenMessages<Pick<Delivery, "from" | "scopeId" | "message">>;
+  take: (limit: number) => TakenMessages<Pick<Delivery, "key" | "from" | "scopeId" | "message">>;
 };
 
 type TakenDelivery = ReturnType<ToolSession["take"]>["messages"][number];
@@ -383,14 +383,27 @@ function route(session: ToolSession, args: SendArguments): Route | InvalidRoute 
     return { reason: "Unknown handle; call peers_list." };
   }
 
-  if (args.replyTo === undefined) {
-    return { to, scopeId: args.scope ?? to.scopeId };
+  return args.replyTo === undefined
+    ? { to, scopeId: args.scope ?? to.scopeId }
+    : replyRoute(session, to, args.replyTo, args.scope);
+}
+
+function replyRoute(
+  session: ToolSession,
+  to: Bound,
+  replyTo: string,
+  scopeId: string | undefined,
+): Route | InvalidRoute {
+  const reference = session.aliases.resolve(replyTo);
+  const original = reference === undefined ? undefined : session.taken.find(reference);
+
+  if (original === "ambiguous") {
+    return {
+      reason: "replyTo matches multiple taken messages; use the alias shown by peers_take.",
+    };
   }
 
-  const messageId = session.aliases.resolve(args.replyTo);
-  const original = messageId === undefined ? undefined : session.taken.find(messageId);
-
-  if (messageId === undefined || original === undefined) {
+  if (original === undefined) {
     return { reason: "replyTo does not match a message you took; check its id." };
   }
 
@@ -403,10 +416,14 @@ function route(session: ToolSession, args: SendArguments): Route | InvalidRoute 
     return { reason };
   }
 
+  if (scopeId !== undefined && scopeId !== original.scopeId) {
+    return { reason: "A response must use the scope of the message it answers." };
+  }
+
   return {
     to,
-    scopeId: args.scope ?? original.scopeId,
-    replyTo: { sender: original.peer, messageId },
+    scopeId: original.scopeId,
+    replyTo: { sender: original.peer, messageId: original.messageId },
   };
 }
 
@@ -570,7 +587,7 @@ function takenEntry(session: ToolSession, delivery: TakenDelivery) {
     from: session.handles.sender(delivery.from, delivery.scopeId),
     sender: delivery.from,
     scopeId: delivery.scopeId,
-    id: session.aliases.alias(message.id),
+    id: session.aliases.alias(message.id, delivery.key),
     messageId: message.id,
     kind: message.kind,
     format: message.format,

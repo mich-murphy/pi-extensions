@@ -7,6 +7,7 @@ import { UnsureSends } from "../adapter/retries.js";
 import type { Waited } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
 import type { ToolArguments, ToolResult, ToolSession } from "../adapter/tools.js";
+import { scopedMessageKey } from "../protocol/identity.js";
 import type { Message, PeerRef } from "../protocol/schema.js";
 import { defaults } from "../state/shared.js";
 import { toolRecorder } from "./adapter-tool-fixture.js";
@@ -88,11 +89,12 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
         : { tag, messageId: message.id, code: "unavailable" };
     },
     take: () => {
-      const messages = inbox.splice(0);
-
-      for (const delivery of messages) {
-        taken.record(delivery.message.id, { peer: delivery.from, scopeId: delivery.scopeId });
-      }
+      const messages = inbox.splice(0).map((delivery) => {
+        const { from, to, scopeId, message } = delivery;
+        const key = scopedMessageKey(from, to, scopeId, message.id);
+        taken.record(key, { peer: from, scopeId, messageId: message.id });
+        return { ...delivery, key };
+      });
 
       return { messages };
     },

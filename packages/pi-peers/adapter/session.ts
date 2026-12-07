@@ -359,7 +359,11 @@ export class AdapterSession {
 
       if (delivery !== undefined) {
         this.state.retire(key);
-        this.taken.record(delivery.message.id, { peer: delivery.from, scopeId: delivery.scopeId });
+        this.taken.record(key, {
+          peer: delivery.from,
+          scopeId: delivery.scopeId,
+          messageId: delivery.message.id,
+        });
         messages.push(delivery);
       }
     }

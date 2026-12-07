@@ -95,13 +95,15 @@ describe("session handles", () => {
   });
   test("the taken index keeps the most recent entries only", () => {
     const index = new TakenIndex(2);
-    index.record("a", { peer: runtime("a"), scopeId: "team" });
-    index.record("b", { peer: runtime("b"), scopeId: "team" });
-    index.record("a", { peer: runtime("a"), scopeId: "other" });
-    index.record("c", { peer: runtime("c"), scopeId: "team" });
+    const first = { peer: runtime("a"), scopeId: "team", messageId: "a" };
+    const last = { peer: runtime("c"), scopeId: "team", messageId: "c" };
+    index.record("a/team", first);
+    index.record("b/team", { peer: runtime("b"), scopeId: "team", messageId: "b" });
+    index.record("a/team", first);
+    index.record("c/team", last);
     expect(index.find("b")).toBeUndefined();
-    expect(index.find("a")?.scopeId).toBe("other");
-    expect(index.find("c")?.peer.sessionId).toBe("c");
+    expect(index.find("a")).toStrictEqual(first);
+    expect(index.find("c")).toStrictEqual(last);
   });
 });
 
