@@ -1,4 +1,4 @@
-import { always, eventually, next } from "@antithesishq/bombadil";
+import { always, eventually } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { CharSet } from "@antithesishq/bombadil/actions";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
@@ -126,7 +126,41 @@ function remember(menu: Menu) {
 const ui = extract((state: State) => menuNow(state));
 const memory = extract((state: State) => remember(menuNow(state)));
 const exitStatus = extract((state: State) => state.exitStatus);
-const lastKey = extract((state: State) => typedText(state));
+type Press = { before: Menu; key: string; received: number };
+let previous: { menu: Menu; received: number } | null = null;
+let pending: Press | null = null;
+
+function renderedInput(state: State, rows: ReadonlyArray<string>): number | null {
+  const size = state.grid.size;
+  const suffix = ` ${size.columns}x${size.rows}`;
+  const marker = rows.find((row) => row.startsWith("skills-input: ") && row.endsWith(suffix));
+
+  return marker === undefined
+    ? null
+    : Number(marker.slice("skills-input: ".length, -suffix.length));
+}
+
+const delivered = extract((state: State) => {
+  const rows = screenRows(state).map((row) => row.trim());
+  const menu = readMenu(rows, state.grid.size.rows);
+  const received = renderedInput(state, rows);
+  const key = typedText(state);
+
+  if (pending === null && key !== null && previous !== null) {
+    pending = { before: previous.menu, key, received: previous.received + key.length };
+  }
+
+  if (received === null || (pending !== null && pending.received !== received)) {
+    return { waiting: true, press: null, menu };
+  }
+
+  const press = pending;
+  pending = null;
+  previous = { menu, received };
+  return { waiting: false, press, menu };
+});
+
+const frameReady = (): boolean => !(delivered.current?.waiting ?? true);
 
 function subsequence(query: string, text: string): boolean {
   let at = 0;
@@ -301,12 +335,21 @@ const guidedKeys = actions(() => {
 
 const fuzz = (): boolean => guide.current?.phase === "done";
 
-export const skillsKeys = weighted([
+const drivingKeys = weighted([
   [1, guidedKeys],
   [6, open.when(fuzz)],
   [30, menuKeys.when(fuzz)],
   [1, resize.when(fuzz)],
 ]);
+
+export const skillsKeys = weighted([
+  [1, drivingKeys.when(frameReady)],
+  [1, actions(() => (frameReady() ? [] : [HOLD]))],
+]);
+
+export const inputProbeResponds: Formula = always(() =>
+  eventually(frameReady).within(5, "seconds"),
+);
 
 export const spaceShowsTheFlippedRow: Formula = eventually(
   () => guide.current?.phase === "navigate",
@@ -338,35 +381,26 @@ export const oneHighlight: Formula = always(() => {
   return !(menu?.hintShown ?? false) || menu.noMatches || menu.cursors === 1;
 });
 
-export const toggleFlips: Formula = always(() => {
-  const before = ui.current;
-  const row = selected(before);
+function expectedFlip({ before, key }: Press): Item | null {
+  if (before.search !== "" || before.clearing || (key !== " " && key !== SUBMIT)) {
+    return null;
+  }
 
-  if (
-    before?.search !== "" ||
-    before.clearing ||
-    row === null ||
-    FLIP.get(row.state) === undefined
-  ) {
+  const row = selected(before);
+  const flipped = row === null ? undefined : FLIP.get(row.state);
+  return row === null || flipped === undefined ? null : { ...row, state: flipped };
+}
+
+export const toggleFlips: Formula = always(() => {
+  const frame = delivered.current;
+
+  if (frame === null || frame.press === null) {
     return true;
   }
 
-  const flipped = FLIP.get(row.state);
-
-  return next(() => {
-    const key = lastKey.current;
-    const after = selected(ui.current);
-
-    if ((key !== " " && key !== "\r") || (after?.name === row.name && after.state === flipped)) {
-      return true;
-    }
-
-    return next(() => {
-      const state = ui.current?.items.find((item) => item.name === row.name)?.state;
-
-      return !NAVIGATION_KEYS.includes(lastKey.current ?? "") || (state ?? flipped) === flipped;
-    });
-  });
+  const expected = expectedFlip(frame.press);
+  const after = selected(frame.menu);
+  return expected === null || (after?.name === expected.name && after.state === expected.state);
 });
 
 export const searchFilters: Formula = always(() => {
@@ -379,31 +413,34 @@ export const searchFilters: Formula = always(() => {
 });
 
 export const escapeClearsSearch: Formula = always(() => {
-  const before = ui.current;
+  const frame = delivered.current;
+  const before = frame?.press?.before;
 
-  if (before?.level !== "list" || !before.clearing) {
+  if (frame?.press?.key !== ESCAPE || before?.level !== "list" || !before.clearing) {
     return true;
   }
 
-  return next(
-    () =>
-      lastKey.current !== ESCAPE ||
-      (ui.current?.level === "list" &&
-        !ui.current.clearing &&
-        ui.current.items.length >= before.items.length),
+  return (
+    frame.menu.level === "list" &&
+    !frame.menu.clearing &&
+    frame.menu.items.length >= before.items.length
   );
 });
 
 export const escapeGoesBack: Formula = always(() => {
-  const before = ui.current;
+  const frame = delivered.current;
+  const before = frame?.press?.before;
 
-  if (before === null || before.level === null || before.clearing) {
+  if (
+    frame?.press?.key !== ESCAPE ||
+    before === undefined ||
+    before.level === null ||
+    before.clearing
+  ) {
     return true;
   }
 
-  const expected = before.level === "root" ? null : "root";
-
-  return next(() => lastKey.current !== ESCAPE || (ui.current?.level ?? null) === expected);
+  return frame.menu.level === (before.level === "root" ? null : "root");
 });
 
 export const choicesPersist: Formula = always(() => {
