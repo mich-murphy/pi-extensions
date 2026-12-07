@@ -17,6 +17,7 @@ use crate::budget::{BufferClass, ConnectionId, ConnectionKind};
 use crate::config::{Config, Permission};
 use crate::events::Events;
 use crate::link::{Driver, Step};
+use crate::replies::ReplyOutcome;
 
 #[path = "daemon_remote.rs"]
 mod remote_routing;
@@ -994,6 +995,9 @@ impl Daemon {
             self.reject(origin, &request, "overloaded", Some("buffers"));
             return;
         }
+        if remote_origin {
+            self.reserve_remote_reply(origin, &request, &rid);
+        }
         self.forwards.insert(
             rid,
             Forward {
@@ -1045,6 +1049,12 @@ impl Daemon {
         let Some(forward) = self.forwards.remove(rid) else {
             return;
         };
+        let reply_outcome = match response["outcome"]["tag"].as_str() {
+            Some("admitted") => ReplyOutcome::Admitted,
+            Some("not_admitted") => ReplyOutcome::Refused,
+            _ => ReplyOutcome::Unknown,
+        };
+        self.settle_remote_reply(forward.origin, &forward.request, rid, reply_outcome);
         self.respond(forward.origin, &forward.request, response["outcome"].take());
         drop(forward.reservation);
     }
@@ -1053,6 +1063,7 @@ impl Daemon {
         let Some(forward) = self.forwards.remove(rid) else {
             return;
         };
+        self.settle_remote_reply(forward.origin, &forward.request, rid, ReplyOutcome::Unknown);
         let outcome =
             json!({"tag":"unknown","messageId":forward.request["message"]["id"],"code":code});
         self.respond(forward.origin, &forward.request, outcome);
@@ -1626,7 +1637,11 @@ mod tests {
             "other scope"
         );
         assert!(daemon.remote_admits(id, &answer("update", original), "team"));
-        assert!(daemon.remote_admits(id, &answer("reply", original), "team"));
+        let reply = answer("reply", original);
+        let rid = reply["rid"].as_str().expect("forward rid");
+        assert!(daemon.remote_admits(id, &reply, "team"));
+        daemon.reserve_remote_reply(id, &reply, rid);
+        daemon.settle_remote_reply(id, &reply, rid, ReplyOutcome::Admitted);
         assert!(
             !daemon.remote_admits(id, &answer("reply", original), "team"),
             "replayed reply"

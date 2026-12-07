@@ -34,7 +34,15 @@ struct Key {
 struct Entry {
     first_sent: Instant,
     updates: u8,
-    replied: bool,
+    reply: Reply,
+}
+
+#[derive(Debug)]
+enum Reply {
+    Open,
+    Pending { rid: String, was_uncertain: bool },
+    Uncertain(String),
+    Closed,
 }
 
 /// The kind of answer a remote delivers under `reply`.
@@ -44,6 +52,13 @@ pub(crate) enum Answer {
     Reply,
     /// `update` carrying `replyTo`: admitted up to [`MAX_UPDATES`] times.
     Update,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReplyOutcome {
+    Admitted,
+    Refused,
+    Unknown,
 }
 
 /// The table is full of live entries; the send is refused as overloaded.
@@ -64,6 +79,15 @@ fn key(local: &Value, remote: &Value, scope: &str, message_id: &str) -> Option<K
         scope: scope.to_owned(),
         message_id: message_id.to_owned(),
     })
+}
+
+fn answer_key(request: &Value, scope: &str) -> Option<Key> {
+    key(
+        &request["to"],
+        &request["from"],
+        scope,
+        request["message"]["replyTo"]["messageId"].as_str()?,
+    )
 }
 
 /// One link's record of local messages sent to its remote.
@@ -107,7 +131,7 @@ impl Replies {
             Entry {
                 first_sent: now,
                 updates: 0,
-                replied: false,
+                reply: Reply::Open,
             },
         );
         Ok(true)
@@ -126,18 +150,16 @@ impl Replies {
         }
     }
 
-    /// Whether remote `sender` may deliver `answer` to local `recipient` for `message_id` in
-    /// `scope`; an admitted answer is counted at once, so it can never be replayed.
-    pub(crate) fn answer(
+    /// Whether a remote answer may be forwarded; updates are counted at once, while a reply
+    /// closes the entry on admission.
+    pub(crate) fn authorize_answer(
         &mut self,
-        sender: &Value,
-        recipient: &Value,
+        request: &Value,
         scope: &str,
-        message_id: &str,
         answer: Answer,
         now: Instant,
     ) -> bool {
-        let Some(key) = key(recipient, sender, scope, message_id) else {
+        let Some(key) = answer_key(request, scope) else {
             return false;
         };
         let Some(entry) = self.entries.get_mut(&key) else {
@@ -147,20 +169,90 @@ impl Replies {
             self.entries.remove(&key);
             return false;
         }
-        if entry.replied {
-            return false;
+        match (&entry.reply, answer) {
+            (Reply::Open, Answer::Reply) => true,
+            (Reply::Uncertain(id), Answer::Reply) => request["message"]["id"] == *id,
+            (Reply::Open, Answer::Update) if entry.updates < MAX_UPDATES => {
+                entry.updates += 1;
+                true
+            }
+            _ => false,
         }
-        match answer {
-            Answer::Reply => entry.replied = true,
-            Answer::Update if entry.updates >= MAX_UPDATES => return false,
-            Answer::Update => entry.updates += 1,
+    }
+
+    fn reply_entry(&mut self, request: &Value) -> Option<&mut Entry> {
+        if request["message"]["kind"] != "reply" {
+            return None;
         }
-        true
+        let key = answer_key(request, request["scopeId"].as_str()?)?;
+        self.entries.get_mut(&key)
+    }
+
+    pub(crate) fn reserve_reply(&mut self, request: &Value, rid: &str) {
+        if let Some(entry) = self.reply_entry(request)
+            && matches!(entry.reply, Reply::Open | Reply::Uncertain(_))
+        {
+            entry.reply = Reply::Pending {
+                rid: rid.to_owned(),
+                was_uncertain: matches!(entry.reply, Reply::Uncertain(_)),
+            };
+        }
+    }
+
+    pub(crate) fn settle_reply(&mut self, request: &Value, rid: &str, outcome: ReplyOutcome) {
+        let Some(entry) = self.reply_entry(request) else {
+            return;
+        };
+        let Reply::Pending {
+            rid: pending,
+            was_uncertain,
+        } = &entry.reply
+        else {
+            return;
+        };
+        if pending != rid {
+            return;
+        }
+        entry.reply = match outcome {
+            ReplyOutcome::Admitted => Reply::Closed,
+            ReplyOutcome::Refused if !was_uncertain => Reply::Open,
+            ReplyOutcome::Refused | ReplyOutcome::Unknown => {
+                Reply::Uncertain(request["message"]["id"].as_str().unwrap_or("").to_owned())
+            }
+        };
     }
 
     /// Entries held, closed and expired ones included until they are pruned.
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
+    }
+}
+
+#[cfg(test)]
+impl Replies {
+    fn answer(
+        &mut self,
+        sender: &Value,
+        recipient: &Value,
+        scope: &str,
+        message_id: &str,
+        answer: Answer,
+        now: Instant,
+    ) -> bool {
+        let kind = match answer {
+            Answer::Reply => "reply",
+            Answer::Update => "update",
+        };
+        let request = serde_json::json!({"from":sender,"to":recipient,"scopeId":scope,
+            "message":{"id":message_id,"kind":kind,"replyTo":{"messageId":message_id}}});
+        if !self.authorize_answer(&request, scope, answer, now) {
+            return false;
+        }
+        if answer == Answer::Reply {
+            self.reserve_reply(&request, message_id);
+            self.settle_reply(&request, message_id, ReplyOutcome::Admitted);
+        }
+        true
     }
 }
 
