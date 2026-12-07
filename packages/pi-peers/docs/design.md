@@ -22,7 +22,7 @@ Wire v2 refuses every v1 frame except a local `gateway.restart`. `--request-rest
 
 ## Time budgets
 
-`send` and `deliver` carry `budgetMs` in the frame header, outside the message. Each hop waits the smaller of `budgetMs` and 15 seconds, minus 250 ms. It forwards that wait minus another 250 ms. A hop that can't forward a positive budget answers `not_admitted` with code `expired`. The gateway drops a forwarded frame if its budget expires in the queue, but budget expiry doesn't cancel a write in progress.
+`send` and `deliver` carry `budgetMs` in the frame header, outside the message. Each hop waits the smaller of `budgetMs` and 15 seconds, minus 250 ms. It forwards that wait minus another 250 ms, so the next hop gives up first. A hop that can't forward a positive budget answers `not_admitted` with code `expired`. The gateway drops a forwarded frame if its budget expires in the queue, but budget expiry doesn't cancel a write in progress.
 
 ## Identity
 
