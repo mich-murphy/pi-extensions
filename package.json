@@ -44,7 +44,7 @@
     "test:tooling": "node --experimental-strip-types --test test-support/no-comments.test.ts test-support/notify-length.test.ts test-support/synchronized-output.test.ts"
   },
   "dependencies": {
-    "effect": "4.2.0"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@antithesishq/bombadil": "0.8.1",
