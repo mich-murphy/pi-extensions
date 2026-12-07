@@ -14,7 +14,7 @@ Sleep prevention is on when a session starts.
 
 ## Behaviour
 
-From the start of agent work until Pi is idle, the extension runs `/usr/bin/caffeinate -i -s -w <pi-pid>`. This blocks idle sleep, and system sleep on AC power. The display still sleeps. `caffeinate` exits when Pi exits, so a crashed Pi can't keep the Mac awake.
+From the start of agent work until Pi is idle, the extension runs `/usr/bin/caffeinate -i -s -w <pi-pid>`. This blocks idle sleep, and system sleep on AC power. The display still sleeps. `caffeinate` exits when Pi exits, so a crashed Pi can't keep the Mac awake. Automatic sleep prevention does not cover compaction while Pi prepares a prompt before an agent run.
 
 ## Troubleshoot
 

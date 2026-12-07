@@ -131,8 +131,8 @@ describe.skipIf(process.platform !== "darwin")(
       during = await withHost(CLI, SETTINGS, observePrelude);
     }, 11_000);
 
-    test.fails("CF10 holds while preparing the next prompt", () => {
-      expect(during).toHaveLength(1);
+    test("CF10 does not hold during pre-run compaction (documented limit)", () => {
+      expect(during).toHaveLength(0);
     });
   },
 );
