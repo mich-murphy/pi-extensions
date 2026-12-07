@@ -61,7 +61,7 @@ const DEFAULT_KEYBINDINGS = new KeybindingsManager(TUI_KEYBINDINGS);
 
 type Command = {
   readonly mode: "insert" | "normal";
-  readonly steps: (view: View) => ReadonlyArray<ActionName>;
+  readonly steps: (view: View) => ReadonlyArray<ActionName> | undefined;
 };
 
 const insert = (...steps: ReadonlyArray<ActionName>): Command => ({
@@ -75,7 +75,7 @@ const normal = (...steps: ReadonlyArray<ActionName>): Command => ({
 });
 
 const innerWord: Command["steps"] = (view) =>
-  onBlank(view) ? [] : ["wordRight", "wordLeft", "deleteWord"];
+  onBlank(view) ? undefined : ["wordRight", "wordLeft", "deleteWord"];
 
 const wholeLine: Command["steps"] = (view) => [
   "lineStart",
@@ -239,7 +239,14 @@ class VimEditor extends CustomEditor {
       return;
     }
 
-    for (const step of command.steps(this.view())) {
+    const steps = command.steps(this.view());
+    if (steps === undefined) {
+      this.vimState = NORMAL;
+
+      return;
+    }
+
+    for (const step of steps) {
       this.perform(step);
     }
 
