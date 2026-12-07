@@ -50,7 +50,7 @@ Set these environment variables before you start Pi. Each one also reads its old
 - Pi owns the conversation, approvals, and tool execution. Claude Code settings, `CLAUDE.md`, hooks, MCP servers, and built-in tools aren't loaded.
 - Pi owns retries. Claude Code retries a request only as often as Pi's `retry.provider.maxRetries` allows, and not at all when it's unset. See [Retry ownership](docs/architecture.md#retry-ownership).
 - Error text never includes raw SDK output. With stderr redirected, each failure writes one `[claude-error]` JSON record. To capture it, run `pi 2>claude-diagnostics.log`.
-- On a usage limit, the provider publishes `{ provider: "claude", resetsAt }` on Pi's `usage-limit` event channel for `pi-retry`.
+- On a usage limit with a known reset time, the provider publishes `{ provider: "claude", resetsAt }` on Pi's `usage-limit` event channel; a turn stopped by the Extra Usage guard publishes no reset time, so `pi-retry` doesn't wait for that reset.
 - The provider quarantines binary or long base64 `bash` output. This is a best-effort guard, not a sandbox.
 
 ## Limitations

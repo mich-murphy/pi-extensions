@@ -249,7 +249,6 @@ export const inspectClaudeUsage = Effect.fn("inspectClaudeUsage")(function* (
         Effect.andThen(Effect.tryPromise(async () => usageQuery.close())),
         Effect.timeout(timeout),
         Effect.mapError((cause) => new ClaudeUsageInspectionError({ operation: "close", cause })),
-        Effect.interruptible,
       ),
   );
 });

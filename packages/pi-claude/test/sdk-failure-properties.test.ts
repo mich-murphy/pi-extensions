@@ -221,7 +221,7 @@ async function assertFailure(tc: TestCase, hit: Hit<(typeof reach)[number]>) {
 }
 
 describe("Claude SDK failure properties", () => {
-  test.fails("does not expose the opaque suffix of a rejected init version", async () => {
+  test("does not expose the opaque suffix of a rejected init version", async () => {
     const { message } = await failedTurn(messages(init(`2.1.316 ${canary}`)));
     expect(message.errorMessage).toContain("is too old");
     expect(message.errorMessage).not.toContain(canary);

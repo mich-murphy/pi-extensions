@@ -21,17 +21,22 @@ function parseVersion(input: string): Version | undefined {
   return version.every((part) => Number.isSafeInteger(part)) ? version : undefined;
 }
 
-export function isBelowMinimumClaudeCode(version: string): boolean {
-  const actual = parseVersion(version);
+function isBelowMinimum(actual: Version): boolean {
   const minimum = parseVersion(MIN_CLAUDE_CODE_VERSION);
 
-  if (actual === undefined || minimum === undefined) {
+  if (minimum === undefined) {
     return false;
   }
 
   const difference = actual.map((part, index) => part - (minimum[index] ?? 0));
 
   return (difference.find((part) => part !== 0) ?? 0) < 0;
+}
+
+export function isBelowMinimumClaudeCode(version: string): boolean {
+  const parsed = parseVersion(version);
+
+  return parsed !== undefined && isBelowMinimum(parsed);
 }
 
 const decodeInit = Schema.decodeUnknownOption(
@@ -44,9 +49,9 @@ const decodeInit = Schema.decodeUnknownOption(
 
 export function tooOldClaudeCode(message: unknown): string | undefined {
   const init = Option.getOrUndefined(decodeInit(message));
-  const version = init?.claude_code_version;
+  const version = init === undefined ? undefined : parseVersion(init.claude_code_version);
 
-  return version !== undefined && isBelowMinimumClaudeCode(version) ? version : undefined;
+  return version !== undefined && isBelowMinimum(version) ? version.join(".") : undefined;
 }
 
 function isExecutableFile(path: string, platform: NodeJS.Platform): boolean {
