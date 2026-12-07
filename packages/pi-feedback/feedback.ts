@@ -364,6 +364,7 @@ export function registerFeedback(
     filed.add(key);
     const named = owners.forReport(params.component, params.actual);
     const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
+    let saved = false;
 
     try {
       const event = await appendEvent(
@@ -371,6 +372,7 @@ export function registerFeedback(
         reportDraft(ctx, piVersion, params, { session: facts, fingerprint, attribution }),
         clock,
       );
+      saved = true;
 
       if (event.type !== "report") {
         throw new TypeError("Expected a report from the feedback ledger.");
@@ -385,7 +387,10 @@ export function registerFeedback(
         owner: event.owner,
       });
     } catch (error) {
-      filed.delete(key);
+      if (!saved) {
+        filed.delete(key);
+      }
+
       const reason = error instanceof Error ? error.message : String(error);
 
       return result(`Could not record the feedback: ${reason}`, { status: "failed" }, true);

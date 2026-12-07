@@ -345,7 +345,7 @@ describe("feedback properties", () => {
     propertyTimeout(5000, 80),
   );
 
-  test.fails("does not write a second copy when the session note fails after a saved report", async () => {
+  test("does not write a second copy when the session note fails after a saved report", async () => {
     await withFeedback(async ({ pi, ledger }) => {
       pi.failAppends(new Error("synthetic note fault"));
       await pi.call(reportParams);
