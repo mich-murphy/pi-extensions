@@ -4,52 +4,40 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Effect } from "effect";
 import { assert, describe, expect, test, vi } from "vitest";
-import { buildAgentRequest } from "../agent-request";
-import type { AgentRequest } from "../agent-request";
 import { createAgentSdkStream } from "../bridge";
-import type { BridgeEvent } from "../bridge";
 import type { CacheDiagnostic } from "../cache-tracker";
 import { createCacheDiagnosticTracker } from "../cache-tracker";
-import { models } from "../models";
-import type { SdkQueryError, SdkResultError, SdkTurnFailure } from "../sdk/errors";
-import { effectiveResultCategory } from "../sdk/result-failure";
+import type { SdkQueryError, SdkTurnFailure } from "../sdk/errors";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
-import type {
-  ModelObservation,
-  RunnerOptions,
-  RunSdkQuery,
-  UsageLimitObservation,
-} from "../sdk/runner";
+import type { ModelObservation, RunSdkQuery } from "../sdk/runner";
 import {
   contextFixture,
   deliverToolUses,
-  deliverToolUse,
   drain,
   installedHook,
-  modelFixture,
   requestFixture,
   resultMessage,
-  sdkContentRecords,
-  sdkPromptFixture,
   sonnet,
   streamEvent,
-  textBlock,
   textDelta,
 } from "./fixtures";
-import type { ToolUse } from "./fixtures";
-
-type SdkQueryParameters = Parameters<RunSdkQuery>[0];
+import {
+  capturedParameters,
+  expectResultFailure,
+  failureOf,
+  queryWith,
+  runTurn,
+  toolUses,
+} from "./runner-fixture";
+import type { SdkQueryParameters } from "./runner-fixture";
 
 const DEFERRED = resultMessage({ stop_reason: "tool_deferred" });
+
 const READ_PACKAGE = { name: "read", arguments: { path: "package.json" } };
-const INVALID_CALL = { name: "pi_call", arguments: {} };
 
 type FallbackEnding = "clean-result" | "clean-eof" | "rejection";
-
-type QueryFailure = "start" | "iterate" | "protocol" | "missing-result";
 
 type WorkingDirectoryFailure = "deleted" | "not-directory" | "cwd-throws";
 
@@ -80,68 +68,6 @@ async function* fallbackEnding(ending: FallbackEnding, params: SdkQueryParameter
   }
 }
 
-function failingQuery(failure: QueryFailure): RunSdkQuery {
-  return () => {
-    if (failure === "start") {
-      throw new Error("private start error");
-    }
-
-    return (async function* () {
-      if (failure === "iterate") {
-        throw new Error("private iteration error");
-      }
-
-      if (failure === "protocol") {
-        yield streamEvent({ type: "message_delta", usage: { input_tokens: "private usage" } });
-      }
-
-      if (failure === "missing-result") {
-        yield { type: "system", private: "ignored" };
-      }
-    })();
-  };
-}
-
-async function runTurn(
-  runSdkQuery: RunSdkQuery,
-  request: AgentRequest = requestFixture(),
-  options: SimpleStreamOptions & RunnerOptions = {},
-): Promise<Array<BridgeEvent>> {
-  return drain(
-    createClaudeAgentSdkRunner({
-      claudeExecutable: "/usr/bin/claude",
-      validationRecovery: "pi-tool-loop",
-      ...options,
-      runSdkQuery,
-    })(request, sonnet, options),
-  );
-}
-
-function toolUses(toolInputs: ReadonlyArray<unknown>): Array<ToolUse> {
-  return toolInputs.map((input, index) => ({ id: `toolu_${index}`, input }));
-}
-
-function queryWith(
-  toolInputs: ReadonlyArray<unknown>,
-  ...messages: ReadonlyArray<unknown>
-): RunSdkQuery {
-  return async function* fakeQuery(params) {
-    await deliverToolUses(installedHook(params), toolUses(toolInputs));
-    yield* messages;
-  };
-}
-
-function failureOf(events: ReadonlyArray<BridgeEvent>) {
-  expect(events).toHaveLength(1);
-  const [event] = events;
-
-  if (event?.type !== "failed") {
-    throw new Error("test setup: expected one failed event");
-  }
-
-  return event.error;
-}
-
 function expectQueryFailure(
   error: SdkTurnFailure,
   operation: SdkQueryError["operation"],
@@ -149,50 +75,6 @@ function expectQueryFailure(
 ): void {
   expect(error._tag).toBe("SdkQueryError");
   expect(error).toMatchObject({ operation, reason });
-}
-
-function expectResultFailure(
-  error: SdkTurnFailure,
-  details: Partial<Pick<SdkResultError, "apiError" | "category" | "terminalReason">>,
-): void {
-  expect(error._tag).toBe("SdkResultError");
-  expect(error).toMatchObject(details);
-}
-
-async function capturedParameters(
-  request: AgentRequest,
-  model = sonnet,
-  options: SimpleStreamOptions = {},
-): Promise<SdkQueryParameters> {
-  const captured: Array<SdkQueryParameters> = [];
-
-  const runner = createClaudeAgentSdkRunner({
-    claudeExecutable: "/usr/bin/claude",
-    sdkEnvironment: { PATH: "/bin" },
-    runSdkQuery: (params) => {
-      captured.push(params);
-
-      return queryWith([])(params);
-    },
-  });
-
-  await drain(runner(request, model, options));
-  const [params] = captured;
-
-  if (!params) {
-    throw new Error("test setup: SDK query was not started");
-  }
-
-  return params;
-}
-
-async function effortFor(id: string, reasoning: SimpleStreamOptions["reasoning"]) {
-  const entry = models.find((candidate) => candidate.id === id);
-  const probe = modelFixture({ id, reasoning: entry?.reasoning ?? false });
-  const stream = reasoning === undefined ? {} : { reasoning };
-  const { options } = await capturedParameters(requestFixture(), probe, stream);
-
-  return options && "effort" in options ? options.effort : "omitted";
 }
 
 async function observeModels(...messages: ReadonlyArray<unknown>) {
@@ -206,161 +88,6 @@ async function observeModels(...messages: ReadonlyArray<unknown>) {
 
   return { events, observations };
 }
-
-async function diagnose(...messages: ReadonlyArray<unknown>): Promise<Array<CacheDiagnostic>> {
-  return diagnoseQuery(queryWith([], ...messages));
-}
-
-async function diagnoseQuery(runSdkQuery: RunSdkQuery): Promise<Array<CacheDiagnostic>> {
-  const diagnostics: Array<CacheDiagnostic> = [];
-  await runTurn(runSdkQuery, requestFixture({ cacheBreakpoints: [0] }), {
-    cacheDiagnostics: Effect.runSync(
-      createCacheDiagnosticTracker((diagnostic) => {
-        diagnostics.push(diagnostic);
-      }),
-    ),
-  });
-
-  return diagnostics;
-}
-
-describe("SDK query parameters", () => {
-  test("starts each Pi turn in a stateless, tool-less SDK session with the complete transcript", async () => {
-    const request = requestFixture({
-      promptBlocks: [textBlock("first turn"), textBlock("second turn")],
-    });
-
-    const { prompt, options } = await capturedParameters(request);
-
-    const messages = await drain(sdkPromptFixture(prompt));
-    expect(messages).toHaveLength(1);
-    expect(sdkContentRecords(messages[0]).map((block) => block.text)).toStrictEqual([
-      "first turn",
-      "second turn",
-    ]);
-    expect(options).toMatchObject({
-      persistSession: false,
-      includePartialMessages: true,
-      systemPrompt: request.systemPrompt,
-      settingSources: [],
-      tools: [],
-      env: { PATH: "/bin" },
-    });
-    expect(options?.resume).toBeUndefined();
-    expect(options?.sessionId).toBeUndefined();
-    expect(options?.maxTurns).toBe(8);
-    assert(options?.mcpServers !== undefined, "test setup: SDK query has no MCP servers");
-    expect(Object.keys(options.mcpServers)).toStrictEqual(["pi"]);
-  });
-
-  test("maps Pi reasoning levels to SDK effort, and omits effort for Haiku 4.5 and for unset reasoning", async () => {
-    const levels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
-    const efforts = ["low", "low", "medium", "high", "xhigh", "max"];
-
-    const reasoningModels = [
-      "claude-5.5-sonnet",
-      "claude-5.5-opus",
-      "claude-5.2-fable",
-      "claude-5.5-haiku",
-    ];
-
-    const observed = await Promise.all(
-      reasoningModels.map(async (id) => [
-        id,
-        await Promise.all(levels.map(async (level) => effortFor(id, level))),
-      ]),
-    );
-
-    expect(Object.fromEntries(observed)).toStrictEqual(
-      Object.fromEntries(reasoningModels.map((id) => [id, efforts])),
-    );
-    await expect(effortFor("claude-5.5-sonnet", undefined)).resolves.toBe("omitted");
-    await expect(
-      Promise.all(levels.map(async (level) => effortFor("claude-4.5-haiku", level))),
-    ).resolves.toStrictEqual(levels.map(() => "omitted"));
-  });
-
-  test.each([
-    ["xhigh", 16_384],
-    ["max", 16_384],
-  ] as const)(
-    "uses a manual thinking budget for Haiku 4.5 at %s",
-    async (reasoning, budgetTokens) => {
-      const model = modelFixture({ id: "claude-4.5-haiku", reasoning: true });
-      const { options } = await capturedParameters(requestFixture(), model, { reasoning });
-
-      expect(options?.thinking).toStrictEqual({ type: "enabled", budgetTokens });
-      expect(options?.effort).toBeUndefined();
-    },
-  );
-
-  test("explicitly disables Haiku 4.5 thinking when Pi reasoning is off", async () => {
-    const model = modelFixture({ id: "claude-4.5-haiku", reasoning: true });
-    const { options } = await capturedParameters(requestFixture(), model);
-
-    expect(options?.thinking).toStrictEqual({ type: "disabled" });
-    expect(options?.effort).toBeUndefined();
-  });
-
-  test.each(["claude-haiku-4-5-20251001"])(
-    "recognizes the manual thinking selector %s for custom models",
-    async (id) => {
-      const { options } = await capturedParameters(
-        requestFixture(),
-        modelFixture({ id, reasoning: true }),
-        { reasoning: "low" },
-      );
-
-      expect(options?.thinking).toStrictEqual({ type: "enabled", budgetTokens: 2048 });
-      expect(options?.effort).toBeUndefined();
-    },
-  );
-
-  test.each([
-    [128_000, 30_976],
-    [Number.NaN, 2048],
-  ])("bounds the custom manual thinking budget %s", async (budget, expected) => {
-    const { options } = await capturedParameters(
-      requestFixture(),
-      { ...modelFixture({ id: "claude-4.5-haiku", reasoning: true }), maxTokens: 32_000 },
-      { reasoning: "low", thinkingBudgets: { low: budget } },
-    );
-
-    expect(options?.thinking).toStrictEqual({ type: "enabled", budgetTokens: expected });
-    expect(options?.effort).toBeUndefined();
-  });
-
-  test("does not enable thinking or effort for a custom non-reasoning model", async () => {
-    const { options } = await capturedParameters(
-      requestFixture(),
-      modelFixture({ id: "custom", reasoning: false }),
-      { reasoning: "high" },
-    );
-
-    expect(options?.thinking).toBeUndefined();
-    expect(options?.effort).toBeUndefined();
-  });
-
-  test("sends at most four provider cache breakpoints, the last on the newest entry", async () => {
-    const request = buildAgentRequest(
-      contextFixture({
-        systemPrompt: "s",
-        messages: Array.from({ length: 41 }, (_, index) => ({
-          role: "user",
-          content: `entry ${index}`,
-        })),
-        tools: [],
-      }),
-    );
-
-    const { prompt } = await capturedParameters(request);
-
-    const [message] = await drain(sdkPromptFixture(prompt));
-    const marked = sdkContentRecords(message).filter((block) => block.cache_control !== undefined);
-    expect(marked).toHaveLength(4);
-    expect(marked.at(-1)?.text).toContain("entry 40");
-  });
-});
 
 describe("turn streaming", () => {
   test("streams deltas and complete running usage, then the stop reason", async () => {
@@ -503,100 +230,6 @@ describe("model observation", () => {
 
     expect(events).toStrictEqual([{ type: "done", reason: "stop" }]);
     expect(observations).toStrictEqual([]);
-  });
-});
-
-async function observeUsageLimits(...messages: ReadonlyArray<unknown>) {
-  const observations: Array<UsageLimitObservation> = [];
-
-  const events = await runTurn(queryWith([], ...messages), requestFixture(), {
-    usageLimitObserver: (observation) => {
-      observations.push(observation);
-    },
-  });
-
-  return { events, observations };
-}
-
-function rateLimitEvent(info: {
-  readonly status: string;
-  readonly resetsAt?: number;
-  readonly rateLimitType?: string;
-}) {
-  return { type: "rate_limit_event", rate_limit_info: info, uuid: "u", session_id: "s" };
-}
-
-const usageLimitResult = resultMessage({ is_error: true, terminal_reason: "blocking_limit" });
-
-function throwUsageObserver(): void {
-  throw new Error("private observer failure");
-}
-
-async function rejectUsageObserver(): Promise<void> {
-  throw new Error("private observer rejection");
-}
-
-describe("usage limit observation", () => {
-  test.each([
-    ["throws", throwUsageObserver],
-    ["rejects", rejectUsageObserver],
-  ] as const)(
-    "isolates an observer that %s and still closes the query",
-    async (_name, usageLimitObserver) => {
-      let closed = false;
-      let signal: AbortSignal | undefined;
-
-      const events = await runTurn(
-        (params) => {
-          signal = params.options?.abortController?.signal;
-
-          return (async function* () {
-            try {
-              yield rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 });
-              yield usageLimitResult;
-              throw new Error("must not read after result");
-            } finally {
-              closed = true;
-            }
-          })();
-        },
-        requestFixture(),
-        { usageLimitObserver },
-      );
-
-      expectResultFailure(failureOf(events), { category: "usage-limit" });
-      expect(events.filter((event) => event.type === "failed")).toHaveLength(1);
-      expect(closed).toBe(true);
-      expect(signal?.aborted).toBe(true);
-    },
-  );
-
-  test.each([["a malformed event", [{ type: "rate_limit_event", rate_limit_info: "full" }]]])(
-    "reports nothing for %s",
-    async (_name, preamble) => {
-      const { events, observations } = await observeUsageLimits(...preamble, usageLimitResult);
-
-      expect(failureOf(events)).toMatchObject({ category: "usage-limit" });
-      expect(observations).toStrictEqual([]);
-    },
-  );
-
-  test.each([
-    ["rapid-refill terminal", "rapid_refill_breaker", "unknown", true],
-    ["billing API error", undefined, "billing_error", true],
-
-    ["cancellation over earlier rate limit", "aborted_streaming", "rate_limit", false],
-
-    ["unclassified terminal", undefined, "unknown", false],
-  ])("uses effective error classification: %s", async (_name, terminalReason, apiError, notify) => {
-    const { observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }),
-      { type: "assistant", message: { usage: {} }, error: apiError },
-      resultMessage({ is_error: true, terminal_reason: terminalReason }),
-    );
-
-    expect(observations).toHaveLength(Number(notify));
-    expect(observations.every(({ resetsAt }) => resetsAt === 1_792_548_000_000)).toBe(true);
   });
 });
 
@@ -861,246 +494,4 @@ describe("SDK query cancellation", () => {
     expect(terminal.reason).toBe("aborted");
     expect(terminal.error.content).toStrictEqual([{ type: "text", text: "Partial" }]);
   });
-});
-
-describe("cache diagnostics", () => {
-  const usage = streamEvent({
-    type: "message_delta",
-    usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 95 },
-  });
-
-  test("records the request and the final usage of a completed turn", async () => {
-    await expect(diagnose(usage, resultMessage())).resolves.toMatchObject([
-      { type: "request", turn: 1, model: "claude/claude-5.5-sonnet", breakpoints: [0] },
-      { type: "usage", turn: 1, input: 5, cacheRead: 95, cacheReadPercent: 95 },
-    ]);
-  });
-
-  test("records internal round-trips, side-model totals and error results without any payloads", async () => {
-    const diagnostics = await diagnoseQuery(async function* fakeQuery(params) {
-      const hook = installedHook(params);
-      await deliverToolUse(hook, { id: "private denied id", input: INVALID_CALL });
-      await deliverToolUse(hook, {
-        id: "private top id",
-        toolName: "private tool",
-        input: { secret: true },
-      });
-      yield streamEvent({
-        type: "content_block_start",
-        content_block: { type: "tool_use", name: "private tool" },
-      });
-      yield {
-        type: "assistant",
-        message: {
-          usage: { input_tokens: 5 },
-          content: [
-            { type: "tool_use", name: "private name", input: { secret: true } },
-            { type: "tool_use", name: "private name2", input: {} },
-          ],
-        },
-        error: "rate_limit",
-      };
-      yield {
-        type: "user",
-        message: {
-          content: [
-            {
-              type: "tool_result",
-              is_error: true,
-              content: "private error",
-              tool_use_id: "private id",
-            },
-            { type: "tool_result", is_error: false, content: "private success" },
-          ],
-        },
-        tool_use_result: { private: "output" },
-      };
-      yield {
-        type: "assistant",
-        message: {
-          usage: { input_tokens: 8 },
-          content: [{ type: "tool_use", input: { private: true } }],
-        },
-        error: "authentication_failed",
-      };
-      yield resultMessage({
-        num_turns: 3,
-        usage: { input_tokens: 20, cache_read_input_tokens: 100 },
-        modelUsage: {
-          sonnet: { inputTokens: 20, cacheReadInputTokens: 100, cacheCreationInputTokens: 0 },
-          "private custom routing": {
-            inputTokens: 7,
-            cacheReadInputTokens: 8,
-            cacheCreationInputTokens: 9,
-          },
-        },
-      });
-    });
-
-    expect(diagnostics.at(-1)).toMatchObject({
-      type: "usage",
-      input: 20,
-      cacheRead: 100,
-      promptTokens: 120,
-      query: {
-        outcome: "failed",
-        numTurns: 3,
-        models: [
-          { model: "sonnet", promptTokens: 120 },
-          { model: "unknown-2", promptTokens: 24 },
-        ],
-        apiError: "authentication_failed",
-        assistantToolUses: 3,
-        maxAssistantToolUses: 2,
-        errorToolResults: 1,
-        invalidGatewayCalls: 0,
-        unexpectedToolCalls: 2,
-        fallbackCalls: 0,
-      },
-    });
-    expect(JSON.stringify(diagnostics)).not.toContain("private");
-  });
-
-  test.each(["missing-result"] as const)(
-    "records safe diagnostics even when failure at %s has no usage",
-    async (failure) => {
-      const diagnostics = await diagnoseQuery(failingQuery(failure));
-      expect(diagnostics).toMatchObject([
-        { type: "request" },
-        { type: "query", query: { outcome: "failed" } },
-      ]);
-      expect(JSON.stringify(diagnostics)).not.toContain("private");
-    },
-  );
-
-  test("malformed optional query metadata cannot fail an otherwise valid turn", async () => {
-    const diagnostics = await diagnose(
-      resultMessage({
-        num_turns: "private",
-        modelUsage: {
-          "private model": {
-            inputTokens: -1,
-            cacheReadInputTokens: "private count",
-            cacheCreationInputTokens: null,
-            canonicalModel: { private: true },
-          },
-        },
-        usage: { input_tokens: 12 },
-      }),
-    );
-
-    expect(diagnostics.at(-1)).toMatchObject({
-      type: "usage",
-      input: 12,
-      query: {
-        outcome: "completed",
-        models: [{ model: "unknown-1" }],
-      },
-    });
-    expect(diagnostics.at(-1)).not.toHaveProperty("query.numTurns");
-    expect(JSON.stringify(diagnostics)).not.toContain("private");
-  });
-});
-
-describe("prompt cache settings", () => {
-  test("names the session so the SDK skips its transcript-titling side request", async () => {
-    const { options } = await capturedParameters(requestFixture());
-
-    expect(options?.title).toMatch(/\S/u);
-  });
-
-  test.each([[{ cacheRetention: "none" }, undefined]] as const)(
-    "maps stream options %j to every breakpoint's cache_control",
-    async (retention, expected) => {
-      const request = requestFixture({
-        promptBlocks: [textBlock("a"), textBlock("b")],
-        cacheBreakpoints: [0, 1],
-      });
-
-      const { prompt } = await capturedParameters(request, sonnet, retention);
-
-      const [message] = await drain(sdkPromptFixture(prompt));
-      expect(sdkContentRecords(message).map((block) => block.cache_control)).toStrictEqual([
-        expected,
-        expected,
-      ]);
-    },
-  );
-});
-
-describe("SDK isolation options", () => {
-  test("passes the exact isolation options", async () => {
-    const { options } = await capturedParameters(requestFixture());
-    assert(options !== undefined);
-    expect(options.settingSources).toStrictEqual([]);
-    expect(options.tools).toStrictEqual([]);
-    expect(options.strictMcpConfig).toBe(true);
-    expect(options.skills).toStrictEqual([]);
-    expect(options.persistSession).toBe(false);
-    expect(typeof options.title).toBe("string");
-    assert(options.mcpServers !== undefined);
-    expect(Object.keys(options.mcpServers)).toStrictEqual(["pi"]);
-  });
-});
-
-function failedOf(events: ReadonlyArray<BridgeEvent>) {
-  const failed = events.filter((event) => event.type === "failed");
-  expect(failed).toHaveLength(1);
-  const [event] = failed;
-  assert(event?.type === "failed");
-
-  return event.error;
-}
-
-describe("rate-limit classification", () => {
-  const rateLimitError = { type: "assistant", message: { usage: {} }, error: "rate_limit" };
-
-  test("a rate_limit error without a rejected window is a transient rate-limit", async () => {
-    const { events, observations } = await observeUsageLimits(
-      rateLimitError,
-      resultMessage({ is_error: true }),
-    );
-
-    const error = failedOf(events);
-    assert(error._tag === "SdkResultError");
-    expect(error).toMatchObject({ apiError: "rate_limit" });
-    expect(effectiveResultCategory(error.category, error.apiError)).toBe("rate-limit");
-    expect(error.message).toBe("Claude hit a rate limit: too many requests in a short time.");
-    expect(observations).toStrictEqual([]);
-  });
-
-  test("a rejected window with a reset time is usage-limit and published", async () => {
-    const { events, observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }),
-      rateLimitError,
-      resultMessage({ is_error: true }),
-    );
-
-    const error = failedOf(events);
-    assert(error._tag === "SdkResultError");
-    expect(error).toMatchObject({ category: "usage-limit", apiError: "rate_limit" });
-    expect(effectiveResultCategory(error.category, error.apiError)).toBe("usage-limit");
-    expect(error.message).toBe(
-      "Claude usage or billing limit reached; `/claude usage` shows your limits.",
-    );
-    expect(observations).toStrictEqual([{ resetsAt: 1_792_548_000_000 }]);
-  });
-});
-
-describe("per-request output limit", () => {
-  test.each([[4096, "4096"]])(
-    "forwards an explicit maxTokens of %s to Claude Code",
-    async (maxTokens, expected) => {
-      const { options } = await capturedParameters(requestFixture(), sonnet, { maxTokens });
-      expect(options?.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe(expected);
-    },
-  );
-
-  test.each([0, Number.POSITIVE_INFINITY])(
-    "ignores the non-positive or non-finite maxTokens %s",
-    async (maxTokens) => {
-      const { options } = await capturedParameters(requestFixture(), sonnet, { maxTokens });
-      expect(options?.env).not.toHaveProperty("CLAUDE_CODE_MAX_OUTPUT_TOKENS");
-    },
-  );
 });
