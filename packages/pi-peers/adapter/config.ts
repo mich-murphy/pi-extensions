@@ -40,6 +40,7 @@ const configuration = Schema.Struct({
         value.isWellFormed() &&
         Buffer.byteLength(value) <= 128 &&
         !hasControls(value) &&
+        !/\p{Bidi_Control}/u.test(value) &&
         plainText(value).length > 0,
     ),
   ),
