@@ -81,7 +81,7 @@ Pi reads `pi-peers.json` from its agent directory, `~/.pi/agent` by default, and
 | `machineId` | Yes | `^[a-z][a-z0-9-]{0,31}$` |
 | `socketPath` | Yes | Absolute, 100 bytes or fewer, no control characters |
 | `scopeIds` | Yes | 1 to 4 unique values matching `^[A-Za-z0-9_-]{1,64}$` |
-| `label` | Yes | 1 to 128 bytes of visible text. Keep paths and transcript text out. |
+| `label` | Yes | 1 to 128 bytes of visible text without control characters or bidirectional controls. Keep paths and transcript text out. |
 | `shareBranch` | No | `true` adds the Git branch at connect to the label. Default `false`. |
 | `maxWaitSeconds` | No | Longest `peers_take` wait, 1 to 300. Default 300. |
 | `policies` | Yes | Up to 256 entries of `machineId`, `scopeId`, and `permissions` (`discover`, `push`). |
@@ -99,7 +99,7 @@ To try it, start two sessions on one machine and ask the model to call `peers_li
 - Codemode scripts can call only `peers_list`. Call `peers_send` and `peers_take` directly, because a failed script can't tell whether to resend, and would lose taken messages.
 - `format` is `text`, `markdown`, `git-diff`, or `git-format-patch`. Nothing is applied.
 - A handle such as `s-4f2a` names one session and is local to your session. A second runtime of a session shows as `s-4f2a/2`. A `restarted` mark means the old runtime's unread inbox is gone.
-- `replyTo` takes the ID of a message you took. Message IDs show as short aliases such as `m-3f2a`.
+- `replyTo` takes the ID of a message you took. Message IDs show as short aliases such as `m-3f2a`. The reply uses the original message's scope, and `peers_send` refuses a different `scope`. If a raw ID matches more than one taken message, `peers_send` refuses it, so use the alias from `peers_take`.
 - Labels are unverified claims. To tell where a session runs, use the machine, which the gateway verifies.
 
 ### Use from other extensions
@@ -149,7 +149,7 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 
 - `admitted`: the recipient's inbox holds the message. It doesn't mean read or done.
 - `not_admitted`: the message wasn't admitted. `link_down` and `expired` mean that sending again can't duplicate it. `no_route` means the runtime isn't reachable now. `forbidden` means a grant or policy refused it, and the note says which.
-- `unknown`: it may have arrived. Don't resend it as a new message. To retry, repeat the call unchanged with `retryOf` set to its ID, within 8 minutes.
+- `unknown`: it may have arrived. Don't resend it as a new message. To retry, repeat the call unchanged with `retryOf` set to its ID, within 8 minutes. A refused retry doesn't settle the original send, which can still be retried within its window until a retry is admitted.
 
 See [Design](docs/design.md#receipts-and-idempotency).
 
