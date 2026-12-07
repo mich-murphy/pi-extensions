@@ -210,6 +210,8 @@ Renovate opens update pull requests on a schedule. Digest, pin and patch updates
 - **Pi packages** (`@earendil-works/*`). A contract change type-checks against the pinned version and fails only in a live session.
 - **The Claude Agent SDK.** Upgrading it needs a live check that CI cannot run. Follow the [SDK upgrade steps](packages/pi-claude/docs/sdk-upgrade.md).
 
+Renovate updates npm lockfiles without installing dependencies, so lock file maintenance cannot reuse an installed tree from an earlier update in the same run. This relies on the Claude Agent SDK stub being an empty local package. When Renovate or npm changes major version, or the `file:` overrides change, verify that an ordinary npm update followed by lock file maintenance in the same run leaves no installed tree and that both lockfiles pass the CI provenance check.
+
 ## Naming
 
 Each extension is named `pi-<word>`, where one word says what it does: `pi-vim`, `pi-retry`, `pi-peers`. Names users see follow the same word:

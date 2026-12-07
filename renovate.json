@@ -11,6 +11,10 @@
   "nix": {
     "enabled": true
   },
+  "npm": {
+    "description": "Ordinary npm updates must not leave an installed tree that lock file maintenance then rebuilds the lock from.",
+    "skipInstalls": true
+  },
   "osvVulnerabilityAlerts": true,
   "dependencyDashboard": {
     "osvVulnerabilitySummary": "unresolved"

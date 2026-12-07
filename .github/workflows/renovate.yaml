@@ -7,6 +7,11 @@ on:
         required: false
         default: false
         type: boolean
+      debugLogging:
+        description: "Enable debug logging for Renovate"
+        required: false
+        default: false
+        type: boolean
   schedule:
     - cron: "30 5,7 * * *"
 permissions:
@@ -27,6 +32,7 @@ jobs:
       - name: Run Renovate
         uses: renovatebot/github-action@0f8f1d776438c9c3eac685549bef128e74fc332d # v48.0.2
         env:
+          LOG_LEVEL: ${{ inputs.debugLogging == true && 'debug' || 'info' }}
           RENOVATE_FORCE: ${{ inputs.overrideSchedule == true && '{''schedule'':null}' || '' }}
         with:
           configurationFile: .github/renovate-config.json
