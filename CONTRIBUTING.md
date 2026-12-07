@@ -34,7 +34,7 @@ It runs these steps in order and stops at the first failure:
 | Types | `npm run typecheck` | Any TypeScript error |
 | Rust | `npm run check:rust` | Gateway fmt, clippy, test or rustdoc failure |
 | Tests | `npm run test:coverage` | A failing test, or coverage below 80% |
-| Fallow | `npm run fallow` | Dead code, duplication or a function over the complexity limit, anywhere in the repo |
+| Fallow | `npm run fallow` | Dead code, duplication, a function over the complexity limit or a file over 1000 lines, anywhere in the repo |
 | Markdown | `npm run markdownlint` | Any Markdown lint finding |
 
 ### Git hooks
@@ -86,7 +86,7 @@ The numbers are project conventions. They keep review tractable; no source gives
 
 **Coverage.** The 80% threshold on branches, lines and statements is a floor, not a target, and not evidence that the tests are good. Coverage shows which code no test runs. It does not show that a test would fail when the code is wrong. Google publishes a [60% acceptable, 75% commendable, 90% exemplary](https://testing.googleblog.com/2020/08/code-coverage-best-practices.html) guideline and avoids broad top-down mandates. [Inozemtseva and Holmes (ICSE 2014)](https://www.cs.ubc.ca/~rtholmes/papers/icse_2014_inozemtseva.pdf) found a low to moderate correlation between coverage and suite effectiveness once suite size is controlled for, and advise against using coverage as a quality target. Current coverage is about 96.5% of lines and 93.3% of branches. Judge a test by whether it fails when behaviour is broken: check it by mutating the code under test, and use [property tests](#property-tests) where inputs are open-ended.
 
-**Complexity.** Fallow flags a function above cyclomatic complexity 20, cognitive complexity 15 or a CRAP score of 30, and above 60 lines. These are Fallow's defaults, and `.fallowrc.json` does not override them. They are looser than McCabe's original limit of 10. [NIST SP 500-235](http://www.mccabe.com/pdf/mccabe-nist235r.pdf) allows limits up to 15 when the project has operational advantages such as experienced staff. SonarSource's [cognitive complexity paper](https://www.sonarsource.com/docs/CognitiveComplexity.pdf) defines the metric and gives no threshold. The limits here are not claimed to be evidence-based.
+**Complexity.** Fallow flags a function above cyclomatic complexity 20, cognitive complexity 15 or a CRAP score of 30, and above 60 lines. These are Fallow's defaults, and `.fallowrc.json` does not override them. They are looser than McCabe's original limit of 10. Fallow also fails any file over 1000 lines, counting blank lines and comments; `.fallowrc.json` sets this limit because Fallow has none by default. Split a long file into modules or test files by concern. [NIST SP 500-235](http://www.mccabe.com/pdf/mccabe-nist235r.pdf) allows limits up to 15 when the project has operational advantages such as experienced staff. SonarSource's [cognitive complexity paper](https://www.sonarsource.com/docs/CognitiveComplexity.pdf) defines the metric and gives no threshold. The limits here are not claimed to be evidence-based.
 
 ## Remove a test that adds no detection
 
