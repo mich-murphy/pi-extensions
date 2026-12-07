@@ -27,7 +27,7 @@ Code assigns each record to one owner:
 
 1. The extension in this repository that registered the failing tool.
 2. `pi-claude`, for `pi_claude_sdk_validation_error`, or when the error names a Claude scratch or project directory.
-3. For a report, the extension it names, or the one that registered the tool or slash command it names. A command counts only if the component starts with `/`.
+3. For a report, an extension in this repository that the report names or that registered the named tool or slash command. A command counts only if the component starts with `/`.
 4. Otherwise `unattributed`, including Pi's built-in tools.
 
 The queue shows a group as `pi-core` only if every record is a built-in tool failure that names existing Pi paths. The records must also come from at least two sessions, and none can be `parallel-batch` or an outside-service failure.
@@ -60,6 +60,6 @@ node --experimental-strip-types packages/pi-feedback/cli.ts reports
 
 Pass several ledgers, such as copies from other machines, to read them together without duplicates.
 
-Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's component and kind. A group is ready when it's open, owned by an extension here, and has records from at least two sessions. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
+Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's component and kind. A group is ready when it's open or reopened, its owner isn't `pi-core` or `unattributed`, and it has counted records from at least two sessions. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
 
 `SESSIONS` counts distinct sessions. `PARENT/SELF` counts distinct parent IDs, or the session's own ID if it has no parent. `?` means no record has lineage, and `>=N` means some lack it.

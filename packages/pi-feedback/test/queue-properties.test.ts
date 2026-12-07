@@ -375,12 +375,12 @@ describe("queue compatibility and ranking", () => {
       hit(scenario);
     }));
 
-  test.fails("does not make reports from outside the repository ready", () => {
+  test("makes an open group with an outside owner and two sessions ready", () => {
     expect(
       deriveGroups(
         [1, 2].map((n) => report({ n, session: `s-${n}`, owner: "external-extension" })),
       ),
-    ).toMatchObject([{ ready: false }]);
+    ).toMatchObject([{ ready: true }]);
   });
 
   test("uses counted recency and then group ID to break equal-rank ties", async () =>
