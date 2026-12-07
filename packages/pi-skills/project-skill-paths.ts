@@ -5,6 +5,7 @@ import {
   DefaultPackageManager,
   getAgentDir,
   loadSkills,
+  loadSkillsFromDir,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 
@@ -56,6 +57,13 @@ async function reservedNativeSkillNames(
   };
 }
 
+function validSupplementalPaths(dir: string): ReadonlyArray<string> {
+  const { diagnostics, skills } = loadSkillsFromDir({ dir, source: "path" });
+  const invalidPaths = new Set(diagnostics.map((diagnostic) => diagnostic.path));
+
+  return skills.filter((skill) => !invalidPaths.has(skill.filePath)).map((skill) => skill.filePath);
+}
+
 export async function discoverProjectSkillPaths(
   cwd: string,
   agentDir = getAgentDir(),
@@ -70,7 +78,7 @@ export async function discoverProjectSkillPaths(
   const result = loadSkills({
     cwd,
     agentDir,
-    skillPaths: roots,
+    skillPaths: roots.flatMap((dir) => validSupplementalPaths(dir)),
     includeDefaults: false,
   });
 
@@ -82,16 +90,8 @@ export async function discoverProjectSkillPaths(
     ...loadedNativeNames,
   ]);
 
-  const invalidPaths = new Set(
-    result.diagnostics.flatMap((diagnostic) =>
-      diagnostic.type !== "collision" && diagnostic.path !== undefined && diagnostic.path !== ""
-        ? [diagnostic.path]
-        : [],
-    ),
-  );
-
   return result.skills
-    .filter((skill) => !invalidPaths.has(skill.filePath) && !nativeNames.has(skill.name))
+    .filter((skill) => !nativeNames.has(skill.name))
     .map((skill) => skill.filePath);
 }
 
