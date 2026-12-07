@@ -55,6 +55,14 @@ repos:
         types: [markdown]
         priority: format
         stages: [pre-commit]
+      - id: vale
+        name: vale (Google style)
+        entry: vale --no-wrap
+        language: system
+        types: [markdown]
+        exclude: ^\.agents/tasks/
+        priority: checks
+        stages: [pre-commit]
       - id: typecheck
         name: typecheck
         entry: "npm run typecheck"

@@ -9,10 +9,10 @@ What changed and why.
 
 Other commands run, with results:
 
-## Claude Agent SDK upgrade
+## Agent SDK upgrade
 
 Only when the pinned `@anthropic-ai/claude-agent-sdk` version changes:
 
 - [ ] `npm run test:claude-upgrade` passed against an authenticated Claude Code
-- [ ] `sdk-release-contract.json` was rewritten by that run, not by hand
+- [ ] That run rewrote `sdk-release-contract.json`
 - [ ] The reviewer checked the live command output
