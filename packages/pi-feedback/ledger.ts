@@ -150,8 +150,10 @@ export function ledgerPath(agentDir: string): string {
   return join(agentDir, "harness-feedback", "ledger.jsonl");
 }
 
-function clip(text: string): string {
-  return text.length > FIELD_LIMIT ? `${text.slice(0, FIELD_LIMIT - 1)}…` : text;
+export function cleanLedgerText(text: string): string {
+  const redacted = redact(text);
+
+  return redacted.length > FIELD_LIMIT ? `${redacted.slice(0, FIELD_LIMIT - 1)}…` : redacted;
 }
 
 type FieldValue<Event extends LedgerEvent> = Event extends LedgerEvent ? Event[keyof Event] : never;
@@ -159,7 +161,7 @@ type FieldValue<Event extends LedgerEvent> = Event extends LedgerEvent ? Event[k
 type LedgerField = FieldValue<LedgerEvent>;
 
 function clean(value: LedgerField): LedgerField {
-  return typeof value === "string" ? clip(redact(value)) : value;
+  return typeof value === "string" ? cleanLedgerText(value) : value;
 }
 
 async function lineSeparator(handle: FileHandle): Promise<string> {

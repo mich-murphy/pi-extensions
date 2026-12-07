@@ -360,7 +360,7 @@ describe("feedback properties", () => {
     });
   });
 
-  test.fails("keeps an exhausted session budget when feedback re-registers", async () => {
+  test("keeps an exhausted session budget when feedback re-registers", async () => {
     await withFeedback(async ({ root, pi, settings, ledger }) => {
       for (let n = 1; n <= 5; n++) {
         await expect(pi.call({ ...reportParams, summary: `Issue ${n}` })).resolves.toMatchObject({
@@ -375,6 +375,39 @@ describe("feedback properties", () => {
       expect({ status: sixth.structuredContent.status, records: events.length }).toStrictEqual({
         status: "limit",
         records: 5,
+      });
+    });
+  });
+
+  test("remembers a redacted report after re-registering without a session note", async () => {
+    await withFeedback(async ({ root, pi, settings, ledger }) => {
+      const params = { ...reportParams, component: "password=Z", summary: "Rejected password=Z" };
+      pi.failAppends(new Error("synthetic note fault"));
+      await pi.call(params);
+      expect(pi.notes).toHaveLength(0);
+
+      const resumed = fakePi(root, settings.agentDir, pi.sessionManager);
+      registerFeedback(resumed.pi, settings);
+      await expect(resumed.call(params)).resolves.toMatchObject({
+        structuredContent: { status: "duplicate" },
+      });
+      await expect(readLedger(ledger)).resolves.toMatchObject({
+        events: [
+          expect.objectContaining({ type: "report", summary: "Rejected password=<secret>" }),
+        ],
+      });
+    });
+  });
+
+  test("retries loading the report budget after a ledger read failure", async () => {
+    await withFeedback(async ({ pi, ledger }) => {
+      await blockLedger(ledger, false, async () => {
+        await expect(pi.call(reportParams)).resolves.toMatchObject({
+          structuredContent: { status: "failed" },
+        });
+      });
+      await expect(pi.call(reportParams)).resolves.toMatchObject({
+        structuredContent: { status: "recorded" },
       });
     });
   });

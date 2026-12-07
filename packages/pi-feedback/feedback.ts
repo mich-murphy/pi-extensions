@@ -18,7 +18,14 @@ import type { Static } from "typebox";
 import { isParallelBatch, isReadOnlyTool } from "./batch.ts";
 import type { BatchCall } from "./batch.ts";
 import { groupId, reportFingerprint, signalFingerprint } from "./fingerprint.ts";
-import { appendEvent, canRecordSessionId, IMPACTS, KINDS } from "./ledger.ts";
+import {
+  appendEvent,
+  canRecordSessionId,
+  cleanLedgerText,
+  IMPACTS,
+  KINDS,
+  readLedger,
+} from "./ledger.ts";
 import type { Clock, EventDraft, RecordEvent } from "./ledger.ts";
 import { createNestedTracker } from "./nested.ts";
 import { FEEDBACK_OUTPUT } from "./output.ts";
@@ -318,6 +325,48 @@ function renderNote(note: FeedbackNote, theme: Pick<Theme, "fg">): Component {
   );
 }
 
+type ReportBudget = { count: number; readonly keys: Set<string> };
+
+function reportKey(fingerprint: string, summary: string): string {
+  return `${fingerprint}\n${summary.trim().toLowerCase()}`;
+}
+
+async function savedReportBudget(ledger: string, session: string): Promise<ReportBudget> {
+  const { events } = await readLedger(ledger);
+  const budget: ReportBudget = { count: 0, keys: new Set() };
+
+  for (const event of events) {
+    if (event.type === "report" && event.session === session) {
+      budget.count += 1;
+      budget.keys.add(reportKey(event.fingerprint, event.summary));
+    }
+  }
+
+  return budget;
+}
+
+function reportBudgets(ledger: string) {
+  const bySession = new Map<string, Promise<ReportBudget>>();
+
+  return async (session: string): Promise<ReportBudget> => {
+    const filed =
+      bySession.get(session) ??
+      savedReportBudget(ledger, session).catch((error: unknown) => {
+        bySession.delete(session);
+        throw error;
+      });
+    bySession.set(session, filed);
+
+    return filed;
+  };
+}
+
+function reportFailure(error: unknown): FeedbackResult {
+  const reason = error instanceof Error ? error.message : String(error);
+
+  return result(`Could not record the feedback: ${reason}`, { status: "failed" }, true);
+}
+
 export function registerFeedback(
   pi: FeedbackRegistration,
   dependencies: FeedbackDependencies,
@@ -328,7 +377,7 @@ export function registerFeedback(
   const readOnly = (name: string): boolean => isReadOnlyTool(owners.toolNamed(name));
   let batch: ReadonlyArray<BatchCall> = [];
   const nested = createNestedTracker();
-  const filedBySession = new Map<string, Set<string>>();
+  const budgetFor = reportBudgets(ledger);
   let unwritten = 0;
 
   const toggle = registerFeedbackToggle(pi, {
@@ -342,31 +391,36 @@ export function registerFeedback(
 
   const record = async (ctx: FeedbackContext, params: FeedbackParams): Promise<FeedbackResult> => {
     const facts = sessionFacts(ctx.sessionManager);
-    const { session } = facts;
     const fingerprint = reportFingerprint(params.component, params.kind);
-    const key = `${fingerprint}\n${params.summary.trim().toLowerCase()}`;
-    const filed = filedBySession.get(session) ?? new Set<string>();
-    filedBySession.set(session, filed);
+    const key = reportKey(cleanLedgerText(fingerprint), cleanLedgerText(params.summary));
+    let budget: ReportBudget;
 
-    if (filed.has(key)) {
+    try {
+      budget = await budgetFor(cleanLedgerText(facts.session));
+    } catch (error) {
+      return reportFailure(error);
+    }
+
+    if (budget.keys.has(key)) {
       return result("Already recorded in this session; nothing new was written.", {
         status: "duplicate",
       });
     }
 
-    if (filed.size >= REPORTS_PER_SESSION) {
+    if (budget.count >= REPORTS_PER_SESSION) {
       return result(
         `This session has already filed ${REPORTS_PER_SESSION} reports; nothing was recorded.`,
         { status: "limit" },
       );
     }
 
-    filed.add(key);
-    const named = owners.forReport(params.component, params.actual);
-    const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
+    budget.keys.add(key);
+    budget.count += 1;
     let saved = false;
 
     try {
+      const named = owners.forReport(params.component, params.actual);
+      const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
       const event = await appendEvent(
         ledger,
         reportDraft(ctx, piVersion, params, { session: facts, fingerprint, attribution }),
@@ -388,12 +442,11 @@ export function registerFeedback(
       });
     } catch (error) {
       if (!saved) {
-        filed.delete(key);
+        budget.keys.delete(key);
+        budget.count -= 1;
       }
 
-      const reason = error instanceof Error ? error.message : String(error);
-
-      return result(`Could not record the feedback: ${reason}`, { status: "failed" }, true);
+      return reportFailure(error);
     }
   };
 

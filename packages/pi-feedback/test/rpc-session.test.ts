@@ -138,7 +138,7 @@ describe("the per-session report budget after a real Pi restart", () => {
     journey = await budgetJourney();
   }, 20_000);
 
-  test.fails("ignores a duplicate and refuses a sixth report in the same session", () => {
+  test("ignores a duplicate and refuses a sixth report in the same session", () => {
     expect(journey.resumed).toStrictEqual([{ status: "duplicate" }, { status: "limit" }]);
     expect(journey.after).toBe(journey.before);
     expect(journey.resumedNoteCount).toBe(5);
