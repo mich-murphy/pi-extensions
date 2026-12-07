@@ -138,7 +138,6 @@ async fn wrong_reply_or_extra_byte_leaves_restart_uncertain() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "outcome must be uncertain: Closed:")]
 async fn connection_closed_before_reply_leaves_restart_uncertain() {
     assert_uncertain(Reply::Closed, &run_restart(Reply::Closed).await);
 }
