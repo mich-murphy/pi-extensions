@@ -58,7 +58,7 @@
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.2",
     "fallow": "3.54.0",
-    "fallow-type-aware": "3.53.0",
+    "fallow-type-aware": "3.54.0",
     "jiti": "2.7.0",
     "markdownlint-cli2": "0.24.2",
     "oxfmt": "0.81.0",
