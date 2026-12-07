@@ -1,21 +1,13 @@
 # Security policy
 
-## Supported versions
-
-Only the latest commit on `main` receives fixes.
+Only the latest commit on `main` gets fixes.
 
 ## Report a vulnerability
 
-Report it privately through [GitHub's vulnerability reporting](https://github.com/mich-murphy/pi-extensions/security/advisories/new). Do not open a public issue.
+Report it through [GitHub private vulnerability reporting](https://github.com/mich-murphy/pi-extensions/security/advisories/new), not a public issue. Include the package, steps to reproduce, and the expected impact. Leave out real credentials. Responses are best effort.
 
-Include the affected package, the steps to reproduce it and the impact you expect. Leave out real credentials.
+The most useful reports cover:
 
-This is a personal project, so responses are best effort.
-
-## Scope
-
-Reports are most useful for:
-
-- Credentials leaking into tool output, logs, errors or unofficial endpoints.
-- `pi-peers` peers connecting or exchanging messages outside their configured trust and policy.
+- Credentials that leak into tool output, logs, errors, or unofficial endpoints.
+- `pi-peers` sessions that connect or exchange messages outside their configured trust and policy.
 - `pi-claude` running a tool without Pi's approval, or sending traffic to an endpoint other than Claude's.
