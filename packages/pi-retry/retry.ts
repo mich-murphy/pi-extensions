@@ -2,6 +2,7 @@ import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   AgentBeforeSettleEvent,
+  AgentSettledEvent,
   BoundaryResult,
   ContextEvent,
   ContextEventResult,
@@ -96,6 +97,7 @@ export type RetryHandlers = {
     event: Pick<AgentBeforeSettleEvent, "type" | "outcome" | "context">,
     ctx: RetryContext,
   ) => BoundaryResult | undefined;
+  agent_settled: (event: AgentSettledEvent) => void;
   input: (event: Pick<InputEvent, "type" | "source">, ctx: RetryContext) => InputEventResult;
   context: (event: ContextEvent) => ContextEventResult | undefined;
   session_shutdown: (event: { readonly type: "session_shutdown" }) => void;
@@ -117,6 +119,7 @@ export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"
     (name: "turn_start", handler: RetryHandlers["turn_start"]): void;
     (name: "session_tree", handler: RetryHandlers["session_tree"]): void;
     (name: "agent_before_settle", handler: RetryHandlers["agent_before_settle"]): void;
+    (name: "agent_settled", handler: RetryHandlers["agent_settled"]): void;
     (name: "input", handler: RetryHandlers["input"]): void;
     (name: "context", handler: RetryHandlers["context"]): void;
     (name: "session_shutdown", handler: RetryHandlers["session_shutdown"]): void;
@@ -138,6 +141,7 @@ type WaitPlan = { readonly resetsAt: number } & (
 type Wait = WaitPlan & {
   readonly ctx: RetryContext;
   readonly stop: () => void;
+  settled: boolean;
 };
 
 type Streak = { readonly attempts: number; readonly firstFailureAt: number };
@@ -302,7 +306,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   };
 
   const resume = (): void => {
-    if (wait === undefined) {
+    if (wait === undefined || !wait.settled) {
       return;
     }
 
@@ -355,7 +359,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
         0,
       );
     });
-    wait = { ...plan, ctx, stop: every(CHECK_INTERVAL_MS, resume) };
+    wait = { ...plan, ctx, stop: every(CHECK_INTERVAL_MS, resume), settled: false };
   };
 
   const report = (resetsAt: number, ctx: RetryContext): void => {
@@ -485,6 +489,15 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     return notice.provider === undefined || sameProvider(notice.provider, failed.message.provider)
       ? afterUsageLimit(notice.resetsAt, failed.id, ctx)
       : undefined;
+  });
+
+  pi.on("agent_settled", (event) => {
+    if (event.aborted) {
+      cancel();
+      streak = undefined;
+    } else if (wait !== undefined) {
+      wait.settled = true;
+    }
   });
 
   pi.on("input", (event, ctx) => {

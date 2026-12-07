@@ -165,6 +165,28 @@ export function fakePi(
     return registered;
   };
 
+  const beforeSettle = (
+    outcome: "completed" | "aborted" | "error",
+    contextEntries: Array<ProjectedSessionEntry>,
+  ) =>
+    handler("agent_before_settle")(
+      {
+        type: "agent_before_settle",
+        outcome,
+        context: {
+          contextEntries,
+          contextMessages: [],
+          llmMessages: [],
+          pendingMessages: [],
+          canContinue: true,
+        },
+      },
+      ctx,
+    );
+  const agentSettled = (aborted: boolean) => {
+    handler("agent_settled")({ type: "agent_settled", aborted });
+  };
+
   return {
     pi,
     deps: {
@@ -197,24 +219,13 @@ export function fakePi(
     navigateTree: () => {
       handler("session_tree")({ type: "session_tree" });
     },
-    settle: (
-      outcome: "completed" | "aborted" | "error",
-      contextEntries: Array<ProjectedSessionEntry>,
-    ) =>
-      handler("agent_before_settle")(
-        {
-          type: "agent_before_settle",
-          outcome,
-          context: {
-            contextEntries,
-            contextMessages: [],
-            llmMessages: [],
-            pendingMessages: [],
-            canContinue: true,
-          },
-        },
-        ctx,
-      ),
+    beforeSettle,
+    agentSettled,
+    settle: (...args: Parameters<typeof beforeSettle>) => {
+      const result = beforeSettle(...args);
+      agentSettled(args[0] === "aborted");
+      return result;
+    },
     input: (source: "interactive" | "rpc" | "extension") =>
       handler("input")({ type: "input", source }, ctx),
     context: (messages: Array<AgentMessage>) => handler("context")({ type: "context", messages }),
