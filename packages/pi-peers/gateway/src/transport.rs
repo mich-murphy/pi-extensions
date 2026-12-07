@@ -145,6 +145,7 @@ pub(crate) struct Output {
     pub(crate) watch: Option<u64>,
     pub(crate) finish: bool,
     pub(crate) source: Option<ForwardPermit>,
+    pub(crate) start_by: Option<Instant>,
 }
 #[derive(Debug)]
 pub(crate) enum Event {
@@ -195,7 +196,11 @@ pub(crate) async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
     let inbound = read_frames(id, &mut reader, &accounting, &events);
     let outbound = async {
         while let Some(mut frame) = output.recv().await {
-            if frame.source.as_ref().is_some_and(ForwardPermit::revoked) {
+            if frame
+                .start_by
+                .is_some_and(|deadline| Instant::now() >= deadline)
+                || frame.source.as_ref().is_some_and(ForwardPermit::revoked)
+            {
                 drop(frame.bytes);
                 drop(frame.reservation);
                 continue;
@@ -371,6 +376,7 @@ mod tests {
             watch: None,
             finish: false,
             source: Some(permit),
+            start_by: None,
         })
         .expect("bounded output offer");
         assert_eq!(accounting.0.lock().expect("ledger").retained_bytes(), 8);
@@ -388,6 +394,47 @@ mod tests {
             received.is_empty(),
             "withdrawn queued bytes must never reach destination"
         );
+        assert_eq!(accounting.0.lock().expect("ledger").retained_bytes(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_queue_entry_does_not_block_live_following_frames() {
+        let accounting = Accounting::default();
+        let id = ConnectionId(1);
+        accounting
+            .open(id, ConnectionKind::Local)
+            .expect("fresh destination");
+        let enqueued = Instant::now();
+        let deadline = enqueued + Duration::from_millis(1);
+        let (send, receive) = mpsc::channel(3);
+        for (byte, start_by) in [
+            (1, Some(deadline)),
+            (2, Some(deadline + PROGRESS)),
+            (3, None),
+        ] {
+            send.try_send(Output {
+                bytes: vec![byte],
+                enqueued,
+                reservation: accounting.reserve(id, BufferClass::Data, 1).unwrap(),
+                watch: None,
+                finish: false,
+                source: None,
+                start_by,
+            })
+            .expect("bounded output offer");
+        }
+        drop(send);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(Instant::now(), deadline);
+        let (stream, mut peer) = tokio::io::duplex(8);
+        let (events, _receive_events) = mpsc::channel(2);
+        let mut received = Vec::new();
+        let ((), read) = tokio::join!(
+            connection(id, stream, accounting.clone(), events, receive),
+            peer.read_to_end(&mut received)
+        );
+        read.expect("destination EOF");
+        assert_eq!(received, [2, 3]);
         assert_eq!(accounting.0.lock().expect("ledger").retained_bytes(), 0);
     }
 
@@ -410,6 +457,7 @@ mod tests {
             watch: None,
             finish: false,
             source: Some(source.permit()),
+            start_by: None,
         })
         .expect("bounded output offer");
         let (stream, mut peer) = tokio::io::duplex(1);
@@ -450,6 +498,7 @@ mod tests {
             watch: Some(7),
             finish: false,
             source: None,
+            start_by: None,
         })
         .expect("bounded output");
         let (stream, mut peer) = tokio::io::duplex(1);
@@ -515,6 +564,7 @@ mod tests {
             watch: Some(7),
             finish: false,
             source: Some(permit),
+            start_by: None,
         })
         .expect("bounded output");
         let (stream, mut peer) = tokio::io::duplex(1);

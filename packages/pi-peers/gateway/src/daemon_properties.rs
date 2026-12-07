@@ -33,7 +33,6 @@ fn hold_writer(
 }
 
 #[tokio::test(start_paused = true)]
-#[should_panic(expected = "queued write gives the recipient time after origin deadline")]
 async fn queued_output_does_not_start_a_next_hop_after_the_origin_deadline() {
     let directory = socket_directory::Directory::new();
     let config = Config::parse(

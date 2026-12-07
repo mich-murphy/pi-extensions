@@ -440,7 +440,7 @@ impl Daemon {
         class: BufferClass,
         watch_generation: Option<u64>,
     ) -> bool {
-        self.queue_authorized(id, value, class, watch_generation, None)
+        self.queue_authorized(id, value, class, watch_generation, None, None)
     }
 
     fn queue_authorized(
@@ -450,6 +450,7 @@ impl Daemon {
         class: BufferClass,
         watch_generation: Option<u64>,
         source: Option<ForwardPermit>,
+        start_by: Option<Instant>,
     ) -> bool {
         let Some(length) = encoded_length(value).filter(|length| *length <= wire::MAX_BODY) else {
             return false;
@@ -481,6 +482,7 @@ impl Daemon {
                 reservation: charge,
                 watch: watch_generation,
                 source,
+                start_by,
                 finish: value["op"] == "result"
                     && matches!(value["forOp"].as_str(), Some("close" | "gateway.restart"))
                     && value["outcome"]["tag"] == "ok",
@@ -948,6 +950,8 @@ impl Daemon {
             self.reject(origin, &request, "expired", None);
             return;
         };
+        let deadline = Instant::now() + hop.wait;
+        let start_by = deadline - crate::deadline::HOP_RESERVE;
         let mut forwarded = request.clone();
         forwarded["rid"] = Value::from(rid.clone());
         forwarded["budgetMs"] = Value::from(hop.forward_ms);
@@ -968,18 +972,7 @@ impl Daemon {
             drop(reservation);
             return;
         };
-        let sender_peer = if remote_origin {
-            &request["from"]
-        } else {
-            &forwarded["from"]
-        };
-        let mut source = self.forward_permit(origin, sender_peer);
-        let target = &request["to"];
-        if let (Some(source), Some(target)) =
-            (source.as_mut(), self.forward_permit(destination, target))
-        {
-            source.bind_target(target);
-        }
+        let source = self.delivery_permit(origin, destination, &forwarded);
         if let Some(remote) = self
             .clients
             .get(&destination)
@@ -987,7 +980,14 @@ impl Daemon {
         {
             remote.refs.compress(&mut forwarded);
         }
-        if !self.queue_authorized(destination, &forwarded, BufferClass::Data, None, source) {
+        if !self.queue_authorized(
+            destination,
+            &forwarded,
+            BufferClass::Data,
+            None,
+            source,
+            Some(start_by),
+        ) {
             if recorded {
                 self.unrecord_sent(destination, &self.descriptor_peer(origin), &request);
             }
@@ -1004,10 +1004,23 @@ impl Daemon {
                 origin,
                 destination,
                 request,
-                deadline: Instant::now() + hop.wait,
+                deadline,
                 reservation,
             },
         );
+    }
+
+    fn delivery_permit(
+        &self,
+        origin: ConnectionId,
+        destination: ConnectionId,
+        forwarded: &Value,
+    ) -> Option<ForwardPermit> {
+        let mut source = self.forward_permit(origin, &forwarded["from"])?;
+        if let Some(target) = self.forward_permit(destination, &forwarded["to"]) {
+            source.bind_target(target);
+        }
+        Some(source)
     }
 
     fn forward_permit(&self, id: ConnectionId, peer: &Value) -> Option<ForwardPermit> {
