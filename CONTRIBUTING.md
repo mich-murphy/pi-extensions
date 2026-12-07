@@ -30,6 +30,7 @@ It stops at the first failure:
 | Tests | `npm run test:coverage` | A failing test, or coverage below 80% |
 | Fallow | `npm run fallow` | Dead code, duplication, or a function over the complexity limit |
 | Markdown | `npm run markdownlint` | Any Markdown lint finding |
+| Prose | `npm run vale` | Any Vale Google style alert |
 
 Don't hide gate failures behind `tail` or `tee`. If you need a pipeline, use `set -o pipefail`.
 
@@ -41,7 +42,7 @@ To install the [prek](https://prek.j178.dev/) hooks, run `prek install`.
 
 | Stage | Runs | Time |
 | --- | --- | --- |
-| `pre-commit` | Hygiene, format, lint, Markdown lint, types, Fallow, gateway `cargo fmt`, and tooling tests, on changed files | Seconds |
+| `pre-commit` | Hygiene, format, lint, Markdown lint, Vale, types, Fallow, gateway `cargo fmt`, and tooling tests, on changed files | Seconds |
 | `pre-push` | Gateway build, coverage suite, then Fallow health | About 2 minutes |
 | `manual` | `npm run check:rust`, both Hegel suites with a random seed, and every Bombadil suite | 15 minutes or more |
 
