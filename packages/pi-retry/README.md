@@ -19,9 +19,9 @@ Set `piRetry.transient` in `~/.pi/agent/settings.json` or a project's `.pi/setti
 | Field | Default | Effect |
 | --- | --- | --- |
 | `enabled` | `true` | `false` stops transient retries. Usage-limit waits continue. |
-| `delaysMinutes` | `[1, 2, 5, 10, 15]` | Wait before each attempt. The last value repeats. Each value is greater than 0 and at most 300 minutes (5 hours). |
+| `delaysMinutes` | `[1, 2, 5, 10, 15]` | Wait before each attempt. The last value repeats. |
 | `maxAttempts` | `8` | Retries before the extension gives up. |
-| `windowMinutes` | `120` | No retry starts later than this after the first failure. Greater than 0 and at most 300 minutes (5 hours). |
+| `windowMinutes` | `120` | No retry starts later than this after the first failure. |
 
 ## Behaviour
 

@@ -652,9 +652,10 @@ function checkScheduleTrace(tc: TestCase, hit: ScheduleHit): void {
 const maxDateMs = 8.64e15;
 const retryMinutes = oneOf(
   floats({ minValue: Number.MIN_VALUE, maxValue: 300 }),
+  floats({ minValue: Number.MIN_VALUE, maxValue: Number.MAX_VALUE }),
   sampledFrom([300, 300.00000000000006, 1e12, Number.MAX_VALUE]),
 );
-const formatLabels = ["notice-formatted", "date-overflow", "out-of-range-settings"] as const;
+const formatLabels = ["notice-formatted", "date-overflow"] as const;
 const retryClockTime = new Intl.DateTimeFormat("en-US", {
   hour: "numeric",
   minute: "2-digit",
@@ -672,16 +673,8 @@ function checkAcceptedSettingsFormat(tc: TestCase, hit: Hit<(typeof formatLabels
     }),
   );
   const input = { piRetry: { transient } };
-  const inRange = [transient.windowMinutes, ...transient.delaysMinutes].every(
-    (minutes) => minutes <= 300,
-  );
-  const accepted = readTransientSettings(input);
   tc.note(JSON.stringify(transient));
-  assert.equal(accepted !== undefined, inRange);
-  if (accepted === undefined) {
-    hit("out-of-range-settings");
-    return;
-  }
+  assert.deepEqual(readTransientSettings(input), transient);
 
   const now = tc.draw(
     oneOf(integers({ minValue: -maxDateMs, maxValue: maxDateMs }), just(maxDateMs)),
@@ -697,9 +690,15 @@ function checkAcceptedSettingsFormat(tc: TestCase, hit: Hit<(typeof formatLabels
     assert.match(pi.widgetText(RETRY_TYPE) ?? "", /retry at .+/u);
     hit("notice-formatted");
   }
-  if (transient.enabled && delay <= transient.windowMinutes && now + delay * MINUTE > maxDateMs) {
+  const resetsAt = now + delay * MINUTE;
+  const expiresAt = now + transient.windowMinutes * MINUTE;
+  if (transient.enabled && resetsAt <= expiresAt && resetsAt > maxDateMs) {
     assert.equal(result, undefined);
     assert.equal(pi.timerCount(), 0);
+    assert.equal(
+      pi.notifications.at(-1)?.message,
+      "Provider error persists after 0 automatic retries. Send a message to continue.",
+    );
     hit("date-overflow");
   }
   pi.shutdown();

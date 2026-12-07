@@ -29,7 +29,6 @@ import {
   declare,
   is,
   isGreaterThan,
-  isLessThanOrEqualTo,
   makeFilter,
 } from "effect/Schema";
 import { onOffCommand } from "../shared/on-off-command";
@@ -51,8 +50,6 @@ export const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
 export const CHECK_INTERVAL_MS = 60 * 1000;
 
 const MINUTE_MS = 60 * 1000;
-
-const MAX_TRANSIENT_MINUTES = MAX_WAIT_MS / MINUTE_MS;
 
 const TRANSIENT_ERROR_MESSAGES: ReadonlySet<string> = new Set([
   "Claude Code stopped with an error but did not say why.",
@@ -170,7 +167,7 @@ function isSettingsObject(input: unknown): boolean {
   return typeof input === "object" && input !== null && !Array.isArray(input);
 }
 
-const transientMinutes = Finite.check(isGreaterThan(0), isLessThanOrEqualTo(MAX_TRANSIENT_MINUTES));
+const transientMinutes = Finite.check(isGreaterThan(0));
 const isTransientMinutes = is(transientMinutes);
 
 const isTransientSettings = is(
