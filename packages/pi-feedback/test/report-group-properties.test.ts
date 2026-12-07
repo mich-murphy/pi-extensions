@@ -91,7 +91,7 @@ describe("saved report links", () => {
     propertyTimeout(5000),
   );
 
-  test.fails("links the result and note to the resolvable group after fingerprint redaction", async () => {
+  test("links the result and note to the resolvable group after fingerprint redaction", async () => {
     const { structuredContent, notes, report, groupIds, resolution } = await recordedLink(
       "password=Z",
       "Synthetic report",

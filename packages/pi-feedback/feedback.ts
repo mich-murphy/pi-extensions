@@ -364,7 +364,6 @@ export function registerFeedback(
     filed.add(key);
     const named = owners.forReport(params.component, params.actual);
     const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
-    const { owner } = attribution;
 
     try {
       const event = await appendEvent(
@@ -373,17 +372,17 @@ export function registerFeedback(
         clock,
       );
 
-      const group = groupId(owner, fingerprint);
-      pi.appendEntry(FEEDBACK_NOTE_TYPE, {
-        group,
-        owner,
-        summary: event.type === "report" ? event.summary : params.summary,
-      });
+      if (event.type !== "report") {
+        throw new TypeError("Expected a report from the feedback ledger.");
+      }
 
-      return result(`Recorded in group ${group} (owner ${owner}). Carry on with the task.`, {
+      const group = groupId(event.owner, event.fingerprint);
+      pi.appendEntry(FEEDBACK_NOTE_TYPE, { group, owner: event.owner, summary: event.summary });
+
+      return result(`Recorded in group ${group} (owner ${event.owner}). Carry on with the task.`, {
         status: "recorded",
         group,
-        owner,
+        owner: event.owner,
       });
     } catch (error) {
       filed.delete(key);
