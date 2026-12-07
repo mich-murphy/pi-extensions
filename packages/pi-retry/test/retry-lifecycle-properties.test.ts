@@ -133,6 +133,20 @@ function assertWindow() {
   assert.deepStrictEqual(pi.sent, [], "retry must not start outside the one-minute window");
 }
 
+function waitBeforeSettlement(): Host {
+  const pi = host("rpc", 1);
+  pi.startRun();
+  pi.setIdle(false);
+  assert.ok(pi.beforeSettle("error", [assistantEntry("failed", "error", CONNECTION_ERROR)]));
+  checkWait(pi, true, []);
+  pi.advanceTo(MINUTE);
+  checkWait(pi, true, []);
+  pi.setIdle(true);
+  pi.advanceTo(MINUTE);
+  checkWait(pi, true, []);
+  return pi;
+}
+
 const cancellers = {
   rpc: (pi: Host) => pi.input("rpc"),
   interactive: (pi: Host) => pi.input("interactive"),
@@ -428,8 +442,27 @@ describe("retry lifecycle properties", () => {
     await assertLifecycle();
   });
 
-  test.fails("RT06 never starts a transient retry after the configured window while Pi was busy", () => {
+  test("RT06 never starts a transient retry after the configured window while Pi was busy", () => {
     assertWindow();
+  });
+
+  test("RT08 abort at settlement cancels the wait and resets the transient streak", () => {
+    const pi = waitBeforeSettlement();
+    pi.agentSettled(true);
+    checkWait(pi, false, []);
+    pi.advanceTo(MINUTE);
+    checkWait(pi, false, []);
+    assert.ok(fail(pi, "transient", 2 * MINUTE), "abort resets the transient streak");
+    checkWait(pi, true, []);
+    pi.shutdown();
+  });
+
+  test("RT08 non-aborted settlement leaves the wait armed for the next due tick", () => {
+    const pi = waitBeforeSettlement();
+    pi.agentSettled(false);
+    assert.equal(pi.timerCount(), 1);
+    pi.advanceTo(MINUTE);
+    checkWait(pi, false, [marker("transient", MINUTE, 1)]);
   });
 
   test("RT07 cancellation disposes the current wait without affecting a replacement", async () => {
