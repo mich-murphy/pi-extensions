@@ -325,11 +325,11 @@ describe("composed credential redaction", () => {
     propertyTimeout(5000),
   );
 
-  test.fails("redacts a short standalone Bearer credential", () => {
+  test("redacts a short standalone Bearer credential", () => {
     assert.equal(redact("Bearer Z"), "Bearer <secret>");
   });
 
-  test.fails("redacts a quoted password across internal whitespace", () => {
+  test("redacts a quoted password across internal whitespace", () => {
     assert.equal(redact('password="FAKE Z"'), 'password="<secret>"');
   });
 });

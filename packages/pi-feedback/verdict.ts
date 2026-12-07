@@ -50,7 +50,10 @@ export function isPiCore(candidate: PiCoreCandidate): boolean {
   return (
     candidate.owner === UNATTRIBUTED &&
     live.length > 0 &&
-    live.every((record) => record.evidence === "pi-path" && record.pathExisted === true) &&
+    live.every(
+      (record) =>
+        record.type === "signal" && record.evidence === "pi-path" && record.pathExisted === true,
+    ) &&
     ![...live, ...excluded].some((record) => isExcluded(record)) &&
     candidate.sessions >= PI_CORE_MIN_SESSIONS
   );

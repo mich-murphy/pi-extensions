@@ -95,7 +95,9 @@ describe("concurrent POSIX ledger writers", () => {
 
         const raw = await readFile(file, "utf8");
         expect(raw.startsWith(prefix)).toBe(true);
-        expect(raw.split("\n")).toHaveLength(2 + workers * appends);
+        expect(raw.endsWith("\n")).toBe(true);
+        const rows = raw.split("\n").filter((line) => line !== "");
+        expect(rows).toHaveLength(1 + workers * appends);
         const { events, skipped } = await readLedger(file);
         const expected = starts.flatMap((start) =>
           Array.from({ length: appends }, (_, i) => {
@@ -103,6 +105,10 @@ describe("concurrent POSIX ledger writers", () => {
             return signal({ n, session: `worker-${n}`, error: errorText });
           }),
         );
+        const expectedRows = [anchor, ...expected];
+        for (const row of rows) {
+          expect(expectedRows).toContainEqual(JSON.parse(row));
+        }
         expect(skipped).toBe(0);
         expect(events.toSorted((a, b) => a.id.localeCompare(b.id))).toStrictEqual([
           anchor,

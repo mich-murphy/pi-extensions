@@ -118,6 +118,20 @@ describe("redact", () => {
   });
 
   test.each([
+    ["  bearer\tZ!\r\nnext", `  bearer\t${REDACTED}!\r\nnext`],
+    ["--password 'FAKE\tZ' next", `--password '${REDACTED}' next`],
+    [
+      JSON.stringify({ command: String.raw`password="FAKE \"Z\" end" next` }),
+      JSON.stringify({ command: `password="${REDACTED}" next` }),
+    ],
+  ])("redacts the complete credential and keeps its delimiters in %j", (input, expected) => {
+    expect(redact(input)).toBe(expected);
+  });
+
+  test.each([
+    "Bearer tokens are required",
+    "Choose Bearer or Basic",
+    "Bearer\nready",
     "token: see docs",
     "the password: is wrong",
     "the password is hunter2",

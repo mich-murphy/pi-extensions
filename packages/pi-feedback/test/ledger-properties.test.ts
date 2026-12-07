@@ -160,7 +160,7 @@ describe("feedback ledger properties", () => {
     propertyTimeout(5000),
   );
 
-  test.fails("preserves acknowledged appends after a torn last row with no newline", async () => {
+  test("preserves acknowledged appends after a torn last row with no newline", async () => {
     const { retainedPrefix, saved, expected } = await appendPastDamage("{");
     expect(retainedPrefix).toBe(true);
     expect(saved).toStrictEqual(expected);

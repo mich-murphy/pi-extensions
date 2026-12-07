@@ -110,7 +110,7 @@ describe("owner properties", () => {
     propertyTimeout(5000),
   );
 
-  test.fails("does not mistake a sessions-old sibling for a Pi sessions path", () => {
+  test("does not mistake a sessions-old sibling for a Pi sessions path", () => {
     const settings = { packagesDir, agentDir: "/fixture/agent", home: "/fixture", ownPackages: [] };
     const owners = createAttribution({ getCommands: () => [], getAllTools: () => [] }, settings);
     expect(owners.piPathsIn("Read failed '/fixture/agent/sessions-old/x'")).toStrictEqual([]);

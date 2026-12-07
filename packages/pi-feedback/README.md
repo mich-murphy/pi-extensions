@@ -16,7 +16,7 @@ While recording is on, the tool is visible only if Pi's tool list includes it. `
 
 ## What it records
 
-- **Reports**: the model calls `harness_feedback` when something gets in its way, even after a workaround. A session files at most 5 reports, and repeats are ignored. Each report shows in the session as `Harness feedback filed`, which the model doesn't see.
+- **Reports**: the model calls `harness_feedback` when something gets in its way, even after a workaround. A session files at most 5 reports, and repeats are ignored. The limit and repeat check still apply after restarting Pi with the same session file. The tool writes the ledger row before adding the `Harness feedback filed` session note (hidden from the model), and the report still counts if the note fails.
 - **Signals**: every failed tool call, with its error text.
 
 Each record has the session ID, the model, and Pi's version. A failed call inside a codemode script is recorded once. The script's own failure is recorded too, unless it repeats that error.
@@ -27,7 +27,7 @@ Code assigns each record to one owner:
 
 1. The extension in this repository that registered the failing tool.
 2. `pi-claude`, for `pi_claude_sdk_validation_error`, or when the error names a Claude scratch or project directory.
-3. For a report, the extension it names, or the one that registered the tool or slash command it names. A command counts only if the component starts with `/`.
+3. For a report, an extension in this repository that the report names or that registered the named tool or slash command. A command counts only if the component starts with `/`.
 4. Otherwise `unattributed`, including Pi's built-in tools.
 
 The queue shows a group as `pi-core` only if every record is a built-in tool failure that names existing Pi paths. The records must also come from at least two sessions, and none can be `parallel-batch` or an outside-service failure.
@@ -41,7 +41,7 @@ These records don't count toward a group:
 
 Records go to `~/.pi/agent/harness-feedback/ledger.jsonl`, or under `PI_CODING_AGENT_DIR`. Only you can read the directory, and nothing leaves the machine. Each text field is cut to 2,000 characters.
 
-Secrets become `<secret>`. This covers common token formats, URL passwords, `Authorization`, `Bearer`, and cookie values, and values of names that contain key, secret, password, token, credential, auth, session ID, or cookie. Placeholders such as `${API_KEY}` stay. A password in plain prose isn't found.
+Secrets become `<secret>`. This covers common token formats, URL passwords, `Authorization`, `Bearer`, and cookie values, and values of names that contain key, secret, password, token, credential, auth, session ID, or cookie. A bare `Bearer` value shorter than 12 characters is redacted only when `Bearer <value>` appears alone on a line. Placeholders such as `${API_KEY}` stay. A password in plain prose isn't found.
 
 ## Triage the ledger
 
@@ -60,6 +60,6 @@ node --experimental-strip-types packages/pi-feedback/cli.ts reports
 
 Pass several ledgers, such as copies from other machines, to read them together without duplicates.
 
-Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's component and kind. A group is ready when it's open, owned by an extension here, and has records from at least two sessions. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
+Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's component and kind. A group is ready when it's open or reopened, its owner isn't `pi-core` or `unattributed`, and it has counted records from at least two sessions. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
 
 `SESSIONS` counts distinct sessions. `PARENT/SELF` counts distinct parent IDs, or the session's own ID if it has no parent. `?` means no record has lineage, and `>=N` means some lack it.
