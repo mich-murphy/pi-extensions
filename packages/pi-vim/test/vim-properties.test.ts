@@ -790,11 +790,10 @@ describe("documented Vim behavior", () => {
     assert.deepEqual(snapshot(editor), before);
   });
 
-  test.fails.each(["a", "a\n"])("dd needs two undo steps for %j", (text) => {
+  test.each(["a", "a\n"])("one u restores the text deleted by dd for %j", (text) => {
     const editor = legacyNormal(text);
     editor.handleInput("d");
     editor.handleInput("d");
-    editor.handleInput("u");
     assert.notEqual(editor.getText(), text);
     editor.handleInput("u");
     assert.equal(editor.getText(), text);

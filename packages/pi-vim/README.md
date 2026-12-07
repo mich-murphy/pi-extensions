@@ -22,4 +22,4 @@ Other keys keep their Pi meaning or do nothing.
 
 ## Differences from `vim`
 
-Words follow Pi's boundaries. Undoing `dd` takes two `u` presses. `diw` and `ciw` do nothing on whitespace. Counts, `.`, visual mode, registers, `p`, and search aren't supported.
+Words follow Pi's boundaries. `diw` and `ciw` do nothing on whitespace. Counts, `.`, visual mode, registers, `p`, and search aren't supported.
