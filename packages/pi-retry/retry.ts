@@ -130,11 +130,10 @@ export type RetryDependencies = {
   readonly writeStderr: (line: string) => void;
 };
 
-type WaitPlan = {
-  readonly resetsAt: number;
-  readonly reason: "usage-limit" | "transient";
-  readonly attempt: number;
-};
+type WaitPlan = { readonly resetsAt: number } & (
+  | { readonly reason: "usage-limit" }
+  | { readonly reason: "transient"; readonly attempt: number; readonly expiresAt: number }
+);
 
 type Wait = WaitPlan & {
   readonly ctx: RetryContext;
@@ -180,6 +179,16 @@ const isTransientSettings = is(
   }),
 );
 
+function validateTransientSettings(transient: unknown): TransientSettings | undefined {
+  const candidate: unknown = Object.fromEntries(
+    Object.entries(DEFAULT_TRANSIENT_SETTINGS).map(([key, fallback]) => [
+      key,
+      ownField(transient, key)?.value ?? fallback,
+    ]),
+  );
+  return isTransientSettings(candidate) ? candidate : undefined;
+}
+
 export function readTransientSettings(settings: unknown): TransientSettings | undefined {
   const section =
     ownField(settings, "piRetry")?.value ?? ownField(settings, "autoResume")?.value ?? {};
@@ -191,15 +200,7 @@ export function readTransientSettings(settings: unknown): TransientSettings | un
     return undefined;
   }
 
-  const defaults = DEFAULT_TRANSIENT_SETTINGS;
-  const candidate = {
-    enabled: ownField(transient, "enabled")?.value ?? defaults.enabled,
-    delaysMinutes: ownField(transient, "delaysMinutes")?.value ?? defaults.delaysMinutes,
-    maxAttempts: ownField(transient, "maxAttempts")?.value ?? defaults.maxAttempts,
-    windowMinutes: ownField(transient, "windowMinutes")?.value ?? defaults.windowMinutes,
-  };
-
-  return isTransientSettings(candidate) ? candidate : undefined;
+  return validateTransientSettings(transient);
 }
 
 const isSavedSetting = is(
@@ -251,6 +252,20 @@ function omit(targetId: string): BoundaryResult {
   return { entries: [{ type: "context_edit", targetId, replacement: null }] };
 }
 
+function transientWaitPlan(settings: TransientSettings, current: number, streak?: Streak) {
+  const attempt = (streak?.attempts ?? 0) + 1;
+  const firstFailureAt = streak?.firstFailureAt ?? current;
+  const { delaysMinutes, windowMinutes } = settings;
+  const delayMinutes = delaysMinutes[Math.min(attempt, delaysMinutes.length) - 1] ?? 0;
+  return {
+    reason: "transient",
+    attempt,
+    firstFailureAt,
+    resetsAt: current + delayMinutes * MINUTE_MS,
+    expiresAt: firstFailureAt + windowMinutes * MINUTE_MS,
+  } as const;
+}
+
 const renderMarker: MarkerRenderer = (message, _options, theme) =>
   new Text(
     theme.fg("dim", `↻ ${typeof message.content === "string" ? message.content : ""}`),
@@ -278,17 +293,38 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     ctx.ui.setWidget(RETRY_TYPE, undefined);
   };
 
+  const giveUp = (ctx: RetryContext, retries: number): void => {
+    streak = undefined;
+    ctx.ui.notify(
+      `Provider error persists after ${String(retries)} automatic retries. Send a message to continue.`,
+      "warning",
+    );
+  };
+
   const resume = (): void => {
-    if (wait === undefined || now() < wait.resetsAt || !wait.ctx.isIdle()) {
+    if (wait === undefined) {
       return;
     }
 
-    const { reason, attempt, resetsAt } = wait;
+    const current = now();
+    const { ctx, resetsAt } = wait;
+
+    if (wait.reason === "transient" && current > wait.expiresAt) {
+      const { attempt } = wait;
+      cancel();
+      giveUp(ctx, attempt - 1);
+
+      return;
+    }
+
+    if (current < resetsAt || !ctx.isIdle()) {
+      return;
+    }
 
     const content =
-      reason === "usage-limit"
+      wait.reason === "usage-limit"
         ? `Retried after the usage limit reset at ${formatTime(resetsAt)}`
-        : `Retried after a transient provider error (attempt ${String(attempt)})`;
+        : `Retried after a transient provider error (attempt ${String(wait.attempt)})`;
 
     cancel();
     pi.sendMessage({ customType: RETRY_TYPE, content, display: true }, { triggerTurn: true });
@@ -362,7 +398,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
-    startWait({ resetsAt, reason: "usage-limit", attempt: 0 }, ctx);
+    startWait({ resetsAt, reason: "usage-limit" }, ctx);
 
     return omit(targetId);
   };
@@ -385,25 +421,16 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
-    const current = now();
-    const attempt = (streak?.attempts ?? 0) + 1;
-    const firstFailureAt = streak?.firstFailureAt ?? current;
-    const { delaysMinutes, maxAttempts, windowMinutes } = settings;
-    const delayMinutes = delaysMinutes[Math.min(attempt, delaysMinutes.length) - 1] ?? 0;
-    const resetsAt = current + delayMinutes * MINUTE_MS;
+    const { firstFailureAt, ...plan } = transientWaitPlan(settings, now(), streak);
 
-    if (attempt > maxAttempts || resetsAt > firstFailureAt + windowMinutes * MINUTE_MS) {
-      streak = undefined;
-      ctx.ui.notify(
-        `Provider error persists after ${String(attempt - 1)} automatic retries. Send a message to continue.`,
-        "warning",
-      );
+    if (plan.attempt > settings.maxAttempts || plan.resetsAt > plan.expiresAt) {
+      giveUp(ctx, plan.attempt - 1);
 
       return undefined;
     }
 
-    streak = { attempts: attempt, firstFailureAt };
-    startWait({ resetsAt, reason: "transient", attempt }, ctx);
+    streak = { attempts: plan.attempt, firstFailureAt };
+    startWait(plan, ctx);
 
     return omit(failed.id);
   };

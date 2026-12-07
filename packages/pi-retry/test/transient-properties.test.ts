@@ -41,7 +41,7 @@ const TRANSIENT_MESSAGES = [
   "Claude Code failed to start with an unexpected error.",
 ] as const;
 
-const TICKS_EXCLUDING_BUSY_ACROSS_EXPIRY = ["due", "busy-until-expiry"] as const;
+const TICKS = ["due", "busy-until-expiry", "busy-past-expiry"] as const;
 const KNOWN_IDLE_EXPIRY_CASE = "idle-past-expiry";
 const EVENTS = [
   "none",
@@ -58,7 +58,7 @@ type Step = {
   jump: number;
   event: (typeof EVENTS)[number];
   error: string;
-  tick: (typeof TICKS_EXCLUDING_BUSY_ACROSS_EXPIRY)[number] | typeof KNOWN_IDLE_EXPIRY_CASE;
+  tick: (typeof TICKS)[number] | typeof KNOWN_IDLE_EXPIRY_CASE;
 };
 
 type Plan = { delaysMinutes: Array<number>; maxAttempts: number; windowMinutes: number };
@@ -143,6 +143,7 @@ const scheduleLabels = [
   "equal-window",
   "fractional-before-due",
   "expiry-equality",
+  "gives-up-while-busy",
   "success-reset-after-retry",
   "rpc-reset-after-retry",
   "extension-keeps-after-retry",
@@ -227,11 +228,12 @@ function checkSubmission(
     pi.setIdle(false);
     pi.advanceTo(resetsAt);
     assert.equal(pi.sent.length, before, "no retry during a busy tick");
-    pi.setIdle(true);
   }
 
   const launchAt = tick === "due" ? resetsAt : expiresAt + Number(tick.endsWith("past-expiry"));
+  pi.setIdle(tick !== "busy-past-expiry");
   pi.advanceTo(launchAt);
+  pi.setIdle(true);
   const inWindow = launchAt <= expiresAt;
   assert.deepEqual(
     pi.sent.slice(before),
@@ -254,6 +256,12 @@ function checkSubmission(
     hit?.("expiry-equality");
   }
   return launchAt;
+}
+
+function checkBusyExpiry(pi: Host, want: Due, hit: ScheduleHit): void {
+  assert.equal(pi.widgetText(RETRY_TYPE), undefined, "no widget after expiry");
+  assertScheduleNotice(pi.notifications.at(-1)?.message ?? "", { ...want, gaveUp: true });
+  hit("gives-up-while-busy");
 }
 
 function assertSchedule(
@@ -279,12 +287,18 @@ function assertSchedule(
     assertScheduleNotice(failOnce(pi, now, error), want);
     assert.equal(pi.timerCount(), Number(!want.gaveUp), "timer armed only for a qualifying retry");
     markSchedule(hit, plan, want);
-    streak = want.gaveUp ? undefined : { startedAt: want.startedAt, attempts: want.attempt };
-    if (!want.gaveUp) {
-      if ((want.resetsAt - now) % MINUTE !== 0) {
-        hit("fractional-before-due");
-      }
-      now = checkSubmission(pi, want, tick, hit);
+    if (want.gaveUp) {
+      streak = undefined;
+      continue;
+    }
+    if ((want.resetsAt - now) % MINUTE !== 0) {
+      hit("fractional-before-due");
+    }
+    now = checkSubmission(pi, want, tick, hit);
+    streak =
+      now <= want.expiresAt ? { startedAt: want.startedAt, attempts: want.attempt } : undefined;
+    if (tick === "busy-past-expiry") {
+      checkBusyExpiry(pi, want, hit);
     }
   }
 }
@@ -314,7 +328,7 @@ function drawSteps(tc: TestCase, profile: (typeof profiles)[number]): Array<Step
         jump: integers({ minValue: 0, maxValue: 20 }),
         event: sampledFrom(EVENTS),
         error: sampledFrom(TRANSIENT_MESSAGES),
-        tick: sampledFrom(TICKS_EXCLUDING_BUSY_ACROSS_EXPIRY),
+        tick: sampledFrom(TICKS),
       }),
       { minSize: 1, maxSize: 15 },
     ),
@@ -640,7 +654,7 @@ describe("transient backoff properties", () => {
     await reachRun(settings, scheduleLabels, checkScheduleTrace);
   });
 
-  test.fails("RT04 does not submit at the first idle check after the window", () => {
+  test("RT04 does not submit at the first idle check after the window", () => {
     assertSchedule(
       { delaysMinutes: [0.125], maxAttempts: 2, windowMinutes: 0.5 },
       "tui",

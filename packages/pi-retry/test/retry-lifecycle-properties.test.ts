@@ -428,7 +428,7 @@ describe("retry lifecycle properties", () => {
     await assertLifecycle();
   });
 
-  test.fails("RT06 never starts a transient retry after the configured window while Pi was busy", () => {
+  test("RT06 never starts a transient retry after the configured window while Pi was busy", () => {
     assertWindow();
   });
 
