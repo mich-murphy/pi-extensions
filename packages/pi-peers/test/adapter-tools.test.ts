@@ -382,7 +382,7 @@ describe("a forbidden peers_send says which rule refused it", () => {
     [
       "a scope this session has not joined",
       { to: handle, kind: "update", scope: "other" },
-      /^Not delivered\. Peers is not connected, or that scope is not available to this session\. /u,
+      /^Not delivered\. This session has not joined scope other\. /u,
     ],
   ])("%s", async (_name, args, note) => {
     const fx = await refusedFixture();

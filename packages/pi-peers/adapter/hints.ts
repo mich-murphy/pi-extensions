@@ -54,7 +54,7 @@ export type SendTarget = {
 
 function refusalHint(to: SendTarget): string {
   if (!to.joined) {
-    return failureHint("unavailable");
+    return `This session has not joined scope ${to.scopeId}. Do not retry; tell the user, who can use \`/peers status\` to choose a joined scope.`;
   }
 
   if (to.local) {
