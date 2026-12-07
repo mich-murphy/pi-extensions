@@ -22,7 +22,7 @@ Wire v2 refuses every v1 frame except a local `gateway.restart`. `--request-rest
 
 ## Time budgets
 
-`send` and `deliver` carry `budgetMs` in the frame header, outside the message. Each hop waits the smaller of `budgetMs` and 15 seconds, minus 250 ms. It forwards that wait minus another 250 ms, so the next hop gives up first. A hop that can't forward a positive budget answers `not_admitted` with code `expired`.
+`send` and `deliver` carry `budgetMs` in the frame header, outside the message. Each hop waits the smaller of `budgetMs` and 15 seconds, minus 250 ms. It forwards that wait minus another 250 ms, so the next hop gives up first. A hop that can't forward a positive budget answers `not_admitted` with code `expired`. The gateway drops a forwarded frame if its budget expires in the queue, but budget expiry doesn't cancel a write in progress.
 
 ## Identity
 
@@ -69,7 +69,7 @@ The gateway writes JSON events to stderr, at most one per kind every 30 seconds,
 - Gateways speak plain TCP inside the tailnet. WireGuard encrypts and authenticates the path.
 - Identity and remote permissions come only from the local `tailscaled`, through `tailscale whois --json <ip>`. The socket's local address must be this node's tailnet IP, and the peer must resolve to another node.
 - The tailnet policy grants actions through the app capability `github.com/mich-murphy/cap/pi-peers`. Each entry grants its actions on its scopes only. Unknown actions are ignored, and `"*"` grants nothing.
-- The destination enforces grants. `push` delivers requests, updates, and replies. `reply` admits one reply and up to 8 updates to a message this node sent, within 600 seconds. `discover` shares the roster.
+- The destination enforces grants. `push` delivers requests, updates, and replies. Without `push`, `reply` admits one reply and up to 8 updates to a message this node sent, within 600 seconds. An admitted reply uses the allowance, but a refused reply doesn't. After an `unknown` outcome for a reply, the gateway refuses updates to the original message and allows a retry only with the same `message.id`. `discover` shares the roster.
 - Capabilities are reread every 15 seconds.
 - Whoever controls the tailnet's coordination server or policy file decides identity and permissions.
 - Local `policies` cover sessions on this machine only.

@@ -304,7 +304,6 @@ fn refresh_results_only_change_their_live_link_generation() {
 }
 
 #[tokio::test(start_paused = true)]
-#[should_panic(expected = "reply-only grant blocks the same message after an uncertain forward")]
 async fn reply_retry_can_reach_the_receiver_after_an_uncertain_forward() {
     let mut fixture = Fixture::new();
     let id = fixture.attach(Some(grant("reply")));

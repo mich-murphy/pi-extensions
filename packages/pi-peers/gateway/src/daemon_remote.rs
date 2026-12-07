@@ -17,7 +17,7 @@ use crate::budget::{BufferClass, ConnectionId, ConnectionKind};
 use crate::caps::Verb;
 use crate::config::Permission;
 use crate::remote::Authenticated;
-use crate::replies::{Answer, Full};
+use crate::replies::{Answer, Full, Replies, ReplyOutcome};
 use crate::tailscale::{Failure, Peer};
 use crate::transport::{self, Charge, Event, SourceEpoch};
 
@@ -101,7 +101,7 @@ impl Daemon {
     }
     /// Whether a frame from remote `id` may reach a local session in `scope`: anything under
     /// `push`; under `reply` only a `reply`, or an `update` with `replyTo`, answering a message
-    /// a local session sent that remote on this link. An admitted answer is counted at once.
+    /// a local session sent that remote on this link.
     pub(super) fn remote_admits(&mut self, id: ConnectionId, request: &Value, scope: &str) -> bool {
         if self.remote_allows(id, scope, Verb::Push) {
             return true;
@@ -117,23 +117,34 @@ impl Daemon {
         {
             return false;
         }
-        let Some(message_id) = message["replyTo"]["messageId"].as_str() else {
-            return false;
-        };
-        self.clients
-            .get_mut(&id)
-            .and_then(|client| client.remote.as_mut())
-            .is_some_and(|remote| {
-                remote.replies.answer(
-                    &request["from"],
-                    &request["to"],
-                    scope,
-                    message_id,
-                    answer,
-                    Instant::now(),
-                )
-            })
+        self.reply_table(id)
+            .is_some_and(|replies| replies.authorize_answer(request, scope, answer, Instant::now()))
     }
+
+    fn reply_table(&mut self, id: ConnectionId) -> Option<&mut Replies> {
+        Some(&mut self.clients.get_mut(&id)?.remote.as_mut()?.replies)
+    }
+
+    pub(super) fn reserve_remote_reply(&mut self, id: ConnectionId, request: &Value, rid: &str) {
+        if !self.remote_allows(id, request["scopeId"].as_str().unwrap_or(""), Verb::Push)
+            && let Some(replies) = self.reply_table(id)
+        {
+            replies.reserve_reply(request, rid);
+        }
+    }
+
+    pub(super) fn settle_remote_reply(
+        &mut self,
+        id: ConnectionId,
+        request: &Value,
+        rid: &str,
+        outcome: ReplyOutcome,
+    ) {
+        if let Some(replies) = self.reply_table(id) {
+            replies.settle_reply(request, rid, outcome);
+        }
+    }
+
     /// Records a local `sender`'s message to the remote `id`; whether a new entry was made.
     pub(super) fn record_sent(
         &mut self,

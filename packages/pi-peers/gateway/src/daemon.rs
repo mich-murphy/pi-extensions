@@ -17,6 +17,7 @@ use crate::budget::{BufferClass, ConnectionId, ConnectionKind};
 use crate::config::{Config, Permission};
 use crate::events::Events;
 use crate::link::{Driver, Step};
+use crate::replies::ReplyOutcome;
 
 #[path = "daemon_remote.rs"]
 mod remote_routing;
@@ -439,7 +440,7 @@ impl Daemon {
         class: BufferClass,
         watch_generation: Option<u64>,
     ) -> bool {
-        self.queue_authorized(id, value, class, watch_generation, None)
+        self.queue_authorized(id, value, class, watch_generation, None, None)
     }
 
     fn queue_authorized(
@@ -449,6 +450,7 @@ impl Daemon {
         class: BufferClass,
         watch_generation: Option<u64>,
         source: Option<ForwardPermit>,
+        start_by: Option<Instant>,
     ) -> bool {
         let Some(length) = encoded_length(value).filter(|length| *length <= wire::MAX_BODY) else {
             return false;
@@ -480,6 +482,7 @@ impl Daemon {
                 reservation: charge,
                 watch: watch_generation,
                 source,
+                start_by,
                 finish: value["op"] == "result"
                     && matches!(value["forOp"].as_str(), Some("close" | "gateway.restart"))
                     && value["outcome"]["tag"] == "ok",
@@ -947,6 +950,8 @@ impl Daemon {
             self.reject(origin, &request, "expired", None);
             return;
         };
+        let deadline = Instant::now() + hop.wait;
+        let start_by = deadline - crate::deadline::HOP_RESERVE;
         let mut forwarded = request.clone();
         forwarded["rid"] = Value::from(rid.clone());
         forwarded["budgetMs"] = Value::from(hop.forward_ms);
@@ -967,18 +972,7 @@ impl Daemon {
             drop(reservation);
             return;
         };
-        let sender_peer = if remote_origin {
-            &request["from"]
-        } else {
-            &forwarded["from"]
-        };
-        let mut source = self.forward_permit(origin, sender_peer);
-        let target = &request["to"];
-        if let (Some(source), Some(target)) =
-            (source.as_mut(), self.forward_permit(destination, target))
-        {
-            source.bind_target(target);
-        }
+        let source = self.delivery_permit(origin, destination, &forwarded);
         if let Some(remote) = self
             .clients
             .get(&destination)
@@ -986,7 +980,14 @@ impl Daemon {
         {
             remote.refs.compress(&mut forwarded);
         }
-        if !self.queue_authorized(destination, &forwarded, BufferClass::Data, None, source) {
+        if !self.queue_authorized(
+            destination,
+            &forwarded,
+            BufferClass::Data,
+            None,
+            source,
+            Some(start_by),
+        ) {
             if recorded {
                 self.unrecord_sent(destination, &self.descriptor_peer(origin), &request);
             }
@@ -994,16 +995,32 @@ impl Daemon {
             self.reject(origin, &request, "overloaded", Some("buffers"));
             return;
         }
+        if remote_origin {
+            self.reserve_remote_reply(origin, &request, &rid);
+        }
         self.forwards.insert(
             rid,
             Forward {
                 origin,
                 destination,
                 request,
-                deadline: Instant::now() + hop.wait,
+                deadline,
                 reservation,
             },
         );
+    }
+
+    fn delivery_permit(
+        &self,
+        origin: ConnectionId,
+        destination: ConnectionId,
+        forwarded: &Value,
+    ) -> Option<ForwardPermit> {
+        let mut source = self.forward_permit(origin, &forwarded["from"])?;
+        if let Some(target) = self.forward_permit(destination, &forwarded["to"]) {
+            source.bind_target(target);
+        }
+        Some(source)
     }
 
     fn forward_permit(&self, id: ConnectionId, peer: &Value) -> Option<ForwardPermit> {
@@ -1045,6 +1062,12 @@ impl Daemon {
         let Some(forward) = self.forwards.remove(rid) else {
             return;
         };
+        let reply_outcome = match response["outcome"]["tag"].as_str() {
+            Some("admitted") => ReplyOutcome::Admitted,
+            Some("not_admitted") => ReplyOutcome::Refused,
+            _ => ReplyOutcome::Unknown,
+        };
+        self.settle_remote_reply(forward.origin, &forward.request, rid, reply_outcome);
         self.respond(forward.origin, &forward.request, response["outcome"].take());
         drop(forward.reservation);
     }
@@ -1053,6 +1076,7 @@ impl Daemon {
         let Some(forward) = self.forwards.remove(rid) else {
             return;
         };
+        self.settle_remote_reply(forward.origin, &forward.request, rid, ReplyOutcome::Unknown);
         let outcome =
             json!({"tag":"unknown","messageId":forward.request["message"]["id"],"code":code});
         self.respond(forward.origin, &forward.request, outcome);
@@ -1626,7 +1650,11 @@ mod tests {
             "other scope"
         );
         assert!(daemon.remote_admits(id, &answer("update", original), "team"));
-        assert!(daemon.remote_admits(id, &answer("reply", original), "team"));
+        let reply = answer("reply", original);
+        let rid = reply["rid"].as_str().expect("forward rid");
+        assert!(daemon.remote_admits(id, &reply, "team"));
+        daemon.reserve_remote_reply(id, &reply, rid);
+        daemon.settle_remote_reply(id, &reply, rid, ReplyOutcome::Admitted);
         assert!(
             !daemon.remote_admits(id, &answer("reply", original), "team"),
             "replayed reply"
