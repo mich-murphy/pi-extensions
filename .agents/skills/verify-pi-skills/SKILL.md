@@ -1,6 +1,6 @@
 ---
 name: verify-pi-skills
-description: Verify pi-skills end to end with the checkout's pinned Pi devDependency - menu usability, keyboard changes, persistence, restart, and repository-wide worktree policy through an isolated real terminal UI, plus prompt caching, toggle notes, the read guard, and subagents following the parent through RPC with an offline recorder model. Use after changing toggle UI, discovery, state, prompt-filter, guard, or cache behavior; no provider calls unless live mode is explicitly confirmed.
+description: Verify pi-skills end to end with the checkout's pinned Pi devDependency - menu usability, keyboard changes, persistence, restart, and repository-wide worktree policy through an isolated real terminal UI, plus prompt caching, toggle notes, the read guard, and subagents following the parent through RPC with an offline recorder model. Use after changing toggle UI, discovery, state, prompt-filter, guard, or cache behaviour; no provider calls unless live mode is explicitly confirmed.
 ---
 
 # Verify `pi-skills`
@@ -31,7 +31,7 @@ The helper prints `/tmp/pi-skills-evidence-*` before it drives. It keeps `launch
 
 - Proof needs the user action, the resulting screen, and the file side effect. A final screen, a mocked callback, or helper-written state isn't proof.
 - Require `status: passed`, `serverStopped`, `ownedProcessesStopped`, and `scratchRemoved` all `true`, and `cleanupErrors: []`.
-- Report every feature marked `not executed`. Never infer it from a neighboring journey. `verify.py` always marks `guard` not executed, because it sends no model prompt.
+- Report every feature marked `not executed`. Never infer it from a neighbouring journey. `verify.py` always marks `guard` not executed, because it sends no model prompt.
 - A nonzero exit means an unmet expectation. Never weaken a journey to pass.
 - `--offline` isn't a firewall. This skill doesn't prove strict context isolation or that the shell guard blocks every read.
 

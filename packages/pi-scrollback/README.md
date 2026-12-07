@@ -20,7 +20,7 @@ The setting isn't saved.
 
 ## Limitations
 
-The extension relies on undocumented parts of Pi's screen layout, so a Pi upgrade can break it. If it doesn't recognize the layout, it leaves Pi unchanged and shows no row.
+The extension relies on undocumented parts of Pi's screen layout, so a Pi upgrade can break it. If it doesn't recognise the layout, it leaves Pi unchanged and shows no row.
 
 ## Credit
 

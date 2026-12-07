@@ -12,7 +12,7 @@ Keeps your Mac awake while Pi is working. On other systems, `/coffee` reports th
 
 Sleep prevention is on when a session starts.
 
-## Behavior
+## Behaviour
 
 From the start of agent work until Pi is idle, the extension runs `/usr/bin/caffeinate -i -s -w <pi-pid>`. This blocks idle sleep, and system sleep on AC power. The display still sleeps. `caffeinate` exits when Pi exits, so a crashed Pi can't keep the Mac awake.
 

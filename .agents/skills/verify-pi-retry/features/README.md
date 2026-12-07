@@ -18,4 +18,4 @@ Sources: `packages/pi-retry/README.md`, `retry.ts`, and Pi's extension lifecycle
 | JSON | `json` | Valid JSONL with an `entry_appended` reset entry, one request |
 | Cleanup | Every run | Server stopped, owned PIDs exited, scratch removed |
 
-A pass proves no live provider behavior. Unit tests cover the combinations the journeys skip.
+A pass proves no live provider behaviour. Unit tests cover the combinations the journeys skip.

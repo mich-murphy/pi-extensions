@@ -24,7 +24,7 @@ Run `/skills` in the terminal UI. Pick a category, then toggle a skill or instru
 
 A choice for a file in a Git repository applies to every worktree of that repository. Other files are stored by absolute path.
 
-## Behavior
+## Behaviour
 
 The extension leaves a turned-off resource out of the system prompt. It also blocks `read` calls to it in every session, and `bash` reads of it in subagents. A blocked call names the resource. The model must continue without it. It must not retry through another tool. `/skill:name` keeps that skill readable for the session. Your `@file` attachments and `!` commands aren't checked.
 

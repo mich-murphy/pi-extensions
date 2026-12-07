@@ -46,7 +46,7 @@ To install the [prek](https://prek.j178.dev/) hooks, run `prek install`.
 | `pre-push` | Gateway build, coverage suite, then Fallow health | About 2 minutes |
 | `manual` | `npm run check:rust`, both Hegel suites with a random seed, and every Bombadil suite | 15 minutes or more |
 
-If a fixer changes a file, the hook fails. Stage the result and commit again. Before a change to terminal behavior, the gateway, or a property, run:
+If a fixer changes a file, the hook fails. Stage the result and commit again. Before a change to terminal behaviour, the gateway, or a property, run:
 
 ```sh
 prek run --stage manual --all-files
@@ -73,7 +73,7 @@ To list only the Fallow findings your branch introduces, run `npm run fallow:aud
 - It's the readable example of a contract that a property or large test covers.
 - It's a property test.
 - It's a boundary case that a property's generator doesn't draw.
-- It checks behavior mutants can't reach: a child process, a real terminal, the gateway binary, a type-level contract, or a user-facing error message.
+- It checks behaviour mutants can't reach: a child process, a real terminal, the gateway binary, a type-level contract, or a user-facing error message.
 - Only other candidates share its detections. Remove at most one of those.
 - Its evidence is incomplete: a covering mutant timed out or broke the file, or `kill_matrix_complete` is `false`.
 - Only another package's tests share its detections.
@@ -142,14 +142,14 @@ BOMBADIL_TIME_LIMIT=10m npm run test:bombadil
 
 To check a new property, break the code it guards and confirm that the run fails.
 
-## Verify behavior in real Pi
+## Verify behaviour in real Pi
 
 After you change one of these packages, run its skill:
 
 | Skill | Use after changing |
 | --- | --- |
 | [verify-pi-claude](.agents/skills/verify-pi-claude/SKILL.md) | The Claude provider or the pinned Agent SDK. Needs a Claude subscription. |
-| [verify-pi-retry](.agents/skills/verify-pi-retry/SKILL.md) | Resume or retry behavior |
+| [verify-pi-retry](.agents/skills/verify-pi-retry/SKILL.md) | Resume or retry behaviour |
 | [verify-pi-skills](.agents/skills/verify-pi-skills/SKILL.md) | The toggle menu, saved state, prompt filtering, or the read guard |
 
 ## Dependencies

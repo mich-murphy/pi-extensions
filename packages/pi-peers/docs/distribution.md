@@ -40,7 +40,7 @@ The downloader checks the manifest digest before it reads artifact claims. Then 
 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | glibc 2.39 |
 | `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | glibc 2.39 |
 
-Linux builds run in a digest-pinned Debian bookworm Rust image, so the binary needs only glibc 2.36. Intel macOS, musl, and older macOS have no catalog entry. The macOS binary is ad hoc signed, not notarized. Never bypass Gatekeeper or clear quarantine.
+Linux builds run in a digest-pinned Debian bookworm Rust image, so the binary needs only glibc 2.36. Intel macOS, musl, and older macOS have no catalog entry. The macOS binary is ad hoc signed, not notarised. Never bypass Gatekeeper or clear quarantine.
 
 ## Publish a release
 
@@ -48,7 +48,7 @@ The **Stage gateway release** workflow runs on pull requests that change the gat
 
 1. Review the staging run: source revision, compiler, binary identity, linkage, and baselines.
 2. Check that the consumer jobs pass on every target.
-3. With explicit authorization, create tag `pi-gateway-v<version>` at that revision. Upload the verified manifest and archives without rebuilding. Publish with `--latest=false`.
+3. With explicit authorisation, create tag `pi-gateway-v<version>` at that revision. Upload the verified manifest and archives without rebuilding. Publish with `--latest=false`.
 4. Pin the published manifest SHA-256 and full revision in `onboarding/catalog.ts`, then check a real download.
 
 Until these steps pass, report the native route as unavailable. Don't ship placeholder hashes.

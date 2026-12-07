@@ -27,7 +27,7 @@ Haiku 4.5 with reasoning off, at most three queries, a 180-second deadline, and 
 
 A separate process runs with an empty owned HOME, isolated Pi state, a dummy key, and only basic host variables. The fixture listens on `127.0.0.1`, accepts exactly three Messages requests, and never logs request bodies:
 
-1. A `tool_use` response with invalid `input_json_delta`, not a truncated stream. The real SDK and Claude Code must fail to parse it, skip `PreToolUse`, send the error batch to the production hook, and honor `continue: false`.
+1. A `tool_use` response with invalid `input_json_delta`, not a truncated stream. The real SDK and Claude Code must fail to parse it, skip `PreToolUse`, send the error batch to the production hook, and honour `continue: false`.
 2. A valid corrected call, deferred through `PreToolUse`.
 3. A final text marker after Pi's corrected call runs once.
 

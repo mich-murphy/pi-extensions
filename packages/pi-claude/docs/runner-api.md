@@ -22,4 +22,4 @@ Pi awaits `onPayload` once before `query()`, with a copy of `{ promptBlocks: [{ 
 
 The runner awaits `onProviderStreamEvent` for every SDK object until the first terminal result. Treat the objects as read-only and private.
 
-A callback rejection fails the turn. Cancellation doesn't stop work your callback started, so honor the turn's cancellation signal. `onResponse` is never called.
+A callback rejection fails the turn. Cancellation doesn't stop work your callback started, so honour the turn's cancellation signal. `onResponse` is never called.

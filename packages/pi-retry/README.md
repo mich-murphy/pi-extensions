@@ -23,7 +23,7 @@ Set `piRetry.transient` in `~/.pi/agent/settings.json` or a project's `.pi/setti
 | `maxAttempts` | `8` | Retries before the extension gives up. |
 | `windowMinutes` | `120` | No retry starts later than this after the first failure. |
 
-## Behavior
+## Behaviour
 
 After a failed run, the extension hides the failed attempt from model context and shows a widget. When the wait ends and Pi is idle, it starts a new turn with a marker message.
 

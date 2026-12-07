@@ -42,9 +42,9 @@ Set these environment variables before you start Pi. Each one also reads its old
 | `PI_CACHE_RETENTION` | Pi's variable: `none`, `short` (5 minutes, the default), or `long` (1 hour). |
 
 > [!WARNING]
-> By default, a turn fails when Claude reports it would bill to Extra Usage. Claude Code reports this after it sends the request, so that request can already be billed. The guard stops only later requests. Your organization's Extra Usage setting still decides whether Claude bills or rejects a request.
+> By default, a turn fails when Claude reports it would bill to Extra Usage. Claude Code reports this after it sends the request, so that request can already be billed. The guard stops only later requests. Your organisation's Extra Usage setting still decides whether Claude bills or rejects a request.
 
-## Behavior
+## Behaviour
 
 - The provider removes API key, Bedrock, Vertex, and Foundry variables from Claude Code, so turns never bill outside the subscription.
 - Pi owns the conversation, approvals, and tool execution. Claude Code settings, `CLAUDE.md`, hooks, MCP servers, and built-in tools aren't loaded.
