@@ -8,6 +8,7 @@ import { propertySettings, propertyTimeout } from "../../../test-support/hegel-s
 import { peersClient } from "../../shared/peers-channel.js";
 import type { PeersSend } from "../../shared/peers-channel.js";
 import { registerBridge } from "../adapter/bridge.js";
+import { scopedMessageKey } from "../protocol/identity.js";
 import type { Message } from "../protocol/schema.js";
 import { inboxFixture, wireDelivery } from "./inbox-session-fixture.js";
 
@@ -106,6 +107,21 @@ const outcomes = {
   "unsupported refs": { code: "invalid_input" },
 } as const;
 
+function recordOriginal(session: ReturnType<typeof inboxFixture>["session"], request: PeersSend) {
+  const { replyTo } = request.message;
+
+  if (replyTo !== undefined) {
+    const original = wireDelivery(0, { id: replyTo.messageId });
+    const { sender } = replyTo;
+    session.taken.record({
+      key: scopedMessageKey(sender, original.to, request.scope, replyTo.messageId),
+      from: sender,
+      scopeId: request.scope,
+      message: original.message,
+    });
+  }
+}
+
 async function assertBridge({ kind, request, message }: ReturnType<typeof drawBridge>) {
   const fx = inboxFixture(
     kind === "local with push"
@@ -123,6 +139,7 @@ async function assertBridge({ kind, request, message }: ReturnType<typeof drawBr
   const api = peersClient(bus, { timeoutMs: 1000 });
   try {
     fx.register(kind === "unjoined scope" ? ["team"] : ["team", "other"]);
+    recordOriginal(fx.session, request);
     const got = await api.send(request);
     const expected = outcomes[kind];
     const routed = "tag" in expected;

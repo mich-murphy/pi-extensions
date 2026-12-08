@@ -7,10 +7,12 @@ import {
 } from "../../shared/peers-channel";
 import type { PeersReply } from "../../shared/peers-channel";
 import { refusalText } from "../onboarding/outcome.js";
+import { samePeer } from "../protocol/identity.js";
 import { MAX_AUTHORED_BYTES } from "../protocol/schema.js";
 import { validateFrame } from "../protocol/wire.js";
 import { sessionHandle } from "./handles.js";
 import { failureHint } from "./hints.js";
+import { resolveReply } from "./reply-route.js";
 import { SEND_BUDGET_MS } from "./send.js";
 import type { ToolSession } from "./tools.js";
 import { discovered } from "./tools.js";
@@ -116,6 +118,37 @@ function sentOutcome(outcome: { readonly tag: string; readonly code?: string }) 
   } as const;
 }
 
+function replyProblem(session: ToolSession, request: Send): string | undefined {
+  const {
+    to,
+    scope,
+    message: { replyTo },
+  } = request;
+
+  if (replyTo === undefined) {
+    return undefined;
+  }
+
+  if (!samePeer(to, replyTo.sender)) {
+    return "message.replyTo.sender must match to. Nothing was sent.";
+  }
+
+  const match = resolveReply(
+    session.taken,
+    to,
+    { kind: "message", messageId: replyTo.messageId },
+    scope,
+  );
+
+  if (!("reason" in match)) {
+    return undefined;
+  }
+
+  return match.expectedScope === undefined
+    ? match.reason
+    : `message.replyTo uses the scope of the message it answers; set scope to ${match.expectedScope}.`;
+}
+
 async function send(session: ToolSession, request: Send): Promise<PeersReply> {
   const { id, message } = request;
   const invalid = messageProblem(message);
@@ -132,6 +165,12 @@ async function send(session: ToolSession, request: Send): Promise<PeersReply> {
 
   if (frame === undefined) {
     return failure(id, "invalid_input", BROKEN);
+  }
+
+  const invalidReply = replyProblem(session, request);
+
+  if (invalidReply !== undefined) {
+    return failure(id, "invalid_input", invalidReply);
   }
 
   const outcome = await session.send(frame.to, frame.scopeId, frame.message);

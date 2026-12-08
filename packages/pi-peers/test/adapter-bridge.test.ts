@@ -7,6 +7,7 @@ import type { ToolSession } from "../adapter/tools.js";
 import type { Reply } from "../adapter/transport.js";
 import { RefusalError } from "../onboarding/refusal.js";
 import type { Message, PeerRef } from "../protocol/schema.js";
+import { inboxFixture, wireDelivery } from "./inbox-session-fixture.js";
 import { beta, discoverReply, self, toolSession } from "./tool-session-fixture.js";
 
 const gamma: PeerRef = { machineId: "gamma", sessionId: "other", runtimeNonce: "c".repeat(32) };
@@ -85,6 +86,44 @@ describe("peers extension bridge", () => {
       },
     ]);
     expect(result).toHaveProperty("messageId", fx.sent[0]?.message.id);
+  });
+  test("a bridge reply requires the taken sender and scope", async () => {
+    const fx = inboxFixture();
+    const bus = createEventBus();
+    registerBridge(bus, () => fx.session);
+    const client = peersClient(bus, { timeoutMs: 1000 });
+    try {
+      fx.register();
+      const original = { ...wireDelivery(1), scopeId: "other" };
+      expect(fx.deliver(original).tag).toBe("admitted");
+      expect(fx.session.take(1).messages).toHaveLength(1);
+      const replyTo = { sender: original.from, messageId: original.message.id };
+      const request = {
+        to: original.from,
+        scope: original.scopeId,
+        message: { kind: "update", content: "answer", replyTo },
+      } as const;
+      await expect(client.send({ ...request, scope: "team" })).resolves.toMatchObject({
+        ok: false,
+        code: "invalid_input",
+        note: "message.replyTo uses the scope of the message it answers; set scope to other.",
+      });
+      await expect(client.send({ ...request, to: beta })).resolves.toMatchObject({
+        ok: false,
+        code: "invalid_input",
+        note: "message.replyTo.sender must match to. Nothing was sent.",
+      });
+      expect(fx.sends).toHaveLength(0);
+      await expect(client.send(request)).resolves.toMatchObject({
+        ok: true,
+        outcome: { tag: "admitted" },
+      });
+      expect(
+        fx.sends.map(({ to, scopeId, message }) => ({ to, scopeId, replyTo: message.replyTo })),
+      ).toStrictEqual([{ to: original.from, scopeId: original.scopeId, replyTo }]);
+    } finally {
+      fx.session.close();
+    }
   });
   test("a caller messageId is kept so a retry after unknown reuses the same id", async () => {
     const fx = fixture({ outcome: "unknown" });

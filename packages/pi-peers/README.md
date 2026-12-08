@@ -117,7 +117,7 @@ if (target !== undefined) {
 }
 ```
 
-A send passes the same checks as `peers_send` and resolves `{ ok: true, messageId, outcome }` or `{ ok: false, code, note }`. If the outcome is `unknown`, retry with the same `messageId`, `to`, `scope`, and `message`. Changed content with the same ID fails with `id_conflict`.
+A send checks the message and route as `peers_send` does and resolves `{ ok: true, messageId, outcome }` or `{ ok: false, code, note }`. A message with `message.replyTo` requires the original message in the taken index and a matching sender and `scope`. If the outcome is `unknown`, retry with the same `messageId`, `to`, `scope`, and `message`. Changed content with the same ID fails with `id_conflict`.
 
 ## Commands
 

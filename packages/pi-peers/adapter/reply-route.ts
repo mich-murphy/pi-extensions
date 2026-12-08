@@ -3,7 +3,7 @@ import type { PeerRef } from "../protocol/schema.js";
 import type { MessageReference } from "./aliases.js";
 import type { Taken, TakenIndex } from "./handles.js";
 
-export type ReplyRefusal = { reason: string };
+export type ReplyRefusal = { reason: string; expectedScope?: string };
 
 const notTaken = { reason: "replyTo does not match a message you took; check its id." };
 const collision = {
@@ -69,6 +69,7 @@ export function resolveReply(
   if (requestedScope !== undefined && requestedScope !== original.scopeId) {
     return {
       reason: "replyTo uses the scope of the message it answers; omit scope.",
+      expectedScope: original.scopeId,
     };
   }
 
