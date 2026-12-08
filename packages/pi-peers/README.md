@@ -99,7 +99,7 @@ To try it, start two sessions on one machine and ask the model to call `peers_li
 - Codemode scripts can call only `peers_list`. Call `peers_send` and `peers_take` directly, because a failed script can't tell whether to resend, and would lose taken messages.
 - `format` is `text`, `markdown`, `git-diff`, or `git-format-patch`. Nothing is applied.
 - A handle such as `s-4f2a` names one session and is local to your session. A second runtime of a session shows as `s-4f2a/2`. A `restarted` mark means the old runtime's unread inbox is gone.
-- `replyTo` takes the ID of a message you took. Message IDs show as short aliases such as `m-3f2a`. The reply uses the original message's scope, and `peers_send` refuses a different `scope`. If a raw ID matches more than one taken message, `peers_send` refuses it, so use the alias from `peers_take`.
+- `replyTo` takes the ID of a message you took. Message IDs show as short aliases such as `m-3f2a`. A message with `replyTo` uses the original message's scope, and `peers_send` refuses a different `scope`. If taken messages share a raw ID, use the alias from `peers_take` or specify the original sender's handle and scope.
 - Labels are unverified claims. To tell where a session runs, use the machine, which the gateway verifies.
 
 ### Use from other extensions
@@ -117,7 +117,7 @@ if (target !== undefined) {
 }
 ```
 
-A send passes the same checks as `peers_send` and resolves `{ ok: true, messageId, outcome }` or `{ ok: false, code, note }`. If the outcome is `unknown`, retry with the same `messageId`, `to`, `scope`, and `message`. Changed content with the same ID fails with `id_conflict`.
+A send checks the message and route as `peers_send` does and resolves `{ ok: true, messageId, outcome }` or `{ ok: false, code, note }`. A new message with `message.replyTo` requires the original message in the taken index and a matching sender and `scope`. If the outcome is `unknown`, retry within 8 minutes with the same `messageId`, `to`, `scope`, and `message`, even if the original has left the taken index. Changed content with the same ID fails with `id_conflict`.
 
 ## Commands
 

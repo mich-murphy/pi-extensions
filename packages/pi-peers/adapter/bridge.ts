@@ -7,10 +7,14 @@ import {
 } from "../../shared/peers-channel";
 import type { PeersReply } from "../../shared/peers-channel";
 import { refusalText } from "../onboarding/outcome.js";
+import { samePeer } from "../protocol/identity.js";
 import { MAX_AUTHORED_BYTES } from "../protocol/schema.js";
+import type { Frame } from "../protocol/schema.js";
 import { validateFrame } from "../protocol/wire.js";
 import { sessionHandle } from "./handles.js";
 import { failureHint } from "./hints.js";
+import { resolveReply } from "./reply-route.js";
+import type { ReplyRefusal } from "./reply-route.js";
 import { SEND_BUDGET_MS } from "./send.js";
 import type { ToolSession } from "./tools.js";
 import { discovered } from "./tools.js";
@@ -22,7 +26,7 @@ const NOT_RUNNING =
   "Peers is not set up or not running in this session. Ask the user to run `/peers status`.";
 
 const BROKEN =
-  "The message breaks a peers protocol rule, such as a malformed replyTo. Nothing was sent.";
+  "The message breaks a peers protocol rule, such as a malformed message.replyTo. Nothing was sent.";
 
 const decodeRequest = Schema.decodeUnknownResult(PeersRequest, { onExcessProperty: "error" });
 
@@ -116,6 +120,51 @@ function sentOutcome(outcome: { readonly tag: string; readonly code?: string }) 
   } as const;
 }
 
+function replyProblem(
+  session: ToolSession,
+  frame: Extract<Frame, { op: "send" }>,
+): string | undefined {
+  const {
+    to,
+    scopeId,
+    message: { replyTo },
+  } = frame;
+
+  if (replyTo === undefined || session.unsure.isExactRetry(frame)) {
+    return undefined;
+  }
+
+  if (!samePeer(to, replyTo.sender)) {
+    return "message.replyTo.sender must match to. Nothing was sent.";
+  }
+
+  const match = resolveReply(
+    session.taken,
+    to,
+    { kind: "message", messageId: replyTo.messageId },
+    scopeId,
+  );
+
+  return "kind" in match ? replyRefusalText(match) : undefined;
+}
+
+const replyRefusals: Record<Exclude<ReplyRefusal["kind"], "scope">, string> = {
+  not_taken:
+    "message.replyTo.messageId does not match a message this session took; check the ID. Nothing was sent.",
+  collision:
+    "message.replyTo.messageId matches multiple taken messages; use the original message's scope in scope and its sender in to. Nothing was sent.",
+  wrong_peer:
+    "message.replyTo.messageId names a message from a different session; use the original sender in both to and message.replyTo.sender. Nothing was sent.",
+  restarted:
+    "The session that sent the message in message.replyTo has restarted. To reach its replacement, send a new update without message.replyTo. Nothing was sent.",
+};
+
+function replyRefusalText(refusal: ReplyRefusal): string {
+  return refusal.kind === "scope"
+    ? `message.replyTo uses the scope of the message it answers; set scope to ${refusal.expectedScope}.`
+    : replyRefusals[refusal.kind];
+}
+
 async function send(session: ToolSession, request: Send): Promise<PeersReply> {
   const { id, message } = request;
   const invalid = messageProblem(message);
@@ -132,6 +181,12 @@ async function send(session: ToolSession, request: Send): Promise<PeersReply> {
 
   if (frame === undefined) {
     return failure(id, "invalid_input", BROKEN);
+  }
+
+  const invalidReply = replyProblem(session, frame);
+
+  if (invalidReply !== undefined) {
+    return failure(id, "invalid_input", invalidReply);
   }
 
   const outcome = await session.send(frame.to, frame.scopeId, frame.message);

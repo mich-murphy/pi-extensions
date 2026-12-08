@@ -5,18 +5,18 @@ describe("MessageAliases", () => {
   test("an alias is a stable 4-hex prefix that resolves back to the id", () => {
     const aliases = new MessageAliases();
     const id = "3f2a".padEnd(32, "0");
-    expect(aliases.alias(id)).toBe("m-3f2a");
-    expect(aliases.alias(id)).toBe("m-3f2a");
-    expect(aliases.resolve("m-3f2a")).toBe(id);
+    expect(aliases.aliasMessage(id)).toBe("m-3f2a");
+    expect(aliases.aliasMessage(id)).toBe("m-3f2a");
+    expect(aliases.resolve("m-3f2a")).toStrictEqual({ kind: "message", messageId: id });
   });
   test("a colliding prefix grows, and both ids keep resolving", () => {
     const aliases = new MessageAliases();
     const first = "abcd".padEnd(32, "1");
     const second = "abcd".padEnd(32, "2");
-    expect(aliases.alias(first)).toBe("m-abcd");
-    expect(aliases.alias(second)).toBe("m-abcd22");
-    expect(aliases.resolve("m-abcd")).toBe(first);
-    expect(aliases.resolve("m-abcd22")).toBe(second);
+    expect(aliases.aliasMessage(first)).toBe("m-abcd");
+    expect(aliases.aliasMessage(second)).toBe("m-abcd22");
+    expect(aliases.resolve("m-abcd")).toStrictEqual({ kind: "message", messageId: first });
+    expect(aliases.resolve("m-abcd22")).toStrictEqual({ kind: "message", messageId: second });
   });
   test("one wire id has distinct aliases for scoped keys even after exhausting its prefixes", () => {
     const aliases = new MessageAliases(1);
@@ -24,21 +24,21 @@ describe("MessageAliases", () => {
     const issued = new Set<string>();
     for (let scope = 0; scope < 17; scope++) {
       const key = `${id}/scope-${scope}`;
-      const alias = aliases.alias(id, key);
+      const alias = aliases.aliasTaken(id, key);
       expect(issued.has(alias)).toBe(false);
       issued.add(alias);
-      expect(aliases.resolve(alias)).toBe(key);
+      expect(aliases.resolve(alias)).toStrictEqual({ kind: "taken", key });
     }
-    expect(aliases.resolve(id)).toBe(id);
+    expect(aliases.resolve(id)).toStrictEqual({ kind: "message", messageId: id });
   });
   test("an evicted alias is retired: never reassigned to another id", () => {
     const aliases = new MessageAliases(1);
     const old = "1234".padEnd(32, "a");
     const next = "1234".padEnd(32, "b");
-    expect(aliases.alias(old)).toBe("m-1234");
-    aliases.alias("9".repeat(32));
+    expect(aliases.aliasMessage(old)).toBe("m-1234");
+    aliases.aliasMessage("9".repeat(32));
     expect(aliases.resolve("m-1234")).toBeUndefined();
-    expect(aliases.alias(next)).toBe("m-1234bb");
+    expect(aliases.aliasMessage(next)).toBe("m-1234bb");
     expect(aliases.resolve("m-1234")).toBeUndefined();
   });
 });

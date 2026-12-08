@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { samePeer } from "../protocol/identity.js";
 import type { PeerRef } from "../protocol/schema.js";
+import type { Delivery } from "../state/types.js";
 
 function digest(machineId: string, sessionId: string): string {
   return createHash("sha256").update(`${machineId}\n${sessionId}`, "utf8").digest("hex");
@@ -121,37 +122,40 @@ export class Handles {
 
 export type Taken = Bound & { readonly messageId: string };
 
+function remember<V>(entries: Map<string, V>, key: string, value: V, limit: number): void {
+  entries.delete(key);
+  entries.set(key, value);
+  const oldest = entries.keys().next();
+
+  if (entries.size > limit && oldest.done !== true) {
+    entries.delete(oldest.value);
+  }
+}
+
 export class TakenIndex {
   private readonly entries = new Map<string, Taken>();
+  private readonly history = new Map<string, { key: string; ambiguous: boolean }>();
   constructor(private readonly limit = 256) {}
-  record(key: string, entry: Taken): void {
-    this.entries.delete(key);
-    this.entries.set(key, entry);
-    const oldest = this.entries.keys().next();
+  record({
+    key,
+    from,
+    scopeId,
+    message,
+  }: Pick<Delivery, "key" | "from" | "scopeId" | "message">): void {
+    const messageId = message.id;
+    const prior = this.history.get(messageId);
+    const ambiguous = prior !== undefined && (prior.ambiguous || prior.key !== key);
 
-    if (this.entries.size > this.limit && oldest.done !== true) {
-      this.entries.delete(oldest.value);
-    }
+    remember(this.history, messageId, { key, ambiguous }, this.limit);
+    remember(this.entries, key, { peer: from, scopeId, messageId }, this.limit);
   }
-  find(reference: string): Taken | "ambiguous" | undefined {
-    const scoped = this.entries.get(reference);
-
-    if (scoped !== undefined) {
-      return scoped;
-    }
-
-    let match: Taken | undefined;
-
-    for (const entry of this.entries.values()) {
-      if (entry.messageId === reference) {
-        if (match !== undefined) {
-          return "ambiguous";
-        }
-
-        match = entry;
-      }
-    }
-
-    return match;
+  byKey(key: string): Taken | undefined {
+    return this.entries.get(key);
+  }
+  byMessageId(messageId: string) {
+    return {
+      entries: [...this.entries.values()].filter((entry) => entry.messageId === messageId),
+      ambiguous: this.history.get(messageId)?.ambiguous ?? false,
+    };
   }
 }
