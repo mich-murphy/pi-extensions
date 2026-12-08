@@ -19,6 +19,8 @@ import type { Bound } from "./handles.js";
 import { failureHint, sendHint } from "./hints.js";
 import type { SendTarget } from "./hints.js";
 import { toolPresentation } from "./presentation.js";
+import { resolveReply } from "./reply-route.js";
+import type { ReplyRefusal } from "./reply-route.js";
 import { SEND_BUDGET_MS } from "./send.js";
 import type { AdapterSession, TakenMessages, Waited } from "./session.js";
 import { ConnectionFailureError, freshId } from "./transport.js";
@@ -374,9 +376,7 @@ const SCOPE = /^[A-Za-z0-9_-]{1,64}$/u;
 
 type Route = { to: Bound; scopeId: string; replyTo?: Message["replyTo"] };
 
-type InvalidRoute = { reason: string };
-
-function route(session: ToolSession, args: SendArguments): Route | InvalidRoute {
+function route(session: ToolSession, args: SendArguments): Route | ReplyRefusal {
   const to = session.handles.resolve(args.to);
 
   if (to === undefined) {
@@ -392,32 +392,17 @@ function replyRoute(
   session: ToolSession,
   to: Bound,
   replyTo: string,
-  scopeId: string | undefined,
-): Route | InvalidRoute {
-  const reference = session.aliases.resolve(replyTo);
-  const original = reference === undefined ? undefined : session.taken.find(reference);
+  requestedScope: string | undefined,
+): Route | ReplyRefusal {
+  const original = resolveReply(
+    session.taken,
+    to.peer,
+    session.aliases.resolve(replyTo),
+    requestedScope,
+  );
 
-  if (original === "ambiguous") {
-    return {
-      reason: "replyTo matches multiple taken messages; use the alias shown by peers_take.",
-    };
-  }
-
-  if (original === undefined) {
-    return { reason: "replyTo does not match a message you took; check its id." };
-  }
-
-  if (!samePeer(original.peer, to.peer)) {
-    const reason =
-      original.peer.machineId === to.peer.machineId && original.peer.sessionId === to.peer.sessionId
-        ? "The session that sent that message has restarted, so a reply cannot reach it. Send it a new update instead."
-        : "replyTo is a message from a different session; set to to the handle it came from.";
-
-    return { reason };
-  }
-
-  if (scopeId !== undefined && scopeId !== original.scopeId) {
-    return { reason: "A response must use the scope of the message it answers." };
+  if ("reason" in original) {
+    return original;
   }
 
   return {
@@ -529,7 +514,7 @@ function sent(
   outcome: Sent,
 ): Shown {
   const note = sendHint(outcome, to.target);
-  const id = session.aliases.alias(messageId);
+  const id = session.aliases.aliasMessage(messageId);
 
   return { value: { to: to.handle, id, messageId, outcome, note }, text: `${note}\nid ${id}` };
 }
@@ -540,8 +525,9 @@ async function resend(
   reference: string,
   signal?: AbortSignal,
 ): Promise<Shown> {
-  const messageId = session.aliases.resolve(reference);
-  const found = messageId === undefined ? undefined : session.unsure.lookup(messageId);
+  const resolved = session.aliases.resolve(reference);
+  const found =
+    resolved?.kind === "message" ? session.unsure.lookup(resolved.messageId) : undefined;
 
   if (found === undefined) {
     return problem(
@@ -587,7 +573,7 @@ function takenEntry(session: ToolSession, delivery: TakenDelivery) {
     from: session.handles.sender(delivery.from, delivery.scopeId),
     sender: delivery.from,
     scopeId: delivery.scopeId,
-    id: session.aliases.alias(message.id, delivery.key),
+    id: session.aliases.aliasTaken(message.id, delivery.key),
     messageId: message.id,
     kind: message.kind,
     format: message.format,
@@ -598,7 +584,7 @@ function takenEntry(session: ToolSession, delivery: TakenDelivery) {
     received;
 
   if (message.replyTo !== undefined) {
-    entry.replyTo = session.aliases.alias(message.replyTo.messageId);
+    entry.replyTo = session.aliases.aliasMessage(message.replyTo.messageId);
   }
 
   if (message.status !== undefined) {

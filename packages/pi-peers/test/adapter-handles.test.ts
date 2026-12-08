@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
 import { Handles, sessionHandle, TakenIndex } from "../adapter/handles.js";
 import { composeLabel, connectLabel, parentSessionId, readBranch } from "../adapter/label.js";
+import { scopedMessageKey } from "../protocol/identity.js";
+import { wireDelivery } from "./inbox-session-fixture.js";
 
 const run = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
@@ -29,6 +31,20 @@ function colliding(): [string, string] {
 
     seen.set(handle, sessionId);
   }
+}
+
+function delivery(id: number, scopeId = "team") {
+  const wire = wireDelivery(id);
+  return { ...wire, scopeId, key: scopedMessageKey(wire.from, wire.to, scopeId, wire.message.id) };
+}
+
+function expectIndexed(
+  index: TakenIndex,
+  { key, scopeId, from, message }: ReturnType<typeof delivery>,
+) {
+  const entry = { peer: from, scopeId, messageId: message.id };
+  expect(index.byKey(key)).toStrictEqual(entry);
+  expect(index.byMessageId(message.id)).toStrictEqual({ entries: [entry], ambiguous: false });
 }
 
 describe("session handles", () => {
@@ -95,15 +111,40 @@ describe("session handles", () => {
   });
   test("the taken index keeps the most recent entries only", () => {
     const index = new TakenIndex(2);
-    const first = { peer: runtime("a"), scopeId: "team", messageId: "a" };
-    const last = { peer: runtime("c"), scopeId: "team", messageId: "c" };
-    index.record("a/team", first);
-    index.record("b/team", { peer: runtime("b"), scopeId: "team", messageId: "b" });
-    index.record("a/team", first);
-    index.record("c/team", last);
-    expect(index.find("b")).toBeUndefined();
-    expect(index.find("a")).toStrictEqual(first);
-    expect(index.find("c")).toStrictEqual(last);
+    const first = delivery(1);
+    const middle = delivery(2);
+    const last = delivery(3);
+    index.record(first);
+    index.record(middle);
+    index.record(first);
+    index.record(last);
+    expect(index.byKey(middle.key)).toBeUndefined();
+    expect(index.byMessageId(middle.message.id)).toStrictEqual({ entries: [], ambiguous: false });
+    expectIndexed(index, first);
+    expectIndexed(index, last);
+  });
+  test("a take under a different key detects a collision with a recently evicted entry", () => {
+    const index = new TakenIndex(2);
+    const first = delivery(1);
+    index.record(first);
+    index.record(delivery(2));
+    index.record(delivery(2, "other"));
+    expect(index.byKey(first.key)).toBeUndefined();
+    index.record(delivery(1, "other"));
+    expect(index.byMessageId(first.message.id)).toMatchObject({ ambiguous: true });
+  });
+  test("raw ID ambiguity ages out only after the history fills with other IDs", () => {
+    const index = new TakenIndex(2);
+    const first = delivery(1);
+    const second = delivery(1, "other");
+    index.record(first);
+    index.record(second);
+    index.record(delivery(2));
+    expect(index.byMessageId(first.message.id)).toMatchObject({ ambiguous: true });
+    index.record(delivery(3));
+    expect(index.byMessageId(first.message.id)).toStrictEqual({ entries: [], ambiguous: false });
+    index.record(first);
+    expectIndexed(index, first);
   });
 });
 

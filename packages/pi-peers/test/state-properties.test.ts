@@ -573,46 +573,6 @@ function fanoutTrace(tc: TestCase, hit: (label: (typeof fanoutLabels)[number]) =
   hit("expired capacity");
 }
 
-async function assertScopedReplies(index: number, scopeId: string): Promise<void> {
-  const fixture = inboxFixture();
-  const other = scopeId === "team" ? "other" : "team";
-  const delivery = wireDelivery(index);
-
-  try {
-    fixture.register();
-    assert.equal(fixture.deliver({ ...delivery, scopeId }).tag, "admitted");
-    assert.equal(fixture.deliver({ ...delivery, scopeId: other }).tag, "admitted");
-    const {
-      details: { value },
-    } = await fixture.tool.run("peers_take", { limit: 2 });
-    assert.ok("messages" in value);
-    const [first, second] = value.messages;
-    assert.ok(first && second);
-    assert.notEqual(first.id, second.id);
-    const args = { to: first.from, kind: "reply", content: "answer" };
-    const raw = await fixture.tool.run("peers_send", { ...args, replyTo: first.messageId });
-    const wrong = await fixture.tool.run("peers_send", {
-      ...args,
-      replyTo: first.id,
-      scope: other,
-    });
-    assert.equal(raw.isError, true);
-    assert.equal(wrong.isError, true);
-    assert.equal(fixture.sends.length, 0);
-    await fixture.tool.run("peers_send", { ...args, replyTo: first.id });
-    await fixture.tool.run("peers_send", { ...args, replyTo: second.id, scope: other });
-    assert.deepStrictEqual(
-      fixture.sends.map((send) => [send.scopeId, send.message.replyTo]),
-      [
-        [scopeId, { sender: delivery.from, messageId: delivery.message.id }],
-        [other, { sender: delivery.from, messageId: delivery.message.id }],
-      ],
-    );
-  } finally {
-    fixture.session.close();
-  }
-}
-
 describe("scoped admission and request relations", () => {
   test("only an exact scoped identity reuses the first immutable payload and receipt", async () =>
     reachRun(propertySettings(), scopedLabels, scopedTrace));
@@ -622,16 +582,6 @@ describe("scoped admission and request relations", () => {
 
   test("request fanout counts distinct requesters per scoped work and commits only accepted offers", async () =>
     reachRun(propertySettings(), fanoutLabels, fanoutTrace));
-
-  test("scoped taken aliases route both replies and reject ambiguous wire ids or mismatched scopes", async () => {
-    await new Hegel(async (tc) => {
-      const index = tc.draw(integers({ minValue: 0, maxValue: 99_999 }), "message id");
-      const scopeId = tc.draw(sampledFrom(scopes), "first delivery scope");
-      await assertScopedReplies(index, scopeId);
-    })
-      .settings(propertySettings())
-      .run();
-  });
 
   test("reply to a taken message never silently routes to a later message's scope", async () => {
     const fixture = inboxFixture();
@@ -656,10 +606,8 @@ describe("scoped admission and request relations", () => {
         content: "answer to the first message",
       });
       assert.deepStrictEqual(
-        fixture.sends
-          .filter(({ scopeId }) => scopeId !== original.scopeId)
-          .map(({ scopeId }) => scopeId),
-        [],
+        fixture.sends.map(({ scopeId }) => scopeId),
+        [original.scopeId],
       );
     } finally {
       fixture.session.close();

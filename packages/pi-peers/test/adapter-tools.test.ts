@@ -92,8 +92,9 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
       const messages = inbox.splice(0).map((delivery) => {
         const { from, to, scopeId, message } = delivery;
         const key = scopedMessageKey(from, to, scopeId, message.id);
-        taken.record(key, { peer: from, scopeId, messageId: message.id });
-        return { ...delivery, key };
+        const takenDelivery = { ...delivery, key };
+        taken.record(takenDelivery);
+        return takenDelivery;
       });
 
       return { messages };
