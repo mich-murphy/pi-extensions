@@ -8,7 +8,7 @@ import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { CaffeinateProcessError, registerCoffee } from "../coffee-lifecycle";
 import type { CaffeinateNotice } from "../coffee-lifecycle";
-import { fakePi } from "./fake-pi";
+import { fakeClock, fakePi } from "./fake-pi";
 
 const ACTIONS = [
   "start",
@@ -52,14 +52,22 @@ class Child {
   }
 }
 
-type Model = { heldChildIndex: number | undefined; budget: number; spawns: number; notes: number };
+type Model = {
+  heldChildIndex: number | undefined;
+  closed: boolean;
+  budget: number;
+  spawns: number;
+  notes: number;
+};
 
 function setup(hasUI = true) {
   const pi = fakePi(hasUI);
+  const clock = fakeClock();
   const children: Array<Child> = [];
   registerCoffee(pi.pi, {
     platform: "darwin",
     processIdCaffeinateExitsWith: 1,
+    every: clock.every,
     spawnCaffeinate: () => {
       const child = new Child();
       children.push(child);
@@ -68,7 +76,7 @@ function setup(hasUI = true) {
     },
   });
 
-  return { pi, children };
+  return { pi, children, clock };
 }
 
 function spawn(model: Model, budget: number): void {
@@ -82,13 +90,14 @@ function stepModel(model: Model, action: Action): void {
     startModel(model);
   } else if (action === "settleIdle" || action === "shutdown") {
     model.heldChildIndex = undefined;
+    model.closed ||= action === "shutdown";
   } else if (action === "exitCurrent" || action === "failCurrent") {
     exitModel(model, action);
   }
 }
 
 function startModel(model: Model): void {
-  if (model.heldChildIndex === undefined) {
+  if (!model.closed && model.heldChildIndex === undefined) {
     spawn(model, 1);
   }
 }
@@ -121,7 +130,10 @@ function apply(
   { current, late }: ReturnType<typeof targets>,
 ): void {
   const run: Record<Action, () => void> = {
-    start: () => void pi.emit("agent_start"),
+    start: () => {
+      pi.setIdle(false);
+      void pi.emit("agent_start");
+    },
     settleIdle: () => {
       pi.setIdle(true);
       void pi.emit("agent_settled");
@@ -142,7 +154,7 @@ function apply(
 
 function assertLifecycle(actions: ReadonlyArray<{ action: Action; pick: number }>): void {
   const env = setup();
-  const model: Model = { heldChildIndex: undefined, budget: 0, spawns: 0, notes: 0 };
+  const model: Model = { heldChildIndex: undefined, closed: false, budget: 0, spawns: 0, notes: 0 };
 
   for (const { action, pick } of actions) {
     const before = model.notes;
@@ -154,6 +166,7 @@ function assertLifecycle(actions: ReadonlyArray<{ action: Action; pick: number }
     assert.ok(model.notes >= before);
     const live = env.children.filter((child) => child.live);
     assert.ok(live.length <= 1, "at most one live child");
+    assert.equal(env.clock.active.size, live.length, "only a live hold has an idle check");
 
     const heldChild =
       model.heldChildIndex === undefined ? undefined : env.children[model.heldChildIndex];
@@ -192,9 +205,11 @@ describe("coffee lifecycle properties", () => {
 
 const CONTROL_ACTIONS = [
   "start",
+  "compact",
   "idle",
   "busy",
   "settle",
+  "tick",
   "off",
   "on",
   "toggle",
@@ -246,18 +261,27 @@ function lateControlExit(model: ControlModel, children: Array<Child>): void {
   }
 }
 
+async function beginWork(
+  model: ControlModel,
+  pi: ReturnType<typeof fakePi>,
+  event: "agent_start" | "session_before_compact",
+): Promise<void> {
+  model.idle = false;
+  pi.setIdle(false);
+  if (model.enabled) {
+    acquireControl(model);
+  }
+  await pi.emit(event);
+}
+
 async function controlStep(
   model: ControlModel,
-  { pi, children }: ReturnType<typeof setup>,
+  { pi, children, clock }: ReturnType<typeof setup>,
   action: ControlAction,
 ): Promise<void> {
   const actions: Record<ControlAction, () => void | Promise<void>> = {
-    start: async () => {
-      if (model.enabled) {
-        acquireControl(model);
-      }
-      await pi.emit("agent_start");
-    },
+    start: async () => beginWork(model, pi, "agent_start"),
+    compact: async () => beginWork(model, pi, "session_before_compact"),
     idle: () => {
       model.idle = true;
       pi.setIdle(true);
@@ -271,6 +295,12 @@ async function controlStep(
         releaseControl(model, "settled");
       }
       await pi.emit("agent_settled");
+    },
+    tick: () => {
+      if (model.idle) {
+        releaseControl(model, "settled");
+      }
+      clock.tick();
     },
     on: async () => commandControl(model, pi, "on"),
     off: async () => commandControl(model, pi, "off"),
@@ -289,6 +319,11 @@ const CONTROL_REACH = [
   "on-idle",
   "off-idle-before-settle",
   "other-runtime-still-held",
+  "compact-acquires",
+  "compact-reuses-hold",
+  "compact-disabled",
+  "idle-tick-releases",
+  "busy-tick-keeps-hold",
 ] as const;
 type ControlLabel = (typeof CONTROL_REACH)[number];
 
@@ -299,11 +334,25 @@ function markControl(
   hit: (label: ControlLabel) => void,
 ): void {
   markCommand(model, other, action, hit);
+  markWork(model, action, hit);
   if (action === "start" && !model.enabled) {
     hit("off-at-start");
   }
   if (action === "lateExit" && model.children.includes("off")) {
     hit("off-held-then-late-exit");
+  }
+}
+
+function markWork(model: ControlModel, action: ControlAction, hit: Hit<ControlLabel>): void {
+  if (action === "compact") {
+    if (model.enabled) {
+      hit(model.held === undefined ? "compact-acquires" : "compact-reuses-hold");
+    } else {
+      hit("compact-disabled");
+    }
+  }
+  if (action === "tick" && model.held !== undefined) {
+    hit(model.idle ? "idle-tick-releases" : "busy-tick-keeps-hold");
   }
 }
 
@@ -341,6 +390,7 @@ function assertControl(model: ControlModel, env: ReturnType<typeof setup>): void
     env.children.flatMap((child, index) => (child.live ? [index] : [])),
     model.held === undefined ? [] : [model.held],
   );
+  assert.equal(env.clock.active.size, Number(model.held !== undefined));
   assert.ok(env.pi.notifications.every(({ level }) => level === "info"));
 }
 

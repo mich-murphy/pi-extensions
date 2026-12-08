@@ -11,5 +11,11 @@ export default function coffee(pi: CoffeeRegistration): void {
     platform: process.platform,
     processIdCaffeinateExitsWith: process.pid,
     spawnCaffeinate: caffeinateSpawner(CAFFEINATE_PATH, KILL_GRACE_MS),
+    every: (intervalMs, tick) => {
+      const timer = setInterval(tick, intervalMs).unref();
+      return () => {
+        clearInterval(timer);
+      };
+    },
   });
 }
