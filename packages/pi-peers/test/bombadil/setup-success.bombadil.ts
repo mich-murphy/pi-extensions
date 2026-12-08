@@ -15,6 +15,7 @@ import {
   towardApply,
   ui,
   UP,
+  withRootAndBack,
 } from "./setup-keys.ts";
 import type { Screen } from "./setup-keys.ts";
 
@@ -136,13 +137,15 @@ const afterSuccess = actions((): Array<ActionTemplate> => {
   return [successMenuKey(ui.current, statusBeforeReset)];
 });
 
-export const successKeys = weighted([
-  [6, commands({ bare: 3, setup: 3, status: 2, reset: 1, doctor: 1 })],
-  [30, menuKeys(4)],
-  [25, towardApply.when(() => facts()?.succeeded !== true)],
-  [25, afterSuccess],
-  [1, resize],
-]);
+export const successKeys = withRootAndBack(
+  weighted([
+    [6, commands({ bare: 3, setup: 3, status: 2, reset: 1, doctor: 1 })],
+    [30, menuKeys(4)],
+    [25, towardApply.when(() => facts()?.succeeded !== true)],
+    [25, afterSuccess],
+    [1, resize],
+  ]),
+);
 
 export const setupSucceeds: Formula = eventually(() => facts()?.succeeded === true).within(
   150,
