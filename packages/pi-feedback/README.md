@@ -39,7 +39,7 @@ These records don't count toward a group:
 
 ## Ledger
 
-Records go to `~/.pi/agent/harness-feedback/ledger.jsonl`, or under `PI_CODING_AGENT_DIR`. Only you can read the directory, and nothing leaves the machine. Each text field is cut to 2,000 characters.
+Records go to `~/.pi/agent/harness-feedback/ledger.jsonl`, or under `PI_CODING_AGENT_DIR`. Only you can read the directory, and nothing leaves the machine. Each text field is cut to 2,000 characters. If a row is cut off partway, the reader skips it and the next row written.
 
 Secrets become `<secret>`. This covers common token formats, URL passwords, `Authorization`, `Bearer`, and cookie values, and values of names that contain key, secret, password, token, credential, auth, session ID, or cookie. A bare `Bearer` value shorter than 12 characters is redacted only when `Bearer <value>` appears alone on a line. Placeholders such as `${API_KEY}` stay. A password in plain prose isn't found.
 
