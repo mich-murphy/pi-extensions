@@ -3,12 +3,12 @@ import type { PeerRef } from "../protocol/schema.js";
 import type { MessageReference } from "./aliases.js";
 import type { Taken, TakenIndex } from "./handles.js";
 
-export type ReplyRefusal = { reason: string; expectedScope?: string };
+export type ReplyRefusal =
+  | { kind: "not_taken" | "collision" | "wrong_peer" | "restarted" }
+  | { kind: "scope"; expectedScope: string };
 
-const notTaken = { reason: "replyTo does not match a message you took; check its id." };
-const collision = {
-  reason: "replyTo matches multiple taken messages; use the alias shown by peers_take.",
-};
+const notTaken = { kind: "not_taken" } as const;
+const collision = { kind: "collision" } as const;
 
 function rawTarget(
   index: TakenIndex,
@@ -36,11 +36,7 @@ function rawTarget(
 function wrongPeer(original: PeerRef, to: PeerRef): ReplyRefusal {
   const restarted = original.machineId === to.machineId && original.sessionId === to.sessionId;
 
-  return {
-    reason: restarted
-      ? "The session that sent that message has restarted, so a reply cannot reach it. Send it a new update instead."
-      : "replyTo is a message from a different session; set to to the handle it came from.",
-  };
+  return { kind: restarted ? "restarted" : "wrong_peer" };
 }
 
 export function resolveReply(
@@ -58,7 +54,7 @@ export function resolveReply(
       ? (index.byKey(reference.key) ?? notTaken)
       : rawTarget(index, to, reference.messageId, requestedScope);
 
-  if ("reason" in original) {
+  if ("kind" in original) {
     return original;
   }
 
@@ -68,7 +64,7 @@ export function resolveReply(
 
   if (requestedScope !== undefined && requestedScope !== original.scopeId) {
     return {
-      reason: "replyTo uses the scope of the message it answers; omit scope.",
+      kind: "scope",
       expectedScope: original.scopeId,
     };
   }

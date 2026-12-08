@@ -143,6 +143,68 @@ describe("peers extension bridge", () => {
       fx.session.close();
     }
   });
+  test("a bridge reply to an untaken message is refused", async () => {
+    const fx = bridgeFixture();
+    try {
+      fx.register();
+      const original = wireDelivery(1);
+      expect(fx.deliver(original).tag).toBe("admitted");
+      await expect(fx.client.send(bridgeReply(original))).resolves.toMatchObject({
+        ok: false,
+        code: "invalid_input",
+        note: "message.replyTo.messageId does not match a message this session took; check the ID. Nothing was sent.",
+      });
+    } finally {
+      fx.session.close();
+    }
+  });
+  test("a bridge reply to a colliding ID in an unmatched scope is refused", async () => {
+    const fx = bridgeFixture();
+    try {
+      fx.register();
+      const original = wireDelivery(1);
+      deliverAndTake(fx, original);
+      deliverAndTake(fx, { ...original, from: gamma });
+      await expect(
+        fx.client.send({ ...bridgeReply(original), scope: "other" }),
+      ).resolves.toMatchObject({
+        ok: false,
+        code: "invalid_input",
+        note: "message.replyTo.messageId matches multiple taken messages; use the original message's scope in scope and its sender in to. Nothing was sent.",
+      });
+    } finally {
+      fx.session.close();
+    }
+  });
+  test.each([
+    {
+      target: "a different session",
+      to: gamma,
+      note: "message.replyTo.messageId names a message from a different session; use the original sender in both to and message.replyTo.sender. Nothing was sent.",
+    },
+    {
+      target: "a replacement runtime",
+      to: { ...wireDelivery(1).from, runtimeNonce: "d".repeat(32) },
+      note: "The session that sent the message in message.replyTo has restarted. To reach its replacement, send a new update without message.replyTo. Nothing was sent.",
+    },
+  ])("a bridge reply addressed to $target is refused", async ({ to, note }) => {
+    const fx = bridgeFixture();
+    try {
+      fx.register();
+      const original = wireDelivery(1);
+      deliverAndTake(fx, original);
+      const request = bridgeReply(original);
+      await expect(
+        fx.client.send({
+          ...request,
+          to,
+          message: { ...request.message, replyTo: { ...request.message.replyTo, sender: to } },
+        }),
+      ).resolves.toMatchObject({ ok: false, code: "invalid_input", note });
+    } finally {
+      fx.session.close();
+    }
+  });
   test.each([0, 255])(
     "an exact retry is admitted after eviction with %i intervening takes before the first send",
     async (before) => {
@@ -220,16 +282,19 @@ describe("peers extension bridge", () => {
     expect(fx.unsure.lookup(messageId)?.entry.to).toStrictEqual(beta);
   });
   test.each<[PeersSend, string]>([
-    [{ ...update, message: { kind: "reply", content: "x" } }, "A reply needs message.replyTo"],
+    [
+      { ...update, message: { kind: "reply", content: "x" } },
+      "A reply needs message.replyTo: the sender and messageId of the message it answers. Nothing was sent.",
+    ],
     [
       { ...update, message: { kind: "request", content: "x", status: "completed" } },
-      "A request cannot carry a status",
+      "A request cannot carry a status; use kind update or reply to report one. Nothing was sent.",
     ],
   ])("wire rules are refused before sending: %j", async (request, note) => {
     const fx = fixture();
     const result = await fx.client.send(request);
     expect(result).toMatchObject({ ok: false, code: "invalid_input" });
-    expect(result).toHaveProperty("note", expect.stringContaining(note));
+    expect(result).toHaveProperty("note", note);
     expect(fx.sent).toHaveLength(0);
   });
   test("a malformed request names the field and sends nothing", async () => {
@@ -278,7 +343,11 @@ describe("peers extension bridge", () => {
   test("a target the protocol rejects is invalid input and sends nothing", async () => {
     const fx = fixture();
     const result = await fx.client.send({ ...update, to: { ...beta, sessionId: "bell\u0007" } });
-    expect(result).toMatchObject({ ok: false, code: "invalid_input" });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "invalid_input",
+      note: "The message breaks a peers protocol rule, such as a malformed message.replyTo. Nothing was sent.",
+    });
     expect(fx.sent).toHaveLength(0);
   });
   test("a send that was not admitted reports its code and is not kept for retry", async () => {

@@ -376,7 +376,18 @@ const SCOPE = /^[A-Za-z0-9_-]{1,64}$/u;
 
 type Route = { to: Bound; scopeId: string; replyTo?: Message["replyTo"] };
 
-function route(session: ToolSession, args: SendArguments): Route | ReplyRefusal {
+type RouteProblem = { reason: string };
+
+const replyRefusals: Record<ReplyRefusal["kind"], string> = {
+  not_taken: "replyTo does not match a message you took; check its id.",
+  collision: "replyTo matches multiple taken messages; use the alias shown by peers_take.",
+  wrong_peer: "replyTo is a message from a different session; set to to the handle it came from.",
+  restarted:
+    "The session that sent that message has restarted, so a reply cannot reach it. Send it a new update instead.",
+  scope: "replyTo uses the scope of the message it answers; omit scope.",
+};
+
+function route(session: ToolSession, args: SendArguments): Route | RouteProblem {
   const to = session.handles.resolve(args.to);
 
   if (to === undefined) {
@@ -393,7 +404,7 @@ function replyRoute(
   to: Bound,
   replyTo: string,
   requestedScope: string | undefined,
-): Route | ReplyRefusal {
+): Route | RouteProblem {
   const original = resolveReply(
     session.taken,
     to.peer,
@@ -401,8 +412,8 @@ function replyRoute(
     requestedScope,
   );
 
-  if ("reason" in original) {
-    return original;
+  if ("kind" in original) {
+    return { reason: replyRefusals[original.kind] };
   }
 
   return {
