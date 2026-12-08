@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile } from "node:fs/promises";
-import type { FileHandle } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Option, Schema } from "effect";
 import { errnoCode } from "../shared/errno.ts";
@@ -164,31 +163,6 @@ function clean(value: LedgerField): LedgerField {
   return typeof value === "string" ? cleanLedgerText(value) : value;
 }
 
-async function lineSeparator(handle: FileHandle): Promise<string> {
-  const { size } = await handle.stat();
-
-  if (size === 0) {
-    return "";
-  }
-
-  const { buffer, bytesRead } = await handle.read({ buffer: Buffer.alloc(1), position: size - 1 });
-
-  return bytesRead > 0 && buffer[0] !== 0x0a ? "\n" : "";
-}
-
-async function appendRow(file: string, event: LedgerEvent): Promise<void> {
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-  const handle = await open(file, "a+", 0o600);
-
-  try {
-    const separator = await lineSeparator(handle);
-    await handle.appendFile(`${separator}${JSON.stringify(event)}\n`);
-    await handle.chmod(0o600);
-  } finally {
-    await handle.close();
-  }
-}
-
 export async function appendEvent(
   file: string,
   draft: EventDraft,
@@ -206,7 +180,9 @@ export async function appendEvent(
     throw new TypeError(`Not a valid ${draft.type} event for the feedback ledger.`);
   }
 
-  await appendRow(file, event);
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await appendFile(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
+  await chmod(file, 0o600);
 
   return event;
 }

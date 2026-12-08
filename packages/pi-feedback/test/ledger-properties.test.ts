@@ -56,8 +56,8 @@ async function appendPastDamage(tail: string) {
     const first = await appendEvent(file, signalDraft, clock);
     const second = await appendEvent(file, { ...signalDraft, session: "second" }, clock);
     const raw = await readFile(file, "utf8");
-    const expected = { events: [anchor, first, second], skipped: 1 };
-    return { retainedPrefix: raw.startsWith(prefix), saved: await readLedger(file), expected };
+    const expected = { events: [anchor, first, second] as const, skipped: 1 };
+    return { retainedPrefix: raw.startsWith(prefix), raw, saved: await readLedger(file), expected };
   });
 }
 
@@ -160,10 +160,12 @@ describe("feedback ledger properties", () => {
     propertyTimeout(5000),
   );
 
-  test("preserves acknowledged appends after a torn last row with no newline", async () => {
-    const { retainedPrefix, saved, expected } = await appendPastDamage("{");
-    expect(retainedPrefix).toBe(true);
-    expect(saved).toStrictEqual(expected);
+  test("skips a torn row without a newline and the first append after it", async () => {
+    const tail = "{";
+    const { raw, saved, expected } = await appendPastDamage(tail);
+    const [original, first, second] = expected.events;
+    expect(saved).toStrictEqual({ events: [original, second], skipped: 1 });
+    expect(raw).toBe(`${lines([original])}${tail}${lines([first, second])}`);
   });
 
   test(
