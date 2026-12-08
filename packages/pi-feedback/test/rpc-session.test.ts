@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import type { RpcClient } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
-import { beforeAll, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "../feedback.ts";
 import { readLedger } from "../ledger.ts";
 import { reportParams } from "./property-fixture.ts";
@@ -40,13 +40,24 @@ function countNotes(file: string) {
     .filter((line) => line.includes(`"customType":"${FEEDBACK_NOTE_TYPE}"`)).length;
 }
 
-async function budgetJourney() {
+async function reportSummaries(ledger: string, session: string) {
+  const { events } = await readLedger(ledger);
+  return events
+    .flatMap((event) =>
+      event.type === "report" && event.session === session ? [event.summary] : [],
+    )
+    .toSorted();
+}
+
+async function reportJourney() {
   return withRpc(async (rpc) => {
     const first = ["one", "two", "three", "four", "five"];
     rpc.script([
       first.map((summary) => reportCall(summary)),
       [],
-      [reportCall(" ONE "), reportCall("six")],
+      [reportCall(" ONE ")],
+      [],
+      [reportCall("six")],
       [],
     ]);
     const original = await rpc.start([], async (client) => {
@@ -55,22 +66,24 @@ async function budgetJourney() {
       return identity(client);
     });
     const before = persisted(rpc.ledger);
-    const { events } = await readLedger(rpc.ledger);
-    expect(
-      events
-        .flatMap((event) =>
-          event.type === "report" && event.session === original.sessionId ? [event.summary] : [],
-        )
-        .toSorted(),
-    ).toStrictEqual(first.toSorted());
-    expect(countNotes(original.sessionFile)).toBe(5);
-    const resumed = await rpc.start(["--session", original.sessionFile], async (client) => {
+    await expect(reportSummaries(rpc.ledger, original.sessionId)).resolves.toStrictEqual(
+      first.toSorted(),
+    );
+    expect(countNotes(original.sessionFile)).toBe(first.length);
+    await rpc.start(["--session", original.sessionFile], async (client) => {
       await expect(identity(client)).resolves.toStrictEqual(original);
-      const results = await runPrompt(client, "Try a normalized duplicate and a sixth report");
-      return results.map(({ structured }) => structured);
+      const repeat = await runPrompt(client, "Try a normalized duplicate");
+      expect(repeat.map(({ structured }) => structured)).toStrictEqual([{ status: "duplicate" }]);
+      expect(persisted(rpc.ledger)).toBe(before);
+      expect(countNotes(original.sessionFile)).toBe(first.length);
+
+      const sixth = await runPrompt(client, "File a sixth distinct report");
+      expect(sixth).toMatchObject([{ structured: { status: "recorded" } }]);
+      await expect(reportSummaries(rpc.ledger, original.sessionId)).resolves.toStrictEqual(
+        [...first, "six"].toSorted(),
+      );
+      expect(countNotes(original.sessionFile)).toBe(first.length + 1);
     });
-    const after = persisted(rpc.ledger);
-    const resumedNoteCount = countNotes(original.sessionFile);
 
     rpc.script([[reportCall("six")], []]);
     await rpc.start([], async (client) => {
@@ -86,7 +99,6 @@ async function budgetJourney() {
       });
       expect(countNotes(fresh.sessionFile)).toBe(1);
     });
-    return { before, after, resumed, resumedNoteCount };
   });
 }
 
@@ -129,18 +141,10 @@ describe("feedback in persistent Pi RPC sessions", () => {
       expect(modelContext).not.toContain("Harness feedback filed");
     });
   }, 25_000);
-});
 
-describe("the per-session report budget after a real Pi restart", () => {
-  let journey: Awaited<ReturnType<typeof budgetJourney>>;
-
-  beforeAll(async () => {
-    journey = await budgetJourney();
-  }, 20_000);
-
-  test("ignores a duplicate and refuses a sixth report in the same session", () => {
-    expect(journey.resumed).toStrictEqual([{ status: "duplicate" }, { status: "limit" }]);
-    expect(journey.after).toBe(journey.before);
-    expect(journey.resumedNoteCount).toBe(5);
-  });
+  test(
+    "ignores a duplicate and records a sixth distinct report after restarting the same session",
+    reportJourney,
+    20_000,
+  );
 });

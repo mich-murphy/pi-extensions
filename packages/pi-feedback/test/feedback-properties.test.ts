@@ -80,15 +80,15 @@ async function checkSignals(tc: TestCase, hit: Hit<(typeof signalCases)[number]>
   hit(variant);
 }
 
-const budgetCases = [
+const reportCases = [
   "parallel duplicate",
-  "duplicate while full",
+  "duplicate after several reports",
   "failed retry",
   "off",
   "session switch",
 ] as const;
 
-type Budget = Fixture & {
+type ReportState = Fixture & {
   readonly reports: Map<string, Set<number>>;
   session: string;
   enabled: boolean;
@@ -102,13 +102,10 @@ function modelStatus(enabled: boolean, keys: ReadonlySet<number>, id: number, fa
   if (keys.has(id)) {
     return "duplicate";
   }
-  if (keys.size >= 5) {
-    return "limit";
-  }
   return fail ? "failed" : "recorded";
 }
 
-async function attempt(state: Budget, id: number, parallel = false, fail = false) {
+async function attempt(state: ReportState, id: number, parallel = false, fail = false) {
   const keys = state.reports.get(state.session) ?? new Set<number>();
   state.reports.set(state.session, keys);
   const status = modelStatus(state.enabled, keys, id, fail);
@@ -140,7 +137,7 @@ async function attempt(state: Budget, id: number, parallel = false, fail = false
   return status;
 }
 
-const budgetMachine: stateful.StateMachine<Budget> = {
+const reportMachine: stateful.StateMachine<ReportState> = {
   rules: {
     file: async (tc, state) => {
       await attempt(
@@ -162,9 +159,13 @@ const budgetMachine: stateful.StateMachine<Budget> = {
   },
 };
 
-async function driveBudget(tc: TestCase, state: Budget, variant: (typeof budgetCases)[number]) {
+async function driveReports(
+  tc: TestCase,
+  state: ReportState,
+  variant: (typeof reportCases)[number],
+) {
   const start = tc.draw(integers({ minValue: 0, maxValue: 8 }), "first issue");
-  if (variant === "duplicate while full" || variant === "failed retry") {
+  if (variant === "duplicate after several reports" || variant === "failed retry") {
     for (let n = start; n < start + 4; n++) {
       await attempt(state, n);
     }
@@ -173,7 +174,7 @@ async function driveBudget(tc: TestCase, state: Budget, variant: (typeof budgetC
     }
     assert.equal(await attempt(state, start + 4), "recorded");
     assert.equal(await attempt(state, start + 4, true), "duplicate");
-    assert.equal(await attempt(state, start + 5), "limit");
+    assert.equal(await attempt(state, start + 5), "recorded");
   } else if (variant === "session switch") {
     await attempt(state, start);
     state.session = "b";
@@ -186,21 +187,21 @@ async function driveBudget(tc: TestCase, state: Budget, variant: (typeof budgetC
   } else {
     await attempt(state, start, true);
   }
-  await stateful.runAsync(tc, budgetMachine, state, { stepCount: 4 });
+  await stateful.runAsync(tc, reportMachine, state, { stepCount: 4 });
 }
 
-async function checkBudget(tc: TestCase, hit: Hit<(typeof budgetCases)[number]>) {
-  const variant = tc.draw(sampledFrom(budgetCases), "budget boundary");
+async function checkReports(tc: TestCase, hit: Hit<(typeof reportCases)[number]>) {
+  const variant = tc.draw(sampledFrom(reportCases), "report scenario");
   await withFeedback(async (fixture) => {
     fixture.pi.useSession("a");
-    const state: Budget = {
+    const state: ReportState = {
       ...fixture,
       reports: new Map(),
       session: "a",
       enabled: true,
       saved: 0,
     };
-    await driveBudget(tc, state, variant);
+    await driveReports(tc, state, variant);
     const { events, skipped } = await readLedger(fixture.ledger);
     expect(skipped).toBe(0);
     expect(events).toHaveLength(state.saved);
@@ -334,8 +335,8 @@ describe("feedback properties", () => {
   );
 
   test(
-    "models session budgets, normalized duplicates, overlapping reservations and retries",
-    async () => reachRun(propertySettings(80), budgetCases, checkBudget),
+    "models session reports, normalized duplicates, overlapping reservations and retries",
+    async () => reachRun(propertySettings(80), reportCases, checkReports),
     propertyTimeout(5000, 80),
   );
 
@@ -360,25 +361,6 @@ describe("feedback properties", () => {
     });
   });
 
-  test("keeps an exhausted session budget when feedback re-registers", async () => {
-    await withFeedback(async ({ root, pi, settings, ledger }) => {
-      for (let n = 1; n <= 5; n++) {
-        await expect(pi.call({ ...reportParams, summary: `Issue ${n}` })).resolves.toMatchObject({
-          structuredContent: { status: "recorded" },
-        });
-      }
-      const resumed = fakePi(root, settings.agentDir, pi.sessionManager);
-      registerFeedback(resumed.pi, settings);
-      resumed.start("resume");
-      const sixth = await resumed.call({ ...reportParams, summary: "Issue 6" });
-      const { events } = await readLedger(ledger);
-      expect({ status: sixth.structuredContent.status, records: events.length }).toStrictEqual({
-        status: "limit",
-        records: 5,
-      });
-    });
-  });
-
   test("remembers a redacted report after re-registering without a session note", async () => {
     await withFeedback(async ({ root, pi, settings, ledger }) => {
       const params = { ...reportParams, component: "password=Z", summary: "Rejected password=Z" };
@@ -399,7 +381,7 @@ describe("feedback properties", () => {
     });
   });
 
-  test("retries loading the report budget after a ledger read failure", async () => {
+  test("retries loading report keys after a ledger read failure", async () => {
     await withFeedback(async ({ pi, ledger }) => {
       await blockLedger(ledger, false, async () => {
         await expect(pi.call(reportParams)).resolves.toMatchObject({

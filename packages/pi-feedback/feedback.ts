@@ -36,7 +36,6 @@ import type { FeedbackExposure, ToggleRegistration } from "./toggle.ts";
 
 export const FEEDBACK_TOOL = "harness_feedback";
 export const FEEDBACK_NOTE_TYPE = "feedback-report";
-export const REPORTS_PER_SESSION = 5;
 
 const SHORT_TEXT = 200;
 const LONG_TEXT = 1000;
@@ -66,7 +65,7 @@ export type FeedbackParams = Static<typeof FEEDBACK_PARAMETERS>;
 
 export type FeedbackDetails =
   | { readonly status: "recorded"; readonly group: string; readonly owner: string }
-  | { readonly status: "duplicate" | "limit" | "off" | "failed" };
+  | { readonly status: "duplicate" | "off" | "failed" };
 
 export type FeedbackResult = {
   readonly content: Array<{ readonly type: "text"; readonly text: string }>;
@@ -325,33 +324,30 @@ function renderNote(note: FeedbackNote, theme: Pick<Theme, "fg">): Component {
   );
 }
 
-type ReportBudget = { count: number; readonly keys: Set<string> };
-
 function reportKey(fingerprint: string, summary: string): string {
   return `${fingerprint}\n${summary.trim().toLowerCase()}`;
 }
 
-async function savedReportBudget(ledger: string, session: string): Promise<ReportBudget> {
+async function savedReportKeys(ledger: string, session: string): Promise<Set<string>> {
   const { events } = await readLedger(ledger);
-  const budget: ReportBudget = { count: 0, keys: new Set() };
+  const keys = new Set<string>();
 
   for (const event of events) {
     if (event.type === "report" && event.session === session) {
-      budget.count += 1;
-      budget.keys.add(reportKey(event.fingerprint, event.summary));
+      keys.add(reportKey(event.fingerprint, event.summary));
     }
   }
 
-  return budget;
+  return keys;
 }
 
-function reportBudgets(ledger: string) {
-  const bySession = new Map<string, Promise<ReportBudget>>();
+function reportKeys(ledger: string) {
+  const bySession = new Map<string, Promise<Set<string>>>();
 
-  return async (session: string): Promise<ReportBudget> => {
+  return async (session: string): Promise<Set<string>> => {
     const filed =
       bySession.get(session) ??
-      savedReportBudget(ledger, session).catch((error: unknown) => {
+      savedReportKeys(ledger, session).catch((error: unknown) => {
         bySession.delete(session);
         throw error;
       });
@@ -377,7 +373,7 @@ export function registerFeedback(
   const readOnly = (name: string): boolean => isReadOnlyTool(owners.toolNamed(name));
   let batch: ReadonlyArray<BatchCall> = [];
   const nested = createNestedTracker();
-  const budgetFor = reportBudgets(ledger);
+  const keysFor = reportKeys(ledger);
   let unwritten = 0;
 
   const toggle = registerFeedbackToggle(pi, {
@@ -393,29 +389,21 @@ export function registerFeedback(
     const facts = sessionFacts(ctx.sessionManager);
     const fingerprint = reportFingerprint(params.component, params.kind);
     const key = reportKey(cleanLedgerText(fingerprint), cleanLedgerText(params.summary));
-    let budget: ReportBudget;
+    let keys: Set<string>;
 
     try {
-      budget = await budgetFor(cleanLedgerText(facts.session));
+      keys = await keysFor(cleanLedgerText(facts.session));
     } catch (error) {
       return reportFailure(error);
     }
 
-    if (budget.keys.has(key)) {
+    if (keys.has(key)) {
       return result("Already recorded in this session; nothing new was written.", {
         status: "duplicate",
       });
     }
 
-    if (budget.count >= REPORTS_PER_SESSION) {
-      return result(
-        `This session has already filed ${REPORTS_PER_SESSION} reports; nothing was recorded.`,
-        { status: "limit" },
-      );
-    }
-
-    budget.keys.add(key);
-    budget.count += 1;
+    keys.add(key);
     let saved = false;
 
     try {
@@ -442,8 +430,7 @@ export function registerFeedback(
       });
     } catch (error) {
       if (!saved) {
-        budget.keys.delete(key);
-        budget.count -= 1;
+        keys.delete(key);
       }
 
       return reportFailure(error);
