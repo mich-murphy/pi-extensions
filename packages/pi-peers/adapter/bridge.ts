@@ -9,6 +9,7 @@ import type { PeersReply } from "../../shared/peers-channel";
 import { refusalText } from "../onboarding/outcome.js";
 import { samePeer } from "../protocol/identity.js";
 import { MAX_AUTHORED_BYTES } from "../protocol/schema.js";
+import type { Frame } from "../protocol/schema.js";
 import { validateFrame } from "../protocol/wire.js";
 import { sessionHandle } from "./handles.js";
 import { failureHint } from "./hints.js";
@@ -118,14 +119,17 @@ function sentOutcome(outcome: { readonly tag: string; readonly code?: string }) 
   } as const;
 }
 
-function replyProblem(session: ToolSession, request: Send): string | undefined {
+function replyProblem(
+  session: ToolSession,
+  frame: Extract<Frame, { op: "send" }>,
+): string | undefined {
   const {
     to,
-    scope,
+    scopeId,
     message: { replyTo },
-  } = request;
+  } = frame;
 
-  if (replyTo === undefined) {
+  if (replyTo === undefined || session.unsure.isExactRetry(frame)) {
     return undefined;
   }
 
@@ -137,7 +141,7 @@ function replyProblem(session: ToolSession, request: Send): string | undefined {
     session.taken,
     to,
     { kind: "message", messageId: replyTo.messageId },
-    scope,
+    scopeId,
   );
 
   if (!("reason" in match)) {
@@ -167,7 +171,7 @@ async function send(session: ToolSession, request: Send): Promise<PeersReply> {
     return failure(id, "invalid_input", BROKEN);
   }
 
-  const invalidReply = replyProblem(session, request);
+  const invalidReply = replyProblem(session, frame);
 
   if (invalidReply !== undefined) {
     return failure(id, "invalid_input", invalidReply);
