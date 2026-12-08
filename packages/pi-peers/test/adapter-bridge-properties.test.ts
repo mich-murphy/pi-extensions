@@ -54,12 +54,17 @@ function withContent(kind: Case, request: PeersSend, message: Message, offset: n
   return { ...message, content: '"'.repeat(Math.floor(escaped / 2)) + "x".repeat(escaped % 2) };
 }
 
+function drawMessageOptions(tc: TestCase, kind: Case) {
+  const format = tc.draw(generators.sampledFrom([undefined, "text", "git-diff"] as const));
+  const reply = tc.draw(generators.booleans()) || kind === "original not taken";
+  return { format, reply };
+}
+
 function drawBridge(tc: TestCase) {
   const kind = tc.draw(generators.sampledFrom(cases));
   const offset = tc.draw(generators.integers({ minValue: 1, maxValue: 12 }));
   const serial = tc.draw(generators.integers({ minValue: 1, maxValue: 99_999 }));
-  const format = tc.draw(generators.sampledFrom([undefined, "text", "git-diff"] as const));
-  const reply = tc.draw(generators.booleans()) || kind === "original not taken";
+  const { format, reply } = drawMessageOptions(tc, kind);
   const {
     from,
     to: self,
