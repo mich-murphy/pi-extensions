@@ -25,7 +25,7 @@ tokio = { version = "1.54.1", features = [
 ring = "0.17.14"
 
 [dev-dependencies]
-hegel = { package = "hegeltest", version = "=0.54.3", features = ["static-engine"] }
+hegel = { package = "hegeltest", version = "=0.54.5", features = ["static-engine"] }
 
 # BeautifulRust drop-in lints
 #
