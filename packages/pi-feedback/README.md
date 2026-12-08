@@ -16,7 +16,7 @@ While recording is on, the tool is visible only if Pi's tool list includes it. `
 
 ## What it records
 
-- **Reports**: the model calls `harness_feedback` when something gets in its way, even after a workaround. A session files at most 5 reports, and repeats are ignored. The limit and repeat check still apply after restarting Pi with the same session file. The tool writes the ledger row before adding the `Harness feedback filed` session note (hidden from the model), and the report still counts if the note fails.
+- **Reports**: the model calls `harness_feedback` when something gets in its way, even after a workaround. The tool ignores repeat reports in a session. The repeat check still applies after restarting Pi with the same session file. The tool writes the ledger row before adding the `Harness feedback filed` session note (hidden from the model), and the report still counts if the note fails.
 - **Signals**: every failed tool call, with its error text.
 
 Each record has the session ID, the model, and Pi's version. A failed call inside a codemode script is recorded once. The script's own failure is recorded too, unless it repeats that error.
