@@ -133,6 +133,29 @@ describe("session handles", () => {
     index.record(delivery(1, "other"));
     expect(index.byMessageId(first.message.id)).toMatchObject({ ambiguous: true });
   });
+  test("taking the same scoped message again preserves its known collision", () => {
+    const index = new TakenIndex(4);
+    const first = delivery(1);
+    const second = delivery(1, "other");
+    index.record(first);
+    index.record(second);
+    index.record(second);
+    const { entries, ambiguous } = index.byMessageId(first.message.id);
+    expect(entries).toHaveLength(2);
+    expect(ambiguous).toBe(true);
+  });
+  test("a colliding take refreshes its history until its live entry is evicted", () => {
+    const index = new TakenIndex(2);
+    const second = delivery(1, "other");
+    index.record(delivery(1));
+    index.record(delivery(2));
+    index.record(second);
+    index.record(delivery(3));
+    expect(index.byMessageId(second.message.id)).toStrictEqual({
+      entries: [{ peer: second.from, scopeId: second.scopeId, messageId: second.message.id }],
+      ambiguous: true,
+    });
+  });
   test("raw ID ambiguity ages out only after the history fills with other IDs", () => {
     const index = new TakenIndex(2);
     const first = delivery(1);

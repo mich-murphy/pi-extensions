@@ -582,6 +582,34 @@ describe("adapter addressing", () => {
     }
   });
 
+  test.each([
+    { scenario: "no sender used it", secondScope: "team" },
+    { scenario: "only another sender used it", secondScope: "other" },
+  ])("a colliding raw ID is refused in a scope where $scenario", async ({ secondScope }) => {
+    const fx = addressingFixture();
+    try {
+      fx.register();
+      const first = wireDelivery(512);
+      const original = await takeOne(fx, first);
+      await takeOne(fx, {
+        ...first,
+        from: { ...first.from, machineId: "another" },
+        scopeId: secondScope,
+      });
+      const result = await fx.tool.run("peers_send", {
+        to: original.from,
+        kind: "reply",
+        replyTo: original.messageId,
+        scope: "other",
+        content: "answer",
+      });
+      assertReplyRefusal(result, ambiguousHint);
+      expect(fx.sends).toHaveLength(0);
+    } finally {
+      fx.session.close();
+    }
+  });
+
   test("listing binds the allowed scope and send guidance names the actual rule without promising safe replay", async () =>
     reachRun(propertySettings(), hintCases, assertGuidance));
 

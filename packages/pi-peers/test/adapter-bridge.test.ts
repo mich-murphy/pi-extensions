@@ -154,6 +154,7 @@ describe("peers extension bridge", () => {
         code: "invalid_input",
         note: "message.replyTo.messageId does not match a message this session took; check the ID. Nothing was sent.",
       });
+      expect(fx.sends).toHaveLength(0);
     } finally {
       fx.session.close();
     }
@@ -172,6 +173,7 @@ describe("peers extension bridge", () => {
         code: "invalid_input",
         note: "message.replyTo.messageId matches multiple taken messages; use the original message's scope in scope and its sender in to. Nothing was sent.",
       });
+      expect(fx.sends).toHaveLength(0);
     } finally {
       fx.session.close();
     }
@@ -201,6 +203,30 @@ describe("peers extension bridge", () => {
           message: { ...request.message, replyTo: { ...request.message.replyTo, sender: to } },
         }),
       ).resolves.toMatchObject({ ok: false, code: "invalid_input", note });
+      expect(fx.sends).toHaveLength(0);
+    } finally {
+      fx.session.close();
+    }
+  });
+  test("a bridge request with replyTo cannot use a different scope", async () => {
+    const fx = bridgeFixture();
+    try {
+      fx.register();
+      const original = wireDelivery(1);
+      deliverAndTake(fx, original);
+      const request = bridgeReply(original);
+      await expect(
+        fx.client.send({
+          ...request,
+          scope: "other",
+          message: { ...request.message, kind: "request" },
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        code: "invalid_input",
+        note: "message.replyTo uses the scope of the message it answers; set scope to team.",
+      });
+      expect(fx.sends).toHaveLength(0);
     } finally {
       fx.session.close();
     }

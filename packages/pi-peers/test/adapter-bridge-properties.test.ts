@@ -21,6 +21,7 @@ const cases = [
   "only delivery envelope overflows",
   "invalid wire recipient",
   "unsupported refs",
+  "original not taken",
 ] as const;
 
 type Case = (typeof cases)[number];
@@ -58,7 +59,7 @@ function drawBridge(tc: TestCase) {
   const offset = tc.draw(generators.integers({ minValue: 1, maxValue: 12 }));
   const serial = tc.draw(generators.integers({ minValue: 1, maxValue: 99_999 }));
   const format = tc.draw(generators.sampledFrom([undefined, "text", "git-diff"] as const));
-  const reply = tc.draw(generators.booleans());
+  const reply = tc.draw(generators.booleans()) || kind === "original not taken";
   const {
     from,
     to: self,
@@ -104,6 +105,7 @@ const outcomes = {
   "only delivery envelope overflows": { tag: "not_admitted", code: "delivery_too_large" },
   "invalid wire recipient": { code: "invalid_input" },
   "unsupported refs": { code: "invalid_input" },
+  "original not taken": { code: "invalid_input" },
 } as const;
 
 function recordTaken(
@@ -141,7 +143,9 @@ async function assertBridge({ kind, request, message }: ReturnType<typeof drawBr
   );
   try {
     fx.register(kind === "unjoined scope" ? ["team"] : ["team", "other"]);
-    recordOriginal(fx.session, request);
+    if (kind !== "original not taken") {
+      recordOriginal(fx.session, request);
+    }
     const got = await fx.client.send(request);
     const expected = outcomes[kind];
     const routed = "tag" in expected;
