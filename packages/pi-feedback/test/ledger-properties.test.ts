@@ -40,6 +40,31 @@ async function withLedger<T>(run: (file: string, root: string) => Promise<T>): P
   }
 }
 
+const tailStates = ["empty", "clean", "legacy blanks", "unterminated"] as const;
+
+async function concurrentAppends(tail: (typeof tailStates)[number], count: number) {
+  const existing = {
+    empty: "",
+    clean: lines([anchor]),
+    "legacy blanks": `\n${lines([anchor])}\n`,
+    unterminated: JSON.stringify(anchor),
+  }[tail];
+  const prefix = tail === "unterminated" ? `${existing}\n` : existing;
+
+  return withLedger(async (file) => {
+    await writeFile(file, existing);
+    const sessions = Array.from({ length: count }, (_, i) => `same-process-${i}`);
+    const saved = await Promise.all(
+      sessions.map(async (session, i) =>
+        appendEvent(file, { ...signalDraft, session }, fakeClock(10 + i)),
+      ),
+    );
+    const raw = await readFile(file, "utf8");
+    const expected = tail === "empty" ? saved : [anchor, ...saved];
+    return { raw, prefix, saved, read: await readLedger(file), expected };
+  });
+}
+
 const damaged = {
   truncated: (row: LedgerEvent) => JSON.stringify(row).slice(0, -1),
   foreign: (row: LedgerEvent) => JSON.stringify({ ...row, type: "other" }),
@@ -165,6 +190,25 @@ describe("feedback ledger properties", () => {
     expect(retainedPrefix).toBe(true);
     expect(saved).toStrictEqual(expected);
   });
+
+  test(
+    "frames every same-process concurrent append without rewriting the existing ledger",
+    async () =>
+      reachRun(propertySettings(), tailStates, async (tc, hit) => {
+        const tail = tc.draw(sampledFrom(tailStates), "existing tail");
+        const count = tc.draw(integers({ minValue: 2, maxValue: 5 }), "concurrent callers");
+        const { raw, prefix, saved, read, expected } = await concurrentAppends(tail, count);
+        expect(raw.startsWith(prefix)).toBe(true);
+        expect(raw.endsWith("\n")).toBe(true);
+        expect(raw.slice(prefix.length).split("\n").slice(0, -1).toSorted()).toStrictEqual(
+          saved.map((event) => JSON.stringify(event)).toSorted(),
+        );
+        expect(read.skipped).toBe(0);
+        expect(read.events.toSorted((a, b) => a.id.localeCompare(b.id))).toStrictEqual(expected);
+        hit(tail);
+      }),
+    propertyTimeout(5000),
+  );
 
   test(
     "reads old controls and every new row after successive ledger growth",

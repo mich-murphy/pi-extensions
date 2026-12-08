@@ -2,11 +2,15 @@ import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { Option, Schema } from "effect";
 import { errnoCode } from "../shared/errno.ts";
 import { redact } from "./redact.ts";
 
 export const FIELD_LIMIT = 2000;
+
+const LOCK_WAIT_MS = 250;
+const LOCK_RETRY_MS = 5;
 
 export const KINDS = [
   "tool_error",
@@ -176,11 +180,42 @@ async function lineSeparator(handle: FileHandle): Promise<string> {
   return bytesRead > 0 && buffer[0] !== 0x0a ? "\n" : "";
 }
 
+async function loadLedgerLock() {
+  try {
+    const { tryLock } = await import("fs-native-extensions");
+    return tryLock;
+  } catch (error) {
+    throw new Error("Could not load the feedback ledger lock; nothing was written.", {
+      cause: error,
+    });
+  }
+}
+
+async function acquireLedgerLock(
+  fd: number,
+  tryLock: (fd: number) => boolean,
+  deadline = performance.now() + LOCK_WAIT_MS,
+): Promise<void> {
+  if (performance.now() < deadline && tryLock(fd) && performance.now() < deadline) {
+    return;
+  }
+
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) {
+    throw new Error("The feedback ledger is busy; nothing was written.");
+  }
+
+  await delay(Math.min(LOCK_RETRY_MS, remaining));
+  await acquireLedgerLock(fd, tryLock, deadline);
+}
+
 async function appendRow(file: string, event: LedgerEvent): Promise<void> {
+  const tryLock = await loadLedgerLock();
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const handle = await open(file, "a+", 0o600);
 
   try {
+    await acquireLedgerLock(handle.fd, tryLock);
     const separator = await lineSeparator(handle);
     await handle.appendFile(`${separator}${JSON.stringify(event)}\n`);
     await handle.chmod(0o600);

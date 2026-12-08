@@ -9,7 +9,8 @@
   },
   "type": "module",
   "dependencies": {
-    "effect": "4.2.1"
+    "effect": "4.2.1",
+    "fs-native-extensions": "1.6.0"
   },
   "devDependencies": {
     "@hegeldev/hegel": "0.6.3"
