@@ -13,7 +13,7 @@ import type { Frame } from "../protocol/schema.js";
 import { validateFrame } from "../protocol/wire.js";
 import { sessionHandle } from "./handles.js";
 import { failureHint } from "./hints.js";
-import { resolveReply } from "./reply-route.js";
+import { resolveRawReply } from "./reply-route.js";
 import type { ReplyRefusal } from "./reply-route.js";
 import { SEND_BUDGET_MS } from "./send.js";
 import type { ToolSession } from "./tools.js";
@@ -138,12 +138,7 @@ function replyProblem(
     return "message.replyTo.sender must match to. Nothing was sent.";
   }
 
-  const match = resolveReply(
-    session.taken,
-    to,
-    { kind: "message", messageId: replyTo.messageId },
-    scopeId,
-  );
+  const match = resolveRawReply(session.taken, to, replyTo.messageId, scopeId);
 
   return "kind" in match ? replyRefusalText(match) : undefined;
 }

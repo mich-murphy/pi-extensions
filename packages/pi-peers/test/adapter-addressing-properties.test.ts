@@ -194,17 +194,24 @@ const replyCases = [
   "same sender distinct id",
   "exact duplicate",
   "retained at 255",
-  "evicted at 256",
+  "alias of an evicted message",
+  "alias of a sent message",
 ] as const;
+const replyReach = [
+  ...replyCases,
+  "raw ID of a taken message",
+  "raw ID shared by two taken messages",
+  "alias accepted",
+] as const;
+type ReplyHit = Hit<(typeof replyReach)[number]>;
 
 function drawReply(tc: TestCase) {
   const kind = tc.draw(sampledFrom(replyCases));
   const scopeId = tc.draw(sampledFrom(["team", "other"]));
-  const alias = tc.draw(booleans());
   const index = tc.draw(integers({ minValue: 512, maxValue: 50_000 }));
   const distinctScope = tc.draw(booleans());
-  tc.note(JSON.stringify({ kind, scopeId, alias, index, distinctScope }));
-  return { kind, alias, distinctScope, index, mail: { ...wireDelivery(index), scopeId } };
+  tc.note(JSON.stringify({ kind, scopeId, index, distinctScope }));
+  return { kind, distinctScope, index, mail: { ...wireDelivery(index), scopeId } };
 }
 
 function fillTaken(fx: Fixture, count: number) {
@@ -214,29 +221,31 @@ function fillTaken(fx: Fixture, count: number) {
   }
 }
 
-function assertReplyWrites(
-  sends: ReadonlyArray<Send>,
-  by: WireDelivery | undefined,
-  required: boolean,
-) {
-  assert.ok(sends.length <= 1);
-  if (sends.length === 0 && !required) {
-    return;
-  }
+function assertReplyWrites(sends: ReadonlyArray<Send>, by: WireDelivery) {
+  assert.equal(sends.length, 1);
   const [wire] = sends;
-  assert.ok(by);
   assert.ok(wire);
   assert.deepStrictEqual(wire.to, by.from);
   assert.equal(wire.scopeId, by.scopeId);
   assert.deepStrictEqual(wire.message.replyTo, { sender: by.from, messageId: by.message.id });
 }
 
-async function checkReply(
-  fx: Fixture,
-  input: ReturnType<typeof drawReply>,
-  original: Awaited<ReturnType<typeof takeOne>>,
-) {
-  const { kind, alias, mail } = input;
+const notTakenHint = "replyTo does not match a message you took; use the id shown by peers_take.";
+const aliasRefusals = new Map([
+  [
+    "replaced runtime",
+    "The session that sent that message has restarted, so a reply cannot reach it. Send it a new update instead.",
+  ],
+  [
+    "unrelated sender",
+    "replyTo is a message from a different session; set to to the handle it came from.",
+  ],
+  ["alias of an evicted message", notTakenHint],
+]);
+
+async function checkReply(fx: Fixture, input: ReturnType<typeof drawReply>, hit: ReplyHit) {
+  const { kind, mail } = input;
+  const original = await takeOne(fx, mail);
   const other = { ...mail.from, machineId: "another" };
   const replacement = { ...mail.from, runtimeNonce: "e".repeat(32) };
   let to = original.from;
@@ -248,15 +257,55 @@ async function checkReply(
     to = fx.session.handles.sender(other, mail.scopeId);
   }
   await addTaken(fx, input, other);
-  await fx.tool.run("peers_send", {
+  const args = { to, kind: "reply", content: "answer" };
+  const raw = await fx.tool.run("peers_send", { ...args, replyTo: original.messageId });
+  assertReplyRefusal(raw, notTakenHint);
+  assert.equal(fx.sends.length, 0);
+  if (kind === "original sender") {
+    hit("raw ID of a taken message");
+  }
+  if (kind === "different sender same id") {
+    hit("raw ID shared by two taken messages");
+  }
+  await checkTakenAlias(fx, input, { ...args, replyTo: original.id }, hit);
+}
+
+async function checkTakenAlias(
+  fx: Fixture,
+  input: ReturnType<typeof drawReply>,
+  args: { to: string; kind: string; content: string; replyTo: string },
+  hit: ReplyHit,
+) {
+  const result = await fx.tool.run("peers_send", args);
+  const refusal = aliasRefusals.get(input.kind);
+  if (refusal !== undefined) {
+    assertReplyRefusal(result, refusal);
+    assert.equal(fx.sends.length, 0);
+    return;
+  }
+  assertReplyWrites(fx.sends, input.mail);
+  hit("alias accepted");
+}
+
+async function checkSentAlias(fx: Fixture, mail: WireDelivery) {
+  const to = fx.session.handles.sender(mail.from, mail.scopeId);
+  const {
+    details: { value },
+  } = await fx.tool.run("peers_send", {
+    to,
+    kind: "update",
+    content: "first send",
+  });
+  assert.ok("outcome" in value);
+  await takeOne(fx, { ...mail, message: { ...mail.message, id: value.messageId } });
+  const result = await fx.tool.run("peers_send", {
     to,
     kind: "reply",
-    replyTo: alias ? original.id : original.messageId,
     content: "answer",
+    replyTo: value.id,
   });
-  const impossible = ["replaced runtime", "unrelated sender", "evicted at 256"].includes(kind);
-  const required = !impossible && (alias || kind !== "different sender same id");
-  assertReplyWrites(fx.sends, required ? mail : undefined, required);
+  assertReplyRefusal(result, notTakenHint);
+  assert.equal(fx.sends.length, 1);
 }
 
 async function addTaken(fx: Fixture, input: ReturnType<typeof drawReply>, other: PeerRef) {
@@ -280,18 +329,21 @@ async function addTaken(fx: Fixture, input: ReturnType<typeof drawReply>, other:
     assert.equal(fx.deliver(mail).tag, "admitted");
     assert.deepStrictEqual(fx.session.take(1).messages, []);
   }
-  if (kind === "retained at 255" || kind === "evicted at 256") {
+  if (kind === "retained at 255" || kind === "alias of an evicted message") {
     fillTaken(fx, kind === "retained at 255" ? 255 : 256);
   }
 }
 
-async function assertReply(tc: TestCase, hit: (label: (typeof replyCases)[number]) => void) {
+async function assertReply(tc: TestCase, hit: ReplyHit) {
   const input = drawReply(tc);
   const fx = addressingFixture();
   try {
     fx.register();
-    const original = await takeOne(fx, input.mail);
-    await checkReply(fx, input, original);
+    if (input.kind === "alias of a sent message") {
+      await checkSentAlias(fx, input.mail);
+    } else {
+      await checkReply(fx, input, hit);
+    }
     hit(input.kind);
   } finally {
     fx.session.close();
@@ -311,8 +363,9 @@ const scopedReplyReach = [
   "first alias without scope",
   "second alias without scope",
   "matching alias",
-  "matching raw",
-  "ambiguous raw",
+  "raw refused without scope",
+  "raw refused with matching scope",
+  "raw refused with different scope",
   "mismatched reply",
   "mismatched update",
   "mismatched request",
@@ -348,7 +401,6 @@ async function takePair(
   return [one, two] as const;
 }
 
-const ambiguousHint = "replyTo matches multiple taken messages; use the alias shown by peers_take.";
 const scopeHint = "replyTo uses the scope of the message it answers; omit scope.";
 
 function assertReplyRefusal(result: Awaited<ReturnType<Fixture["tool"]["run"]>>, note: string) {
@@ -365,21 +417,21 @@ function assertScopedResult(
   hit: Hit<(typeof scopedReplyReach)[number]>,
 ) {
   const { answered, reference, scope, kind } = input;
-  if (reference === "raw" && scope === "omitted") {
-    assertReplyRefusal(result, ambiguousHint);
+  if (reference === "raw") {
+    assertReplyRefusal(result, notTakenHint);
     assert.equal(fx.sends.length, 0);
-    hit("ambiguous raw");
+    hit(scope === "omitted" ? "raw refused without scope" : `raw refused with ${scope} scope`);
     return;
   }
-  if (reference === "alias" && scope === "different") {
+  if (scope === "different") {
     assertReplyRefusal(result, scopeHint);
     assert.equal(fx.sends.length, 0);
     hit(`mismatched ${kind}`);
     return;
   }
-  assertReplyWrites(fx.sends, expected, true);
+  assertReplyWrites(fx.sends, expected);
   assert.equal(fx.sends[0]?.message.kind, kind);
-  hit(scope === "omitted" ? `${answered} alias without scope` : `matching ${reference}`);
+  hit(scope === "omitted" ? `${answered} alias without scope` : "matching alias");
 }
 
 async function assertScopedReply(tc: TestCase, hit: Hit<(typeof scopedReplyReach)[number]>) {
@@ -406,7 +458,7 @@ async function assertScopedReply(tc: TestCase, hit: Hit<(typeof scopedReplyReach
       Object.assign(args, { scope: requested.scopeId });
     }
     const result = await fx.tool.run("peers_send", args);
-    assertScopedResult(fx, input, reference === "alias" ? target : requested, result, hit);
+    assertScopedResult(fx, input, target, result, hit);
     hit(mode);
     hit(answered);
     hit(reference);
@@ -527,15 +579,15 @@ describe("adapter addressing", () => {
     reachRun(propertySettings(), retryCases, assertRetry));
 
   test(
-    "a taken id cannot send a reply to an unrelated or replacement runtime",
+    "replyTo requires a retained taken alias and sends only to its original runtime and scope",
     { timeout: propertyTimeout(5000) },
-    async () => reachRun(propertySettings(), replyCases, async (tc, hit) => assertReply(tc, hit)),
+    async () => reachRun(propertySettings(), replyReach, async (tc, hit) => assertReply(tc, hit)),
   );
 
-  test("replyTo uses taken identity for every kind and requires a scope to select a colliding raw ID", async () =>
+  test("replyTo uses taken aliases for every kind and refuses raw IDs even with a scope", async () =>
     reachRun(propertySettings(), scopedReplyReach, assertScopedReply));
 
-  test("an evicted scoped entry leaves its raw ID ambiguous", async () => {
+  test("an evicted alias and a shared raw ID are refused, but the surviving alias works", async () => {
     const fx = addressingFixture();
     try {
       fx.register();
@@ -545,23 +597,19 @@ describe("adapter addressing", () => {
       fillTaken(fx, 255);
       const args = { to: original.from, kind: "reply", content: "answer" };
       const evicted = await fx.tool.run("peers_send", { ...args, replyTo: original.id });
-      expect(evicted.details.value).toMatchObject({
-        tag: "error",
-        code: "invalid_input",
-        note: "replyTo does not match a message you took; check its id.",
-      });
+      assertReplyRefusal(evicted, notTakenHint);
       expect(fx.sends).toHaveLength(0);
       const raw = await fx.tool.run("peers_send", { ...args, replyTo: original.messageId });
+      assertReplyRefusal(raw, notTakenHint);
       expect(fx.sends).toHaveLength(0);
-      assertReplyRefusal(raw, ambiguousHint);
-      await fx.tool.run("peers_send", { ...args, replyTo: surviving.messageId, scope: "other" });
-      assertReplyWrites(fx.sends, { ...first, scopeId: "other" }, true);
+      await fx.tool.run("peers_send", { ...args, replyTo: surviving.id, scope: "other" });
+      assertReplyWrites(fx.sends, { ...first, scopeId: "other" });
     } finally {
       fx.session.close();
     }
   });
 
-  test("a raw ID and explicit scope use the handle to distinguish two senders in that scope", async () => {
+  test("a shared raw ID is refused even with the matching sender and scope", async () => {
     const fx = addressingFixture();
     try {
       fx.register();
@@ -569,14 +617,15 @@ describe("adapter addressing", () => {
       const second = { ...first, from: { ...first.from, machineId: "another" } };
       await takeOne(fx, first);
       const target = await takeOne(fx, second);
-      await fx.tool.run("peers_send", {
+      const result = await fx.tool.run("peers_send", {
         to: target.from,
         kind: "reply",
         replyTo: target.messageId,
         scope: second.scopeId,
         content: "answer",
       });
-      assertReplyWrites(fx.sends, second, true);
+      assertReplyRefusal(result, notTakenHint);
+      expect(fx.sends).toHaveLength(0);
     } finally {
       fx.session.close();
     }
@@ -585,27 +634,61 @@ describe("adapter addressing", () => {
   test.each([
     { scenario: "no sender used it", secondScope: "team" },
     { scenario: "only another sender used it", secondScope: "other" },
-  ])("a colliding raw ID is refused in a scope where $scenario", async ({ secondScope }) => {
+  ])(
+    "a shared raw ID gets the same refusal in a scope where $scenario",
+    async ({ secondScope }) => {
+      const fx = addressingFixture();
+      try {
+        fx.register();
+        const first = wireDelivery(512);
+        const original = await takeOne(fx, first);
+        await takeOne(fx, {
+          ...first,
+          from: { ...first.from, machineId: "another" },
+          scopeId: secondScope,
+        });
+        const result = await fx.tool.run("peers_send", {
+          to: original.from,
+          kind: "reply",
+          replyTo: original.messageId,
+          scope: "other",
+          content: "answer",
+        });
+        assertReplyRefusal(result, notTakenHint);
+        expect(fx.sends).toHaveLength(0);
+      } finally {
+        fx.session.close();
+      }
+    },
+  );
+
+  test("retryOf replays a reply unchanged after its taken alias is evicted", async () => {
     const fx = addressingFixture();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       fx.register();
-      const first = wireDelivery(512);
-      const original = await takeOne(fx, first);
-      await takeOne(fx, {
-        ...first,
-        from: { ...first.from, machineId: "another" },
-        scopeId: secondScope,
-      });
-      const result = await fx.tool.run("peers_send", {
-        to: original.from,
-        kind: "reply",
-        replyTo: original.messageId,
-        scope: "other",
-        content: "answer",
-      });
-      assertReplyRefusal(result, ambiguousHint);
-      expect(fx.sends).toHaveLength(0);
+      const original = await takeOne(fx, wireDelivery(512));
+      const args = { to: original.from, kind: "reply", content: "answer", replyTo: original.id };
+      fx.state.outcome = "unknown";
+      const {
+        details: { value },
+      } = await fx.tool.run("peers_send", args);
+      assert.ok("outcome" in value);
+      assert.equal(value.outcome.tag, "unknown");
+      const [first] = fx.sends;
+      assert.ok(first);
+
+      fillTaken(fx, 256);
+      assertReplyRefusal(await fx.tool.run("peers_send", args), notTakenHint);
+      assert.equal(fx.sends.length, 1);
+
+      fx.state.outcome = "admitted";
+      const retry = await fx.tool.run("peers_send", { ...args, retryOf: value.id });
+      assertRetryResult(fx.sends, first, true, retry.details.value);
+      assert.ok("outcome" in retry.details.value);
+      assert.equal(retry.details.value.outcome.tag, "admitted");
     } finally {
+      clock.mockRestore();
       fx.session.close();
     }
   });
