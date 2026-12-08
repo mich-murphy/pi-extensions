@@ -1,29 +1,24 @@
 import { samePeer } from "../protocol/identity.js";
 import type { PeerRef } from "../protocol/schema.js";
-import type { MessageReference } from "./aliases.js";
 import type { Taken, TakenIndex } from "./handles.js";
 
-export type ReplyRefusal =
-  | { kind: "not_taken" | "collision" | "wrong_peer" | "restarted" }
+export type TakenReplyRefusal =
+  | { kind: "not_taken" | "wrong_peer" | "restarted" }
   | { kind: "scope"; expectedScope: string };
 
-const notTaken = { kind: "not_taken" } as const;
 const collision = { kind: "collision" } as const;
+export type ReplyRefusal = TakenReplyRefusal | typeof collision;
 
 function rawTarget(
   index: TakenIndex,
   to: PeerRef,
   messageId: string,
-  requestedScope: string | undefined,
-): Taken | ReplyRefusal {
+  requestedScope: string,
+): Taken | typeof collision | undefined {
   const { entries, ambiguous } = index.byMessageId(messageId);
 
   if (!ambiguous) {
-    return entries[0] ?? notTaken;
-  }
-
-  if (requestedScope === undefined) {
-    return collision;
+    return entries[0];
   }
 
   const [match, second] = entries.filter(
@@ -33,29 +28,31 @@ function rawTarget(
   return match !== undefined && second === undefined ? match : collision;
 }
 
-function wrongPeer(original: PeerRef, to: PeerRef): ReplyRefusal {
+function wrongPeer(original: PeerRef, to: PeerRef): TakenReplyRefusal {
   const restarted = original.machineId === to.machineId && original.sessionId === to.sessionId;
 
   return { kind: restarted ? "restarted" : "wrong_peer" };
 }
 
-export function resolveReply(
+export function resolveRawReply(
   index: TakenIndex,
   to: PeerRef,
-  reference: MessageReference | undefined,
-  requestedScope: string | undefined,
+  messageId: string,
+  requestedScope: string,
 ): Taken | ReplyRefusal {
-  if (reference === undefined) {
-    return notTaken;
-  }
+  const original = rawTarget(index, to, messageId, requestedScope);
+  return original !== undefined && "kind" in original
+    ? original
+    : checkTakenReply(original, to, requestedScope);
+}
 
-  const original =
-    reference.kind === "taken"
-      ? (index.byKey(reference.key) ?? notTaken)
-      : rawTarget(index, to, reference.messageId, requestedScope);
-
-  if ("kind" in original) {
-    return original;
+export function checkTakenReply(
+  original: Taken | undefined,
+  to: PeerRef,
+  requestedScope: string | undefined,
+): Taken | TakenReplyRefusal {
+  if (original === undefined) {
+    return { kind: "not_taken" };
   }
 
   if (!samePeer(original.peer, to)) {
