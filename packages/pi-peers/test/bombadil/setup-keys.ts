@@ -193,6 +193,14 @@ const opening = extract((state: State) => {
   return { rootSubmitted, openingFinished };
 });
 
+function openRootKey(shown: Screen | undefined): ActionTemplate {
+  if ((shown?.probe ?? null) === null || opening.current?.rootSubmitted) {
+    return { Resize: { columns: 100, rows: 40 } };
+  }
+
+  return key(lastKey.current === OPEN_ROOT ? ENTER : OPEN_ROOT);
+}
+
 const openingKeys = actions(() => {
   const shown = screenNow();
 
@@ -204,11 +212,7 @@ const openingKeys = actions(() => {
     return [key(ESCAPE)];
   }
 
-  if ((shown?.probe ?? null) !== null && !opening.current?.rootSubmitted) {
-    return [key(lastKey.current === OPEN_ROOT ? ENTER : OPEN_ROOT)];
-  }
-
-  return [{ Resize: { columns: 100, rows: 40 } }];
+  return [openRootKey(shown)];
 });
 
 const openedAndBack = () => opening.current?.openingFinished;
