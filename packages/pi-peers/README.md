@@ -137,7 +137,7 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 ## Security and recovery
 
 - Setup asks before every change. Cancel, Esc, or an unanswered dialog writes nothing, downloads nothing, and starts nothing. There's no unattended bypass.
-- Apply installs the pinned [Pi Gateway v0.4.3](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.3). On macOS arm64, Linux arm64, or Linux x64, it builds the pinned Nix source if Nix works. Otherwise it downloads the native archive and checks it against the pinned manifest. Other targets, including Intel macOS, report `Blocked`.
+- Apply installs the pinned [Pi Gateway v0.4.4](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.4). On macOS arm64, Linux arm64, or Linux x64, it builds the pinned Nix source if Nix works. Otherwise it downloads the native archive and checks it against the pinned manifest. Other targets, including Intel macOS, report `Blocked`.
 - The macOS binary is ad hoc signed, not notarised. Gatekeeper or device policy can block it, and setup never clears quarantine.
 - Each connection sends the SHA-256 of the reviewed configuration. The gateway admits it only if that matches the configuration it loaded.
 - A restart to apply new settings sends one restart request. An uncertain restart is never replayed and reports `activation pending`. To retry, choose Setup › **Activate saved configuration** › **Restart and activate**.
