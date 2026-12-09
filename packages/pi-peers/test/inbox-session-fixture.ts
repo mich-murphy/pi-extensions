@@ -33,7 +33,7 @@ export function wireDelivery(index: number, message?: Partial<Message>): WireDel
   };
 }
 
-function wireConnection(sends: Array<Send>, firstSendUnknown: boolean): Connection {
+function wireConnection(sends: Array<Send>): Connection {
   return {
     request: async (request): Promise<Reply> => {
       assert.ok(request.op === "send");
@@ -43,15 +43,12 @@ function wireConnection(sends: Array<Send>, firstSendUnknown: boolean): Connecti
         op: "result",
         rid: request.rid,
         forOp: "send",
-        outcome:
-          firstSendUnknown && sends.length === 1
-            ? { tag: "unknown", messageId: request.message.id, code: "unavailable" }
-            : {
-                tag: "admitted",
-                messageId: request.message.id,
-                correlation: "none",
-                durable: false,
-              },
+        outcome: {
+          tag: "admitted",
+          messageId: request.message.id,
+          correlation: "none",
+          durable: false,
+        },
       };
     },
     close: () => undefined,
@@ -63,10 +60,7 @@ const acceptRegistration = "registered";
 const dropConnection = "disconnected";
 const receiveDelivery = "incoming";
 
-export function inboxFixture(
-  policies: Configuration["policies"] = [],
-  { firstSendUnknown = false } = {},
-) {
+export function inboxFixture(policies: Configuration["policies"] = []) {
   const config: Configuration = {
     machineId: inboxSelf.machineId,
     socketPath: "/unused-inbox-fixture.sock",
@@ -99,7 +93,7 @@ export function inboxFixture(
     sends,
     notices,
     host,
-    register: (scopes = config.scopeIds, connection = wireConnection(sends, firstSendUnknown)) => {
+    register: (scopes = config.scopeIds, connection = wireConnection(sends)) => {
       session.client[acceptRegistration](connection, {
         v: 2,
         op: "result",

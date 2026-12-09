@@ -43,6 +43,7 @@ function fixtureConfig(maxWaitSeconds: number | undefined): Configuration {
 
 function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSeconds?: number) {
   let roster = initial.map((entry) => ({ ...entry, scopeIds: ["team"] }));
+  let scopes = new Set(["team"]);
   const waits: Array<number> = [];
   let waited: Waited = "timed_out";
   let clock = 0;
@@ -67,7 +68,7 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
     client: {
       isClosed: () => false,
       recoverForTool: async () => undefined,
-      effectiveScopes: () => new Set(["team"]),
+      effectiveScopes: () => scopes,
       linkDown: (machineId: string) => down.has(machineId),
       discover: async () => ({
         v: 2,
@@ -121,6 +122,9 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
       } else {
         down.delete(machineId);
       }
+    },
+    setScopes: (next: Array<string>) => {
+      scopes = new Set(next);
     },
     setWaited: (next: Waited) => {
       waited = next;
@@ -302,7 +306,7 @@ describe("peers_send", () => {
     expect(textOf(result)).toContain("A request cannot carry a status");
     expect(fx.sent).toHaveLength(0);
   });
-  test("limits dropped from the schema are still enforced in code", async () => {
+  test("the content size limit is enforced in code", async () => {
     const fx = await listedFixture();
 
     const large = await fx.call("peers_send", {
@@ -316,25 +320,33 @@ describe("peers_send", () => {
       details: { value: { code: "delivery_too_large" } },
     });
 
-    const scoped = await fx.call("peers_send", {
+    expect(fx.sent).toHaveLength(0);
+  });
+  test("a scope argument is refused by the send schema", async () => {
+    const fx = await listedFixture();
+    const result = await fx.call("peers_send", {
       to: handle,
       kind: "update",
       content: "x",
-      scope: "bad scope",
+      scope: "team",
     });
 
-    expect(scoped).toMatchObject({ isError: true, details: { value: { code: "invalid_input" } } });
+    expect(result).toMatchObject({
+      isError: true,
+      details: {
+        value: {
+          tag: "error",
+          code: "invalid_input",
+          note: "The arguments were rejected before anything was sent. Check them and the configured scopes.",
+        },
+      },
+    });
     expect(fx.sent).toHaveLength(0);
   });
   test.each([
     { label: "an unknown raw ID", replyTo: "d".repeat(32) },
     { label: "an unknown string", replyTo: "m-not-shown" },
     { label: "a taken message's raw ID", replyTo: question.message.id },
-    {
-      label: "a taken message's raw ID with matching scope",
-      replyTo: question.message.id,
-      scope: "team",
-    },
   ])("replyTo refuses $label without sending", async ({ label: _label, ...reference }) => {
     const fx = await listedFixture();
     fx.inbox.push(question);
@@ -481,11 +493,13 @@ describe("a forbidden peers_send says which rule refused it", () => {
     ],
     [
       "a scope this session has not joined",
-      { to: handle, kind: "update", scope: "other" },
-      /^Not delivered\. This session has not joined scope other\. /u,
+      { to: handle, kind: "update" },
+      /^Not delivered\. This session has not joined scope team\. /u,
+      ["other"],
     ],
-  ])("%s", async (_name, args, note) => {
+  ])("%s", async (_name, args, note, scopes = ["team"]) => {
     const fx = await refusedFixture();
+    fx.setScopes(scopes);
     fx.outcomes.push("forbidden");
     const result = await fx.send(args);
     expect(result).toMatchObject({

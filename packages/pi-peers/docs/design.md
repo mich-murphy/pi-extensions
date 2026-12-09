@@ -28,7 +28,7 @@ Wire v2 refuses every v1 frame except a local `gateway.restart`. `--request-rest
 
 A `PeerRef` is `machineId`, Pi's `sessionId`, and a random `runtimeNonce`. The nonce changes on reload, new session, fork, and resume. A send to an old nonce fails, so it never reaches the replacement. A gateway reconnect keeps the identity and state.
 
-Models address peers by handle: `s-` and the first four hex digits of the SHA-256 of `machineId` and `sessionId`, longer if the prefix is taken. Each handle binds the runtime that `peers_list` last saw, and a send never goes to a newer runtime. A new runtime takes its session's handle only if the old runtime is no longer listed, marked `restarted`. Otherwise it gets the next `/n`. For a new tool send, `replyTo` accepts only the alias that `peers_take` shows after `id` and resolves the sender and scope from the last 256 taken messages. The index keys messages by sender, recipient, scope, and message ID. The tool refuses a different `scope` or a reply to a restarted sender.
+Models address peers by handle: `s-` and the first four hex digits of the SHA-256 of `machineId` and `sessionId`, longer if the prefix is taken. Each handle binds the runtime that `peers_list` last saw, and a send never goes to a newer runtime. A new runtime takes its session's handle only if the old runtime is no longer listed, marked `restarted`. Otherwise it gets the next `/n`. For a new tool send, `replyTo` accepts only the alias that `peers_take` shows after `id` and resolves the sender and scope from the last 256 taken messages. The index keys messages by sender, recipient, scope, and message ID. The tool refuses a reply to a restarted sender.
 
 ## Inbox, wake, and take
 
