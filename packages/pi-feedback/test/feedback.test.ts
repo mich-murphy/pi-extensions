@@ -42,11 +42,8 @@ describe("harness feedback extension", () => {
   let ledger: string;
   let pi: ReturnType<typeof fakePi>;
 
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "pi-feedback-ext-"));
-    ledger = ledgerPath(root);
-    pi = fakePi(PACKAGES);
-    registerFeedback(pi.pi, {
+  function register(target: ReturnType<typeof fakePi>) {
+    registerFeedback(target.pi, {
       ledger,
       packagesDir: PACKAGES,
       ownPackages: ["pi-claude", "pi-feedback", "pi-skills"],
@@ -55,6 +52,13 @@ describe("harness feedback extension", () => {
       piVersion: "1.6.0",
       clock: fakeClock(),
     });
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "pi-feedback-ext-"));
+    ledger = ledgerPath(root);
+    pi = fakePi(PACKAGES);
+    register(pi);
   });
 
   afterEach(() => {
@@ -165,6 +169,22 @@ describe("harness feedback extension", () => {
     pi.useSession("session-b");
     await expect(pi.call(params)).resolves.toMatchObject({ details: { status: "recorded" } });
     await expect(ledgerEvents(ledger)).resolves.toHaveLength(2);
+  });
+
+  test("ignores a repeat filed by another active registration in the same session", async () => {
+    const other = fakePi(PACKAGES, undefined, pi.sessionManager);
+    register(other);
+    await pi.call({ ...params, summary: "First registration report" });
+    await other.call({ ...params, summary: "Second registration report" });
+
+    await expect(pi.call(params)).resolves.toMatchObject({ details: { status: "recorded" } });
+    const repeat = await other.call(params);
+    expect(repeat.details).toStrictEqual({ status: "duplicate" });
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { type: "report", summary: "First registration report" },
+      { type: "report", summary: "Second registration report" },
+      { type: "report", summary: params.summary },
+    ]);
   });
 
   test("reports a ledger it cannot write as an error and lets the agent retry", async () => {

@@ -341,22 +341,6 @@ async function savedReportKeys(ledger: string, session: string): Promise<Set<str
   return keys;
 }
 
-function reportKeys(ledger: string) {
-  const bySession = new Map<string, Promise<Set<string>>>();
-
-  return async (session: string): Promise<Set<string>> => {
-    const filed =
-      bySession.get(session) ??
-      savedReportKeys(ledger, session).catch((error: unknown) => {
-        bySession.delete(session);
-        throw error;
-      });
-    bySession.set(session, filed);
-
-    return filed;
-  };
-}
-
 function reportFailure(error: unknown): FeedbackResult {
   const reason = error instanceof Error ? error.message : String(error);
 
@@ -373,7 +357,7 @@ export function registerFeedback(
   const readOnly = (name: string): boolean => isReadOnlyTool(owners.toolNamed(name));
   let batch: ReadonlyArray<BatchCall> = [];
   const nested = createNestedTracker();
-  const keysFor = reportKeys(ledger);
+  let reportQueue = Promise.resolve();
   let unwritten = 0;
 
   const toggle = registerFeedbackToggle(pi, {
@@ -385,28 +369,22 @@ export function registerFeedback(
       ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}`,
   });
 
-  const record = async (ctx: FeedbackContext, params: FeedbackParams): Promise<FeedbackResult> => {
-    const facts = sessionFacts(ctx.sessionManager);
+  const record = async (
+    ctx: FeedbackContext,
+    params: FeedbackParams,
+    facts: SessionFacts,
+  ): Promise<FeedbackResult> => {
     const fingerprint = reportFingerprint(params.component, params.kind);
     const key = reportKey(cleanLedgerText(fingerprint), cleanLedgerText(params.summary));
-    let keys: Set<string>;
 
     try {
-      keys = await keysFor(cleanLedgerText(facts.session));
-    } catch (error) {
-      return reportFailure(error);
-    }
+      const keys = await savedReportKeys(ledger, cleanLedgerText(facts.session));
+      if (keys.has(key)) {
+        return result("Already recorded in this session; nothing new was written.", {
+          status: "duplicate",
+        });
+      }
 
-    if (keys.has(key)) {
-      return result("Already recorded in this session; nothing new was written.", {
-        status: "duplicate",
-      });
-    }
-
-    keys.add(key);
-    let saved = false;
-
-    try {
       const named = owners.forReport(params.component, params.actual);
       const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
       const event = await appendEvent(
@@ -414,7 +392,6 @@ export function registerFeedback(
         reportDraft(ctx, piVersion, params, { session: facts, fingerprint, attribution }),
         clock,
       );
-      saved = true;
 
       if (event.type !== "report") {
         throw new TypeError("Expected a report from the feedback ledger.");
@@ -429,12 +406,21 @@ export function registerFeedback(
         owner: event.owner,
       });
     } catch (error) {
-      if (!saved) {
-        keys.delete(key);
-      }
-
       return reportFailure(error);
     }
+  };
+
+  const enqueueReport = async (
+    ctx: FeedbackContext,
+    params: FeedbackParams,
+  ): Promise<FeedbackResult> => {
+    const facts = sessionFacts(ctx.sessionManager);
+    const next = reportQueue.then(async () => record(ctx, params, facts));
+    reportQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   };
 
   const feedbackTool: FeedbackTool = {
@@ -457,7 +443,7 @@ export function registerFeedback(
     },
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) =>
       toggle.enabled()
-        ? record(ctx, params)
+        ? enqueueReport(ctx, params)
         : result("Harness feedback is off for this session; nothing was recorded.", {
             status: "off",
           }),

@@ -1,6 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams } from "../feedback.ts";
 import { ledgerPath } from "../ledger.ts";
@@ -15,6 +15,17 @@ export const reportParams: FeedbackParams = {
   actual: "Output changed",
   impact: "slowed",
 };
+
+export async function withBlockedAppend(file: string, action: () => Promise<void>) {
+  await mkdir(dirname(file), { recursive: true });
+  await appendFile(file, "", { mode: 0o600 });
+  await chmod(file, 0o400);
+  try {
+    await action();
+  } finally {
+    await chmod(file, 0o600);
+  }
+}
 
 export async function withFeedback<T>(
   check: (fixture: {

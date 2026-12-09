@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rename, rmdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readFile, rmdir } from "node:fs/promises";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { stateful } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import { arrays, booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { arrays, booleans, integers, sampledFrom, tuples } from "@hegeldev/hegel/generators";
 import { Schema } from "effect";
 import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
@@ -13,25 +12,17 @@ import { propertySettings, propertyTimeout } from "../../../test-support/hegel-s
 import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
 import { readLedger } from "../ledger.ts";
 import { fakePi } from "./fake-pi.ts";
-import { reportParams, withFeedback } from "./property-fixture.ts";
+import { reportParams, withBlockedAppend, withFeedback } from "./property-fixture.ts";
 
 type Fixture = Parameters<Parameters<typeof withFeedback>[0]>[0];
 const signalCases = ["success", "self", "failure", "unwritable", "empty"] as const;
 
-async function blockLedger(file: string, hasRecords: boolean, action: () => Promise<void>) {
-  const backup = `${file}.saved`;
-  await mkdir(dirname(file), { recursive: true });
-  if (hasRecords) {
-    await rename(file, backup);
-  }
-  await mkdir(file);
+async function blockLedger(file: string, action: () => Promise<void>) {
+  await mkdir(file, { recursive: true });
   try {
     await action();
   } finally {
     await rmdir(file);
-    if (hasRecords) {
-      await rename(backup, file);
-    }
   }
 }
 
@@ -56,7 +47,7 @@ async function checkSignals(tc: TestCase, hit: Hit<(typeof signalCases)[number]>
         result: { content: variant === "empty" ? [] : content },
       });
     if (variant === "unwritable") {
-      await blockLedger(ledger, false, fire);
+      await blockLedger(ledger, fire);
     } else {
       await fire();
     }
@@ -123,7 +114,7 @@ async function attempt(state: ReportState, id: number, parallel = false, fail = 
     );
   };
   if (fail) {
-    await blockLedger(state.ledger, state.saved > 0, submit);
+    await withBlockedAppend(state.ledger, submit);
   } else {
     await submit();
   }
@@ -214,6 +205,91 @@ async function checkReports(tc: TestCase, hit: Hit<(typeof reportCases)[number]>
     expect(actual.toSorted()).toStrictEqual(expected.toSorted());
   });
   hit(variant);
+}
+
+const sharedReportReach = [
+  "repeat through the same registration",
+  "repeat through the other registration",
+  "repeat after restart",
+  "failed append then retry",
+] as const;
+
+type RegistrationSlot = 0 | 1;
+type ReportWriter = { readonly slot: RegistrationSlot; readonly pi: Fixture["pi"] };
+type SharedReportHit = Hit<(typeof sharedReportReach)[number]>;
+
+function hitRepeat(hit: SharedReportHit, previous: ReportWriter, current: ReportWriter) {
+  if (previous.slot !== current.slot) {
+    hit("repeat through the other registration");
+  } else if (previous.pi === current.pi) {
+    hit("repeat through the same registration");
+  } else {
+    hit("repeat after restart");
+  }
+}
+
+async function checkSharedReports(tc: TestCase, hit: SharedReportHit) {
+  const steps = tc.draw(
+    arrays(
+      tuples(
+        sampledFrom(["report", "restart then report", "fail then retry"] as const),
+        sampledFrom([0, 1] as const),
+        sampledFrom(["a", "b"]),
+        integers({ minValue: 0, maxValue: 3 }),
+      ),
+      { minSize: 2, maxSize: 12 },
+    ),
+    "operation, registration, session and issue",
+  );
+  await withFeedback(async ({ root, ledger, pi, settings }) => {
+    const register = () => {
+      const fresh = fakePi(root, settings.agentDir, pi.sessionManager);
+      registerFeedback(fresh.pi, settings);
+      return fresh;
+    };
+    const registrations: [Fixture["pi"], Fixture["pi"]] = [pi, register()];
+    const saved = new Map<string, ReportWriter>();
+
+    for (const [operation, slot, session, id] of steps) {
+      if (pi.sessionManager.getSessionId() !== session) {
+        pi.useSession(session);
+      }
+      if (operation === "restart then report") {
+        registrations[slot] = register();
+      }
+      const current = { slot, pi: registrations[slot] };
+      const summary = `Issue ${id}`;
+      const key = `${session}: ${summary}`;
+      const previous = saved.get(key);
+      const submit = async () => {
+        const reply = await current.pi.call({ ...reportParams, summary });
+        return reply.structuredContent.status;
+      };
+
+      if (previous !== undefined) {
+        assert.equal(await submit(), "duplicate");
+        hitRepeat(hit, previous, current);
+        continue;
+      }
+      if (operation === "fail then retry") {
+        await withBlockedAppend(ledger, async () => {
+          assert.equal(await submit(), "failed");
+        });
+        hit("failed append then retry");
+      }
+      await expect(submit()).resolves.toBe("recorded");
+      saved.set(key, current);
+    }
+
+    const { events, skipped } = await readLedger(ledger);
+    expect(skipped).toBe(0);
+    expect(
+      events.map((event) => {
+        assert.equal(event.type, "report");
+        return `${event.session}: ${event.summary}`;
+      }),
+    ).toStrictEqual([...saved.keys()]);
+  });
 }
 
 const textFields = ["component", "summary", "expected", "actual", "workaround"] as const;
@@ -335,8 +411,14 @@ describe("feedback properties", () => {
   );
 
   test(
-    "models session reports, normalized duplicates, overlapping reservations and retries",
+    "models session reports, normalized duplicates, overlapping calls and retries",
     async () => reachRun(propertySettings(80), reportCases, checkReports),
+    propertyTimeout(5000, 80),
+  );
+
+  test(
+    "matches session report status and rows across registrations and restarts",
+    async () => reachRun(propertySettings(80), sharedReportReach, checkSharedReports),
     propertyTimeout(5000, 80),
   );
 
@@ -383,7 +465,7 @@ describe("feedback properties", () => {
 
   test("retries loading report keys after a ledger read failure", async () => {
     await withFeedback(async ({ pi, ledger }) => {
-      await blockLedger(ledger, false, async () => {
+      await blockLedger(ledger, async () => {
         await expect(pi.call(reportParams)).resolves.toMatchObject({
           structuredContent: { status: "failed" },
         });
