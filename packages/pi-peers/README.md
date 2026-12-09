@@ -134,8 +134,6 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 - `not_admitted`: the message wasn't admitted. `link_down` and `expired` mean that sending again can't duplicate it. `no_route` means the runtime isn't reachable now. `forbidden` means a grant or policy refused it, and the note says which.
 - `unknown`: it may have arrived. Don't send it again. Ask the recipient whether it arrived.
 
-See [Design](docs/design.md#receipts-and-idempotency).
-
 ## Security and recovery
 
 - Setup asks before every change. Cancel, Esc, or an unanswered dialog writes nothing, downloads nothing, and starts nothing. There's no unattended bypass.
@@ -161,4 +159,3 @@ If Apply reports `Blocked`, do the following:
 
 - [Connect two machines](docs/remote-setup.md)
 - [Gateway reference](gateway/README.md)
-- [Design](docs/design.md)
