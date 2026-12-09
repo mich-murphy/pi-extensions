@@ -7,6 +7,7 @@ import { reachRun } from "../../../test-support/hegel-reach.js";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
 import type { Configuration } from "../adapter/config.js";
 import type { SendOutcome } from "../adapter/send.js";
+import type { ToolResult } from "../adapter/tools.js";
 import type { Connection, Reply, Request } from "../adapter/transport.js";
 import type { PeerRef } from "../protocol/schema.js";
 import { inboxFixture, wireDelivery } from "./inbox-session-fixture.js";
@@ -87,8 +88,6 @@ async function takeOne(fx: Fixture, frame: WireDelivery) {
   assert.ok(message);
   return message;
 }
-
-type VisibleSend = Awaited<ReturnType<Fixture["tool"]["run"]>>["details"]["value"];
 
 const replyCases = [
   "original sender",
@@ -350,25 +349,33 @@ const hintCases = [
 ] as const;
 
 function assertHint(
-  note: string,
+  result: ToolResult,
   kind: (typeof hintCases)[number],
   machine: string,
   scope: string,
 ) {
+  if (kind === "unjoined") {
+    assertUnjoined(result);
+    return;
+  }
+  if (kind === "local discover fallback") {
+    assertSendRefusal(
+      result,
+      "forbidden",
+      `Not delivered. This machine's peers configuration does not grant \`push\` in scope ${scope}. Do not retry; tell the user, who can turn it on under Permissions in \`/peers setup\`.`,
+    );
+    return;
+  }
+  const note = result.content[0]?.text ?? "";
   const clauses = {
-    "local discover fallback": ["This machine's peers configuration", `in scope ${scope}`],
     "remote request": [`${machine} refused it`, `in scope ${scope}`, "so at most a reply"],
     "remote answer": [`${machine} refused it`, `in scope ${scope}`, "reply window"],
-    unjoined: ["Not delivered", `This session has not joined scope ${scope}`],
     unknown: ["may have arrived", "Do not send it again", "ask the recipient whether it arrived"],
   };
   for (const clause of clauses[kind]) {
     assert.ok(note.includes(clause), note);
   }
   assert.ok(!note.includes("cannot duplicate"), note);
-  if (kind === "unjoined") {
-    assert.doesNotMatch(note, /tailnet policy|does not grant `push`/u);
-  }
 }
 
 function drawGuidance(tc: TestCase) {
@@ -398,10 +405,7 @@ async function assertGuidance(tc: TestCase, hit: (label: (typeof hintCases)[numb
     fx.state.outcome = kind === "unknown" ? "unknown" : "not_admitted";
     const result = await guidanceSend(fx, to, scope, kind);
     assert.equal(fx.sends.length, Number(!local && joined));
-    if (!joined) {
-      assertUnjoined(result.details.value);
-    }
-    assertHint(result.content[0]?.text ?? "", kind, target.machineId, scope);
+    assertHint(result, kind, target.machineId, scope);
     hit(kind);
   } finally {
     fx.session.close();
@@ -420,13 +424,19 @@ async function assertListed(fx: Fixture, roster: Roster, scopeId: string) {
   return shown.handle;
 }
 
-function assertUnjoined(result: VisibleSend) {
-  assert.ok("outcome" in result);
-  assert.deepStrictEqual(result.outcome, {
-    tag: "not_admitted",
-    code: "forbidden",
-    messageId: result.messageId,
-  });
+function assertUnjoined(result: ToolResult) {
+  assertSendRefusal(
+    result,
+    "unavailable",
+    "Not delivered. Peers is not connected, or that scope is not available to this session. Ask the user to run `/peers status`.",
+  );
+}
+
+function assertSendRefusal(result: ToolResult, code: "forbidden" | "unavailable", note: string) {
+  const { value } = result.details;
+  assert.ok("outcome" in value);
+  assert.deepStrictEqual(value.outcome, { tag: "not_admitted", code, messageId: value.messageId });
+  assert.equal(result.content[0]?.text, `${note}\nid ${value.id}`);
 }
 
 async function guidanceSend(
@@ -552,7 +562,7 @@ describe("adapter addressing", () => {
   test("listing binds the allowed scope and send guidance names the actual rule without promising safe replay", async () =>
     reachRun(propertySettings(), hintCases, assertGuidance));
 
-  test("an unjoined scope refusal says this session has not joined the bound scope", async () => {
+  test("a send to a handle bound to an unjoined scope is unavailable", async () => {
     const fx = addressingFixture();
     try {
       fx.register(["other"]);
@@ -565,12 +575,7 @@ describe("adapter addressing", () => {
         content: "x",
       });
       expect(fx.sends).toHaveLength(0);
-      expect(result.details.value).toMatchObject({
-        outcome: { tag: "not_admitted", code: "forbidden" },
-      });
-      expect(result.content[0]?.text).toMatch(
-        /\b(?:not joined|hasn.t joined|not a member|does not belong)\b/u,
-      );
+      assertUnjoined(result);
     } finally {
       fx.session.close();
     }

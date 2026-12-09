@@ -300,6 +300,10 @@ async function discovered(
 ) {
   const scopes = selected === undefined ? [...session.client.effectiveScopes()] : [selected];
 
+  if (scopes.length === 0) {
+    throw new ConnectionFailureError("unavailable", false);
+  }
+
   for (const chosen of scopes) {
     ownScope(session, chosen);
   }
@@ -483,7 +487,6 @@ function sendTarget(
     machine: outgoing.to.machineId,
     scopeId: outgoing.scopeId,
     local: outgoing.to.machineId === session.peer.machineId,
-    joined: session.client.effectiveScopes().has(outgoing.scopeId),
     answer: outgoing.message.kind !== "request" && outgoing.message.replyTo !== undefined,
   };
 }
