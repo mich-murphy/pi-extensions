@@ -20,8 +20,7 @@ const reasons = new Map(
     unavailable: `Peers is not connected, or that scope is not available to this session. ${STATUS}`,
     protocol_error: `The peers gateway sent an invalid reply. ${STATUS}`,
     cancelled: "The request was cancelled.",
-    invalid_input:
-      "The arguments were rejected before anything was sent. Check them and the configured scopes.",
+    invalid_input: "The arguments were rejected before anything was sent. Check them.",
     delivery_too_large: "The message is too large. Shorten it and send again.",
     expired:
       "It ran out of time on the way and was dropped before reaching their inbox. Try again once.",

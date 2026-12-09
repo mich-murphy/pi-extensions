@@ -1296,7 +1296,7 @@ describe("public adapter transport and notice accounting", () => {
     ).resolves.toMatchObject({
       tag: "error",
       code: "invalid_input",
-      note: "The arguments were rejected before anything was sent. Check them and the configured scopes.",
+      note: "The arguments were rejected before anything was sent. Check them.",
     });
   });
   test("a tool call on a closed client reports a cancelled request", async () => {

@@ -343,7 +343,7 @@ describe("peers_send", () => {
         value: {
           tag: "error",
           code: "invalid_input",
-          note: "The arguments were rejected before anything was sent. Check them and the configured scopes.",
+          note: "The arguments were rejected before anything was sent. Check them.",
         },
       },
     });
