@@ -99,8 +99,7 @@
       "./packages/pi-vim/index.ts",
       "./packages/pi-scrollback/index.ts",
       "./packages/pi-peers/index.ts",
-      "./packages/pi-feedback/index.ts",
-      "./packages/pi-antigravity/index.ts"
+      "./packages/pi-feedback/index.ts"
     ]
   }
 }
