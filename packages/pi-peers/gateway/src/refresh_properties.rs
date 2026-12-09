@@ -304,7 +304,7 @@ fn refresh_results_only_change_their_live_link_generation() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn reply_retry_can_reach_the_receiver_after_an_uncertain_forward() {
+async fn a_retired_reply_forward_blocks_a_retry_with_the_same_message_id() {
     let mut fixture = Fixture::new();
     let id = fixture.attach(Some(grant("reply")));
     let local = peer("alpha");
@@ -326,15 +326,15 @@ async fn reply_retry_can_reach_the_receiver_after_an_uncertain_forward() {
         fixture.next(id)["outcome"],
         json!({"tag":"unknown","messageId":rid(4),"code":"unavailable"})
     );
-    answer["rid"] = json!(rid(5));
-    fixture.daemon.forward(id, answer.clone());
-    if let Some(retry) = fixture.pop(LOCAL) {
-        assert_eq!(retry["message"], delivery["message"]);
-    } else {
+    for (call, message, kind) in [(5, 4, "reply"), (6, 6, "reply"), (7, 7, "update")] {
+        answer["rid"] = json!(rid(call));
+        answer["message"]["id"] = json!(rid(message));
+        answer["message"]["kind"] = json!(kind);
+        fixture.daemon.forward(id, answer.clone());
+        assert!(fixture.pop(LOCAL).is_none(), "forwarded {kind} {message}");
         assert_eq!(
             fixture.next(id)["outcome"],
-            json!({"tag":"not_admitted","messageId":rid(4),"code":"forbidden"})
+            json!({"tag":"not_admitted","messageId":rid(message),"code":"forbidden"})
         );
-        panic!("reply-only grant blocks the same message after an uncertain forward");
     }
 }

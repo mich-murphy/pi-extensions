@@ -3,9 +3,10 @@
 //! One table per link, so the link's pinned `StableID` is part of every key. An entry is keyed by
 //! the exact local sender, the remote recipient (including its runtime nonce), the scope and the
 //! message id. It is recorded when the gateway forwards the local message, lives 600 s from the
-//! first send (a `retryOf` resend never extends or reopens it), and admits at most 8 `update`s
-//! and one `reply`, which closes it. The table holds at most 4096 entries; when it is full new
-//! local sends to that remote are refused. Closing the link drops the table.
+//! first send (a resend never extends or reopens it), and admits at most 8 `update`s while its
+//! reply slot is open. Forwarding a `reply` reserves the slot; a definitive refusal reopens it,
+//! while admission or an unknown outcome closes it. The table holds at most 4096 entries; when
+//! it is full new local sends to that remote are refused. Closing the link drops the table.
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -40,15 +41,14 @@ struct Entry {
 #[derive(Debug)]
 enum Reply {
     Open,
-    Pending { rid: String, was_uncertain: bool },
-    Uncertain(String),
+    Pending(String),
     Closed,
 }
 
 /// The kind of answer a remote delivers under `reply`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
-    /// `reply`: admitted once, then the entry is closed.
+    /// `reply`: closes the entry unless definitively refused.
     Reply,
     /// `update` carrying `replyTo`: admitted up to [`MAX_UPDATES`] times.
     Update,
@@ -150,8 +150,7 @@ impl Replies {
         }
     }
 
-    /// Whether a remote answer may be forwarded; updates are counted at once, while a reply
-    /// closes the entry on admission.
+    /// Whether an open slot allows a remote answer. Updates are counted at once.
     pub(crate) fn authorize_answer(
         &mut self,
         request: &Value,
@@ -171,7 +170,6 @@ impl Replies {
         }
         match (&entry.reply, answer) {
             (Reply::Open, Answer::Reply) => true,
-            (Reply::Uncertain(id), Answer::Reply) => request["message"]["id"] == *id,
             (Reply::Open, Answer::Update) if entry.updates < MAX_UPDATES => {
                 entry.updates += 1;
                 true
@@ -190,36 +188,21 @@ impl Replies {
 
     pub(crate) fn reserve_reply(&mut self, request: &Value, rid: &str) {
         if let Some(entry) = self.reply_entry(request)
-            && matches!(entry.reply, Reply::Open | Reply::Uncertain(_))
+            && matches!(entry.reply, Reply::Open)
         {
-            entry.reply = Reply::Pending {
-                rid: rid.to_owned(),
-                was_uncertain: matches!(entry.reply, Reply::Uncertain(_)),
-            };
+            entry.reply = Reply::Pending(rid.to_owned());
         }
     }
 
     pub(crate) fn settle_reply(&mut self, request: &Value, rid: &str, outcome: ReplyOutcome) {
-        let Some(entry) = self.reply_entry(request) else {
-            return;
-        };
-        let Reply::Pending {
-            rid: pending,
-            was_uncertain,
-        } = &entry.reply
-        else {
-            return;
-        };
-        if pending != rid {
-            return;
+        if let Some(entry) = self.reply_entry(request)
+            && matches!(&entry.reply, Reply::Pending(pending) if pending == rid)
+        {
+            entry.reply = match outcome {
+                ReplyOutcome::Refused => Reply::Open,
+                ReplyOutcome::Admitted | ReplyOutcome::Unknown => Reply::Closed,
+            };
         }
-        entry.reply = match outcome {
-            ReplyOutcome::Admitted => Reply::Closed,
-            ReplyOutcome::Refused if !was_uncertain => Reply::Open,
-            ReplyOutcome::Refused | ReplyOutcome::Unknown => {
-                Reply::Uncertain(request["message"]["id"].as_str().unwrap_or("").to_owned())
-            }
-        };
     }
 
     /// Entries held, closed and expired ones included until they are pruned.
@@ -314,6 +297,32 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_outcome_closes_the_reply_slot() {
+        let now = Instant::now();
+        let mut replies = table(now);
+        let mut request = json!({"from":remote(),"to":local(),"scopeId":"team",
+            "message":{"kind":"reply","replyTo":{"messageId":ID}}});
+        replies.reserve_reply(&request, "current");
+        replies.settle_reply(&request, "current", ReplyOutcome::Unknown);
+        assert!(!replies.authorize_answer(&request, "team", Answer::Reply, now));
+        request["message"]["kind"] = json!("update");
+        assert!(!replies.authorize_answer(&request, "team", Answer::Update, now));
+    }
+
+    #[test]
+    fn a_stale_request_id_does_not_settle_a_pending_reply() {
+        let now = Instant::now();
+        let mut replies = table(now);
+        let request = json!({"from":remote(),"to":local(),"scopeId":"team",
+            "message":{"kind":"reply","replyTo":{"messageId":ID}}});
+        replies.reserve_reply(&request, "current");
+        replies.settle_reply(&request, "stale", ReplyOutcome::Refused);
+        assert!(!replies.authorize_answer(&request, "team", Answer::Reply, now));
+        replies.settle_reply(&request, "current", ReplyOutcome::Refused);
+        assert!(replies.authorize_answer(&request, "team", Answer::Reply, now));
+    }
+
+    #[test]
     fn at_most_eight_updates_then_still_one_reply() {
         let now = Instant::now();
         let mut replies = table(now);
@@ -338,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_of_resend_never_extends_resets_or_reopens_an_entry() {
+    fn a_resend_never_extends_resets_or_reopens_an_entry() {
         let now = Instant::now();
         let mut replies = table(now);
         for _ in 0..MAX_UPDATES {
