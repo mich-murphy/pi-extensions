@@ -47,10 +47,6 @@ export function stableValue(value: Schema.Json): Schema.Json {
   return value;
 }
 
-export function sameMessage(left: Message, right: Message): boolean {
-  return JSON.stringify(stableValue(left)) === JSON.stringify(stableValue(right));
-}
-
 export function messageFingerprint(message: Message): string {
   return createHash("sha256")
     .update(JSON.stringify(stableValue(message)), "utf8")

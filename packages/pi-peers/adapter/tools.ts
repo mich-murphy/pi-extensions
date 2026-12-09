@@ -19,8 +19,6 @@ import type { Bound } from "./handles.js";
 import { failureHint, sendHint } from "./hints.js";
 import type { SendTarget } from "./hints.js";
 import { toolPresentation } from "./presentation.js";
-import { checkTakenReply } from "./reply-route.js";
-import type { TakenReplyRefusal } from "./reply-route.js";
 import { SEND_BUDGET_MS } from "./send.js";
 import type { AdapterSession, TakenMessages, Waited } from "./session.js";
 import { ConnectionFailureError, freshId } from "./transport.js";
@@ -55,7 +53,6 @@ const sendParameters = Type.Object(
     replyTo: Type.Optional(Type.String()),
     retryOf: Type.Optional(Type.String()),
     status: Type.Optional(Type.Enum(statuses)),
-    scope: Type.Optional(scope),
   },
   { additionalProperties: false },
 );
@@ -297,7 +294,7 @@ function listStructured(value: ListValue | ToolProblem): Static<typeof listOutpu
   };
 }
 
-export async function discovered(
+async function discovered(
   session: ToolSession,
   selected: string | undefined,
   signal?: AbortSignal,
@@ -365,26 +362,22 @@ function sendProblem(args: SendArguments): string | undefined {
     return "A request cannot carry a status; use kind update or reply to report one.";
   }
 
-  if (args.scope !== undefined && !SCOPE.test(args.scope)) {
-    return "scope is not a valid scope id.";
-  }
-
   return undefined;
 }
-
-const SCOPE = /^[A-Za-z0-9_-]{1,64}$/u;
 
 type Route = { to: Bound; scopeId: string; replyTo?: Message["replyTo"] };
 
 type RouteProblem = { reason: string };
 
-const replyRefusals: Record<TakenReplyRefusal["kind"], string> = {
-  not_taken: "replyTo does not match a message you took; use the id shown by peers_take.",
-  wrong_peer: "replyTo is a message from a different session; set to to the handle it came from.",
-  restarted:
-    "The session that sent that message has restarted, so a reply cannot reach it. Send it a new update instead.",
-  scope: "replyTo uses the scope of the message it answers; omit scope.",
-};
+function wrongSender(original: PeerRef, to: PeerRef): RouteProblem {
+  const restarted = original.machineId === to.machineId && original.sessionId === to.sessionId;
+
+  return {
+    reason: restarted
+      ? "The session that sent that message has restarted, so a reply cannot reach it. Send it a new update instead."
+      : "replyTo is a message from a different session; set to to the handle it came from.",
+  };
+}
 
 function route(session: ToolSession, args: SendArguments): Route | RouteProblem {
   const to = session.handles.resolve(args.to);
@@ -394,22 +387,20 @@ function route(session: ToolSession, args: SendArguments): Route | RouteProblem 
   }
 
   return args.replyTo === undefined
-    ? { to, scopeId: args.scope ?? to.scopeId }
-    : replyRoute(session, to, args.replyTo, args.scope);
+    ? { to, scopeId: to.scopeId }
+    : replyRoute(session, to, args.replyTo);
 }
 
-function replyRoute(
-  session: ToolSession,
-  to: Bound,
-  replyTo: string,
-  requestedScope: string | undefined,
-): Route | RouteProblem {
+function replyRoute(session: ToolSession, to: Bound, replyTo: string): Route | RouteProblem {
   const reference = session.aliases.resolve(replyTo);
-  const taken = reference?.kind === "taken" ? session.taken.byKey(reference.key) : undefined;
-  const original = checkTakenReply(taken, to.peer, requestedScope);
+  const original = reference?.kind === "taken" ? session.taken.byKey(reference.key) : undefined;
 
-  if ("kind" in original) {
-    return { reason: replyRefusals[original.kind] };
+  if (original === undefined) {
+    return { reason: "replyTo does not match a message you took; use the id shown by peers_take." };
+  }
+
+  if (!samePeer(original.peer, to.peer)) {
+    return wrongSender(original.peer, to.peer);
   }
 
   return {

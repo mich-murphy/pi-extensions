@@ -1,4 +1,3 @@
-import { sameMessage, samePeer } from "../protocol/identity.js";
 import type { Message, PeerRef } from "../protocol/schema.js";
 import { defaults } from "../state/shared.js";
 
@@ -29,17 +28,6 @@ export class UnsureSends {
     if (this.entries.size > this.limit && oldest.done !== true) {
       this.entries.delete(oldest.value);
     }
-  }
-  isExactRetry({ to, scopeId, message }: Pick<Unsure, "to" | "scopeId" | "message">): boolean {
-    const entry = this.entries.get(message.id);
-
-    return (
-      entry !== undefined &&
-      !this.expired(entry) &&
-      samePeer(entry.to, to) &&
-      entry.scopeId === scopeId &&
-      sameMessage(entry.message, message)
-    );
   }
   private expired(entry: Unsure): boolean {
     return this.now() - entry.at >= RETRY_WINDOW_MS;

@@ -154,7 +154,6 @@ async function assertRetry(tc: TestCase, hit: (label: (typeof retryCases)[number
       ...args,
       format: "markdown",
       status: "blocked",
-      scope: "overridden",
       ...changes[input.kind],
       retryOf,
     });
@@ -354,32 +353,23 @@ const takeModes = ["batch", "separate"] as const;
 const replyKinds = ["reply", "update", "request"] as const;
 const answeredMessages = ["first", "second"] as const;
 const referenceKinds = ["alias", "raw"] as const;
-const requestedScopes = ["omitted", "matching", "different"] as const;
 const scopedReplyReach = [
   ...takeModes,
   ...answeredMessages,
   ...referenceKinds,
-  ...requestedScopes,
-  "first alias without scope",
-  "second alias without scope",
-  "matching alias",
-  "raw refused without scope",
-  "raw refused with matching scope",
-  "raw refused with different scope",
-  "mismatched reply",
-  "mismatched update",
-  "mismatched request",
+  "first alias",
+  "second alias",
+  "raw refused",
 ] as const;
 
 function drawScopedReply(tc: TestCase) {
   const mode = tc.draw(sampledFrom(takeModes), "take mode");
   const answered = tc.draw(sampledFrom(answeredMessages), "answered message");
   const reference = tc.draw(sampledFrom(referenceKinds), "reference");
-  const scope = tc.draw(sampledFrom(requestedScopes), "requested scope");
   const kind = tc.draw(sampledFrom(replyKinds), "outgoing kind");
   const firstScope = tc.draw(sampledFrom(["team", "other"]), "first scope");
   const serial = tc.draw(integers({ minValue: 0, maxValue: 0xff_ff_ff_ff }), "ID prefix");
-  return { mode, answered, reference, scope, kind, firstScope, serial };
+  return { mode, answered, reference, kind, firstScope, serial };
 }
 
 async function takePair(
@@ -401,8 +391,6 @@ async function takePair(
   return [one, two] as const;
 }
 
-const scopeHint = "replyTo uses the scope of the message it answers; omit scope.";
-
 function assertReplyRefusal(result: Awaited<ReturnType<Fixture["tool"]["run"]>>, note: string) {
   assert.equal(result.isError, true);
   assert.deepStrictEqual(result.details.value, { tag: "error", code: "invalid_input", note });
@@ -416,27 +404,21 @@ function assertScopedResult(
   result: Awaited<ReturnType<Fixture["tool"]["run"]>>,
   hit: Hit<(typeof scopedReplyReach)[number]>,
 ) {
-  const { answered, reference, scope, kind } = input;
+  const { answered, reference, kind } = input;
   if (reference === "raw") {
     assertReplyRefusal(result, notTakenHint);
     assert.equal(fx.sends.length, 0);
-    hit(scope === "omitted" ? "raw refused without scope" : `raw refused with ${scope} scope`);
-    return;
-  }
-  if (scope === "different") {
-    assertReplyRefusal(result, scopeHint);
-    assert.equal(fx.sends.length, 0);
-    hit(`mismatched ${kind}`);
+    hit("raw refused");
     return;
   }
   assertReplyWrites(fx.sends, expected);
   assert.equal(fx.sends[0]?.message.kind, kind);
-  hit(scope === "omitted" ? `${answered} alias without scope` : "matching alias");
+  hit(`${answered} alias`);
 }
 
 async function assertScopedReply(tc: TestCase, hit: Hit<(typeof scopedReplyReach)[number]>) {
   const input = drawScopedReply(tc);
-  const { mode, answered, reference, scope, kind, firstScope, serial } = input;
+  const { mode, answered, reference, kind, firstScope, serial } = input;
   const fx = addressingFixture();
   try {
     fx.register();
@@ -445,24 +427,17 @@ async function assertScopedReply(tc: TestCase, hit: Hit<(typeof scopedReplyReach
     const second = { ...first, scopeId: firstScope === "team" ? "other" : "team" };
     const [one, two] = await takePair(fx, [first, second], mode);
     assert.notEqual(one.id, two.id);
-    const [target, alternate, shown] =
-      answered === "first" ? [first, second, one] : [second, first, two];
-    const requested = scope === "different" ? alternate : target;
-    const args = {
+    const [target, shown] = answered === "first" ? [first, one] : [second, two];
+    const result = await fx.tool.run("peers_send", {
       to: shown.from,
       kind,
       content: "answer",
       replyTo: reference === "alias" ? shown.id : shown.messageId,
-    };
-    if (scope !== "omitted") {
-      Object.assign(args, { scope: requested.scopeId });
-    }
-    const result = await fx.tool.run("peers_send", args);
+    });
     assertScopedResult(fx, input, target, result, hit);
     hit(mode);
     hit(answered);
     hit(reference);
-    hit(scope);
   } finally {
     fx.session.close();
   }
@@ -505,24 +480,23 @@ function drawGuidance(tc: TestCase) {
   const { from, to: self } = wireDelivery(1);
   const local = kind === "local discover fallback";
   const joined = kind !== "unjoined";
-  const listedScope = joined ? scope : first;
   const target = local ? { ...self, runtimeNonce: from.runtimeNonce } : from;
-  const roster = [
-    descriptor(target, local ? [first, scope] : [listedScope]),
-    descriptor(self, [listedScope]),
-  ];
-  tc.note(JSON.stringify({ kind, scope, listedScope, local, joined }));
-  return { kind, scope, listedScope, local, joined, roster, self, target, first };
+  const roster = [descriptor(target, local ? [first, scope] : [scope]), descriptor(self, [scope])];
+  tc.note(JSON.stringify({ kind, scope, local, joined }));
+  return { kind, scope, local, joined, roster, self, target, first };
 }
 
 async function assertGuidance(tc: TestCase, hit: (label: (typeof hintCases)[number]) => void) {
-  const { kind, scope, listedScope, local, joined, roster, self, target, first } = drawGuidance(tc);
+  const { kind, scope, local, joined, roster, self, target, first } = drawGuidance(tc);
   const fx = addressingFixture([
     { machineId: self.machineId, scopeId: scope, permissions: ["discover"] },
   ]);
   try {
-    fx.register(joined ? ["team", "other"] : [first]);
-    const to = await assertListed(fx, roster, listedScope);
+    fx.register();
+    const to = await assertListed(fx, roster, scope);
+    if (!joined) {
+      fx.register([first]);
+    }
     fx.state.outcome = kind === "unknown" ? "unknown" : "not_admitted";
     const result = await guidanceSend(fx, to, scope, kind);
     assert.equal(fx.sends.length, Number(!local && joined));
@@ -564,9 +538,6 @@ async function guidanceSend(
   kind: (typeof hintCases)[number],
 ) {
   const args = { to, content: "answer" };
-  if (kind === "unjoined") {
-    return fx.tool.run("peers_send", { ...args, kind: "request", scope: scopeId });
-  }
   if (kind !== "remote answer") {
     return fx.tool.run("peers_send", { ...args, kind: "request" });
   }
@@ -584,7 +555,7 @@ describe("adapter addressing", () => {
     async () => reachRun(propertySettings(), replyReach, async (tc, hit) => assertReply(tc, hit)),
   );
 
-  test("replyTo uses taken aliases for every kind and refuses raw IDs even with a scope", async () =>
+  test("replyTo uses taken aliases for every kind and refuses raw IDs shared across scopes", async () =>
     reachRun(propertySettings(), scopedReplyReach, assertScopedReply));
 
   test("an evicted alias and a shared raw ID are refused, but the surviving alias works", async () => {
@@ -602,14 +573,14 @@ describe("adapter addressing", () => {
       const raw = await fx.tool.run("peers_send", { ...args, replyTo: original.messageId });
       assertReplyRefusal(raw, notTakenHint);
       expect(fx.sends).toHaveLength(0);
-      await fx.tool.run("peers_send", { ...args, replyTo: surviving.id, scope: "other" });
+      await fx.tool.run("peers_send", { ...args, replyTo: surviving.id });
       assertReplyWrites(fx.sends, { ...first, scopeId: "other" });
     } finally {
       fx.session.close();
     }
   });
 
-  test("a shared raw ID is refused even with the matching sender and scope", async () => {
+  test("a shared raw ID is refused when addressed to a matching sender", async () => {
     const fx = addressingFixture();
     try {
       fx.register();
@@ -621,7 +592,6 @@ describe("adapter addressing", () => {
         to: target.from,
         kind: "reply",
         replyTo: target.messageId,
-        scope: second.scopeId,
         content: "answer",
       });
       assertReplyRefusal(result, notTakenHint);
@@ -647,11 +617,12 @@ describe("adapter addressing", () => {
           from: { ...first.from, machineId: "another" },
           scopeId: secondScope,
         });
+        const [bound] = await list(fx, [descriptor(first.from, ["other"])]);
+        assert.equal(bound?.handle, original.from);
         const result = await fx.tool.run("peers_send", {
           to: original.from,
           kind: "reply",
           replyTo: original.messageId,
-          scope: "other",
           content: "answer",
         });
         assertReplyRefusal(result, notTakenHint);
@@ -696,15 +667,15 @@ describe("adapter addressing", () => {
   test("listing binds the allowed scope and send guidance names the actual rule without promising safe replay", async () =>
     reachRun(propertySettings(), hintCases, assertGuidance));
 
-  test("an unjoined scope refusal says this session has not joined the requested scope", async () => {
+  test("an unjoined scope refusal says this session has not joined the bound scope", async () => {
     const fx = addressingFixture();
     try {
-      fx.register(["team"]);
-      const [peer] = await list(fx, [descriptor(wireDelivery(1).from)]);
+      fx.register(["other"]);
+      const [peer] = await list(fx, [descriptor(wireDelivery(1).from, ["other"])]);
       assert.ok(peer);
+      fx.register(["team"]);
       const result = await fx.tool.run("peers_send", {
         to: peer.handle,
-        scope: "other",
         kind: "update",
         content: "x",
       });
