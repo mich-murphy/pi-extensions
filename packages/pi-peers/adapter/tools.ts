@@ -297,7 +297,7 @@ function listStructured(value: ListValue | ToolProblem): Static<typeof listOutpu
   };
 }
 
-export async function discovered(
+async function discovered(
   session: ToolSession,
   selected: string | undefined,
   signal?: AbortSignal,

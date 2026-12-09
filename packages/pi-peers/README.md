@@ -102,23 +102,6 @@ To try it, start two sessions on one machine and ask the model to call `peers_li
 - For a new send, `replyTo` takes only the alias that `peers_take` shows after `id`, such as `m-3f2a`. A message with `replyTo` uses the original message's scope, and `peers_send` refuses a different `scope`.
 - Labels are unverified claims. To tell where a session runs, use the machine, which the gateway verifies.
 
-### Use from other extensions
-
-Another extension can list peers and send messages over `pi.events` with the client in `packages/shared/peers-channel.ts`:
-
-```ts
-import { peersClient } from "../shared/peers-channel";
-
-const peers = peersClient(pi.events, { timeoutMs: 20_000 });
-const listed = await peers.list();
-const target = listed.ok ? listed.peers.find((entry) => !entry.self) : undefined;
-if (target !== undefined) {
-  await peers.send({ to: target.peer, scope: target.scopeId, message: { kind: "update", content: "Build is green." } });
-}
-```
-
-A bridge send resolves `{ ok: true, messageId, outcome }` or `{ ok: false, code, note }`. A new message with `message.replyTo` requires the original message's raw ID in the taken index and a matching sender and `scope`. If the outcome is `unknown`, retry within 8 minutes with the same `messageId`, `to`, `scope`, and `message`, even if the original has left the taken index. Changed content with the same ID fails with `id_conflict`.
-
 ## Commands
 
 | Command | Behaviour |

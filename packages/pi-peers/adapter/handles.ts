@@ -122,19 +122,8 @@ export class Handles {
 
 export type Taken = Bound & { readonly messageId: string };
 
-function remember<V>(entries: Map<string, V>, key: string, value: V, limit: number): void {
-  entries.delete(key);
-  entries.set(key, value);
-  const oldest = entries.keys().next();
-
-  if (entries.size > limit && oldest.done !== true) {
-    entries.delete(oldest.value);
-  }
-}
-
 export class TakenIndex {
   private readonly entries = new Map<string, Taken>();
-  private readonly history = new Map<string, { key: string; ambiguous: boolean }>();
   constructor(private readonly limit = 256) {}
   record({
     key,
@@ -142,20 +131,15 @@ export class TakenIndex {
     scopeId,
     message,
   }: Pick<Delivery, "key" | "from" | "scopeId" | "message">): void {
-    const messageId = message.id;
-    const prior = this.history.get(messageId);
-    const ambiguous = prior !== undefined && (prior.ambiguous || prior.key !== key);
+    this.entries.delete(key);
+    this.entries.set(key, { peer: from, scopeId, messageId: message.id });
+    const oldest = this.entries.keys().next();
 
-    remember(this.history, messageId, { key, ambiguous }, this.limit);
-    remember(this.entries, key, { peer: from, scopeId, messageId }, this.limit);
+    if (this.entries.size > this.limit && oldest.done !== true) {
+      this.entries.delete(oldest.value);
+    }
   }
   byKey(key: string): Taken | undefined {
     return this.entries.get(key);
-  }
-  byMessageId(messageId: string) {
-    return {
-      entries: [...this.entries.values()].filter((entry) => entry.messageId === messageId),
-      ambiguous: this.history.get(messageId)?.ambiguous ?? false,
-    };
   }
 }

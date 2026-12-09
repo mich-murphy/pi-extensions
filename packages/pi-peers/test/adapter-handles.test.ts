@@ -33,18 +33,16 @@ function colliding(): [string, string] {
   }
 }
 
-function delivery(id: number, scopeId = "team") {
+function delivery(id: number) {
   const wire = wireDelivery(id);
-  return { ...wire, scopeId, key: scopedMessageKey(wire.from, wire.to, scopeId, wire.message.id) };
+  return { ...wire, key: scopedMessageKey(wire.from, wire.to, wire.scopeId, wire.message.id) };
 }
 
 function expectIndexed(
   index: TakenIndex,
   { key, scopeId, from, message }: ReturnType<typeof delivery>,
 ) {
-  const entry = { peer: from, scopeId, messageId: message.id };
-  expect(index.byKey(key)).toStrictEqual(entry);
-  expect(index.byMessageId(message.id)).toStrictEqual({ entries: [entry], ambiguous: false });
+  expect(index.byKey(key)).toStrictEqual({ peer: from, scopeId, messageId: message.id });
 }
 
 describe("session handles", () => {
@@ -119,55 +117,8 @@ describe("session handles", () => {
     index.record(first);
     index.record(last);
     expect(index.byKey(middle.key)).toBeUndefined();
-    expect(index.byMessageId(middle.message.id)).toStrictEqual({ entries: [], ambiguous: false });
     expectIndexed(index, first);
     expectIndexed(index, last);
-  });
-  test("a take under a different key detects a collision with a recently evicted entry", () => {
-    const index = new TakenIndex(2);
-    const first = delivery(1);
-    index.record(first);
-    index.record(delivery(2));
-    index.record(delivery(2, "other"));
-    expect(index.byKey(first.key)).toBeUndefined();
-    index.record(delivery(1, "other"));
-    expect(index.byMessageId(first.message.id)).toMatchObject({ ambiguous: true });
-  });
-  test("taking the same scoped message again preserves its known collision", () => {
-    const index = new TakenIndex(4);
-    const first = delivery(1);
-    const second = delivery(1, "other");
-    index.record(first);
-    index.record(second);
-    index.record(second);
-    const { entries, ambiguous } = index.byMessageId(first.message.id);
-    expect(entries).toHaveLength(2);
-    expect(ambiguous).toBe(true);
-  });
-  test("a colliding take refreshes its history until its live entry is evicted", () => {
-    const index = new TakenIndex(2);
-    const second = delivery(1, "other");
-    index.record(delivery(1));
-    index.record(delivery(2));
-    index.record(second);
-    index.record(delivery(3));
-    expect(index.byMessageId(second.message.id)).toStrictEqual({
-      entries: [{ peer: second.from, scopeId: second.scopeId, messageId: second.message.id }],
-      ambiguous: true,
-    });
-  });
-  test("raw ID ambiguity ages out only after the history fills with other IDs", () => {
-    const index = new TakenIndex(2);
-    const first = delivery(1);
-    const second = delivery(1, "other");
-    index.record(first);
-    index.record(second);
-    index.record(delivery(2));
-    expect(index.byMessageId(first.message.id)).toMatchObject({ ambiguous: true });
-    index.record(delivery(3));
-    expect(index.byMessageId(first.message.id)).toStrictEqual({ entries: [], ambiguous: false });
-    index.record(first);
-    expectIndexed(index, first);
   });
 });
 
