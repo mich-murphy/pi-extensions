@@ -44,7 +44,7 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
   let scopes = new Set(["team"]);
   const waits: Array<number> = [];
   let waited: Waited = "timed_out";
-  const outcomes: Array<"unknown" | "forbidden"> = [];
+  const outcomes: Array<"unknown" | "forbidden" | "unavailable"> = [];
   const sent: Array<Sent> = [];
   const inbox: Array<Incoming> = [];
   const down = new Set<string>();
@@ -76,7 +76,7 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
       sent.push({ to, scopeId, message });
       const tag = outcomes.shift() ?? "admitted";
 
-      if (tag === "forbidden") {
+      if (tag === "forbidden" || tag === "unavailable") {
         return { tag: "not_admitted", messageId: message.id, code: tag };
       }
 
@@ -262,6 +262,20 @@ describe("peers_send", () => {
     await fx.call("peers_send", { to: handle, kind: "update", content: "again" });
     expect(fx.sent[1]?.to).toStrictEqual(restarted);
   });
+  test("reports an unavailable scope bound to a listed handle", async () => {
+    const fx = await refusedFixture();
+    fx.setScopes(["other"]);
+    fx.outcomes.push("unavailable");
+    const result = await fx.send({ to: handle, kind: "update" });
+    const { value } = result.details;
+    assert.ok("outcome" in value);
+    expect(result.isError).toBe(true);
+    expect(value.outcome).toMatchObject({ tag: "not_admitted", code: "unavailable" });
+    expect(textOf(result)).toBe(
+      `Not delivered. Peers is not connected, or that scope is not available to this session. Ask the user to run \`/peers status\`.\nid ${value.id}`,
+    );
+    expect(textOf(result)).toMatch(/\nid m-[0-9a-f]{4}$/u);
+  });
   test("an unknown handle is an error that points at peers_list", async () => {
     const result = await fixture([]).call("peers_send", {
       to: "s-ffff",
@@ -329,7 +343,7 @@ describe("peers_send", () => {
         value: {
           tag: "error",
           code: "invalid_input",
-          note: "The arguments were rejected before anything was sent. Check them and the configured scopes.",
+          note: "The arguments were rejected before anything was sent. Check them.",
         },
       },
     });
@@ -495,15 +509,8 @@ describe("a forbidden peers_send says which rule refused it", () => {
       { to: local, kind: "update" },
       /^Not delivered\. This machine's peers configuration does not grant `push` in scope team\. /u,
     ],
-    [
-      "a scope this session has not joined",
-      { to: handle, kind: "update" },
-      /^Not delivered\. This session has not joined scope team\. /u,
-      ["other"],
-    ],
-  ])("%s", async (_name, args, note, scopes = ["team"]) => {
+  ])("%s", async (_name, args, note) => {
     const fx = await refusedFixture();
-    fx.setScopes(scopes);
     fx.outcomes.push("forbidden");
     const result = await fx.send(args);
     expect(result).toMatchObject({

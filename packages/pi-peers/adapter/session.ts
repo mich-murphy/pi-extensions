@@ -375,10 +375,11 @@ export class AdapterSession {
   async send(to: PeerRef, scopeId: string, message: Message, signal?: AbortSignal) {
     const messageId = message.id;
 
-    if (
-      !this.client.effectiveScopes().has(scopeId) ||
-      !permits(this.config, to.machineId, scopeId, "push")
-    ) {
+    if (!this.client.effectiveScopes().has(scopeId)) {
+      return { tag: "not_admitted", messageId, code: "unavailable" } as const;
+    }
+
+    if (!permits(this.config, to.machineId, scopeId, "push")) {
       return { tag: "not_admitted", messageId, code: "forbidden" } as const;
     }
 

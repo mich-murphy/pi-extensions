@@ -23,7 +23,6 @@ const remote: SendTarget = {
   machine: "laptop",
   scopeId: "team",
   local: false,
-  joined: true,
   answer: false,
 };
 
@@ -31,7 +30,6 @@ const targets: ReadonlyArray<SendTarget> = [
   remote,
   { ...remote, answer: true },
   { ...remote, machine: "dev-01", local: true },
-  { ...remote, joined: false },
 ];
 
 const forbidden = { tag: "not_admitted", code: "forbidden" };
@@ -51,6 +49,14 @@ describe("send hints say what happened to the message", () => {
       const hint = sendHint({ tag: "unknown", code }, remote);
       expect(hint).toBe(
         "It may have arrived. Do not send it again; ask the recipient whether it arrived.",
+      );
+    },
+  );
+  test.each([false, true])(
+    "an unavailable refusal gives the same status guidance (local: %s)",
+    (local) => {
+      expect(sendHint({ tag: "not_admitted", code: "unavailable" }, { ...remote, local })).toBe(
+        "Not delivered. Peers is not connected, or that scope is not available to this session. Ask the user to run `/peers status`.",
       );
     },
   );
@@ -97,14 +103,6 @@ describe("a forbidden send says which rule refused it", () => {
     (answer) => {
       expect(sendHint(forbidden, { ...remote, machine: "dev-01", local: true, answer })).toBe(
         "Not delivered. This machine's peers configuration does not grant `push` in scope team. Do not retry; tell the user, who can turn it on under Permissions in `/peers setup`.",
-      );
-    },
-  );
-  test.each([false, true])(
-    "a refusal names the scope this session has not joined (local: %s)",
-    (local) => {
-      expect(sendHint(forbidden, { ...remote, local, joined: false })).toBe(
-        "Not delivered. This session has not joined scope team. Do not retry; tell the user, who can use `/peers status` to choose a joined scope.",
       );
     },
   );
