@@ -1,0 +1,23 @@
+{
+  "name": "pi-search",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Search a Pi session's history after compaction",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@hegeldev/hegel": "0.6.3"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}
