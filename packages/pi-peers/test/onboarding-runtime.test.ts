@@ -20,6 +20,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { GatewayClient } from "../adapter/client.js";
 import { loadConfiguration } from "../adapter/config.js";
+import type { Delay } from "../adapter/send.js";
 import { AdapterSession } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
 import { ConnectionFailureError, freshId } from "../adapter/transport.js";
@@ -393,7 +394,13 @@ describe("actual setup plan/apply lifecycle", () => {
     const selected = plan();
     const setup = await applyLocal(agent, selected, backend(), () => undefined);
     const launcher = managedLauncher(setup);
-    const gate = recoveryGate(launcher);
+    const gate = recoveryGate(async (deadline, signal) => {
+      const snapshot = await launcher(deadline, signal);
+      await until(async () => existsSync(setup.socketPath));
+
+      return snapshot;
+    });
+    const backoff = vi.fn<Delay>().mockResolvedValue(undefined);
 
     const session = new AdapterSession(
       selected.adapter,
@@ -402,6 +409,7 @@ describe("actual setup plan/apply lifecycle", () => {
       () => undefined,
       () => undefined,
       gate.ensure,
+      backoff,
     );
 
     const tools = toolRecorder();
@@ -410,6 +418,7 @@ describe("actual setup plan/apply lifecycle", () => {
     try {
       await expect(session.reconnect()).rejects.toThrow("unavailable");
       expect(gate.attempts()).toBe(6);
+      expect(backoff.mock.calls.map(([ms]) => ms)).toStrictEqual([100, 200, 400, 800, 1600]);
       expect([...session.client.effectiveScopes()]).toStrictEqual([]);
       await delay(150);
       expect(gate.attempts()).toBe(6);

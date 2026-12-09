@@ -64,10 +64,12 @@ export class AdapterSession {
     private readonly context: () => AdapterHost | undefined,
     private readonly signalPump: () => void,
     ensureGateway?: EnsureGateway,
+    delay?: ClientOptions["delay"],
   ) {
     const clientOptions: Types.Mutable<ClientOptions> = {
       config,
       peer,
+      delay,
       incoming: (request) => this.incoming(request),
       linkChanged: () => {
         this.updateStatus();
