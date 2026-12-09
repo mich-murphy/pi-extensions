@@ -21,7 +21,6 @@ import { Handles } from "./handles.js";
 import { footerStatus } from "./presentation.js";
 import type { FooterTheme } from "./presentation.js";
 import { SentReceipts } from "./receipts.js";
-import { UnsureSends } from "./retries.js";
 import { freshId } from "./transport.js";
 import type { Reply, Request } from "./transport.js";
 
@@ -48,7 +47,6 @@ export class AdapterSession {
   readonly client: GatewayClient;
   readonly state: SessionState;
   readonly handles = new Handles();
-  readonly unsure = new UnsureSends();
   readonly aliases = new MessageAliases();
   readonly receipts = new SentReceipts();
   private readonly inbox: Array<Waiting> = [];

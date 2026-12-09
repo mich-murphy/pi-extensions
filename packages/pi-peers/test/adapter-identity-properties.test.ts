@@ -284,9 +284,12 @@ function aliasLedger(limit: number) {
     }
     history.set(alias, id);
     for (const [shown, owner] of history) {
-      const raw = { kind: "message", messageId: owner };
-      assert.deepStrictEqual(aliases.resolve(shown), active.get(owner) === shown ? raw : undefined);
-      assert.deepStrictEqual(aliases.resolve(owner), raw);
+      const display = { kind: "message" };
+      assert.deepStrictEqual(
+        aliases.resolve(shown),
+        active.get(owner) === shown ? display : undefined,
+      );
+      assert.equal(aliases.resolve(owner), undefined);
     }
     return alias;
   };

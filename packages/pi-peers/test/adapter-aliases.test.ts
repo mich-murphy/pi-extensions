@@ -4,21 +4,21 @@ import { scopedMessageKey } from "../protocol/identity.js";
 import { wireDelivery } from "./inbox-session-fixture.js";
 
 describe("MessageAliases", () => {
-  test("an alias is a stable 4-hex prefix that resolves back to the id", () => {
+  test("a display alias is a stable 4-hex prefix that resolves as display-only", () => {
     const aliases = new MessageAliases();
     const id = "3f2a".padEnd(32, "0");
     expect(aliases.aliasMessage(id)).toBe("m-3f2a");
     expect(aliases.aliasMessage(id)).toBe("m-3f2a");
-    expect(aliases.resolve("m-3f2a")).toStrictEqual({ kind: "message", messageId: id });
+    expect(aliases.resolve("m-3f2a")).toStrictEqual({ kind: "message" });
   });
-  test("a colliding prefix grows, and both ids keep resolving", () => {
+  test("a colliding prefix grows, and both display aliases keep resolving", () => {
     const aliases = new MessageAliases();
     const first = "abcd".padEnd(32, "1");
     const second = "abcd".padEnd(32, "2");
     expect(aliases.aliasMessage(first)).toBe("m-abcd");
     expect(aliases.aliasMessage(second)).toBe("m-abcd22");
-    expect(aliases.resolve("m-abcd")).toStrictEqual({ kind: "message", messageId: first });
-    expect(aliases.resolve("m-abcd22")).toStrictEqual({ kind: "message", messageId: second });
+    expect(aliases.resolve("m-abcd")).toStrictEqual({ kind: "message" });
+    expect(aliases.resolve("m-abcd22")).toStrictEqual({ kind: "message" });
   });
   test("one wire id has distinct aliases for scoped keys even after exhausting its prefixes", () => {
     const aliases = new MessageAliases(1);
@@ -38,7 +38,7 @@ describe("MessageAliases", () => {
         messageId: id,
       });
     }
-    expect(aliases.resolve(id)).toStrictEqual({ kind: "message", messageId: id });
+    expect(aliases.resolve(id)).toBeUndefined();
   });
   test("an evicted alias is retired: never reassigned to another id", () => {
     const aliases = new MessageAliases(1);

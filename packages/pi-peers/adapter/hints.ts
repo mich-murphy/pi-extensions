@@ -76,7 +76,7 @@ export function sendHint(outcome: HintOutcome, to: SendTarget): string {
   }
 
   if (outcome.tag === "unknown") {
-    return "It may have arrived. Do not send it as a new message. To retry within 8 minutes, repeat the call unchanged with retryOf set to this id.";
+    return "It may have arrived. Do not send it again; ask the recipient whether it arrived.";
   }
 
   if (outcome.code === "link_down") {

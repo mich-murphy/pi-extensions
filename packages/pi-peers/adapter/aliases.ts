@@ -1,11 +1,9 @@
 import type { PeerRef } from "../protocol/schema.js";
 import type { Delivery } from "../state/types.js";
 
-const ID = /^[0-9a-f]{32}$/u;
-
 export type MessageReference =
   | { kind: "taken"; peer: PeerRef; scopeId: string; messageId: string }
-  | { kind: "message"; messageId: string };
+  | { kind: "message" };
 
 export class MessageAliases {
   private readonly byKey = new Map<string, string>();
@@ -13,7 +11,7 @@ export class MessageAliases {
   private readonly retired = new Set<string>();
   constructor(private readonly limit = 4096) {}
   aliasMessage(messageId: string): string {
-    return this.alias(messageId, messageId, { kind: "message", messageId });
+    return this.alias(messageId, messageId, { kind: "message" });
   }
   aliasTaken({
     key,
@@ -69,9 +67,6 @@ export class MessageAliases {
     return this.byAlias.has(alias) || this.retired.has(alias);
   }
   resolve(reference: string): MessageReference | undefined {
-    return (
-      this.byAlias.get(reference) ??
-      (ID.test(reference) ? { kind: "message", messageId: reference } : undefined)
-    );
+    return this.byAlias.get(reference);
   }
 }

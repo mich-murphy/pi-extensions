@@ -91,7 +91,7 @@ Pi reads `pi-peers.json` from its agent directory, `~/.pi/agent` by default, and
 | Tool | Parameters | Purpose |
 | --- | --- | --- |
 | `peers_list` | `scope?` | Lists sessions you can message, with handle, machine, and label. |
-| `peers_send` | `to`, `kind`, `content`, `format?`, `replyTo?`, `retryOf?`, `status?` | Sends a request, reply, or update to one session. |
+| `peers_send` | `to`, `kind`, `content`, `format?`, `replyTo?`, `status?` | Sends a request, reply, or update to one session. |
 | `peers_take` | `limit?` (1 to 8, default 4), `waitSeconds?` (0 to 300, default 0) | Moves inbox messages into the conversation. |
 
 To try it, start two sessions on one machine and ask the model to call `peers_list`, then `peers_send`. Only sessions with `peers_take` active wake to read messages.
@@ -99,7 +99,7 @@ To try it, start two sessions on one machine and ask the model to call `peers_li
 - Codemode scripts can call only `peers_list`. Call `peers_send` and `peers_take` directly, because a failed script can't tell whether to resend, and would lose taken messages.
 - `format` is `text`, `markdown`, `git-diff`, or `git-format-patch`. Nothing is applied.
 - A handle such as `s-4f2a` names one session and is local to your session. A second runtime of a session shows as `s-4f2a/2`. A `restarted` mark means the old runtime's unread inbox is gone.
-- For a new send, `replyTo` takes only the alias that `peers_take` shows after `id`, such as `m-3f2a`. A message with `replyTo` uses the original message's scope.
+- `replyTo` takes only the alias that `peers_take` shows after `id`, such as `m-3f2a`. A message with `replyTo` uses the original message's scope.
 - Labels are unverified claims. To tell where a session runs, use the machine, which the gateway verifies.
 
 ## Commands
@@ -132,7 +132,7 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 
 - `admitted`: the recipient's inbox holds the message. It doesn't mean read or done.
 - `not_admitted`: the message wasn't admitted. `link_down` and `expired` mean that sending again can't duplicate it. `no_route` means the runtime isn't reachable now. `forbidden` means a grant or policy refused it, and the note says which.
-- `unknown`: it may have arrived. Don't resend it as a new message. To retry, repeat the call unchanged with `retryOf` set to its ID, within 8 minutes. A refused retry doesn't settle the original send, which can still be retried within its window until a retry is admitted.
+- `unknown`: it may have arrived. Don't send it again. Ask the recipient whether it arrived.
 
 See [Design](docs/design.md#receipts-and-idempotency).
 

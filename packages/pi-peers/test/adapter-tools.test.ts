@@ -4,13 +4,11 @@ import { describe, expect, test } from "vitest";
 import { MessageAliases } from "../adapter/aliases.js";
 import type { Configuration } from "../adapter/config.js";
 import { Handles, sessionHandle } from "../adapter/handles.js";
-import { UnsureSends } from "../adapter/retries.js";
 import type { Waited } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
 import type { ToolArguments, ToolResult, ToolSession } from "../adapter/tools.js";
 import { scopedMessageKey } from "../protocol/identity.js";
 import type { Message, PeerRef } from "../protocol/schema.js";
-import { defaults } from "../state/shared.js";
 import { toolRecorder } from "./adapter-tool-fixture.js";
 
 const self = { machineId: "alpha", sessionId: "me", runtimeNonce: "a".repeat(32) };
@@ -46,7 +44,6 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
   let scopes = new Set(["team"]);
   const waits: Array<number> = [];
   let waited: Waited = "timed_out";
-  let clock = 0;
   const outcomes: Array<"unknown" | "forbidden"> = [];
   const sent: Array<Sent> = [];
   const inbox: Array<Incoming> = [];
@@ -61,7 +58,6 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
       return waited;
     },
     handles: new Handles(),
-    unsure: new UnsureSends(() => clock),
     aliases: new MessageAliases(),
     client: {
       isClosed: () => false,
@@ -109,9 +105,6 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
     inbox,
     waits,
     outcomes,
-    advance: (milliseconds: number) => {
-      clock += milliseconds;
-    },
     setLinkDown: (machineId: string, isDown: boolean) => {
       if (isDown) {
         down.add(machineId);
@@ -318,13 +311,16 @@ describe("peers_send", () => {
 
     expect(fx.sent).toHaveLength(0);
   });
-  test("a scope argument is refused by the send schema", async () => {
+  test.each([
+    ["scope", "team"],
+    ["retryOf", "m-1234"],
+  ])("a %s argument is refused by the send schema", async (name, value) => {
     const fx = await listedFixture();
     const result = await fx.call("peers_send", {
       to: handle,
       kind: "update",
       content: "x",
-      scope: "team",
+      [name]: value,
     });
 
     expect(result).toMatchObject({
@@ -385,6 +381,18 @@ describe("peers_send", () => {
     expect(stale.content[0]?.text).toBe(
       "The session that sent that message has restarted, so a reply cannot reach it. Send it a new update instead.",
     );
+    expect(fx.sent).toHaveLength(1);
+  });
+
+  test("an unknown send still shows its alias", async () => {
+    const fx = await listedFixture();
+    fx.outcomes.push("unknown");
+    const result = await fx.call("peers_send", { to: handle, kind: "update", content: "hello" });
+    const { value } = result.details;
+    assert.ok("outcome" in value);
+    expect(value.outcome.tag).toBe("unknown");
+    expect(value.id).toMatch(/^m-[0-9a-f]{4}$/u);
+    expect(textOf(result)).toBe(`${value.note}\nid ${value.id}`);
     expect(fx.sent).toHaveLength(1);
   });
 
@@ -506,13 +514,13 @@ describe("a forbidden peers_send says which rule refused it", () => {
     expect(textOf(result)).toMatch(/\nid m-[0-9a-f]{4}$/u);
     expect(textOf(result)).not.toContain("The peers configuration does not allow this");
   });
-  test("a retry that is refused says so too", async () => {
+  test("a refused request names the grant after a different send ended unknown", async () => {
     const fx = await refusedFixture();
-    const args = { to: handle, kind: "request", content: "x" };
+    const args = { to: handle, kind: "request" };
     fx.outcomes.push("unknown", "forbidden");
-    await fx.call("peers_send", args);
-    const retried = await fx.call("peers_send", { ...args, retryOf: fx.sent[0]?.message.id });
-    expect(textOf(retried)).toMatch(
+    await fx.call("peers_send", { ...args, content: "x" });
+    const refused = await fx.call("peers_send", { ...args, content: "another request" });
+    expect(textOf(refused)).toMatch(
       /^Not delivered\. beta refused it: .* `push` on beta in scope team/u,
     );
   });
@@ -597,51 +605,5 @@ describe("peers_take waitSeconds", () => {
     expect(textOf(result)).toBe(
       `from ${handle} on machine beta (remote) · update · id m-1111\ndone`,
     );
-  });
-});
-
-describe("peers_send retryOf", () => {
-  const args = { to: handle, kind: "update", content: "hello" };
-  test("resends an unsure message with the same id and bytes to the same runtime", async () => {
-    const fx = await listedFixture();
-    fx.outcomes.push("unknown");
-    const first = await fx.call("peers_send", args);
-    expect(textOf(first)).toMatch(/retryOf/u);
-    const original = fx.sent[0];
-    const retried = await fx.call("peers_send", { ...args, retryOf: original?.message.id });
-    expect(retried.isError).toBeUndefined();
-    expect(fx.sent).toHaveLength(2);
-    expect(fx.sent[1]).toStrictEqual(original);
-    expect(textOf(first)).toMatch(/\nid m-[0-9a-f]{4}$/u);
-    const again = await fx.call("peers_send", { ...args, retryOf: original?.message.id });
-    expect(again.isError).toBe(true);
-    expect(fx.sent).toHaveLength(2);
-  });
-  test("an unsure retry can be retried again, and a changed message is refused", async () => {
-    const fx = await listedFixture();
-    fx.outcomes.push("unknown", "unknown");
-    await fx.call("peers_send", args);
-    const id = fx.sent[0]?.message.id;
-    await fx.call("peers_send", { ...args, retryOf: id });
-    const changed = await fx.call("peers_send", { ...args, content: "other", retryOf: id });
-    expect(changed.isError).toBe(true);
-    expect(textOf(changed)).toMatch(/unchanged/u);
-    await fx.call("peers_send", { ...args, retryOf: id });
-    expect(fx.sent).toHaveLength(3);
-  });
-  test("refuses ids that were delivered, never sent, or are past the window", async () => {
-    const fx = await listedFixture();
-    await fx.call("peers_send", args);
-    const delivered = await fx.call("peers_send", { ...args, retryOf: fx.sent[0]?.message.id });
-    expect(delivered.isError).toBe(true);
-    const unseen = await fx.call("peers_send", { ...args, retryOf: "f".repeat(32) });
-    expect(textOf(unseen)).toMatch(/Nothing was sent/u);
-    fx.outcomes.push("unknown");
-    await fx.call("peers_send", args);
-    fx.advance(defaults.receiptTtlMs);
-    const late = await fx.call("peers_send", { ...args, retryOf: fx.sent[1]?.message.id });
-    expect(late.isError).toBe(true);
-    expect(textOf(late)).toMatch(/Nothing was sent/u);
-    expect(fx.sent).toHaveLength(2);
   });
 });

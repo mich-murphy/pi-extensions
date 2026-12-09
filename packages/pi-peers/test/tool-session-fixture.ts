@@ -1,7 +1,6 @@
 import { MessageAliases } from "../adapter/aliases.js";
 import type { Configuration } from "../adapter/config.js";
 import { Handles } from "../adapter/handles.js";
-import { UnsureSends } from "../adapter/retries.js";
 import type { ToolSession } from "../adapter/tools.js";
 
 const self = { machineId: "alpha", sessionId: "me", runtimeNonce: "a".repeat(32) };
@@ -19,7 +18,6 @@ export function toolSession(client: Partial<ToolSession["client"]> = {}): ToolSe
     peer: self,
     config,
     handles: new Handles(),
-    unsure: new UnsureSends(),
     aliases: new MessageAliases(),
     waitForMessage: async () => "timed_out",
     take: () => ({ messages: [] }),
