@@ -55,5 +55,3 @@ The debug log holds no file contents and grows without limit. Delete it to reset
 - **Unknown state version**: update the extension, or delete the file.
 - **State fails to load mid-session**: reads of every known resource are refused until you fix the file.
 - **Save fails**: your previous choices stay.
-
-See [Design](docs/design.md) for scope, prompt freezing, subagents, and the state file.
