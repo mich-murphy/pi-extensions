@@ -5,10 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
-import { Handles, sessionHandle, TakenIndex } from "../adapter/handles.js";
+import { Handles, sessionHandle } from "../adapter/handles.js";
 import { composeLabel, connectLabel, parentSessionId, readBranch } from "../adapter/label.js";
-import { scopedMessageKey } from "../protocol/identity.js";
-import { wireDelivery } from "./inbox-session-fixture.js";
 
 const run = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
@@ -31,18 +29,6 @@ function colliding(): [string, string] {
 
     seen.set(handle, sessionId);
   }
-}
-
-function delivery(id: number) {
-  const wire = wireDelivery(id);
-  return { ...wire, key: scopedMessageKey(wire.from, wire.to, wire.scopeId, wire.message.id) };
-}
-
-function expectIndexed(
-  index: TakenIndex,
-  { key, scopeId, from, message }: ReturnType<typeof delivery>,
-) {
-  expect(index.byKey(key)).toStrictEqual({ peer: from, scopeId, messageId: message.id });
 }
 
 describe("session handles", () => {
@@ -106,19 +92,6 @@ describe("session handles", () => {
     expect(handles.sender(runtime("y", "1"), "team")).toBe(base);
     expect(handles.sender(runtime("y", "2"), "team")).toBe(`${base}/2`);
     expect(handles.resolve(base)?.peer.runtimeNonce).toBe("1".repeat(32));
-  });
-  test("the taken index keeps the most recent entries only", () => {
-    const index = new TakenIndex(2);
-    const first = delivery(1);
-    const middle = delivery(2);
-    const last = delivery(3);
-    index.record(first);
-    index.record(middle);
-    index.record(first);
-    index.record(last);
-    expect(index.byKey(middle.key)).toBeUndefined();
-    expectIndexed(index, first);
-    expectIndexed(index, last);
   });
 });
 

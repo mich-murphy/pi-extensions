@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { TestCase } from "@hegeldev/hegel";
 import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { Hit } from "../../../test-support/hegel-reach.js";
 import { reachRun } from "../../../test-support/hegel-reach.js";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
@@ -88,102 +88,7 @@ async function takeOne(fx: Fixture, frame: WireDelivery) {
   return message;
 }
 
-const retryCases = [
-  "rebound",
-  "expired",
-  "changed to",
-  "changed kind",
-  "changed content",
-  "unknown id",
-] as const;
-
-function drawRetry(tc: TestCase) {
-  const kind = tc.draw(sampledFrom(retryCases));
-  const alias = tc.draw(booleans());
-  const scope = tc.draw(sampledFrom(["team", "other"]));
-  const serial = tc.draw(integers({ minValue: 1, maxValue: 1000 }));
-  const age = kind === "expired" ? 480_000 : tc.draw(sampledFrom([0, 479_999]));
-  tc.note(JSON.stringify({ kind, alias, scope, serial, age }));
-  return { kind, alias, scope, serial, age };
-}
-
-async function beginRetry(fx: Fixture, input: ReturnType<typeof drawRetry>) {
-  const to = wireDelivery(input.serial).from;
-  const [bound] = await list(fx, [descriptor(to, [input.scope])]);
-  assert.ok(bound);
-  const args = {
-    to: bound.handle,
-    content: `🪁${input.serial}`,
-    kind: "update",
-    format: "text",
-    status: "in_progress",
-  };
-  fx.state.outcome = "unknown";
-  const {
-    details: { value },
-  } = await fx.tool.run("peers_send", args);
-  assert.ok("outcome" in value);
-  assert.equal(value.outcome.tag, "unknown");
-  const [original] = fx.sends;
-  assert.ok(original);
-  const replacement = { ...to, runtimeNonce: "f".repeat(32) };
-  await list(fx, [descriptor(replacement, [input.scope === "team" ? "other" : "team"])]);
-  assert.deepStrictEqual(fx.session.handles.resolve(args.to)?.peer, replacement);
-  return { args, original, value };
-}
-
-async function assertRetry(tc: TestCase, hit: (label: (typeof retryCases)[number]) => void) {
-  const input = drawRetry(tc);
-  const fx = addressingFixture();
-  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
-  try {
-    fx.register();
-    const { args, original, value } = await beginRetry(fx, input);
-    const changes = {
-      rebound: {},
-      expired: {},
-      "unknown id": {},
-      "changed to": { to: "s-ffff" },
-      "changed kind": { kind: "request" },
-      "changed content": { content: `${args.content}!` },
-    };
-    const reference = input.alias ? value.id : value.messageId;
-    clock.mockReturnValue(input.age);
-    const retryOf = input.kind === "unknown id" ? wireDelivery(0).message.id : reference;
-    const result = await fx.tool.run("peers_send", {
-      ...args,
-      format: "markdown",
-      status: "blocked",
-      ...changes[input.kind],
-      retryOf,
-    });
-    assertRetryResult(fx.sends, original, input.kind === "rebound", result.details.value);
-    hit(input.kind);
-  } finally {
-    clock.mockRestore();
-    fx.session.close();
-  }
-}
-
 type VisibleSend = Awaited<ReturnType<Fixture["tool"]["run"]>>["details"]["value"];
-
-function assertRetryResult(
-  sends: ReadonlyArray<Send>,
-  first: Send,
-  live: boolean,
-  result: VisibleSend,
-) {
-  assert.equal(sends.length, live ? 2 : 1);
-  if (!live) {
-    assert.ok("code" in result);
-    assert.equal(result.code, "invalid_input");
-    return;
-  }
-  const retry = sends[1];
-  assert.ok(retry);
-  assert.notEqual(retry.rid, first.rid);
-  assert.deepStrictEqual(retry, { ...first, rid: retry.rid });
-}
 
 const replyCases = [
   "original sender",
@@ -192,8 +97,6 @@ const replyCases = [
   "different sender same id",
   "same sender distinct id",
   "exact duplicate",
-  "retained at 255",
-  "alias of an evicted message",
   "alias of a sent message",
 ] as const;
 const replyReach = [
@@ -213,10 +116,9 @@ function drawReply(tc: TestCase) {
   return { kind, distinctScope, index, mail: { ...wireDelivery(index), scopeId } };
 }
 
-function fillTaken(fx: Fixture, count: number) {
-  for (let index = 0; index < count; index++) {
-    assert.equal(fx.deliver(wireDelivery(index)).tag, "admitted");
-    assert.equal(fx.session.take(1).messages.length, 1);
+function addDisplayAliases(fx: Fixture) {
+  for (let index = 0; index < 4095; index++) {
+    fx.session.aliases.aliasMessage(wireDelivery(index).message.id);
   }
 }
 
@@ -239,7 +141,6 @@ const aliasRefusals = new Map([
     "unrelated sender",
     "replyTo is a message from a different session; set to to the handle it came from.",
   ],
-  ["alias of an evicted message", notTakenHint],
 ]);
 
 async function checkReply(fx: Fixture, input: ReturnType<typeof drawReply>, hit: ReplyHit) {
@@ -327,9 +228,6 @@ async function addTaken(fx: Fixture, input: ReturnType<typeof drawReply>, other:
   if (kind === "exact duplicate") {
     assert.equal(fx.deliver(mail).tag, "admitted");
     assert.deepStrictEqual(fx.session.take(1).messages, []);
-  }
-  if (kind === "retained at 255" || kind === "alias of an evicted message") {
-    fillTaken(fx, kind === "retained at 255" ? 255 : 256);
   }
 }
 
@@ -462,7 +360,7 @@ function assertHint(
     "remote request": [`${machine} refused it`, `in scope ${scope}`, "so at most a reply"],
     "remote answer": [`${machine} refused it`, `in scope ${scope}`, "reply window"],
     unjoined: ["Not delivered", `This session has not joined scope ${scope}`],
-    unknown: ["may have arrived", "retryOf"],
+    unknown: ["may have arrived", "Do not send it again", "ask the recipient whether it arrived"],
   };
   for (const clause of clauses[kind]) {
     assert.ok(note.includes(clause), note);
@@ -546,9 +444,6 @@ async function guidanceSend(
 }
 
 describe("adapter addressing", () => {
-  test("retryOf preserves the first wire message across a handle rebind until the retry window closes", async () =>
-    reachRun(propertySettings(), retryCases, assertRetry));
-
   test(
     "replyTo requires a retained taken alias and sends only to its original runtime and scope",
     { timeout: propertyTimeout(5000) },
@@ -558,14 +453,35 @@ describe("adapter addressing", () => {
   test("replyTo uses taken aliases for every kind and refuses raw IDs shared across scopes", async () =>
     reachRun(propertySettings(), scopedReplyReach, assertScopedReply));
 
-  test("an evicted alias and a shared raw ID are refused, but the surviving alias works", async () => {
+  test("a taken alias still answers its own message after 257 later takes", async () => {
+    const fx = addressingFixture();
+    try {
+      fx.register();
+      const first = { ...wireDelivery(512), scopeId: "other" };
+      const original = await takeOne(fx, first);
+      for (let index = 0; index < 257; index++) {
+        await takeOne(fx, wireDelivery(index));
+      }
+      await fx.tool.run("peers_send", {
+        to: original.from,
+        kind: "reply",
+        content: "answer",
+        replyTo: original.id,
+      });
+      assertReplyWrites(fx.sends, first);
+    } finally {
+      fx.session.close();
+    }
+  });
+
+  test("an alias evicted from the 4,096-entry table and a shared raw ID are refused, but the surviving alias works", async () => {
     const fx = addressingFixture();
     try {
       fx.register();
       const first = wireDelivery(512);
       const original = await takeOne(fx, first);
       const surviving = await takeOne(fx, { ...first, scopeId: "other" });
-      fillTaken(fx, 255);
+      addDisplayAliases(fx);
       const args = { to: original.from, kind: "reply", content: "answer" };
       const evicted = await fx.tool.run("peers_send", { ...args, replyTo: original.id });
       assertReplyRefusal(evicted, notTakenHint);
@@ -632,37 +548,6 @@ describe("adapter addressing", () => {
       }
     },
   );
-
-  test("retryOf replays a reply unchanged after its taken alias is evicted", async () => {
-    const fx = addressingFixture();
-    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
-    try {
-      fx.register();
-      const original = await takeOne(fx, wireDelivery(512));
-      const args = { to: original.from, kind: "reply", content: "answer", replyTo: original.id };
-      fx.state.outcome = "unknown";
-      const {
-        details: { value },
-      } = await fx.tool.run("peers_send", args);
-      assert.ok("outcome" in value);
-      assert.equal(value.outcome.tag, "unknown");
-      const [first] = fx.sends;
-      assert.ok(first);
-
-      fillTaken(fx, 256);
-      assertReplyRefusal(await fx.tool.run("peers_send", args), notTakenHint);
-      assert.equal(fx.sends.length, 1);
-
-      fx.state.outcome = "admitted";
-      const retry = await fx.tool.run("peers_send", { ...args, retryOf: value.id });
-      assertRetryResult(fx.sends, first, true, retry.details.value);
-      assert.ok("outcome" in retry.details.value);
-      assert.equal(retry.details.value.outcome.tag, "admitted");
-    } finally {
-      clock.mockRestore();
-      fx.session.close();
-    }
-  });
 
   test("listing binds the allowed scope and send guidance names the actual rule without promising safe replay", async () =>
     reachRun(propertySettings(), hintCases, assertGuidance));

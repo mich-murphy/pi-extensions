@@ -49,9 +49,9 @@ describe("send hints say what happened to the message", () => {
     "an unknown (%s) outcome says it may have arrived and not to resend",
     (code) => {
       const hint = sendHint({ tag: "unknown", code }, remote);
-      expect(hint).toMatch(/^It may have arrived\./u);
-      expect(hint).toMatch(/Do not send it/u);
-      expect(hint).toMatch(/retryOf/u);
+      expect(hint).toBe(
+        "It may have arrived. Do not send it again; ask the recipient whether it arrived.",
+      );
     },
   );
   test("only a missing route, a down link or a spent budget say sending again cannot duplicate the message", () => {
