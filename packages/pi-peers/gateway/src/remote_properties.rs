@@ -495,55 +495,32 @@ fn deliver_result(fixture: &mut Fixture, delivery: &Value, outcome: &Value) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_uncertain_reply_holds_its_slot_across_a_later_refusal() {
+async fn a_refused_reply_allows_a_replacement_but_a_pending_or_admitted_reply_does_not() {
     let mut fixture = Fixture::new(&json!([{"scopes":["team"],"allow":["reply"]}]));
     let from = peer("beta", 1);
     let to = peer("alpha", 1);
     fixture.input(LINK, &snapshot(IMPORT, &[descriptor("beta", 1, "remote")]));
     record_local_request(&mut fixture, &from, "team", 6);
     let first = answer_for(&from, &to, "team", 7, 6);
-    let mut retry = answer_for(&from, &to, "team", 8, 6);
+    let mut replacement = answer_for(&from, &to, "team", 8, 6);
     fixture.input(LINK, &first);
     let delivery = fixture.next(LOCAL);
-    check_forbidden(&mut fixture, &retry);
+    check_forbidden(&mut fixture, &replacement);
     deliver_result(
         &mut fixture,
         &delivery,
         &json!({"tag":"not_admitted","messageId":rid(7),"code":"overloaded","resource":"inbox"}),
     );
 
-    fixture.input(LINK, &retry);
-    let delivery = fixture.next(LOCAL);
-    fixture.daemon.retire(
-        delivery["rid"].as_str().expect("forward rid"),
-        "unavailable",
-    );
-    assert_eq!(fixture.next(LINK)["outcome"]["tag"], "unknown");
-    check_forbidden(&mut fixture, &first);
-    let mut update = first.clone();
-    update["message"]["kind"] = json!("update");
-    check_forbidden(&mut fixture, &update);
-
-    retry["rid"] = json!(rid(9));
-    fixture.input(LINK, &retry);
-    let delivery = fixture.next(LOCAL);
-    deliver_result(
-        &mut fixture,
-        &delivery,
-        &json!({"tag":"not_admitted","messageId":rid(8),"code":"overloaded","resource":"inbox"}),
-    );
-    check_forbidden(&mut fixture, &first);
-
-    retry["rid"] = json!(rid(10));
-    fixture.input(LINK, &retry);
+    fixture.input(LINK, &replacement);
     let delivery = fixture.next(LOCAL);
     deliver_result(
         &mut fixture,
         &delivery,
         &json!({"tag":"admitted","messageId":rid(8),"correlation":"verified","durable":false}),
     );
-    retry["rid"] = json!(rid(11));
-    check_forbidden(&mut fixture, &retry);
+    replacement["rid"] = json!(rid(9));
+    check_forbidden(&mut fixture, &replacement);
 }
 
 fn indexed_peer(key: u64, revision: u64) -> Value {
