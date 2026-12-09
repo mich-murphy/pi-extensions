@@ -17,7 +17,7 @@ use crate::budget::{BufferClass, ConnectionId, ConnectionKind};
 use crate::caps::Verb;
 use crate::config::Permission;
 use crate::remote::Authenticated;
-use crate::replies::{Answer, Full, Replies, ReplyOutcome};
+use crate::replies::{Answer, AnswerOutcome, Full, Replies};
 use crate::tailscale::{Failure, Peer};
 use crate::transport::{self, Charge, Event, SourceEpoch};
 
@@ -125,23 +125,23 @@ impl Daemon {
         Some(&mut self.clients.get_mut(&id)?.remote.as_mut()?.replies)
     }
 
-    pub(super) fn reserve_remote_reply(&mut self, id: ConnectionId, request: &Value, rid: &str) {
+    pub(super) fn reserve_remote_answer(&mut self, id: ConnectionId, request: &Value, rid: &str) {
         if !self.remote_allows(id, request["scopeId"].as_str().unwrap_or(""), Verb::Push)
             && let Some(replies) = self.reply_table(id)
         {
-            replies.reserve_reply(request, rid);
+            replies.reserve_answer(request, rid);
         }
     }
 
-    pub(super) fn settle_remote_reply(
+    pub(super) fn settle_remote_answer(
         &mut self,
         id: ConnectionId,
         request: &Value,
         rid: &str,
-        outcome: ReplyOutcome,
+        outcome: AnswerOutcome,
     ) {
         if let Some(replies) = self.reply_table(id) {
-            replies.settle_reply(request, rid, outcome);
+            replies.settle_answer(request, rid, outcome);
         }
     }
 

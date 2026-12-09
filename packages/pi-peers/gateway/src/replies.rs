@@ -4,9 +4,11 @@
 //! the exact local sender, the remote recipient (including its runtime nonce), the scope and the
 //! message id. It is recorded when the gateway forwards the local message, lives 600 s from the
 //! first send (a resend never extends or reopens it), and admits at most 8 `update`s while its
-//! reply slot is open. Forwarding a `reply` reserves the slot; a definitive refusal reopens it,
-//! while admission or an unknown outcome closes it. The table holds at most 4096 entries; when
-//! it is full new local sends to that remote are refused. Closing the link drops the table.
+//! reply slot is open. Forwarding an `update` reserves a slot until settled; a definitive refusal
+//! releases it, while admission or an unknown outcome spends it. Forwarding a `reply` reserves the
+//! slot; a definitive refusal reopens it, while admission or an unknown outcome closes it. The
+//! table holds at most 4096 entries; when it is full new local sends to that remote are refused.
+//! Closing the link drops the table.
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -35,6 +37,7 @@ struct Key {
 struct Entry {
     first_sent: Instant,
     updates: u8,
+    pending_updates: Vec<String>,
     reply: Reply,
 }
 
@@ -55,7 +58,7 @@ pub(crate) enum Answer {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ReplyOutcome {
+pub(crate) enum AnswerOutcome {
     Admitted,
     Refused,
     Unknown,
@@ -131,6 +134,7 @@ impl Replies {
             Entry {
                 first_sent: now,
                 updates: 0,
+                pending_updates: Vec::new(),
                 reply: Reply::Open,
             },
         );
@@ -150,7 +154,7 @@ impl Replies {
         }
     }
 
-    /// Whether an open slot allows a remote answer. Updates are counted at once.
+    /// Whether an open slot allows a remote answer. Callers reserve after queueing.
     pub(crate) fn authorize_answer(
         &mut self,
         request: &Value,
@@ -161,7 +165,7 @@ impl Replies {
         let Some(key) = answer_key(request, scope) else {
             return false;
         };
-        let Some(entry) = self.entries.get_mut(&key) else {
+        let Some(entry) = self.entries.get(&key) else {
             return false;
         };
         if now >= entry.first_sent + TTL {
@@ -170,38 +174,65 @@ impl Replies {
         }
         match (&entry.reply, answer) {
             (Reply::Open, Answer::Reply) => true,
-            (Reply::Open, Answer::Update) if entry.updates < MAX_UPDATES => {
-                entry.updates += 1;
-                true
+            (Reply::Open, Answer::Update) => {
+                usize::from(entry.updates) + entry.pending_updates.len() < usize::from(MAX_UPDATES)
             }
             _ => false,
         }
     }
 
-    fn reply_entry(&mut self, request: &Value) -> Option<&mut Entry> {
-        if request["message"]["kind"] != "reply" {
-            return None;
-        }
+    fn answer_entry(&mut self, request: &Value) -> Option<(Answer, &mut Entry)> {
+        let answer = match request["message"]["kind"].as_str()? {
+            "reply" => Answer::Reply,
+            "update" => Answer::Update,
+            _ => return None,
+        };
         let key = answer_key(request, request["scopeId"].as_str()?)?;
-        self.entries.get_mut(&key)
+        Some((answer, self.entries.get_mut(&key)?))
     }
 
-    pub(crate) fn reserve_reply(&mut self, request: &Value, rid: &str) {
-        if let Some(entry) = self.reply_entry(request)
+    pub(crate) fn reserve_answer(&mut self, request: &Value, rid: &str) {
+        if let Some((answer, entry)) = self.answer_entry(request)
             && matches!(entry.reply, Reply::Open)
         {
-            entry.reply = Reply::Pending(rid.to_owned());
+            match answer {
+                Answer::Reply => entry.reply = Reply::Pending(rid.to_owned()),
+                Answer::Update
+                    if usize::from(entry.updates) + entry.pending_updates.len()
+                        < usize::from(MAX_UPDATES)
+                        && !entry.pending_updates.iter().any(|pending| pending == rid) =>
+                {
+                    entry.pending_updates.push(rid.to_owned());
+                }
+                Answer::Update => {}
+            }
         }
     }
 
-    pub(crate) fn settle_reply(&mut self, request: &Value, rid: &str, outcome: ReplyOutcome) {
-        if let Some(entry) = self.reply_entry(request)
-            && matches!(&entry.reply, Reply::Pending(pending) if pending == rid)
-        {
-            entry.reply = match outcome {
-                ReplyOutcome::Refused => Reply::Open,
-                ReplyOutcome::Admitted | ReplyOutcome::Unknown => Reply::Closed,
-            };
+    pub(crate) fn settle_answer(&mut self, request: &Value, rid: &str, outcome: AnswerOutcome) {
+        let Some((answer, entry)) = self.answer_entry(request) else {
+            return;
+        };
+        match answer {
+            Answer::Reply if matches!(&entry.reply, Reply::Pending(pending) if pending == rid) => {
+                entry.reply = match outcome {
+                    AnswerOutcome::Refused => Reply::Open,
+                    AnswerOutcome::Admitted | AnswerOutcome::Unknown => Reply::Closed,
+                };
+            }
+            Answer::Update => {
+                if let Some(index) = entry
+                    .pending_updates
+                    .iter()
+                    .position(|pending| pending == rid)
+                {
+                    entry.pending_updates.swap_remove(index);
+                    if !matches!(outcome, AnswerOutcome::Refused) {
+                        entry.updates = entry.updates.saturating_add(1);
+                    }
+                }
+            }
+            Answer::Reply => {}
         }
     }
 
@@ -231,10 +262,8 @@ impl Replies {
         if !self.authorize_answer(&request, scope, answer, now) {
             return false;
         }
-        if answer == Answer::Reply {
-            self.reserve_reply(&request, message_id);
-            self.settle_reply(&request, message_id, ReplyOutcome::Admitted);
-        }
+        self.reserve_answer(&request, message_id);
+        self.settle_answer(&request, message_id, AnswerOutcome::Admitted);
         true
     }
 }
@@ -302,8 +331,8 @@ mod tests {
         let mut replies = table(now);
         let mut request = json!({"from":remote(),"to":local(),"scopeId":"team",
             "message":{"kind":"reply","replyTo":{"messageId":ID}}});
-        replies.reserve_reply(&request, "current");
-        replies.settle_reply(&request, "current", ReplyOutcome::Unknown);
+        replies.reserve_answer(&request, "current");
+        replies.settle_answer(&request, "current", AnswerOutcome::Unknown);
         assert!(!replies.authorize_answer(&request, "team", Answer::Reply, now));
         request["message"]["kind"] = json!("update");
         assert!(!replies.authorize_answer(&request, "team", Answer::Update, now));
@@ -315,11 +344,67 @@ mod tests {
         let mut replies = table(now);
         let request = json!({"from":remote(),"to":local(),"scopeId":"team",
             "message":{"kind":"reply","replyTo":{"messageId":ID}}});
-        replies.reserve_reply(&request, "current");
-        replies.settle_reply(&request, "stale", ReplyOutcome::Refused);
+        replies.reserve_answer(&request, "current");
+        replies.settle_answer(&request, "stale", AnswerOutcome::Refused);
         assert!(!replies.authorize_answer(&request, "team", Answer::Reply, now));
-        replies.settle_reply(&request, "current", ReplyOutcome::Refused);
+        replies.settle_answer(&request, "current", AnswerOutcome::Refused);
         assert!(replies.authorize_answer(&request, "team", Answer::Reply, now));
+    }
+
+    #[test]
+    fn refused_updates_release_slots_while_pending_admitted_and_unknown_count() {
+        let now = Instant::now();
+        let mut replies = table(now);
+        let update = json!({"from":remote(),"to":local(),"scopeId":"team",
+            "message":{"kind":"update","replyTo":{"messageId":ID}}});
+        // Authorization alone (e.g. refused before queueing) never spends a slot.
+        for _ in 0..=MAX_UPDATES {
+            assert!(replies.authorize_answer(&update, "team", Answer::Update, now));
+        }
+        // Eight concurrent pending updates saturate the allowance.
+        for n in 0..MAX_UPDATES {
+            assert!(replies.authorize_answer(&update, "team", Answer::Update, now));
+            replies.reserve_answer(&update, &format!("u{n}"));
+        }
+        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        // A stale rid cannot free a slot.
+        replies.settle_answer(&update, "stale", AnswerOutcome::Refused);
+        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        // A definitive refusal frees its slot; an unknown outcome spends its slot.
+        replies.settle_answer(&update, "u0", AnswerOutcome::Refused);
+        assert!(replies.authorize_answer(&update, "team", Answer::Update, now));
+        replies.reserve_answer(&update, "u-replacement");
+        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        replies.settle_answer(&update, "u1", AnswerOutcome::Unknown);
+        for n in 2..MAX_UPDATES {
+            replies.settle_answer(&update, &format!("u{n}"), AnswerOutcome::Admitted);
+        }
+        replies.settle_answer(&update, "u-replacement", AnswerOutcome::Admitted);
+        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        assert!(replies.answer(&remote(), &local(), "team", ID, Answer::Reply, now));
+    }
+
+    #[test]
+    fn a_pending_reply_blocks_new_updates_and_preserves_settled_count_if_refused() {
+        let now = Instant::now();
+        let mut replies = table(now);
+        let update = json!({"from":remote(),"to":local(),"scopeId":"team",
+            "message":{"kind":"update","replyTo":{"messageId":ID}}});
+        let reply = json!({"from":remote(),"to":local(),"scopeId":"team",
+            "message":{"kind":"reply","replyTo":{"messageId":ID}}});
+        replies.reserve_answer(&update, "u0");
+        replies.reserve_answer(&reply, "r0");
+        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        replies.settle_answer(&update, "u0", AnswerOutcome::Admitted);
+        replies.settle_answer(&reply, "r0", AnswerOutcome::Refused);
+        for n in 1..MAX_UPDATES {
+            assert!(
+                replies.authorize_answer(&update, "team", Answer::Update, now),
+                "update {n} should still fit"
+            );
+            replies.reserve_answer(&update, &format!("u{n}"));
+        }
+        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
     }
 
     #[test]
