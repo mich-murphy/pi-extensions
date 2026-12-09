@@ -1221,6 +1221,34 @@ describe("public adapter transport and notice accounting", () => {
     expect(host.notifications.at(-1)).not.toContain("Remote config snapshot");
     expect(host.notifications.at(-1)).not.toContain("Connected as");
   });
+  test("an unscoped list without a connection or managed launcher is unavailable without writing to the socket", async () => {
+    const fixture = await gateway(toolGateway);
+    const session = new AdapterSession(
+      fixture.config,
+      peer,
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
+      () => undefined,
+      () => undefined,
+    );
+    const tools = toolRecorder();
+    registerTools(tools, () => session);
+    const note =
+      "Peers is not connected, or that scope is not available to this session. Ask the user to run `/peers status`.";
+
+    try {
+      expect(session.client.status()).toMatchObject({ connected: false, scopes: [] });
+      await expect(tools.run("peers_list", {})).resolves.toMatchObject({
+        isError: true,
+        content: [{ text: note }],
+        details: { value: { tag: "error", code: "unavailable", note } },
+        structuredContent: { ok: false, code: "unavailable", note },
+      });
+      expect(fixture.connections()).toBe(0);
+      expect(fixture.requests).toHaveLength(0);
+    } finally {
+      session.close();
+    }
+  });
   test("public tools share the scoped runtime", async () => {
     const fixture = await gateway(toolGateway);
     const current: SessionHolder = {};

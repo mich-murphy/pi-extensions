@@ -300,6 +300,10 @@ async function discovered(
 ) {
   const scopes = selected === undefined ? [...session.client.effectiveScopes()] : [selected];
 
+  if (scopes.length === 0) {
+    throw new ConnectionFailureError("unavailable", false);
+  }
+
   for (const chosen of scopes) {
     ownScope(session, chosen);
   }
