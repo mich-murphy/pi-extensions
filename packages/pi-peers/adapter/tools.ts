@@ -483,7 +483,6 @@ function sendTarget(
     machine: outgoing.to.machineId,
     scopeId: outgoing.scopeId,
     local: outgoing.to.machineId === session.peer.machineId,
-    joined: session.client.effectiveScopes().has(outgoing.scopeId),
     answer: outgoing.message.kind !== "request" && outgoing.message.replyTo !== undefined,
   };
 }

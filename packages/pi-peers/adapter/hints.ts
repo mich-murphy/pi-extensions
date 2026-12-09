@@ -48,15 +48,10 @@ export type SendTarget = {
   machine: string;
   scopeId: string;
   local: boolean;
-  joined: boolean;
   answer: boolean;
 };
 
 function refusalHint(to: SendTarget): string {
-  if (!to.joined) {
-    return `This session has not joined scope ${to.scopeId}. Do not retry; tell the user, who can use \`/peers status\` to choose a joined scope.`;
-  }
-
   if (to.local) {
     return `This machine's peers configuration does not grant \`push\` in scope ${to.scopeId}. Do not retry; tell the user, who can turn it on under Permissions in \`/peers setup\`.`;
   }
