@@ -7,7 +7,7 @@ import { LinkTable } from "./links.js";
 import type { LinkState } from "./links.js";
 import { validateBoundReply } from "./replies.js";
 import { remainingBudget, sendWithRetries } from "./send.js";
-import type { SendOutcome } from "./send.js";
+import type { Delay, SendOutcome } from "./send.js";
 import { connectTransport, ConnectionFailureError, freshId } from "./transport.js";
 import type { Connection, LinkFrame, Reply, Request } from "./transport.js";
 import { waitFor } from "./wait.js";
@@ -39,6 +39,7 @@ export type ClientOptions = {
   statusChanged: () => void;
   linkChanged?: () => void;
   ensureGateway?: EnsureGateway;
+  delay?: Delay | undefined;
 };
 
 export class GatewayClient {
@@ -446,8 +447,10 @@ export class GatewayClient {
           }
 
           try {
+            const milliseconds = Math.min(4000, 100 * 2 ** attempt);
             // eslint-disable-next-line eslint/no-await-in-loop -- Retry backoff is sequential and consumes the same deadline.
-            await delay(Math.min(4000, 100 * 2 ** attempt), undefined, { signal: episodeSignal });
+            await (this.options.delay?.(milliseconds, episodeSignal) ??
+              delay(milliseconds, undefined, { signal: episodeSignal }));
           } catch {
             throw new ConnectionFailureError("cancelled", false);
           }
