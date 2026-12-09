@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, rmdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import type { RpcClient } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "../feedback.ts";
 import { readLedger } from "../ledger.ts";
-import { reportParams } from "./property-fixture.ts";
+import { reportParams, withBlockedAppend } from "./property-fixture.ts";
 import { runPrompt, withRpc } from "./rpc-fixture.ts";
 
 function nested(summary: string) {
@@ -41,8 +41,7 @@ async function checkInvalidCalls(client: RpcClient, ledger: string) {
 }
 
 async function checkBlockedCall(client: RpcClient, ledger: string) {
-  mkdirSync(ledger, { recursive: true });
-  try {
+  await withBlockedAppend(ledger, async () => {
     const failed = await runPrompt(client, "Try valid feedback with a blocked ledger");
     expect(failed).toMatchObject([
       { toolName: FEEDBACK_TOOL, isError: true, structured: { status: "failed" } },
@@ -50,9 +49,7 @@ async function checkBlockedCall(client: RpcClient, ledger: string) {
     ]);
     expect(failed[1]?.text).toContain('{"status":"failed"}');
     await expect(noteCount(client)).resolves.toBe(0);
-  } finally {
-    rmdirSync(ledger);
-  }
+  });
 }
 
 async function checkRetry(client: RpcClient) {
