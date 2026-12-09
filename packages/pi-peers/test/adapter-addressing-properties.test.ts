@@ -192,8 +192,6 @@ const replyCases = [
   "different sender same id",
   "same sender distinct id",
   "exact duplicate",
-  "retained at 255",
-  "alias of an evicted message",
   "alias of a sent message",
 ] as const;
 const replyReach = [
@@ -213,10 +211,9 @@ function drawReply(tc: TestCase) {
   return { kind, distinctScope, index, mail: { ...wireDelivery(index), scopeId } };
 }
 
-function fillTaken(fx: Fixture, count: number) {
-  for (let index = 0; index < count; index++) {
-    assert.equal(fx.deliver(wireDelivery(index)).tag, "admitted");
-    assert.equal(fx.session.take(1).messages.length, 1);
+function addDisplayAliases(fx: Fixture) {
+  for (let index = 0; index < 4095; index++) {
+    fx.session.aliases.aliasMessage(wireDelivery(index).message.id);
   }
 }
 
@@ -239,7 +236,6 @@ const aliasRefusals = new Map([
     "unrelated sender",
     "replyTo is a message from a different session; set to to the handle it came from.",
   ],
-  ["alias of an evicted message", notTakenHint],
 ]);
 
 async function checkReply(fx: Fixture, input: ReturnType<typeof drawReply>, hit: ReplyHit) {
@@ -327,9 +323,6 @@ async function addTaken(fx: Fixture, input: ReturnType<typeof drawReply>, other:
   if (kind === "exact duplicate") {
     assert.equal(fx.deliver(mail).tag, "admitted");
     assert.deepStrictEqual(fx.session.take(1).messages, []);
-  }
-  if (kind === "retained at 255" || kind === "alias of an evicted message") {
-    fillTaken(fx, kind === "retained at 255" ? 255 : 256);
   }
 }
 
@@ -558,14 +551,35 @@ describe("adapter addressing", () => {
   test("replyTo uses taken aliases for every kind and refuses raw IDs shared across scopes", async () =>
     reachRun(propertySettings(), scopedReplyReach, assertScopedReply));
 
-  test("an evicted alias and a shared raw ID are refused, but the surviving alias works", async () => {
+  test("a taken alias still answers its own message after 257 later takes", async () => {
+    const fx = addressingFixture();
+    try {
+      fx.register();
+      const first = { ...wireDelivery(512), scopeId: "other" };
+      const original = await takeOne(fx, first);
+      for (let index = 0; index < 257; index++) {
+        await takeOne(fx, wireDelivery(index));
+      }
+      await fx.tool.run("peers_send", {
+        to: original.from,
+        kind: "reply",
+        content: "answer",
+        replyTo: original.id,
+      });
+      assertReplyWrites(fx.sends, first);
+    } finally {
+      fx.session.close();
+    }
+  });
+
+  test("an alias evicted from the 4,096-entry table and a shared raw ID are refused, but the surviving alias works", async () => {
     const fx = addressingFixture();
     try {
       fx.register();
       const first = wireDelivery(512);
       const original = await takeOne(fx, first);
       const surviving = await takeOne(fx, { ...first, scopeId: "other" });
-      fillTaken(fx, 255);
+      addDisplayAliases(fx);
       const args = { to: original.from, kind: "reply", content: "answer" };
       const evicted = await fx.tool.run("peers_send", { ...args, replyTo: original.id });
       assertReplyRefusal(evicted, notTakenHint);
@@ -649,7 +663,7 @@ describe("adapter addressing", () => {
       const [first] = fx.sends;
       assert.ok(first);
 
-      fillTaken(fx, 256);
+      addDisplayAliases(fx);
       assertReplyRefusal(await fx.tool.run("peers_send", args), notTakenHint);
       assert.equal(fx.sends.length, 1);
 

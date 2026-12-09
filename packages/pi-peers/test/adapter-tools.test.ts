@@ -3,7 +3,7 @@ import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import { MessageAliases } from "../adapter/aliases.js";
 import type { Configuration } from "../adapter/config.js";
-import { Handles, sessionHandle, TakenIndex } from "../adapter/handles.js";
+import { Handles, sessionHandle } from "../adapter/handles.js";
 import { UnsureSends } from "../adapter/retries.js";
 import type { Waited } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
@@ -50,7 +50,6 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
   const outcomes: Array<"unknown" | "forbidden"> = [];
   const sent: Array<Sent> = [];
   const inbox: Array<Incoming> = [];
-  const taken = new TakenIndex();
   const down = new Set<string>();
 
   const session: ToolSession = {
@@ -62,7 +61,6 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
       return waited;
     },
     handles: new Handles(),
-    taken,
     unsure: new UnsureSends(() => clock),
     aliases: new MessageAliases(),
     client: {
@@ -94,9 +92,7 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
       const messages = inbox.splice(0).map((delivery) => {
         const { from, to, scopeId, message } = delivery;
         const key = scopedMessageKey(from, to, scopeId, message.id);
-        const takenDelivery = { ...delivery, key };
-        taken.record(takenDelivery);
-        return takenDelivery;
+        return { ...delivery, key };
       });
 
       return { messages };

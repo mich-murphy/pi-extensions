@@ -149,7 +149,7 @@ export type ToolHost = { registerTool: <Params extends TSchema>(tool: PeerTool<P
 
 export type ToolSession = Pick<
   AdapterSession,
-  "peer" | "config" | "handles" | "taken" | "unsure" | "aliases" | "waitForMessage" | "send"
+  "peer" | "config" | "handles" | "unsure" | "aliases" | "waitForMessage" | "send"
 > & {
   readonly client: Pick<
     AdapterSession["client"],
@@ -392,10 +392,9 @@ function route(session: ToolSession, args: SendArguments): Route | RouteProblem 
 }
 
 function replyRoute(session: ToolSession, to: Bound, replyTo: string): Route | RouteProblem {
-  const reference = session.aliases.resolve(replyTo);
-  const original = reference?.kind === "taken" ? session.taken.byKey(reference.key) : undefined;
+  const original = session.aliases.resolve(replyTo);
 
-  if (original === undefined) {
+  if (original?.kind !== "taken") {
     return { reason: "replyTo does not match a message you took; use the id shown by peers_take." };
   }
 
@@ -571,7 +570,7 @@ function takenEntry(session: ToolSession, delivery: TakenDelivery) {
     from: session.handles.sender(delivery.from, delivery.scopeId),
     sender: delivery.from,
     scopeId: delivery.scopeId,
-    id: session.aliases.aliasTaken(message.id, delivery.key),
+    id: session.aliases.aliasTaken(delivery),
     messageId: message.id,
     kind: message.kind,
     format: message.format,

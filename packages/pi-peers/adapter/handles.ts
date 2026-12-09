@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { samePeer } from "../protocol/identity.js";
 import type { PeerRef } from "../protocol/schema.js";
-import type { Delivery } from "../state/types.js";
 
 function digest(machineId: string, sessionId: string): string {
   return createHash("sha256").update(`${machineId}\n${sessionId}`, "utf8").digest("hex");
@@ -117,29 +116,5 @@ export class Handles {
   }
   resolve(handle: string): Bound | undefined {
     return this.runtimes.get(handle);
-  }
-}
-
-export type Taken = Bound & { readonly messageId: string };
-
-export class TakenIndex {
-  private readonly entries = new Map<string, Taken>();
-  constructor(private readonly limit = 256) {}
-  record({
-    key,
-    from,
-    scopeId,
-    message,
-  }: Pick<Delivery, "key" | "from" | "scopeId" | "message">): void {
-    this.entries.delete(key);
-    this.entries.set(key, { peer: from, scopeId, messageId: message.id });
-    const oldest = this.entries.keys().next();
-
-    if (this.entries.size > this.limit && oldest.done !== true) {
-      this.entries.delete(oldest.value);
-    }
-  }
-  byKey(key: string): Taken | undefined {
-    return this.entries.get(key);
   }
 }

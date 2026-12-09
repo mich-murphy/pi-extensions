@@ -1,7 +1,10 @@
+import type { PeerRef } from "../protocol/schema.js";
+import type { Delivery } from "../state/types.js";
+
 const ID = /^[0-9a-f]{32}$/u;
 
 export type MessageReference =
-  | { kind: "taken"; key: string }
+  | { kind: "taken"; peer: PeerRef; scopeId: string; messageId: string }
   | { kind: "message"; messageId: string };
 
 export class MessageAliases {
@@ -10,13 +13,22 @@ export class MessageAliases {
   private readonly retired = new Set<string>();
   constructor(private readonly limit = 4096) {}
   aliasMessage(messageId: string): string {
-    return this.alias(messageId, { kind: "message", messageId });
+    return this.alias(messageId, messageId, { kind: "message", messageId });
   }
-  aliasTaken(id: string, key: string): string {
-    return this.alias(id, { kind: "taken", key });
+  aliasTaken({
+    key,
+    from,
+    scopeId,
+    message,
+  }: Pick<Delivery, "key" | "from" | "scopeId" | "message">): string {
+    return this.alias(message.id, key, {
+      kind: "taken",
+      peer: from,
+      scopeId,
+      messageId: message.id,
+    });
   }
-  private alias(id: string, reference: MessageReference): string {
-    const key = reference.kind === "taken" ? reference.key : reference.messageId;
+  private alias(id: string, key: string, reference: MessageReference): string {
     const known = this.byKey.get(key);
 
     if (known !== undefined) {

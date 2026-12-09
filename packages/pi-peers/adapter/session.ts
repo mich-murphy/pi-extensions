@@ -17,7 +17,7 @@ import type { ClientOptions, EnsureGateway, LinkState } from "./client.js";
 import { GatewayClient } from "./client.js";
 import { permits, plainText } from "./config.js";
 import type { Configuration } from "./config.js";
-import { Handles, TakenIndex } from "./handles.js";
+import { Handles } from "./handles.js";
 import { footerStatus } from "./presentation.js";
 import type { FooterTheme } from "./presentation.js";
 import { SentReceipts } from "./receipts.js";
@@ -48,7 +48,6 @@ export class AdapterSession {
   readonly client: GatewayClient;
   readonly state: SessionState;
   readonly handles = new Handles();
-  readonly taken = new TakenIndex();
   readonly unsure = new UnsureSends();
   readonly aliases = new MessageAliases();
   readonly receipts = new SentReceipts();
@@ -359,7 +358,6 @@ export class AdapterSession {
 
       if (delivery !== undefined) {
         this.state.retire(key);
-        this.taken.record(delivery);
         messages.push(delivery);
       }
     }

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { MessageAliases } from "../adapter/aliases.js";
+import { scopedMessageKey } from "../protocol/identity.js";
+import { wireDelivery } from "./inbox-session-fixture.js";
 
 describe("MessageAliases", () => {
   test("an alias is a stable 4-hex prefix that resolves back to the id", () => {
@@ -23,11 +25,18 @@ describe("MessageAliases", () => {
     const id = "a".repeat(32);
     const issued = new Set<string>();
     for (let scope = 0; scope < 17; scope++) {
-      const key = `${id}/scope-${scope}`;
-      const alias = aliases.aliasTaken(id, key);
+      const { from, to, message } = wireDelivery(0, { id });
+      const scopeId = `scope-${scope}`;
+      const key = scopedMessageKey(from, to, scopeId, id);
+      const alias = aliases.aliasTaken({ key, from, scopeId, message });
       expect(issued.has(alias)).toBe(false);
       issued.add(alias);
-      expect(aliases.resolve(alias)).toStrictEqual({ kind: "taken", key });
+      expect(aliases.resolve(alias)).toStrictEqual({
+        kind: "taken",
+        peer: from,
+        scopeId,
+        messageId: id,
+      });
     }
     expect(aliases.resolve(id)).toStrictEqual({ kind: "message", messageId: id });
   });
