@@ -28,7 +28,7 @@ It stops at the first failure:
 | Types | `npm run typecheck` | Any TypeScript error |
 | Rust | `npm run check:rust` | Gateway `fmt`, `clippy`, test, or `rustdoc` failure |
 | Tests | `npm run test:coverage` | A failing test, or coverage below 80% |
-| Fallow | `npm run fallow` | Dead code, duplication, or a function over the complexity limit |
+| Fallow | `npm run fallow` | Dead code, duplication, a function over the complexity limit, or a file over 1,000 lines |
 | Markdown | `npm run markdownlint` | Any Markdown lint finding |
 | Prose | `npm run vale` | Any Vale Google style alert |
 

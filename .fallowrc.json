@@ -47,6 +47,8 @@
     "unused-protected-class-members": "error",
     // An export that no test reaches, even through other modules.
     "coverage-gaps": "error",
+    // A file over health.maxFileLines fails the run.
+    "complexity-file-lines": "error",
     // Each package stands alone; no layers or rule packs to enforce.
     "boundary-violation": "off",
     "policy-violation": "off",
@@ -109,5 +111,9 @@
   "duplicates": {
     "mode": "strict",
     "minOccurrences": 3
+  },
+  // Split a file by concern before it passes 1000 lines; no file is exempt.
+  "health": {
+    "maxFileLines": 1000
   }
 }
