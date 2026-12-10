@@ -162,7 +162,8 @@ def main():
     def allowance_ok():
         rpc_commands()  # Refresh allowance immediately before any prompt.
         usage = (evidence / 'usage-notification.txt').read_text()
-        allowances = [float(x) for x in re.findall(r': ([0-9.]+)% remaining', usage)]
+        lines = [line for line in usage.splitlines() if not line.lower().startswith('fable')]
+        allowances = [float(x) for x in re.findall(r': ([0-9.]+)% remaining', '\n'.join(lines))]
         return 'Extra usage: disabled' in usage and bool(allowances) and min(allowances) > 0
 
     def recovery_probe(case):
@@ -240,12 +241,12 @@ def main():
                     record('live', 'blocked', 'require current usage evidence with extra usage disabled and available allowance')
                     continue
                 # User path beyond protocol tests: actual Pi text response, then read-only tool execution.
-                text = run('live-text', base + ['--model', 'claude/claude-5.2-fable', '--no-tools', '--print', 'Reply with exactly CLAUDE_SDK_TEXT_OK.'])
+                text = run('live-text', base + ['--model', 'claude/claude-5.5-opus', '--thinking', 'medium', '--no-tools', '--print', 'Reply with exactly CLAUDE_SDK_TEXT_OK.'])
                 assert text.strip() == 'CLAUDE_SDK_TEXT_OK', text
                 fixture = scratch / 'work/probe.txt'
                 fixture.write_text('CLAUDE_SDK_READ_OK\n')
                 before = hashlib.sha256(fixture.read_bytes()).hexdigest()
-                stream = run('live-read', base + ['--model', 'claude/claude-5.2-fable', '--tools', 'read', '--mode', 'json', 'Use the read tool to read probe.txt. After receiving the tool result, reply with ONLY the file contents, verbatim. Do not add a filename, introduction, quotation marks, code fences, or any other text.'])
+                stream = run('live-read', base + ['--model', 'claude/claude-5.5-opus', '--thinking', 'medium', '--tools', 'read', '--mode', 'json', 'Use the read tool to read probe.txt. After receiving the tool result, reply with ONLY the file contents, verbatim. Do not add a filename, introduction, quotation marks, code fences, or any other text.'])
                 events = [json.loads(x) for x in stream.splitlines() if x]
                 assert any(x.get('type') == 'tool_execution_end' and x.get('toolName') == 'read' and not x.get('isError') for x in events), 'no successful Pi read execution in live-read.stdout'
                 messages = [x['message'] for x in events if x.get('type') == 'message_end']
