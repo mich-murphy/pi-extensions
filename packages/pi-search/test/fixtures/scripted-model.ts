@@ -57,17 +57,11 @@ function toolCallsFor(messages: ReadonlyArray<Message>): Array<ToolCall> {
 }
 
 function codemodeSection(messages: ReadonlyArray<Message>): string | null {
-  return (
-    messages
-      .flatMap((message) =>
-        message.role === "system" &&
-        message.sections !== undefined &&
-        "codemode" in message.sections
-          ? [message.sections.codemode ?? null]
-          : [],
-      )
-      .at(-1) ?? null
+  const sections = messages.flatMap((message) =>
+    message.role === "system" && message.sections !== undefined ? [message.sections] : [],
   );
+
+  return sections.findLast((entry) => "codemode" in entry)?.codemode ?? null;
 }
 
 function recordTools(messages: ReadonlyArray<Message>): void {
