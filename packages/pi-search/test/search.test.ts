@@ -1,10 +1,19 @@
 import type { ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
+import { Value } from "typebox/value";
 import { describe, expect, expectTypeOf, test } from "vitest";
 import piSearch from "../index.ts";
-import { READ_TOOL, registerSearch, SEARCH_TOOL, SETTING_TYPE } from "../search.ts";
+import {
+  HISTORY_NAMESPACE,
+  READ_OUTPUT,
+  READ_TOOL,
+  registerSearch,
+  SEARCH_OUTPUT,
+  SEARCH_TOOL,
+  SETTING_TYPE,
+} from "../search.ts";
 import type { SearchRegistration } from "../search.ts";
 import { compacted, fakePi, manualScheduler } from "./fake-pi.ts";
-import { idAt, newSession, user } from "./session.ts";
+import { assistant, idAt, newSession, toolResult, user } from "./session.ts";
 
 function counting(session: SessionManager) {
   let calls = 0;
@@ -39,9 +48,16 @@ describe("registerSearch", () => {
     expect([...fake.tools.keys()]).toStrictEqual([SEARCH_TOOL, READ_TOOL]);
 
     for (const tool of fake.tools.values()) {
-      expect(tool).toMatchObject({ defaultActive: false, annotations: { readOnlyHint: true } });
+      expect(tool).toMatchObject({
+        defaultActive: false,
+        annotations: { readOnlyHint: true },
+        namespace: HISTORY_NAMESPACE,
+      });
       expect(tool).not.toHaveProperty("promptGuidelines");
     }
+
+    expect(fake.tools.get(SEARCH_TOOL)?.outputSchema).toBe(SEARCH_OUTPUT);
+    expect(fake.tools.get(READ_TOOL)?.outputSchema).toBe(READ_OUTPUT);
 
     expect(fake.active()).toStrictEqual(NEITHER);
   });
@@ -105,6 +121,7 @@ describe("registerSearch", () => {
         sessionManager: session,
       });
     expect(search?.content[0]?.text).toContain("· before compaction");
+    expect(Value.Check(SEARCH_OUTPUT, search?.structuredContent)).toBe(true);
 
     const read = await fake.tools
       .get(READ_TOOL)
@@ -112,6 +129,95 @@ describe("registerSearch", () => {
         sessionManager: session,
       });
     expect(read?.content[0]?.text).toContain("/nix/var/cache");
+    expect(Value.Check(READ_OUTPUT, read?.structuredContent)).toBe(true);
+  });
+
+  test("returns schema-valid structured content for search_history outcomes", async () => {
+    const session = newSession();
+    user(session, "Run the ledger check.");
+    assistant(session, "Running.", [{ id: "c1", name: "bash", arguments: { command: "ls" } }]);
+    toolResult(session, "c1", "bash", "ledger failure ".repeat(250), true);
+    const kept = user(session, "Carry on.");
+    session.appendCompaction("Summary.", kept, 100);
+
+    const fake = fakePi(session);
+    registerSearch(fake.pi, manualScheduler().scheduler);
+    const ctx = { sessionManager: session };
+    const callSearch = async (params: { query: string; limit?: number }) =>
+      fake.tools.get(SEARCH_TOOL)?.execute("s", params, undefined, undefined, ctx);
+
+    const matched = await callSearch({ query: "ledger failure" });
+    const missed = await callSearch({ query: "unmatched-token" });
+    const empty = await callSearch({ query: "   " });
+    const invalid = await callSearch({ query: "/(/" });
+
+    for (const outcome of [matched, missed, empty, invalid]) {
+      expect(Value.Check(SEARCH_OUTPUT, outcome?.structuredContent)).toBe(true);
+    }
+
+    expect(matched?.structuredContent).toMatchObject({
+      total: 2,
+      hits: [
+        {
+          id: idAt(session, 2),
+          source: "tool_result",
+          tool: "bash",
+          isError: true,
+          beforeCompaction: true,
+        },
+        {
+          id: idAt(session, 0),
+          source: "user",
+          beforeCompaction: true,
+        },
+      ],
+    });
+    expect(missed?.structuredContent).toStrictEqual({ total: 0, hits: [] });
+    expect(empty?.structuredContent).toStrictEqual({ total: 0, hits: [], error: "Empty query." });
+    expect(invalid?.structuredContent).toStrictEqual({
+      total: 0,
+      hits: [],
+      error: invalid?.content[0]?.text,
+    });
+    expect(invalid?.content[0]?.text).toMatch(/^Invalid regex: /u);
+    expect(Value.Check(SEARCH_OUTPUT, { total: "bad" })).toBe(false);
+  });
+
+  test("returns schema-valid structured content for read_history outcomes", async () => {
+    const session = newSession();
+    user(session, "Run the ledger check.");
+    assistant(session, "Running.", [{ id: "c1", name: "bash", arguments: { command: "ls" } }]);
+    toolResult(session, "c1", "bash", "ledger failure ".repeat(250), true);
+    const kept = user(session, "Carry on.");
+    session.appendCompaction("Summary.", kept, 100);
+
+    const fake = fakePi(session);
+    registerSearch(fake.pi, manualScheduler().scheduler);
+    const ctx = { sessionManager: session };
+    const callRead = async (params: { id: string; before?: number; after?: number }) =>
+      fake.tools.get(READ_TOOL)?.execute("r", params, undefined, undefined, ctx);
+
+    const found = await callRead({ id: idAt(session, 2), after: 0 });
+    const missing = await callRead({ id: "missing-id" });
+
+    expect(Value.Check(READ_OUTPUT, found?.structuredContent)).toBe(true);
+    expect(Value.Check(READ_OUTPUT, missing?.structuredContent)).toBe(true);
+    expect(found?.structuredContent).toMatchObject({
+      found: true,
+      truncated: false,
+      parts: [
+        {
+          id: idAt(session, 2),
+          source: "tool_result",
+          tool: "bash",
+          isError: true,
+          beforeCompaction: true,
+          truncated: true,
+        },
+      ],
+    });
+    expect(missing?.structuredContent).toStrictEqual({ found: false, parts: [], truncated: false });
+    expect(Value.Check(READ_OUTPUT, { found: true })).toBe(false);
   });
 
   test("shutdown stops a pending warm-up before it reads the branch", () => {

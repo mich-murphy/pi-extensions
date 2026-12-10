@@ -4,10 +4,15 @@ import { Type } from "typebox";
 import type { Static, TSchema } from "typebox";
 import { onOffCommand } from "../shared/on-off-command.ts";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
-import { readHistory, searchHistory, warmIndex } from "./history.ts";
+import { readHistoryOutput, searchHistoryOutput, warmIndex } from "./history.ts";
+import type { ReadData, SearchData } from "./history.ts";
 
 export const SEARCH_TOOL = "search_history";
 export const READ_TOOL = "read_history";
+export const HISTORY_NAMESPACE = {
+  name: "history",
+  description: "Search and read entries from the current session's branch history.",
+} as const;
 const TOOL_NAMES: ReadonlyArray<string> = [SEARCH_TOOL, READ_TOOL];
 export const SETTING_TYPE = "pi-search-toggle";
 const WARM_SLICE_MS = 8;
@@ -24,6 +29,50 @@ const READ_PARAMETERS = Type.Object({
   id: Type.String({ description: "Entry id from search_history" }),
   before: Type.Optional(Type.Number({ description: "Entries before (max 10)" })),
   after: Type.Optional(Type.Number({ description: "Entries after (max 10)" })),
+});
+
+const HISTORY_SOURCE = Type.Union([
+  Type.Literal("user"),
+  Type.Literal("assistant"),
+  Type.Literal("tool_call"),
+  Type.Literal("tool_result"),
+  Type.Literal("user_bash"),
+  Type.Literal("custom"),
+  Type.Literal("summary"),
+]);
+
+export const SEARCH_OUTPUT = Type.Object({
+  total: Type.Number(),
+  hits: Type.Array(
+    Type.Object({
+      id: Type.String(),
+      source: HISTORY_SOURCE,
+      tool: Type.Optional(Type.String()),
+      isError: Type.Optional(Type.Boolean()),
+      timestamp: Type.String(),
+      beforeCompaction: Type.Boolean(),
+      score: Type.Number(),
+      excerpt: Type.String(),
+    }),
+  ),
+  error: Type.Optional(Type.String()),
+});
+
+export const READ_OUTPUT = Type.Object({
+  found: Type.Boolean(),
+  parts: Type.Array(
+    Type.Object({
+      id: Type.String(),
+      source: HISTORY_SOURCE,
+      tool: Type.Optional(Type.String()),
+      isError: Type.Optional(Type.Boolean()),
+      timestamp: Type.String(),
+      beforeCompaction: Type.Boolean(),
+      text: Type.String(),
+      truncated: Type.Boolean(),
+    }),
+  ),
+  truncated: Type.Boolean(),
 });
 
 const READ_ONLY = {
@@ -58,16 +107,23 @@ export type CommandContext = SessionContext & {
   readonly ui: Pick<ExtensionContext["ui"], "notify">;
 };
 
-export type ToolResult = {
+export type ToolResult<Structured extends SearchData | ReadData = SearchData | ReadData> = {
   readonly content: Array<{ readonly type: "text"; readonly text: string }>;
   readonly details: undefined;
+  readonly structuredContent: Structured;
 };
 
-export type HistoryTool<Parameters extends TSchema> = {
+export type HistoryTool<
+  Parameters extends TSchema,
+  Output extends TSchema = TSchema,
+  Structured extends SearchData | ReadData = SearchData | ReadData,
+> = {
   readonly name: string;
   readonly label: string;
   readonly description: string;
   readonly parameters: Parameters;
+  readonly outputSchema: Output;
+  readonly namespace: typeof HISTORY_NAMESPACE;
   readonly annotations: typeof READ_ONLY;
   readonly defaultActive: false;
   readonly execute: (
@@ -76,13 +132,19 @@ export type HistoryTool<Parameters extends TSchema> = {
     signal: AbortSignal | undefined,
     onUpdate: unknown,
     ctx: BranchContext,
-  ) => Promise<ToolResult>;
+  ) => Promise<ToolResult<Structured>>;
 };
 
 export type Handler = (event: unknown, ctx: SessionContext) => void;
 
 export type SearchRegistration = {
-  readonly registerTool: <Parameters extends TSchema>(tool: HistoryTool<Parameters>) => void;
+  readonly registerTool: <
+    Parameters extends TSchema,
+    Output extends TSchema = TSchema,
+    Structured extends SearchData | ReadData = SearchData | ReadData,
+  >(
+    tool: HistoryTool<Parameters, Output, Structured>,
+  ) => void;
   readonly registerCommand: (name: string, options: OnOffCommand<CommandContext>) => void;
   readonly appendEntry: (customType: string, data: SavedSetting) => void;
   readonly on: ((name: "session_start", handler: Handler) => void) &
@@ -98,8 +160,15 @@ export type Scheduler = {
   readonly defer: (task: () => void) => void;
 };
 
-function text(value: string): ToolResult {
-  return { content: [{ type: "text", text: value }], details: undefined };
+function result<Structured extends SearchData | ReadData>(output: {
+  readonly text: string;
+  readonly data: Structured;
+}): ToolResult<Structured> {
+  return {
+    content: [{ type: "text", text: output.text }],
+    details: undefined,
+    structuredContent: output.data,
+  };
 }
 
 function savedSetting(ctx: SessionContext): boolean | undefined {
@@ -155,10 +224,12 @@ function registerTools(pi: SearchRegistration): void {
     description:
       'Search this session\'s full record, including details the compaction summary left out. Results are ranked and the top hit shows a long excerpt: if they contain what you need, stop; do not search again or call read_history to confirm. Put alternative keywords in one query (ledger appendEvent TypeError), quote exact strings ("pi-retry/index.ts"), or pass /regex/flags.',
     parameters: SEARCH_PARAMETERS,
+    outputSchema: SEARCH_OUTPUT,
+    namespace: HISTORY_NAMESPACE,
     annotations: READ_ONLY,
     defaultActive: false,
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) =>
-      text(searchHistory(ctx.sessionManager.getBranch(), params)),
+      result(searchHistoryOutput(ctx.sessionManager.getBranch(), params)),
   });
 
   pi.registerTool({
@@ -167,10 +238,12 @@ function registerTools(pi: SearchRegistration): void {
     description:
       "Read whole entries around an entry id from search_history, only when the search excerpt lacks what you need.",
     parameters: READ_PARAMETERS,
+    outputSchema: READ_OUTPUT,
+    namespace: HISTORY_NAMESPACE,
     annotations: READ_ONLY,
     defaultActive: false,
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) =>
-      text(readHistory(ctx.sessionManager.getBranch(), params)),
+      result(readHistoryOutput(ctx.sessionManager.getBranch(), params)),
   });
 }
 
