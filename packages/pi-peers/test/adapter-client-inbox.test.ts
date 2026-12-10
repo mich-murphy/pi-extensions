@@ -317,6 +317,7 @@ describe("public adapter transport and notice accounting", () => {
       session.close();
     });
     await session.start();
+    session.handles.rememberLabel(other, "feat-model-routing");
     fixture.sendFrame({
       v: 2,
       op: "deliver",
@@ -329,7 +330,9 @@ describe("public adapter transport and notice accounting", () => {
     });
     await expect.poll(() => notices.length).toBe(1);
     const notice = Schema.decodeUnknownSync(Schema.String)(notices[0]?.content);
-    expect(notice).toContain(sessionHandle(other.machineId, other.sessionId));
+    expect(notice).toContain(
+      `${sessionHandle(other.machineId, other.sessionId)} (feat-model-routing)`,
+    );
     expect(notice).toContain("peers_take");
     expect(notice).not.toContain(authored().content);
   });

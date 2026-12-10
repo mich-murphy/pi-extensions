@@ -48,6 +48,9 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
   const sent: Array<Sent> = [];
   const inbox: Array<Incoming> = [];
   const down = new Set<string>();
+  let connected = true;
+  let discoverCalls = 0;
+  let discoverError: Error | undefined;
 
   const session: ToolSession = {
     peer: self,
@@ -64,13 +67,22 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
       recoverForTool: async () => undefined,
       effectiveScopes: () => scopes,
       linkDown: (machineId: string) => down.has(machineId),
-      discover: async () => ({
-        v: 2,
-        op: "result",
-        rid: "0".repeat(32),
-        forOp: "discover",
-        outcome: { tag: "ok", value: { peers: roster, watching: false } },
-      }),
+      status: () => ({ connected }),
+      discover: async () => {
+        discoverCalls += 1;
+
+        if (discoverError !== undefined) {
+          throw discoverError;
+        }
+
+        return {
+          v: 2,
+          op: "result",
+          rid: "0".repeat(32),
+          forOp: "discover",
+          outcome: { tag: "ok", value: { peers: roster, watching: false } },
+        };
+      },
     },
     send: async (to, scopeId, message) => {
       sent.push({ to, scopeId, message });
@@ -121,6 +133,13 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
     setRoster: (next: Array<{ peer: typeof beta; label: string }>) => {
       roster = next.map((entry) => ({ ...entry, scopeIds: ["team"] }));
     },
+    setConnected: (next: boolean) => {
+      connected = next;
+    },
+    setDiscoverError: (next: Error | undefined) => {
+      discoverError = next;
+    },
+    discoverCalls: () => discoverCalls,
   };
 }
 
@@ -572,6 +591,83 @@ describe("peers_take", () => {
     const sent = await fx.call("peers_send", { to: handle, kind: "update", content: "ok" });
     expect(sent.isError).toBeUndefined();
     expect(fx.sent[0]?.to).toStrictEqual(beta);
+  });
+  test("resolves unknown sender labels via discover, caches them, and passes toLabel on replies", async () => {
+    const fx = fixture([
+      { peer: neighbour, label: "feat-model-routing" },
+      { peer: beta, label: "fix-auth" },
+    ]);
+
+    fx.inbox.push(
+      {
+        from: neighbour,
+        to: self,
+        scopeId: "team",
+        message: { id: "1".repeat(32), kind: "request", content: "local check", format: "text" },
+      },
+      {
+        from: beta,
+        to: self,
+        scopeId: "team",
+        message: { id: "2".repeat(32), kind: "update", content: "remote check", format: "text" },
+      },
+    );
+
+    const first = await fx.call("peers_take");
+    expect(fx.discoverCalls()).toBe(1);
+    expect(first.content[0]?.text).toBe(
+      [
+        `from ${local} · label: feat-model-routing · request · id m-1111`,
+        "local check",
+        "",
+        `from ${handle} on machine beta (remote) · label: fix-auth · update · id m-2222`,
+        "remote check",
+      ].join("\n"),
+    );
+    expect(first.details.value).toMatchObject({
+      messages: [{ fromLabel: "feat-model-routing" }, { fromLabel: "fix-auth" }],
+    });
+
+    fx.inbox.push({
+      from: neighbour,
+      to: self,
+      scopeId: "team",
+      message: { id: "3".repeat(32), kind: "update", content: "cached", format: "text" },
+    });
+    const second = await fx.call("peers_take");
+    expect(fx.discoverCalls()).toBe(1);
+    expect(second.content[0]?.text).toBe(
+      `from ${local} · label: feat-model-routing · update · id m-3333\ncached`,
+    );
+
+    const reply = await fx.call("peers_send", { to: handle, kind: "update", content: "ack" });
+    expect(reply.details.value).toMatchObject({ to: handle, toLabel: "fix-auth" });
+  });
+  test("skips label lookup when disconnected and still returns messages if discover fails", async () => {
+    const fx = fixture([{ peer: neighbour, label: "feat-model-routing" }]);
+    fx.setConnected(false);
+    fx.inbox.push({
+      from: neighbour,
+      to: self,
+      scopeId: "team",
+      message: { id: "1".repeat(32), kind: "update", content: "offline", format: "text" },
+    });
+    const offline = await fx.call("peers_take");
+    expect(fx.discoverCalls()).toBe(0);
+    expect(offline.content[0]?.text).toBe(`from ${local} · update · id m-1111\noffline`);
+
+    fx.setConnected(true);
+    fx.setDiscoverError(new Error("gateway failed"));
+    fx.inbox.push({
+      from: neighbour,
+      to: self,
+      scopeId: "team",
+      message: { id: "2".repeat(32), kind: "update", content: "still returned", format: "text" },
+    });
+    const degraded = await fx.call("peers_take");
+    expect(fx.discoverCalls()).toBe(1);
+    expect(degraded.isError).toBeUndefined();
+    expect(degraded.content[0]?.text).toBe(`from ${local} · update · id m-2222\nstill returned`);
   });
 });
 

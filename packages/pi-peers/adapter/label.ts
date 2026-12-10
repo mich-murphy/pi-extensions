@@ -13,6 +13,7 @@ export type LabelFacts = {
   readonly configured: string;
   readonly machineId: string;
   readonly cwd: string;
+  readonly worktree?: string | undefined;
   readonly sessionName?: string | undefined;
   readonly parentSession?: string | undefined;
   readonly branch?: string | undefined;
@@ -43,21 +44,38 @@ function truncated(value: string): string {
   return `${kept}…`;
 }
 
-export function composeLabel(facts: LabelFacts): string {
+function uniqueParts(candidates: ReadonlyArray<string>): Array<string> {
+  const parts: Array<string> = [];
+
+  for (const candidate of candidates) {
+    const text = plainText(candidate);
+
+    if (text.length > 0 && !parts.includes(text)) {
+      parts.push(text);
+    }
+  }
+
+  return parts;
+}
+
+function labelParts(facts: LabelFacts): Array<string> {
   const parent =
     facts.parentSession === undefined ? undefined : parentSessionId(facts.parentSession);
+  const location = plainText(facts.worktree ?? "") || plainText(basename(facts.cwd));
+  const head = uniqueParts([location, facts.sessionName ?? ""]);
+  const configured = plainText(facts.configured);
+  const keepConfigured = head.length === 0 || configured !== plainText(facts.machineId);
 
-  const parts = [
-    facts.configured,
-    facts.sessionName ?? "",
-    basename(facts.cwd),
+  return uniqueParts([
+    ...head,
+    keepConfigured ? configured : "",
     parent === undefined ? "" : `derived from ${sessionHandle(facts.machineId, parent)}`,
     facts.branch === undefined ? "" : `branch ${facts.branch} at connect`,
-  ].flatMap((part) => {
-    const text = plainText(part);
+  ]);
+}
 
-    return text.length > 0 ? [text] : [];
-  });
+export function composeLabel(facts: LabelFacts): string {
+  const parts = labelParts(facts);
 
   for (let count = parts.length; count > 0; count -= 1) {
     const label = parts.slice(0, count).join(" · ");
@@ -68,6 +86,20 @@ export function composeLabel(facts: LabelFacts): string {
   }
 
   return parts[0] === undefined ? "Pi" : truncated(parts[0]);
+}
+
+export async function readWorktreeRoot(cwd: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await run("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
+      timeout: 1000,
+    });
+
+    const root = stdout.trim();
+
+    return root === "" ? undefined : root;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function readBranch(cwd: string): Promise<string | undefined> {
@@ -90,12 +122,18 @@ export async function connectLabel(
 ): Promise<string> {
   const cwd = sessions.getCwd();
 
+  const [worktreeRoot, branch] = await Promise.all([
+    readWorktreeRoot(cwd),
+    config.shareBranch === true ? readBranch(cwd) : Promise.resolve(undefined),
+  ]);
+
   return composeLabel({
     configured: config.label,
     machineId: config.machineId,
     cwd,
+    worktree: worktreeRoot === undefined ? undefined : basename(worktreeRoot),
     sessionName: sessions.getSessionName(),
     parentSession: sessions.getHeader()?.parentSession,
-    branch: config.shareBranch === true ? await readBranch(cwd) : undefined,
+    branch,
   });
 }

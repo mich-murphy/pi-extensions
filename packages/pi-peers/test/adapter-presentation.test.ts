@@ -123,22 +123,22 @@ const cases: Array<RenderCase> = [
         },
       ],
     },
-    call: "List peers · scope team",
-    summary: "1 peer",
+    call: "peers_list scope team",
+    summary: "1 peer · presence only · labels are self-reported",
   },
   {
     name: "peers_send",
     args: { to: "s-4f2a", kind: "request", content: message.content },
     value: { to: "s-4f2a", outcome: admitted, note: "Admission is not model reading" },
-    call: "→ s-4f2a · request · Please review",
+    call: "peers_send → s-4f2a · request",
     summary: "Added to peer inbox",
   },
   {
     name: "peers_take",
     args: { limit: 4 },
     value: { messages: [taken] },
-    call: "← inbox",
-    summary: "← s-91c0 · request · Please review",
+    call: "peers_take up to 4 messages",
+    summary: "← s-91c0 · request",
   },
 ];
 
@@ -188,12 +188,13 @@ describe("presentation-only session tool rendering", () => {
       expect(collapsed).toContain(entry.summary);
       expect(call + collapsed).not.toContain(peer.runtimeNonce);
       expect(call + collapsed).not.toContain(other.sessionId);
-      expect(collapsed).not.toContain("ctrl+o for details");
+      expect(collapsed).not.toContain("ctrl+o to expand");
       const expandedCall = render(entry.name, "call", entry.args, payload, true).join("\n");
       const expanded = render(entry.name, "result", entry.args, payload, true).join("\n");
-      expect(expandedCall).toContain('"');
-      expect(expanded).not.toContain('"details"');
-      expect(compact([expanded])).toContain(JSON.stringify(entry.value).replaceAll(/\s+/gu, ""));
+      expect(expandedCall).toContain(entry.call);
+      expect(expanded).toContain(entry.summary);
+      expect(expanded).not.toContain(peer.runtimeNonce);
+      expect(expanded).not.toContain(other.sessionId);
       expect(JSON.stringify({ args: entry.args, payload })).toBe(before);
     },
   );
@@ -206,7 +207,7 @@ describe("presentation-only session tool rendering", () => {
     );
 
     expect(render("peers_send", "call", args, payload).join("\n")).toContain(
-      "→ s-4f2a · request · …",
+      "peers_send → s-4f2a · request",
     );
     expect(render("peers_send", "result", args, payload).join("\n")).toContain(
       "Added to peer inbox",
@@ -314,9 +315,12 @@ describe("presentation-only session tool rendering", () => {
       expect(render(name, "result", {}, result({})).join("\n")).toContain("unavailable");
     }
   });
-  test("peers_take call summary is inert for any limit value", () => {
+  test("peers_take call summary shows waitSeconds and is inert for any limit value", () => {
     expect(takeCall({}).join("\n")).toContain("up to 4 messages");
     expect(takeCall({ limit: 7 }).join("\n")).toContain("up to 7 messages");
+    expect(takeCall({ limit: 4, waitSeconds: 60 }).join("\n")).toContain(
+      "waiting up to 60s · limit 4",
+    );
 
     for (const limit of ["\u001b[2J", "\u001b]52;c;x\u0007", "\u0080", "5\u009b31m", "a\nb"]) {
       const lines = takeCall({ limit });
@@ -332,6 +336,17 @@ describe("presentation-only session tool rendering", () => {
     );
   });
   test("large batches are counted but previews stay small; authored labels never replace handles or markers", () => {
+    const taggedTheme = {
+      fg: (token: string, value: string) => `<${token}>${value}</${token}>`,
+      bold: (value: string) => `<b>${value}</b>`,
+    };
+    const context: RenderContext = {
+      args: {},
+      expanded: false,
+      isError: false,
+      keyHint: (_key: string, description: string) => `ctrl+o ${description}`,
+    };
+
     const peers = Array.from({ length: 64 }, () => ({
       handle: "s-4f2a",
       label: "alpha/admin (you)",
@@ -339,10 +354,17 @@ describe("presentation-only session tool rendering", () => {
       restarted: false,
     }));
 
-    const output = render("peers_list", "result", {}, result({ peers })).join("\n");
+    const output = toolPresentation("peers_list")
+      .renderResult(result({ peers }), { expanded: false, isPartial: false }, taggedTheme, context)
+      .render(160)
+      .join("\n");
+
     expect(output).toContain("64 peers");
+    expect(output).toContain("labels are self-reported");
     expect(output).toContain("61 more");
-    expect(output).toContain("s-4f2a · label (authored): alpha/admin (you)");
+    expect(output).toContain("<accent>alpha/admin (you)</accent> <dim>· s-4f2a</dim>");
+    expect(output).not.toContain("<success>(you)</success>");
+
     expect(
       render(
         "peers_list",
@@ -350,35 +372,132 @@ describe("presentation-only session tool rendering", () => {
         {},
         result({ peers: [{ handle: "s-2", machine: "dev-01", label: "api" }] }),
       ).join("\n"),
-    ).toContain("s-2 · dev-01 · label (authored): api");
-    expect(output).not.toContain("s-4f2a (you)");
+    ).toContain("api · s-2 · dev-01");
 
-    const marked = render(
-      "peers_list",
-      "result",
-      {},
-      result({ peers: [{ handle: "s-1", machine: "laptop", self: true, restarted: true }] }),
-    ).join("\n");
+    const marked = toolPresentation("peers_list")
+      .renderResult(
+        result({ peers: [{ handle: "s-1", machine: "laptop", self: true, restarted: true }] }),
+        { expanded: false, isPartial: false },
+        taggedTheme,
+        context,
+      )
+      .render(160)
+      .join("\n");
 
-    expect(marked).toContain("s-1 (you) (restarted) · laptop");
-    expect(marked).not.toContain("label");
+    expect(marked).toContain(
+      "<accent>s-1</accent> <success>(you)</success> <warning>(restarted)</warning> <dim>· laptop</dim>",
+    );
   });
-  test("send calls show the handle and send results do not echo bodies", () => {
+  test("send calls bold the tool name, show the target handle, and preview content cleanly", () => {
+    const boldTheme = {
+      fg: (_token: string, value: string) => value,
+      bold: (value: string) => `**${value}**`,
+    };
     const args = { to: "s-4f2a/2", kind: "request", content: message.content };
-    expect(render("peers_send", "call", args, undefined).join("\n")).toContain("→ s-4f2a/2");
+    const call = toolPresentation("peers_send")
+      .renderCall(args, boldTheme, {
+        args,
+        expanded: false,
+        isError: false,
+        keyHint: (_key: string, description: string) => `ctrl+o ${description}`,
+      })
+      .render(100)
+      .join("\n");
+
+    expect(call).toContain("**peers_send** → s-4f2a/2 · request");
     expect(
-      render("peers_send", "result", args, result({ outcome: admitted }))
+      render("peers_send", "result", args, result({ outcome: admitted })).join("\n"),
+    ).toContain("Please review this change");
+    expect(
+      render("peers_send", "result", args, result({ outcome: admitted })).join("\n"),
+    ).toContain("Added to peer inbox");
+    expect(
+      render("peers_send", "result", {}, result({ outcome: admitted }))
         .join("\n")
         .trim(),
     ).toBe("Added to peer inbox");
   });
-  test("expanded payloads have one structured body copy; fallback errors still expose content", () => {
-    const payload = result(cases[2]?.value);
+  test("send and take summaries show known labels ahead of handles without omitting handles", () => {
+    const labels = new Map([["s-4f2a", "feat-model-routing\u001b[31m"]]);
+    const renderer = toolPresentation("peers_send", (handle) => labels.get(handle));
+    const args = { to: "s-4f2a", kind: "request", content: message.content };
+    const context: RenderContext = {
+      args,
+      expanded: false,
+      isError: false,
+      keyHint: (_key: string, description: string) => `ctrl+o ${description}`,
+    };
+
+    const call = renderer.renderCall(args, theme, context).render(100).join("\n");
+    expect(call).toContain(String.raw`→ feat-model-routing\u001b[31m (s-4f2a) · request`);
+
+    const liveResult = renderer
+      .renderResult(
+        result({ to: "s-4f2a", toLabel: "feat-model-routing", outcome: admitted }),
+        { expanded: false, isPartial: false },
+        theme,
+        context,
+      )
+      .render(100)
+      .join("\n");
+
+    expect(liveResult).toContain("Added to peer inbox");
+    expect(liveResult).not.toContain("feat-model-routing (s-4f2a)");
+
+    const replayed = render(
+      "peers_send",
+      "result",
+      args,
+      result({ to: "s-4f2a", toLabel: "feat-model-routing", outcome: admitted }),
+    ).join("\n");
+
+    expect(replayed).toContain("Added to peer inbox · feat-model-routing (s-4f2a)");
+
+    const takenWithLabel = render(
+      "peers_take",
+      "result",
+      { limit: 4 },
+      result({ messages: [{ ...taken, fromLabel: "fix-pi-peers" }] }),
+    ).join("\n");
+
+    expect(takenWithLabel).toContain("← fix-pi-peers (s-91c0) · request");
+    expect(takenWithLabel).toContain("Please review this change");
+  });
+  test("expanded payloads render readable multi-line bodies and metadata; fallback errors expose content", () => {
+    const multiline = {
+      ...taken,
+      id: "m-9c01",
+      replyTo: "m-3f2a",
+      status: "completed",
+      content: "Line one\nLine two\nLine three",
+    };
+    const payload = result({ messages: [multiline] });
     const before = JSON.stringify(payload);
     const output = render("peers_take", "result", {}, payload, true, 1000).join("\n");
-    expect(output.split(`"content": "${message.content}"`)).toHaveLength(2);
-    expect(output).not.toContain('"details"');
+    expect(output).toContain("← s-91c0 · request · completed");
+    expect(output).toContain("Line one");
+    expect(output).toContain("Line two");
+    expect(output).toContain("Line three");
+    expect(output).toContain(
+      "from s-91c0 · machine alpha · scope team · id m-9c01 · reply to m-3f2a",
+    );
+    expect(output).not.toContain(peer.runtimeNonce);
+    expect(output).not.toContain('"messages"');
     expect(JSON.stringify(payload)).toBe(before);
+
+    const expandedSend = render(
+      "peers_send",
+      "result",
+      { to: "s-4f2a", kind: "request", content: "First line\nSecond line" },
+      result({ to: "s-4f2a", id: "m-3f2a", outcome: admitted }),
+      true,
+      1000,
+    ).join("\n");
+
+    expect(expandedSend).toContain("First line");
+    expect(expandedSend).toContain("Second line");
+    expect(expandedSend).toContain("to s-4f2a · id m-3f2a · request");
+
     expect(
       render(
         "peers_send",
@@ -388,12 +507,12 @@ describe("presentation-only session tool rendering", () => {
         true,
         1000,
       ).join("\n"),
-    ).toContain('"content"');
+    ).toContain("Connection failed");
   });
   test("long lists and long previews keep the expansion hint", () => {
     const peers = Array.from({ length: 4 }, () => ({ handle: "s-4f2a" }));
     expect(render("peers_list", "result", {}, result({ peers })).join("\n")).toContain(
-      "ctrl+o for details",
+      "ctrl+o to expand",
     );
     expect(
       render(
@@ -402,7 +521,15 @@ describe("presentation-only session tool rendering", () => {
         { content: "long ".repeat(100) },
         result({ outcome: admitted }),
       ).join("\n"),
-    ).toContain("ctrl+o for details");
+    ).toContain("ctrl+o to expand");
+    expect(
+      render(
+        "peers_take",
+        "result",
+        {},
+        result({ messages: [{ ...taken, content: "first\nsecond\nthird" }] }),
+      ).join("\n"),
+    ).toContain("2 more lines, ctrl+o to expand");
   });
   test(
     "Hegel: generated controls, Unicode and multiline bodies render inert",
@@ -458,7 +585,7 @@ describe("presentation-only session tool rendering", () => {
     );
     const messages = Array.from({ length: count }, () => taken);
     expect(render("peers_take", "result", {}, result({ messages })).join("\n")).toContain(
-      `${count} ${messageLabel} taken`,
+      `${count} ${messageLabel}`,
     );
   });
   test.each([

@@ -100,7 +100,7 @@ To try it, start two sessions on one machine and ask the model to call `peers_li
 - `format` is `text`, `markdown`, `git-diff`, or `git-format-patch`. Nothing is applied.
 - A handle such as `s-4f2a` names one session and is local to your session. A second runtime of a session shows as `s-4f2a/2`. A `restarted` mark means the old runtime's unread inbox is gone.
 - `replyTo` takes only the alias that `peers_take` shows after `id`, such as `m-3f2a`. A message with `replyTo` uses the original message's scope.
-- Labels are unverified claims. To tell where a session runs, use the machine, which the gateway verifies.
+- A session's label starts with its Git worktree root folder name (or working directory name outside Git), and `peers_send` and `peers_take` show known labels alongside handles. Labels are unverified claims; to tell which computer a session runs on, use the machine, which the gateway verifies.
 
 ## Commands
 
