@@ -20,7 +20,7 @@ const releaseContractSchema = Schema.Struct({
   agentSdkVersion: Schema.String,
   claudeCodeVersion: Schema.String,
   verifiedAt: Schema.String.check(Schema.isPattern(UTC_DATE_TIME)),
-  model: Schema.Literal("fable"),
+  model: Schema.Literals(["fable", "opus"]),
   contracts: Schema.Tuple([
     Schema.Literal("text-response"),
     Schema.Literal("deferred-tool-call"),

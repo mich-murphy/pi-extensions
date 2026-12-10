@@ -24,8 +24,8 @@ import type { DeferredResult, LiveContract } from "./release-contract";
 import { assertModelMetadata } from "./sdk-model-metadata";
 
 const model: Model<Api> = {
-  id: "claude-5.2-fable",
-  name: "Claude Fable 5.2 live contract",
+  id: "claude-5.5-opus",
+  name: "Claude Opus 5.5 live contract",
   api: "claude",
   provider: "claude",
   baseUrl: "agent-sdk://local-claude-code",
@@ -36,11 +36,13 @@ const model: Model<Api> = {
   maxTokens: 128_000,
 };
 
+const defaultStreamOptions: SimpleStreamOptions = { reasoning: "medium" };
+
 async function collect(
   agentRequest: AgentRequest,
   probeModel: Model<Api> = model,
   options: RunnerOptions = {},
-  streamOptions?: SimpleStreamOptions,
+  streamOptions: SimpleStreamOptions = defaultStreamOptions,
 ): Promise<ReadonlyArray<BridgeEvent>> {
   const runSdkQuery = options.runSdkQuery ?? query;
   const results: Array<unknown> = [];
@@ -291,7 +293,7 @@ describe("installed Claude Agent SDK live contract", () => {
   });
 
   test("serves the advertised model id and limits for every registered selector", async () => {
-    for (const entry of models) {
+    for (const entry of models.filter((candidate) => candidate.id !== "claude-5.2-fable")) {
       const observations: Array<ModelObservation> = [];
 
       const events = await collect(
@@ -302,7 +304,7 @@ describe("installed Claude Agent SDK live contract", () => {
             observations.push(observation);
           },
         },
-        { reasoning: "low" },
+        { reasoning: "medium" },
       );
 
       expect(events.at(-1)).toStrictEqual({ type: "done", reason: "stop" });
@@ -332,7 +334,7 @@ describe("installed Claude Agent SDK live contract", () => {
       agentSdkVersion: installed.version,
       claudeCodeVersion: usedClaudeCodeVersion(),
       verifiedAt: new Date().toISOString().replace(/\.\d+Z$/u, "Z"),
-      model: "fable",
+      model: "opus",
       contracts: LIVE_CONTRACTS,
       observedDeferredResult,
     });

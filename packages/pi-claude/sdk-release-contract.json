@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "agentSdkVersion": "0.3.337",
-  "claudeCodeVersion": "2.1.335",
-  "verifiedAt": "2026-12-05T21:38:52Z",
-  "model": "fable",
+  "agentSdkVersion": "0.3.341",
+  "claudeCodeVersion": "2.1.340",
+  "verifiedAt": "2026-12-10T00:33:23Z",
+  "model": "opus",
   "contracts": ["text-response", "deferred-tool-call", "advertised-models"],
   "observedDeferredResult": "stop_reason:tool_deferred"
 }

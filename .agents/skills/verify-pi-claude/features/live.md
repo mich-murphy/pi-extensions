@@ -3,7 +3,7 @@
 Pi, not the SDK subprocess, runs the deferred tool. The upgrade gate checks every model. Run Launch, Doctor, and Catalog first. Live steps also need a sign-in, allowance left, and paid extra usage off.
 
 1. **Metadata**: run `"$H" metadata --evidence "$E"`. It calls the SDK's `supportedModels()` with no prompt. Require one passed test. Skipped tests aren't live proof.
-2. **Text**: run `"$H" live --evidence "$E" --approve-recovery-live`. It refreshes usage and exits 2 without prompting if blocked. Otherwise it sends `Reply with exactly CLAUDE_SDK_TEXT_OK.` with `claude/claude-5.2-fable` in print mode. `live-text.stdout` must equal the marker.
+2. **Text**: run `"$H" live --evidence "$E" --approve-recovery-live`. It refreshes usage and exits 2 without prompting if blocked. Otherwise it sends `Reply with exactly CLAUDE_SDK_TEXT_OK.` with `claude/claude-5.5-opus` at medium effort in print mode. `live-text.stdout` must equal the marker.
 3. **Read**: the same action seeds `probe.txt` with `CLAUDE_SDK_READ_OK` and allows only `read`. The JSON output must show a successful `tool_execution_end` for `read` and a clean final message with the marker. The fixture SHA-256 must not change (`live-read-side-effect.json`).
 4. **Gate**: the same action runs the unfiltered `npm run test:claude-upgrade` in the package copy. Every live contract and the pin test must pass, and each runner probe must end with `num_turns == 1`. Keep `upgrade-gate.*` and the new `sdk-release-contract.json`. The checkout's attestation must not change.
 5. **Recovery**: the same action then runs [recovery](recovery.md).
