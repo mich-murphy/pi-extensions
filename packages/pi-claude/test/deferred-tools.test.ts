@@ -5,6 +5,7 @@ import { validateToolArguments } from "@earendil-works/pi-ai";
 import { Schema } from "effect";
 import { Type } from "typebox";
 import { describe, expect, test, vi } from "vitest";
+import { z } from "zod";
 import { createDeferredCallCapture, createDeferredPiTools } from "../sdk/deferred-tools";
 import { compileToolCatalog } from "../sdk/tool-catalog";
 import { deliverToolUse } from "./fixtures";
@@ -52,6 +53,50 @@ function expectedPiCall(
   }
 }
 
+const listed = Schema.decodeUnknownSync(
+  Schema.Struct({
+    result: Schema.Struct({
+      tools: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          inputSchema: Schema.Record(Schema.String, Schema.Json),
+        }),
+      ),
+    }),
+  }),
+);
+
+async function advertisedTools(catalog: ReturnType<typeof compileToolCatalog>) {
+  const server = createSdkMcpServer({ name: "pi", tools: createDeferredPiTools(catalog) });
+  const response = Promise.withResolvers<unknown>();
+
+  const transport: Parameters<typeof server.instance.connect>[0] = {
+    start: async () => undefined,
+    close: async () => undefined,
+    send: async (message) => {
+      response.resolve(message);
+    },
+  };
+
+  await server.instance.connect(transport);
+
+  try {
+    transport.onmessage?.({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+
+    return listed(await response.promise).result.tools;
+  } finally {
+    await server.instance.close();
+  }
+}
+
+const jsonObject = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
+
+function contractOf(schema: Readonly<Record<string, Schema.Json>>) {
+  const { properties, required, additionalProperties, type } = schema;
+
+  return { type, properties, required, additionalProperties };
+}
+
 describe("schema-faithful deferred tools", () => {
   test("lists the actual required input schema through the real SDK MCP transport", async () => {
     const catalog = compileToolCatalog([
@@ -67,48 +112,49 @@ describe("schema-faithful deferred tools", () => {
       },
     ]);
 
-    const server = createSdkMcpServer({ name: "pi", tools: [] });
-
-    for (const tool of createDeferredPiTools(catalog)) {
-      server.instance.registerTool(
-        tool.name,
-        { description: tool.description, inputSchema: tool.inputSchema },
-        tool.handler,
-      );
-    }
-
-    const response = Promise.withResolvers<unknown>();
-
-    const transport: Parameters<typeof server.instance.connect>[0] = {
-      start: async () => undefined,
-      close: async () => undefined,
-      send: async (message) => {
-        response.resolve(message);
-      },
-    };
-
-    await server.instance.connect(transport);
-
-    try {
-      transport.onmessage?.({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
-      await expect(response.promise).resolves.toMatchObject({
-        result: {
-          tools: [
-            {
-              name: "read",
-              inputSchema: {
-                type: "object",
-                required: ["path"],
-                properties: { path: { type: "string", minLength: 1 }, $schema: { type: "string" } },
-                additionalProperties: false,
-              },
-            },
-          ],
+    await expect(advertisedTools(catalog)).resolves.toMatchObject([
+      {
+        name: "read",
+        inputSchema: {
+          type: "object",
+          required: ["path"],
+          properties: { path: { type: "string", minLength: 1 }, $schema: { type: "string" } },
+          additionalProperties: false,
         },
-      });
-    } finally {
-      await server.instance.close();
-    }
+      },
+    ]);
+  });
+
+  test("advertises exactly the compiled schema, including additionalProperties, for every catalog shape", async () => {
+    const catalog = compileToolCatalog([
+      { ...declaration, name: "strict" },
+      { ...declaration, name: "open", parameters: Type.Object({ path: Type.String() }) },
+      {
+        ...declaration,
+        name: "union",
+        parameters: Type.Object({ v: Type.Union([Type.Literal("x"), Type.Number()]) }),
+      },
+      {
+        ...declaration,
+        name: "degraded",
+        parameters: Type.Object({ url: Type.String({ format: "uri" }) }),
+      },
+    ]);
+
+    const advertised = await advertisedTools(catalog);
+
+    expect(advertised.map(({ name }) => name)).toStrictEqual(catalog.map(({ mcpName }) => mcpName));
+    expect(advertised.map(({ inputSchema }) => contractOf(inputSchema))).toStrictEqual(
+      catalog.map(({ schema }) =>
+        contractOf(jsonObject(z.toJSONSchema(schema, { target: "draft-7", io: "input" }))),
+      ),
+    );
+    expect(advertised.map(({ inputSchema }) => inputSchema.additionalProperties)).toStrictEqual([
+      false,
+      {},
+      {},
+      { $ref: "#/definitions/__schema0" },
+    ]);
   });
 
   test("maps punctuation, long and unicode names deterministically without collisions", () => {

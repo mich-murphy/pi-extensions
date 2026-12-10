@@ -46,16 +46,9 @@ type Counts = {
 
 function trackMcpTools(registered: Array<string>): typeof createSdkMcpServer {
   return (config) => {
-    const server = createSdkMcpServer(config);
-    const register = server.instance.registerTool.bind(server.instance);
+    registered.push(...(config.tools ?? []).map(({ name }) => name));
 
-    server.instance.registerTool = (name, options, handler) => {
-      registered.push(name);
-
-      return register(name, options, handler);
-    };
-
-    return server;
+    return createSdkMcpServer(config);
   };
 }
 
