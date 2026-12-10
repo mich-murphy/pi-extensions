@@ -35,6 +35,11 @@ const FIXED = [
   "a-b",
   "日本語",
   "pi_reserved",
+  "__proto__",
+  "constructor",
+  "toString",
+  "hasOwnProperty",
+  "__defineGetter__",
   `pi_${"0".repeat(48)}`,
   `${PREFIX}read`,
   "PI_read",
@@ -89,7 +94,8 @@ function assertDistinctAndWellFormed(names: ReadonlyArray<string>): void {
     assert.match(sdkName, SDK_NAME);
     assert.ok(sdkName.length <= 64, sdkName);
     assert.ok(sdkName.startsWith(PREFIX), sdkName);
-    const expectsPlain = PLAIN.test(name) && !name.startsWith("pi_");
+    const expectsPlain =
+      PLAIN.test(name) && !name.startsWith("pi_") && !Object.hasOwn(Object.prototype, name);
 
     if (expectsPlain) {
       assert.equal(sdkName, PREFIX + name);

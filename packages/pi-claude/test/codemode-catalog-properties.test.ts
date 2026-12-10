@@ -322,7 +322,7 @@ describe("codemode catalog properties", () => {
     },
   );
 
-  test.fails("reproducer: Object.prototype tool names such as __proto__ are passed unhashed to createSdkMcpServer and fail query startup", async () => {
+  test("hashes Object.prototype tool names such as __proto__ so query startup succeeds", async () => {
     const context = makeTranscriptContext(["__proto__"], false);
     const { allowedTools, registeredMcpNames } = await runBridgeTurn(context, []);
     assert.deepEqual(allowedTools, ["mcp__pi__*"]);

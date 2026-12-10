@@ -13,7 +13,7 @@ The SDK keeps no session, so each turn is stateless. A query stops after 8 SDK t
 
 ## Tool bridge
 
-An in-process MCP server advertises each tool that Pi declares, with its input schema. SDK tool names are `mcp__pi__<name>`, or `mcp__pi__pi_<hash>` for names the SDK can't carry. A schema with an unsupported keyword becomes permissive, and Pi still validates the arguments.
+An in-process MCP server advertises each tool that Pi declares, with its input schema. SDK tool names are `mcp__pi__<name>`, or `mcp__pi__pi_<hash>` for names the SDK can't carry. Names that match a built-in JavaScript object property, such as `constructor`, are also hashed, because the MCP server stores tools in a plain object. A schema with an unsupported keyword becomes permissive, and Pi still validates the arguments.
 
 - **`PreToolUse`**: validates input with Pi's validator and returns `permissionDecision: "defer"`. The provider hands deferred calls to Pi. If an MCP handler runs instead, the turn fails with `tool-contract`.
 - **`PostToolBatch`**: turns calls that resolved without deferral into corrections that don't run, and stops the query. A valid call to a declared Pi tool without the `mcp__pi__` prefix goes to Pi as that tool, unless the name is also a Claude Code built-in.
