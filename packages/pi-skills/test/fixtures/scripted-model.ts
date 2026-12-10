@@ -1,13 +1,10 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { env } from "node:process";
-import {
-  createAssistantMessageEventStream,
-  getCurrentTools,
-  getSystemMessageText,
-} from "@earendil-works/pi-ai";
-import type { AssistantMessage, Model, ToolCall, TranscriptContext } from "@earendil-works/pi-ai";
+import { getCurrentTools, getSystemMessageText } from "@earendil-works/pi-ai";
+import type { ToolCall, TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
+import { scriptedTurn } from "../../../../test-support/scripted-turn.ts";
 
 const API = "skills-codemode-scripted";
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -60,50 +57,6 @@ function logRequest(context: TranscriptContext): void {
   appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
 }
 
-function emitTurnStream(model: Model<string>, toolCalls: ReadonlyArray<ToolCall>, text: string) {
-  const stream = createAssistantMessageEventStream();
-  const stopReason = toolCalls.length > 0 ? "toolUse" : "stop";
-
-  const message: AssistantMessage = {
-    role: "assistant",
-    content: toolCalls.length > 0 ? [...toolCalls] : [{ type: "text", text }],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: {
-      input: 1,
-      output: 1,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 2,
-      cost: { ...ZERO_COST, total: 0 },
-    },
-    stopReason,
-    timestamp: Date.now(),
-  };
-
-  queueMicrotask(() => {
-    stream.push({ type: "start", partial: { ...message, content: [] } });
-
-    for (const [contentIndex, toolCall] of toolCalls.entries()) {
-      const partial = { ...message, content: toolCalls.slice(0, contentIndex + 1) };
-      stream.push({ type: "toolcall_start", contentIndex, partial });
-      stream.push({ type: "toolcall_end", contentIndex, toolCall, partial });
-    }
-
-    if (toolCalls.length === 0) {
-      stream.push({ type: "text_start", contentIndex: 0, partial: message });
-      stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: message });
-      stream.push({ type: "text_end", contentIndex: 0, content: text, partial: message });
-    }
-
-    stream.push({ type: "done", reason: stopReason, message });
-    stream.end(message);
-  });
-
-  return stream;
-}
-
 export default function skillsScriptedModel(pi: ExtensionAPI): void {
   pi.registerProvider("skills-e2e", {
     name: "Offline scripted model for pi-skills",
@@ -125,7 +78,7 @@ export default function skillsScriptedModel(pi: ExtensionAPI): void {
       logRequest(context);
       const turn = context.messages.filter(({ role }) => role === "assistant").length;
 
-      return emitTurnStream(model, callsForTurn(turn), `Turn ${turn} complete.`);
+      return scriptedTurn(model, callsForTurn(turn), `Turn ${turn} complete.`);
     },
   });
 }
