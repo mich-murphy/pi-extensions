@@ -3,11 +3,21 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { RpcClient } from "@earendil-works/pi-coding-agent";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  initTheme,
+  ModelSelectorComponent,
+  SessionManager,
+  SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
-import { describe, expect, test } from "vitest";
+import { assert, describe, expect, test } from "vitest";
+import { testTui } from "../../../test-support/pi-tui";
+import registerClaudeProvider from "../index";
 import { formatModelStatus, models } from "../models";
 import { modelFixture } from "./fixtures";
 
@@ -101,8 +111,15 @@ describe("model table", () => {
   });
 });
 
-describe("real Pi model listing and resolution", () => {
-  test("lists claude-5.5-haiku before claude-4.5-haiku, matches Agent SDK label, and resolves fuzzy haiku", async () => {
+function findClaudeModel(available: ReadonlyArray<Model<Api>>, id: string): Model<Api> {
+  const match = available.find((model) => model.provider === "claude" && model.id === id);
+  assert(match !== undefined);
+
+  return match;
+}
+
+describe("real Pi model listing and /model search ranking", () => {
+  test("lists claude-5.5-haiku before claude-4.5-haiku, lists all five claude IDs, and matches Agent SDK label", async () => {
     const agentDir = realpathSync(mkdtempSync(join(tmpdir(), "pi-claude-models-")));
 
     try {
@@ -120,28 +137,74 @@ describe("real Pi model listing and resolution", () => {
 
       const labeledIds = await listPiModels(agentDir, "Agent SDK");
       expect(labeledIds).toStrictEqual(claudeIds);
-
-      const client = new RpcClient({
-        cliPath: piCliPath,
-        cwd: repository,
-        env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
-        args: [...basePiArgs, "--no-session", "--model", "haiku"],
-      });
-
-      try {
-        await client.start();
-        const state = await client.getState();
-        expect(state.model).toMatchObject({
-          provider: "claude",
-          id: "claude-5.5-haiku",
-          name: "Claude Haiku 5.5",
-          label: "Agent SDK",
-        });
-      } finally {
-        await client.stop();
-      }
     } finally {
       rmSync(agentDir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  test("ranks claude-5.5-haiku first in Pi's /model selector search for haiku", async () => {
+    initTheme();
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-claude-selector-")));
+    const settingsManager = SettingsManager.inMemory({});
+
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: dir,
+      agentDir: dir,
+      settingsManager,
+      noExtensions: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      noContextFiles: true,
+      extensionFactories: [registerClaudeProvider],
+    });
+
+    let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
+    let selector: ModelSelectorComponent | undefined;
+
+    try {
+      await resourceLoader.reload();
+      ({ session } = await createAgentSession({
+        cwd: dir,
+        agentDir: dir,
+        resourceLoader,
+        settingsManager,
+        sessionManager: SessionManager.inMemory(),
+      }));
+
+      const available = await session.modelRuntime.getAvailable();
+      const legacyHaiku = findClaudeModel(available, "claude-4.5-haiku");
+
+      let selected: Model<Api> | undefined;
+
+      selector = new ModelSelectorComponent(
+        testTui(),
+        legacyHaiku,
+        session.modelRuntime,
+        [],
+        (model) => {
+          selected = model;
+        },
+        () => undefined,
+        "haiku",
+      );
+
+      const rendered = stripVTControlCharacters(selector.render(120).join("\n"));
+      const haiku55Index = rendered.indexOf("claude-5.5-haiku · Agent SDK");
+      const haiku45Index = rendered.indexOf("claude-4.5-haiku · Agent SDK");
+      expect(haiku55Index).toBeGreaterThan(-1);
+      expect(haiku45Index).toBeGreaterThan(haiku55Index);
+
+      selector.handleInput("\r");
+      expect(selected).toMatchObject({
+        provider: "claude",
+        id: "claude-5.5-haiku",
+        name: "Claude Haiku 5.5",
+        label: "Agent SDK",
+      });
+    } finally {
+      selector?.dispose();
+      session?.dispose();
+      rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
 });
