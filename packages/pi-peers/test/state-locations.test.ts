@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { loadConfiguration } from "../adapter/config.js";
 import { stateLocations } from "../adapter/locations.js";
 import { isWakeNotice, NOTICE_TYPE } from "../adapter/session.js";
@@ -27,7 +27,7 @@ describe("saved-state set selection", () => {
   });
 
   const fixture = async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), "pp-loc-")));
+    const root = await mkdtempSocket("pp-loc-");
     roots.push(root);
     vi.stubEnv("HOME", root);
     const agent = join(root, "agent");

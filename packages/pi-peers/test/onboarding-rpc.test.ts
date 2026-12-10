@@ -2,18 +2,8 @@ import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { addAbortSignal } from "node:stream";
 import type { Readable } from "node:stream";
@@ -21,6 +11,7 @@ import type { RpcCommand, RpcExtensionUIResponse } from "@earendil-works/pi-codi
 import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
 import { readManifest } from "../../../test-support/pi-manifest.js";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { executableDigest } from "../onboarding/backend.js";
 import { digest } from "../onboarding/files.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
@@ -161,7 +152,7 @@ async function stop(child: ChildProcess) {
 
 async function withPi(run: (rpc: Rpc, root: string, agent: string) => Promise<void>) {
   expect(pi.version).toBe(pinned);
-  const root = await realpath(await mkdtemp(join(tmpdir(), "pr-")));
+  const root = await mkdtempSocket("pr-");
   try {
     const agent = join(root, "agent");
     await mkdir(agent, { mode: 0o700 });
