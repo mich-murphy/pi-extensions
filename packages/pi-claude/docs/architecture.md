@@ -52,7 +52,7 @@ The provider discards raw SDK `errors` and `result` text. Only allowlisted struc
 | `claude-5.2-fable` | `claude-fable-5-2`, because the `fable` alias still resolves to 5.1 |
 | `claude-4.5-haiku` | `claude-haiku-4-5` |
 
-Other IDs pass through unchanged. `/claude status` flags a model mismatch, and the live upgrade gate checks these mappings. See [SDK upgrade](sdk-upgrade.md).
+Other IDs pass through unchanged. Every model carries the `Agent SDK` label in `/model` and model search, and `claude-4.5-haiku` uses `rank: 1` so fuzzy lookups prefer newer models. `/claude status` flags a model mismatch, and the live upgrade gate checks these mappings. See [SDK upgrade](sdk-upgrade.md).
 
 ## Retry ownership
 

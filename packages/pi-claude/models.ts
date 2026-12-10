@@ -26,7 +26,8 @@ export type SdkModelConfig = {
 export const models: ReadonlyArray<SdkModelConfig> = [
   {
     id: "claude-5.5-sonnet",
-    name: "Claude Sonnet 5.5 (official Agent SDK)",
+    name: "Claude Sonnet 5.5",
+    label: "Agent SDK",
     sdkModel: "sonnet",
     canonicalModel: "claude-sonnet-5-5",
     minimumCacheableTokens: 512,
@@ -39,7 +40,8 @@ export const models: ReadonlyArray<SdkModelConfig> = [
   },
   {
     id: "claude-5.5-opus",
-    name: "Claude Opus 5.5 (official Agent SDK)",
+    name: "Claude Opus 5.5",
+    label: "Agent SDK",
     sdkModel: "opus",
     canonicalModel: "claude-opus-5-5",
     minimumCacheableTokens: 512,
@@ -52,7 +54,8 @@ export const models: ReadonlyArray<SdkModelConfig> = [
   },
   {
     id: "claude-5.2-fable",
-    name: "Claude Fable 5.2 (official Agent SDK)",
+    name: "Claude Fable 5.2",
+    label: "Agent SDK",
     sdkModel: "claude-fable-5-2",
     canonicalModel: "claude-fable-5-2",
     minimumCacheableTokens: 512,
@@ -65,7 +68,8 @@ export const models: ReadonlyArray<SdkModelConfig> = [
   },
   {
     id: "claude-5.5-haiku",
-    name: "Claude Haiku 5.5 (official Agent SDK)",
+    name: "Claude Haiku 5.5",
+    label: "Agent SDK",
     sdkModel: "haiku",
     canonicalModel: "claude-haiku-5-5",
     minimumCacheableTokens: 512,
@@ -78,7 +82,9 @@ export const models: ReadonlyArray<SdkModelConfig> = [
   },
   {
     id: "claude-4.5-haiku",
-    name: "Claude Haiku 4.5 (official Agent SDK)",
+    name: "Claude Haiku 4.5",
+    label: "Agent SDK",
+    rank: 1,
     sdkModel: "claude-haiku-4-5",
     canonicalModel: "claude-haiku-4-5",
     minimumCacheableTokens: 4096,
