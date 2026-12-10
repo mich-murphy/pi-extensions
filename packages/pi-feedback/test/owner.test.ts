@@ -56,6 +56,30 @@ describe("signal owner", () => {
       { owner: "pi-claude" },
     ],
     [
+      "a pi-claude bash output quarantine notice",
+      "bash",
+      "[Binary-like bash output quarantined by pi-claude and kept out of context (5,000 characters; exit code 1 (0.2s)).]",
+      { owner: "pi-claude" },
+    ],
+    [
+      "an edit mismatch on a file inside a Claude scratchpad",
+      "edit",
+      "Could not find edits[2] in /private/tmp/claude-501/-home-u-dev-x/abc/scratchpad/draft.md",
+      { owner: "unattributed" },
+    ],
+    [
+      "a linter finding on a file inside a Claude scratchpad",
+      "bash",
+      "/private/tmp/claude-501/-home-u-dev-x/abc/scratchpad/check.py:12:4: S603 subprocess call",
+      { owner: "unattributed" },
+    ],
+    [
+      "a Python traceback from a script in a Claude scratchpad",
+      "bash",
+      'Traceback (most recent call last): File "/private/tmp/claude-501/-home-u-dev-x/abc/scratchpad/run.py", line 1, in <module>',
+      { owner: "unattributed" },
+    ],
+    [
       "Pi's sessions directory",
       "read",
       "ENOENT: /home/u/.pi/agent/sessions/x.jsonl",
@@ -188,6 +212,24 @@ describe("report owner", () => {
       "bash",
       "/tmp/claude-501/x/scratchpad/a: ENOENT",
       { owner: "pi-claude" },
+    ],
+    [
+      "a report naming bash output quarantine",
+      "bash output quarantine",
+      "Terminal test quarantine hid the bash exit status",
+      { owner: "pi-claude" },
+    ],
+    [
+      "a report naming bash output safety",
+      "functions.bash output safety",
+      "A Bombadil run returned only a binary-like output quarantine notice",
+      { owner: "pi-claude" },
+    ],
+    [
+      "a report naming a Claude scratchpad without a path error",
+      "edit",
+      "Could not find edits[0] in /tmp/claude-501/x/scratchpad/a.md",
+      { owner: "unattributed" },
     ],
   ])("attributes %s", (_name, component, actual, expected) => {
     expect(attribution().forReport(component, actual)).toStrictEqual(expected);

@@ -237,7 +237,46 @@ function checkProviders(tc: TestCase, hit: Hit<(typeof providerCases)[number]>) 
   hit(variant);
 }
 
+const OUTSIDE_NETWORK_TOOLS = [
+  "webfetch",
+  "websearch",
+  "mcp__exa__web_search_exa",
+  "mcp__exa__web_fetch_exa",
+  "mcp__parallel__web_search",
+  "mcp__parallel__web_fetch",
+] as const;
+
+const NON_NETWORK_TOOLS = ["bash", "read", "mcp__linear__list_issues"] as const;
+
+const SERVICE_QUOTA_ERRORS = [
+  "Error fetching URL(s): https://example.com/a: CRAWL_NOT_FOUND",
+  "Error executing tool web_search: 402: Insufficient credit in account",
+] as const;
+
+const OUTSIDE_EXCLUSION_REACH = ["network-excluded", "non-network-kept"] as const;
+
+function checkOutsideQuotaExclusions(
+  tc: TestCase,
+  hit: Hit<(typeof OUTSIDE_EXCLUSION_REACH)[number]>,
+) {
+  const isNetwork = tc.draw(booleans(), "network tool");
+  const tool = tc.draw(
+    sampledFrom(isNetwork ? [...OUTSIDE_NETWORK_TOOLS] : [...NON_NETWORK_TOOLS]),
+    "tool",
+  );
+  const error = tc.draw(sampledFrom([...SERVICE_QUOTA_ERRORS]), "error");
+  const event = signal({ n: 1, session: "a", tool, error });
+  assert.equal(isOutsideService(event), isNetwork);
+  const [group] = deriveGroups([event]);
+  assert.equal(group?.excluded, isNetwork ? 1 : 0);
+  assert.equal(group?.records, isNetwork ? 0 : 1);
+  hit(isNetwork ? "network-excluded" : "non-network-kept");
+}
+
 describe("pi core properties", () => {
+  test("excludes CRAWL_NOT_FOUND and insufficient credit only for network tools", async () =>
+    reachRun(settings, OUTSIDE_EXCLUSION_REACH, checkOutsideQuotaExclusions));
+
   test("labels a repeated Pi-path signal group exactly when no veto applies", async () =>
     reachRun(settings, vetoes, checkVeto));
 
