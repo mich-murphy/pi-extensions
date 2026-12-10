@@ -230,6 +230,33 @@ describe("bash output safety hooks", () => {
     expect(emit("tool_result", { toolName: "bash", content: binaryOutput })).toStrictEqual(result);
   });
 
+  test("preserves structuredContent when quarantining bash results", () => {
+    const { emit } = loadExtension();
+
+    const structuredContent = {
+      output: "\u0000payload".repeat(5000),
+      truncated: false,
+      exit_code: 2,
+      wall_time_seconds: 1.5,
+    };
+
+    const result = emit("tool_result", {
+      toolName: "bash",
+      content: binaryOutput,
+      structuredContent,
+    });
+
+    expect(result).toStrictEqual({
+      content: [{ type: "text", text: quarantineNotice }],
+      structuredContent: {
+        output: quarantineNotice,
+        truncated: false,
+        exit_code: 2,
+        wall_time_seconds: 1.5,
+      },
+    });
+  });
+
   test("leaves clean bash results and other tools' results untouched", () => {
     const { emit } = loadExtension();
 
