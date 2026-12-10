@@ -20,7 +20,6 @@ import {
 import { createEditor, KEYBOARDS, resetKeyboard } from "./vim-harness";
 import type { Keyboard } from "./vim-harness";
 import {
-  assertLabel,
   checkBorder,
   checkBounds,
   checkEscape,
@@ -209,8 +208,8 @@ function assertTrace(
     }
     sendTraceInput(editor, keyboard, token, input);
     const after = snapshot(editor);
-    const next = nextLabel(label, token);
-    assertLabel(after, next, token, before);
+    const next = nextLabel(label, token, before);
+    assert.equal(after.label, next, `mode after ${token}`);
     checkBounds(after);
     checkOracles(label, token, before, after);
     checkDispatch(keyboard, label, token, input, delivered);
@@ -335,7 +334,7 @@ describe.each(KEYBOARDS)("vimEditor properties with a $name keyboard", (keyboard
 describe("documented Vim behavior", () => {
   afterEach(resetKeyboard);
 
-  test.fails.each(["", " "])("ciw is a full no-op on blank text %j", (text) => {
+  test.each(["", " "])("ciw is a full no-op on blank text %j", (text) => {
     const editor = legacyNormal(text);
     const before = snapshot(editor);
     editor.handleInput("c");
@@ -344,11 +343,10 @@ describe("documented Vim behavior", () => {
     assert.deepEqual(snapshot(editor), before);
   });
 
-  test.fails.each(["a", "a\n"])("dd needs two undo steps for %j", (text) => {
+  test.each(["a", "a\n"])("one u restores the text deleted by dd for %j", (text) => {
     const editor = legacyNormal(text);
     editor.handleInput("d");
     editor.handleInput("d");
-    editor.handleInput("u");
     assert.notEqual(editor.getText(), text);
     editor.handleInput("u");
     assert.equal(editor.getText(), text);

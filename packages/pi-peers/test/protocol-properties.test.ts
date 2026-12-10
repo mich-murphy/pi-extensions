@@ -12,7 +12,7 @@ import {
 import { Schema } from "effect";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { sameMessage, scopedMessageKey, stableValue } from "../protocol/identity.js";
+import { messageFingerprint, scopedMessageKey, stableValue } from "../protocol/identity.js";
 import { decodeJson, ProtocolError } from "../protocol/json.js";
 import { Message } from "../protocol/schema.js";
 import type { BoundaryRole } from "../protocol/wire.js";
@@ -305,15 +305,12 @@ describe("Hegel v16 bounded protocol properties", () => {
 
       const decodeMessage = Schema.decodeUnknownSync(Message, { onExcessProperty: "error" });
       assert.equal(
-        sameMessage(
-          decodeMessage(decodeJson(Buffer.from(JSON.stringify(literal)))),
-          decodeMessage(decodeJson(Buffer.from(reordered))),
-        ),
-        true,
+        messageFingerprint(decodeMessage(decodeJson(Buffer.from(JSON.stringify(literal))))),
+        messageFingerprint(decodeMessage(decodeJson(Buffer.from(reordered)))),
       );
-      assert.equal(
-        sameMessage(decodeMessage(literal), decodeMessage({ ...literal, content: `${content}!` })),
-        false,
+      assert.notEqual(
+        messageFingerprint(decodeMessage(literal)),
+        messageFingerprint(decodeMessage({ ...literal, content: `${content}!` })),
       );
     })
       .settings(settings)

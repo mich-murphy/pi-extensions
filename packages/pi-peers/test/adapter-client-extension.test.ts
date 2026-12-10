@@ -15,8 +15,7 @@ import {
 import { afterEach, describe, expect, test } from "vitest";
 import { sessionHandle } from "../adapter/handles.js";
 import { createAdapterRuntime } from "../adapter/runtime.js";
-import { NOTICE_TYPE } from "../adapter/session.js";
-import type { AdapterSession } from "../adapter/session.js";
+import { AdapterSession, NOTICE_TYPE } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
 import type { ToolArguments, ToolValue } from "../adapter/tools.js";
 import type { Reply, Request } from "../adapter/transport.js";
@@ -344,6 +343,34 @@ describe("public adapter transport and notice accounting", () => {
     expect(host.notifications.at(-1)).not.toContain("Remote config snapshot");
     expect(host.notifications.at(-1)).not.toContain("Connected as");
   });
+  test("an unscoped list without a connection or managed launcher is unavailable without writing to the socket", async () => {
+    const fixture = await gateway(toolGateway);
+    const session = new AdapterSession(
+      fixture.config,
+      peer,
+      { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
+      () => undefined,
+      () => undefined,
+    );
+    const tools = toolRecorder();
+    registerTools(tools, () => session);
+    const note =
+      "Peers is not connected, or that scope is not available to this session. Ask the user to run `/peers status`.";
+
+    try {
+      expect(session.client.status()).toMatchObject({ connected: false, scopes: [] });
+      await expect(tools.run("peers_list", {})).resolves.toMatchObject({
+        isError: true,
+        content: [{ text: note }],
+        details: { value: { tag: "error", code: "unavailable", note } },
+        structuredContent: { ok: false, code: "unavailable", note },
+      });
+      expect(fixture.connections()).toBe(0);
+      expect(fixture.requests).toHaveLength(0);
+    } finally {
+      session.close();
+    }
+  });
   test("public tools share the scoped runtime", async () => {
     const fixture = await gateway(toolGateway);
     const current: SessionHolder = {};
@@ -391,7 +418,7 @@ describe("public adapter transport and notice accounting", () => {
     ).resolves.toMatchObject({
       tag: "error",
       code: "invalid_input",
-      note: "The arguments were rejected before anything was sent. Check them and the configured scopes.",
+      note: "The arguments were rejected before anything was sent. Check them.",
     });
   });
   test("a tool call on a closed client reports a cancelled request", async () => {

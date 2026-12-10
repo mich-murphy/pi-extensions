@@ -7,9 +7,9 @@ import { propertySettings, propertyTimeout } from "../../../test-support/hegel-s
 import { sendWithRetries } from "../adapter/send.js";
 import type { SendOutcome } from "../adapter/send.js";
 import { ConnectionFailureError } from "../adapter/transport.js";
-import type { Connection, Reply } from "../adapter/transport.js";
+import type { Reply } from "../adapter/transport.js";
 import type { Message } from "../protocol/schema.js";
-import { inboxFixture, wireDelivery } from "./inbox-session-fixture.js";
+import { wireDelivery } from "./inbox-session-fixture.js";
 
 const scenarioNames = [
   "lost then refused",
@@ -68,10 +68,6 @@ function respond(rid: string, messageId: string, step: Step, abort: AbortControl
     throw new ConnectionFailureError("cancelled", true);
   }
   throw new ConnectionFailureError("unavailable", step === "lost");
-}
-
-function transport(request: Connection["request"]): Connection {
-  return { request, close: () => undefined, pendingCount: () => 0 };
 }
 
 function script(input: ReturnType<typeof drawSend>, abort: AbortController) {
@@ -144,28 +140,4 @@ describe("adapter send", () => {
       }),
     propertyTimeout(5000),
   );
-
-  test.fails("a manual retry refused before a write does not settle the original unknown send", async () => {
-    const fx = inboxFixture();
-    const { from } = wireDelivery(1);
-    const to = fx.session.handles.sender(from, "team");
-    const args = { to, kind: "update", content: "x" };
-    const request = vi
-      .fn<Connection["request"]>()
-      .mockRejectedValue(new ConnectionFailureError("cancelled", true));
-    try {
-      fx.register(["team"], transport(request));
-      const first = await fx.tool.run("peers_send", args);
-      const [sent] = request.mock.calls;
-      assert.ok(sent?.[0].op === "send");
-      const retryOf = sent[0].message.id;
-      expect(first.details).toMatchObject({ value: { outcome: { tag: "unknown" } } });
-      fx.register(["other"], transport(request));
-      await fx.tool.run("peers_send", { ...args, retryOf });
-      expect(request).toHaveBeenCalledOnce();
-      expect(fx.session.unsure.lookup(retryOf)?.entry.message.id).toBe(retryOf);
-    } finally {
-      fx.session.close();
-    }
-  });
 });

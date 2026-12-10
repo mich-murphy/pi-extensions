@@ -111,31 +111,39 @@ function signalDiscover(received: () => void) {
   };
 }
 
-const olderGatewayAnswers = {
-  "closes the connection": (_request: Request, socket: Socket) => {
-    socket.destroy();
-  },
-  "answers in wire v1": (request: Request, socket: Socket) => {
-    const body = Buffer.from(
-      JSON.stringify({
-        v: 1,
-        op: "result",
-        rid: request.rid,
-        forOp: "register",
-        outcome: { tag: "error", code: "forbidden" },
-      }),
-    );
+const olderGatewayAnswers = [
+  [
+    "closes the connection",
+    (_request: Request, socket: Socket) => {
+      socket.destroy();
+    },
+    async () => undefined,
+  ],
+  [
+    "answers in wire v1",
+    (request: Request, socket: Socket) => {
+      const body = Buffer.from(
+        JSON.stringify({
+          v: 1,
+          op: "result",
+          rid: request.rid,
+          forOp: "register",
+          outcome: { tag: "error", code: "forbidden" },
+        }),
+      );
 
-    const prefix = Buffer.alloc(4);
-    prefix.writeUInt32BE(body.length);
-    socket.write(Buffer.concat([prefix, body]));
-  },
-};
+      const prefix = Buffer.alloc(4);
+      prefix.writeUInt32BE(body.length);
+      socket.write(Buffer.concat([prefix, body]));
+    },
+    undefined,
+  ],
+] as const;
 
 describe("an older gateway still running", () => {
-  test.each(Object.entries(olderGatewayAnswers))(
+  test.each(olderGatewayAnswers)(
     "a register it %s says the gateway is older and to restart it with Setup",
-    async (_name, answer) => {
+    async (_name, answer, backoff) => {
       const fixture = await gateway((request, socket) => {
         answer(request, socket);
 
@@ -148,6 +156,8 @@ describe("an older gateway still running", () => {
         { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
         () => undefined,
         () => undefined,
+        undefined,
+        backoff,
       );
 
       cleanups.push(async () => {
@@ -333,6 +343,7 @@ describe("public adapter transport and notice accounting", () => {
       config: fixture.config,
       peer,
       ensureGateway,
+      delay: async () => undefined,
       incoming: () => {
         throw new Error("Unexpected request");
       },
@@ -683,6 +694,7 @@ describe("public adapter transport and notice accounting", () => {
       config: fixture.config,
       peer,
       ensureGateway,
+      delay: async () => undefined,
       incoming: () => {
         throw new Error("Unexpected request");
       },
@@ -712,6 +724,7 @@ describe("public adapter transport and notice accounting", () => {
       config: fixture.config,
       peer,
       ensureGateway,
+      delay: async () => undefined,
       incoming: () => {
         throw new Error("Unexpected request");
       },

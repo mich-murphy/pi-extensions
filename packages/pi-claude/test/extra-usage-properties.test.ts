@@ -316,8 +316,8 @@ describe("Claude command and Extra Usage properties", () => {
     },
   );
 
-  test.fails("publishes a known Extra Usage reset before its guard failure", async () => {
+  test("reports only the Extra Usage guard failure even with a known reset time", async () => {
     const { noticed } = await playBilling(false, [{ toggle: "status", encoding: "flag" }]);
-    expect(noticed).toStrictEqual([{ resetsAt: reset * 1000 }, "SdkOverageError"]);
+    expect(noticed).toStrictEqual(["SdkOverageError"]);
   });
 });

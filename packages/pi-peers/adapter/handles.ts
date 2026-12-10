@@ -118,20 +118,3 @@ export class Handles {
     return this.runtimes.get(handle);
   }
 }
-
-export class TakenIndex {
-  private readonly entries = new Map<string, Bound>();
-  constructor(private readonly limit = 256) {}
-  record(messageId: string, entry: Bound): void {
-    this.entries.delete(messageId);
-    this.entries.set(messageId, entry);
-    const oldest = this.entries.keys().next();
-
-    if (this.entries.size > this.limit && oldest.done !== true) {
-      this.entries.delete(oldest.value);
-    }
-  }
-  find(messageId: string): Bound | undefined {
-    return this.entries.get(messageId);
-  }
-}

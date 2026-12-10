@@ -73,10 +73,11 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
       text
         .split(dir)
         .slice(1)
-        .map((rest) => {
+        .flatMap((rest) => {
           const [named = ""] = rest.split(PATH_END);
+          const suffix = named.replace(TRAILING_PUNCTUATION, "");
 
-          return join(sessionsDir, named.replace(TRAILING_PUNCTUATION, ""));
+          return suffix === "" || suffix.startsWith(sep) ? [join(sessionsDir, suffix)] : [];
         }),
     );
 

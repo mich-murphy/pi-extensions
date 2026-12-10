@@ -1,6 +1,7 @@
 import { always, eventually, next } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { CharSet } from "@antithesishq/bombadil/actions";
+import type { ActionGenerator } from "@antithesishq/bombadil/actions";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
 import { CharSets, typeFromSet } from "@antithesishq/bombadil/terminal/defaults/actions";
@@ -178,6 +179,49 @@ function stepToward(
   const labels = rows.map((row) => row.label);
 
   return key(labels.indexOf(target) < labels.indexOf(selected ?? "") ? UP : DOWN);
+}
+
+const OPEN_ROOT = "\u0015/peers";
+let rootSubmitted = false;
+let openingFinished = false;
+
+const opening = extract((state: State) => {
+  const typed = typedText(state);
+  rootSubmitted ||= typed === ENTER;
+  openingFinished ||= typed === ESCAPE;
+
+  return { rootSubmitted, openingFinished };
+});
+
+function openRootKey(shown: Screen | undefined): ActionTemplate {
+  if ((shown?.probe ?? null) === null || opening.current?.rootSubmitted) {
+    return { Resize: { columns: 100, rows: 40 } };
+  }
+
+  return key(lastKey.current === OPEN_ROOT ? ENTER : OPEN_ROOT);
+}
+
+const openingKeys = actions(() => {
+  const shown = screenNow();
+
+  if (shown?.kind === "root") {
+    return [stepToward(shown.rows, shown.selected, "Status")];
+  }
+
+  if (shown?.title === "Peers › Status") {
+    return [key(ESCAPE)];
+  }
+
+  return [openRootKey(shown)];
+});
+
+const openedAndBack = () => opening.current?.openingFinished;
+
+export function withRootAndBack(walk: ActionGenerator<ActionTemplate>) {
+  return weighted([
+    [1, openingKeys.when(() => !openedAndBack())],
+    [1, walk.when(openedAndBack)],
+  ]);
 }
 
 export const piKeepsRunning: Formula = always(() => exitStatus.current === null);

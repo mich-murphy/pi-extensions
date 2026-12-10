@@ -37,6 +37,7 @@ export type CoffeeDependencies = {
   readonly platform: NodeJS.Platform;
   readonly processIdCaffeinateExitsWith: number;
   readonly spawnCaffeinate: (args: ReadonlyArray<string>) => CaffeinateProcess;
+  readonly every: (intervalMs: number, tick: () => void) => () => void;
 };
 
 export type CoffeeContext = Pick<ExtensionContext, "hasUI" | "isIdle"> & {
@@ -44,7 +45,7 @@ export type CoffeeContext = Pick<ExtensionContext, "hasUI" | "isIdle"> & {
 };
 
 export type CoffeeHandlers = {
-  [K in "agent_start" | "agent_settled" | "session_shutdown"]: (
+  [K in "agent_start" | "agent_settled" | "session_before_compact" | "session_shutdown"]: (
     event: { readonly type: K },
     ctx: CoffeeContext,
   ) => void | Promise<void>;
@@ -55,11 +56,21 @@ export type CoffeeRegistration = {
   readonly on: {
     (name: "agent_start", handler: CoffeeHandlers["agent_start"]): void;
     (name: "agent_settled", handler: CoffeeHandlers["agent_settled"]): void;
+    (name: "session_before_compact", handler: CoffeeHandlers["session_before_compact"]): void;
     (name: "session_shutdown", handler: CoffeeHandlers["session_shutdown"]): void;
   };
 };
 
-const UNEXPECTED_EXIT_RESTARTS_PER_AGENT_START = 1;
+const IDLE_CHECK_INTERVAL_MS = 1000;
+const UNEXPECTED_EXIT_RESTARTS = 1;
+
+function readIdle(ctx: CoffeeContext): boolean | undefined {
+  try {
+    return ctx.isIdle();
+  } catch {
+    return undefined;
+  }
+}
 
 function notify(ctx: CoffeeContext, message: string, level: "warning" | "error"): void {
   if (ctx.hasUI) {
@@ -102,7 +113,20 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
     return;
   }
 
-  let held: CaffeinateProcess | undefined;
+  const { every: scheduleCheck } = dependencies;
+  let held: { child: CaffeinateProcess; cancelCheck: () => void } | undefined;
+  let closed = false;
+
+  const forget = () => {
+    const previous = held;
+    held = undefined;
+    previous?.cancelCheck();
+    return previous;
+  };
+
+  const release = (): void => {
+    forget()?.child.stop();
+  };
 
   const hold = (ctx: CoffeeContext, restartsLeft: number): void => {
     const child = dependencies.spawnCaffeinate([
@@ -111,68 +135,88 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       "-w",
       String(dependencies.processIdCaffeinateExitsWith),
     ]);
+    const cancelCheck = scheduleCheck(IDLE_CHECK_INTERVAL_MS, () => {
+      if (held?.child === child && readIdle(ctx) !== false) {
+        release();
+      }
+    });
+    held = { child, cancelCheck };
 
-    held = child;
     child.onNotice((notice) => {
-      if (held !== child) {
+      if (held?.child !== child) {
         return;
       }
-
-      held = undefined;
-
-      if (notice._tag === "failed") {
-        notify(ctx, `Coffee: ${notice.error.message}`, "error");
-
-        return;
-      }
-
-      const outcome = notice.signal
-        ? `signal ${notice.signal}`
-        : `exit code ${notice.code ?? "unknown"}`;
-
-      notify(
-        ctx,
-        restartsLeft > 0
-          ? `Coffee: caffeinate stopped unexpectedly (${outcome}). Restarting it.`
-          : `Coffee: caffeinate stopped again (${outcome}). Sleep is allowed until the next agent run.`,
-        "warning",
-      );
-
-      if (restartsLeft > 0) {
+      forget();
+      if (shouldRestart(ctx, notice, restartsLeft)) {
         hold(ctx, restartsLeft - 1);
       }
     });
   };
 
   const holdOnce = (ctx: CoffeeContext): void => {
-    if (held === undefined) {
-      hold(ctx, UNEXPECTED_EXIT_RESTARTS_PER_AGENT_START);
+    if (!closed && held === undefined) {
+      hold(ctx, UNEXPECTED_EXIT_RESTARTS);
     }
-  };
-
-  const release = (): void => {
-    const child = held;
-    held = undefined;
-    child?.stop();
   };
 
   const isEnabled = registerCoffeeCommand(pi, dependencies.platform, (enabled, ctx) => {
     if (!enabled) {
       release();
-    } else if (!ctx.isIdle()) {
-      holdOnce(ctx);
+      return;
     }
-  });
-
-  pi.on("agent_start", (_event, ctx) => {
-    if (isEnabled()) {
+    const idle = readIdle(ctx);
+    if (idle === false) {
       holdOnce(ctx);
-    }
-  });
-  pi.on("agent_settled", (_event, ctx) => {
-    if (ctx.isIdle()) {
+    } else if (idle === undefined) {
       release();
     }
   });
-  pi.on("session_shutdown", release);
+
+  const start = (_event: unknown, ctx: CoffeeContext): void => {
+    if (isEnabled() && readIdle(ctx) !== undefined) {
+      holdOnce(ctx);
+    }
+  };
+  pi.on("agent_start", start);
+  pi.on("session_before_compact", start);
+  pi.on("agent_settled", (_event, ctx) => {
+    if (readIdle(ctx) !== false) {
+      release();
+    }
+  });
+  pi.on("session_shutdown", () => {
+    closed = true;
+    release();
+  });
+}
+
+function shouldRestart(
+  ctx: CoffeeContext,
+  notice: CaffeinateNotice,
+  restartsLeft: number,
+): boolean {
+  const idle = readIdle(ctx);
+  if (idle === undefined) {
+    return false;
+  }
+  if (notice._tag === "failed") {
+    notify(ctx, `Coffee: ${notice.error.message}`, "error");
+    return false;
+  }
+  if (idle) {
+    return false;
+  }
+
+  const outcome = notice.signal
+    ? `signal ${notice.signal}`
+    : `exit code ${notice.code ?? "unknown"}`;
+  const restart = restartsLeft > 0;
+  notify(
+    ctx,
+    restart
+      ? `Coffee: caffeinate stopped unexpectedly (${outcome}). Restarting it.`
+      : `Coffee: caffeinate stopped again (${outcome}). Sleep is allowed until the next agent run.`,
+    "warning",
+  );
+  return restart;
 }

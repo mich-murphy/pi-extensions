@@ -1,35 +1,21 @@
-# pi-coffee
+# `pi-coffee`
 
-Keeps your Mac awake while Pi is working. It works on macOS only. On other systems, it only registers `/coffee`, which reports that sleep prevention is unavailable.
-
-## Install
-
-Run `pi install git:github.com/mich-murphy/pi-extensions`, or [load only some extensions](../../README.md#install). It has no settings.
+Keeps your Mac awake while Pi is working. On other systems, `/coffee` reports that sleep prevention is unavailable.
 
 ## Commands
 
 | Command | Effect |
 | --- | --- |
 | `/coffee` | Toggles sleep prevention for this session. |
-| `/coffee on` | Turns sleep prevention on for this session. If Pi is working, it starts at once; otherwise it starts with the next agent run. |
-| `/coffee off` | Turns sleep prevention off for this session and stops any running caffeinate at once. |
+| `/coffee on` | Turns sleep prevention on. It starts now if Pi is working, otherwise at the next agent run or compaction. |
+| `/coffee off` | Turns sleep prevention off and stops `caffeinate` now. |
 
-Sleep prevention is on when a session starts. The command confirms each change with `Coffee is on for this session.` or `Coffee is off for this session.` Any other argument shows `Usage: /coffee [on|off]` and changes nothing.
+Sleep prevention is on when a session starts.
 
-## How it behaves
+## Behaviour
 
-Pi holds the Mac awake from the start of agent work, including retries and compaction. It releases when Pi settles and is idle, or when the session shuts down. If the process exits unexpectedly, it restarts once. caffeinate exits when Pi exits, so a crashed Pi cannot leave the Mac awake.
+From the start of agent work until Pi is idle, the extension runs `/usr/bin/caffeinate -i -s -w <pi-pid>`. This blocks idle sleep, and system sleep on AC power. The display still sleeps. `caffeinate` exits when Pi exits, so a crashed Pi can't keep the Mac awake. After Pi prepares automatic or standalone compaction, the extension starts or keeps the hold when Pi calls its hook before the summary.
 
-It runs `/usr/bin/caffeinate -i -s -w <pi-pid>`:
+## Troubleshoot
 
-| Flag | Prevents |
-| --- | --- |
-| `-i` | Idle sleep. |
-| `-s` | System sleep, only on AC power. |
-| `-w` | Outliving Pi: caffeinate exits when Pi does. |
-
-The display still sleeps on its normal schedule. An agent needs the Mac awake, not a lit screen.
-
-## Troubleshooting
-
-While Pi works, `pmset -g assertions` lists a `caffeinate` entry. If caffeinate fails to start or exits unexpectedly, Pi shows a `Coffee` message with the failed operation. Pi keeps working; the Mac may sleep until the next agent run. After an unexpected exit, the message says whether the extension is restarting it once or has used up that run's restart. If caffeinate cannot be stopped, it still exits when Pi does.
+While Pi works, `pmset -g assertions` lists `caffeinate`. If `caffeinate` exits during work, Pi shows a `Coffee` message and tries one restart for that hold.

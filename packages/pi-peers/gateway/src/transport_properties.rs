@@ -238,6 +238,7 @@ fn enqueue(
                 watch: Some(i.try_into().expect("small index")),
                 finish: false,
                 source: if i == affected { permit.take() } else { None },
+                start_by: None,
             })
             .expect("bounded output offer");
     }

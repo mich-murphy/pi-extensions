@@ -373,6 +373,13 @@ fn answer_for(from: &Value, to: &Value, scope: &str, call: u64, original: u64) -
     answer
 }
 
+fn update_for(from: &Value, to: &Value, scope: &str, call: u64, original: u64) -> Value {
+    let mut update = request(from, to, scope, call);
+    update["message"]["kind"] = json!("update");
+    update["message"]["replyTo"] = json!({"sender":to,"messageId":rid(original)});
+    update
+}
+
 fn grant_case(tc: &TestCase, hit: &dyn Fn(&'static str)) {
     let draws = [
         Grant::TeamPush,
@@ -462,7 +469,6 @@ fn capability_entries_independently_control_roster_exports_local_delivery_and_tr
 }
 
 #[tokio::test]
-#[should_panic(expected = "an expired answer spent the sole reply allowance without a forward")]
 async fn a_definitively_expired_answer_does_not_spend_the_reply_allowance() {
     let mut fixture = Fixture::new(&json!([{"scopes":["team"],"allow":["reply"]}]));
     let from = peer("beta", 1);
@@ -485,6 +491,109 @@ async fn a_definitively_expired_answer_does_not_spend_the_reply_allowance() {
         );
         panic!("an expired answer spent the sole reply allowance without a forward");
     }
+}
+
+fn deliver_result(fixture: &mut Fixture, delivery: &Value, outcome: &Value) {
+    fixture.input(
+        LOCAL,
+        &json!({"v":2,"op":"result","forOp":"deliver","rid":delivery["rid"],"outcome":outcome}),
+    );
+    assert_eq!(fixture.next(LINK)["outcome"], *outcome);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_reply_allows_a_replacement_but_a_pending_or_admitted_reply_does_not() {
+    let mut fixture = Fixture::new(&json!([{"scopes":["team"],"allow":["reply"]}]));
+    let from = peer("beta", 1);
+    let to = peer("alpha", 1);
+    fixture.input(LINK, &snapshot(IMPORT, &[descriptor("beta", 1, "remote")]));
+    record_local_request(&mut fixture, &from, "team", 6);
+    let first = answer_for(&from, &to, "team", 7, 6);
+    let mut replacement = answer_for(&from, &to, "team", 8, 6);
+    fixture.input(LINK, &first);
+    let delivery = fixture.next(LOCAL);
+    check_forbidden(&mut fixture, &replacement);
+    deliver_result(
+        &mut fixture,
+        &delivery,
+        &json!({"tag":"not_admitted","messageId":rid(7),"code":"overloaded","resource":"inbox"}),
+    );
+
+    fixture.input(LINK, &replacement);
+    let delivery = fixture.next(LOCAL);
+    deliver_result(
+        &mut fixture,
+        &delivery,
+        &json!({"tag":"admitted","messageId":rid(8),"correlation":"verified","durable":false}),
+    );
+    replacement["rid"] = json!(rid(9));
+    check_forbidden(&mut fixture, &replacement);
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_updates_do_not_spend_the_update_allowance() {
+    let mut fixture = Fixture::new(&json!([{"scopes":["team"],"allow":["reply"]}]));
+    let from = peer("beta", 1);
+    let to = peer("alpha", 1);
+    fixture.input(LINK, &snapshot(IMPORT, &[descriptor("beta", 1, "remote")]));
+    record_local_request(&mut fixture, &from, "team", 6);
+
+    // Local pre-queue refusals (`expired`) must not consume any of the 8 update slots.
+    for call in 10..19 {
+        let mut expired = update_for(&from, &to, "team", call, 6);
+        expired["budgetMs"] = json!(500);
+        fixture.input(LINK, &expired);
+        assert_eq!(fixture.next(LINK)["outcome"]["code"], "expired");
+        assert!(fixture.pop(LOCAL).is_none());
+    }
+
+    // Eight concurrent pending updates fill the allowance; a ninth is forbidden.
+    let mut deliveries = Vec::new();
+    for call in 20..28 {
+        let update = update_for(&from, &to, "team", call, 6);
+        fixture.input(LINK, &update);
+        deliveries.push((call, fixture.next(LOCAL)));
+    }
+    check_forbidden(&mut fixture, &update_for(&from, &to, "team", 28, 6));
+
+    // A receiver-side `not_admitted` refusal releases its update slot.
+    let (refused_call, refused_delivery) = deliveries.remove(0);
+    deliver_result(
+        &mut fixture,
+        &refused_delivery,
+        &json!({"tag":"not_admitted","messageId":rid(refused_call),"code":"overloaded","resource":"inbox"}),
+    );
+    let replacement = update_for(&from, &to, "team", 29, 6);
+    fixture.input(LINK, &replacement);
+    let replacement_delivery = fixture.next(LOCAL);
+    assert_eq!(replacement_delivery["message"], replacement["message"]);
+    deliveries.push((29, replacement_delivery));
+    check_forbidden(&mut fixture, &update_for(&from, &to, "team", 30, 6));
+
+    // One retired update (`unknown`) plus seven admitted updates spend all 8 slots.
+    let (retired_call, retired_delivery) = deliveries.remove(0);
+    fixture.daemon.retire(
+        retired_delivery["rid"].as_str().expect("forward rid"),
+        "unavailable",
+    );
+    assert_eq!(
+        fixture.next(LINK)["outcome"],
+        json!({"tag":"unknown","messageId":rid(retired_call),"code":"unavailable"})
+    );
+    for (call, delivery) in deliveries {
+        deliver_result(
+            &mut fixture,
+            &delivery,
+            &json!({"tag":"admitted","messageId":rid(call),"correlation":"verified","durable":false}),
+        );
+    }
+    check_forbidden(&mut fixture, &update_for(&from, &to, "team", 31, 6));
+
+    // The reply slot is still open after all 8 updates are spent.
+    let final_reply = answer_for(&from, &to, "team", 32, 6);
+    fixture.input(LINK, &final_reply);
+    let reply_delivery = fixture.next(LOCAL);
+    assert_eq!(reply_delivery["message"], final_reply["message"]);
 }
 
 fn indexed_peer(key: u64, revision: u64) -> Value {

@@ -27,7 +27,7 @@ function writeSkill(directory: string, name: string, description = "A valid fixt
 }
 
 describe("supplemental skill discovery properties", () => {
-  test.fails("skips the warned first supplemental copy without shadowing a valid mirror", async () => {
+  test("skips the warned first supplemental copy without shadowing a valid mirror", async () => {
     await withDiscoveryDirectory(async (cwd, agentDir) => {
       fixtureGit(cwd, cwd, ["init", "-q"]);
       writeSkill(join(cwd, ".claude/skills"), "mirror", "x".repeat(1025));
@@ -43,11 +43,11 @@ describe("supplemental skill discovery properties", () => {
         const fixture = precedenceFixture(root);
         const hits = await reachRun(propertySettings(cases), precedenceLabels, async (tc, hit) => {
           const draw = drawPrecedence(tc);
-          assumeKnownShadow(tc, draw);
           await assertPrecedence(fixture, agentDir, draw);
           markPrecedence(draw, hit);
         });
         expect(hits.get("valid-mirrors-at-two-depths")).toBeGreaterThan(0);
+        expect(hits.get("invalid-closer-mirror")).toBeGreaterThan(0);
       });
     },
     propertyTimeout(5000, cases),
@@ -68,6 +68,7 @@ describe("supplemental skill discovery properties", () => {
 const cases = 70;
 const precedenceLabels = [
   "valid-mirrors-at-two-depths",
+  "invalid-closer-mirror",
   "excluded-native-name",
   "explicit-reservation",
 ] as const;
@@ -222,16 +223,15 @@ async function assertTrust(
 
 const spyOnResolve = () => vi.spyOn(DefaultPackageManager.prototype, "resolve");
 
-function assumeKnownShadow(tc: TestCase, draw: ReturnType<typeof drawPrecedence>) {
-  tc.assume(draw.first || !draw.second || draw.reservation !== "none");
-}
-
 function markPrecedence(
   draw: ReturnType<typeof drawPrecedence>,
   hit: Hit<(typeof precedenceLabels)[number]>,
 ) {
   if (draw.first && draw.second && draw.reservation === "none") {
     hit("valid-mirrors-at-two-depths");
+  }
+  if (!draw.first && draw.second && draw.reservation === "none") {
+    hit("invalid-closer-mirror");
   }
   if (draw.reservation === "excluded") {
     hit("excluded-native-name");

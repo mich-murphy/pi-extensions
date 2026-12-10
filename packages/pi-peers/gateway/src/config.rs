@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::wire::{self, Role};
+use crate::wire;
+
+const MAX_CONFIG_BYTES: usize = 32 * 1024;
 
 /// Validated standalone daemon configuration, loaded only from an explicit path.
 #[derive(Debug, Deserialize)]
@@ -93,7 +95,7 @@ fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
-        .take(32_765)
+        .take(u64::try_from(MAX_CONFIG_BYTES + 1).ok()?)
         .read_to_end(&mut bytes)
         .ok()?;
     Some(bytes)
@@ -128,7 +130,8 @@ impl Config {
     /// # Errors
     /// Rejects the same schema and semantic failures as [`Self::read`].
     pub fn parse(bytes: &[u8]) -> Result<Self, ReadConfigError> {
-        let value = wire::decode_json(bytes, Role::LocalClient).map_err(|_| ReadConfigError)?;
+        let value =
+            wire::decode_json_bounded(bytes, MAX_CONFIG_BYTES).map_err(|_| ReadConfigError)?;
         let config: Self = serde_json::from_value(value).map_err(|_| ReadConfigError)?;
         let unique: HashSet<_> = config.scope_ids.iter().collect();
         if !machine(&config.machine_id)
@@ -200,7 +203,7 @@ const RETIRED_REMOTE_FIELDS: [&str; 8] = [
 /// Such a configuration never starts. The report lets setup guide re-linking with Tailscale.
 pub fn retired_certificates(path: &Path) -> Option<serde_json::Value> {
     let bytes = read_bounded(path)?;
-    let mut value = wire::decode_json(&bytes, Role::LocalClient).ok()?;
+    let mut value = wire::decode_json_bounded(&bytes, MAX_CONFIG_BYTES).ok()?;
     let own = value.get("machineId")?.as_str()?.to_owned();
     let mut retired = false;
     if let Some(remote) = value

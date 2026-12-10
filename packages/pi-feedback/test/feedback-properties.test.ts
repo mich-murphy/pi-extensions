@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rename, rmdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readFile, rmdir } from "node:fs/promises";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { stateful } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import { arrays, booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { arrays, booleans, integers, sampledFrom, tuples } from "@hegeldev/hegel/generators";
 import { Schema } from "effect";
 import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
@@ -13,25 +12,17 @@ import { propertySettings, propertyTimeout } from "../../../test-support/hegel-s
 import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
 import { readLedger } from "../ledger.ts";
 import { fakePi } from "./fake-pi.ts";
-import { reportParams, withFeedback } from "./property-fixture.ts";
+import { reportParams, withBlockedAppend, withFeedback } from "./property-fixture.ts";
 
 type Fixture = Parameters<Parameters<typeof withFeedback>[0]>[0];
 const signalCases = ["success", "self", "failure", "unwritable", "empty"] as const;
 
-async function blockLedger(file: string, hasRecords: boolean, action: () => Promise<void>) {
-  const backup = `${file}.saved`;
-  await mkdir(dirname(file), { recursive: true });
-  if (hasRecords) {
-    await rename(file, backup);
-  }
-  await mkdir(file);
+async function blockLedger(file: string, action: () => Promise<void>) {
+  await mkdir(file, { recursive: true });
   try {
     await action();
   } finally {
     await rmdir(file);
-    if (hasRecords) {
-      await rename(backup, file);
-    }
   }
 }
 
@@ -56,7 +47,7 @@ async function checkSignals(tc: TestCase, hit: Hit<(typeof signalCases)[number]>
         result: { content: variant === "empty" ? [] : content },
       });
     if (variant === "unwritable") {
-      await blockLedger(ledger, false, fire);
+      await blockLedger(ledger, fire);
     } else {
       await fire();
     }
@@ -80,15 +71,15 @@ async function checkSignals(tc: TestCase, hit: Hit<(typeof signalCases)[number]>
   hit(variant);
 }
 
-const budgetCases = [
+const reportCases = [
   "parallel duplicate",
-  "duplicate while full",
+  "duplicate after several reports",
   "failed retry",
   "off",
   "session switch",
 ] as const;
 
-type Budget = Fixture & {
+type ReportState = Fixture & {
   readonly reports: Map<string, Set<number>>;
   session: string;
   enabled: boolean;
@@ -102,13 +93,10 @@ function modelStatus(enabled: boolean, keys: ReadonlySet<number>, id: number, fa
   if (keys.has(id)) {
     return "duplicate";
   }
-  if (keys.size >= 5) {
-    return "limit";
-  }
   return fail ? "failed" : "recorded";
 }
 
-async function attempt(state: Budget, id: number, parallel = false, fail = false) {
+async function attempt(state: ReportState, id: number, parallel = false, fail = false) {
   const keys = state.reports.get(state.session) ?? new Set<number>();
   state.reports.set(state.session, keys);
   const status = modelStatus(state.enabled, keys, id, fail);
@@ -126,7 +114,7 @@ async function attempt(state: Budget, id: number, parallel = false, fail = false
     );
   };
   if (fail) {
-    await blockLedger(state.ledger, state.saved > 0, submit);
+    await withBlockedAppend(state.ledger, submit);
   } else {
     await submit();
   }
@@ -140,7 +128,7 @@ async function attempt(state: Budget, id: number, parallel = false, fail = false
   return status;
 }
 
-const budgetMachine: stateful.StateMachine<Budget> = {
+const reportMachine: stateful.StateMachine<ReportState> = {
   rules: {
     file: async (tc, state) => {
       await attempt(
@@ -162,9 +150,13 @@ const budgetMachine: stateful.StateMachine<Budget> = {
   },
 };
 
-async function driveBudget(tc: TestCase, state: Budget, variant: (typeof budgetCases)[number]) {
+async function driveReports(
+  tc: TestCase,
+  state: ReportState,
+  variant: (typeof reportCases)[number],
+) {
   const start = tc.draw(integers({ minValue: 0, maxValue: 8 }), "first issue");
-  if (variant === "duplicate while full" || variant === "failed retry") {
+  if (variant === "duplicate after several reports" || variant === "failed retry") {
     for (let n = start; n < start + 4; n++) {
       await attempt(state, n);
     }
@@ -173,7 +165,7 @@ async function driveBudget(tc: TestCase, state: Budget, variant: (typeof budgetC
     }
     assert.equal(await attempt(state, start + 4), "recorded");
     assert.equal(await attempt(state, start + 4, true), "duplicate");
-    assert.equal(await attempt(state, start + 5), "limit");
+    assert.equal(await attempt(state, start + 5), "recorded");
   } else if (variant === "session switch") {
     await attempt(state, start);
     state.session = "b";
@@ -186,21 +178,21 @@ async function driveBudget(tc: TestCase, state: Budget, variant: (typeof budgetC
   } else {
     await attempt(state, start, true);
   }
-  await stateful.runAsync(tc, budgetMachine, state, { stepCount: 4 });
+  await stateful.runAsync(tc, reportMachine, state, { stepCount: 4 });
 }
 
-async function checkBudget(tc: TestCase, hit: Hit<(typeof budgetCases)[number]>) {
-  const variant = tc.draw(sampledFrom(budgetCases), "budget boundary");
+async function checkReports(tc: TestCase, hit: Hit<(typeof reportCases)[number]>) {
+  const variant = tc.draw(sampledFrom(reportCases), "report scenario");
   await withFeedback(async (fixture) => {
     fixture.pi.useSession("a");
-    const state: Budget = {
+    const state: ReportState = {
       ...fixture,
       reports: new Map(),
       session: "a",
       enabled: true,
       saved: 0,
     };
-    await driveBudget(tc, state, variant);
+    await driveReports(tc, state, variant);
     const { events, skipped } = await readLedger(fixture.ledger);
     expect(skipped).toBe(0);
     expect(events).toHaveLength(state.saved);
@@ -213,6 +205,91 @@ async function checkBudget(tc: TestCase, hit: Hit<(typeof budgetCases)[number]>)
     expect(actual.toSorted()).toStrictEqual(expected.toSorted());
   });
   hit(variant);
+}
+
+const sharedReportReach = [
+  "repeat through the same registration",
+  "repeat through the other registration",
+  "repeat after restart",
+  "failed append then retry",
+] as const;
+
+type RegistrationSlot = 0 | 1;
+type ReportWriter = { readonly slot: RegistrationSlot; readonly pi: Fixture["pi"] };
+type SharedReportHit = Hit<(typeof sharedReportReach)[number]>;
+
+function hitRepeat(hit: SharedReportHit, previous: ReportWriter, current: ReportWriter) {
+  if (previous.slot !== current.slot) {
+    hit("repeat through the other registration");
+  } else if (previous.pi === current.pi) {
+    hit("repeat through the same registration");
+  } else {
+    hit("repeat after restart");
+  }
+}
+
+async function checkSharedReports(tc: TestCase, hit: SharedReportHit) {
+  const steps = tc.draw(
+    arrays(
+      tuples(
+        sampledFrom(["report", "restart then report", "fail then retry"] as const),
+        sampledFrom([0, 1] as const),
+        sampledFrom(["a", "b"]),
+        integers({ minValue: 0, maxValue: 3 }),
+      ),
+      { minSize: 2, maxSize: 12 },
+    ),
+    "operation, registration, session and issue",
+  );
+  await withFeedback(async ({ root, ledger, pi, settings }) => {
+    const register = () => {
+      const fresh = fakePi(root, settings.agentDir, pi.sessionManager);
+      registerFeedback(fresh.pi, settings);
+      return fresh;
+    };
+    const registrations: [Fixture["pi"], Fixture["pi"]] = [pi, register()];
+    const saved = new Map<string, ReportWriter>();
+
+    for (const [operation, slot, session, id] of steps) {
+      if (pi.sessionManager.getSessionId() !== session) {
+        pi.useSession(session);
+      }
+      if (operation === "restart then report") {
+        registrations[slot] = register();
+      }
+      const current = { slot, pi: registrations[slot] };
+      const summary = `Issue ${id}`;
+      const key = `${session}: ${summary}`;
+      const previous = saved.get(key);
+      const submit = async () => {
+        const reply = await current.pi.call({ ...reportParams, summary });
+        return reply.structuredContent.status;
+      };
+
+      if (previous !== undefined) {
+        assert.equal(await submit(), "duplicate");
+        hitRepeat(hit, previous, current);
+        continue;
+      }
+      if (operation === "fail then retry") {
+        await withBlockedAppend(ledger, async () => {
+          assert.equal(await submit(), "failed");
+        });
+        hit("failed append then retry");
+      }
+      await expect(submit()).resolves.toBe("recorded");
+      saved.set(key, current);
+    }
+
+    const { events, skipped } = await readLedger(ledger);
+    expect(skipped).toBe(0);
+    expect(
+      events.map((event) => {
+        assert.equal(event.type, "report");
+        return `${event.session}: ${event.summary}`;
+      }),
+    ).toStrictEqual([...saved.keys()]);
+  });
 }
 
 const textFields = ["component", "summary", "expected", "actual", "workaround"] as const;
@@ -334,8 +411,14 @@ describe("feedback properties", () => {
   );
 
   test(
-    "models session budgets, normalized duplicates, overlapping reservations and retries",
-    async () => reachRun(propertySettings(80), budgetCases, checkBudget),
+    "models session reports, normalized duplicates, overlapping calls and retries",
+    async () => reachRun(propertySettings(80), reportCases, checkReports),
+    propertyTimeout(5000, 80),
+  );
+
+  test(
+    "matches session report status and rows across registrations and restarts",
+    async () => reachRun(propertySettings(80), sharedReportReach, checkSharedReports),
     propertyTimeout(5000, 80),
   );
 
@@ -345,7 +428,7 @@ describe("feedback properties", () => {
     propertyTimeout(5000, 80),
   );
 
-  test.fails("does not write a second copy when the session note fails after a saved report", async () => {
+  test("does not write a second copy when the session note fails after a saved report", async () => {
     await withFeedback(async ({ pi, ledger }) => {
       pi.failAppends(new Error("synthetic note fault"));
       await pi.call(reportParams);
@@ -360,21 +443,35 @@ describe("feedback properties", () => {
     });
   });
 
-  test.fails("keeps an exhausted session budget when feedback re-registers", async () => {
+  test("remembers a redacted report after re-registering without a session note", async () => {
     await withFeedback(async ({ root, pi, settings, ledger }) => {
-      for (let n = 1; n <= 5; n++) {
-        await expect(pi.call({ ...reportParams, summary: `Issue ${n}` })).resolves.toMatchObject({
-          structuredContent: { status: "recorded" },
-        });
-      }
+      const params = { ...reportParams, component: "password=Z", summary: "Rejected password=Z" };
+      pi.failAppends(new Error("synthetic note fault"));
+      await pi.call(params);
+      expect(pi.notes).toHaveLength(0);
+
       const resumed = fakePi(root, settings.agentDir, pi.sessionManager);
       registerFeedback(resumed.pi, settings);
-      resumed.start("resume");
-      const sixth = await resumed.call({ ...reportParams, summary: "Issue 6" });
-      const { events } = await readLedger(ledger);
-      expect({ status: sixth.structuredContent.status, records: events.length }).toStrictEqual({
-        status: "limit",
-        records: 5,
+      await expect(resumed.call(params)).resolves.toMatchObject({
+        structuredContent: { status: "duplicate" },
+      });
+      await expect(readLedger(ledger)).resolves.toMatchObject({
+        events: [
+          expect.objectContaining({ type: "report", summary: "Rejected password=<secret>" }),
+        ],
+      });
+    });
+  });
+
+  test("retries loading report keys after a ledger read failure", async () => {
+    await withFeedback(async ({ pi, ledger }) => {
+      await blockLedger(ledger, async () => {
+        await expect(pi.call(reportParams)).resolves.toMatchObject({
+          structuredContent: { status: "failed" },
+        });
+      });
+      await expect(pi.call(reportParams)).resolves.toMatchObject({
+        structuredContent: { status: "recorded" },
       });
     });
   });

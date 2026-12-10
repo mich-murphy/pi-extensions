@@ -270,7 +270,7 @@ function aliasLedger(limit: number) {
   const aliases = new MessageAliases(limit);
   return (id: string) => {
     const previouslyActive = active.get(id);
-    const alias = aliases.alias(id);
+    const alias = aliases.aliasMessage(id);
     assert(id.startsWith(alias.slice(2)));
     assert.equal(history.get(alias) ?? id, id, "a displayed alias was reassigned");
     if (previouslyActive === undefined) {
@@ -284,8 +284,12 @@ function aliasLedger(limit: number) {
     }
     history.set(alias, id);
     for (const [shown, owner] of history) {
-      assert.equal(aliases.resolve(shown), active.get(owner) === shown ? owner : undefined);
-      assert.equal(aliases.resolve(owner), owner);
+      const display = { kind: "message" };
+      assert.deepStrictEqual(
+        aliases.resolve(shown),
+        active.get(owner) === shown ? display : undefined,
+      );
+      assert.equal(aliases.resolve(owner), undefined);
     }
     return alias;
   };

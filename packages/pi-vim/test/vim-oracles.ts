@@ -373,23 +373,18 @@ export const INERT = new Set([
   ..."123456789".split(""),
 ]);
 
-export function nextLabel(label: string, token: string): string {
+export function nextLabel(label: string, token: string, before: Snapshot): string {
   if (ESCAPES.has(token)) {
     return NORMAL;
   }
 
-  if (label === INSERT || INSERT_COMMANDS.has(token)) {
+  if (label === INSERT) {
     return INSERT;
   }
 
-  return NORMAL;
-}
+  const blankCiw = token === "ciw" && isBlankAt(rowText(before), before.col);
 
-export function assertLabel(after: Snapshot, label: string, token: string, before: Snapshot): void {
-  const knownBlankCiw = token === "ciw" && isBlankAt(rowText(before), before.col);
-  if (!knownBlankCiw) {
-    assert.equal(after.label, label, `mode after ${token}`);
-  }
+  return INSERT_COMMANDS.has(token) && !blankCiw ? INSERT : NORMAL;
 }
 
 export type UndoModel = {

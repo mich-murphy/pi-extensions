@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
-import { Handles, sessionHandle, TakenIndex } from "../adapter/handles.js";
+import { Handles, sessionHandle } from "../adapter/handles.js";
 import { composeLabel, connectLabel, parentSessionId, readBranch } from "../adapter/label.js";
 
 const run = promisify(execFile);
@@ -92,16 +92,6 @@ describe("session handles", () => {
     expect(handles.sender(runtime("y", "1"), "team")).toBe(base);
     expect(handles.sender(runtime("y", "2"), "team")).toBe(`${base}/2`);
     expect(handles.resolve(base)?.peer.runtimeNonce).toBe("1".repeat(32));
-  });
-  test("the taken index keeps the most recent entries only", () => {
-    const index = new TakenIndex(2);
-    index.record("a", { peer: runtime("a"), scopeId: "team" });
-    index.record("b", { peer: runtime("b"), scopeId: "team" });
-    index.record("a", { peer: runtime("a"), scopeId: "other" });
-    index.record("c", { peer: runtime("c"), scopeId: "team" });
-    expect(index.find("b")).toBeUndefined();
-    expect(index.find("a")?.scopeId).toBe("other");
-    expect(index.find("c")?.peer.sessionId).toBe("c");
   });
 });
 

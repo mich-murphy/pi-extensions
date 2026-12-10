@@ -70,6 +70,16 @@ pub fn setup_lock(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn restart_reply_read_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::UnexpectedEof {
+        return io::Error::new(
+            error.kind(),
+            "the gateway closed before completing its restart reply; the outcome is uncertain, reconnect and check before trying again",
+        );
+    }
+    error
+}
+
 /// Requests one machine-bound managed restart, requiring exact acknowledgement and EOF.
 ///
 /// # Errors
@@ -90,10 +100,10 @@ pub async fn request_restart(config: &crate::config::Config) -> io::Result<()> {
         let body = serde_json::to_vec(&json!({"v":1,"op":"gateway.restart","rid":rid,"expectedMachineId":config.machine_id}))?;
         stream.write_all(&u32::try_from(body.len()).map_err(io::Error::other)?.to_be_bytes()).await?;
         stream.write_all(&body).await?;
-        let length = stream.read_u32().await?;
+        let length = stream.read_u32().await.map_err(restart_reply_read_error)?;
         let length = crate::wire::body_length(length.to_be_bytes()).map_err(io::Error::other)?;
         let mut body = vec![0;length];
-        stream.read_exact(&mut body).await?;
+        stream.read_exact(&mut body).await.map_err(restart_reply_read_error)?;
         let value = crate::wire::decode_json(&body, crate::wire::Role::LocalClient).map_err(io::Error::other)?;
         if ![1, 2].into_iter().any(|version| value == json!({"v":version,"op":"result","rid":rid,"forOp":"gateway.restart","outcome":{"tag":"ok","value":{}}})) { return Err(io::Error::other("the gateway sent an unexpected restart reply; the outcome is uncertain, reconnect and check before trying again")); }
         if stream.read(&mut [0;1]).await? != 0 { return Err(io::Error::other("the gateway stayed connected after its restart reply; the outcome is uncertain, reconnect and check before trying again")); }

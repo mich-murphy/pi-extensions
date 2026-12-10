@@ -95,6 +95,7 @@ describe("concurrent POSIX ledger writers", () => {
 
         const raw = await readFile(file, "utf8");
         expect(raw.startsWith(prefix)).toBe(true);
+        expect(raw.endsWith("\n")).toBe(true);
         expect(raw.split("\n")).toHaveLength(2 + workers * appends);
         const { events, skipped } = await readLedger(file);
         const expected = starts.flatMap((start) =>

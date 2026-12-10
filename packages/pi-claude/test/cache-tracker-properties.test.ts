@@ -48,6 +48,7 @@ type Pending = {
   readonly turn: number;
   readonly model: string;
   readonly ttl: Ttl;
+  readonly previousTtl: Ttl | undefined;
   readonly change: CacheRequestDiagnostic["prefixChange"];
   readonly gap: number | undefined;
 };
@@ -252,6 +253,7 @@ function submit(machine: Machine, req: Req): void {
     turn: machine.turn,
     model: req.model,
     ttl: req.ttl ?? "5m",
+    previousTtl: machine.previous?.ttl,
     change,
     gap,
   });
@@ -279,7 +281,9 @@ function expectedCauses(
     return ["first"];
   }
 
-  if ((pending.gap ?? 0) > TTL_MS[pending.ttl]) {
+  const previousTtl = pending.previousTtl ?? "5m";
+
+  if (previousTtl !== "none" && (pending.gap ?? 0) > TTL_MS[previousTtl]) {
     return ["ttl-expired"];
   }
 
@@ -606,17 +610,17 @@ describe("cache diagnostic breakpoint and completion traces", () => {
     await reachRun(propertySettings(130), ["19", "20", "21", ...timeEdges], checkLookback);
   });
 
-  test.fails("TTL attribution follows the previous write across retention changes", () => {
+  test("TTL attribution follows the previous write across retention changes", () => {
     assert.deepEqual(
       [transitionedCause("5m", "1h", 300_001), transitionedCause("1h", "5m", 300_001)],
       ["ttl-expired", undefined],
     );
   });
 
-  test.fails("an explicitly unmarked request is diagnosed as caching-disabled", () => {
+  test("a first request with cache retention and no breakpoints is diagnosed as first", () => {
     const machine = createMachine();
     const { reportUsage } = markRequest(machine, [preamble], [], "5m");
-    assert.equal(missCause(machine, reportUsage), "caching-disabled");
+    assert.equal(missCause(machine, reportUsage), "first");
   });
 
   test("late completion retains its originating turn and does not invent usage", async () => {

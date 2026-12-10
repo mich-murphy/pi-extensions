@@ -244,7 +244,7 @@ describe("pi core properties", () => {
   test("requires outside errors from every websearch provider, not just the first attempts", async () =>
     reachRun(settings, providerCases, checkProviders));
 
-  test.fails("does not label two explicit reports with path evidence as Pi core", () => {
+  test("does not label two explicit reports with path evidence as Pi core", () => {
     const records = ["a", "b"].map((session, index) => ({
       ...report({ n: index + 1, session, owner: "unattributed", fingerprint: "read/workaround" }),
       component: "read",

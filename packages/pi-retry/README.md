@@ -1,109 +1,46 @@
-# pi-retry
+# `pi-retry`
 
-Continues a Pi session automatically after a provider usage limit resets or a transient provider failure.
-
-## Install
-
-Run `pi install git:github.com/mich-murphy/pi-extensions`, or [load only some extensions](../../README.md#install). Retry is on by default.
+Continues a Pi session after a provider usage limit resets or a transient provider failure clears.
 
 ## Commands
 
 | Command | Effect |
 | --- | --- |
 | `/retry` | Toggles retry for this session. |
-| `/retry on` | Turns it on. |
-| `/retry off` | Turns it off and cancels any pending wait. |
+| `/retry on` | Turns retry on. This is the default. |
+| `/retry off` | Turns retry off and cancels any pending wait. |
 
-Any other argument shows `Usage: /retry [on|off]` and changes nothing.
-
-The setting is saved in the session file and covers the whole session:
-
-| After | Setting |
-| --- | --- |
-| Reopening the session, `/reload` or compaction | Kept |
-| `/tree` to any point, including before `/retry off` | Kept |
-| `/new`, fork or clone | On, because it is a new session |
-| Quitting before the first message | Lost, because Pi has no session file yet |
-
-A pending wait is never saved. If saving fails, the new setting applies until the session is reloaded or reopened, and the confirmation says so.
+The session file stores the setting, so it survives reopening, `/reload`, compaction, and `/tree`. A new session, fork, or clone starts with retry on. A pending wait isn't saved.
 
 ## Configuration
 
-Add a `piRetry.transient` object to `~/.pi/agent/settings.json`, or to a project's `.pi/settings.json`. Every field is optional. An invalid field makes Pi warn once and use all defaults.
-
-| Settings key | Read when |
-| --- | --- |
-| `piRetry` | Present. |
-| `autoResume` | `piRetry` is absent. This is the key's older name. |
-
-The `piRetry.transient` fields:
+Set `piRetry.transient` in `~/.pi/agent/settings.json` or a project's `.pi/settings.json`. If `piRetry` is absent, Pi reads the older `autoResume` key. If any field is invalid, Pi warns once and uses all defaults.
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `enabled` | `true` | `false` stops transient retries; usage-limit waits continue. `/retry off` stops both. |
-| `delaysMinutes` | `[1, 2, 5, 10, 15]` | Wait before each attempt. The last value repeats. Values are positive and may be fractional. |
-| `maxAttempts` | `8` | Retries before Pi gives up. Positive integer. |
-| `windowMinutes` | `120` | No retry starts later than this long after the first failure. |
+| `enabled` | `true` | `false` stops transient retries. Usage-limit waits continue. |
+| `delaysMinutes` | `[1, 2, 5, 10, 15]` | Wait before each attempt. The last value repeats. |
+| `maxAttempts` | `8` | Retries before the extension gives up. |
+| `windowMinutes` | `120` | No retry starts later than this after the first failure. |
 
-## How it behaves
+## Behaviour
 
-When a run ends on a failure, Pi omits the failed attempt from model context, shows a warning and a widget above the editor, and checks the clock every minute. Once the time passes and Pi is idle, it starts a new turn with a marker message.
+After a failed run, the extension hides the failed attempt from model context and shows a widget. When the wait ends and Pi is idle, it starts a new turn with a marker message.
 
-- **Usage limit:** waits if the provider publishes a reset time on the `usage-limit` event channel and it is at most 5 hours away. `pi-claude` publishes one; other providers get transient retries only.
-- **Transient failure:** applies after Pi's own retries fail. Aborted runs, authentication errors, invalid requests and context overflow are not retried. After `maxAttempts` retries, or once `windowMinutes` have passed since the first failure, it stops and asks you to send a message.
+- **Usage limit**: waits when the provider publishes a reset time on the `usage-limit` event channel, at most 5 hours away. Only `pi-claude` publishes one.
+- **Transient failure**: applies after Pi's own retries fail. Aborts, authentication errors, invalid requests, and context overflow aren't retried. If a check finds a transient wait strictly past the `windowMinutes` deadline, the extension warns and gives up instead of retrying.
 
-```mermaid
-stateDiagram-v2
-    [*] --> Idle
-    Idle --> Waiting: usage limit or transient failure
-    Waiting --> Resumed: reset time passes and Pi is idle
-    Resumed --> Idle: turn succeeds
-    Resumed --> Waiting: fails again, within limits
-    Resumed --> Idle: fails again, limits reached
-    Waiting --> Idle: new prompt, tree navigation, off or shutdown
-```
-
-Modes differ:
-
-| Mode | Behavior |
-| --- | --- |
-| TUI, RPC | Waits and resumes. |
-| Print | Writes `Usage limit resets at <ISO time>` to stderr and exits. |
-| JSON | Records a `retry` custom entry with `{ resetsAt }` and exits. |
-
-Sessions saved before the rename contain `auto-resume` markers. They still render and stay out of model context.
+A new prompt, `/tree`, `/retry off`, or shutdown cancels the wait. If you stop the run during settlement, the extension cancels the pending retry, but the failed attempt stays hidden from model context. In print mode, the extension writes `Usage limit resets at <ISO time>` to stderr and exits. In JSON mode, it records a `retry` entry with `resetsAt` and exits.
 
 ## Limitations
 
 - The wait lives in memory and ends with the Pi process.
-- The provider's reset-time event names no request. If another call to the same provider hits a limit during the final request, its reset time can be applied to the wrong failure.
-- Waiting does not keep the machine awake, and `pi-coffee` releases while Pi is idle. After the machine wakes, the next minute check resumes on schedule.
+- The reset-time event names no request. If parallel calls to one provider hit a limit, a reset time can apply to the wrong failure.
 
-## Troubleshooting and recovery ownership
+## Troubleshoot
 
-Pi core retries eligible provider errors first. This extension adds a bounded wait
-only after those retries finish; a core retry/context-edit record is not evidence
-that it ran. Its visible marker identifies an extension resumption.
-
-- **Connection, DNS, socket or timeout failures:** check connectivity, VPN/proxy
-  and provider availability. Resume unfinished work after connectivity recovers;
-  retries cannot establish whether a remote operation completed.
-- **OAuth refresh `fetch failed`:** this alone indicates a transport failure, not
-  invalid credentials. Do not log in again solely for a failed fetch. Investigate
-  authentication only if the provider actually reports an auth rejection.
-- **HTTP 503 / temporarily unavailable user:** retry after service recovery;
-  this is not the same as a subscription usage limit.
-- **Cancellation or a child turn budget:** these are intentional stops, not
-  transient failures. Check the child's budget and completed work; resume it
-  explicitly only when appropriate. Do not bypass a budget with retries.
-- **Claude internal continuation:** automatic replay is intentionally unsupported.
-  Review completed work and send `continue` when ready; the SDK provider retains
-  Pi-owned tool execution rather than retrying uncertain work.
-
-OpenAI/core transport text and external subagent budget messages belong to their
-providers or harnesses. This extension does not globally rewrite those errors,
-change child allowlists or migrate saved model preferences.
-
-## Further reading
-
-- [Pi Durable mapping](docs/pi-durable.md)
+- **Connection, DNS, or timeout failures**: check connectivity, VPN, and the provider, then check unfinished work.
+- **Token refresh `fetch failed`**: a transport failure, not bad credentials. Don't sign in again unless the provider rejects authentication.
+- **HTTP 503**: not a usage limit. Retry after the service recovers.
+- **Cancellation or a child turn budget**: an intentional stop. Don't bypass a budget with retries.
+- **Claude internal continuation**: never replayed. Review the work, then send `continue`.

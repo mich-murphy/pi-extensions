@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,6 +77,8 @@ function rpcFixture(root: string) {
     manifest(readFileSync(join(piPackage, "package.json"), "utf8")).bin.pi,
   );
   const ledger = ledgerPath(agent);
+  const piAssets = join(root, "pi-assets");
+  symlinkSync(piPackage, piAssets, "junction");
   const env = {
     ...Object.fromEntries(Object.keys(process.env).map((key) => [key, ""])),
     HOME: root,
@@ -76,6 +86,7 @@ function rpcFixture(root: string) {
     TMPDIR: root,
     PATH: process.env.PATH ?? "",
     PI_CODING_AGENT_DIR: agent,
+    PI_PACKAGE_DIR: piAssets,
     PI_FEEDBACK_SCRIPT: script,
     PI_FEEDBACK_SNAPSHOT: snapshot,
   };

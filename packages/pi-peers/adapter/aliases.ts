@@ -1,40 +1,72 @@
-const ID = /^[0-9a-f]{32}$/u;
+import type { PeerRef } from "../protocol/schema.js";
+import type { Delivery } from "../state/types.js";
+
+export type MessageReference =
+  | { kind: "taken"; peer: PeerRef; scopeId: string; messageId: string }
+  | { kind: "message" };
 
 export class MessageAliases {
-  private readonly byId = new Map<string, string>();
-  private readonly byAlias = new Map<string, string>();
+  private readonly byKey = new Map<string, string>();
+  private readonly byAlias = new Map<string, MessageReference>();
   private readonly retired = new Set<string>();
   constructor(private readonly limit = 4096) {}
-  alias(id: string): string {
-    const known = this.byId.get(id);
+  aliasMessage(messageId: string): string {
+    return this.alias(messageId, messageId, { kind: "message" });
+  }
+  aliasTaken({
+    key,
+    from,
+    scopeId,
+    message,
+  }: Pick<Delivery, "key" | "from" | "scopeId" | "message">): string {
+    return this.alias(message.id, key, {
+      kind: "taken",
+      peer: from,
+      scopeId,
+      messageId: message.id,
+    });
+  }
+  private alias(id: string, key: string, reference: MessageReference): string {
+    const known = this.byKey.get(key);
 
     if (known !== undefined) {
       return known;
     }
 
-    let length = 4;
+    const alias = this.vacant(id);
+    this.byKey.set(key, alias);
+    this.byAlias.set(alias, reference);
+    const oldest = this.byKey.entries().next();
 
-    while (length < id.length && this.used(`m-${id.slice(0, length)}`)) {
-      length += 2;
-    }
-
-    const alias = `m-${id.slice(0, length)}`;
-    this.byId.set(id, alias);
-    this.byAlias.set(alias, id);
-    const oldest = this.byId.entries().next();
-
-    if (this.byId.size > this.limit && oldest.done !== true) {
-      this.byId.delete(oldest.value[0]);
+    if (this.byKey.size > this.limit && oldest.done !== true) {
+      this.byKey.delete(oldest.value[0]);
       this.byAlias.delete(oldest.value[1]);
       this.retired.add(oldest.value[1]);
     }
 
     return alias;
   }
+  private vacant(id: string): string {
+    for (let length = 4; length <= id.length; length += 2) {
+      const alias = `m-${id.slice(0, length)}`;
+
+      if (!this.used(alias)) {
+        return alias;
+      }
+    }
+
+    for (let serial = 2; ; serial += 1) {
+      const alias = `m-${id}/${serial}`;
+
+      if (!this.used(alias)) {
+        return alias;
+      }
+    }
+  }
   private used(alias: string): boolean {
     return this.byAlias.has(alias) || this.retired.has(alias);
   }
-  resolve(reference: string): string | undefined {
-    return this.byAlias.get(reference) ?? (ID.test(reference) ? reference : undefined);
+  resolve(reference: string): MessageReference | undefined {
+    return this.byAlias.get(reference);
   }
 }

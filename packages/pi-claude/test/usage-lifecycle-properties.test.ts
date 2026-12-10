@@ -125,7 +125,7 @@ describe("usage query lifecycle properties", () => {
     await reachRun(propertySettings(95), stages, checkLifecycle);
   });
 
-  test.fails("interrupting a pending usage read still aborts then closes the query", async () => {
+  test("interrupting a pending usage read still aborts then closes the query", async () => {
     await assertLifecycle("interrupt", 2);
   });
 });

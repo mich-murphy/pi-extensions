@@ -17,11 +17,10 @@ import type { ClientOptions, EnsureGateway, LinkState } from "./client.js";
 import { GatewayClient } from "./client.js";
 import { permits, plainText } from "./config.js";
 import type { Configuration } from "./config.js";
-import { Handles, TakenIndex } from "./handles.js";
+import { Handles } from "./handles.js";
 import { footerStatus } from "./presentation.js";
 import type { FooterTheme } from "./presentation.js";
 import { SentReceipts } from "./receipts.js";
-import { UnsureSends } from "./retries.js";
 import { freshId } from "./transport.js";
 import type { Reply, Request } from "./transport.js";
 
@@ -48,8 +47,6 @@ export class AdapterSession {
   readonly client: GatewayClient;
   readonly state: SessionState;
   readonly handles = new Handles();
-  readonly taken = new TakenIndex();
-  readonly unsure = new UnsureSends();
   readonly aliases = new MessageAliases();
   readonly receipts = new SentReceipts();
   private readonly inbox: Array<Waiting> = [];
@@ -67,10 +64,12 @@ export class AdapterSession {
     private readonly context: () => AdapterHost | undefined,
     private readonly signalPump: () => void,
     ensureGateway?: EnsureGateway,
+    delay?: ClientOptions["delay"],
   ) {
     const clientOptions: Types.Mutable<ClientOptions> = {
       config,
       peer,
+      delay,
       incoming: (request) => this.incoming(request),
       linkChanged: () => {
         this.updateStatus();
@@ -359,7 +358,6 @@ export class AdapterSession {
 
       if (delivery !== undefined) {
         this.state.retire(key);
-        this.taken.record(delivery.message.id, { peer: delivery.from, scopeId: delivery.scopeId });
         messages.push(delivery);
       }
     }
@@ -377,10 +375,11 @@ export class AdapterSession {
   async send(to: PeerRef, scopeId: string, message: Message, signal?: AbortSignal) {
     const messageId = message.id;
 
-    if (
-      !this.client.effectiveScopes().has(scopeId) ||
-      !permits(this.config, to.machineId, scopeId, "push")
-    ) {
+    if (!this.client.effectiveScopes().has(scopeId)) {
+      return { tag: "not_admitted", messageId, code: "unavailable" } as const;
+    }
+
+    if (!permits(this.config, to.machineId, scopeId, "push")) {
       return { tag: "not_admitted", messageId, code: "forbidden" } as const;
     }
 

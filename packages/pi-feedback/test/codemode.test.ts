@@ -64,11 +64,6 @@ describe("harness feedback under codemode", () => {
     chmodSync(dirname(ledger), 0o700);
     results.push(await pi.call(report), await pi.call(report));
 
-    for (let n = 1; n < 5; n += 1) {
-      await pi.call({ ...report, summary: `report ${n}` });
-    }
-
-    results.push(await pi.call({ ...report, summary: "over" }));
     await pi.command("off");
     results.push(await pi.call(report));
 
@@ -79,12 +74,11 @@ describe("harness feedback under codemode", () => {
       "failed",
       "recorded",
       "duplicate",
-      "limit",
       "off",
     ]);
     expect(
       results.map((result) => Value.Check(FEEDBACK_OUTPUT, result.structuredContent)),
-    ).toStrictEqual([true, true, true, true, true]);
+    ).toStrictEqual([true, true, true, true]);
     expect(Value.Check(FEEDBACK_OUTPUT, { status: "lost" })).toBe(false);
     expect(results[1]?.structuredContent).toMatchObject({ owner: "pi-claude" });
     expect(results[1]?.content[0]?.text).toMatch(

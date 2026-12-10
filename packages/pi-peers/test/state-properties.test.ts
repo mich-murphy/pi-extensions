@@ -583,7 +583,7 @@ describe("scoped admission and request relations", () => {
   test("request fanout counts distinct requesters per scoped work and commits only accepted offers", async () =>
     reachRun(propertySettings(), fanoutLabels, fanoutTrace));
 
-  test.fails("reply to a taken message never silently routes to a later message's scope", async () => {
+  test("reply to a taken message never silently routes to a later message's scope", async () => {
     const fixture = inboxFixture();
     try {
       fixture.register();
@@ -606,10 +606,8 @@ describe("scoped admission and request relations", () => {
         content: "answer to the first message",
       });
       assert.deepStrictEqual(
-        fixture.sends
-          .filter(({ scopeId }) => scopeId !== original.scopeId)
-          .map(({ scopeId }) => scopeId),
-        [],
+        fixture.sends.map(({ scopeId }) => scopeId),
+        [original.scopeId],
       );
     } finally {
       fixture.session.close();

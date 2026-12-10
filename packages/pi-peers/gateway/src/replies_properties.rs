@@ -1,8 +1,8 @@
-use super::{Answer, Full, Replies};
+use super::{Answer, AnswerOutcome, Full, MAX_UPDATES, Replies};
 use crate::transport::transport_properties::{reach, support};
 use hegel::{TestCase, generators as gs};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -201,5 +201,214 @@ fn reply_grants_follow_each_exchange_from_first_send_to_expiry() {
             "replace-expired-at-cap",
         ],
         reply_case,
+    );
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReplySlot {
+    Open,
+    Pending(u32),
+    Closed,
+}
+
+#[derive(Default)]
+struct BudgetModel {
+    spent_updates: usize,
+    pending_updates: BTreeSet<u32>,
+    reply: Option<ReplySlot>,
+}
+
+impl BudgetModel {
+    fn can_authorize(&self, answer: Answer) -> bool {
+        match (self.reply, answer) {
+            (Some(ReplySlot::Open), Answer::Reply) => true,
+            (Some(ReplySlot::Open), Answer::Update) => {
+                self.spent_updates + self.pending_updates.len() < usize::from(MAX_UPDATES)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn budget_request(local: &Value, remote: &Value, scope: &str, id: &str, kind: &str) -> Value {
+    json!({
+        "from": remote,
+        "to": local,
+        "scopeId": scope,
+        "message": {"id": id, "kind": kind, "replyTo": {"messageId": id}},
+    })
+}
+
+struct SettlementHarness<'a> {
+    table: Replies,
+    model: BudgetModel,
+    scope: &'a str,
+    now: Instant,
+    update: Value,
+    reply: Value,
+    next_rid: u32,
+}
+
+impl SettlementHarness<'_> {
+    fn new(key: Exchange) -> Self {
+        let (local, remote, scope, id) = key.fields();
+        let now = Instant::now();
+        let mut table = Replies::default();
+        assert_eq!(table.sent(&local, &remote, scope, &id, now), Ok(true));
+        Self {
+            table,
+            model: BudgetModel {
+                reply: Some(ReplySlot::Open),
+                ..BudgetModel::default()
+            },
+            scope,
+            now,
+            update: budget_request(&local, &remote, scope, &id, "update"),
+            reply: budget_request(&local, &remote, scope, &id, "reply"),
+            next_rid: 1,
+        }
+    }
+
+    fn step(&mut self, tc: &TestCase, hit: &dyn Fn(&'static str)) {
+        match tc.draw(gs::integers::<u8>().max_value(9)) {
+            0 => {
+                let expected = self.model.can_authorize(Answer::Update);
+                let actual =
+                    self.table
+                        .authorize_answer(&self.update, self.scope, Answer::Update, self.now);
+                assert_eq!(actual, expected, "pre-queue update check");
+                if actual {
+                    hit("refused-before-queue");
+                }
+            }
+            1..=4 => self.try_reserve_update(hit),
+            5 | 6 if !self.model.pending_updates.is_empty() => self.settle_pending_update(tc, hit),
+            7 => {
+                let outcome = draw_outcome(tc);
+                self.table
+                    .settle_answer(&self.update, "stale-update", outcome);
+                hit("stale-update-rid-ignored");
+            }
+            8 if self.model.reply == Some(ReplySlot::Open) => self.try_reserve_reply(),
+            8 => self.settle_pending_reply(tc, hit),
+            _ => {
+                assert_eq!(
+                    self.table
+                        .authorize_answer(&self.update, self.scope, Answer::Update, self.now),
+                    self.model.can_authorize(Answer::Update)
+                );
+                assert_eq!(
+                    self.table
+                        .authorize_answer(&self.reply, self.scope, Answer::Reply, self.now),
+                    self.model.can_authorize(Answer::Reply)
+                );
+            }
+        }
+    }
+
+    fn try_reserve_update(&mut self, hit: &dyn Fn(&'static str)) {
+        let expected = self.model.can_authorize(Answer::Update);
+        let actual =
+            self.table
+                .authorize_answer(&self.update, self.scope, Answer::Update, self.now);
+        assert_eq!(actual, expected, "queued update check");
+        if actual {
+            let rid = self.next_rid;
+            self.next_rid += 1;
+            self.table.reserve_answer(&self.update, &format!("u{rid}"));
+            self.model.pending_updates.insert(rid);
+        } else if self.model.reply == Some(ReplySlot::Open)
+            && self.model.spent_updates + self.model.pending_updates.len()
+                == usize::from(MAX_UPDATES)
+        {
+            hit("cap-blocks-ninth");
+        }
+    }
+
+    fn settle_pending_update(&mut self, tc: &TestCase, hit: &dyn Fn(&'static str)) {
+        let pending: Vec<u32> = self.model.pending_updates.iter().copied().collect();
+        let rid = tc.draw(gs::sampled_from(pending));
+        let outcome = draw_outcome(tc);
+        match outcome {
+            AnswerOutcome::Refused => hit("refused-after-queue"),
+            AnswerOutcome::Unknown => hit("unknown-spends-update"),
+            AnswerOutcome::Admitted => {}
+        }
+        self.table
+            .settle_answer(&self.update, &format!("u{rid}"), outcome);
+        self.model.pending_updates.remove(&rid);
+        if !matches!(outcome, AnswerOutcome::Refused) {
+            self.model.spent_updates += 1;
+        }
+    }
+
+    fn try_reserve_reply(&mut self) {
+        let expected = self.model.can_authorize(Answer::Reply);
+        let actual = self
+            .table
+            .authorize_answer(&self.reply, self.scope, Answer::Reply, self.now);
+        assert_eq!(actual, expected, "reply check");
+        if actual {
+            let rid = self.next_rid;
+            self.next_rid += 1;
+            self.table.reserve_answer(&self.reply, &format!("r{rid}"));
+            self.model.reply = Some(ReplySlot::Pending(rid));
+        }
+    }
+
+    fn settle_pending_reply(&mut self, tc: &TestCase, hit: &dyn Fn(&'static str)) {
+        let Some(ReplySlot::Pending(rid)) = self.model.reply else {
+            return;
+        };
+        let outcome = draw_outcome(tc);
+        if matches!(outcome, AnswerOutcome::Refused)
+            && (self.model.spent_updates > 0 || !self.model.pending_updates.is_empty())
+        {
+            hit("reply-reopens-with-updates");
+        }
+        self.table
+            .settle_answer(&self.reply, &format!("r{rid}"), outcome);
+        self.model.reply = Some(match outcome {
+            AnswerOutcome::Refused => ReplySlot::Open,
+            AnswerOutcome::Admitted | AnswerOutcome::Unknown => ReplySlot::Closed,
+        });
+    }
+}
+
+fn draw_outcome(tc: &TestCase) -> AnswerOutcome {
+    match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => AnswerOutcome::Refused,
+        1 => AnswerOutcome::Admitted,
+        _ => AnswerOutcome::Unknown,
+    }
+}
+
+fn settlement_case(tc: &TestCase, hit: &dyn Fn(&'static str)) {
+    let key = Exchange(
+        tc.draw(gs::integers::<u8>()),
+        tc.draw(gs::integers::<u8>()),
+        tc.draw(gs::integers::<u8>().max_value(1)),
+        tc.draw(gs::integers::<u16>().min_value(4096)),
+    );
+    let mut harness = SettlementHarness::new(key);
+    let steps = tc.draw(gs::integers::<usize>().min_value(16).max_value(64));
+    for _ in 0..steps {
+        harness.step(tc, hit);
+    }
+}
+
+#[test]
+fn update_reservations_and_settlements_enforce_the_eight_update_cap() {
+    reach::reach_run(
+        support::property_settings(150, 12345),
+        &[
+            "refused-before-queue",
+            "refused-after-queue",
+            "unknown-spends-update",
+            "cap-blocks-ninth",
+            "stale-update-rid-ignored",
+            "reply-reopens-with-updates",
+        ],
+        settlement_case,
     );
 }

@@ -1,14 +1,14 @@
+import assert from "node:assert/strict";
 import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import { MessageAliases } from "../adapter/aliases.js";
 import type { Configuration } from "../adapter/config.js";
-import { Handles, sessionHandle, TakenIndex } from "../adapter/handles.js";
-import { UnsureSends } from "../adapter/retries.js";
+import { Handles, sessionHandle } from "../adapter/handles.js";
 import type { Waited } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
 import type { ToolArguments, ToolResult, ToolSession } from "../adapter/tools.js";
+import { scopedMessageKey } from "../protocol/identity.js";
 import type { Message, PeerRef } from "../protocol/schema.js";
-import { defaults } from "../state/shared.js";
 import { toolRecorder } from "./adapter-tool-fixture.js";
 
 const self = { machineId: "alpha", sessionId: "me", runtimeNonce: "a".repeat(32) };
@@ -41,13 +41,12 @@ function fixtureConfig(maxWaitSeconds: number | undefined): Configuration {
 
 function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSeconds?: number) {
   let roster = initial.map((entry) => ({ ...entry, scopeIds: ["team"] }));
+  let scopes = new Set(["team"]);
   const waits: Array<number> = [];
   let waited: Waited = "timed_out";
-  let clock = 0;
-  const outcomes: Array<"unknown" | "forbidden"> = [];
+  const outcomes: Array<"unknown" | "forbidden" | "unavailable"> = [];
   const sent: Array<Sent> = [];
   const inbox: Array<Incoming> = [];
-  const taken = new TakenIndex();
   const down = new Set<string>();
 
   const session: ToolSession = {
@@ -59,13 +58,11 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
       return waited;
     },
     handles: new Handles(),
-    taken,
-    unsure: new UnsureSends(() => clock),
     aliases: new MessageAliases(),
     client: {
       isClosed: () => false,
       recoverForTool: async () => undefined,
-      effectiveScopes: () => new Set(["team"]),
+      effectiveScopes: () => scopes,
       linkDown: (machineId: string) => down.has(machineId),
       discover: async () => ({
         v: 2,
@@ -79,7 +76,7 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
       sent.push({ to, scopeId, message });
       const tag = outcomes.shift() ?? "admitted";
 
-      if (tag === "forbidden") {
+      if (tag === "forbidden" || tag === "unavailable") {
         return { tag: "not_admitted", messageId: message.id, code: tag };
       }
 
@@ -88,11 +85,11 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
         : { tag, messageId: message.id, code: "unavailable" };
     },
     take: () => {
-      const messages = inbox.splice(0);
-
-      for (const delivery of messages) {
-        taken.record(delivery.message.id, { peer: delivery.from, scopeId: delivery.scopeId });
-      }
+      const messages = inbox.splice(0).map((delivery) => {
+        const { from, to, scopeId, message } = delivery;
+        const key = scopedMessageKey(from, to, scopeId, message.id);
+        return { ...delivery, key };
+      });
 
       return { messages };
     },
@@ -108,15 +105,15 @@ function fixture(initial: Array<{ peer: typeof beta; label: string }>, maxWaitSe
     inbox,
     waits,
     outcomes,
-    advance: (milliseconds: number) => {
-      clock += milliseconds;
-    },
     setLinkDown: (machineId: string, isDown: boolean) => {
       if (isDown) {
         down.add(machineId);
       } else {
         down.delete(machineId);
       }
+    },
+    setScopes: (next: Array<string>) => {
+      scopes = new Set(next);
     },
     setWaited: (next: Waited) => {
       waited = next;
@@ -136,6 +133,32 @@ async function listedFixture() {
 
 function textOf(result: ToolResult): string {
   return result.content[0]?.text ?? "";
+}
+
+async function takeFirst(fx: ReturnType<typeof fixture>) {
+  const {
+    details: { value },
+  } = await fx.call("peers_take");
+  if (!("messages" in value) || value.messages[0] === undefined) {
+    throw new Error("Expected a taken message");
+  }
+  return value.messages[0];
+}
+
+const question = {
+  from: beta,
+  to: self,
+  scopeId: "team",
+  message: { id: "e".repeat(32), kind: "request", content: "do it", format: "text" },
+} as const;
+
+function expectReplyRefusal(result: ToolResult) {
+  const note = "replyTo does not match a message you took; use the id shown by peers_take.";
+  expect(result).toMatchObject({
+    isError: true,
+    content: [{ text: note }],
+    details: { value: { tag: "error", code: "invalid_input", note } },
+  });
 }
 
 const handle = sessionHandle("beta", "them");
@@ -239,6 +262,20 @@ describe("peers_send", () => {
     await fx.call("peers_send", { to: handle, kind: "update", content: "again" });
     expect(fx.sent[1]?.to).toStrictEqual(restarted);
   });
+  test("reports an unavailable scope bound to a listed handle", async () => {
+    const fx = await refusedFixture();
+    fx.setScopes(["other"]);
+    fx.outcomes.push("unavailable");
+    const result = await fx.send({ to: handle, kind: "update" });
+    const { value } = result.details;
+    assert.ok("outcome" in value);
+    expect(result.isError).toBe(true);
+    expect(value.outcome).toMatchObject({ tag: "not_admitted", code: "unavailable" });
+    expect(textOf(result)).toBe(
+      `Not delivered. Peers is not connected, or that scope is not available to this session. Ask the user to run \`/peers status\`.\nid ${value.id}`,
+    );
+    expect(textOf(result)).toMatch(/\nid m-[0-9a-f]{4}$/u);
+  });
   test("an unknown handle is an error that points at peers_list", async () => {
     const result = await fixture([]).call("peers_send", {
       to: "s-ffff",
@@ -251,18 +288,28 @@ describe("peers_send", () => {
       content: [{ text: "Unknown handle; call peers_list." }],
     });
   });
-  test.each([
-    [{ kind: "reply" }, "A reply needs replyTo"],
-    [{ kind: "request", status: "completed" }, "A request cannot carry a status"],
-  ])("wire rules are checked before sending: %j", async (extra, note) => {
-    const fx = fixture([{ peer: beta, label: "Pi" }]);
-    await fx.call("peers_list");
-    const result = await fx.call("peers_send", { to: handle, content: "x", ...extra });
+  test("a reply without replyTo points to the id shown by peers_take", async () => {
+    const fx = await listedFixture();
+    const result = await fx.call("peers_send", { to: handle, content: "x", kind: "reply" });
     expect(result.isError).toBe(true);
-    expect(result.content[0]?.text).toContain(note);
+    expect(textOf(result)).toBe(
+      "A reply needs replyTo: the id shown by peers_take for the message you are answering.",
+    );
     expect(fx.sent).toHaveLength(0);
   });
-  test("limits dropped from the schema are still enforced in code", async () => {
+  test("a request cannot carry a status", async () => {
+    const fx = await listedFixture();
+    const result = await fx.call("peers_send", {
+      to: handle,
+      content: "x",
+      kind: "request",
+      status: "completed",
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("A request cannot carry a status");
+    expect(fx.sent).toHaveLength(0);
+  });
+  test("the content size limit is enforced in code", async () => {
     const fx = await listedFixture();
 
     const large = await fx.call("peers_send", {
@@ -276,44 +323,64 @@ describe("peers_send", () => {
       details: { value: { code: "delivery_too_large" } },
     });
 
-    const scoped = await fx.call("peers_send", {
+    expect(fx.sent).toHaveLength(0);
+  });
+  test.each([
+    ["scope", "team"],
+    ["retryOf", "m-1234"],
+  ])("a %s argument is refused by the send schema", async (name, value) => {
+    const fx = await listedFixture();
+    const result = await fx.call("peers_send", {
       to: handle,
       kind: "update",
       content: "x",
-      scope: "bad scope",
+      [name]: value,
     });
 
-    expect(scoped).toMatchObject({ isError: true, details: { value: { code: "invalid_input" } } });
+    expect(result).toMatchObject({
+      isError: true,
+      details: {
+        value: {
+          tag: "error",
+          code: "invalid_input",
+          note: "The arguments were rejected before anything was sent. Check them.",
+        },
+      },
+    });
     expect(fx.sent).toHaveLength(0);
   });
-  test("replyTo resolves sender and scope from taken messages; unknown ids are refused", async () => {
-    const fx = fixture([{ peer: beta, label: "Pi" }]);
-    await fx.call("peers_list");
-
-    const unknown = await fx.call("peers_send", {
+  test.each([
+    { label: "an unknown raw ID", replyTo: "d".repeat(32) },
+    { label: "an unknown string", replyTo: "m-not-shown" },
+    { label: "a taken message's raw ID", replyTo: question.message.id },
+  ])("replyTo refuses $label without sending", async ({ label: _label, ...reference }) => {
+    const fx = await listedFixture();
+    fx.inbox.push(question);
+    await takeFirst(fx);
+    const result = await fx.call("peers_send", {
       to: handle,
       kind: "reply",
       content: "x",
-      replyTo: "d".repeat(32),
+      ...reference,
     });
+    expectReplyRefusal(result);
+    expect(fx.sent).toHaveLength(0);
+  });
 
-    expect(unknown.content[0]?.text).toBe(
-      "replyTo does not match a message you took; check its id.",
-    );
-    fx.inbox.push({
-      from: beta,
-      to: self,
-      scopeId: "team",
-      message: { id: "e".repeat(32), kind: "request", content: "do it", format: "text" },
-    });
-    await fx.call("peers_take");
+  test("replyTo uses the taken alias and refuses a restarted sender", async () => {
+    const fx = await listedFixture();
+    fx.inbox.push(question);
+    const original = await takeFirst(fx);
     await fx.call("peers_send", {
       to: handle,
       kind: "reply",
       content: "done",
-      replyTo: "e".repeat(32),
+      replyTo: original.id,
     });
-    expect(fx.sent[0]?.message.replyTo).toStrictEqual({ sender: beta, messageId: "e".repeat(32) });
+    const [sent] = fx.sent;
+    expect(sent?.to).toStrictEqual(beta);
+    expect(sent?.scopeId).toBe(question.scopeId);
+    expect(sent?.message.replyTo).toStrictEqual({ sender: beta, messageId: question.message.id });
     fx.setRoster([{ peer: restarted, label: "Pi" }]);
     await fx.call("peers_list");
 
@@ -321,36 +388,101 @@ describe("peers_send", () => {
       to: handle,
       kind: "reply",
       content: "late",
-      replyTo: "e".repeat(32),
+      replyTo: original.id,
     });
 
     expect(stale.isError).toBe(true);
-    expect(stale.content[0]?.text).toContain("has restarted");
+    expect(stale.content[0]?.text).toBe(
+      "The session that sent that message has restarted, so a reply cannot reach it. Send it a new update instead.",
+    );
     expect(fx.sent).toHaveLength(1);
+  });
+
+  test("an unknown send still shows its alias", async () => {
+    const fx = await listedFixture();
+    fx.outcomes.push("unknown");
+    const result = await fx.call("peers_send", { to: handle, kind: "update", content: "hello" });
+    const { value } = result.details;
+    assert.ok("outcome" in value);
+    expect(value.outcome.tag).toBe("unknown");
+    expect(value.id).toMatch(/^m-[0-9a-f]{4}$/u);
+    expect(textOf(result)).toBe(`${value.note}\nid ${value.id}`);
+    expect(fx.sent).toHaveLength(1);
+  });
+
+  test("replyTo refuses an alias shown for a sent message", async () => {
+    const fx = await listedFixture();
+    const {
+      details: { value },
+    } = await fx.call("peers_send", {
+      to: handle,
+      kind: "request",
+      content: "sent request",
+    });
+    assert.ok("outcome" in value);
+    fx.inbox.push({ ...question, message: { ...question.message, id: value.messageId } });
+    const taken = await takeFirst(fx);
+    expect(taken.id).not.toBe(value.id);
+    const result = await fx.call("peers_send", {
+      to: handle,
+      kind: "reply",
+      content: "x",
+      replyTo: value.id,
+    });
+    expectReplyRefusal(result);
+    expect(fx.sent).toHaveLength(1);
+  });
+
+  test("replyTo refuses the reply to alias displayed on a taken message", async () => {
+    const fx = await listedFixture();
+    fx.inbox.push(question);
+    const taken = await takeFirst(fx);
+    fx.inbox.push({
+      ...question,
+      message: {
+        ...question.message,
+        id: "f".repeat(32),
+        kind: "reply",
+        replyTo: { sender: self, messageId: question.message.id },
+      },
+    });
+    const { replyTo } = await takeFirst(fx);
+    expect(replyTo).toMatch(/^m-/u);
+    expect(replyTo).not.toBe(taken.id);
+    const result = await fx.call("peers_send", {
+      to: handle,
+      kind: "reply",
+      content: "x",
+      replyTo,
+    });
+    expectReplyRefusal(result);
+    expect(fx.sent).toHaveLength(0);
   });
 });
 
+async function refusedFixture() {
+  const fx = fixture([
+    { peer: beta, label: "Pi" },
+    { peer: neighbour, label: "Next" },
+  ]);
+
+  await fx.call("peers_list");
+  fx.inbox.push(question);
+  const { id } = await takeFirst(fx);
+
+  return {
+    ...fx,
+    send: async ({ quotes, ...args }: ToolArguments & { quotes?: boolean }) => {
+      const params = { content: "x", ...args };
+      if (quotes === true) {
+        Object.assign(params, { replyTo: id });
+      }
+      return fx.call("peers_send", params);
+    },
+  };
+}
+
 describe("a forbidden peers_send says which rule refused it", () => {
-  const question = {
-    from: beta,
-    to: self,
-    scopeId: "team",
-    message: { id: "e".repeat(32), kind: "request", content: "do it", format: "text" },
-  } as const;
-
-  async function refusedFixture() {
-    const fx = fixture([
-      { peer: beta, label: "Pi" },
-      { peer: neighbour, label: "Next" },
-    ]);
-
-    await fx.call("peers_list");
-    fx.inbox.push(question);
-    await fx.call("peers_take");
-
-    return fx;
-  }
-
   test.each([
     [
       "a new message to another machine",
@@ -359,17 +491,17 @@ describe("a forbidden peers_send says which rule refused it", () => {
     ],
     [
       "a request that quotes a message is still a new message",
-      { to: handle, kind: "request", replyTo: question.message.id },
+      { to: handle, kind: "request", quotes: true },
       /^Not delivered\. beta refused it: the tailnet policy does not grant this machine `push` on beta in scope team, so at most a reply /u,
     ],
     [
       "a reply to another machine",
-      { to: handle, kind: "reply", replyTo: question.message.id },
+      { to: handle, kind: "reply", quotes: true },
       /^Not delivered\. beta refused it: the tailnet policy does not grant this machine `push` on beta in scope team, and either does not grant `reply` or /u,
     ],
     [
       "an update that answers a message from another machine",
-      { to: handle, kind: "update", replyTo: question.message.id },
+      { to: handle, kind: "update", quotes: true },
       /^Not delivered\. beta refused it: the tailnet policy does not grant this machine `push` on beta in scope team, and either does not grant `reply` or /u,
     ],
     [
@@ -377,15 +509,10 @@ describe("a forbidden peers_send says which rule refused it", () => {
       { to: local, kind: "update" },
       /^Not delivered\. This machine's peers configuration does not grant `push` in scope team\. /u,
     ],
-    [
-      "a scope this session has not joined",
-      { to: handle, kind: "update", scope: "other" },
-      /^Not delivered\. Peers is not connected, or that scope is not available to this session\. /u,
-    ],
   ])("%s", async (_name, args, note) => {
     const fx = await refusedFixture();
     fx.outcomes.push("forbidden");
-    const result = await fx.call("peers_send", { content: "x", ...args });
+    const result = await fx.send(args);
     expect(result).toMatchObject({
       isError: true,
       details: { value: { outcome: { tag: "not_admitted", code: "forbidden" } } },
@@ -394,13 +521,13 @@ describe("a forbidden peers_send says which rule refused it", () => {
     expect(textOf(result)).toMatch(/\nid m-[0-9a-f]{4}$/u);
     expect(textOf(result)).not.toContain("The peers configuration does not allow this");
   });
-  test("a retry that is refused says so too", async () => {
+  test("a refused request names the grant after a different send ended unknown", async () => {
     const fx = await refusedFixture();
-    const args = { to: handle, kind: "request", content: "x" };
+    const args = { to: handle, kind: "request" };
     fx.outcomes.push("unknown", "forbidden");
-    await fx.call("peers_send", args);
-    const retried = await fx.call("peers_send", { ...args, retryOf: fx.sent[0]?.message.id });
-    expect(textOf(retried)).toMatch(
+    await fx.call("peers_send", { ...args, content: "x" });
+    const refused = await fx.call("peers_send", { ...args, content: "another request" });
+    expect(textOf(refused)).toMatch(
       /^Not delivered\. beta refused it: .* `push` on beta in scope team/u,
     );
   });
@@ -485,51 +612,5 @@ describe("peers_take waitSeconds", () => {
     expect(textOf(result)).toBe(
       `from ${handle} on machine beta (remote) · update · id m-1111\ndone`,
     );
-  });
-});
-
-describe("peers_send retryOf", () => {
-  const args = { to: handle, kind: "update", content: "hello" };
-  test("resends an unsure message with the same id and bytes to the same runtime", async () => {
-    const fx = await listedFixture();
-    fx.outcomes.push("unknown");
-    const first = await fx.call("peers_send", args);
-    expect(textOf(first)).toMatch(/retryOf/u);
-    const original = fx.sent[0];
-    const retried = await fx.call("peers_send", { ...args, retryOf: original?.message.id });
-    expect(retried.isError).toBeUndefined();
-    expect(fx.sent).toHaveLength(2);
-    expect(fx.sent[1]).toStrictEqual(original);
-    expect(textOf(first)).toMatch(/\nid m-[0-9a-f]{4}$/u);
-    const again = await fx.call("peers_send", { ...args, retryOf: original?.message.id });
-    expect(again.isError).toBe(true);
-    expect(fx.sent).toHaveLength(2);
-  });
-  test("an unsure retry can be retried again, and a changed message is refused", async () => {
-    const fx = await listedFixture();
-    fx.outcomes.push("unknown", "unknown");
-    await fx.call("peers_send", args);
-    const id = fx.sent[0]?.message.id;
-    await fx.call("peers_send", { ...args, retryOf: id });
-    const changed = await fx.call("peers_send", { ...args, content: "other", retryOf: id });
-    expect(changed.isError).toBe(true);
-    expect(textOf(changed)).toMatch(/unchanged/u);
-    await fx.call("peers_send", { ...args, retryOf: id });
-    expect(fx.sent).toHaveLength(3);
-  });
-  test("refuses ids that were delivered, never sent, or are past the window", async () => {
-    const fx = await listedFixture();
-    await fx.call("peers_send", args);
-    const delivered = await fx.call("peers_send", { ...args, retryOf: fx.sent[0]?.message.id });
-    expect(delivered.isError).toBe(true);
-    const unseen = await fx.call("peers_send", { ...args, retryOf: "f".repeat(32) });
-    expect(textOf(unseen)).toMatch(/Nothing was sent/u);
-    fx.outcomes.push("unknown");
-    await fx.call("peers_send", args);
-    fx.advance(defaults.receiptTtlMs);
-    const late = await fx.call("peers_send", { ...args, retryOf: fx.sent[1]?.message.id });
-    expect(late.isError).toBe(true);
-    expect(textOf(late)).toMatch(/Nothing was sent/u);
-    expect(fx.sent).toHaveLength(2);
   });
 });

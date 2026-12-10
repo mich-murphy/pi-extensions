@@ -23,7 +23,6 @@ const remote: SendTarget = {
   machine: "laptop",
   scopeId: "team",
   local: false,
-  joined: true,
   answer: false,
 };
 
@@ -31,7 +30,6 @@ const targets: ReadonlyArray<SendTarget> = [
   remote,
   { ...remote, answer: true },
   { ...remote, machine: "dev-01", local: true },
-  { ...remote, joined: false },
 ];
 
 const forbidden = { tag: "not_admitted", code: "forbidden" };
@@ -49,9 +47,17 @@ describe("send hints say what happened to the message", () => {
     "an unknown (%s) outcome says it may have arrived and not to resend",
     (code) => {
       const hint = sendHint({ tag: "unknown", code }, remote);
-      expect(hint).toMatch(/^It may have arrived\./u);
-      expect(hint).toMatch(/Do not send it/u);
-      expect(hint).toMatch(/retryOf/u);
+      expect(hint).toBe(
+        "It may have arrived. Do not send it again; ask the recipient whether it arrived.",
+      );
+    },
+  );
+  test.each([false, true])(
+    "an unavailable refusal gives the same status guidance (local: %s)",
+    (local) => {
+      expect(sendHint({ tag: "not_admitted", code: "unavailable" }, { ...remote, local })).toBe(
+        "Not delivered. Peers is not connected, or that scope is not available to this session. Ask the user to run `/peers status`.",
+      );
     },
   );
   test("only a missing route, a down link or a spent budget say sending again cannot duplicate the message", () => {
@@ -97,14 +103,6 @@ describe("a forbidden send says which rule refused it", () => {
     (answer) => {
       expect(sendHint(forbidden, { ...remote, machine: "dev-01", local: true, answer })).toBe(
         "Not delivered. This machine's peers configuration does not grant `push` in scope team. Do not retry; tell the user, who can turn it on under Permissions in `/peers setup`.",
-      );
-    },
-  );
-  test.each([false, true])(
-    "a scope this session has not joined is reported as unavailable (local: %s)",
-    (local) => {
-      expect(sendHint(forbidden, { ...remote, local, joined: false })).toBe(
-        "Not delivered. Peers is not connected, or that scope is not available to this session. Ask the user to run `/peers status`.",
       );
     },
   );

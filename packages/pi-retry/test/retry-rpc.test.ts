@@ -369,8 +369,13 @@ describe.skipIf(process.platform === "win32")(
         observation = await runPi("abort", runAbort);
       }, 10_000);
 
-      test.fails("RT08 leaves no armed retry, context omission or autonomous request after abort", () => {
-        expect(observation).toStrictEqual({ pending: "0", omissions: 0, requests: 1 });
+      test("RT08 leaves no armed retry or autonomous request after abort", () => {
+        const { pending, requests } = observation;
+        expect({ pending, requests }).toStrictEqual({ pending: "0", requests: 1 });
+      });
+
+      test("Pi's documented commit-on-abort behaviour preserves one failed-attempt context edit", () => {
+        expect(observation.omissions).toBe(1);
       });
     });
   },

@@ -161,22 +161,33 @@ const policyLabels = [
 async function checkPolicy(
   fixture: Fixture,
   input: WireDelivery,
-  expected: "admitted" | "no_route" | "forbidden",
+  expected: "admitted" | "no_route" | "forbidden" | "unavailable",
   enqueue: boolean,
 ) {
   const before = fixture.session.status();
   const pump = fixture.host.pumps;
   const sent = fixture.sends.length;
   const received = fixture.deliver(input);
-  assert.equal(received.tag === "admitted" ? received.tag : received.code, expected);
+  const expectedDelivery = expected === "unavailable" ? "forbidden" : expected;
+  assert.equal(received.tag === "admitted" ? received.tag : received.code, expectedDelivery);
   assert.equal(fixture.host.pumps - pump, Number(enqueue));
+  assert.equal(fixture.sends.length, sent);
   const after = fixture.session.status();
   assert.equal(after.inboxMessages - before.inboxMessages, Number(enqueue));
   assert.equal(after.receipts - before.receipts, Number(enqueue));
   assert.equal(after.inboxBytes - before.inboxBytes, enqueue ? wireCharge(input) : 0);
+  await checkOutboundPolicy(fixture, input, expected === "no_route" ? "admitted" : expected);
+}
+
+async function checkOutboundPolicy(
+  fixture: Fixture,
+  input: WireDelivery,
+  expected: "admitted" | "forbidden" | "unavailable",
+) {
+  const sent = fixture.sends.length;
   const outbound = await fixture.session.send(input.from, input.scopeId, input.message);
-  const allowed = expected !== "forbidden";
-  assert.equal(outbound.tag, allowed ? "admitted" : "not_admitted");
+  const allowed = expected === "admitted";
+  assert.equal(outbound.tag === "not_admitted" ? outbound.code : outbound.tag, expected);
   assert.equal(fixture.sends.length - sent, Number(allowed));
   if (allowed) {
     assert.deepStrictEqual(fixture.sends.at(-1)?.to, input.from);
@@ -220,9 +231,10 @@ async function assertPolicyTrace(
     await checkPolicy(fixture, retained, "admitted", true);
     fixture.disconnect();
     fixture.register([kept]);
-    await checkPolicy(fixture, retained, "forbidden", false);
+    await checkPolicy(fixture, retained, "unavailable", false);
     hit("duplicate after scope loss");
-    await checkPolicy(fixture, { ...wireDelivery(1), scopeId: removed }, "forbidden", false);
+    await checkPolicy(fixture, { ...wireDelivery(1), scopeId: removed }, "unavailable", false);
+    await checkOutboundPolicy(fixture, { ...retained, from: local }, "unavailable");
     hit("configured not effective");
     await checkPolicy(fixture, remote, "admitted", false);
   }, fixture);

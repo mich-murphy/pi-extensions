@@ -13,13 +13,7 @@ import { dirname, join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from "vitest";
-import {
-  errorText,
-  FEEDBACK_NOTE_TYPE,
-  FEEDBACK_TOOL,
-  registerFeedback,
-  REPORTS_PER_SESSION,
-} from "../feedback.ts";
+import { errorText, FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
 import type { FeedbackParams, FeedbackRegistration } from "../feedback.ts";
 import { groupId, reportFingerprint } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
@@ -48,11 +42,8 @@ describe("harness feedback extension", () => {
   let ledger: string;
   let pi: ReturnType<typeof fakePi>;
 
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "pi-feedback-ext-"));
-    ledger = ledgerPath(root);
-    pi = fakePi(PACKAGES);
-    registerFeedback(pi.pi, {
+  function register(target: ReturnType<typeof fakePi>) {
+    registerFeedback(target.pi, {
       ledger,
       packagesDir: PACKAGES,
       ownPackages: ["pi-claude", "pi-feedback", "pi-skills"],
@@ -61,6 +52,13 @@ describe("harness feedback extension", () => {
       piVersion: "1.6.0",
       clock: fakeClock(),
     });
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "pi-feedback-ext-"));
+    ledger = ledgerPath(root);
+    pi = fakePi(PACKAGES);
+    register(pi);
   });
 
   afterEach(() => {
@@ -173,14 +171,20 @@ describe("harness feedback extension", () => {
     await expect(ledgerEvents(ledger)).resolves.toHaveLength(2);
   });
 
-  test(`stops after ${REPORTS_PER_SESSION} reports in one session`, async () => {
-    for (let n = 0; n < REPORTS_PER_SESSION; n += 1) {
-      await pi.call({ ...params, summary: `report ${n}` });
-    }
+  test("ignores a repeat filed by another active registration in the same session", async () => {
+    const other = fakePi(PACKAGES, undefined, pi.sessionManager);
+    register(other);
+    await pi.call({ ...params, summary: "First registration report" });
+    await other.call({ ...params, summary: "Second registration report" });
 
-    const over = await pi.call({ ...params, summary: "one more" });
-    expect(over.details).toStrictEqual({ status: "limit" });
-    await expect(ledgerEvents(ledger)).resolves.toHaveLength(REPORTS_PER_SESSION);
+    await expect(pi.call(params)).resolves.toMatchObject({ details: { status: "recorded" } });
+    const repeat = await other.call(params);
+    expect(repeat.details).toStrictEqual({ status: "duplicate" });
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { type: "report", summary: "First registration report" },
+      { type: "report", summary: "Second registration report" },
+      { type: "report", summary: params.summary },
+    ]);
   });
 
   test("reports a ledger it cannot write as an error and lets the agent retry", async () => {

@@ -88,6 +88,7 @@ type BlockStats = {
 
 type RequestState = {
   readonly model: string;
+  readonly ttl: CacheTtl;
   readonly reasoning: string | undefined;
   readonly toolsFingerprint: string | undefined;
   readonly blocks: ReadonlyArray<BlockStats>;
@@ -97,6 +98,7 @@ type RequestState = {
 
 type MissContext = {
   readonly ttl: CacheTtl;
+  readonly ttlExpired: boolean;
   readonly prefixChange: PrefixChange;
   readonly msSincePreviousRequest: number | undefined;
   readonly lookbackExceeded: boolean;
@@ -104,7 +106,7 @@ type MissContext = {
   readonly model: string;
 };
 
-const TTL_MS: Readonly<Record<CacheTtl, number>> = { none: 0, "5m": 300_000, "1h": 3_600_000 };
+const TTL_MS: Readonly<Partial<Record<CacheTtl, number>>> = { "5m": 300_000, "1h": 3_600_000 };
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
@@ -170,6 +172,12 @@ function reachesPreviousWrite(previous: RequestState, current: RequestState, com
     );
 }
 
+function isTtlExpired(ttl: CacheTtl, elapsed: number | undefined): boolean {
+  const lifetime = TTL_MS[ttl];
+
+  return elapsed !== undefined && lifetime !== undefined && elapsed > lifetime;
+}
+
 function likelyMissCause(
   context: MissContext,
   usage: TokenUsage,
@@ -194,7 +202,7 @@ function likelyMissCause(
     return "first";
   }
 
-  if ((context.msSincePreviousRequest ?? 0) > TTL_MS[context.ttl]) {
+  if (context.ttlExpired) {
     return "ttl-expired";
   }
 
@@ -330,6 +338,7 @@ function trackWith(
 
     const current: RequestState = {
       model,
+      ttl,
       reasoning: settings.reasoning,
       toolsFingerprint:
         request.toolDescription === undefined
@@ -367,6 +376,7 @@ function trackWith(
     const context: MissContext = {
       model,
       ...comparison,
+      ttlExpired: isTtlExpired(previous?.ttl ?? "none", msSincePreviousRequest),
       lookbackExceeded:
         previous !== undefined &&
         previous.breakpoints.length > 0 &&
