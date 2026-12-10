@@ -25,7 +25,7 @@ const READ_TOTAL_CHARS = 9000;
 const MAX_NEIGHBOURS = 10;
 const DEFAULT_AFTER = 2;
 
-type Source =
+export type HistorySource =
   | "user"
   | "assistant"
   | "tool_call"
@@ -34,8 +34,52 @@ type Source =
   | "custom"
   | "summary";
 
+export type SearchHit = {
+  readonly id: string;
+  readonly source: HistorySource;
+  readonly tool?: string;
+  readonly isError?: boolean;
+  readonly timestamp: string;
+  readonly beforeCompaction: boolean;
+  readonly score: number;
+  readonly excerpt: string;
+};
+
+export type SearchData = {
+  readonly total: number;
+  readonly hits: Array<SearchHit>;
+  readonly error?: string;
+};
+
+export type SearchOutput = {
+  readonly text: string;
+  readonly data: SearchData;
+};
+
+export type ReadPart = {
+  readonly id: string;
+  readonly source: HistorySource;
+  readonly tool?: string;
+  readonly isError?: boolean;
+  readonly timestamp: string;
+  readonly beforeCompaction: boolean;
+  readonly text: string;
+  readonly truncated: boolean;
+};
+
+export type ReadData = {
+  readonly found: boolean;
+  readonly parts: Array<ReadPart>;
+  readonly truncated: boolean;
+};
+
+export type ReadOutput = {
+  readonly text: string;
+  readonly data: ReadData;
+};
+
 type PartFields = {
-  readonly source: Source;
+  readonly source: HistorySource;
   readonly text: string;
   readonly tool: string | undefined;
   readonly callId: string | undefined;
@@ -128,7 +172,7 @@ function fold(text: string): string {
   return lower.length === text.length ? lower : foldRuns(text);
 }
 
-function plain(source: Source, text: string): PartFields {
+function plain(source: HistorySource, text: string): PartFields {
   return { source, text, tool: undefined, callId: undefined, isError: false };
 }
 
@@ -698,21 +742,61 @@ function linkFor(index: HistoryIndex, part: Part): string {
   return "";
 }
 
+type PartMeta = {
+  id: string;
+  source: HistorySource;
+  tool?: string;
+  isError?: boolean;
+  timestamp: string;
+  beforeCompaction: boolean;
+};
+
+function partMeta(part: Part, kept: number): PartMeta {
+  const meta: PartMeta = {
+    id: part.id,
+    source: part.source,
+    timestamp: part.time,
+    beforeCompaction: part.entry < kept,
+  };
+
+  if (part.tool !== undefined) {
+    meta.tool = part.tool;
+  }
+
+  if (part.isError) {
+    meta.isError = true;
+  }
+
+  return meta;
+}
+
+function hitData(part: Part, kept: number, score: number, text: string): SearchHit {
+  return {
+    ...partMeta(part, kept),
+    score,
+    excerpt: text,
+  };
+}
+
 function renderHits(
   index: HistoryIndex,
   query: Query,
   ranked: ReadonlyArray<Scored>,
   limit: number,
-): Array<string> {
+) {
   const kept = keptFrom(index);
-  const hits: Array<string> = [];
+  const rendered: Array<string> = [];
+  const hits: Array<SearchHit> = [];
   const seen = new Set<string>();
   let used = 0;
 
-  for (const { part } of ranked) {
-    const budget = Math.min(EXCERPT_BUDGETS[hits.length] ?? LATER_EXCERPT, OUTPUT_BUDGET - used);
+  for (const { part, score } of ranked) {
+    const budget = Math.min(
+      EXCERPT_BUDGETS[rendered.length] ?? LATER_EXCERPT,
+      OUTPUT_BUDGET - used,
+    );
 
-    if (hits.length >= limit || budget < MIN_EXCERPT) {
+    if (rendered.length >= limit || budget < MIN_EXCERPT) {
       break;
     }
 
@@ -721,12 +805,13 @@ function renderHits(
     if (!seen.has(text)) {
       seen.add(text);
       const hit = `${header(part, kept)}\n  ${text}${linkFor(index, part)}`;
-      hits.push(hit);
+      rendered.push(hit);
+      hits.push(hitData(part, kept, score, text));
       used += hit.length;
     }
   }
 
-  return hits;
+  return { rendered, hits };
 }
 
 function queryOrError(query: string): Query | string {
@@ -737,18 +822,18 @@ function queryOrError(query: string): Query | string {
   }
 }
 
-export function searchHistory(
+export function searchHistoryOutput(
   branch: ReadonlyArray<SessionEntry>,
   params: { readonly query: string; readonly limit?: number | undefined },
-): string {
+): SearchOutput {
   const query = queryOrError(params.query);
 
   if (typeof query === "string") {
-    return query;
+    return { text: query, data: { total: 0, hits: [], error: query } };
   }
 
   if (query.kind === "text" && query.terms.length === 0 && query.phrases.length === 0) {
-    return "Empty query.";
+    return { text: "Empty query.", data: { total: 0, hits: [], error: "Empty query." } };
   }
 
   const index = indexFor(branch);
@@ -758,13 +843,26 @@ export function searchHistory(
       : textRanking(index, query.terms, query.phrases);
 
   if (ranked.length === 0) {
-    return `No matches for ${JSON.stringify(params.query)}. Try other keywords or an exact string.`;
+    return {
+      text: `No matches for ${JSON.stringify(params.query)}. Try other keywords or an exact string.`,
+      data: { total: 0, hits: [] },
+    };
   }
 
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(params.limit ?? DEFAULT_LIMIT)));
-  const hits = renderHits(index, query, ranked, limit);
+  const { rendered, hits } = renderHits(index, query, ranked, limit);
 
-  return `${ranked.length} matching parts; top ${hits.length} by relevance:\n\n${hits.join("\n\n")}`;
+  return {
+    text: `${ranked.length} matching parts; top ${rendered.length} by relevance:\n\n${rendered.join("\n\n")}`,
+    data: { total: ranked.length, hits },
+  };
+}
+
+export function searchHistory(
+  branch: ReadonlyArray<SessionEntry>,
+  params: { readonly query: string; readonly limit?: number | undefined },
+): string {
+  return searchHistoryOutput(branch, params).text;
 }
 
 function neighbours(value: number | undefined, fallback: number): number {
@@ -775,6 +873,56 @@ function neighbours(value: number | undefined, fallback: number): number {
     : fallback;
 }
 
+export function readHistoryOutput(
+  branch: ReadonlyArray<SessionEntry>,
+  params: {
+    readonly id: string;
+    readonly before?: number | undefined;
+    readonly after?: number | undefined;
+  },
+): ReadOutput {
+  const index = indexFor(branch);
+  const at = index.positions.get(params.id);
+
+  if (at === undefined) {
+    return {
+      text: `No entry with id ${params.id} on this branch.`,
+      data: { found: false, parts: [], truncated: false },
+    };
+  }
+
+  const from = Math.max(0, at - neighbours(params.before, 0));
+  const to = Math.min(index.entries.length - 1, at + neighbours(params.after, DEFAULT_AFTER));
+  const kept = keptFrom(index);
+  const slice = index.parts.slice(
+    index.partStart[from] ?? index.parts.length,
+    index.partStart[to + 1] ?? index.parts.length,
+  );
+  const parts: Array<ReadPart> = [];
+  const rendered: Array<string> = [];
+
+  for (const part of slice) {
+    const cut = part.text.length > READ_PART_CHARS;
+    const body = cut ? part.text.slice(0, READ_PART_CHARS) : part.text;
+    parts.push({
+      ...partMeta(part, kept),
+      text: body,
+      truncated: cut,
+    });
+    rendered.push(
+      `${header(part, kept)}\n${cut ? `${body} …[${part.text.length - READ_PART_CHARS} chars cut]` : body}`,
+    );
+  }
+
+  const joined = rendered.join("\n\n");
+  const truncated = joined.length > READ_TOTAL_CHARS;
+  const text = truncated
+    ? `${joined.slice(0, READ_TOTAL_CHARS)}\n…[truncated at ${READ_TOTAL_CHARS} characters]`
+    : joined;
+
+  return { text, data: { found: true, parts, truncated } };
+}
+
 export function readHistory(
   branch: ReadonlyArray<SessionEntry>,
   params: {
@@ -783,28 +931,5 @@ export function readHistory(
     readonly after?: number | undefined;
   },
 ): string {
-  const index = indexFor(branch);
-  const at = index.positions.get(params.id);
-
-  if (at === undefined) {
-    return `No entry with id ${params.id} on this branch.`;
-  }
-
-  const from = Math.max(0, at - neighbours(params.before, 0));
-  const to = Math.min(index.entries.length - 1, at + neighbours(params.after, DEFAULT_AFTER));
-  const kept = keptFrom(index);
-  const text = index.parts
-    .slice(
-      index.partStart[from] ?? index.parts.length,
-      index.partStart[to + 1] ?? index.parts.length,
-    )
-    .map(
-      (part) =>
-        `${header(part, kept)}\n${part.text.length > READ_PART_CHARS ? `${part.text.slice(0, READ_PART_CHARS)} …[${part.text.length - READ_PART_CHARS} chars cut]` : part.text}`,
-    )
-    .join("\n\n");
-
-  return text.length > READ_TOTAL_CHARS
-    ? `${text.slice(0, READ_TOTAL_CHARS)}\n…[truncated at ${READ_TOTAL_CHARS} characters]`
-    : text;
+  return readHistoryOutput(branch, params).text;
 }
