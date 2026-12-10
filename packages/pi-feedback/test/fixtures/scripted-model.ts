@@ -4,6 +4,7 @@ import { createAssistantMessageEventStream, getCurrentTools } from "@earendil-wo
 import type { AssistantMessage, ToolCall, TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
+import { Type } from "typebox";
 
 const API = "feedback-scripted";
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -45,6 +46,20 @@ function recordSnapshot(context: TranscriptContext): void {
 }
 
 export default function scriptedModel(pi: ExtensionAPI): void {
+  if (env.PI_FEEDBACK_FAILING_TOOL === "1") {
+    pi.registerTool({
+      name: "feedback_fixture_fail",
+      label: "Feedback fixture fail",
+      description: "Synthetic failing tool for nested attribution tests.",
+      parameters: Type.Object({}),
+      execute: async () => ({
+        content: [{ type: "text", text: "Synthetic extension failure" }],
+        details: {},
+        isError: true,
+      }),
+    });
+  }
+
   pi.registerProvider("feedback-e2e", {
     name: "Offline scripted model",
     baseUrl: "scripted://offline",
