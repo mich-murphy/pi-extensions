@@ -32,6 +32,7 @@ export function toolSession(client: Partial<ToolSession["client"]> = {}): ToolSe
       recoverForTool: async () => undefined,
       effectiveScopes: () => new Set(["team"]),
       linkDown: () => false,
+      status: () => ({ connected: true }),
       discover: async () => ({
         v: 2,
         op: "result",

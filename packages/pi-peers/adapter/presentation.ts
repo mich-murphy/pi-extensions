@@ -13,8 +13,27 @@ import type { LinkState } from "./links.js";
 const UNCERTAIN =
   "UNKNOWN — Delivery uncertain; may already be in peer inbox. Do not resend as new.";
 
+const PREVIEW_WIDTH = 84;
 const isString = Schema.is(Schema.String);
 const isText = Schema.is(Schema.Union([Schema.String, Schema.Number]));
+
+type PresentationTheme = Pick<Theme, "fg"> & Partial<Pick<Theme, "bold">>;
+type LabelLookup = (handle: string) => string | undefined;
+
+type DeliveryStatus = {
+  readonly text: string;
+  readonly tone: "warning" | "muted" | "toolOutput";
+  readonly critical: boolean;
+};
+
+type RenderedResult = {
+  readonly lines: Array<string>;
+  readonly primary: string;
+};
+
+function bold(theme: PresentationTheme, value: string): string {
+  return theme.bold === undefined ? value : theme.bold(value);
+}
 
 function isArray(value: Schema.Json | undefined): value is Schema.JsonArray {
   return Array.isArray(value);
@@ -32,111 +51,371 @@ function text(value: Schema.Json | undefined, fallback = "…"): string {
   return isText(value) ? String(value) : fallback;
 }
 
-function preview(value: Schema.Json | undefined, fallback = "…"): string {
-  return truncateToWidth(visibleText(text(value, fallback)).replaceAll(/\s+/gu, " "), 96);
+function preview(value: Schema.Json | undefined, fallback = "…", width = 96): string {
+  return truncateToWidth(visibleText(text(value, fallback)).replaceAll(/\s+/gu, " "), width);
 }
 
-function listing(
-  values: ReadonlyArray<Schema.Json>,
-  render: (value: Schema.Json) => string,
-): Array<string> {
-  return [
-    ...values.slice(0, 3).map((value) => render(value)),
-    ...(values.length > 3 ? [`… ${values.length - 3} more (expand)`] : []),
-  ];
+function cleanTag(label: Schema.Json | undefined): string {
+  return isString(label) ? preview(label, "", 48).trim() : "";
 }
 
-function delivery(value: Schema.Json | undefined): string {
+function peerIdentity(
+  handle: Schema.Json | undefined,
+  label: Schema.Json | undefined,
+  theme: PresentationTheme,
+): string {
+  const shown = preview(handle);
+  const tag = cleanTag(label);
+
+  return tag.length > 0
+    ? `${theme.fg("accent", tag)} ${theme.fg("dim", `(${shown})`)}`
+    : theme.fg("accent", shown);
+}
+
+function bodyLines(value: Schema.Json | undefined): Array<string> {
+  return isText(value) ? visibleText(String(value)).replaceAll("\t", "  ").split("\n") : [];
+}
+
+function firstBodyLine(lines: ReadonlyArray<string>): string {
+  const first = lines.map((line) => line.trim()).find((line) => line.length > 0);
+
+  return truncateToWidth(first ?? "…", PREVIEW_WIDTH);
+}
+
+function hasHiddenBody(lines: ReadonlyArray<string>): boolean {
+  if (lines.length > 1) {
+    return true;
+  }
+
+  return lines[0] !== undefined && visibleWidth(lines[0].trim()) > PREVIEW_WIDTH;
+}
+
+function deliveryStatus(value: Schema.Json | undefined): DeliveryStatus {
   const outcome = fields(value);
 
   if (outcome.tag === "unknown") {
-    return UNCERTAIN;
+    return { text: UNCERTAIN, tone: "warning", critical: true };
   }
 
   if (outcome.tag === "admitted") {
-    return "Added to peer inbox";
+    return { text: "Added to peer inbox", tone: "muted", critical: false };
   }
 
   if (outcome.tag === "not_admitted") {
-    return `Not added to peer inbox · ${preview(outcome.code)}`;
+    return {
+      text: `Not added to peer inbox · ${preview(outcome.code)}`,
+      tone: "warning",
+      critical: false,
+    };
   }
 
-  return `Outcome unavailable · ${preview(outcome.code ?? outcome.tag)}`;
+  return {
+    text: `Outcome unavailable · ${preview(outcome.code ?? outcome.tag)}`,
+    tone: "toolOutput",
+    critical: false,
+  };
 }
 
-function callSummary(name: string, args: Schema.JsonObject): string {
+function takeCallDetail(args: Schema.JsonObject): string {
+  const limit = preview(args.limit, "4");
+  const wait = args.waitSeconds;
+
+  if ((typeof wait === "number" && wait > 0) || (isString(wait) && Number(wait) > 0)) {
+    return `waiting up to ${preview(wait)}s · limit ${limit}`;
+  }
+
+  return `up to ${limit} messages`;
+}
+
+function renderCallLine(
+  name: string,
+  args: Schema.JsonObject,
+  theme: PresentationTheme,
+  labelForHandle?: LabelLookup,
+): string {
+  const title = theme.fg("toolTitle", bold(theme, preview(name)));
+
   switch (name) {
     case "peers_send": {
-      return `→ ${preview(args.to)} · ${preview(args.kind)} · ${preview(args.content)}`;
+      const targetLabel = isString(args.to) ? labelForHandle?.(args.to) : undefined;
+      const kind =
+        args.kind === undefined ? "" : ` ${theme.fg("muted", `· ${preview(args.kind)}`)}`;
+
+      return `${title} ${theme.fg("muted", "→")} ${peerIdentity(args.to, targetLabel, theme)}${kind}`;
     }
 
     case "peers_take": {
-      return `← inbox · up to ${preview(args.limit, "4")} messages`;
+      return `${title} ${theme.fg("muted", takeCallDetail(args))}`;
+    }
+
+    case "peers_list": {
+      const scope =
+        args.scope === undefined ? "" : ` ${theme.fg("muted", `scope ${preview(args.scope)}`)}`;
+
+      return `${title}${scope}`;
     }
 
     default: {
-      return `List peers${args.scope === undefined ? "" : ` · scope ${preview(args.scope)}`}`;
+      return title;
     }
   }
 }
 
-function resultSummary(name: string, raw: Schema.Json | undefined): Array<string> {
-  const result = fields(raw);
+function sendMetadata(result: Schema.JsonObject, args: Schema.JsonObject): string {
+  const parts = [
+    ...(result.to === undefined ? [] : [`to ${preview(result.to)}`]),
+    ...(result.id === undefined ? [] : [`id ${preview(result.id)}`]),
+    ...(args.kind === undefined ? [] : [preview(args.kind)]),
+  ];
 
-  if (result.tag === "error") {
+  return parts.join(" · ");
+}
+
+function replayedRecipient(
+  result: Schema.JsonObject,
+  theme: PresentationTheme,
+  labelForHandle?: LabelLookup,
+): string {
+  const liveLabel = isString(result.to) ? labelForHandle?.(result.to) : undefined;
+
+  if (liveLabel !== undefined || cleanTag(result.toLabel).length === 0) {
+    return "";
+  }
+
+  return ` · ${peerIdentity(result.to, result.toLabel, theme)}`;
+}
+
+function renderSendResult(
+  result: Schema.JsonObject,
+  args: Schema.JsonObject,
+  expanded: boolean,
+  theme: PresentationTheme,
+  context: RenderContext,
+  labelForHandle?: LabelLookup,
+): RenderedResult {
+  const status = deliveryStatus(result.outcome);
+  const recipient = replayedRecipient(result, theme, labelForHandle);
+  const statusLine = `${theme.fg(status.tone, status.text)}${recipient}`;
+  const content = isString(args.content) && args.content.length > 0 ? bodyLines(args.content) : [];
+
+  if (expanded) {
+    const meta = sendMetadata(result, args);
+
+    return {
+      lines: [
+        ...content.map((line) => theme.fg("toolOutput", line)),
+        ...(content.length > 0 ? [""] : []),
+        statusLine,
+        ...(meta.length > 0 ? [theme.fg("dim", meta)] : []),
+      ],
+      primary: status.text,
+    };
+  }
+
+  const hint = hasHiddenBody(content)
+    ? ` ${theme.fg("dim", `(${context.keyHint("app.tools.expand", "to expand")})`)}`
+    : "";
+
+  const lines =
+    content.length > 0
+      ? [theme.fg("toolOutput", firstBodyLine(content)), `${statusLine}${hint}`]
+      : [statusLine];
+
+  return {
+    lines,
+    primary: status.critical ? lines.join("\n") : status.text,
+  };
+}
+
+function takeMetadata(taken: Schema.JsonObject): string {
+  const sender = fields(taken.sender);
+
+  return [
+    ...(taken.from === undefined ? [] : [`from ${preview(taken.from)}`]),
+    ...(sender.machineId === undefined ? [] : [`machine ${preview(sender.machineId)}`]),
+    ...(taken.scopeId === undefined ? [] : [`scope ${preview(taken.scopeId)}`]),
+    ...(taken.id === undefined ? [] : [`id ${preview(taken.id)}`]),
+    ...(taken.replyTo === undefined ? [] : [`reply to ${preview(taken.replyTo)}`]),
+  ].join(" · ");
+}
+
+function takeHiddenHint(
+  lines: ReadonlyArray<string>,
+  theme: PresentationTheme,
+  context: RenderContext,
+): string {
+  const extra = lines.length - 1;
+
+  if (extra > 0) {
+    const noun = extra === 1 ? "line" : "lines";
+
+    return `  ${theme.fg("muted", `... (${extra} more ${noun},`)} ${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+  }
+
+  return `  ${theme.fg("dim", context.keyHint("app.tools.expand", "to expand"))}`;
+}
+
+function renderTakenMessage(
+  entry: Schema.Json,
+  expanded: boolean,
+  theme: PresentationTheme,
+  context: RenderContext,
+): Array<string> {
+  const taken = fields(entry);
+  const kindParts = [
+    preview(taken.kind),
+    ...(taken.status === undefined ? [] : [preview(taken.status)]),
+  ].join(" · ");
+  const header = `${theme.fg("muted", "←")} ${peerIdentity(taken.from, taken.fromLabel, theme)} ${theme.fg("muted", `· ${kindParts}`)}`;
+  const content = bodyLines(taken.content);
+
+  if (expanded) {
+    const meta = takeMetadata(taken);
+
     return [
-      `Failed · ${preview(result.code)}${result.resource === undefined ? "" : ` · ${preview(result.resource)}`}`,
+      header,
+      ...(content.length > 0
+        ? content.map((line) => `  ${theme.fg("toolOutput", line)}`)
+        : [`  ${theme.fg("toolOutput", "…")}`]),
+      ...(meta.length > 0 ? [`  ${theme.fg("dim", meta)}`] : []),
     ];
   }
 
+  return [
+    header,
+    `  ${theme.fg("toolOutput", firstBodyLine(content))}`,
+    ...(hasHiddenBody(content) ? [takeHiddenHint(content, theme, context)] : []),
+  ];
+}
+
+function renderTakeResult(
+  value: Schema.JsonObject,
+  expanded: boolean,
+  theme: PresentationTheme,
+  context: RenderContext,
+): RenderedResult {
+  if (!Array.isArray(value.messages)) {
+    return { lines: [theme.fg("toolOutput", "Inbox result unavailable")], primary: "" };
+  }
+
+  const messages = items(value.messages);
+  const count = `${messages.length} ${messages.length === 1 ? "message" : "messages"}`;
+  const visible = expanded ? messages : messages.slice(0, 3);
+  const extra = messages.length - visible.length;
+
+  const overflow =
+    extra > 0
+      ? [
+          `  ${theme.fg("muted", `... (${extra} more ${extra === 1 ? "message" : "messages"},`)} ${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+        ]
+      : [];
+
+  return {
+    lines: [
+      theme.fg("muted", count),
+      ...visible.flatMap((entry) => renderTakenMessage(entry, expanded, theme, context)),
+      ...overflow,
+    ],
+    primary: count,
+  };
+}
+
+function renderListedPeer(entry: Schema.Json, theme: PresentationTheme): string {
+  const listed = fields(entry);
+  const tag = cleanTag(listed.label);
+  const primary = theme.fg("accent", tag.length > 0 ? tag : preview(listed.handle));
+  const marks = [
+    ...(listed.self === true ? [theme.fg("success", "(you)")] : []),
+    ...(listed.restarted === true ? [theme.fg("warning", "(restarted)")] : []),
+    ...(listed.linkDown === true ? [theme.fg("warning", "(link down)")] : []),
+  ];
+  const metaParts = [
+    ...(tag.length > 0 ? [preview(listed.handle)] : []),
+    ...(listed.machine === undefined ? [] : [preview(listed.machine)]),
+  ];
+  const markText = marks.length === 0 ? "" : ` ${marks.join(" ")}`;
+  const metaText =
+    metaParts.length === 0 ? "" : ` ${theme.fg("dim", `· ${metaParts.join(" · ")}`)}`;
+
+  return `  ${primary}${markText}${metaText}`;
+}
+
+function renderListResult(
+  value: Schema.JsonObject,
+  expanded: boolean,
+  theme: PresentationTheme,
+  context: RenderContext,
+): RenderedResult {
+  if (!Array.isArray(value.peers)) {
+    return { lines: [theme.fg("toolOutput", "Discovery result unavailable")], primary: "" };
+  }
+
+  const peers = items(value.peers);
+  const count = `${peers.length} ${peers.length === 1 ? "peer" : "peers"}`;
+  const visible = expanded ? peers : peers.slice(0, 3);
+  const extra = peers.length - visible.length;
+
+  const overflow =
+    extra > 0
+      ? [
+          `  ${theme.fg("muted", `... (${extra} more,`)} ${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+        ]
+      : [];
+
+  return {
+    lines: [
+      `${theme.fg("muted", count)} ${theme.fg("dim", "· presence only · labels are self-reported")}`,
+      ...visible.map((entry) => renderListedPeer(entry, theme)),
+      ...overflow,
+    ],
+    primary: count,
+  };
+}
+
+function fallbackResultLines(
+  result: RenderPayload | undefined,
+  theme: PresentationTheme,
+  tone: "error" | "toolOutput",
+): Array<string> {
+  return [
+    theme.fg(tone, "Result unavailable"),
+    ...(result?.content ?? []).flatMap((part) =>
+      part.type === "text" ? [theme.fg(tone, preview(part.text))] : [],
+    ),
+  ];
+}
+
+function renderStructuredResult(
+  name: string,
+  raw: Schema.Json,
+  expanded: boolean,
+  theme: PresentationTheme,
+  context: RenderContext,
+  labelForHandle?: LabelLookup,
+): RenderedResult {
+  const result = fields(raw);
+
+  if (result.tag === "error") {
+    const reason = `Failed · ${preview(result.code)}${result.resource === undefined ? "" : ` · ${preview(result.resource)}`}`;
+
+    return { lines: [theme.fg("error", reason)], primary: reason };
+  }
+
   if (name === "peers_send") {
-    return [delivery(result.outcome)];
+    return renderSendResult(result, fields(context.args), expanded, theme, context, labelForHandle);
   }
 
   const value = result.tag === "ok" ? fields(result.value) : result;
 
-  switch (name) {
-    case "peers_take": {
-      if (!Array.isArray(value.messages)) {
-        return ["Inbox result unavailable"];
-      }
-
-      const messages = items(value.messages);
-
-      return [
-        `${messages.length} ${messages.length === 1 ? "message" : "messages"} taken`,
-        ...listing(messages, (entry) => {
-          const taken = fields(entry);
-
-          return `← ${preview(taken.from)} · ${preview(taken.kind)} · ${preview(taken.content)}`;
-        }),
-      ];
-    }
-
-    case "peers_list": {
-      if (!Array.isArray(value.peers)) {
-        return ["Discovery result unavailable"];
-      }
-
-      const peers = items(value.peers);
-
-      return [
-        `${peers.length} ${peers.length === 1 ? "peer" : "peers"} · presence only`,
-        ...listing(peers, (entry) => {
-          const listed = fields(entry);
-          const marks = `${listed.self === true ? " (you)" : ""}${listed.restarted === true ? " (restarted)" : ""}`;
-
-          const machine = listed.machine === undefined ? "" : ` · ${preview(listed.machine)}`;
-
-          return `${preview(listed.handle)}${marks}${machine}${listed.label === undefined ? "" : ` · label (authored): ${preview(listed.label)}`}`;
-        }),
-      ];
-    }
-
-    default: {
-      return ["Result unavailable"];
-    }
+  if (name === "peers_take") {
+    return renderTakeResult(value, expanded, theme, context);
   }
+
+  if (name === "peers_list") {
+    return renderListResult(value, expanded, theme, context);
+  }
+
+  return { lines: [theme.fg("toolOutput", "Result unavailable")], primary: "" };
 }
 
 function component(content: string, expanded: boolean, primary = ""): Text {
@@ -163,25 +442,6 @@ function component(content: string, expanded: boolean, primary = ""): Text {
   return output;
 }
 
-function full(value: Schema.Json | RenderPayload | undefined): string {
-  return visibleText(JSON.stringify(value, null, 2) ?? "No payload");
-}
-
-function hasHiddenPreview(
-  summary: Array<string>,
-  raw: Schema.Json | undefined,
-  args: Schema.JsonObject,
-): boolean {
-  const result = fields(raw);
-  const value = result.tag === "ok" ? fields(result.value) : result;
-  const previews = [args.content, ...items(value.messages).map((entry) => fields(entry).content)];
-
-  return (
-    summary.some((line) => line.includes("more (expand)")) ||
-    previews.some((entry) => isString(entry) && visibleWidth(visibleText(entry)) > 96)
-  );
-}
-
 export type RenderPayload = Partial<
   Pick<AgentToolResult<{ value?: Schema.Json }>, "details" | "content">
 >;
@@ -192,63 +452,41 @@ export type RenderContext = Pick<KeybindingHints, "keyHint"> & {
   readonly isError: boolean;
 };
 
-export function toolPresentation(name: string) {
+export function toolPresentation(
+  name: string,
+  labelForHandle?: (handle: string) => string | undefined,
+) {
   return {
-    renderCall(args: Schema.Json | undefined, theme: Pick<Theme, "fg">, context: RenderContext) {
-      const summary = `${name} ${callSummary(name, fields(args))}`;
-
-      return component(
-        theme.fg("toolTitle", summary) + (context.expanded ? `\n${full(args)}` : ""),
-        context.expanded,
-      );
+    renderCall(
+      args: Schema.Json | undefined,
+      theme: Pick<Theme, "fg"> & Partial<Pick<Theme, "bold">>,
+      context: RenderContext,
+    ) {
+      return component(renderCallLine(name, fields(args), theme, labelForHandle), context.expanded);
     },
     renderResult(
       result: RenderPayload | undefined,
       options: ToolRenderResultOptions,
-      theme: Pick<Theme, "fg">,
+      theme: Pick<Theme, "fg"> & Partial<Pick<Theme, "bold">>,
       context: RenderContext,
     ) {
+      if (options.isPartial) {
+        return component(theme.fg("muted", "In progress · outcome not final"), options.expanded);
+      }
+
       const raw = result?.details?.value;
+      const tone = context.isError ? "error" : "toolOutput";
 
-      const summary = options.isPartial
-        ? ["In progress · outcome not final"]
-        : resultSummary(name, raw);
+      const rendered =
+        raw === undefined
+          ? { lines: fallbackResultLines(result, theme, tone), primary: "" }
+          : renderStructuredResult(name, raw, options.expanded, theme, context, labelForHandle);
 
-      if (context.isError) {
-        summary.unshift("Failed · tool execution error");
-      }
+      const lines = context.isError
+        ? [theme.fg("error", "Failed · tool execution error"), ...rendered.lines]
+        : rendered.lines;
 
-      if (raw === undefined && !options.isPartial) {
-        summary.splice(
-          context.isError ? 1 : 0,
-          summary.length,
-          "Result unavailable",
-          ...(result?.content ?? []).flatMap((part) =>
-            part.type === "text" ? [preview(part.text)] : [],
-          ),
-        );
-      }
-
-      let color: "error" | "warning" | "toolOutput" = "toolOutput";
-
-      if (summary.some((line) => line.startsWith("UNKNOWN") || line.startsWith("Not added"))) {
-        color = "warning";
-      }
-
-      if (context.isError || fields(raw).tag === "error") {
-        color = "error";
-      }
-
-      const hint = hasHiddenPreview(summary, raw, fields(context.args))
-        ? `\n${theme.fg("dim", context.keyHint("app.tools.expand", "for details"))}`
-        : "";
-
-      return component(
-        theme.fg(color, summary.join("\n")) +
-          (options.expanded ? `\n${full(raw === undefined ? result : raw)}` : hint),
-        options.expanded,
-        summary.slice(0, 1).join("\n"),
-      );
+      return component(lines.join("\n"), options.expanded, rendered.primary);
     },
   };
 }

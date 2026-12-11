@@ -91,6 +91,11 @@ const PEERS_NAMESPACE: ToolNamespace = {
   description: "Discover and message other live Pi sessions.",
 };
 
+const NAMING_GUIDELINE =
+  "When referring to a peer session to the user, identify it by its worktree or label (and machine if remote) rather than a bare handle like s-4f2a; handles are local tool IDs.";
+
+const LABEL_LOOKUP_MS = 1000;
+
 export type PeerToolLoadout = {
   readonly declared: ReadonlyArray<Pick<ToolLoadout["declared"][number], "name">>;
 };
@@ -113,6 +118,7 @@ export type ToolValue =
     }
   | {
       to: string;
+      toLabel?: string;
       id: string;
       messageId: string;
       outcome: Awaited<ReturnType<AdapterSession["send"]>>;
@@ -159,7 +165,9 @@ export type ToolSession = Pick<
   readonly client: Pick<
     AdapterSession["client"],
     "isClosed" | "recoverForTool" | "effectiveScopes" | "discover" | "linkDown"
-  >;
+  > & {
+    readonly status: () => Pick<ReturnType<AdapterSession["client"]["status"]>, "connected">;
+  };
   take: (limit: number) => TakenMessages<Pick<Delivery, "key" | "from" | "scopeId" | "message">>;
 };
 
@@ -352,6 +360,10 @@ async function list(
     return shownError(found.failed);
   }
 
+  for (const entry of found.entries) {
+    session.handles.rememberLabel(entry.peer, entry.label);
+  }
+
   const peers = session.handles
     .list(found.entries)
     .map((entry) => ({ ...entry, machine: entry.peer.machineId }))
@@ -480,9 +492,15 @@ async function send(
   }
 
   const destination = sendTarget(session, frame);
+  const toLabel = session.handles.labelFor(target.to.peer);
   const outcome = await session.send(frame.to, frame.scopeId, frame.message, signal);
 
-  return sent(session, { handle: args.to, target: destination }, frame.message.id, outcome);
+  return sent(
+    session,
+    { handle: args.to, target: destination, label: toLabel },
+    frame.message.id,
+    outcome,
+  );
 }
 
 function sendTarget(
@@ -501,18 +519,30 @@ type Sent = Awaited<ReturnType<AdapterSession["send"]>>;
 
 function sent(
   session: ToolSession,
-  to: { handle: string; target: SendTarget },
+  to: { handle: string; target: SendTarget; label: string | undefined },
   messageId: string,
   outcome: Sent,
 ): Shown {
   const note = sendHint(outcome, to.target);
   const id = session.aliases.aliasMessage(messageId);
+  const value: Extract<ToolValue, { outcome: Sent }> = {
+    to: to.handle,
+    id,
+    messageId,
+    outcome,
+    note,
+  };
 
-  return { value: { to: to.handle, id, messageId, outcome, note }, text: `${note}\nid ${id}` };
+  if (to.label !== undefined) {
+    value.toLabel = to.label;
+  }
+
+  return { value, text: `${note}\nid ${id}` };
 }
 
 function takenEntry(session: ToolSession, delivery: TakenDelivery) {
   const { message } = delivery;
+  const fromLabel = session.handles.labelFor(delivery.from);
 
   const received = {
     from: session.handles.sender(delivery.from, delivery.scopeId),
@@ -525,8 +555,15 @@ function takenEntry(session: ToolSession, delivery: TakenDelivery) {
     content: message.content,
   };
 
-  const entry: typeof received & { replyTo?: string; status?: NonNullable<Message["status"]> } =
-    received;
+  const entry: typeof received & {
+    fromLabel?: string;
+    replyTo?: string;
+    status?: NonNullable<Message["status"]>;
+  } = received;
+
+  if (fromLabel !== undefined) {
+    entry.fromLabel = fromLabel;
+  }
 
   if (message.replyTo !== undefined) {
     entry.replyTo = session.aliases.aliasMessage(message.replyTo.messageId);
@@ -548,6 +585,7 @@ function senderText(entry: ReturnType<typeof takenEntry>, own: string): string {
 function takenText(entry: ReturnType<typeof takenEntry>, own: string): string {
   const header = [
     senderText(entry, own),
+    ...(entry.fromLabel === undefined ? [] : [`label: ${entry.fromLabel}`]),
     entry.kind,
     `id ${entry.id}`,
     ...(entry.replyTo === undefined ? [] : [`reply to ${entry.replyTo}`]),
@@ -557,8 +595,81 @@ function takenText(entry: ReturnType<typeof takenEntry>, own: string): string {
   return `${header}\n${entry.content}`;
 }
 
-function take(session: ToolSession, limit: number, waited?: number): Shown {
-  const messages = session.take(limit).messages.map((delivery) => takenEntry(session, delivery));
+function unknownSenderScopes(
+  session: ToolSession,
+  deliveries: ReadonlyArray<TakenDelivery>,
+): Array<string> {
+  const effective = session.client.effectiveScopes();
+
+  return [
+    ...new Set(
+      deliveries.flatMap((delivery) =>
+        session.handles.labelFor(delivery.from) === undefined && effective.has(delivery.scopeId)
+          ? [delivery.scopeId]
+          : [],
+      ),
+    ),
+  ];
+}
+
+function rememberDiscoveredLabels(
+  session: ToolSession,
+  descriptors: ReadonlyArray<{
+    readonly peer: PeerRef;
+    readonly scopeIds: ReadonlyArray<string>;
+    readonly label: string;
+  }>,
+): void {
+  for (const descriptor of descriptors) {
+    const allowed =
+      samePeer(descriptor.peer, session.peer) ||
+      descriptor.scopeIds.some((scopeId) =>
+        permits(session.config, descriptor.peer.machineId, scopeId, "discover"),
+      );
+
+    if (allowed) {
+      session.handles.rememberLabel(descriptor.peer, descriptor.label);
+    }
+  }
+}
+
+async function resolveSenderLabels(
+  session: ToolSession,
+  deliveries: ReadonlyArray<TakenDelivery>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!session.client.status().connected) {
+    return;
+  }
+
+  const scopes = unknownSenderScopes(session, deliveries);
+
+  if (scopes.length === 0) {
+    return;
+  }
+
+  const timeout = AbortSignal.timeout(LABEL_LOOKUP_MS);
+  const lookupSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+  const reply = await session.client.discover(scopes, false, lookupSignal).catch(() => undefined);
+
+  if (reply?.forOp === "discover" && reply.outcome.tag === "ok") {
+    rememberDiscoveredLabels(session, reply.outcome.value.peers);
+  }
+}
+
+async function take(
+  session: ToolSession,
+  limit: number,
+  waited?: number,
+  signal?: AbortSignal,
+): Promise<Shown> {
+  const deliveries = session.take(limit).messages;
+
+  if (deliveries.length > 0) {
+    await resolveSenderLabels(session, deliveries, signal);
+  }
+
+  const messages = deliveries.map((delivery) => takenEntry(session, delivery));
 
   const empty =
     waited === undefined ? "No messages." : `No messages arrived within ${waited} seconds.`;
@@ -594,7 +705,7 @@ async function waitThenTake(
   const result = await session.waitForMessage(bounded, signal);
 
   if (result === "message" || result === "timed_out") {
-    return take(session, limit, result === "timed_out" ? bounded : undefined);
+    return take(session, limit, result === "timed_out" ? bounded : undefined, signal);
   }
 
   const [code, note] = unwaited[result];
@@ -603,12 +714,15 @@ async function waitThenTake(
 }
 
 export function registerTools(pi: ToolHost, getSession: () => ToolSession | undefined): void {
+  const labelForHandle = (handle: string) => getSession()?.handles.labelOf(handle);
+
   pi.registerTool({
     name: "peers_list",
     ...toolPresentation("peers_list"),
     label: "Session peers",
     description: LIST_DESCRIPTION,
     namespace: PEERS_NAMESPACE,
+    promptGuidelines: [NAMING_GUIDELINE],
     parameters: listParameters,
     outputSchema: listOutput,
     annotations: { readOnlyHint: true, idempotentHint: true },
@@ -624,10 +738,11 @@ export function registerTools(pi: ToolHost, getSession: () => ToolSession | unde
   });
   pi.registerTool({
     name: "peers_send",
-    ...toolPresentation("peers_send"),
+    ...toolPresentation("peers_send", labelForHandle),
     label: "Send peer message",
     description: SEND_DESCRIPTION,
     namespace: PEERS_NAMESPACE,
+    promptGuidelines: [NAMING_GUIDELINE],
     exposure: "model-only",
     prepareLoadout: directOnly("peers_send", SEND_DESCRIPTION),
     parameters: sendParameters,
@@ -643,6 +758,7 @@ export function registerTools(pi: ToolHost, getSession: () => ToolSession | unde
     namespace: PEERS_NAMESPACE,
     promptGuidelines: [
       "To wait for a peer's reply, call peers_take with waitSeconds (30-120 is typical) instead of polling or sleeping.",
+      NAMING_GUIDELINE,
     ],
     exposure: "model-only",
     prepareLoadout: directOnly("peers_take", TAKE_DESCRIPTION),
@@ -658,7 +774,7 @@ export function registerTools(pi: ToolHost, getSession: () => ToolSession | unde
           const seconds = args.waitSeconds ?? 0;
 
           return seconds === 0
-            ? take(session, args.limit ?? 4)
+            ? take(session, args.limit ?? 4, undefined, signal)
             : waitThenTake(session, args.limit ?? 4, seconds, signal);
         },
         true,

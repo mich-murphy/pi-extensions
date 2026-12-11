@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { samePeer } from "../protocol/identity.js";
 import type { PeerRef } from "../protocol/schema.js";
+import { plainText } from "./config.js";
 
 function digest(machineId: string, sessionId: string): string {
   return createHash("sha256").update(`${machineId}\n${sessionId}`, "utf8").digest("hex");
@@ -8,6 +9,10 @@ function digest(machineId: string, sessionId: string): string {
 
 function sessionKey(peer: Pick<PeerRef, "machineId" | "sessionId">): string {
   return JSON.stringify([peer.machineId, peer.sessionId]);
+}
+
+function runtimeKey(peer: PeerRef): string {
+  return JSON.stringify([peer.machineId, peer.sessionId, peer.runtimeNonce]);
 }
 
 export function sessionHandle(machineId: string, sessionId: string): string {
@@ -20,6 +25,8 @@ export class Handles {
   private readonly handles = new Map<string, string>();
   private readonly owners = new Map<string, string>();
   private readonly runtimes = new Map<string, Bound>();
+  private readonly labels = new Map<string, string>();
+  constructor(private readonly labelLimit = 512) {}
   private base(peer: PeerRef): string {
     const key = sessionKey(peer);
     const known = this.handles.get(key);
@@ -116,5 +123,32 @@ export class Handles {
   }
   resolve(handle: string): Bound | undefined {
     return this.runtimes.get(handle);
+  }
+  rememberLabel(peer: PeerRef, label: string): void {
+    const clean = plainText(label);
+
+    if (clean.length === 0) {
+      return;
+    }
+
+    const key = runtimeKey(peer);
+    this.labels.delete(key);
+    this.labels.set(key, clean);
+
+    if (this.labels.size > this.labelLimit) {
+      const oldest = this.labels.keys().next();
+
+      if (oldest.done !== true) {
+        this.labels.delete(oldest.value);
+      }
+    }
+  }
+  labelFor(peer: PeerRef): string | undefined {
+    return this.labels.get(runtimeKey(peer));
+  }
+  labelOf(handle: string): string | undefined {
+    const bound = this.runtimes.get(handle);
+
+    return bound === undefined ? undefined : this.labelFor(bound.peer);
   }
 }

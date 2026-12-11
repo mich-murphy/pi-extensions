@@ -280,10 +280,12 @@ export class AdapterSession {
       ...new Set(
         this.inbox.map((entry) => {
           const handle = this.handles.sender(entry.from, entry.scopeId);
+          const label = this.handles.labelFor(entry.from);
+          const named = label === undefined ? handle : `${handle} (${label})`;
 
           return entry.from.machineId === this.peer.machineId
-            ? handle
-            : `${handle} on machine ${plainText(entry.from.machineId)}`;
+            ? named
+            : `${named} on machine ${plainText(entry.from.machineId)}`;
         }),
       ),
     ];

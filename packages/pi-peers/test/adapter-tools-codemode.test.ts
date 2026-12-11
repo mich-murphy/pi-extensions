@@ -96,9 +96,11 @@ describe("peers_list codemode contract", () => {
 
 describe("peers_take guidelines", () => {
   test("keeps waitSeconds guidance on the tool definition", () => {
-    expect(definitions().get("peers_take")?.promptGuidelines).toStrictEqual([
-      "To wait for a peer's reply, call peers_take with waitSeconds (30-120 is typical) instead of polling or sleeping.",
-    ]);
+    expect(definitions().get("peers_take")?.promptGuidelines).toStrictEqual(
+      expect.arrayContaining([
+        "To wait for a peer's reply, call peers_take with waitSeconds (30-120 is typical) instead of polling or sleeping.",
+      ]),
+    );
   });
 });
 
@@ -138,4 +140,15 @@ describe.each(["peers_send", "peers_take"])("%s codemode note", (name) => {
 
     expect(changes).toStrictEqual({ descriptions: { [name]: `${original} ${note}` } });
   });
+});
+
+describe("peer tool prompt guidelines", () => {
+  test.each(["peers_list", "peers_send", "peers_take"])(
+    "%s instructs the model to name peers by worktree or label rather than bare handles",
+    (name) => {
+      expect(definitions().get(name)?.promptGuidelines).toStrictEqual(
+        expect.arrayContaining([expect.stringMatching(/worktree or label.*handle/u)]),
+      );
+    },
+  );
 });
