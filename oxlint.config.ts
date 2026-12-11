@@ -80,7 +80,11 @@ export default defineConfig({
     reportUnusedDisableDirectives: "error",
   },
   plugins: [...new Set([...(cloudflare.plugins ?? []), ...projectPlugins])],
-  jsPlugins: ["./config/oxlint/no-comments.ts", "./config/oxlint/notify-length.ts"],
+  jsPlugins: [
+    "./config/oxlint/no-comments.ts",
+    "./config/oxlint/notify-length.ts",
+    "./config/oxlint/socket-temp-dir.ts",
+  ],
   rules: {
     ...immutableValuesOverInPlaceSpreads,
     ...allowEffectTaggedErrorFactories,
@@ -216,6 +220,7 @@ export default defineConfig({
     "unicorn/prefer-module": "error",
     "pi-extensions/no-comments": "error",
     "pi-notify/max-length": "error",
+    "pi-socket/no-raw-tmpdir": "error",
   },
   overrides: [
     {
