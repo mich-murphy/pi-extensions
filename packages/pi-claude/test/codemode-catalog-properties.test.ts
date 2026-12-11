@@ -223,6 +223,26 @@ function assertCatalogMatchesRequest(
   }
 }
 
+type ReachFacts = {
+  readonly mode: CodemodeMode;
+  readonly codemodeActive: boolean;
+  readonly hiddenDirect: number;
+  readonly activeDirect: boolean;
+  readonly activeModelOnly: boolean;
+  readonly hashed: boolean;
+};
+
+const CODEMODE_REACH: ReadonlyArray<readonly [CodemodeReach, (facts: ReachFacts) => boolean]> = [
+  [
+    "mode only hides active direct",
+    (f) => f.mode === "only" && f.codemodeActive && f.hiddenDirect > 0,
+  ],
+  ["mode only keeps model-only", (f) => f.mode === "only" && f.codemodeActive && f.activeModelOnly],
+  ["mode on keeps direct", (f) => f.mode === "on" && f.codemodeActive && f.activeDirect],
+  ["no codemode keeps direct", (f) => !f.codemodeActive && f.activeDirect],
+  ["hashed tool name", (f) => f.hashed],
+];
+
 function recordCodemodeReach(
   tools: ReadonlyArray<GeneratedTool>,
   codemodeActive: boolean,
@@ -231,27 +251,19 @@ function recordCodemodeReach(
   catalog: ReturnType<typeof compileToolCatalog>,
   hit: Hit<CodemodeReach>,
 ): void {
-  const hasActiveDirect = tools.some((tool) => tool.active && tool.exposure === "direct");
-  const hasActiveModelOnly = tools.some((tool) => tool.active && tool.exposure === "model-only");
+  const facts: ReachFacts = {
+    mode,
+    codemodeActive,
+    hiddenDirect: hiddenDirect.length,
+    activeDirect: tools.some((tool) => tool.active && tool.exposure === "direct"),
+    activeModelOnly: tools.some((tool) => tool.active && tool.exposure === "model-only"),
+    hashed: catalog.some((entry) => entry.mcpName !== entry.declaration.name),
+  };
 
-  if (mode === "only" && codemodeActive && hiddenDirect.length > 0) {
-    hit("mode only hides active direct");
-  }
-
-  if (mode === "only" && codemodeActive && hasActiveModelOnly) {
-    hit("mode only keeps model-only");
-  }
-
-  if (mode === "on" && codemodeActive && hasActiveDirect) {
-    hit("mode on keeps direct");
-  }
-
-  if (!codemodeActive && hasActiveDirect) {
-    hit("no codemode keeps direct");
-  }
-
-  if (catalog.some((entry) => entry.mcpName !== entry.declaration.name)) {
-    hit("hashed tool name");
+  for (const [label, reached] of CODEMODE_REACH) {
+    if (reached(facts)) {
+      hit(label);
+    }
   }
 }
 

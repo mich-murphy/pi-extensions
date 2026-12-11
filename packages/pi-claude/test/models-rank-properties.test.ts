@@ -220,6 +220,50 @@ function assertDemotionPreservesMembership(
   );
 }
 
+function assertSelectorHaikuOrder(query: string, selectorIds: ReadonlyArray<string>): void {
+  const currentHaiku = REGISTERED_MODELS.find((model) => model.id === CURRENT_HAIKU);
+  const legacyHaiku = REGISTERED_MODELS.find((model) => model.id === LEGACY_HAIKU);
+  assert.ok(currentHaiku !== undefined && legacyHaiku !== undefined);
+
+  if (rawSelectorScore(currentHaiku, query) <= rawSelectorScore(legacyHaiku, query)) {
+    haikuOrder(selectorIds, `selector(${JSON.stringify(query)})`);
+  }
+}
+
+function matchesLabelOnly(
+  ordered: ReadonlyArray<RankedModel>,
+  query: string,
+  selectorIds: ReadonlyArray<string>,
+): boolean {
+  return (
+    query.trim().length > 0 &&
+    selectorIds.length > 0 &&
+    fuzzyFilter([...ordered], query, (model) => selectorSearchText(model, false)).length === 0
+  );
+}
+
+function recordModelRankReach(
+  ordered: ReadonlyArray<RankedModel>,
+  query: string,
+  selectorIds: ReadonlyArray<string>,
+  hit: Hit<ModelRankReach>,
+): void {
+  const reached: ReadonlyArray<readonly [ModelRankReach, boolean]> = [
+    [
+      "query matches both haiku",
+      selectorIds.includes(CURRENT_HAIKU) && selectorIds.includes(LEGACY_HAIKU),
+    ],
+    ["query matches label only", matchesLabelOnly(ordered, query, selectorIds)],
+    ["query matches one model", selectorIds.length === 1],
+  ];
+
+  for (const [label, isReached] of reached) {
+    if (isReached) {
+      hit(label);
+    }
+  }
+}
+
 function checkModelRankCase(tc: TestCase, hit: Hit<ModelRankReach>): void {
   assertRegisteredLabels();
 
@@ -230,34 +274,9 @@ function checkModelRankCase(tc: TestCase, hit: Hit<ModelRankReach>): void {
   const listIds = listModelsRanking(ordered, query).map((model) => model.id);
 
   haikuOrder(listIds, `list-models(${JSON.stringify(query)})`);
-
-  const currentHaiku = REGISTERED_MODELS.find((model) => model.id === CURRENT_HAIKU);
-  const legacyHaiku = REGISTERED_MODELS.find((model) => model.id === LEGACY_HAIKU);
-  assert.ok(currentHaiku !== undefined && legacyHaiku !== undefined);
-
-  if (rawSelectorScore(currentHaiku, query) <= rawSelectorScore(legacyHaiku, query)) {
-    haikuOrder(selectorIds, `selector(${JSON.stringify(query)})`);
-  }
-
+  assertSelectorHaikuOrder(query, selectorIds);
   assertDemotionPreservesMembership(tc, ordered, query, selectorIds, listIds);
-
-  if (selectorIds.includes(CURRENT_HAIKU) && selectorIds.includes(LEGACY_HAIKU)) {
-    hit("query matches both haiku");
-  }
-
-  if (query.trim().length > 0 && selectorIds.length > 0) {
-    const withoutLabel = fuzzyFilter([...ordered], query, (model) =>
-      selectorSearchText(model, false),
-    );
-
-    if (withoutLabel.length === 0) {
-      hit("query matches label only");
-    }
-  }
-
-  if (selectorIds.length === 1) {
-    hit("query matches one model");
-  }
+  recordModelRankReach(ordered, query, selectorIds, hit);
 }
 
 const PROPERTY_TIMEOUT = propertyTimeout(30_000);
