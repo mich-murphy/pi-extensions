@@ -1,11 +1,11 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestCase } from "@hegeldev/hegel";
 import { integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir";
 import { executableDigest, setupPaths } from "../onboarding/backend.js";
 import { doctorReport } from "../onboarding/doctor.js";
 import { digest } from "../onboarding/files.js";
@@ -106,10 +106,10 @@ function markDiagnostic(input: Diagnostic, hit: (label: (typeof reach)[number]) 
 }
 
 async function withProfile(run: (agent: string) => Promise<void>) {
-  const home = await mkdtemp(join(tmpdir(), "pd-"));
+  const home = await mkdtempSocket("pd-");
   vi.stubEnv("HOME", home);
   try {
-    await run(join(await realpath(home), "agent"));
+    await run(join(home, "agent"));
   } finally {
     vi.unstubAllEnvs();
     await rm(home, { recursive: true, force: true });
@@ -117,7 +117,7 @@ async function withProfile(run: (agent: string) => Promise<void>) {
 }
 
 async function withProgram(run: (program: Program) => Promise<void>) {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "pd-program-")));
+  const directory = await mkdtempSocket("pd-program-");
   const path = join(directory, "pi-gateway");
   try {
     await writeFile(path, "#!/bin/sh\nexit 1\n", { mode: 0o755 });

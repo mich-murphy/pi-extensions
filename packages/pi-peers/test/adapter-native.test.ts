@@ -3,13 +3,13 @@ import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import type { Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { GatewayClient } from "../adapter/client.js";
 import type { Configuration } from "../adapter/config.js";
 import { createAdapterRuntime } from "../adapter/runtime.js";
@@ -143,7 +143,7 @@ function requireGatewayBinary(): void {
 
 async function nativeGateway() {
   requireGatewayBinary();
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "psc-native-")));
+  const directory = await mkdtempSocket("psc-native-");
   await chmod(directory, 0o700);
   const socketPath = join(directory, "gateway.sock");
   const configPath = join(directory, "gateway.json");

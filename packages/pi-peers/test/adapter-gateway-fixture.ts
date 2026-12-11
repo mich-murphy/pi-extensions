@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import type { Configuration } from "../adapter/config.js";
 import type { Reply, Request } from "../adapter/transport.js";
 import type { Frame, Message } from "../protocol/schema.js";
@@ -27,7 +27,7 @@ export async function gateway(
   handler: (request: Request, socket: Socket) => Reply | undefined,
   holdRegistration = false,
 ) {
-  const directory = await mkdtemp(join(tmpdir(), "psc-"));
+  const directory = await mkdtempSocket("psc-");
   const sockets = new Set<Socket>();
   let connections = 0;
   const requests: Array<Request> = [];

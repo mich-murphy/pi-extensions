@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, test } from "vitest";
 import { readManifest } from "../../../test-support/pi-manifest";
+import { mkdtempSocketSync } from "../../../test-support/socket-temp-dir";
 import { DRAFT } from "./fixtures/editor-handoff";
 
 const repo = resolve(import.meta.dirname, "../../..");
@@ -113,7 +113,7 @@ function start(run: RunTmux, root: string): void {
 describe("pinned Pi terminal", () => {
   test("preserves an unsubmitted draft when restoring Pi's default editor", async (context) => {
     context.skip(!tmuxAvailable, "tmux is required to run the isolated Vim editor handoff");
-    const root = mkdtempSync(join(tmpdir(), "pi-vim-"));
+    const root = mkdtempSocketSync("pi-vim-");
     const env = isolatedEnv(root);
     const location = ["-S", join(root, "tmux.sock")];
     const run: RunTmux = (...args) =>

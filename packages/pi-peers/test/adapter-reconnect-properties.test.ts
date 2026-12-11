@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as socketTurn } from "node:timers/promises";
 import type { TestCase } from "@hegeldev/hegel";
@@ -10,6 +9,7 @@ import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.js";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { GatewayClient } from "../adapter/client.js";
 import type { EnsureGateway } from "../adapter/client.js";
 import type { Connection, Reply, Request } from "../adapter/transport.js";
@@ -51,7 +51,7 @@ function collect(socket: Socket, receive: (frame: Frame) => void) {
 type Admission = { request: Extract<Frame, { op: "register" }>; socket: Socket };
 
 async function loopback() {
-  const root = await mkdtemp(join(tmpdir(), "pa-"));
+  const root = await mkdtempSocket("pa-");
   const path = join(root, "s");
   const sockets = new Set<Socket>();
   const frames: Array<Frame> = [];

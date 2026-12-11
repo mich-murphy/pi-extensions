@@ -1,11 +1,11 @@
-import { lstat, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { lstat, mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestCase } from "@hegeldev/hegel";
 import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir";
 import { INSTALL_GRACE_MS, pruneSupersededInstalls, UNFINISHED } from "../onboarding/installs.js";
 import {
   pruneStartupLogs,
@@ -21,7 +21,7 @@ const layouts = ["direct", "external", "drifted", "other directory", "other file
 const ledgers = ["finished", ...UNFINISHED] as const;
 
 async function withDirectory(run: (directory: string) => Promise<void>) {
-  const directory = await mkdtemp(join(tmpdir(), "peers-retention-"));
+  const directory = await mkdtempSocket("peers-retention-");
   try {
     await run(directory);
   } finally {

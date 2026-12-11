@@ -1,19 +1,11 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestCase } from "@hegeldev/hegel";
 import { integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import { mkdtempSocketSync } from "../../../test-support/socket-temp-dir";
 import { readManaged, setupPaths } from "../onboarding/backend.js";
 import { digest } from "../onboarding/files.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
@@ -116,7 +108,7 @@ describe("owned setup files", () => {
   test(
     "an owned file can be updated only from the reviewed bytes, and partial choices are not managed",
     async () => {
-      const root = mkdtempSync(join(realpathSync(tmpdir()), "peers-owned-"));
+      const root = mkdtempSocketSync("peers-owned-");
       vi.stubEnv("HOME", root);
       try {
         const agent = join(root, "agent");

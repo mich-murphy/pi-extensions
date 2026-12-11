@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
-import os from "node:os";
+import { chmod, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { Schema } from "effect";
 import { afterEach, describe, expect, test } from "vitest";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { gatewayCatalog, gatewayTarget } from "../onboarding/catalog.js";
 import type { GatewayCatalog } from "../onboarding/catalog.js";
 
@@ -143,7 +143,7 @@ describe("setupCommand trusted catalog injection", () => {
     "a supplied non-empty catalog is validated by real setup $name",
     { timeout: 90_000 },
     async ({ arch, archOverride, supported }) => {
-      const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "pc-"));
+      const root = await mkdtempSocket("pc-");
       roots.push(root);
       await chmod(root, 0o700);
       const agent = path.join(root, "agent");

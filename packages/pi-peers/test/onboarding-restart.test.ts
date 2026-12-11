@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { requestManagedRestart } from "../onboarding/managed.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 
@@ -39,7 +39,7 @@ async function deadSocket(path: string): Promise<void> {
 describe("a managed restart request when no gateway runs", () => {
   let root: string;
   beforeEach(async () => {
-    root = await realpath(await mkdtemp(join(tmpdir(), "pr-")));
+    root = await mkdtempSocket("pr-");
   });
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
