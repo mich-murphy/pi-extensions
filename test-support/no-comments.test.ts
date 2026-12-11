@@ -17,6 +17,10 @@ const assertionJustification = {
   message: /^Assertion-justification comments are banned/u,
 };
 
+const fallowIgnore = {
+  message: /^Fallow ignore comments are banned/u,
+};
+
 const missingReason = { message: /^Suppressions need a reason/u };
 const blanket = { message: /^Name the rules a suppression disables/u };
 const suppression = { message: /^Do not suppress pi-extensions\/no-comments/u };
@@ -81,6 +85,18 @@ tester.run("no-comments", plugin.rules["no-comments"], {
     {
       code: "// oxlint-disable-next-line pi-extensions/no-comments\n// keep me\nconst x = 1;",
       errors: [suppression, banned],
+    },
+    {
+      code: "// fallow-ignore-next-line complexity\nfunction heavy() { return 1; }",
+      errors: [fallowIgnore],
+    },
+    {
+      code: "// fallow-ignore-next-line complexity -- explicit branches\nfunction heavy() { return 1; }",
+      errors: [fallowIgnore],
+    },
+    {
+      code: "/* fallow-ignore-file */\nconst x = 1;",
+      errors: [fallowIgnore],
     },
   ],
 });
