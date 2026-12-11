@@ -55,7 +55,7 @@
     "@earendil-works/pi-coding-agent": "1.9.0",
     "@earendil-works/pi-tui": "1.9.0",
     "@effect/vitest": "4.2.1",
-    "@hegeldev/hegel": "0.6.3",
+    "@hegeldev/hegel": "0.6.5",
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.2",
     "fallow": "3.54.0",
