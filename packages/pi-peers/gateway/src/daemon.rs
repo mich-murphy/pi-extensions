@@ -1120,8 +1120,13 @@ impl Daemon {
         }
     }
     fn disconnect(&mut self, id: ConnectionId) {
-        let remote = self.is_remote(id);
-        if remote {
+        let remote = self
+            .clients
+            .get_mut(&id)
+            .and_then(|client| client.remote.as_mut());
+        let was_remote = remote.is_some();
+        if let Some(remote) = remote {
+            remote.replies.prune(Instant::now());
             self.audit_link_down(id);
         }
         self.withdraw(id);
@@ -1152,7 +1157,10 @@ impl Daemon {
             }
         }
         self.buffers.close(id);
-        if remote && let Some(link) = self.link.as_mut() {
+        if was_remote
+            && !self.clients.values().any(|client| client.remote.is_some())
+            && let Some(link) = self.link.as_mut()
+        {
             link.lost();
         }
     }
@@ -1646,9 +1654,9 @@ mod tests {
         std::fs::remove_dir_all(directory).expect("cleanup");
     }
 
-    /// Drives the listener branch before the finished transport task is reaped.
+    /// Replaces the old link at local capacity, before its task is reaped.
     #[tokio::test]
-    async fn fast_reconnect_settles_the_old_link_before_connecting_the_new_one() {
+    async fn fast_reconnect_at_local_capacity_settles_the_old_link() {
         use crate::remote::Authenticated;
         use tokio::net::{TcpListener, TcpStream};
 
@@ -1671,8 +1679,20 @@ mod tests {
             .await
             .expect("connect fixture");
         let (stream, remote) = listener.accept().await.expect("accept fixture");
+        let (events, _receive) = mpsc::channel(68);
+        let _local_peers: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| {
+                let (stream, peer) = UnixStream::pair().expect("local socketpair");
+                daemon
+                    .accept(stream, &events, &mut tasks)
+                    .expect("local connection");
+                peer
+            })
+            .collect();
+        assert_eq!(daemon.clients.len(), MAX_CONNECTIONS + 1);
+        assert_eq!(tasks.len(), MAX_CONNECTIONS + 1);
         let old = ConnectionId(1);
-        let new = ConnectionId(2);
+        let new = ConnectionId(daemon.next_generation);
         record_reply_window(&mut daemon, old);
         let peer = daemon.clients[&old]
             .remote
@@ -1682,7 +1702,6 @@ mod tests {
             .clone();
         daemon.clients[&old].source.withdraw();
         assert!(daemon.remote_id().is_none() && daemon.clients.contains_key(&old));
-        let (events, _receive) = mpsc::channel(68);
         daemon
             .link_step(
                 Step::Linked(Box::new(Authenticated {
@@ -1695,6 +1714,7 @@ mod tests {
                 &mut tasks,
             )
             .expect("replace the finished link");
+        assert_eq!(daemon.remote_id(), Some(new), "reconnect was not admitted");
         daemon.disconnect(old);
         assert_eq!(
             (

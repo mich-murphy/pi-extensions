@@ -238,23 +238,22 @@ impl Daemon {
             json!({"event":"refused","stableId":stable_id,"verb":verb,"scope":request["scopeId"],"rid":request["rid"],"messageId":message["id"],"reason":reason}),
         );
     }
-    /// Prunes expired reply windows and audits the link loss with its pinned identity.
+    /// Audits the link loss with its pinned identity and remaining reply windows.
     pub(super) fn audit_link_down(&mut self, id: ConnectionId) {
         let Some(remote) = self
             .clients
-            .get_mut(&id)
-            .and_then(|client| client.remote.as_mut())
+            .get(&id)
+            .and_then(|client| client.remote.as_ref())
         else {
             return;
         };
-        remote.replies.prune(Instant::now());
         let peer = &remote.peer;
         let line = json!({"event":"link_down","stableId":peer.stable_id,"name":peer.machine_id,"tags":peer.tags,"addresses":peer.addresses,"caps":peer.caps.digest(),"replies":remote.replies.len()});
         let key = format!("link_down:{}", peer.stable_id);
         self.events.emit(&key, line);
     }
     /// Takes one result of the link driver: an identified stream becomes the active remote
-    /// unless one is already present; a refusal can revoke the current or parked link.
+    /// unless one is already present. Setup can revoke a link or its parked windows.
     pub(super) fn link_step(
         &mut self,
         step: Step,
@@ -279,8 +278,9 @@ impl Daemon {
             }
             Step::Linked(authenticated) => {
                 if self.clients.values().any(|client| client.remote.is_some())
-                    || tasks.len() > MAX_CONNECTIONS
+                    || self.clients.len() > MAX_CONNECTIONS
                 {
+                    self.revoke_from_link_setup(&authenticated.peer);
                     self.events.emit(
                         "link_refused:busy",
                         json!({"event":"link_refused","reason":"busy","address":authenticated.peer.ip,"stableId":authenticated.peer.stable_id}),

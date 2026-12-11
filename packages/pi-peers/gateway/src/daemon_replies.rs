@@ -33,11 +33,13 @@ impl ParkedReplies {
 
     /// Setup can identify the last peer by an address or either authenticated identifier.
     fn invalidated_by(&self, refusal: &Refusal) -> bool {
-        (at_address(refusal, &self.addresses)
-            || refusal.peer.as_deref().is_some_and(|peer| {
-                peer.stable_id == self.stable_id || peer.machine_id == self.machine_id
-            }))
-            && refusal_revocation(refusal, &self.stable_id, &self.machine_id).is_some()
+        setup_matches(
+            refusal.address,
+            refusal.peer.as_deref(),
+            &self.addresses,
+            &self.stable_id,
+            &self.machine_id,
+        ) && refusal_revocation(refusal, &self.stable_id, &self.machine_id).is_some()
     }
 }
 
@@ -52,11 +54,17 @@ fn identity_drift(stable_id: &str, machine_id: &str, peer: &Peer) -> Option<&'st
     }
 }
 
-/// Checks whether a refusal concerns one of the peer's known addresses.
-fn at_address(refusal: &Refusal, addresses: &[IpAddr]) -> bool {
-    refusal
-        .address
-        .is_some_and(|address| addresses.contains(&address))
+/// Associates a setup result with the pinned peer by address or either identifier.
+fn setup_matches(
+    address: Option<IpAddr>,
+    identified: Option<&Peer>,
+    addresses: &[IpAddr],
+    stable_id: &str,
+    machine_id: &str,
+) -> bool {
+    address.is_some_and(|address| addresses.contains(&address))
+        || identified
+            .is_some_and(|peer| peer.stable_id == stable_id || peer.machine_id == machine_id)
 }
 
 /// Distinguishes setup revocations from failed transport or lookup attempts.
@@ -158,23 +166,41 @@ impl Daemon {
         }
     }
 
-    /// Revokes a live link when setup observes revocation for its address or stable identity.
+    /// Revokes the current link when a refusal identifies it and invalidates its authority.
     pub(super) fn revoke_from_refusal(&mut self, refusal: &Refusal) {
-        let Some(id) = self.remote_id() else { return };
-        let Some(remote) = self
+        self.revoke_from_setup(refusal.address, refusal.peer.as_deref(), |peer| {
+            refusal_revocation(refusal, &peer.stable_id, &peer.machine_id)
+        });
+    }
+
+    /// Revokes the current link if a busy listener has authenticated a changed identity for it.
+    pub(super) fn revoke_from_link_setup(&mut self, identified: &Peer) {
+        self.revoke_from_setup(Some(identified.ip), Some(identified), |peer| {
+            identity_drift(&peer.stable_id, &peer.machine_id, identified)
+        });
+    }
+
+    /// Applies the setup verdict to the registered remote, even if its transport just exited.
+    fn revoke_from_setup(
+        &mut self,
+        address: Option<IpAddr>,
+        identified: Option<&Peer>,
+        verdict: impl FnOnce(&Peer) -> Option<&'static str>,
+    ) {
+        let Some((&id, peer)) = self
             .clients
-            .get(&id)
-            .and_then(|client| client.remote.as_ref())
+            .iter()
+            .find_map(|(id, client)| client.remote.as_ref().map(|remote| (id, &remote.peer)))
         else {
             return;
         };
-        let peer = &remote.peer;
-        if (at_address(refusal, &peer.addresses)
-            || refusal
-                .peer
-                .as_deref()
-                .is_some_and(|identified| identified.stable_id == peer.stable_id))
-            && let Some(reason) = refusal_revocation(refusal, &peer.stable_id, &peer.machine_id)
+        if setup_matches(
+            address,
+            identified,
+            &peer.addresses,
+            &peer.stable_id,
+            &peer.machine_id,
+        ) && let Some(reason) = verdict(peer)
         {
             let stable_id = peer.stable_id.clone();
             self.revoke(id, &stable_id, reason);
