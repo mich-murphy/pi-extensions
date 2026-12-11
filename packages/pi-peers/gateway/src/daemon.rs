@@ -23,6 +23,9 @@ use crate::replies::AnswerOutcome;
 mod remote_routing;
 #[path = "daemon_replies.rs"]
 mod reply_routing;
+#[cfg(test)]
+#[path = "daemon_reply_tests.rs"]
+mod reply_tests;
 use crate::transport::{self, Accounting, Charge, Event, ForwardPermit, Output, SourceEpoch};
 use crate::wire::{self, Role};
 
@@ -1145,7 +1148,7 @@ impl Daemon {
         if let Some(client) = self.clients.remove(&id) {
             client.abort.abort();
             if let Some(remote) = client.remote {
-                self.park_reply_windows(remote);
+                self.park_reply_windows(id, remote);
             }
         }
         self.buffers.close(id);
@@ -1470,7 +1473,8 @@ mod tests {
         drop(tasks);
         std::fs::remove_dir_all(directory).expect("remove isolated directory");
     }
-    fn linked_fixture(
+    /// Sets up a linked daemon without running the Tailscale CLI.
+    pub(super) fn linked_fixture(
         name: &str,
         caps: &Value,
     ) -> (Daemon, PathBuf, UnixStream, JoinSet<ConnectionId>) {
@@ -1642,7 +1646,76 @@ mod tests {
         std::fs::remove_dir_all(directory).expect("cleanup");
     }
 
-    fn record_reply_window(daemon: &mut Daemon, id: ConnectionId) {
+    /// Drives the listener branch before the finished transport task is reaped.
+    #[tokio::test]
+    async fn fast_reconnect_settles_the_old_link_before_connecting_the_new_one() {
+        use crate::remote::Authenticated;
+        use tokio::net::{TcpListener, TcpStream};
+
+        let caps = json!([{"scopes":["team"],"allow":["reply"]}]);
+        let (mut daemon, directory, _stream, mut tasks) = linked_fixture("fast", &caps);
+        let config = reply_tests::listen_config(&daemon.config.socket_path, 91);
+        daemon.link = Some(
+            Driver::new(
+                config
+                    .remote
+                    .expect("remote settings")
+                    .prepare("alpha")
+                    .expect("prepared listener"),
+            )
+            .expect("bound driver"),
+        );
+        daemon.link.as_mut().expect("listener").connected();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("TCP fixture");
+        let _dialler = TcpStream::connect(listener.local_addr().expect("fixture address"))
+            .await
+            .expect("connect fixture");
+        let (stream, remote) = listener.accept().await.expect("accept fixture");
+        let old = ConnectionId(1);
+        let new = ConnectionId(2);
+        record_reply_window(&mut daemon, old);
+        let peer = daemon.clients[&old]
+            .remote
+            .as_ref()
+            .expect("old remote")
+            .peer
+            .clone();
+        daemon.clients[&old].source.withdraw();
+        assert!(daemon.remote_id().is_none() && daemon.clients.contains_key(&old));
+        let (events, _receive) = mpsc::channel(68);
+        daemon
+            .link_step(
+                Step::Linked(Box::new(Authenticated {
+                    local: stream.local_addr().expect("fixture address"),
+                    stream,
+                    peer,
+                    remote,
+                })),
+                &events,
+                &mut tasks,
+            )
+            .expect("replace the finished link");
+        daemon.disconnect(old);
+        assert_eq!(
+            (
+                daemon.clients[&new]
+                    .remote
+                    .as_ref()
+                    .expect("new remote")
+                    .replies
+                    .len(),
+                daemon.link.as_ref().expect("listener").breaker().view()
+            ),
+            (1, LinkView::Up)
+        );
+        assert!(daemon.parked_replies.is_none());
+        drop(daemon);
+        drop(tasks);
+        std::fs::remove_dir_all(directory).expect("cleanup");
+    }
+
+    /// Records a local send on the linked fixture.
+    pub(super) fn record_reply_window(daemon: &mut Daemon, id: ConnectionId) {
         let local = json!({"machineId":"alpha","sessionId":"me","runtimeNonce":"00000000000000000000000000000001"});
         let send = json!({"to":{"machineId":"beta","sessionId":"you","runtimeNonce":"00000000000000000000000000000002"},"scopeId":"team","message":{"id":"0000000000000000000000000000000a"}});
         assert_eq!(daemon.record_sent(id, &local, &send), Ok(true));

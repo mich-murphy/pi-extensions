@@ -18,7 +18,8 @@ impl Events {
     ///
     /// # Panics
     ///
-    /// Panics if the event supplies `ts`, which is reserved for the logger.
+    /// In debug builds, panics if the event supplies `ts`, which is reserved for the logger.
+    /// Release builds overwrite a supplied `ts`.
     pub(crate) fn record(
         &mut self,
         key: &str,
@@ -26,7 +27,7 @@ impl Events {
         now: Instant,
         wall_time: SystemTime,
     ) -> Option<Value> {
-        assert!(event.get("ts").is_none(), "ts is reserved for the logger");
+        debug_assert!(event.get("ts").is_none(), "ts is reserved for the logger");
         let previous = self.last.get(key).copied();
         if let Some((at, suppressed)) = previous
             && now.saturating_duration_since(at) < WINDOW
@@ -114,6 +115,7 @@ mod tests {
 
     /// Ensures even a null timestamp from an event producer is rejected.
     #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "ts is reserved for the logger")]
     fn timestamp_is_reserved() {
         Events::default().record(
@@ -121,6 +123,21 @@ mod tests {
             json!({"event":"forward_timeout","ts":null}),
             Instant::now(),
             UNIX_EPOCH,
+        );
+    }
+
+    /// Checks that release builds replace a timestamp supplied by a producer.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn release_logger_overwrites_a_supplied_timestamp() {
+        assert_eq!(
+            Events::default().record(
+                "forward_timeout",
+                json!({"event":"forward_timeout","ts":null}),
+                Instant::now(),
+                UNIX_EPOCH,
+            ),
+            Some(json!({"event":"forward_timeout","ts":0}))
         );
     }
 }

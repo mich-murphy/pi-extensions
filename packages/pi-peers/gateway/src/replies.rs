@@ -140,6 +140,12 @@ impl Replies {
         self.entries.clear();
     }
 
+    /// Drops entries whose window has ended, including answered ones.
+    pub(crate) fn prune(&mut self, now: Instant) {
+        self.entries
+            .retain(|_, entry| now < entry.first_sent + self.window);
+    }
+
     /// Records that local `sender` sent `message_id` to remote `recipient` in `scope`.
     ///
     /// Returns whether a new entry was made: a resend of a recorded message keeps its first
@@ -164,8 +170,7 @@ impl Replies {
             return Ok(false);
         }
         if self.entries.len() >= MAX_ENTRIES {
-            self.entries
-                .retain(|_, entry| now < entry.first_sent + self.window);
+            self.prune(now);
         }
         if self.entries.len() >= MAX_ENTRIES {
             return Err(Full);

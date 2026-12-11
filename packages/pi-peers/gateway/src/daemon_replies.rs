@@ -1,38 +1,117 @@
 //! Manage which remote answers can reach local senders through a reply-only grant.
 use std::net::IpAddr;
 
+use serde_json::json;
+
 use super::{Daemon, Remote};
+use crate::budget::ConnectionId;
+use crate::events::Events;
 use crate::remote::{DEFAULT_REPLY_WINDOW, Refusal, Settings};
 use crate::replies::Replies;
 use crate::tailscale::{Failure, Peer};
 
+/// Consecutive failed refreshes that revoke a link.
+const REFRESH_FAILURES: u8 = 2;
+
 /// In-memory windows carried between links, for just the last authenticated peer.
 #[derive(Debug)]
 pub(super) struct ParkedReplies {
+    origin: ConnectionId,
     stable_id: String,
     machine_id: String,
-    ip: IpAddr,
+    addresses: Vec<IpAddr>,
+    listening: bool,
+    refresh_failures: u8,
     table: Replies,
 }
 
 impl ParkedReplies {
+    /// Restoration requires both authenticated identifiers to match.
     fn matches(&self, peer: &Peer) -> bool {
-        self.stable_id == peer.stable_id && self.machine_id == peer.machine_id
+        identity_drift(&self.stable_id, &self.machine_id, peer).is_none()
     }
 
+    /// Setup can identify the last peer by an address or either authenticated identifier.
     fn invalidated_by(&self, refusal: &Refusal) -> bool {
-        refusal.address == Some(self.ip)
-            && (refusal
-                .peer
-                .as_deref()
-                .is_some_and(|peer| !self.matches(peer))
-                || matches!(
-                    refusal.failure,
-                    Failure::NotFound
-                        | Failure::Refused(
-                            "address" | "caps-bounds" | "expired" | "name" | "no-caps" | "self"
-                        )
-                ))
+        (at_address(refusal, &self.addresses)
+            || refusal.peer.as_deref().is_some_and(|peer| {
+                peer.stable_id == self.stable_id || peer.machine_id == self.machine_id
+            }))
+            && refusal_revocation(refusal, &self.stable_id, &self.machine_id).is_some()
+    }
+}
+
+/// Identifies which pinned identifier changed in a trusted lookup.
+fn identity_drift(stable_id: &str, machine_id: &str, peer: &Peer) -> Option<&'static str> {
+    if peer.stable_id != stable_id {
+        Some("stable-id-changed")
+    } else if peer.machine_id != machine_id {
+        Some("name-changed")
+    } else {
+        None
+    }
+}
+
+/// Checks whether a refusal concerns one of the peer's known addresses.
+fn at_address(refusal: &Refusal, addresses: &[IpAddr]) -> bool {
+    refusal
+        .address
+        .is_some_and(|address| addresses.contains(&address))
+}
+
+/// Distinguishes setup revocations from failed transport or lookup attempts.
+fn refusal_revocation(
+    refusal: &Refusal,
+    stable_id: &str,
+    machine_id: &str,
+) -> Option<&'static str> {
+    refusal
+        .peer
+        .as_deref()
+        .and_then(|peer| identity_drift(stable_id, machine_id, peer))
+        .or_else(|| match refusal.failure {
+            failure @ (Failure::NotFound
+            | Failure::Refused(
+                "address" | "caps-bounds" | "expired" | "name" | "no-caps" | "self",
+            )) => Some(failure.detail()),
+            _ => None,
+        })
+}
+
+/// The pinned identity and role a refresh applies to, whether linked or parked.
+pub(super) struct RefreshIdentity<'a> {
+    /// The node ID the link authenticated.
+    pub(super) stable_id: &'a str,
+    /// The name the link routes to.
+    pub(super) machine_id: &'a str,
+    /// Only a listener requires the peer to hold a grant.
+    pub(super) listening: bool,
+}
+
+impl RefreshIdentity<'_> {
+    /// Applies the same refresh revocation rules to active and parked windows.
+    pub(super) fn revocation(
+        self,
+        result: &Result<Peer, Failure>,
+        failures: &mut u8,
+        events: &mut Events,
+    ) -> Option<&'static str> {
+        match result {
+            Ok(peer) => {
+                *failures = 0;
+                identity_drift(self.stable_id, self.machine_id, peer)
+                    .or_else(|| (self.listening && peer.caps.is_empty()).then_some("no-caps"))
+            }
+            Err(failure @ (Failure::NotFound | Failure::Refused(_))) => Some(failure.detail()),
+            Err(failure) => {
+                *failures = failures.saturating_add(1);
+                events.emit(
+                &format!("whois_failed:{}", failure.detail()),
+                json!({"event":"whois_failed","stableId":self.stable_id,"reason":failure.detail(),"failures":failures}),
+            );
+                (*failures >= REFRESH_FAILURES).then_some("refresh-failed")
+            }
+        }
     }
 }
 
@@ -55,17 +134,20 @@ impl Daemon {
             )
     }
 
-    /// Saves at most one table, after settling all forwards lost with this connection.
-    pub(super) fn park_reply_windows(&mut self, remote: Remote) {
+    /// Saves at most one table, after pruning and settling the forwards lost with this connection.
+    pub(super) fn park_reply_windows(&mut self, origin: ConnectionId, remote: Remote) {
         self.parked_replies = (remote.replies.len() != 0).then_some(ParkedReplies {
+            origin,
             stable_id: remote.peer.stable_id,
             machine_id: remote.peer.machine_id,
-            ip: remote.peer.ip,
+            addresses: remote.peer.addresses,
+            listening: remote.listening,
+            refresh_failures: remote.refresh.failures,
             table: remote.replies,
         });
     }
 
-    /// Drops parked windows after a setup observes revocation or identity drift at the last IP.
+    /// Drops parked windows after a setup observes revocation or identity drift.
     pub(super) fn invalidate_parked_replies(&mut self, refusal: &Refusal) {
         if self
             .parked_replies
@@ -74,5 +156,75 @@ impl Daemon {
         {
             self.parked_replies = None;
         }
+    }
+
+    /// Revokes a live link when setup observes revocation for its address or stable identity.
+    pub(super) fn revoke_from_refusal(&mut self, refusal: &Refusal) {
+        let Some(id) = self.remote_id() else { return };
+        let Some(remote) = self
+            .clients
+            .get(&id)
+            .and_then(|client| client.remote.as_ref())
+        else {
+            return;
+        };
+        let peer = &remote.peer;
+        if (at_address(refusal, &peer.addresses)
+            || refusal
+                .peer
+                .as_deref()
+                .is_some_and(|identified| identified.stable_id == peer.stable_id))
+            && let Some(reason) = refusal_revocation(refusal, &peer.stable_id, &peer.machine_id)
+        {
+            let stable_id = peer.stable_id.clone();
+            self.revoke(id, &stable_id, reason);
+        }
+    }
+
+    /// Revokes a parked table if the refresh belonged to the link that parked it.
+    pub(super) fn refresh_parked_replies(
+        &mut self,
+        id: ConnectionId,
+        result: &Result<Peer, Failure>,
+    ) {
+        let Some(parked) = self
+            .parked_replies
+            .as_mut()
+            .filter(|parked| parked.origin == id)
+        else {
+            return;
+        };
+        let identity = RefreshIdentity {
+            stable_id: &parked.stable_id,
+            machine_id: &parked.machine_id,
+            listening: parked.listening,
+        };
+        if let Some(reason) =
+            identity.revocation(result, &mut parked.refresh_failures, &mut self.events)
+            && let Some(parked) = self.parked_replies.take()
+        {
+            self.audit_revoked(&parked.stable_id, reason);
+        }
+    }
+
+    /// Records the same revocation event for a live link or a parked table.
+    fn audit_revoked(&mut self, stable_id: &str, reason: &str) {
+        self.events.emit(
+            &format!("link_revoked:{reason}"),
+            json!({"event":"link_revoked","stableId":stable_id,"reason":reason}),
+        );
+    }
+
+    /// Clears the table before cleanup can park it, then marks the link for disconnect.
+    pub(super) fn revoke(&mut self, id: ConnectionId, stable_id: &str, reason: &str) {
+        if let Some(remote) = self
+            .clients
+            .get_mut(&id)
+            .and_then(|client| client.remote.as_mut())
+        {
+            remote.replies.clear();
+        }
+        self.audit_revoked(stable_id, reason);
+        self.fail(id);
     }
 }

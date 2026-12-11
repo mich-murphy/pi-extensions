@@ -66,9 +66,9 @@ Each grant entry is `{"scopes":[…],"allow":[…]}` and grants its actions on i
 
 - `discover`: the peer receives roster entries for your sessions in those scopes.
 - `push`: the peer delivers `request`, `update`, and `reply`.
-- `reply`: the peer can answer a message your session sent it, with one reply and up to 8 updates within the receiving gateway's reply window (2 hours by default). The gateway keeps up to 4,096 entries for the linked node. When full, new sends to that peer fail with `overloaded`.
+- `reply`: the peer can answer a message your session sent it, with one reply and up to 8 updates within the receiving gateway's reply window (2 hours by default). The gateway records local sends to the linked peer, including peers with `push`. Answered entries count towards the 4,096-entry limit until their window ends. When the table is full, new sends to that peer fail with `overloaded`.
 
-The receiving gateway keeps the entries in memory across a link drop if the peer reconnects with the same Tailscale StableID and machine name. A gateway restart forgets all entries. A link revocation discards them, including an identity change, a vanished node, an expired key, two failed identity refreshes, or a listener losing all grants for the peer. A transport drop alone doesn't revoke the link. Each answer still needs a current grant.
+Only the last linked peer's reply windows survive a disconnect. To recover them, the peer must reconnect with the same Tailscale StableID and machine name. A link to another peer discards the previous peer's windows. A gateway restart forgets all entries. A link revocation discards them, including an identity change, a vanished node, an expired key, two failed identity refreshes, or a listener losing all grants for the peer. A transport drop alone doesn't revoke the link. Each answer still needs a current grant.
 
 The destination decides. The gateway rereads `whois` every 15 seconds. A changed or expired node, or two failed refreshes, closes the link. Only one remote link is active at a time.
 
@@ -96,7 +96,7 @@ The destination decides. The gateway rereads `whois` every 15 seconds. A changed
 
 Stdout has one line: `{"event":"ready","socketPath":"…","machineId":"…"}`. A listener adds `"remoteListenAddress":"IP:port"`, which is the only way to learn a port chosen by `0`.
 
-Stderr has JSON events, at most one per kind every 30 seconds, with a `suppressed` count. Each line has an integer `ts` field with the UTC wall-clock time in milliseconds since the Unix epoch. To display it as a UTC date and time, pass the JSON lines to `jq '.ts/1000|todate'`. The events never contain payloads, labels, paths, or credentials.
+Stderr has JSON events, at most one per kind every 30 seconds, with a `suppressed` count. Each line has an integer `ts` field with the UTC wall-clock time in milliseconds since the Unix epoch. To display it as a UTC date and time, pass the JSON lines to `jq '.ts |= (. / 1000 | todate)'`. The events never contain payloads, labels, paths, or credentials.
 
 ## Troubleshoot
 
