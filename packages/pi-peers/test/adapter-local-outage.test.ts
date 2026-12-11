@@ -1,9 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import type { EnsureGateway } from "../adapter/client.js";
 import type { Configuration } from "../adapter/config.js";
 import { AdapterSession } from "../adapter/session.js";
@@ -117,7 +117,7 @@ async function tool(tools: ReturnType<typeof toolRecorder>, name: string, args: 
 }
 
 async function setup(grants: ReadonlyArray<string>, managed = true) {
-  const directory = await mkdtemp(join(tmpdir(), "pc-outage-"));
+  const directory = await mkdtempSocket("pc-outage-");
   const path = join(directory, "g.sock");
   const log: Array<Request> = [];
   const state = { server: fakeGateway(path, grants, log) };
