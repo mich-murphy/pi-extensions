@@ -6,6 +6,13 @@ export const PI_CORE = "pi-core";
 const CLAUDE = "pi-claude";
 const CLAUDE_REJECTED_CALL = "pi_claude_sdk_validation_error";
 const CLAUDE_SCRATCH = /\/(?:private\/)?tmp\/claude-\d+\//u;
+
+const CLAUDE_PATH_ERROR =
+  /\b(?:ENOENT|EACCES|EPERM|ENAMETOOLONG|ENOTDIR|EISDIR|EROFS)\b|no such file|file name too long|permission denied|cannot (?:access|open|stat|remove|create)|does not exist|no longer exist|was deleted|unknown predicate|unrecognized option|invalid option/iu;
+
+const CLAUDE_QUARANTINE =
+  /\b(?:binary|base64)-like bash output quarantined\b|\bbash output (?:quarantine|safety)\b|\bquarantined by pi-claude\b/iu;
+
 const PATH_END = /[\s'"`(),;]/u;
 const TRAILING_PUNCTUATION = /[.:]+$/u;
 
@@ -65,8 +72,11 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
     return inside.startsWith("..") || isAbsolute(inside) || !own.has(name) ? undefined : name;
   };
 
-  const claudePath = (text: string): boolean =>
-    own.has(CLAUDE) && (CLAUDE_SCRATCH.test(text) || claudeProjectName.test(text));
+  const claudeEvidence = (text: string): boolean =>
+    own.has(CLAUDE) &&
+    (CLAUDE_QUARANTINE.test(text) ||
+      ((CLAUDE_SCRATCH.test(text) || claudeProjectName.test(text)) &&
+        CLAUDE_PATH_ERROR.test(text)));
 
   const piPathsIn = (text: string): ReadonlyArray<string> => {
     const underSessions = sessionsDirs.flatMap((dir) =>
@@ -102,7 +112,7 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
       return { owner: registeredBy };
     }
 
-    if (claudePath(text)) {
+    if (claudeEvidence(text)) {
       return { owner: CLAUDE };
     }
 
@@ -135,9 +145,15 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
 
     const commandOwner = command === undefined ? undefined : packageAt(command.sourceInfo.path);
 
-    return commandOwner === undefined
-      ? attribute(toolNamed(named), actual)
-      : { owner: commandOwner };
+    if (commandOwner !== undefined) {
+      return { owner: commandOwner };
+    }
+
+    if (own.has(CLAUDE) && CLAUDE_QUARANTINE.test(trimmed)) {
+      return { owner: CLAUDE };
+    }
+
+    return attribute(toolNamed(named), actual);
   };
 
   return { forSignal, forReport, toolNamed, piPathsIn };

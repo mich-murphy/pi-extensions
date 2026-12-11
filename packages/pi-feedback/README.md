@@ -26,7 +26,7 @@ Each record has the session ID, the model, and Pi's version. A failed call insid
 Code assigns each record to one owner:
 
 1. The extension in this repository that registered the failing tool.
-2. `pi-claude`, for `pi_claude_sdk_validation_error`, or when the error names a Claude scratch or project directory.
+2. `pi-claude`, for `pi_claude_sdk_validation_error`, a `pi-claude` bash output quarantine notice or report, or a path, access, or option error that names a Claude scratch or project directory.
 3. For a report, an extension in this repository that the report names or that registered the named tool or slash command. A command counts only if the component starts with `/`.
 4. Otherwise `unattributed`, including Pi's built-in tools.
 
@@ -35,7 +35,7 @@ The queue shows a group as `pi-core` only if every record is a built-in tool fai
 These records don't count toward a group:
 
 - **`parallel-batch`**: a call failed on a missing path that another call in the same batch writes.
-- **Outside service**: an Exa, Parallel, `webfetch`, or `websearch` call that failed on an HTTP status, connection, DNS, TLS, timeout, or rate limit.
+- **Outside service**: an Exa, Parallel, `webfetch`, or `websearch` call that failed on an HTTP status, connection, DNS, TLS, timeout, rate limit, `CRAWL_NOT_FOUND`, or insufficient credit.
 
 ## Ledger
 
