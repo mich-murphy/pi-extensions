@@ -191,25 +191,12 @@ async function checkSchema(tc: TestCase, hit: (label: `${SchemaKind}: ${Argument
 function fallbackProbe() {
   let invoke: (() => Promise<void>) | undefined;
   const createMcpServer: typeof createSdkMcpServer = (config) => {
-    const server = createSdkMcpServer(config);
-    const register = server.instance.registerTool.bind(server.instance);
-    server.instance.registerTool = (name, options, handler) => {
+    for (const tool of config.tools ?? []) {
       invoke = async () => {
-        await handler(
-          { n: 0 },
-          {
-            signal: new AbortController().signal,
-            requestId: "fixture",
-            sendNotification: async () => undefined,
-            sendRequest: async () => {
-              throw new Error("unexpected request");
-            },
-          },
-        );
+        await tool.handler({ n: 0 }, { signal: new AbortController().signal });
       };
-      return register(name, options, handler);
-    };
-    return server;
+    }
+    return createSdkMcpServer(config);
   };
   return {
     createMcpServer,

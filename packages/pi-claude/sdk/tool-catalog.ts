@@ -177,7 +177,9 @@ export type CatalogTool = {
 };
 
 function mcpToolName(name: string): string {
-  return /^[a-zA-Z0-9_-]{1,55}$/u.test(name) && !name.startsWith("pi_")
+  return /^[a-zA-Z0-9_-]{1,55}$/u.test(name) &&
+    !name.startsWith("pi_") &&
+    !Object.hasOwn(Object.prototype, name)
     ? name
     : `pi_${createHash("sha256").update(name).digest("hex").slice(0, 48)}`;
 }

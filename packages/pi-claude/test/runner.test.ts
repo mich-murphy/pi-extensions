@@ -233,35 +233,29 @@ describe("model observation", () => {
   });
 });
 
+function capturingFallback(capture: (fallback: () => Promise<void>) => void) {
+  const createMcpServer: typeof createSdkMcpServer = (options) => {
+    for (const tool of options.tools ?? []) {
+      capture(async () => {
+        await tool.handler({ path: "package.json" }, { signal: new AbortController().signal });
+      });
+    }
+
+    return createSdkMcpServer(options);
+  };
+
+  return createMcpServer;
+}
+
 describe("deferred tool calls", () => {
   test.each(["clean-eof", "rejection"] as const)(
     "fails closed and aborts if the SDK executes the MCP fallback (%s)",
     async (ending) => {
       let fallback: (() => Promise<void>) | undefined;
 
-      const createMcpServer: typeof createSdkMcpServer = (options) => {
-        const server = createSdkMcpServer(options);
-        const register = server.instance.registerTool.bind(server.instance);
-        server.instance.registerTool = (name, config, handler) => {
-          fallback = async () => {
-            await handler(
-              { path: "package.json" },
-              {
-                signal: new AbortController().signal,
-                requestId: "fixture",
-                sendNotification: async () => undefined,
-                sendRequest: async () => {
-                  throw new Error("unused");
-                },
-              },
-            );
-          };
-
-          return register(name, config, handler);
-        };
-
-        return server;
-      };
+      const createMcpServer = capturingFallback((captured) => {
+        fallback = captured;
+      });
 
       const records: Array<CacheDiagnostic> = [];
       {

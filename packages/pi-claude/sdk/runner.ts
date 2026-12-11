@@ -211,21 +211,9 @@ function queryParameters(
   const server = createMcpServer({
     name: "pi",
     version: "0.1.0",
-    tools: [],
+    tools: createDeferredPiTools(catalog, onFallback),
     alwaysLoad: true,
   });
-
-  for (const definition of createDeferredPiTools(catalog, onFallback)) {
-    server.instance.registerTool(
-      definition.name,
-      {
-        description: definition.description,
-        inputSchema: definition.inputSchema,
-        _meta: { "anthropic/alwaysLoad": true },
-      },
-      definition.handler,
-    );
-  }
 
   const queryEnv: QueryEnvironment = {
     ...env,

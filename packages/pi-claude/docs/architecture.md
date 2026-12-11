@@ -13,7 +13,7 @@ The SDK keeps no session, so each turn is stateless. A query stops after 8 SDK t
 
 ## Tool bridge
 
-An in-process MCP server advertises each tool that Pi declares, with its input schema. SDK tool names are `mcp__pi__<name>`, or `mcp__pi__pi_<hash>` for names the SDK can't carry. A schema with an unsupported keyword becomes permissive, and Pi still validates the arguments.
+An in-process MCP server advertises each tool that Pi declares, with its input schema. SDK tool names are `mcp__pi__<name>`, or `mcp__pi__pi_<hash>` for names the SDK can't carry. Names that match a built-in JavaScript object property, such as `constructor`, are also hashed, because the MCP server stores tools in a plain object. A schema with an unsupported keyword becomes permissive, and Pi still validates the arguments.
 
 - **`PreToolUse`**: validates input with Pi's validator and returns `permissionDecision: "defer"`. The provider hands deferred calls to Pi. If an MCP handler runs instead, the turn fails with `tool-contract`.
 - **`PostToolBatch`**: turns calls that resolved without deferral into corrections that don't run, and stops the query. A valid call to a declared Pi tool without the `mcp__pi__` prefix goes to Pi as that tool, unless the name is also a Claude Code built-in.
@@ -52,7 +52,7 @@ The provider discards raw SDK `errors` and `result` text. Only allowlisted struc
 | `claude-5.2-fable` | `claude-fable-5-2`, because the `fable` alias still resolves to 5.1 |
 | `claude-4.5-haiku` | `claude-haiku-4-5` |
 
-Other IDs pass through unchanged. `/claude status` flags a model mismatch, and the live upgrade gate checks these mappings. See [SDK upgrade](sdk-upgrade.md).
+Other IDs pass through unchanged. Every model carries the `Agent SDK` label in `/model` and model search, and `claude-4.5-haiku` uses `rank: 1` so fuzzy lookups prefer newer models. `/claude status` flags a model mismatch, and the live upgrade gate checks these mappings. See [SDK upgrade](sdk-upgrade.md).
 
 ## Retry ownership
 
