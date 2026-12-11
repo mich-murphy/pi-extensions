@@ -10,7 +10,7 @@ Your tailnet policy file grants permissions through the app capability `github.c
 
 - `discover`: see this machine's session labels and scopes.
 - `push`: send requests, updates, and replies. Implies `reply`.
-- `reply`: answer a message a session here sent, with one reply and up to 8 updates within 600 seconds.
+- `reply`: lets the remote send one reply and up to 8 updates to a message that a local session sent. The destination's reply window starts at the original send and lasts 2 hours by default. A reconnect to the same Tailscale node and machine name preserves open windows; a gateway restart at the destination forgets them.
 
 Each entry grants its actions on its scopes only:
 
@@ -82,6 +82,8 @@ On each machine, run `/peers` and choose Setup › **Link a remote computer**. S
    ```
 
    For the connector, set `machineId` to its own name and `endpoint` to `{ "mode": "connect", "address": "100.64.0.1:7443" }`. Addresses are always IP and port. `policies` cover this machine only.
+
+   To change this gateway's reply window, set `remote.replyWindowSeconds` to an integer from `60` to `86400`. Leave the field unset if the gateway doesn't recognise it.
 
 3. Check the configuration:
 

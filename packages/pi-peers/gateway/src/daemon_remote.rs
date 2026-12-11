@@ -17,7 +17,7 @@ use crate::budget::{BufferClass, ConnectionId, ConnectionKind};
 use crate::caps::Verb;
 use crate::config::Permission;
 use crate::remote::Authenticated;
-use crate::replies::{Answer, AnswerOutcome, Full, Replies};
+use crate::replies::{Answer, AnswerOutcome, Denied, Full, Replies};
 use crate::tailscale::{Failure, Peer};
 use crate::transport::{self, Charge, Event, SourceEpoch};
 
@@ -99,26 +99,32 @@ impl Daemon {
             .and_then(|client| client.remote.as_ref())
             .is_some_and(|remote| remote.peer.caps.allows(scope, verb))
     }
-    /// Whether a frame from remote `id` may reach a local session in `scope`: anything under
-    /// `push`; under `reply` only a `reply`, or an `update` with `replyTo`, answering a message
-    /// a local session sent that remote on this link.
-    pub(super) fn remote_admits(&mut self, id: ConnectionId, request: &Value, scope: &str) -> bool {
+    /// Admits any send under `push`. Under `reply`, checks the exact recorded original before
+    /// routing to a session; denial detail goes to the local audit only.
+    pub(super) fn remote_admits(
+        &mut self,
+        id: ConnectionId,
+        request: &Value,
+        scope: &str,
+    ) -> Result<(), Denied> {
         if self.remote_allows(id, scope, Verb::Push) {
-            return true;
+            return Ok(());
+        }
+        if !self.remote_allows(id, scope, Verb::Reply) {
+            return Err(Denied::NoGrant);
         }
         let message = &request["message"];
         let answer = match (message["kind"].as_str(), message.get("replyTo")) {
             (Some("reply"), Some(_)) => Answer::Reply,
             (Some("update"), Some(_)) => Answer::Update,
-            _ => return false,
+            _ => return Err(Denied::NotAnAnswer),
         };
-        if !self.remote_allows(id, scope, Verb::Reply)
-            || message["replyTo"]["sender"] != request["to"]
-        {
-            return false;
+        if message["replyTo"]["sender"] != request["to"] {
+            return Err(Denied::Mismatch);
         }
         self.reply_table(id)
-            .is_some_and(|replies| replies.authorize_answer(request, scope, answer, Instant::now()))
+            .ok_or(Denied::Unknown)?
+            .authorize_answer(request, scope, answer, Instant::now())
     }
 
     fn reply_table(&mut self, id: ConnectionId) -> Option<&mut Replies> {
@@ -258,6 +264,7 @@ impl Daemon {
         match step {
             Step::Idle => {}
             Step::Refused(refusal) => {
+                self.invalidate_parked_replies(&refusal);
                 if let (Some(peer), Some(link)) = (&refusal.peer, self.link.as_mut()) {
                     link.identified(&peer.machine_id);
                 }
@@ -322,6 +329,7 @@ impl Daemon {
             id
         });
         let snapshot_rid = random_id()?;
+        let replies = self.take_reply_windows(&peer);
         // The remote exports only what its own caps for this node allow.
         let scopes = self.config.scope_ids.clone();
         let listening = self.link.as_ref().is_some_and(|link| {
@@ -348,7 +356,7 @@ impl Daemon {
                     ping: None,
                     peer,
                     refresh: Refresh::new(Instant::now()),
-                    replies: crate::replies::Replies::default(),
+                    replies,
                     refs: crate::intern::Refs::default(),
                     listening,
                 }),
@@ -583,6 +591,13 @@ impl Daemon {
         }
     }
     fn revoke(&mut self, id: ConnectionId, stable_id: &str, reason: &str) {
+        if let Some(remote) = self
+            .clients
+            .get_mut(&id)
+            .and_then(|client| client.remote.as_mut())
+        {
+            remote.replies.clear();
+        }
         self.events.emit(
             &format!("link_revoked:{reason}"),
             json!({"event":"link_revoked","stableId":stable_id,"reason":reason}),

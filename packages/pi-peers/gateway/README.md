@@ -43,6 +43,7 @@ The configuration is strict JSON, 32 KiB or smaller, with no unknown fields.
 | `policies[].direction` | Optional, only `outgoing`, which is ignored. `incoming` is refused. |
 | `remote.endpoint` | `{"mode":"listen"\|"connect","address":"IP:port"}`. A listener uses its own tailnet IP, and can use port `0`. |
 | `remote.tailscale` | Optional absolute path to the `tailscale` command. |
+| `remote.replyWindowSeconds` | Optional integer from `60` to `86400`. Defaults to `7200` (2 hours) from the original send. Omit it for gateways that don't recognise it. |
 
 Without `remote.tailscale`, the gateway tries `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`, `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, `/usr/bin/tailscale`, `/run/current-system/sw/bin/tailscale`, and `/nix/var/nix/profiles/default/bin/tailscale`. It never searches `PATH`.
 
@@ -65,7 +66,9 @@ Each grant entry is `{"scopes":[…],"allow":[…]}` and grants its actions on i
 
 - `discover`: the peer receives roster entries for your sessions in those scopes.
 - `push`: the peer delivers `request`, `update`, and `reply`.
-- `reply`: the peer can answer a message your session sent it, with one reply and up to 8 updates within 600 seconds. Each link keeps up to 4,096 entries. When full, new sends to that peer fail with `overloaded`.
+- `reply`: the peer can answer a message your session sent it, with one reply and up to 8 updates within the receiving gateway's reply window (2 hours by default). The gateway keeps up to 4,096 entries for the linked node. When full, new sends to that peer fail with `overloaded`.
+
+The receiving gateway keeps the entries in memory across a link drop if the peer reconnects with the same Tailscale StableID and machine name. A gateway restart forgets all entries. A link revocation discards them, including an identity change, a vanished node, an expired key, two failed identity refreshes, or a listener losing all grants for the peer. A transport drop alone doesn't revoke the link. Each answer still needs a current grant.
 
 The destination decides. The gateway rereads `whois` every 15 seconds. A changed or expired node, or two failed refreshes, closes the link. Only one remote link is active at a time.
 

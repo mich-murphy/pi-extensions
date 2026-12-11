@@ -21,6 +21,8 @@ use crate::replies::AnswerOutcome;
 
 #[path = "daemon_remote.rs"]
 mod remote_routing;
+#[path = "daemon_replies.rs"]
+mod reply_routing;
 use crate::transport::{self, Accounting, Charge, Event, ForwardPermit, Output, SourceEpoch};
 use crate::wire::{self, Role};
 
@@ -117,6 +119,8 @@ pub struct Daemon {
     buffers: Accounting,
     forwards: HashMap<String, Forward>,
     link: Option<Driver>,
+    /// Only the last linked peer may recover its reply windows after a transport loss.
+    parked_replies: Option<reply_routing::ParkedReplies>,
     refreshes: JoinSet<Refreshed>,
     link_view: Option<LinkView>,
     bound_at: Instant,
@@ -192,6 +196,7 @@ impl Daemon {
             managed: false,
             restart: None,
             link,
+            parked_replies: None,
             refreshes: JoinSet::new(),
             link_view: None,
             bound_at: Instant::now(),
@@ -846,12 +851,12 @@ impl Daemon {
         let machine = target["machineId"].as_str().unwrap_or("");
         let remote_origin = self.is_remote(origin);
         let authorized = if remote_origin {
-            let refusal = if machine != self.config.machine_id {
-                Some("transit")
-            } else if !self.remote_admits(origin, request, scope) {
-                Some("caps")
+            let refusal = if machine == self.config.machine_id {
+                self.remote_admits(origin, request, scope)
+                    .err()
+                    .map(crate::replies::Denied::reason)
             } else {
-                None
+                Some("transit")
             };
             if let Some(reason) = refusal {
                 self.audit_refusal(origin, request, reason);
@@ -1130,6 +1135,7 @@ impl Daemon {
                 .is_some_and(|forward| forward.origin == id)
             {
                 if let Some(forward) = self.forwards.remove(&rid) {
+                    self.settle_remote_answer(id, &forward.request, &rid, AnswerOutcome::Unknown);
                     drop(forward.reservation);
                 }
             } else {
@@ -1138,6 +1144,9 @@ impl Daemon {
         }
         if let Some(client) = self.clients.remove(&id) {
             client.abort.abort();
+            if let Some(remote) = client.remote {
+                self.park_reply_windows(remote);
+            }
         }
         self.buffers.close(id);
         if remote && let Some(link) = self.link.as_mut() {
@@ -1248,6 +1257,7 @@ fn current_uid() -> u32 {
 mod tests {
     use super::*;
     use crate::caps::Verb;
+    use crate::replies::Denied;
 
     #[tokio::test]
     async fn managed_runtime_without_loaded_file_fingerprint_refuses_guarded_registration() {
@@ -1527,10 +1537,16 @@ mod tests {
             "one failed refresh is tolerated"
         );
         daemon.refreshed(id, Ok(peer(&caps)));
+        record_reply_window(&mut daemon, id);
         daemon.refreshed(id, Err(crate::tailscale::Failure::NotRunning));
         assert!(!daemon.clients[&id].failed, "a success resets the count");
         daemon.refreshed(id, Err(crate::tailscale::Failure::Error));
         assert!(daemon.clients[&id].failed, "two failures in a row close");
+        daemon.cleanup();
+        assert!(
+            daemon.parked_replies.is_none(),
+            "refresh failure discards reply windows"
+        );
         drop(daemon);
         drop(tasks);
         std::fs::remove_dir_all(directory).expect("cleanup");
@@ -1550,8 +1566,14 @@ mod tests {
             ("name", Ok(renamed)),
         ] {
             let (mut daemon, directory, _stream, tasks) = linked_fixture("revoke", &caps);
+            record_reply_window(&mut daemon, id);
             daemon.refreshed(id, result);
             assert!(daemon.clients[&id].failed, "{case} closes the link at once");
+            daemon.cleanup();
+            assert!(
+                daemon.parked_replies.is_none(),
+                "{case} discards reply windows"
+            );
             drop(daemon);
             drop(tasks);
             std::fs::remove_dir_all(directory).expect("cleanup");
@@ -1581,7 +1603,11 @@ mod tests {
         let local = json!({"machineId":"alpha","sessionId":"me","runtimeNonce":"00000000000000000000000000000001"});
         let remote = json!({"machineId":"beta","sessionId":"you","runtimeNonce":"00000000000000000000000000000002"});
         let push = json!({"v":2,"op":"send","rid":"00000000000000000000000000000004","from":remote,"to":local,"scopeId":"team","budgetMs":15000,"message":{"id":"0000000000000000000000000000000b","kind":"request","content":"a","format":"text"}});
-        assert!(!daemon.remote_admits(id, &push, "team"), "push refused");
+        assert_eq!(
+            daemon.remote_admits(id, &push, "team"),
+            Err(Denied::NoGrant),
+            "push refused"
+        );
         daemon.export(id, &json!({"v":2,"op":"discover","rid":"00000000000000000000000000000005","scopeIds":["team","other"],"watch":false}));
         assert_eq!(
             read_frame(&mut stream).await["outcome"]["value"]["peers"],
@@ -1616,6 +1642,43 @@ mod tests {
         std::fs::remove_dir_all(directory).expect("cleanup");
     }
 
+    fn record_reply_window(daemon: &mut Daemon, id: ConnectionId) {
+        let local = json!({"machineId":"alpha","sessionId":"me","runtimeNonce":"00000000000000000000000000000001"});
+        let send = json!({"to":{"machineId":"beta","sessionId":"you","runtimeNonce":"00000000000000000000000000000002"},"scopeId":"team","message":{"id":"0000000000000000000000000000000a"}});
+        assert_eq!(daemon.record_sent(id, &local, &send), Ok(true));
+    }
+
+    #[tokio::test]
+    async fn accepting_a_different_identity_discards_parked_windows_even_if_it_reverts() {
+        let caps = json!([{"scopes":["team"],"allow":["reply"]}]);
+        let id = ConnectionId(1);
+        for case in ["name", "stable id"] {
+            let (mut daemon, directory, _stream, tasks) = linked_fixture("identity", &caps);
+            record_reply_window(&mut daemon, id);
+            let original = crate::tailscale::tests_support::peer("beta", &caps);
+            let mut changed = original.clone();
+            match case {
+                "name" => changed.machine_id = "gamma".to_owned(),
+                _ => changed.stable_id = "n-other".to_owned(),
+            }
+            daemon.disconnect(id);
+            assert!(daemon.parked_replies.is_some());
+            assert_eq!(
+                daemon.take_reply_windows(&changed).len(),
+                0,
+                "changed {case}"
+            );
+            assert_eq!(
+                daemon.take_reply_windows(&original).len(),
+                0,
+                "reverting {case} cannot recover old windows"
+            );
+            drop(daemon);
+            drop(tasks);
+            std::fs::remove_dir_all(directory).expect("cleanup");
+        }
+    }
+
     #[tokio::test]
     async fn reply_only_remotes_answer_only_recorded_local_messages_once() {
         let caps = json!([{"scopes":["team"],"allow":["reply"]}]);
@@ -1628,8 +1691,9 @@ mod tests {
         let sent = json!({"v":2,"op":"send","rid":"00000000000000000000000000000003","to":remote,"scopeId":"team","budgetMs":15000,"message":{"id":"0000000000000000000000000000000a","kind":"request","content":"q","format":"text"}});
         let answer = |kind: &str, message_id: &str| json!({"v":2,"op":"send","rid":"00000000000000000000000000000004","from":remote,"to":local,"scopeId":"team","budgetMs":15000,"message":{"id":"0000000000000000000000000000000b","kind":kind,"content":"a","format":"text","replyTo":{"sender":local,"messageId":message_id}}});
         let original = "0000000000000000000000000000000a";
-        assert!(
-            !daemon.remote_admits(id, &answer("reply", original), "team"),
+        assert_eq!(
+            daemon.remote_admits(id, &answer("reply", original), "team"),
+            Err(Denied::Unknown),
             "nothing was sent yet"
         );
         assert_eq!(daemon.record_sent(id, &local, &sent), Ok(true));
@@ -1638,30 +1702,43 @@ mod tests {
             .as_object_mut()
             .expect("message")
             .remove("replyTo");
-        assert!(
-            !daemon.remote_admits(id, &request, "team"),
+        assert_eq!(
+            daemon.remote_admits(id, &request, "team"),
+            Err(Denied::NotAnAnswer),
             "request is never admitted under reply"
         );
-        assert!(
-            !daemon.remote_admits(
+        assert_eq!(
+            daemon.remote_admits(
                 id,
                 &answer("reply", "0000000000000000000000000000000c"),
                 "team"
             ),
+            Err(Denied::Unknown),
             "forged message id"
         );
-        assert!(
-            !daemon.remote_admits(id, &answer("reply", original), "other"),
+        assert_eq!(
+            daemon.remote_admits(id, &answer("reply", original), "other"),
+            Err(Denied::NoGrant),
             "other scope"
         );
-        assert!(daemon.remote_admits(id, &answer("update", original), "team"));
+        assert_eq!(
+            daemon.remote_admits(id, &answer("update", original), "team"),
+            Ok(())
+        );
         let reply = answer("reply", original);
+        let mut mismatch = reply.clone();
+        mismatch["message"]["replyTo"]["sender"] = remote.clone();
+        assert_eq!(
+            daemon.remote_admits(id, &mismatch, "team"),
+            Err(Denied::Mismatch)
+        );
         let rid = reply["rid"].as_str().expect("forward rid");
-        assert!(daemon.remote_admits(id, &reply, "team"));
+        assert_eq!(daemon.remote_admits(id, &reply, "team"), Ok(()));
         daemon.reserve_remote_answer(id, &reply, rid);
         daemon.settle_remote_answer(id, &reply, rid, AnswerOutcome::Admitted);
-        assert!(
-            !daemon.remote_admits(id, &answer("reply", original), "team"),
+        assert_eq!(
+            daemon.remote_admits(id, &answer("reply", original), "team"),
+            Err(Denied::Spent),
             "replayed reply"
         );
         drop(daemon);
