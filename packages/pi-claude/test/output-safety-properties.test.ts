@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { JsonValue } from "@earendil-works/pi-ai";
 import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
 import {
@@ -12,7 +13,12 @@ import {
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { inspectBashCommand, sanitizeBashContent, sanitizeContextMessages } from "../output-safety";
+import {
+  inspectBashCommand,
+  sanitizeBashContent,
+  sanitizeBashToolResult,
+  sanitizeContextMessages,
+} from "../output-safety";
 import type { ContextMessage as Message, SuspiciousOutputKind } from "../output-safety";
 
 const settings = propertySettings(200);
@@ -444,7 +450,371 @@ function checkRepartition(tc: TestCase, hit: (label: `${EncodingRow}: ${Boundary
   hit(`${row}: ${offset}`);
 }
 
+const CSI_PARAMS = "0123456789:;<=>?".split("");
+const CSI_INTERMEDIATES = " !\"#$%&'()*+,-./".split("");
+const CSI_FINALS = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~".split("");
+const CHARSET_PREFIXES = ["(", ")", "*", "+", "-", ".", "/"] as const;
+const CHARSET_TARGETS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".split("");
+const SINGLE_ESCAPES = ["=", ">", "c", "D", "E", "H", "M", "7", "8"] as const;
+
+const MALFORMED_ESCAPES = [
+  "\u001B",
+  "\u001B[31",
+  "\u001B[38;2;1;2",
+  "\u001B]0;unclosed",
+  "\u001B]8;;bad\u001BX",
+  "\u001B(!",
+  "\u001BZ",
+] as const;
+
+const ANSI_REACH = [
+  "valid-csi",
+  "valid-osc-bel",
+  "valid-osc-st",
+  "valid-charset-single",
+  "malformed-counted",
+  "ansi-wrapped-base64",
+] as const;
+
+type AnsiReach = (typeof ANSI_REACH)[number];
+
+function drawCsi(tc: TestCase): string {
+  const params = tc.draw(arrays(sampledFrom(CSI_PARAMS), { minSize: 0, maxSize: 8 })).join("");
+
+  const intermediates = tc
+    .draw(arrays(sampledFrom(CSI_INTERMEDIATES), { minSize: 0, maxSize: 2 }))
+    .join("");
+
+  const finalChar = tc.draw(sampledFrom(CSI_FINALS));
+
+  return `\u001B[${params}${intermediates}${finalChar}`;
+}
+
+function drawOsc(tc: TestCase, terminator: "\u0007" | "\u001B\\"): string {
+  const payload = tc.draw(
+    sampledFrom(["", "0;build-log", "8;;https://example.com/a?b=1", "7501;ok"]),
+  );
+
+  return `\u001B]${payload}${terminator}`;
+}
+
+function drawCharsetOrSingle(tc: TestCase): string {
+  if (tc.draw(booleans())) {
+    return `\u001B${tc.draw(sampledFrom(CHARSET_PREFIXES))}${tc.draw(sampledFrom(CHARSET_TARGETS))}`;
+  }
+
+  return `\u001B${tc.draw(sampledFrom(SINGLE_ESCAPES))}`;
+}
+
+function drawValidAnsiPayload(tc: TestCase, kind: AnsiReach): string {
+  const count = tc.draw(integers({ minValue: 20, maxValue: 80 }));
+  const parts: Array<string> = [];
+
+  for (let index = 0; index < count; index += 1) {
+    let seq = drawCharsetOrSingle(tc);
+
+    if (kind === "valid-csi") {
+      seq = drawCsi(tc);
+    } else if (kind === "valid-osc-bel") {
+      seq = drawOsc(tc, "\u0007");
+    } else if (kind === "valid-osc-st") {
+      seq = drawOsc(tc, "\u001B\\");
+    }
+
+    parts.push(`${seq}line-${index}\u001B[0m\n`);
+  }
+
+  const joined = parts.join("");
+
+  return joined.length >= 4096 ? joined : `${joined}${prose(4200 - joined.length)}`;
+}
+
+function checkAnsiEscapeSpace(tc: TestCase, hit: (label: AnsiReach) => void): void {
+  const kind = tc.draw(sampledFrom(ANSI_REACH), "ansi scenario");
+
+  if (kind === "malformed-counted") {
+    const bad = tc.draw(sampledFrom(MALFORMED_ESCAPES));
+    const repeats = tc.draw(integers({ minValue: 12, maxValue: 30 }));
+    const text = `${bad.repeat(repeats)}${prose(4200)}`;
+    const result = sanitizeBashContent([{ type: "text", text }]);
+    assert.equal(result.detected, "binary");
+    hit(kind);
+
+    return;
+  }
+
+  if (kind === "ansi-wrapped-base64") {
+    const seq = tc.draw(booleans()) ? drawCsi(tc) : drawOsc(tc, "\u001B\\");
+    const b64 = "ABCDabcd0123+/".repeat(600);
+    const wrapped = `${seq}${b64.slice(0, 4200)}\u001B[0m${b64.slice(4200)}`;
+    const result = sanitizeBashContent([{ type: "text", text: wrapped }]);
+    assert.equal(result.detected, "base64");
+    hit(kind);
+
+    return;
+  }
+
+  const payload = drawValidAnsiPayload(tc, kind);
+  const clean = sanitizeBashContent([{ type: "text", text: payload }]);
+  assert.equal(clean.detected, undefined);
+  assert.deepStrictEqual(clean.content, [{ type: "text", text: payload }]);
+  hit(kind);
+}
+
+const PAYLOAD_KINDS = ["clean", "binary", "base64"] as const;
+type PayloadKind = (typeof PAYLOAD_KINDS)[number];
+const STRUCTURED_MODES = ["absent", "malformed", "clean", "binary", "base64"] as const;
+type StructuredMode = (typeof STRUCTURED_MODES)[number];
+const STATUS_KINDS = ["none", "exit-code", "timeout", "aborted", "terminated", "mid-body"] as const;
+type StatusKind = (typeof STATUS_KINDS)[number];
+const OPTIONAL_FIELDS = ["none", "path", "error", "both"] as const;
+
+const STRUCTURED_REACH = [
+  "clean-all",
+  "content-binary-structured-clean",
+  "content-clean-structured-binary",
+  "content-clean-structured-base64",
+  "content-binary-structured-absent-status",
+  "content-binary-structured-absent-mid-body",
+  "content-binary-structured-malformed",
+  "structured-optional-fields",
+] as const;
+
+type StructuredReach = (typeof STRUCTURED_REACH)[number];
+
+function payloadFor(kind: PayloadKind): string {
+  if (kind === "binary") {
+    return `${"\0".repeat(24)}${prose(4400)}`;
+  }
+
+  if (kind === "base64") {
+    return "QUJDREVGR0hJSktMTU5P".repeat(420);
+  }
+
+  return prose(4400);
+}
+
+function statusLineFor(kind: StatusKind, exitCode: number): string | undefined {
+  if (kind === "exit-code") {
+    return `Command exited with code ${exitCode}`;
+  }
+
+  if (kind === "timeout") {
+    return "Command timed out after 60 seconds";
+  }
+
+  if (kind === "aborted") {
+    return "Command aborted";
+  }
+
+  if (kind === "terminated") {
+    return "Command terminated without an exit code";
+  }
+
+  return undefined;
+}
+
+type StructuredPayload = {
+  output: string;
+  truncated: boolean;
+  full_output_path?: string;
+  full_output_error?: string;
+  exit_code: number;
+  wall_time_seconds: number;
+};
+
+type StructuredFixture = {
+  readonly raw: JsonValue | undefined;
+  readonly valid: StructuredPayload | undefined;
+};
+
+function buildStructuredFixture(
+  tc: TestCase,
+  mode: StructuredMode,
+  exitCode: number,
+  wallTime: number,
+): StructuredFixture {
+  if (mode === "absent") {
+    return { raw: undefined, valid: undefined };
+  }
+
+  if (mode === "malformed") {
+    return { raw: { output: 42, exit_code: "bad" }, valid: undefined };
+  }
+
+  const optional = tc.draw(sampledFrom(OPTIONAL_FIELDS));
+  const truncated = tc.draw(booleans());
+  const output = payloadFor(mode);
+
+  const valid: StructuredPayload = {
+    output,
+    truncated,
+    exit_code: exitCode,
+    wall_time_seconds: wallTime,
+  };
+
+  if (optional === "path" || optional === "both") {
+    valid.full_output_path = "/tmp/pi-bash-prop.log";
+  }
+
+  if (optional === "error" || optional === "both") {
+    valid.full_output_error = "disk full";
+  }
+
+  return { raw: valid, valid };
+}
+
+type HitContext = {
+  readonly contentKind: PayloadKind;
+  readonly structuredMode: StructuredMode;
+  readonly statusKind: StatusKind;
+  readonly hasOptional: boolean;
+};
+
+const STRUCTURED_HIT_RULES: ReadonlyArray<
+  readonly [StructuredReach, (context: HitContext) => boolean]
+> = [
+  [
+    "clean-all",
+    ({ contentKind, structuredMode }) =>
+      contentKind === "clean" && (structuredMode === "clean" || structuredMode === "absent"),
+  ],
+  [
+    "content-binary-structured-clean",
+    ({ contentKind, structuredMode }) => contentKind === "binary" && structuredMode === "clean",
+  ],
+  [
+    "content-clean-structured-binary",
+    ({ contentKind, structuredMode }) => contentKind === "clean" && structuredMode === "binary",
+  ],
+  [
+    "content-clean-structured-base64",
+    ({ contentKind, structuredMode }) => contentKind === "clean" && structuredMode === "base64",
+  ],
+  [
+    "content-binary-structured-absent-status",
+    ({ contentKind, structuredMode, statusKind }) =>
+      contentKind === "binary" && structuredMode === "absent" && statusKind === "exit-code",
+  ],
+  [
+    "content-binary-structured-absent-mid-body",
+    ({ contentKind, structuredMode, statusKind }) =>
+      contentKind === "binary" && structuredMode === "absent" && statusKind === "mid-body",
+  ],
+  [
+    "content-binary-structured-malformed",
+    ({ contentKind, structuredMode }) => contentKind === "binary" && structuredMode === "malformed",
+  ],
+  [
+    "structured-optional-fields",
+    ({ hasOptional, contentKind, structuredMode }) =>
+      hasOptional && (contentKind !== "clean" || structuredMode === "binary"),
+  ],
+];
+
+function recordStructuredHits(hit: (label: StructuredReach) => void, context: HitContext): void {
+  for (const [label, matches] of STRUCTURED_HIT_RULES) {
+    if (matches(context)) {
+      hit(label);
+    }
+  }
+}
+
+function buildContentText(
+  contentKind: PayloadKind,
+  statusKind: StatusKind,
+  statusSuffix: string | undefined,
+): string {
+  const rawBody = payloadFor(contentKind);
+
+  if (statusSuffix !== undefined) {
+    return `${rawBody}\n\n${statusSuffix}`;
+  }
+
+  return statusKind === "mid-body" ? `Command exited with code 99\n${rawBody}` : rawBody;
+}
+
+function assertQuarantinedToolResult(
+  result: ReturnType<typeof sanitizeBashToolResult>,
+  expectedLength: number,
+  valid: StructuredPayload | undefined,
+  statusSuffix: string | undefined,
+): void {
+  const notice = noticeOf(result.content);
+  assert.ok(notice.length < NOTICE_LIMIT);
+  assert.ok(notice.includes("quarantined by pi-claude"));
+  assert.ok(notice.includes(`${expectedLength.toLocaleString("en-US")} characters`));
+
+  if (valid === undefined) {
+    assert.equal(result.structuredContent, undefined);
+    assert.ok(
+      statusSuffix === undefined
+        ? !notice.includes("Command exited with code 99")
+        : notice.endsWith(`\n\n${statusSuffix}`),
+    );
+  } else {
+    assert.ok(notice.includes(`exit code ${valid.exit_code} (${valid.wall_time_seconds}s)`));
+    assert.deepStrictEqual(result.structuredContent, { ...valid, output: notice });
+  }
+
+  assert.equal(
+    sanitizeBashToolResult(result.content, result.structuredContent).detected,
+    undefined,
+  );
+}
+
+function expectedToolDetection(
+  contentKind: PayloadKind,
+  structuredMode: StructuredMode,
+): SuspiciousOutputKind | undefined {
+  if (contentKind !== "clean") {
+    return contentKind;
+  }
+
+  return structuredMode === "binary" || structuredMode === "base64" ? structuredMode : undefined;
+}
+
+function checkStructuredToolResult(tc: TestCase, hit: (label: StructuredReach) => void): void {
+  const contentKind = tc.draw(sampledFrom(PAYLOAD_KINDS), "content kind");
+  const structuredMode = tc.draw(sampledFrom(STRUCTURED_MODES), "structured mode");
+  const statusKind = tc.draw(sampledFrom(STATUS_KINDS), "status suffix");
+  const exitCode = tc.draw(sampledFrom([0, 1, 2, 127]), "exit code");
+  const wallTime = tc.draw(sampledFrom([0, 0.2, 1.5, 45.8]), "wall time");
+  const statusSuffix = statusLineFor(statusKind, exitCode);
+  const contentText = buildContentText(contentKind, statusKind, statusSuffix);
+  const contentBlocks: Array<Block> = [{ type: "text", text: contentText }];
+  const { raw, valid } = buildStructuredFixture(tc, structuredMode, exitCode, wallTime);
+  const result = sanitizeBashToolResult(contentBlocks, raw);
+  const expected = expectedToolDetection(contentKind, structuredMode);
+
+  assert.equal(result.detected, expected);
+
+  if (expected === undefined) {
+    assert.deepStrictEqual(result.content, contentBlocks);
+    assert.equal(result.structuredContent, undefined);
+  } else {
+    const expectedLength =
+      contentKind !== "clean" || valid === undefined ? contentText.length : valid.output.length;
+
+    assertQuarantinedToolResult(result, expectedLength, valid, statusSuffix);
+  }
+
+  const hasOptional =
+    valid !== undefined &&
+    (valid.full_output_path !== undefined || valid.full_output_error !== undefined);
+
+  recordStructuredHits(hit, { contentKind, structuredMode, statusKind, hasOptional });
+}
+
 describe("output safety compound boundaries", () => {
+  test("distinguishes well-formed ANSI escapes from malformed escapes and ANSI-wrapped base64", async () => {
+    await reachRun(settings, ANSI_REACH, checkAnsiEscapeSpace);
+  });
+
+  test("preserves structured bash metadata and trailing status across all quarantine combinations", async () => {
+    await reachRun(propertySettings(300), STRUCTURED_REACH, checkStructuredToolResult);
+  });
+
   test("discovery in a cat input redirect is not lost to another redirect or a command separator", () => {
     new Hegel((tc) => {
       assertRedirectRoles(tc);
