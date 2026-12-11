@@ -59,7 +59,7 @@ Set these environment variables before you start Pi. Each one also reads its old
 - Images must be JPEG, PNG, GIF, or WebP. Other images become text notes.
 - Pi records subscription cost as zero.
 - Thinking isn't replayed on later turns.
-- Each SDK query has a new session ID. Reuse scratch paths recorded in the Pi conversation.
+- Each SDK query has a new session ID. A changed ID doesn't make earlier scratch files foreign, but `/tmp/claude-*` scratchpads are ephemeral and can be cleared between turns; store durable files outside `/tmp`.
 
 ## Troubleshoot
 

@@ -173,6 +173,19 @@ describe("bash output safety hooks", () => {
     },
   );
 
+  test("warns in claude-scratchpad guidance that /tmp/claude-* scratchpads are ephemeral", () => {
+    const sections: Record<string, string> = {};
+
+    void loadExtension().emit(
+      "before_agent_start",
+      { systemPromptOptions: { sections } },
+      { ...noModel, model: { provider: "claude" } },
+    );
+
+    expect(sections["claude-scratchpad"]).toContain("/tmp/claude-* scratchpads are ephemeral");
+    expect(sections["claude-scratchpad"]).toContain("verify recorded scratch paths still exist");
+  });
+
   test("adds only the bash output rule when no model is selected", () => {
     const sections = { "mm-mode": "Router." };
 

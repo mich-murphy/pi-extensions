@@ -205,7 +205,7 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
     }
 
     event.systemPromptOptions.sections["claude-scratchpad"] =
-      "Claude SDK queries are stateless: native session IDs and suggested scratchpad directories change each turn. Pi owns conversation continuity. Reuse scratch files explicitly recorded in this Pi conversation; a changed native session ID does not make earlier files foreign. Do not move or delete scratch directories just to match a new SDK session ID.";
+      "Claude SDK queries are stateless: native session IDs and suggested scratchpad directories change each turn. Pi owns conversation continuity. A changed native session ID does not make earlier scratch files foreign, so do not move or delete scratch directories just to match a new SDK session ID. However, /tmp/claude-* scratchpads are ephemeral and can be cleared between turns by the OS or Claude Code: verify recorded scratch paths still exist before reading them, and keep durable or hard-to-recreate files in a project-local git-ignored directory or user-chosen path instead.";
 
     return undefined;
   });
