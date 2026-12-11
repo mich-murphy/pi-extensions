@@ -96,7 +96,7 @@ The destination decides. The gateway rereads `whois` every 15 seconds. A changed
 
 Stdout has one line: `{"event":"ready","socketPath":"…","machineId":"…"}`. A listener adds `"remoteListenAddress":"IP:port"`, which is the only way to learn a port chosen by `0`.
 
-Stderr has JSON events, at most one per kind every 30 seconds, with a `suppressed` count. They never contain payloads, labels, paths, or credentials.
+Stderr has JSON events, at most one per kind every 30 seconds, with a `suppressed` count. Each line has an integer `ts` field with the UTC wall-clock time in milliseconds since the Unix epoch. To display it as a UTC date and time, pass the JSON lines to `jq '.ts/1000|todate'`. The events never contain payloads, labels, paths, or credentials.
 
 ## Troubleshoot
 
