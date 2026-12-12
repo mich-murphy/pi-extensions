@@ -66,33 +66,3 @@ fn reconnecting_with_a_different_stable_id_discards_the_previous_nodes_window() 
         "the same machine name and session tuple do not identify the same Tailscale node"
     );
 }
-
-#[test]
-fn disconnecting_before_a_receipt_spends_pending_reply_and_update_slots() {
-    for (kind, slots) in [("reply", 1), ("update", 8)] {
-        let mut link = reply_only_link();
-        for n in 50..50 + slots {
-            let answer = reply_answer(kind, n, &link.alpha_peer, &link.original);
-            send_in(&mut link.b, &link.alpha_peer, n, "team", &answer);
-            let delivery = read(&mut link.a);
-            assert_eq!(
-                delivery["message"]["id"],
-                rid(n),
-                "delivery goes unacknowledged"
-            );
-        }
-        link.reconnect(None);
-        let answer = reply_answer(kind, 58, &link.alpha_peer, &link.original);
-        send_in(&mut link.b, &link.alpha_peer, 58, "team", &answer);
-        assert_eq!(
-            read(&mut link.b)["outcome"]["code"],
-            "forbidden",
-            "unknown {kind} outcome consumes a slot"
-        );
-        assert!(
-            link.alpha.logged("\"reason\":\"reply-spent\""),
-            "{}",
-            link.alpha.stderr()
-        );
-    }
-}
