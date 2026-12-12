@@ -20,6 +20,14 @@ use crate::tailscale::{Cli, Failure, Peer, SelfNode};
 /// One deadline for the status and whois calls and the TCP connect of a link setup.
 const SETUP: Duration = Duration::from_secs(5);
 
+/// The receiving gateway's reply window when no override is configured.
+pub(crate) const DEFAULT_REPLY_WINDOW: Duration =
+    Duration::from_secs(default_reply_window_seconds());
+
+const fn default_reply_window_seconds() -> u64 {
+    7200
+}
+
 /// Exactly one configured outbound initiator or inbound listener for the pair.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
@@ -38,13 +46,15 @@ impl Endpoint {
     }
 }
 
-/// Strict remote settings: where to link, and optionally which Tailscale CLI to trust.
+/// Strict remote settings for link setup and reply windows.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Settings {
     endpoint: Endpoint,
     #[serde(default)]
     tailscale: Option<PathBuf>,
+    #[serde(default = "default_reply_window_seconds")]
+    reply_window_seconds: u64,
 }
 
 /// A resolved CLI for one configured endpoint.
@@ -82,12 +92,18 @@ impl Refusal {
 }
 
 impl Settings {
-    /// A CLI path must be absolute, and a dialed address must name a real port.
+    /// Validates the CLI path, dialled port and reply-window bounds.
     pub(crate) fn valid(&self) -> bool {
         self.tailscale
             .as_ref()
             .is_none_or(|path| path.is_absolute())
             && !matches!(self.endpoint, Endpoint::Connect { address } if address.port() == 0)
+            && (60..=86_400).contains(&self.reply_window_seconds)
+    }
+
+    /// How long this gateway permits a reply-only peer to answer a local send.
+    pub(crate) fn reply_window(&self) -> Duration {
+        Duration::from_secs(self.reply_window_seconds)
     }
 
     /// Resolves the trusted CLI; runs nothing and opens no socket.

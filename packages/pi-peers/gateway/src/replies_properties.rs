@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio::time::Instant;
 
+const DEFAULT_WINDOW_SECONDS: u64 = 7200;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Exchange(u8, u8, u8, u16);
 
@@ -62,7 +64,8 @@ impl Window {
             self.table.unsent(&local, &remote, scope, &id);
             self.grants.remove(&key);
         } else if fresh {
-            self.grants.insert(key, (self.elapsed + 600, Vec::new()));
+            self.grants
+                .insert(key, (self.elapsed + DEFAULT_WINDOW_SECONDS, Vec::new()));
         }
         assert_eq!(self.table.len(), self.grants.len());
     }
@@ -123,9 +126,9 @@ fn exercise_window(window: &mut Window, key: Exchange, retry_at: u64, hit: &dyn 
     window.record(other_runtime, Sent::Kept);
     window.answer(other_runtime, Answer::Update);
     hit("different-runtime-same-id");
-    window.elapsed = 600;
+    window.elapsed = DEFAULT_WINDOW_SECONDS;
     window.answer(other_runtime, Answer::Reply);
-    hit("expired-at-600");
+    hit("expired-at-window");
 }
 
 fn replace_one_expired_grant(epoch: Instant, key: Exchange) {
@@ -140,7 +143,7 @@ fn replace_one_expired_grant(epoch: Instant, key: Exchange) {
         );
     }
     let new = "00000000000000000000000000010000";
-    let edge = epoch + Duration::from_secs(600);
+    let edge = epoch + Duration::from_secs(DEFAULT_WINDOW_SECONDS);
     assert_eq!(
         table.sent(&local, &remote, scope, new, edge - Duration::from_secs(1)),
         Err(Full)
@@ -165,7 +168,11 @@ fn reply_case(tc: &TestCase, hit: &dyn Fn(&'static str)) {
         tc.draw(gs::integers::<u8>().max_value(1)),
         tc.draw(gs::integers::<u16>().min_value(4096)),
     );
-    let retry_at = tc.draw(gs::integers::<u64>().min_value(1).max_value(599));
+    let retry_at = tc.draw(
+        gs::integers::<u64>()
+            .min_value(1)
+            .max_value(DEFAULT_WINDOW_SECONDS - 1),
+    );
     tc.note(&format!("exchange {key:?}, repeated at {retry_at}s"));
     let mut window = Window::new();
     exercise_window(&mut window, key, retry_at, hit);
@@ -183,7 +190,14 @@ fn reply_case(tc: &TestCase, hit: &dyn Fn(&'static str)) {
             1 => window.record(key, Sent::RolledBack),
             2 => window.answer(key, Answer::Update),
             3 => window.answer(key, Answer::Reply),
-            _ => window.elapsed += tc.draw(gs::sampled_from(vec![1, 599, 600, 601])),
+            _ => {
+                window.elapsed += tc.draw(gs::sampled_from(vec![
+                    1,
+                    DEFAULT_WINDOW_SECONDS - 1,
+                    DEFAULT_WINDOW_SECONDS,
+                    DEFAULT_WINDOW_SECONDS + 1,
+                ]));
+            }
         }
     }
 }
@@ -194,7 +208,7 @@ fn reply_grants_follow_each_exchange_from_first_send_to_expiry() {
         support::property_settings(150, 12345),
         &[
             "reply-after-eight-updates",
-            "expired-at-600",
+            "expired-at-window",
             "duplicate-sent-after-reply-stays-closed",
             "different-runtime-same-id",
             "rollback-new-key",
@@ -273,9 +287,10 @@ impl SettlementHarness<'_> {
         match tc.draw(gs::integers::<u8>().max_value(9)) {
             0 => {
                 let expected = self.model.can_authorize(Answer::Update);
-                let actual =
-                    self.table
-                        .authorize_answer(&self.update, self.scope, Answer::Update, self.now);
+                let actual = self
+                    .table
+                    .authorize_answer(&self.update, self.scope, Answer::Update, self.now)
+                    .is_ok();
                 assert_eq!(actual, expected, "pre-queue update check");
                 if actual {
                     hit("refused-before-queue");
@@ -294,12 +309,14 @@ impl SettlementHarness<'_> {
             _ => {
                 assert_eq!(
                     self.table
-                        .authorize_answer(&self.update, self.scope, Answer::Update, self.now),
+                        .authorize_answer(&self.update, self.scope, Answer::Update, self.now)
+                        .is_ok(),
                     self.model.can_authorize(Answer::Update)
                 );
                 assert_eq!(
                     self.table
-                        .authorize_answer(&self.reply, self.scope, Answer::Reply, self.now),
+                        .authorize_answer(&self.reply, self.scope, Answer::Reply, self.now)
+                        .is_ok(),
                     self.model.can_authorize(Answer::Reply)
                 );
             }
@@ -308,9 +325,10 @@ impl SettlementHarness<'_> {
 
     fn try_reserve_update(&mut self, hit: &dyn Fn(&'static str)) {
         let expected = self.model.can_authorize(Answer::Update);
-        let actual =
-            self.table
-                .authorize_answer(&self.update, self.scope, Answer::Update, self.now);
+        let actual = self
+            .table
+            .authorize_answer(&self.update, self.scope, Answer::Update, self.now)
+            .is_ok();
         assert_eq!(actual, expected, "queued update check");
         if actual {
             let rid = self.next_rid;
@@ -346,7 +364,8 @@ impl SettlementHarness<'_> {
         let expected = self.model.can_authorize(Answer::Reply);
         let actual = self
             .table
-            .authorize_answer(&self.reply, self.scope, Answer::Reply, self.now);
+            .authorize_answer(&self.reply, self.scope, Answer::Reply, self.now)
+            .is_ok();
         assert_eq!(actual, expected, "reply check");
         if actual {
             let rid = self.next_rid;

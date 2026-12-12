@@ -95,7 +95,7 @@ describe("a forbidden send says which rule refused it", () => {
   });
   test("an answer to another machine names push, reply and the reply window", () => {
     expect(sendHint(forbidden, { ...remote, answer: true })).toBe(
-      "Not delivered. laptop refused it: the tailnet policy does not grant this machine `push` on laptop in scope team, and either does not grant `reply` or the message it answers has no open reply window (one reply and at most 8 updates, within 600 seconds of being sent). Do not retry; tell the user.",
+      "Not delivered. laptop refused it: the tailnet policy does not grant this machine `push` on laptop in scope team, and either does not grant `reply` or the message it answers has no open reply window. The destination's reply window starts at the original send (2 hours by default). It allows one reply and up to 8 updates. Restarting the destination's gateway forgets open windows. Do not retry; tell the user.",
     );
   });
   test.each([false, true])(

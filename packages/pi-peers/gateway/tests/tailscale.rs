@@ -612,7 +612,10 @@ mod linked {
         send(&mut b, &alpha_peer, 15, &answer("reply", 15, 5006));
         assert_eq!(read(&mut b)["outcome"]["code"], "forbidden", "forged id");
         assert!(alpha.logged("\"event\":\"refused\""), "{}", alpha.stderr());
-        assert!(!alpha.stderr().contains("answer"), "no content in audit");
+        assert!(
+            !alpha.stderr().contains("\"answer\""),
+            "no content in audit"
+        );
         drop(beta);
     }
 
@@ -734,7 +737,7 @@ mod linked {
             "a second reply is refused"
         );
         assert!(
-            !link.alpha.stderr().contains("answer"),
+            !link.alpha.stderr().contains("\"answer\""),
             "no content in audit"
         );
         drop(link.beta);
@@ -835,10 +838,16 @@ mod linked {
             "alpha never admits a request under reply, even one carrying replyTo"
         );
         let audit = link.alpha.stderr();
-        assert!(audit.contains("\"reason\":\"caps\""), "{audit}");
-        assert!(!audit.contains("answer"), "no content in audit");
+        for reason in ["reply-unknown", "no-grant", "not-an-answer"] {
+            assert!(
+                audit.contains(&format!("\"reason\":\"{reason}\"")),
+                "{audit}"
+            );
+        }
+        assert!(!audit.contains("\"answer\""), "no content in audit");
         drop(link.beta);
     }
+    mod reply_window;
 
     #[test]
     fn a_link_the_listener_refuses_never_reports_up() {
@@ -994,7 +1003,7 @@ mod linked {
         assert_eq!(read(&mut receiver)["message"]["id"], rid(1903));
         assert!(alive(&mut stream), "refusals keep the link");
         let audit = beta.stderr();
-        assert!(audit.contains("\"reason\":\"caps\""), "{audit}");
+        assert!(audit.contains("\"reason\":\"no-grant\""), "{audit}");
         assert!(audit.contains("\"reason\":\"transit\""), "{audit}");
         beta.stop();
     }
@@ -1188,7 +1197,11 @@ mod linked {
             );
         }
         assert!(alive(&mut stream), "refusals keep the link");
-        assert!(alpha.logged("\"reason\":\"caps\""), "{}", alpha.stderr());
+        assert!(
+            alpha.logged("\"reason\":\"no-grant\""),
+            "{}",
+            alpha.stderr()
+        );
         // Refreshes apply the caps as they change and never close the connector's link.
         alpha.knows("beta", BETA, &json!([{"scopes":["team"],"allow":["push"]}]));
         std::thread::sleep(Duration::from_secs(17));

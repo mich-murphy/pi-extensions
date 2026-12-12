@@ -42,6 +42,9 @@ const parseJsonString = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Js
 const tailscaleRemote = Schema.Struct({
   endpoint,
   tailscale: Schema.optionalKey(path),
+  replyWindowSeconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 60, maximum: 86_400 })),
+  ),
 });
 
 const pinnedRemote = Schema.Struct({
