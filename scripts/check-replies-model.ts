@@ -39,16 +39,30 @@ for (const { spec, bug, invariant } of CASES) {
   const t0 = performance.now();
   const run = spawnSync(
     "tlc",
-    ["-deadlock", "-workers", "2", "-metadir", join(work, name), "-config", cfg, join(DIR, `${spec}.tla`)],
+    [
+      "-deadlock",
+      "-workers",
+      "2",
+      "-metadir",
+      join(work, name),
+      "-config",
+      cfg,
+      join(DIR, `${spec}.tla`),
+    ],
     { encoding: "utf8" },
   );
   const seconds = ((performance.now() - t0) / 1000).toFixed(1);
   const out = run.stdout + run.stderr;
   const violated = /Invariant (?<name>\w+) is violated/u.exec(out)?.groups?.name ?? null;
-  const states = /(?<n>\d+) distinct states found/u.exec(out)?.groups?.n ?? "?";
+  const states =
+    [...out.matchAll(/(?<n>[\d,]+) distinct states found/gu)]
+      .at(-1)
+      ?.groups?.n?.replaceAll(",", "") ?? "?";
   const ok = invariant === null ? run.status === 0 && violated === null : violated === invariant;
   const outcome = violated ?? (run.status === 0 ? "no violation" : "error");
-  process.stdout.write(`${ok ? "ok" : "NOT OK"}: ${spec} Bug=${bug} -> ${outcome} (${states} states, ${seconds}s)\n`);
+  process.stdout.write(
+    `${ok ? "ok" : "NOT OK"}: ${spec} Bug=${bug} -> ${outcome} (${states} states, ${seconds}s)\n`,
+  );
   if (!ok) {
     failed = true;
     process.stderr.write(out);
