@@ -19,6 +19,10 @@ const CASES: ReadonlyArray<Case> = [
   { spec: "Replies", bug: "capMutationExcludeClosed", invariant: "CapBound" },
   { spec: "Replies", bug: "capMutationNoPruneOnFull", invariant: "CapExpiredMakeRoom" },
   { spec: "Replies", bug: "capMutationNoRollback", invariant: "CapNoGrantWithoutSend" },
+  { spec: "Replies", bug: "identBusySetupDrift", invariant: "IdentDriftRevokesLiveLink" },
+  { spec: "Replies", bug: "identLateRefreshDrift", invariant: "IdentDriftDropsParked" },
+  { spec: "Replies", bug: "identRefusalDriftLive", invariant: "IdentDriftRevokesLiveLink" },
+  { spec: "Replies", bug: "identMutationRestoreOther", invariant: "IdentWindowBoundToOwner" },
 ];
 
 const work = mkdtempSync(join(tmpdir(), "replies-tla-"));
