@@ -65,11 +65,11 @@ To check a new property, break the code it guards and confirm that the run fails
 
 ## Verify behaviour in real Pi
 
-Run the helper for what you changed. Each takes `--help`.
+Run the helper for what you changed.
 
-- `.agents/skills/verify-pi-claude/scripts/verify.py`: the Claude provider or the pinned Agent SDK. Merge only after `all --approve-recovery-live` exits 0 on a Claude subscription.
 - [verify-pi-retry](.agents/skills/verify-pi-retry/SKILL.md): resume or retry behaviour.
-- `.agents/skills/verify-pi-skills/scripts/verify.py` and `model.py`: the toggle menu, saved state, prompt filtering, or the read guard.
+
+A Claude SDK version bump needs `npm run test:claude-upgrade`, run on a machine signed in to Claude. See the [SDK upgrade steps](packages/pi-claude/docs/sdk-upgrade.md).
 
 ## Dependencies
 
