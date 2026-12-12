@@ -107,16 +107,16 @@ export function safeApiError(error: string | undefined): string | undefined {
 export function resultFailureCategory(
   reason: string | undefined,
   subtype: string | undefined,
-): FailureCategory {
+): typeof ResultFailureCategory.Type {
   return (
     TERMINAL_CATEGORIES.get(reason ?? "") ?? SUBTYPE_CATEGORIES.get(subtype ?? "") ?? "provider"
   );
 }
 
 export function effectiveResultCategory(
-  category: FailureCategory,
+  category: typeof ResultFailureCategory.Type,
   apiError: string | undefined,
-): FailureCategory {
+): typeof ResultFailureCategory.Type {
   const apiCategory = API_CATEGORIES.get(apiError ?? "");
 
   if (apiCategory === "authentication" || category === "provider") {
@@ -126,6 +126,6 @@ export function effectiveResultCategory(
   return category;
 }
 
-export function resultFailureMessage(category: FailureCategory): string {
+export function resultFailureMessage(category: typeof ResultFailureCategory.Type): string {
   return MESSAGES[category];
 }

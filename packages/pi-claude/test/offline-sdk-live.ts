@@ -39,10 +39,10 @@ const modelMetadataRowSchema = z.object({
   value: z.string(),
   displayName: z.string(),
   description: z.string(),
-  resolvedModel: z.string().optional(),
-  supportsEffort: z.boolean().optional(),
-  supportedEffortLevels: z.array(effortLevelSchema).optional(),
-  supportsAdaptiveThinking: z.boolean().optional(),
+  resolvedModel: z.string().exactOptional(),
+  supportsEffort: z.boolean().exactOptional(),
+  supportedEffortLevels: z.array(effortLevelSchema).exactOptional(),
+  supportsAdaptiveThinking: z.boolean().exactOptional(),
 });
 
 const modelObservationSchema = z.object({
@@ -280,10 +280,14 @@ async function readOfflineModelMetadata(baseUrl: string, executable: string) {
       value: row.value,
       displayName: row.displayName,
       description: row.description,
-      resolvedModel: row.resolvedModel,
-      supportsEffort: row.supportsEffort,
-      supportedEffortLevels: row.supportedEffortLevels,
-      supportsAdaptiveThinking: row.supportsAdaptiveThinking,
+      ...(row.resolvedModel !== undefined && { resolvedModel: row.resolvedModel }),
+      ...(row.supportsEffort !== undefined && { supportsEffort: row.supportsEffort }),
+      ...(row.supportedEffortLevels !== undefined && {
+        supportedEffortLevels: row.supportedEffortLevels,
+      }),
+      ...(row.supportsAdaptiveThinking !== undefined && {
+        supportsAdaptiveThinking: row.supportsAdaptiveThinking,
+      }),
     }));
   } finally {
     abortController.abort();
@@ -382,7 +386,7 @@ export async function runLiveModelsPlan() {
   return runLiveProbes(modelProbes(), 8, true);
 }
 
-export async function runLivePlan(plan: LivePlan) {
+export async function runLivePlan(plan: z.infer<typeof livePlanSchema>) {
   const { observed, wire, ledger } = await runLiveProbes(probes(plan), plan.split, false);
 
   return { observed, wire, ledger };

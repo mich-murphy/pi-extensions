@@ -15,9 +15,11 @@ const Manifest = Schema.Struct({
   ),
 });
 
-const readJson = (name: string) => JSON.parse(readFileSync(join(SDK, name), "utf8")) as unknown;
-const sdk = Schema.decodeUnknownSync(Package)(readJson("package.json"));
-const manifest = Schema.decodeUnknownSync(Manifest)(readJson("manifest.json"));
+const readSdkFile = (name: string) => readFileSync(join(SDK, name), "utf8");
+const sdk = Schema.decodeUnknownSync(Schema.fromJsonString(Package))(readSdkFile("package.json"));
+const manifest = Schema.decodeUnknownSync(Schema.fromJsonString(Manifest))(
+  readSdkFile("manifest.json"),
+);
 const build = `${process.platform}-${process.arch}`;
 const expected = BUILDS.has(build) ? manifest.platforms[build] : undefined;
 const destination = resolve(process.argv[2] ?? "claude-cli");
@@ -40,9 +42,14 @@ const archive = execFileSync(
   .trim()
   .split("\n")
   .at(-1);
+
+if (archive === undefined || archive === "") {
+  throw new Error(`npm pack produced no archive for ${build}@${sdk.version}`);
+}
+
 execFileSync("tar", [
   "xzf",
-  join(destination, archive ?? ""),
+  join(destination, archive),
   "-C",
   destination,
   "--strip-components=1",
