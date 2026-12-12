@@ -55,7 +55,15 @@ jobs:
             cores = 2
       - name: Install dependencies
         run: nix develop -c npm ci
+      - name: Fetch the Claude Code build that ships with the installed SDK
+        run: |
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          claude="$(nix develop -c node --experimental-strip-types scripts/fetch-claude-cli.ts "$RUNNER_TEMP/claude")"
+          echo "PI_CLAUDE_PATH=$claude" >> "$GITHUB_ENV"
       - name: Run quality gate
+        env:
+          PI_CLAUDE_OFFLINE_GATE: "1"
         run: nix develop -c npm run check
       - name: Audit the pull request
         if: ${{ github.event_name == 'pull_request' }}

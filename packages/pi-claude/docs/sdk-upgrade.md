@@ -1,33 +1,43 @@
 # Upgrade the SDK
 
-Run these steps on a workstation with a Claude subscription. Keep `@anthropic-ai/claude-agent-sdk` pinned to an exact version. Never edit `sdk-release-contract.json` by hand.
+Keep `@anthropic-ai/claude-agent-sdk` pinned to an exact version.
 
-1. Install the exact version:
+## What CI checks offline
+
+CI fetches the Claude Code build that ships with the installed SDK, verifies its SHA-256 checksum against the SDK manifest, and runs the `pi-claude` suite with `PI_CLAUDE_OFFLINE_GATE=1` against a local fake Anthropic API inside a network-less jail.
+
+The offline gate checks:
+
+- Exact `package.json` pin, lockfile entry, empty platform binary stubs, and Claude Code binary version matching `claudeCodeVersion`.
+- Model metadata from `supportedModels()`, `modelObserver` limits, outbound canonical model IDs, `max_tokens`, and reasoning or effort parameters.
+- Streaming text, deferred tool calls, validation recovery, prompt cache breakpoints, host isolation, and zero-retry wire behaviour.
+
+## Run the offline gate locally
+
+1. Install the exact SDK version:
 
    ```sh
    npm install @anthropic-ai/claude-agent-sdk@<version> --save-exact -w packages/pi-claude
    ```
 
-2. Sign in to Claude Code.
-3. Run `npm run test:claude-upgrade`. It checks streaming, deferred tools, and every model in `models.ts`. If a model differs, fix `models.ts`. On success, it rewrites `sdk-release-contract.json`.
-4. Commit the attestation with the pin change.
-5. Run `npm run check`.
-6. Put the live result in the pull request.
+2. Fetch the matching Claude Code binary and run the offline gate:
 
-## If a usage limit blocks the live gate
+   ```sh
+   claude="$(node --experimental-strip-types scripts/fetch-claude-cli.ts ./claude-cli)"
+   PI_CLAUDE_PATH="$claude" npm run test:claude-offline-gate
+   ```
 
-Wait for the window shown by `/claude usage`. Don't call the upgrade verified. To check model metadata without a prompt, run:
+3. Run `npm run check`.
 
-```sh
-npm run test:live -- --testNamePattern="model metadata"
-```
+On macOS, the offline harness jails Claude Code with `sandbox-exec`. On Linux, it uses `bwrap --unshare-net`.
 
-## If the account blocks live prompts
+## What still needs a live account
 
-Don't call the upgrade verified while a usage limit or Extra Usage blocks live prompts. On macOS, run the offline gate instead:
+Offline verification covers the SDK and Claude Code wire contract, not live Anthropic services. A signed-in Claude account is still needed to verify:
 
-```sh
-PI_CLAUDE_PATH=/absolute/path/to/claude npm run test:claude-offline-gate
-```
+- Anthropic API acceptance of configured model IDs.
+- Subscription OAuth 2.0 authentication and the `/claude usage` endpoint.
+- Real model tool-calling behaviour.
+- Legacy `claude-haiku-4-5` in `supportedModels()`.
 
-It doesn't write the attestation, so step 3 still applies.
+Run `npm run test:live` as an optional periodic check on a machine signed in to Claude Code.

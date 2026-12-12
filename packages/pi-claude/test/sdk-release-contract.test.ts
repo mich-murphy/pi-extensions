@@ -1,15 +1,13 @@
-import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { Schema } from "effect";
-import { describe, expect, test } from "vitest";
-import { isBelowMinimumClaudeCode } from "../sdk/claude-executable";
+import { assert, describe, expect, test } from "vitest";
 import {
-  AGENT_SDK_PACKAGE,
-  decodeReleaseContract,
-  formatReleaseContract,
-  RELEASE_CONTRACT_URL,
-  readInstalledSdk,
-  readJson,
-} from "./release-contract";
+  isBelowMinimumClaudeCode,
+  MIN_CLAUDE_CODE_VERSION,
+  resolveClaudeExecutable,
+} from "../sdk/claude-executable";
+import { sandboxedOutput } from "./offline-sdk-launcher";
+import { AGENT_SDK_PACKAGE, readInstalledSdk, readJson } from "./release-contract";
 
 const decodePackage = Schema.decodeUnknownSync(
   Schema.Struct({ dependencies: Schema.Struct({ [AGENT_SDK_PACKAGE]: Schema.String }) }),
@@ -24,8 +22,17 @@ const decodeLock = Schema.decodeUnknownSync(
   }),
 );
 
+async function readSandboxedClaudeVersion(executable: string): Promise<string> {
+  const output = await sandboxedOutput(resolve(executable), ["--version"], {}, 10_000);
+  const version = /^\d+\.\d+\.\d+/u.exec(output.trim())?.[0];
+
+  assert(version !== undefined, `could not parse Claude Code version from ${output.trim()}`);
+
+  return version;
+}
+
 describe("claude SDK release contract", () => {
-  test("pins, locks, and live-attests the installed SDK version", async () => {
+  test("pins and locks the installed SDK version", async () => {
     const installed = await readInstalledSdk();
 
     const packageMetadata = decodePackage(
@@ -33,7 +40,6 @@ describe("claude SDK release contract", () => {
     );
 
     const lock = decodeLock(await readJson(new URL("../../../package-lock.json", import.meta.url)));
-    const attestation = decodeReleaseContract(await readJson(RELEASE_CONTRACT_URL));
 
     expect(packageMetadata.dependencies[AGENT_SDK_PACKAGE], "exact package.json pin").toBe(
       installed.version,
@@ -41,16 +47,6 @@ describe("claude SDK release contract", () => {
     expect(lock.packages[`node_modules/${AGENT_SDK_PACKAGE}`]?.version, "lockfile").toBe(
       installed.version,
     );
-    expect(
-      {
-        agentSdkVersion: attestation.agentSdkVersion,
-        claudeCodeAtLeastMinimum: !isBelowMinimumClaudeCode(attestation.claudeCodeVersion),
-      },
-      "sdk-release-contract.json must attest the installed SDK. Run `npm run test:claude-upgrade`; the live gate rewrites it once every contract passes.",
-    ).toStrictEqual({
-      agentSdkVersion: installed.version,
-      claudeCodeAtLeastMinimum: true,
-    });
   });
 
   test("overrides every SDK platform binary with the empty stub", async () => {
@@ -92,11 +88,29 @@ describe("claude SDK release contract", () => {
     ).toStrictEqual(platforms.map(() => "packages/pi-claude/vendor/no-bundled-claude"));
   });
 
-  test("keeps the attestation in the format the live gate writes", async () => {
-    const attestation = decodeReleaseContract(await readJson(RELEASE_CONTRACT_URL));
+  test(
+    "matches the offline gate Claude Code binary to the installed SDK",
+    { timeout: 15_000 },
+    async (context) => {
+      context.skip(process.env.PI_CLAUDE_OFFLINE_GATE !== "1", "requires PI_CLAUDE_OFFLINE_GATE=1");
+      const installed = await readInstalledSdk();
+      const executable = resolveClaudeExecutable();
 
-    await expect(readFile(RELEASE_CONTRACT_URL, "utf8")).resolves.toBe(
-      formatReleaseContract(attestation),
-    );
-  });
+      assert(
+        executable !== undefined,
+        "PI_CLAUDE_OFFLINE_GATE=1 requires Claude Code on PATH or PI_CLAUDE_PATH",
+      );
+
+      const version = await readSandboxedClaudeVersion(executable);
+
+      expect(
+        version,
+        "offline gate Claude Code version must match the installed SDK claudeCodeVersion",
+      ).toBe(installed.claudeCodeVersion);
+      expect(
+        isBelowMinimumClaudeCode(version),
+        `Claude Code ${version} must be >= ${MIN_CLAUDE_CODE_VERSION}`,
+      ).toBe(false);
+    },
+  );
 });

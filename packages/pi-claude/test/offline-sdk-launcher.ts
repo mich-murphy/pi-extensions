@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -9,11 +9,41 @@ import type { OfflineInput } from "./offline-sdk-contract";
 import { offlineContractPath } from "./offline-sdk-contract";
 
 const execute = promisify(execFile);
-const sandbox = "/usr/bin/sandbox-exec";
+const macSandbox = "/usr/bin/sandbox-exec";
+const linuxJail = [
+  "bwrap",
+  "--unshare-net",
+  "--bind",
+  "/",
+  "/",
+  "--dev-bind",
+  "/dev",
+  "/dev",
+  "--proc",
+  "/proc",
+];
+
+function networkJail(profile: string): ReadonlyArray<string> | undefined {
+  if (process.platform === "darwin") {
+    return [macSandbox, "-f", profile];
+  }
+
+  if (process.platform === "linux") {
+    const [command = "", ...args] = linuxJail;
+
+    return spawnSync(command, [...args, "true"]).status === 0 ? linuxJail : undefined;
+  }
+
+  return undefined;
+}
+
+export function isNetworkJailAvailable(): boolean {
+  return networkJail("") !== undefined;
+}
 
 function unavailableReason(): string | undefined {
-  if (process.platform !== "darwin") {
-    return "the offline SDK contract requires macOS sandbox-exec";
+  if (!isNetworkJailAvailable()) {
+    return "the offline SDK contract needs macOS sandbox-exec or Linux bwrap with --unshare-net";
   }
 
   return resolveClaudeExecutable() === undefined
@@ -46,13 +76,15 @@ export async function sandboxedOutput(
       '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))',
     );
 
-    const result = await execute(sandbox, ["-f", profile, command, ...args], {
+    const [jail = "", ...jailArgs] = networkJail(profile) ?? [];
+    const result = await execute(jail, [...jailArgs, command, ...args], {
       timeout,
       maxBuffer: 65_536,
       cwd: home,
       env: {
         PATH: process.env.PATH,
         HOME: home,
+        TMPDIR: process.env.TMPDIR,
         PI_CODING_AGENT_DIR: resolve(home, "agent"),
         PI_OFFLINE: "1",
         PI_SKIP_VERSION_CHECK: "1",

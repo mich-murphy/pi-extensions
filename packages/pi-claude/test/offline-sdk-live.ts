@@ -1,16 +1,28 @@
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { BridgeEvent } from "../bridge";
-import { undatedModelId } from "../models";
+import { models, undatedModelId } from "../models";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
-import type { RunSdkQuery } from "../sdk/runner";
+import type { ModelObservation, RunSdkQuery } from "../sdk/runner";
 import { testClaudeExecutable } from "./claude-cli";
 import { drain, modelFixture, requestFixture, textBlock } from "./fixtures";
-import { offlineEnvironment, summarizeResult } from "./offline-sdk-observations";
+import {
+  ledgerSchema,
+  offlineEnvironment,
+  resultSchema,
+  summarizeResult,
+} from "./offline-sdk-observations";
 import { replySse, splitAt } from "./offline-sdk-sse";
+import type { SseResponse } from "./offline-sdk-sse";
 import { startOfflineTransport } from "./offline-sdk-transport";
+
+export const liveModelsPlanSchema = z.strictObject({
+  kind: z.literal("live-models"),
+});
 
 export const livePlanSchema = z.strictObject({
   kind: z.literal("live"),
@@ -22,25 +34,97 @@ export const livePlanSchema = z.strictObject({
     .max(8),
 });
 
+const effortLevelSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+
+const modelMetadataRowSchema = z.object({
+  value: z.string(),
+  displayName: z.string(),
+  description: z.string(),
+  resolvedModel: z.string().exactOptional(),
+  supportsEffort: z.boolean().exactOptional(),
+  supportedEffortLevels: z.array(effortLevelSchema).exactOptional(),
+  supportsAdaptiveThinking: z.boolean().exactOptional(),
+});
+
+const modelObservationSchema = z.object({
+  canonicalModel: z.string(),
+  contextWindow: z.number().nullable(),
+  maxOutputTokens: z.number().nullable(),
+});
+
+const observedProbeSchema = z.object({
+  id: z.string(),
+  results: z.array(resultSchema),
+  initMatches: z.boolean(),
+  observationCount: z.number(),
+  observation: modelObservationSchema.nullable(),
+  cleanText: z.boolean(),
+  deltas: z.number(),
+  intactCall: z.boolean(),
+});
+
+const observedWireSchema = z.object({
+  id: z.string(),
+  model: z.string(),
+  modelMatches: z.boolean(),
+  toolAdvertised: z.boolean(),
+  maxTokens: z.number().nullable(),
+  thinkingType: z.string().nullable(),
+  thinkingBudget: z.number().nullable(),
+  effort: z.string().nullable(),
+});
+
+export const liveModelsReportSchema = z.object({
+  supportedModels: z.array(modelMetadataRowSchema),
+  observed: z.array(observedProbeSchema),
+  wire: z.array(observedWireSchema),
+  ledger: ledgerSchema,
+});
+
+export const liveReportSchema = z.object({
+  observed: z.array(observedProbeSchema),
+  wire: z.array(observedWireSchema),
+  ledger: ledgerSchema,
+});
+
 type LivePlan = z.infer<typeof livePlanSchema>;
 
-const selectorCases = [
-  { id: "claude-5.2-fable", canonical: "claude-fable-5-2" },
-  { id: "claude-5.5-sonnet", canonical: "claude-sonnet-5-5" },
-  { id: "claude-5.5-opus", canonical: "claude-opus-5-5" },
-  { id: "claude-5.5-haiku", canonical: "claude-haiku-5-5" },
-  { id: "claude-4.5-haiku", canonical: "claude-haiku-4-5" },
-] as const;
+type SelectorCase = {
+  readonly id: string;
+  readonly canonical: string;
+  readonly contextWindow: number;
+  readonly maxTokens: number;
+};
 
-type Probe = (typeof selectorCases)[number] & {
+const selectorCases: ReadonlyArray<SelectorCase> = models.map((entry) => ({
+  id: entry.id,
+  canonical: entry.canonicalModel,
+  contextWindow: entry.contextWindow,
+  maxTokens: entry.maxTokens,
+}));
+
+type Probe = SelectorCase & {
   readonly marker: string;
   readonly tool?: { readonly name: string; readonly field: string; readonly value: string };
 };
 
+function findSelector(id: string): SelectorCase {
+  const entry = selectorCases.find((candidate) => candidate.id === id);
+  if (entry === undefined) {
+    throw new Error(`missing selector ${id}`);
+  }
+
+  return entry;
+}
+
+function modelProbes(): ReadonlyArray<Probe> {
+  return selectorCases.map((selector) => ({ ...selector, marker: "OFFLINE_MODEL_CHECK" }));
+}
+
 function probes(plan: LivePlan): ReadonlyArray<Probe> {
   const marker = `OFFLINE_TEXT_${plan.suffix}`;
-  const fable = selectorCases[0];
-  const legacy = selectorCases[4];
+  const fable = findSelector("claude-5.2-fable");
+  const legacy = findSelector("claude-4.5-haiku");
 
   return [
     ...selectorCases.map((selector) => ({ ...selector, marker })),
@@ -87,6 +171,7 @@ function requestFor(probe: Probe) {
 
 async function observeProbe(probe: Probe, baseUrl: string, executable: string, version: string) {
   const results: Array<ReturnType<typeof summarizeResult>> = [];
+  const observations: Array<ModelObservation> = [];
   let initMatches = false;
   async function* runSdkQuery(params: Parameters<RunSdkQuery>[0]) {
     for await (const message of query(params)) {
@@ -104,15 +189,42 @@ async function observeProbe(probe: Probe, baseUrl: string, executable: string, v
   const run = createClaudeAgentSdkRunner({
     claudeExecutable: executable,
     runSdkQuery,
+    modelObserver: (observation) => {
+      observations.push(observation);
+    },
     sdkEnvironment: {
       ...offlineEnvironment(baseUrl),
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     },
   });
   const events = await drain(
-    run(requestFor(probe), modelFixture(probe), { signal: AbortSignal.timeout(5000) }),
+    run(
+      requestFor(probe),
+      {
+        ...modelFixture({ id: probe.id, reasoning: true }),
+        contextWindow: probe.contextWindow,
+        maxTokens: probe.maxTokens,
+      },
+      { reasoning: "medium", signal: AbortSignal.timeout(5000) },
+    ),
   );
-  return { results, initMatches, ...summarizeProbe(probe, events) };
+  const first = observations[0];
+
+  return {
+    id: probe.id,
+    results,
+    initMatches,
+    observationCount: observations.length,
+    observation:
+      first === undefined
+        ? null
+        : {
+            canonicalModel: undatedModelId(first.canonicalModel),
+            contextWindow: first.contextWindow ?? null,
+            maxOutputTokens: first.maxOutputTokens ?? null,
+          },
+    ...summarizeProbe(probe, events),
+  };
 }
 
 function matchesDeferredCall(terminal: BridgeEvent | undefined, tool: Probe["tool"]): boolean {
@@ -138,20 +250,123 @@ function summarizeProbe(probe: Probe, events: ReadonlyArray<BridgeEvent>) {
   };
 }
 
+// oxlint-disable-next-line eslint/require-yield -- Metadata probe keeps SDK input open until abort.
+async function* idlePrompt(signal: AbortSignal): AsyncGenerator<SDKUserMessage> {
+  if (!signal.aborted) {
+    await once(signal, "abort");
+  }
+}
+
+async function readOfflineModelMetadata(baseUrl: string, executable: string) {
+  const abortController = new AbortController();
+  const sdkQuery = query({
+    prompt: idlePrompt(abortController.signal),
+    options: {
+      abortController,
+      pathToClaudeCodeExecutable: executable,
+      env: {
+        ...offlineEnvironment(baseUrl),
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      },
+      persistSession: false,
+      settingSources: [],
+      tools: [],
+    },
+  });
+
+  try {
+    const supported = await sdkQuery.supportedModels();
+
+    return supported.map((row) => ({
+      value: row.value,
+      displayName: row.displayName,
+      description: row.description,
+      ...(row.resolvedModel !== undefined && { resolvedModel: row.resolvedModel }),
+      ...(row.supportsEffort !== undefined && { supportsEffort: row.supportsEffort }),
+      ...(row.supportedEffortLevels !== undefined && {
+        supportedEffortLevels: row.supportedEffortLevels,
+      }),
+      ...(row.supportsAdaptiveThinking !== undefined && {
+        supportsAdaptiveThinking: row.supportsAdaptiveThinking,
+      }),
+    }));
+  } finally {
+    abortController.abort();
+    sdkQuery.close();
+  }
+}
+
 const wireRequest = z.object({
   model: z.string(),
+  max_tokens: z.number().optional(),
+  thinking: z
+    .object({
+      type: z.string(),
+      budget_tokens: z.number().optional(),
+    })
+    .optional(),
+  output_config: z.object({ effort: z.string().optional() }).optional(),
   tools: z.array(z.object({ name: z.string() })).optional(),
 });
 
-export async function runLivePlan(plan: z.infer<typeof livePlanSchema>) {
+function piToolName(probe: Probe): string {
+  return `mcp__pi__${probe.tool?.name ?? ""}`;
+}
+
+function observeWire(probe: Probe, request: z.infer<typeof wireRequest>) {
+  const canonicalWireModel = undatedModelId(request.model);
+  const toolName = piToolName(probe);
+
+  return {
+    id: probe.id,
+    model: canonicalWireModel,
+    modelMatches: canonicalWireModel === probe.canonical,
+    toolAdvertised:
+      probe.tool === undefined || request.tools?.some((item) => item.name === toolName) === true,
+    maxTokens: request.max_tokens ?? null,
+    thinkingType: request.thinking?.type ?? null,
+    thinkingBudget: request.thinking?.budget_tokens ?? null,
+    effort: request.output_config?.effort ?? null,
+  };
+}
+
+function scriptedReply(
+  probe: Probe,
+  request: z.infer<typeof wireRequest>,
+  serial: number,
+  split: number,
+): SseResponse {
+  const { tool } = probe;
+
+  return {
+    serial,
+    model: request.model,
+    stop: tool === undefined ? "end_turn" : "tool_use",
+    blocks:
+      tool === undefined
+        ? [{ kind: "text", parts: splitAt(probe.marker, split) }]
+        : [
+            {
+              kind: "tool",
+              name: piToolName(probe),
+              parts: splitAt(JSON.stringify({ [tool.field]: tool.value }), split),
+            },
+          ],
+  };
+}
+
+async function runLiveProbes(
+  script: ReadonlyArray<Probe>,
+  split: number,
+  includeMetadata: boolean,
+) {
   const executable = testClaudeExecutable();
   const version =
     execFileSync(executable, ["--version"], { encoding: "utf8", timeout: 10_000 })
       .trim()
       .split(" ")[0] ?? "";
-  const script = probes(plan);
   let current = 0;
-  const wire: Array<{ modelMatches: boolean; toolAdvertised: boolean }> = [];
+  const wire: Array<z.infer<typeof observedWireSchema>> = [];
   const transport = await startOfflineTransport(
     () => current,
     (body, response) => {
@@ -161,32 +376,15 @@ export async function runLivePlan(plan: z.infer<typeof livePlanSchema>) {
       }
 
       const request = wireRequest.parse(body);
-      const { tool } = probe;
-      const toolName = `mcp__pi__${tool?.name ?? ""}`;
-      wire.push({
-        modelMatches: undatedModelId(request.model) === probe.canonical,
-        toolAdvertised:
-          tool === undefined || request.tools?.some((item) => item.name === toolName) === true,
-      });
-      replySse(response, {
-        serial: current,
-        model: request.model,
-        stop: tool === undefined ? "end_turn" : "tool_use",
-        blocks:
-          tool === undefined
-            ? [{ kind: "text", parts: splitAt(probe.marker, plan.split) }]
-            : [
-                {
-                  kind: "tool",
-                  name: toolName,
-                  parts: splitAt(JSON.stringify({ [tool.field]: tool.value }), plan.split),
-                },
-              ],
-      });
+      wire.push(observeWire(probe, request));
+      replySse(response, scriptedReply(probe, request, current, split));
     },
   );
 
   try {
+    const supportedModels = includeMetadata
+      ? await readOfflineModelMetadata(transport.baseUrl, executable)
+      : [];
     const observed = [];
 
     for (const probe of script) {
@@ -198,8 +396,18 @@ export async function runLivePlan(plan: z.infer<typeof livePlanSchema>) {
       }
     }
 
-    return { observed, wire, ledger: transport.report() };
+    return { supportedModels, observed, wire, ledger: transport.report() };
   } finally {
     await transport.close();
   }
+}
+
+export async function runLiveModelsPlan() {
+  return runLiveProbes(modelProbes(), 8, true);
+}
+
+export async function runLivePlan(plan: z.infer<typeof livePlanSchema>) {
+  const { observed, wire, ledger } = await runLiveProbes(probes(plan), plan.split, false);
+
+  return { observed, wire, ledger };
 }

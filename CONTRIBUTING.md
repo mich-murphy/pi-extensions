@@ -69,7 +69,7 @@ Run the helper for what you changed.
 
 - [verify-pi-retry](.agents/skills/verify-pi-retry/SKILL.md): resume or retry behaviour.
 
-A Claude SDK version bump needs `npm run test:claude-upgrade`, run on a machine signed in to Claude. See the [SDK upgrade steps](packages/pi-claude/docs/sdk-upgrade.md).
+CI verifies `@anthropic-ai/claude-agent-sdk` updates offline with the matching Claude Code binary inside a network-less jail. To run that gate locally, fetch the binary and run `npm run test:claude-offline-gate`; see the [SDK upgrade steps](packages/pi-claude/docs/sdk-upgrade.md).
 
 ## Dependencies
 

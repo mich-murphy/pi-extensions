@@ -1,3 +1,4 @@
+import type { SDKAssistantMessageError, TerminalReason } from "@anthropic-ai/claude-agent-sdk";
 import { Schema } from "effect";
 
 export const ResultFailureCategory = Schema.Literals([
@@ -17,7 +18,9 @@ export const ResultFailureCategory = Schema.Literals([
   "output-limit",
 ]);
 
-const MESSAGES: Readonly<Record<typeof ResultFailureCategory.Type, string>> = {
+type FailureCategory = typeof ResultFailureCategory.Type;
+
+const MESSAGES: Readonly<Record<FailureCategory, string>> = {
   provider: "Claude Code stopped with an error but did not say why.",
   authentication:
     "Claude could not verify your account or cloud credentials. Run `claude auth login` to sign in.",
@@ -36,49 +39,56 @@ const MESSAGES: Readonly<Record<typeof ResultFailureCategory.Type, string>> = {
   "output-limit": "Claude's reply hit the output limit. Ask for a shorter answer.",
 };
 
-const TERMINAL_CATEGORIES: ReadonlyMap<string, typeof ResultFailureCategory.Type> = new Map([
-  ["blocking_limit", "usage-limit"],
-  ["rapid_refill_breaker", "usage-limit"],
-  ["prompt_too_long", "context-limit"],
-  ["image_error", "request"],
-  ["aborted_streaming", "cancelled"],
-  ["aborted_tools", "cancelled"],
-  ["malformed_tool_use_exhausted", "tool-contract"],
-  ["tool_deferred_unavailable", "tool-contract"],
-  ["max_turns", "turn-limit"],
-  ["budget_exhausted", "budget-limit"],
-  ["structured_output_retry_exhausted", "output-limit"],
-]);
+const TERMINAL_REASON_CATEGORIES: Readonly<Record<TerminalReason, FailureCategory | null>> = {
+  blocking_limit: "usage-limit",
+  rapid_refill_breaker: "usage-limit",
+  five_hour_line_reached: "usage-limit",
+  prompt_too_long: "context-limit",
+  image_error: "request",
+  aborted_streaming: "cancelled",
+  aborted_tools: "cancelled",
+  malformed_tool_use_exhausted: "tool-contract",
+  tool_deferred_unavailable: "tool-contract",
+  max_turns: "turn-limit",
+  budget_exhausted: "budget-limit",
+  structured_output_retry_exhausted: "output-limit",
+  model_error: null,
+  api_error: null,
+  stop_hook_prevented: null,
+  hook_stopped: null,
+  tool_deferred: null,
+  background_requested: null,
+  completed: null,
+  turn_setup_failed: null,
+};
 
-const TERMINAL_REASONS = new Set([
-  ...TERMINAL_CATEGORIES.keys(),
-  "model_error",
-  "api_error",
-  "stop_hook_prevented",
-  "hook_stopped",
-  "tool_deferred",
-  "background_requested",
-  "completed",
-  "turn_setup_failed",
-]);
+const TERMINAL_REASONS: ReadonlySet<string> = new Set(Object.keys(TERMINAL_REASON_CATEGORIES));
 
-const API_CATEGORIES: ReadonlyMap<string, typeof ResultFailureCategory.Type> = new Map([
-  ["authentication_failed", "authentication"],
-  ["oauth_org_not_allowed", "authentication"],
-  ["account_on_hold", "authentication"],
-  ["verification_required", "authentication"],
-  ["billing_error", "usage-limit"],
-  ["rate_limit", "rate-limit"],
-  ["overloaded", "overloaded"],
-  ["invalid_request", "request"],
-  ["model_not_found", "request"],
-  ["server_error", "server-error"],
-  ["unknown", "provider"],
-  ["max_output_tokens", "output-limit"],
-  ["cloud_credential_error", "authentication"],
-]);
+const TERMINAL_CATEGORIES: ReadonlyMap<string, FailureCategory | null> = new Map(
+  Object.entries(TERMINAL_REASON_CATEGORIES),
+);
 
-const SUBTYPE_CATEGORIES: ReadonlyMap<string, typeof ResultFailureCategory.Type> = new Map([
+const API_ERROR_CATEGORIES: Readonly<Record<SDKAssistantMessageError, FailureCategory>> = {
+  authentication_failed: "authentication",
+  oauth_org_not_allowed: "authentication",
+  account_on_hold: "authentication",
+  verification_required: "authentication",
+  billing_error: "usage-limit",
+  rate_limit: "rate-limit",
+  overloaded: "overloaded",
+  invalid_request: "request",
+  model_not_found: "request",
+  server_error: "server-error",
+  unknown: "provider",
+  max_output_tokens: "output-limit",
+  cloud_credential_error: "authentication",
+};
+
+const API_CATEGORIES: ReadonlyMap<string, FailureCategory> = new Map(
+  Object.entries(API_ERROR_CATEGORIES),
+);
+
+const SUBTYPE_CATEGORIES: ReadonlyMap<string, FailureCategory> = new Map([
   ["error_max_turns", "turn-limit"],
   ["error_max_budget_usd", "budget-limit"],
   ["error_max_structured_output_retries", "output-limit"],

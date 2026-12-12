@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { z } from "zod";
 import { installFakeClaude } from "./fake-claude-cli";
 import { resultMessage, textDelta } from "./fixtures";
-import { sandboxedOutput } from "./offline-sdk-launcher";
+import { isNetworkJailAvailable, sandboxedOutput } from "./offline-sdk-launcher";
 
 const inherited = {
   ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
@@ -66,8 +66,8 @@ async function observeSpawn(phase: "usage" | "generate") {
   }
 }
 
-describe.skipIf(process.platform !== "darwin")(
-  "SDK child isolation (requires macOS sandbox-exec)",
+describe.skipIf(!isNetworkJailAvailable())(
+  "SDK child isolation (requires macOS sandbox-exec or Linux bwrap)",
   () => {
     test.for(["generate", "usage"] as const)(
       "%s does not pass inherited alternate endpoints or credentials",
