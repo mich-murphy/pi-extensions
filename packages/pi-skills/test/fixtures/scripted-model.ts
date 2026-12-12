@@ -1,6 +1,10 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { env } from "node:process";
-import { getCurrentTools, getSystemMessageText } from "@earendil-works/pi-ai";
+import {
+  getCurrentSystemPrompt,
+  getCurrentTools,
+  getSystemMessageText,
+} from "@earendil-works/pi-ai";
 import type { ToolCall, TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
@@ -49,6 +53,7 @@ function logRequest(context: TranscriptContext): void {
 
   const entry = {
     systemPrompt: head === undefined ? "" : getSystemMessageText(head),
+    currentSystemPrompt: getCurrentSystemPrompt(context.messages),
     systemPatchCount: Math.max(0, systemMessages.length - 1),
     tools: getCurrentTools(context.messages).map(({ name }) => name),
     messages: context.messages,
@@ -67,6 +72,15 @@ export default function skillsScriptedModel(pi: ExtensionAPI): void {
       {
         id: "scripted",
         name: "Scripted",
+        reasoning: false,
+        input: ["text"],
+        cost: ZERO_COST,
+        contextWindow: 200_000,
+        maxTokens: 8192,
+      },
+      {
+        id: "scripted-v2",
+        name: "Scripted V2",
         reasoning: false,
         input: ["text"],
         cost: ZERO_COST,

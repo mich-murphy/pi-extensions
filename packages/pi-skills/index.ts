@@ -14,7 +14,7 @@ import { Result, Schema } from "effect";
 import { cacheDebugSink, runRecord, usageRecord } from "./cache-debug";
 import type { DebugSink } from "./cache-debug";
 import { diagnosticText } from "./diagnostic-text";
-import { disabledResourceMatcher, INSTRUCTION_FILE_NAMES, toolPath } from "./guard";
+import { disabledResourceMatcher, INSTRUCTION_FILE_NAMES, toolPaths } from "./guard";
 import { readInstructionHeading } from "./instruction-heading";
 import { createContextMenu } from "./menu";
 import { discoverProjectSkillPaths } from "./project-skill-paths";
@@ -597,7 +597,7 @@ class PiSkills {
 
   private readPath(event: GuardedToolCall, ctx: GuardContext): ReadonlyArray<string> {
     return event.toolName === "read" && isReadInput(event.input)
-      ? [toolPath(event.input.path, ctx.cwd)]
+      ? toolPaths(event.input.path, ctx.cwd)
       : [];
   }
 

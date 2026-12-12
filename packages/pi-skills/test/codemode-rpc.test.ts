@@ -33,6 +33,7 @@ const piCliPath = join(
 
 const RequestRecord = Schema.Struct({
   systemPrompt: Schema.String,
+  currentSystemPrompt: Schema.String,
   systemPatchCount: Schema.Number,
   tools: Schema.Array(Schema.String),
   messages: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
@@ -264,6 +265,10 @@ function codemodeScriptCall(code: string) {
   return { name: "codemode", arguments: { code } };
 }
 
+function modelSectionOf(prompt: string): string {
+  return /<model>\n(?<body>[\s\S]*?)\n<\/model>/u.exec(prompt)?.groups?.body ?? "";
+}
+
 function assertOnlyModePrompts(requests: ReadonlyArray<LoggedRequest>): void {
   expect(requests).toHaveLength(2);
   const [first, second] = requests;
@@ -387,7 +392,7 @@ async function verifyCodemodeSubagentBashGuard(harness: Harness): Promise<string
   });
 }
 
-describe("pi-skills with real Pi 1.9.0 codemode over RPC", () => {
+describe("pi-skills with real Pi 1.10.0 codemode over RPC", () => {
   test(
     "filters hidden skills and project instructions under codemode.mode=only and uses indirect skill hint",
     { timeout: 30_000 },
@@ -424,6 +429,40 @@ describe("pi-skills with real Pi 1.9.0 codemode over RPC", () => {
         expect(first.tools.includes("bash")).toBe(mode === "on");
         const bashOutput = await verifyCodemodeSubagentBashGuard(harness);
         expect(bashOutput).not.toContain("Secret content for hidden-skill");
+      });
+    },
+  );
+
+  test(
+    "updates the system prompt model section after a mid-session model switch while keeping disabled skills hidden",
+    { timeout: 30_000 },
+    async () => {
+      await withCodemodeHarness("on", async (harness) => {
+        harness.setScript([[], []]);
+        await harness.run(["--no-session"], async (client) => {
+          await promptAndCollectToolEnds(client, "Turn before model switch.");
+          const switched = await client.setModel("skills-e2e", "scripted-v2");
+          expect(switched).toMatchObject({ provider: "skills-e2e", id: "scripted-v2" });
+          await promptAndCollectToolEnds(client, "Turn after model switch.");
+        });
+
+        const requests = harness.readRequests();
+        expect(requests).toHaveLength(2);
+        const [before, after] = requests;
+        assert(before !== undefined);
+        assert(after !== undefined);
+
+        expect(modelSectionOf(before.currentSystemPrompt)).toContain("Scripted");
+        expect(modelSectionOf(before.currentSystemPrompt)).toContain("id: scripted,");
+        expect(before.currentSystemPrompt).toContain("<name>visible-skill</name>");
+        expect(before.currentSystemPrompt).not.toContain("hidden-skill");
+
+        expect(modelSectionOf(after.currentSystemPrompt)).toContain("Scripted V2");
+        expect(modelSectionOf(after.currentSystemPrompt)).toContain("id: scripted-v2,");
+        expect(modelSectionOf(after.currentSystemPrompt)).not.toContain("id: scripted,");
+        expect(after.currentSystemPrompt).toContain("<name>visible-skill</name>");
+        expect(after.currentSystemPrompt).not.toContain("hidden-skill");
+        expect(JSON.stringify(after.messages)).not.toContain("hidden-skill");
       });
     },
   );
