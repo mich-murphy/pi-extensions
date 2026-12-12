@@ -250,6 +250,11 @@ function checkNoticeTrace(pi: Host, trace: NoticeTrace): void {
       `expected a ${expected} wait: ${JSON.stringify(pi.notifications)}`,
     );
   }
+  assert.equal(
+    pi.settle("error", [assistantEntry("reused", "error")]),
+    undefined,
+    "must consume the notice on first settle",
+  );
   pi.startRun();
   assert.equal(
     pi.settle("error", [assistantEntry("next-run", "error")]),

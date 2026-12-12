@@ -74,6 +74,15 @@ describe("cancelling a scheduled resume", () => {
     expect(pi.widgetText(RETRY_TYPE)).toBeUndefined();
     pi.advanceTo(RESETS_AT);
     expect(pi.sent).toStrictEqual([]);
+
+    expect(
+      failOnUsageLimit(pi, { provider: "claude", resetsAt: RESETS_AT + MINUTE }),
+    ).toBeDefined();
+    expect(pi.input("rpc")).toStrictEqual({ action: "continue" });
+    expect(pi.timerCount()).toBe(0);
+    expect(pi.widgetText(RETRY_TYPE)).toBeUndefined();
+    pi.advanceTo(RESETS_AT + MINUTE);
+    expect(pi.sent).toStrictEqual([]);
   });
 
   test("input with nothing scheduled is passed through silently", () => {
@@ -101,8 +110,11 @@ describe("the resume marker", () => {
     const pi = harness();
     const user: AgentMessage = { role: "user", content: "go", timestamp: 0 };
 
+    const other: AgentMessage = { ...marker, customType: "other" };
+
     expect(pi.context([user, marker])).toStrictEqual({ messages: [user] });
     expect(pi.context([user])).toBeUndefined();
+    expect(pi.context([other])).toBeUndefined();
   });
 
   test("hides markers saved under the old type from the model", () => {
@@ -154,6 +166,7 @@ describe("malformed reset dates", () => {
     ]) {
       expect(failOnUsageLimit(pi, { resetsAt })).toBeUndefined();
     }
+    expect(failOnUsageLimit(pi, null)).toBeUndefined();
 
     expect(pi.timerCount()).toBe(0);
     expect(pi.notifications).toStrictEqual([]);

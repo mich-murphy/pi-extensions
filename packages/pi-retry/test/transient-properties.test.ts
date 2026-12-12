@@ -147,6 +147,7 @@ const scheduleLabels = [
   "gives-up-while-busy",
   "success-reset-after-retry",
   "rpc-reset-after-retry",
+  "shutdown-reset-after-retry",
   "extension-keeps-after-retry",
 ] as const;
 type ScheduleHit = Hit<(typeof scheduleLabels)[number]>;
@@ -197,6 +198,9 @@ function markReset(hit: ScheduleHit, streak: StreakModel | undefined, event: Ste
   }
   if (event === "rpc") {
     hit("rpc-reset-after-retry");
+  }
+  if (event === "shutdown") {
+    hit("shutdown-reset-after-retry");
   }
   if (event === "extension") {
     hit("extension-keeps-after-retry");
@@ -271,14 +275,11 @@ function assertSchedule(
   steps: ReadonlyArray<Step>,
   hit: ScheduleHit,
 ): void {
-  let pi = setup(plan, mode);
+  const pi = setup(plan, mode);
   let now = 0;
   let streak: StreakModel | undefined;
   for (const { jump, event, error, tick } of steps) {
     resetEvents[event](pi);
-    if (event === "shutdown") {
-      pi = setup(plan, mode);
-    }
     markReset(hit, streak, event);
     if (event !== "none" && event !== "extension") {
       streak = undefined;
@@ -494,6 +495,7 @@ function checkSettingsPrecedence(tc: TestCase, hit: Hit<(typeof readerLabels)[nu
     readTransientSettings({ piRetry: { transient: current }, autoResume }),
     mergeSettings(current),
   );
+  assert.deepEqual(readTransientSettings({ piRetry: {}, autoResume }), documentedDefaults);
   hit("valid-current-vs-valid-legacy");
   assert.equal(
     readTransientSettings({
@@ -588,10 +590,20 @@ const substitutionLabels = [
   "invalid-after-valid",
   "second-invalid-no-warning",
   "disabled-transient-valid-usage",
+  "current-section",
+  "legacy-section",
 ] as const;
 
-function settingsFailure(pi: Host, transient: unknown, delay: number, attempt: number): void {
-  pi.setSettings({ piRetry: { transient } });
+type SettingsSection = "piRetry" | "autoResume";
+
+function settingsFailure(
+  pi: Host,
+  transient: unknown,
+  delay: number,
+  attempt: number,
+  section: SettingsSection,
+): void {
+  pi.setSettings({ [section]: { transient } });
   pi.input("extension");
   pi.startRun();
   assert.deepEqual(settleError(pi), omitted("a"));
@@ -623,9 +635,11 @@ async function checkSubstitution(
 ): Promise<void> {
   const delay = tc.draw(fractional) + 3;
   const badFields = tc.draw(arrays(sampledFrom(fieldNames), { minSize: 2, maxSize: 2 }));
+  const section = tc.draw(sampledFrom(["piRetry", "autoResume"] as const));
   const pi = setup({ delaysMinutes: [delay], windowMinutes: 120, maxAttempts: 12 }, "rpc");
-  tc.note(JSON.stringify({ delay, badFields }));
-  settingsFailure(pi, { delaysMinutes: [delay] }, delay, 1);
+  tc.note(JSON.stringify({ delay, badFields, section }));
+  hit(section === "piRetry" ? "current-section" : "legacy-section");
+  settingsFailure(pi, { delaysMinutes: [delay] }, delay, 1, section);
   for (const [index, field] of badFields.entries()) {
     const invalid = {
       delaysMinutes: [delay],
@@ -634,12 +648,12 @@ async function checkSubstitution(
       enabled: false,
       [field]: invalidValues[field],
     };
-    settingsFailure(pi, invalid, index === 0 ? 2 : 5, index + 2);
+    settingsFailure(pi, invalid, index === 0 ? 2 : 5, index + 2, section);
     checkSettingsWarnings(pi);
     hit(index === 0 ? "invalid-after-valid" : "second-invalid-no-warning");
   }
-  settingsFailure(pi, { delaysMinutes: [delay + 1] }, delay + 1, 4);
-  pi.setSettings({ piRetry: { transient: { enabled: false } } });
+  settingsFailure(pi, { delaysMinutes: [delay + 1] }, delay + 1, 4, section);
+  pi.setSettings({ [section]: { transient: { enabled: false } } });
   pi.startRun();
   assert.equal(settleError(pi), undefined);
   assert.equal(pi.timerCount(), 0);

@@ -105,9 +105,12 @@ describe("cancelling a transient wait", () => {
 });
 
 describe("piRetry.transient settings", () => {
-  test.each([[null], [undefined]])("uses defaults for a non-object root: %j", (settings) => {
-    expect(readTransientSettings(settings)).toStrictEqual(DEFAULT_TRANSIENT_SETTINGS);
-  });
+  test.each([[[]], [null], [undefined], [false], ["settings"]])(
+    "uses defaults for a non-object root: %j",
+    (settings) => {
+      expect(readTransientSettings(settings)).toStrictEqual(DEFAULT_TRANSIENT_SETTINGS);
+    },
+  );
 
   test("positive delays may contain unoccupied array slots", () => {
     const delaysMinutes = [1, 2];
@@ -120,8 +123,11 @@ describe("piRetry.transient settings", () => {
   });
 
   test.each([
+    ["piRetry is not an object", { piRetry: true }],
     ["piRetry is a function", { piRetry: () => ({}) }],
     ["transient is not an object", { piRetry: { transient: [] } }],
+    ["maxAttempts is zero", { piRetry: { transient: { maxAttempts: 0 } } }],
+    ["autoResume.transient is invalid", { autoResume: { transient: { maxAttempts: 0 } } }],
   ])("rejects settings when %s", (_case, settings) => {
     expect(readTransientSettings(settings)).toBeUndefined();
   });
