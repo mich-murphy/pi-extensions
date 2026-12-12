@@ -4,7 +4,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   # Official Rust binaries, pinned independently of nixpkgs.
   inputs.rust-overlay = {
-    url = "github:oxalica/rust-overlay/0e754f122e4ba67a11066ca5e6c469e421a083cc";
+    url = "github:oxalica/rust-overlay/50e7fb59e4cb12a3371e42eebfb392fe9ffc963d";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -73,6 +73,8 @@
             pkgs.git
             pkgs.prek
             (pkgs.vale.withStyles (s: [s.google]))
+            pkgs.jdk
+            pkgs.tlaplus
           ];
           CARGO_BUILD_JOBS = "2";
           RUST_TEST_THREADS = "2";

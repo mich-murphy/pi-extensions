@@ -56,7 +56,7 @@ function refusalHint(to: SendTarget): string {
   }
 
   if (to.answer) {
-    return `${to.machine} refused it: the tailnet policy does not grant this machine \`push\` on ${to.machine} in scope ${to.scopeId}, and either does not grant \`reply\` or the message it answers has no open reply window (one reply and at most 8 updates, within 600 seconds of being sent). Do not retry; tell the user.`;
+    return `${to.machine} refused it: the tailnet policy does not grant this machine \`push\` on ${to.machine} in scope ${to.scopeId}, and either does not grant \`reply\` or the message it answers has no open reply window. The destination's reply window starts at the original send (2 hours by default). It allows one reply and up to 8 updates. Restarting the destination's gateway forgets open windows. Do not retry; tell the user.`;
   }
 
   return `${to.machine} refused it: the tailnet policy does not grant this machine \`push\` on ${to.machine} in scope ${to.scopeId}, so at most a reply to a message that session sent you can go through. Do not retry; tell the user, who can add \`push\` to the grant or pass the message on.`;

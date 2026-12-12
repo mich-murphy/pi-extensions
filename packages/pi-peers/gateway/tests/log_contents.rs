@@ -5,7 +5,7 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -124,10 +124,19 @@ async fn watch_refusals(sender: &mut UnixStream) {
     }
 }
 
+/// Returns the current wall time in Unix milliseconds for bounding the event timestamps.
+fn wall_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("test clock follows the Unix epoch")
+        .as_millis()
+}
+
 #[tokio::test]
 async fn local_limit_log_lines_coalesce_without_message_content() {
     let directory = Directory::new();
     timeout(Duration::from_secs(5), async {
+        let started_at = wall_millis();
         let mut child = start(&directory.0).await;
         let mut receiver = UnixStream::connect(directory.0.join("s")).await.unwrap();
         let mut sender = UnixStream::connect(directory.0.join("s")).await.unwrap();
@@ -136,6 +145,7 @@ async fn local_limit_log_lines_coalesce_without_message_content() {
         operation_refusals(&mut sender, &mut receiver, &target).await;
         watch_refusals(&mut sender).await;
         child.kill().await.unwrap();
+        let ended_at = wall_millis();
         let stderr = fs::read_to_string(directory.0.join("stderr")).unwrap();
         for marker in [BODY, LABEL, directory.0.to_str().unwrap()] {
             assert!(
@@ -145,7 +155,20 @@ async fn local_limit_log_lines_coalesce_without_message_content() {
         }
         let lines: Vec<Value> = stderr
             .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+            .map(|line| {
+                let mut event: Value = serde_json::from_str(line).expect("JSON event line");
+                let ts = event
+                    .as_object_mut()
+                    .expect("event object")
+                    .remove("ts")
+                    .and_then(|ts| ts.as_u64())
+                    .expect("event timestamp as integer Unix milliseconds");
+                assert!(
+                    (started_at..=ended_at).contains(&u128::from(ts)),
+                    "timestamp {ts} outside the gateway run ({started_at}..={ended_at})"
+                );
+                event
+            })
             .collect();
         assert_eq!(
             lines,

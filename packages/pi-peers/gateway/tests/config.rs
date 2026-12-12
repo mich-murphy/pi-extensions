@@ -94,7 +94,7 @@ fn local_grants_ignore_legacy_outgoing_and_refuse_remote_or_incoming_policies() 
 }
 
 #[test]
-fn remote_takes_only_an_endpoint_and_an_absolute_tailscale_path() {
+fn remote_requires_an_endpoint_and_accepts_an_absolute_tailscale_path() {
     let parses = |remote: Value| {
         let mut config = valid();
         config["remote"] = remote;
@@ -116,6 +116,29 @@ fn remote_takes_only_an_endpoint_and_an_absolute_tailscale_path() {
         json!({"endpoint":{"mode":"connect","address":"100.64.0.2:7443"},"rootCertificates":[]}),
     ] {
         assert!(!parses(remote.clone()), "{remote}");
+    }
+}
+
+#[test]
+fn reply_window_is_an_optional_bounded_integer() {
+    let mut config = valid();
+    config["remote"] = json!({"endpoint":{"mode":"connect","address":"100.64.0.2:7443"}});
+    for (window, valid) in [
+        (json!(60), true),
+        (json!(86_400), true),
+        (json!(59), false),
+        (json!(86_401), false),
+        (json!(-60), false),
+        (json!(60.5), false),
+        (json!("120"), false),
+        (Value::Null, false),
+    ] {
+        config["remote"]["replyWindowSeconds"] = window.clone();
+        assert_eq!(
+            Config::parse(&serde_json::to_vec(&config).expect("JSON config")).is_ok(),
+            valid,
+            "{window}"
+        );
     }
 }
 
