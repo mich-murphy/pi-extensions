@@ -19,18 +19,7 @@ Before you open a pull request, run the full gate. CI runs the same command:
 npm run check
 ```
 
-It stops at the first failure:
-
-| Step | Command | Fails on |
-| --- | --- | --- |
-| Format | `npm run format:check` | Unformatted TypeScript, JSON, or configuration |
-| Lint | `npm run lint` | Any finding, including warnings |
-| Types | `npm run typecheck` | Any TypeScript error |
-| Rust | `npm run check:rust` | Gateway `fmt`, `clippy`, test, or `rustdoc` failure |
-| Tests | `npm run test:coverage` | A failing test, or coverage below 80% |
-| Fallow | `npm run fallow` | Dead code, duplication, a function over the complexity limit, or a file over 1,000 lines |
-| Markdown | `npm run markdownlint` | Any Markdown lint finding |
-| Prose | `npm run vale` | Any Vale Google style alert |
+The `check` script in [`package.json`](package.json) lists every step, and it stops at the first failure.
 
 Don't hide gate failures behind `tail` or `tee`. If you need a pipeline, use `set -o pipefail`.
 
@@ -40,11 +29,7 @@ The native adapter test needs the built gateway. In a fresh clone, run `npm run 
 
 To install the [prek](https://prek.j178.dev/) hooks, run `prek install`.
 
-| Stage | Runs | Time |
-| --- | --- | --- |
-| `pre-commit` | Hygiene, format, lint, Markdown lint, Vale, types, Fallow, gateway `cargo fmt`, and tooling tests, on changed files | Seconds |
-| `pre-push` | Gateway build, coverage suite, then Fallow health | About 2 minutes |
-| `manual` | `npm run check:rust`, both Hegel suites with a random seed, and every Bombadil suite | 15 minutes or more |
+[`.pre-commit-config.yaml`](.pre-commit-config.yaml) lists what each stage runs.
 
 If a fixer changes a file, the hook fails. Stage the result and commit again. Before a change to terminal behaviour, the gateway, or a property, run:
 
@@ -54,14 +39,12 @@ prek run --stage manual --all-files
 
 ### Lint policy
 
-[`oxlint.config.ts`](oxlint.config.ts) extends [`@cloudflare/oxlint-config`](https://www.npmjs.com/package/@cloudflare/oxlint-config). Project rules only add to the preset or make it stricter. When you update the preset, turn on its new rules and fix their findings in the same change. `pi-notify/max-length` limits `notify` text known at lint time to 100 characters.
+[`oxlint.config.ts`](oxlint.config.ts) extends [`@cloudflare/oxlint-config`](https://www.npmjs.com/package/@cloudflare/oxlint-config). Project rules only add to the preset or make it stricter. When you update the preset, turn on its new rules and fix their findings in the same change.
 
-Fix findings instead of silencing them:
+Fix findings instead of silencing them. The `pi-extensions/no-comments` rule rejects suppressions without a reason, `SAFETY:` comments, and `fallow-ignore` comments, and its messages name the fix.
 
-- Suppress a rule only on the offending line, with a reason: `// oxlint-disable-next-line <rule> -- <reason>`.
-- Replace type assertions with an Effect Schema decode, `satisfies`, or a type annotation. If an assertion is unavoidable, use `// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- <checked invariant>`, never a `SAFETY:` comment.
 - Test any `Schema.declare` guard that checks less than its type claims against the real producer, as in [`packages/pi-claude/test/sdk-release-contract.test.ts`](packages/pi-claude/test/sdk-release-contract.test.ts).
-- Don't add `fallow-ignore` comments, raise thresholds, or exclude files.
+- Don't raise Fallow thresholds or exclude files.
 
 To list only the Fallow findings your branch introduces, run `npm run fallow:audit`.
 
@@ -124,21 +107,12 @@ The three `sdk-offline-*-properties.test.ts` files in pi-claude run at most thre
 
 [Bombadil](https://antithesishq.github.io/bombadil/terminal/) drives the real `pi` command in a terminal emulator and checks properties against the screen. Specifications are `packages/<name>/test/bombadil/*.bombadil.ts`. `scripts/bombadil-pi.ts` starts the pinned Pi offline in a throwaway home.
 
-```sh
-npm run test:bombadil                  # pi-vim
-npm run test:bombadil:scrollback
-npm run test:bombadil:skills
-npm run test:bombadil:peers:setup
-npm run test:bombadil:peers:success    # builds the debug gateway first
-npm run test:bombadil:peers:messages   # builds the debug gateway first
-BOMBADIL_TIME_LIMIT=10m npm run test:bombadil
-```
+The `test:bombadil*` scripts in `package.json` run one suite each. `BOMBADIL_TIME_LIMIT=10m` lengthens a run.
 
-- Specifications run in Bombadil's engine, not Node. Import `effect/Predicate`, not the root `effect` or `effect/Schema`.
 - To log every byte Pi writes, set `PI_TUI_WRITE_LOG` to a path.
 - A failing run prints its trace directory. Replay it with `bombadil terminal test --reproduce <trace>`, or shrink it with `bombadil terminal shrink --trace <trace>`.
 - Traces take 150 to 300 MB each. When no run is active, run `rm -rf "$TMPDIR"/bombadil_terminal_*`.
-- The [Bombadil workflow](.github/workflows/bombadil.yml) runs each suite on every pull request. Run them locally when you upgrade `@earendil-works/pi-coding-agent`.
+- Run every suite locally when you upgrade `@earendil-works/pi-coding-agent`.
 
 To check a new property, break the code it guards and confirm that the run fails.
 
@@ -154,12 +128,10 @@ After you change one of these packages, run its skill:
 
 ## Dependencies
 
-- Pin npm dependencies to exact versions.
-- Put `@earendil-works/*` in `peerDependencies` with a `*` range. Pi supplies them.
 - Put other runtime packages in the owning package's `dependencies`.
 - The Rust gateway uses Cargo ranges with a committed `Cargo.lock`. Run every Cargo command with `--locked`.
 
-Renovate merges digest, pin, and patch updates automatically. Pi packages and the Claude Agent SDK wait for review. For the SDK, follow the [SDK upgrade steps](packages/pi-claude/docs/sdk-upgrade.md).
+`npm run check:manifests` enforces exact npm versions and `@earendil-works/*` as `*` peer dependencies, which Pi supplies. For a Claude Agent SDK update, follow the [SDK upgrade steps](packages/pi-claude/docs/sdk-upgrade.md).
 
 Renovate updates npm lockfiles without installing dependencies. This relies on the Claude Agent SDK stub being an empty local package. When Renovate or npm changes major version, or the `file:` overrides change, check that an npm update followed by lock file maintenance leaves no installed tree. Both lockfiles must pass the CI provenance check.
 
@@ -188,5 +160,5 @@ Check a new command against Pi's built-in commands first. Pi renames duplicates 
 ## Write documentation
 
 - A package README covers what it does, usage, commands, configuration, and limitations. Put design notes in the package's `docs/` folder and contributor steps here.
-- Follow the [Google developer documentation style guide](https://developers.google.com/style). Write in the present tense, without release history, test counts, or dates.
+- Leave out release history, test counts, and dates.
 - Use tables for settings and commands.
