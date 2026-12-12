@@ -33,6 +33,7 @@ function assertDiagnostic(tc: TestCase, hit: Hit<(typeof REACH)[number]>): void 
       ? "/usr/bin/caffeinate was not found, so sleep prevention is unavailable."
       : standard,
   );
+  assert.equal(error._tag, "CaffeinateProcessError");
   assert.equal(error.code, code);
   assert.equal(error.cause, cause);
   assert.equal(error.operation, operation);

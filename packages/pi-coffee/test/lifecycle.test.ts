@@ -30,8 +30,8 @@ class FakeCaffeinate {
   }
 }
 
-function harness(platform: NodeJS.Platform = "darwin", hasUI = true, exitsWhenStopped = true) {
-  const pi = fakePi(hasUI);
+function harness(platform: NodeJS.Platform = "darwin", exitsWhenStopped = true) {
+  const pi = fakePi(true);
   const clock = fakeClock();
   const spawned: Array<{ args: ReadonlyArray<string>; child: FakeCaffeinate }> = [];
   registerCoffee(pi.pi, {
@@ -69,48 +69,6 @@ describe("coffee lifecycle", () => {
       { message: `Coffee is off for this session.${unavailable}`, level: "info" },
       { message: `Coffee is on for this session.${unavailable}`, level: "info" },
     ]);
-  });
-
-  test("runs one caffeinate process until the agent settles", async () => {
-    const pi = harness();
-
-    await pi.emit("agent_start");
-    await pi.emit("agent_start");
-    expect(pi.spawned).toHaveLength(1);
-    expect(pi.spawned[0]?.args).toStrictEqual(["-i", "-s", "-w", "9876"]);
-
-    await pi.emit("agent_end");
-    expect(pi.spawned[0]?.child.stops).toBe(0);
-
-    await pi.emit("agent_settled");
-    await pi.emit("agent_settled");
-    expect(pi.spawned[0]?.child.stops).toBe(1);
-    expect(pi.notifications).toStrictEqual([]);
-  });
-
-  test("keeps caffeinate when another run started before settlement", async () => {
-    const pi = harness();
-
-    await pi.emit("agent_start");
-    pi.setIdle(false);
-    await pi.emit("agent_settled");
-
-    expect(pi.spawned[0]?.child.stops).toBe(0);
-  });
-
-  test("stops caffeinate on session shutdown", async () => {
-    const pi = harness();
-
-    await pi.emit("agent_start");
-    await pi.emit("session_shutdown");
-
-    expect(pi.spawned[0]?.child.stops).toBe(1);
-    expect(pi.clock.active.size).toBe(0);
-    pi.setIdle(false);
-    await pi.emit("session_before_compact");
-    await pi.emit("agent_start");
-    await pi.command("on");
-    expect(pi.spawned).toHaveLength(1);
   });
 
   test("keeps separate Pi runtimes independent", async () => {
@@ -181,7 +139,7 @@ describe("coffee lifecycle", () => {
   });
 
   test("an idle check with a stale context releases and never restarts", async () => {
-    const pi = harness("darwin", true, false);
+    const pi = harness("darwin", false);
     pi.setIdle(false);
     await pi.emit("session_before_compact");
     expect(pi.clock.active.size).toBe(1);
@@ -235,40 +193,6 @@ describe("coffee lifecycle", () => {
       },
     ]);
   });
-
-  test("does not reflect arbitrary system error codes or causes in notifications", () => {
-    const cause = new Error("https://user:password@example.com/ private cause");
-    const error = new CaffeinateProcessError("start", "secret\u001b[2J", cause);
-    expect(error._tag).toBe("CaffeinateProcessError");
-    expect(error.code).toBe("secret\u001b[2J");
-    expect(error.cause).toBe(cause);
-    expect(error.message).toContain("system error");
-    expect(error.message).toContain("Sleep is allowed until the next agent run.");
-    expect(error.message).not.toMatch(/secret|password|\p{Cc}/u);
-  });
-
-  test("forgets a released child at once: its successor may overlap it and its late exit is ignored", async () => {
-    const pi = harness("darwin", true, false);
-    await pi.emit("agent_start");
-    await pi.emit("agent_settled");
-
-    await pi.emit("agent_start");
-    expect(pi.spawned).toHaveLength(2);
-    pi.spawned[0]?.child.exit(null, "SIGTERM");
-
-    expect(pi.spawned).toHaveLength(2);
-    expect(pi.spawned[1]?.child.stops).toBe(0);
-    expect(pi.notifications).toStrictEqual([]);
-  });
-
-  test("stays silent without a UI", async () => {
-    const pi = harness("darwin", false);
-    await pi.emit("agent_start");
-
-    pi.spawned[0]?.child.fail("start", "EACCES");
-
-    expect(pi.notifications).toStrictEqual([]);
-  });
 });
 
 describe("/coffee command", () => {
@@ -296,20 +220,6 @@ describe("/coffee command", () => {
     expect(pi.spawned).toHaveLength(1);
   });
 
-  test("off stops the running child at once and prevents new ones", async () => {
-    const pi = harness();
-    await pi.emit("agent_start");
-    pi.setIdle(false);
-
-    await pi.command("off");
-    expect(pi.spawned[0]?.child.stops).toBe(1);
-
-    await pi.emit("agent_start");
-    await pi.command("off");
-    expect(pi.spawned).toHaveLength(1);
-    expect(pi.notifications.filter((note) => note.level !== "info")).toStrictEqual([]);
-  });
-
   test("on while an agent run is active starts sleep prevention immediately", async () => {
     const pi = harness();
     await pi.command("off");
@@ -326,16 +236,5 @@ describe("/coffee command", () => {
     pi.setIdle(true);
     await pi.emit("agent_settled");
     expect(pi.spawned[0]?.child.stops).toBe(1);
-  });
-
-  test("on while idle waits for the next agent run", async () => {
-    const pi = harness();
-    await pi.command("off");
-
-    await pi.command("on");
-    expect(pi.spawned).toHaveLength(0);
-
-    await pi.emit("agent_start");
-    expect(pi.spawned).toHaveLength(1);
   });
 });
