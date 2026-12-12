@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use super::reply_routing::RefreshIdentity;
 use super::{
     Client, Daemon, MAX_CONNECTIONS, Refresh, Remote, Step, Watch, encoded_length, project,
     random_id,
@@ -17,7 +18,7 @@ use crate::budget::{BufferClass, ConnectionId, ConnectionKind};
 use crate::caps::Verb;
 use crate::config::Permission;
 use crate::remote::Authenticated;
-use crate::replies::{Answer, AnswerOutcome, Full, Replies};
+use crate::replies::{Answer, AnswerOutcome, Denied, Full, Replies};
 use crate::tailscale::{Failure, Peer};
 use crate::transport::{self, Charge, Event, SourceEpoch};
 
@@ -25,8 +26,6 @@ const PING_AFTER: Duration = Duration::from_secs(30);
 const CLOSE_AFTER: Duration = Duration::from_secs(90);
 /// How often a linked peer's identity and caps are asked for again.
 pub(super) const REFRESH_EVERY: Duration = Duration::from_secs(15);
-/// Consecutive failed refreshes that close the link.
-const REFRESH_FAILURES: u8 = 2;
 
 impl Daemon {
     pub(super) fn is_remote(&self, id: ConnectionId) -> bool {
@@ -99,26 +98,32 @@ impl Daemon {
             .and_then(|client| client.remote.as_ref())
             .is_some_and(|remote| remote.peer.caps.allows(scope, verb))
     }
-    /// Whether a frame from remote `id` may reach a local session in `scope`: anything under
-    /// `push`; under `reply` only a `reply`, or an `update` with `replyTo`, answering a message
-    /// a local session sent that remote on this link.
-    pub(super) fn remote_admits(&mut self, id: ConnectionId, request: &Value, scope: &str) -> bool {
+    /// Admits any send under `push`. Under `reply`, checks the exact recorded original before
+    /// routing to a session; denial detail goes to the local audit only.
+    pub(super) fn remote_admits(
+        &mut self,
+        id: ConnectionId,
+        request: &Value,
+        scope: &str,
+    ) -> Result<(), Denied> {
         if self.remote_allows(id, scope, Verb::Push) {
-            return true;
+            return Ok(());
+        }
+        if !self.remote_allows(id, scope, Verb::Reply) {
+            return Err(Denied::NoGrant);
         }
         let message = &request["message"];
         let answer = match (message["kind"].as_str(), message.get("replyTo")) {
             (Some("reply"), Some(_)) => Answer::Reply,
             (Some("update"), Some(_)) => Answer::Update,
-            _ => return false,
+            _ => return Err(Denied::NotAnAnswer),
         };
-        if !self.remote_allows(id, scope, Verb::Reply)
-            || message["replyTo"]["sender"] != request["to"]
-        {
-            return false;
+        if message["replyTo"]["sender"] != request["to"] {
+            return Err(Denied::Mismatch);
         }
         self.reply_table(id)
-            .is_some_and(|replies| replies.authorize_answer(request, scope, answer, Instant::now()))
+            .ok_or(Denied::Unknown)?
+            .authorize_answer(request, scope, answer, Instant::now())
     }
 
     fn reply_table(&mut self, id: ConnectionId) -> Option<&mut Replies> {
@@ -233,7 +238,7 @@ impl Daemon {
             json!({"event":"refused","stableId":stable_id,"verb":verb,"scope":request["scopeId"],"rid":request["rid"],"messageId":message["id"],"reason":reason}),
         );
     }
-    /// The link-down audit line, with the identity the link was pinned to.
+    /// Audits the link loss with its pinned identity and remaining reply windows.
     pub(super) fn audit_link_down(&mut self, id: ConnectionId) {
         let Some(remote) = self
             .clients
@@ -248,16 +253,21 @@ impl Daemon {
         self.events.emit(&key, line);
     }
     /// Takes one result of the link driver: an identified stream becomes the active remote
-    /// unless one already is; a refusal only names the peer for link state.
+    /// unless one is already present. Setup can revoke a link or its parked windows.
     pub(super) fn link_step(
         &mut self,
         step: Step,
         events: &mpsc::Sender<Event>,
         tasks: &mut JoinSet<ConnectionId>,
     ) -> io::Result<()> {
+        if !matches!(step, Step::Idle) {
+            self.cleanup();
+        }
         match step {
             Step::Idle => {}
             Step::Refused(refusal) => {
+                self.invalidate_parked_replies(&refusal);
+                self.revoke_from_refusal(&refusal);
                 if let (Some(peer), Some(link)) = (&refusal.peer, self.link.as_mut()) {
                     link.identified(&peer.machine_id);
                 }
@@ -267,7 +277,10 @@ impl Daemon {
                 );
             }
             Step::Linked(authenticated) => {
-                if self.remote_id().is_some() || tasks.len() > MAX_CONNECTIONS {
+                if self.clients.values().any(|client| client.remote.is_some())
+                    || self.clients.len() > MAX_CONNECTIONS
+                {
+                    self.revoke_from_link_setup(&authenticated.peer);
                     self.events.emit(
                         "link_refused:busy",
                         json!({"event":"link_refused","reason":"busy","address":authenticated.peer.ip,"stableId":authenticated.peer.stable_id}),
@@ -322,6 +335,7 @@ impl Daemon {
             id
         });
         let snapshot_rid = random_id()?;
+        let replies = self.take_reply_windows(&peer);
         // The remote exports only what its own caps for this node allow.
         let scopes = self.config.scope_ids.clone();
         let listening = self.link.as_ref().is_some_and(|link| {
@@ -348,7 +362,7 @@ impl Daemon {
                     ping: None,
                     peer,
                     refresh: Refresh::new(Instant::now()),
-                    replies: crate::replies::Replies::default(),
+                    replies,
                     refs: crate::intern::Refs::default(),
                     listening,
                 }),
@@ -524,38 +538,24 @@ impl Daemon {
             .filter(|client| !client.failed)
             .and_then(|client| client.remote.as_mut())
         else {
+            self.refresh_parked_replies(id, &result);
             return;
         };
         remote.refresh.running = false;
         remote.refresh.due = Instant::now() + REFRESH_EVERY;
         let stable_id = remote.peer.stable_id.clone();
-        let verdict = match result {
-            Ok(peer) if peer.stable_id != stable_id => Err("stable-id-changed"),
-            Ok(peer) if peer.machine_id != remote.peer.machine_id => Err("name-changed"),
-            Ok(peer) if peer.caps.is_empty() && remote.listening => Err("no-caps"),
-            Ok(peer) => Ok(peer),
-            Err(failure @ (Failure::NotFound | Failure::Refused(_))) => Err(failure.detail()),
-            Err(failure) => {
-                remote.refresh.failures = remote.refresh.failures.saturating_add(1);
-                let failures = remote.refresh.failures;
-                self.events.emit(
-                    &format!("whois_failed:{}", failure.detail()),
-                    json!({"event":"whois_failed","stableId":stable_id,"reason":failure.detail(),"failures":failures}),
-                );
-                if failures >= REFRESH_FAILURES {
-                    self.revoke(id, &stable_id, "refresh-failed");
-                }
-                return;
-            }
+        let identity = RefreshIdentity {
+            stable_id: &stable_id,
+            machine_id: &remote.peer.machine_id,
+            listening: remote.listening,
         };
-        let peer = match verdict {
-            Ok(peer) => peer,
-            Err(reason) => {
-                self.revoke(id, &stable_id, reason);
-                return;
-            }
-        };
-        remote.refresh.failures = 0;
+        if let Some(reason) =
+            identity.revocation(&result, &mut remote.refresh.failures, &mut self.events)
+        {
+            self.revoke(id, &stable_id, reason);
+            return;
+        }
+        let Ok(peer) = result else { return };
         let (before, after) = (remote.peer.caps.digest(), peer.caps.digest());
         let discover = peer.caps.scopes(Verb::Discover);
         remote.peer = peer;
@@ -581,13 +581,6 @@ impl Daemon {
                 self.fail(id);
             }
         }
-    }
-    fn revoke(&mut self, id: ConnectionId, stable_id: &str, reason: &str) {
-        self.events.emit(
-            &format!("link_revoked:{reason}"),
-            json!({"event":"link_revoked","stableId":stable_id,"reason":reason}),
-        );
-        self.fail(id);
     }
     pub(super) fn liveness(&mut self) {
         let Some(id) = self.remote_id() else {

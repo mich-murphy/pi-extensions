@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { decodeConfiguration, SOCKET_PATH_MAX_BYTES } from "../adapter/config.js";
 import { doctor, doctorReport, doctorRowText } from "../onboarding/doctor.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
@@ -9,7 +9,7 @@ import { defaultChoices, localPlan } from "../onboarding/plan.js";
 const directories: Array<string> = [];
 
 async function fixture(content?: string) {
-  const directory = await mkdtemp(join(tmpdir(), "pi-peers-doctor-"));
+  const directory = await mkdtempSocket("pi-peers-doctor-");
   directories.push(directory);
   const path = join(directory, "pi-peers.json");
 

@@ -19,7 +19,7 @@ Open `/model` and pick a `claude/...` model, or run `pi --list-models claude`.
 | `claude-5.5-haiku` | 1,000,000 | 128,000 | `low` to `max` |
 | `claude-4.5-haiku` | 200,000 | 32,000 | `off` to `high`, as manual budgets |
 
-The 5.x models can't turn thinking off.
+The 5.x models can't turn thinking off. Every model carries the `Agent SDK` label in `/model` and search, and `claude-4.5-haiku` has `rank: 1` so fuzzy matches prefer newer models.
 
 | Command | Effect |
 | --- | --- |
@@ -51,7 +51,7 @@ Set these environment variables before you start Pi. Each one also reads its old
 - Pi owns retries. Claude Code retries a request only as often as Pi's `retry.provider.maxRetries` allows, and not at all when it's unset. See [Retry ownership](docs/architecture.md#retry-ownership).
 - Error text never includes raw SDK output. With stderr redirected, each failure writes one `[claude-error]` JSON record. To capture it, run `pi 2>claude-diagnostics.log`.
 - On a usage limit with a known reset time, the provider publishes `{ provider: "claude", resetsAt }` on Pi's `usage-limit` event channel; a turn stopped by the Extra Usage guard publishes no reset time, so `pi-retry` doesn't wait for that reset.
-- The provider quarantines binary or long base64 `bash` output. This is a best-effort guard, not a sandbox.
+- The extension quarantines binary or long base64 `bash` output across all providers while leaving ANSI-formatted text alone and keeping the exit status and structured result intact. This is a best-effort guard, not a sandbox.
 
 ## Limitations
 
@@ -59,7 +59,7 @@ Set these environment variables before you start Pi. Each one also reads its old
 - Images must be JPEG, PNG, GIF, or WebP. Other images become text notes.
 - Pi records subscription cost as zero.
 - Thinking isn't replayed on later turns.
-- Each SDK query has a new session ID. Reuse scratch paths recorded in the Pi conversation.
+- Each SDK query has a new session ID. A changed ID doesn't make earlier scratch files foreign, but `/tmp/claude-*` scratchpads are ephemeral and can be cleared between turns; store durable files outside `/tmp`.
 
 ## Troubleshoot
 

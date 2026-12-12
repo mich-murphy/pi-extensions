@@ -1,11 +1,11 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestCase } from "@hegeldev/hegel";
 import { booleans, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.js";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { loadConfiguration } from "../adapter/config.js";
 import { stateLocations } from "../adapter/locations.js";
 import communication from "../index.js";
@@ -177,7 +177,7 @@ async function assertIsolation(tc: TestCase, hit: (label: (typeof profileReach)[
   const one = drawProfile(tc);
   const two = drawProfile(tc);
   tc.note(JSON.stringify({ one, two }));
-  const root = await realpath(await mkdtemp(join(tmpdir(), "pa-loc-")));
+  const root = await mkdtempSocket("pa-loc-");
   const first = join(root, "first");
   const second = join(root, "second");
   const alias = join(root, "alias");

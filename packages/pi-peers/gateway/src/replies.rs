@@ -1,23 +1,18 @@
-//! What a remote holding only `reply` may answer: messages local sessions sent it on this link.
+//! What a remote holding only `reply` may answer: messages local sessions sent it.
 //!
-//! One table per link, so the link's pinned `StableID` is part of every key. An entry is keyed by
-//! the exact local sender, the remote recipient (including its runtime nonce), the scope and the
-//! message id. It is recorded when the gateway forwards the local message, lives 600 s from the
-//! first send (a resend never extends or reopens it), and admits at most 8 `update`s while its
-//! reply slot is open. Forwarding an `update` reserves a slot until settled; a definitive refusal
-//! releases it, while admission or an unknown outcome spends it. Forwarding a `reply` reserves the
-//! slot; a definitive refusal reopens it, while admission or an unknown outcome closes it. The
-//! table holds at most 4096 entries; when it is full new local sends to that remote are refused.
-//! Closing the link drops the table.
+//! The table is bound to one Tailscale `StableID` and machine name by the daemon. An entry
+//! is keyed by the exact local sender, remote recipient (including its runtime nonce),
+//! scope and message id. The window starts at the first send, and a resend within the
+//! window never extends or reopens it. Forwarding an answer reserves a slot: definitive
+//! refusal releases it, admission or an unknown outcome spends it. The table holds at most
+//! 4096 entries; when full, new local sends to that remote are refused.
 use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::time::Instant;
 
-/// How long after the first send a remote may still answer.
-pub(crate) const TTL: Duration = Duration::from_secs(600);
-/// Entries per link, closed ones included until they expire.
+/// Entries per remote, closed ones included until they expire.
 pub(crate) const MAX_ENTRIES: usize = 4096;
 /// `update`s admitted per entry under `reply`.
 pub(crate) const MAX_UPDATES: u8 = 8;
@@ -64,6 +59,37 @@ pub(crate) enum AnswerOutcome {
     Unknown,
 }
 
+/// Local-only detail for a refusal of a remote send without a `push` grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Denied {
+    /// No `reply` grant on this scope.
+    NoGrant,
+    /// The frame is neither a reply nor a correlated update.
+    NotAnAnswer,
+    /// The claimed sender of the original does not match this answer's destination.
+    Mismatch,
+    /// No entry for the exact original message and participants in this scope.
+    Unknown,
+    /// The original entry is past its reply window.
+    Expired,
+    /// The reply is pending or closed, or the updates are all reserved or spent.
+    Spent,
+}
+
+impl Denied {
+    /// The refusal reason for the gateway's audit, never a wire outcome code.
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::NoGrant => "no-grant",
+            Self::NotAnAnswer => "not-an-answer",
+            Self::Mismatch => "reply-mismatch",
+            Self::Unknown => "reply-unknown",
+            Self::Expired => "reply-expired",
+            Self::Spent => "reply-spent",
+        }
+    }
+}
+
 /// The table is full of live entries; the send is refused as overloaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Full;
@@ -93,13 +119,33 @@ fn answer_key(request: &Value, scope: &str) -> Option<Key> {
     )
 }
 
-/// One link's record of local messages sent to its remote.
-#[derive(Debug, Default)]
+/// Record of local messages sent to one authenticated remote.
+#[derive(Debug)]
 pub(crate) struct Replies {
+    window: Duration,
     entries: HashMap<Key, Entry>,
 }
 
 impl Replies {
+    /// Creates an empty table with the configured reply window.
+    pub(crate) fn new(window: Duration) -> Self {
+        Self {
+            window,
+            entries: HashMap::new(),
+        }
+    }
+
+    /// Discards all entries when Tailscale revokes the link.
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Drops entries whose window has ended, including answered ones.
+    pub(crate) fn prune(&mut self, now: Instant) {
+        self.entries
+            .retain(|_, entry| now < entry.first_sent + self.window);
+    }
+
     /// Records that local `sender` sent `message_id` to remote `recipient` in `scope`.
     ///
     /// Returns whether a new entry was made: a resend of a recorded message keeps its first
@@ -119,12 +165,12 @@ impl Replies {
             return Err(Full);
         };
         if let Some(entry) = self.entries.get(&key)
-            && now < entry.first_sent + TTL
+            && now < entry.first_sent + self.window
         {
             return Ok(false);
         }
         if self.entries.len() >= MAX_ENTRIES {
-            self.entries.retain(|_, entry| now < entry.first_sent + TTL);
+            self.prune(now);
         }
         if self.entries.len() >= MAX_ENTRIES {
             return Err(Full);
@@ -154,31 +200,28 @@ impl Replies {
         }
     }
 
-    /// Whether an open slot allows a remote answer. Callers reserve after queueing.
+    /// Checks for an open slot before looking up the destination. Callers reserve after queueing.
     pub(crate) fn authorize_answer(
         &mut self,
         request: &Value,
         scope: &str,
         answer: Answer,
         now: Instant,
-    ) -> bool {
-        let Some(key) = answer_key(request, scope) else {
-            return false;
-        };
-        let Some(entry) = self.entries.get(&key) else {
-            return false;
-        };
-        if now >= entry.first_sent + TTL {
+    ) -> Result<(), Denied> {
+        let key = answer_key(request, scope).ok_or(Denied::Mismatch)?;
+        let entry = self.entries.get(&key).ok_or(Denied::Unknown)?;
+        if now >= entry.first_sent + self.window {
             self.entries.remove(&key);
-            return false;
+            return Err(Denied::Expired);
         }
-        match (&entry.reply, answer) {
+        let available = match (&entry.reply, answer) {
             (Reply::Open, Answer::Reply) => true,
             (Reply::Open, Answer::Update) => {
                 usize::from(entry.updates) + entry.pending_updates.len() < usize::from(MAX_UPDATES)
             }
             _ => false,
-        }
+        };
+        available.then_some(()).ok_or(Denied::Spent)
     }
 
     fn answer_entry(&mut self, request: &Value) -> Option<(Answer, &mut Entry)> {
@@ -243,6 +286,13 @@ impl Replies {
 }
 
 #[cfg(test)]
+impl Default for Replies {
+    fn default() -> Self {
+        Self::new(crate::remote::DEFAULT_REPLY_WINDOW)
+    }
+}
+
+#[cfg(test)]
 impl Replies {
     fn answer(
         &mut self,
@@ -259,7 +309,7 @@ impl Replies {
         };
         let request = serde_json::json!({"from":sender,"to":recipient,"scopeId":scope,
             "message":{"id":message_id,"kind":kind,"replyTo":{"messageId":message_id}}});
-        if !self.authorize_answer(&request, scope, answer, now) {
+        if self.authorize_answer(&request, scope, answer, now).is_err() {
             return false;
         }
         self.reserve_answer(&request, message_id);
@@ -333,9 +383,17 @@ mod tests {
             "message":{"kind":"reply","replyTo":{"messageId":ID}}});
         replies.reserve_answer(&request, "current");
         replies.settle_answer(&request, "current", AnswerOutcome::Unknown);
-        assert!(!replies.authorize_answer(&request, "team", Answer::Reply, now));
+        assert!(
+            replies
+                .authorize_answer(&request, "team", Answer::Reply, now)
+                .is_err()
+        );
         request["message"]["kind"] = json!("update");
-        assert!(!replies.authorize_answer(&request, "team", Answer::Update, now));
+        assert!(
+            replies
+                .authorize_answer(&request, "team", Answer::Update, now)
+                .is_err()
+        );
     }
 
     #[test]
@@ -346,9 +404,17 @@ mod tests {
             "message":{"kind":"reply","replyTo":{"messageId":ID}}});
         replies.reserve_answer(&request, "current");
         replies.settle_answer(&request, "stale", AnswerOutcome::Refused);
-        assert!(!replies.authorize_answer(&request, "team", Answer::Reply, now));
+        assert!(
+            replies
+                .authorize_answer(&request, "team", Answer::Reply, now)
+                .is_err()
+        );
         replies.settle_answer(&request, "current", AnswerOutcome::Refused);
-        assert!(replies.authorize_answer(&request, "team", Answer::Reply, now));
+        assert!(
+            replies
+                .authorize_answer(&request, "team", Answer::Reply, now)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -359,28 +425,56 @@ mod tests {
             "message":{"kind":"update","replyTo":{"messageId":ID}}});
         // Authorization alone (e.g. refused before queueing) never spends a slot.
         for _ in 0..=MAX_UPDATES {
-            assert!(replies.authorize_answer(&update, "team", Answer::Update, now));
+            assert!(
+                replies
+                    .authorize_answer(&update, "team", Answer::Update, now)
+                    .is_ok()
+            );
         }
         // Eight concurrent pending updates saturate the allowance.
         for n in 0..MAX_UPDATES {
-            assert!(replies.authorize_answer(&update, "team", Answer::Update, now));
+            assert!(
+                replies
+                    .authorize_answer(&update, "team", Answer::Update, now)
+                    .is_ok()
+            );
             replies.reserve_answer(&update, &format!("u{n}"));
         }
-        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        assert!(
+            replies
+                .authorize_answer(&update, "team", Answer::Update, now)
+                .is_err()
+        );
         // A stale rid cannot free a slot.
         replies.settle_answer(&update, "stale", AnswerOutcome::Refused);
-        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        assert!(
+            replies
+                .authorize_answer(&update, "team", Answer::Update, now)
+                .is_err()
+        );
         // A definitive refusal frees its slot; an unknown outcome spends its slot.
         replies.settle_answer(&update, "u0", AnswerOutcome::Refused);
-        assert!(replies.authorize_answer(&update, "team", Answer::Update, now));
+        assert!(
+            replies
+                .authorize_answer(&update, "team", Answer::Update, now)
+                .is_ok()
+        );
         replies.reserve_answer(&update, "u-replacement");
-        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        assert!(
+            replies
+                .authorize_answer(&update, "team", Answer::Update, now)
+                .is_err()
+        );
         replies.settle_answer(&update, "u1", AnswerOutcome::Unknown);
         for n in 2..MAX_UPDATES {
             replies.settle_answer(&update, &format!("u{n}"), AnswerOutcome::Admitted);
         }
         replies.settle_answer(&update, "u-replacement", AnswerOutcome::Admitted);
-        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        assert!(
+            replies
+                .authorize_answer(&update, "team", Answer::Update, now)
+                .is_err()
+        );
         assert!(replies.answer(&remote(), &local(), "team", ID, Answer::Reply, now));
     }
 
@@ -394,17 +488,27 @@ mod tests {
             "message":{"kind":"reply","replyTo":{"messageId":ID}}});
         replies.reserve_answer(&update, "u0");
         replies.reserve_answer(&reply, "r0");
-        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        assert!(
+            replies
+                .authorize_answer(&update, "team", Answer::Update, now)
+                .is_err()
+        );
         replies.settle_answer(&update, "u0", AnswerOutcome::Admitted);
         replies.settle_answer(&reply, "r0", AnswerOutcome::Refused);
         for n in 1..MAX_UPDATES {
             assert!(
-                replies.authorize_answer(&update, "team", Answer::Update, now),
+                replies
+                    .authorize_answer(&update, "team", Answer::Update, now)
+                    .is_ok(),
                 "update {n} should still fit"
             );
             replies.reserve_answer(&update, &format!("u{n}"));
         }
-        assert!(!replies.authorize_answer(&update, "team", Answer::Update, now));
+        assert!(
+            replies
+                .authorize_answer(&update, "team", Answer::Update, now)
+                .is_err()
+        );
     }
 
     #[test]
@@ -422,13 +526,28 @@ mod tests {
     }
 
     #[test]
-    fn entries_expire_600_seconds_after_the_first_send() {
+    fn entries_expire_at_the_configured_window_from_first_send() {
+        let config = crate::config::Config::parse(br#"{
+            "machineId":"alpha", "socketPath":"/a/s", "scopeIds":["team"], "policies":[],
+            "remote":{"endpoint":{"mode":"listen", "address":"127.0.0.2:0"}, "replyWindowSeconds":91}
+        }"#).expect("valid config");
+        let mut replies = Replies::new(config.remote.expect("remote settings").reply_window());
         let now = Instant::now();
-        let mut replies = table(now);
-        let late = now + TTL - Duration::from_millis(1);
+        assert_eq!(replies.sent(&local(), &remote(), "team", ID, now), Ok(true));
+        let expires = now + Duration::from_secs(91);
+        let late = expires - Duration::from_millis(1);
         assert!(replies.answer(&remote(), &local(), "team", ID, Answer::Update, late));
-        assert!(!replies.answer(&remote(), &local(), "team", ID, Answer::Reply, now + TTL));
+        let reply = json!({"from":remote(),"to":local(),"scopeId":"team",
+            "message":{"kind":"reply","replyTo":{"messageId":ID}}});
+        assert_eq!(
+            replies.authorize_answer(&reply, "team", Answer::Reply, expires),
+            Err(Denied::Expired)
+        );
         assert_eq!(replies.len(), 0, "an expired entry is dropped when found");
+        assert_eq!(
+            replies.authorize_answer(&reply, "team", Answer::Reply, expires),
+            Err(Denied::Unknown)
+        );
     }
 
     #[test]
@@ -462,8 +581,15 @@ mod tests {
             Ok(false)
         );
         assert!(
-            !replies.answer(&remote(), &local(), "team", ID, Answer::Reply, now + TTL),
-            "TTL counts from the first send, not the resend"
+            !replies.answer(
+                &remote(),
+                &local(),
+                "team",
+                ID,
+                Answer::Reply,
+                now + crate::remote::DEFAULT_REPLY_WINDOW
+            ),
+            "the window counts from the first send, not the resend"
         );
     }
 
@@ -496,7 +622,13 @@ mod tests {
             Err(Full)
         );
         assert_eq!(
-            replies.sent(&local(), &remote(), "team", &id(MAX_ENTRIES), now + TTL),
+            replies.sent(
+                &local(),
+                &remote(),
+                "team",
+                &id(MAX_ENTRIES),
+                now + crate::remote::DEFAULT_REPLY_WINDOW
+            ),
             Ok(true),
             "expired entries make room"
         );

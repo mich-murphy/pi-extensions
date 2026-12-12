@@ -24,7 +24,11 @@ import { cacheDiagnosticsTracker, parseCacheDiagnosticsMode } from "./cache-diag
 import { createCommandRunner } from "./command-runtime";
 import type { CommandRunner } from "./command-runtime";
 import { formatModelStatus, models, providerModel } from "./models";
-import { inspectBashCommand, sanitizeBashContent, sanitizeContextMessages } from "./output-safety";
+import {
+  inspectBashCommand,
+  sanitizeBashToolResult,
+  sanitizeContextMessages,
+} from "./output-safety";
 import { isClaudeProvider } from "./provider-id";
 import { ClaudeUsageQueries, formatClaudeUsageStatus, inspectClaudeUsage } from "./sdk-usage";
 import {
@@ -49,7 +53,7 @@ export type ClaudeEvents = {
   };
   readonly message_end: Pick<MessageEndEvent, "message">;
   readonly tool_call: ToolCallEvent;
-  readonly tool_result: Pick<ToolResultEvent, "toolName" | "content">;
+  readonly tool_result: Pick<ToolResultEvent, "toolName" | "content" | "structuredContent">;
   readonly context: { readonly messages: ContextEvent["messages"] };
   readonly session_shutdown: SessionShutdownEvent;
 };
@@ -69,7 +73,7 @@ export type ClaudeHandlers = {
     readonly before_agent_start: undefined;
     readonly message_end: MessageEndEventResult | undefined;
     readonly tool_call: Pick<ToolCallEventResult, "block" | "reason"> | undefined;
-    readonly tool_result: Pick<ToolResultEventResult, "content"> | undefined;
+    readonly tool_result: Pick<ToolResultEventResult, "content" | "structuredContent"> | undefined;
     readonly context: Pick<ContextEventResult, "messages">;
     readonly session_shutdown: Promise<void>;
   }[K];
@@ -201,7 +205,7 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
     }
 
     event.systemPromptOptions.sections["claude-scratchpad"] =
-      "Claude SDK queries are stateless: native session IDs and suggested scratchpad directories change each turn. Pi owns conversation continuity. Reuse scratch files explicitly recorded in this Pi conversation; a changed native session ID does not make earlier files foreign. Do not move or delete scratch directories just to match a new SDK session ID.";
+      "Claude SDK queries are stateless: native session IDs and suggested scratchpad directories change each turn. Pi owns conversation continuity. A changed native session ID does not make earlier scratch files foreign, so do not move or delete scratch directories just to match a new SDK session ID. However, /tmp/claude-* scratchpads are ephemeral and can be cleared between turns by the OS or Claude Code: verify recorded scratch paths still exist before reading them, and keep durable or hard-to-recreate files in a project-local git-ignored directory or user-chosen path instead.";
 
     return undefined;
   });
@@ -249,7 +253,7 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
       return undefined;
     }
 
-    const sanitized = sanitizeBashContent(event.content);
+    const sanitized = sanitizeBashToolResult(event.content, event.structuredContent);
 
     if (!sanitized.detected) {
       return undefined;
@@ -262,7 +266,9 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
       );
     }
 
-    return { content: sanitized.content };
+    return sanitized.structuredContent === undefined
+      ? { content: sanitized.content }
+      : { content: sanitized.content, structuredContent: sanitized.structuredContent };
   });
   pi.on("context", (event) => ({ messages: sanitizeContextMessages(event.messages) }));
 }

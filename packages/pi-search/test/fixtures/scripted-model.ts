@@ -13,6 +13,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const SEARCH_PREFIX = "SEARCH ";
+const CODEMODE_PREFIX = "CODEMODE ";
 const REPLY = "Noted.";
 
 function lastUserText(messages: ReadonlyArray<Message>): string {
@@ -30,25 +31,53 @@ function lastUserText(messages: ReadonlyArray<Message>): string {
 function toolCallsFor(messages: ReadonlyArray<Message>): Array<ToolCall> {
   const text = lastUserText(messages);
 
-  return text.startsWith(SEARCH_PREFIX)
-    ? [
-        {
-          type: "toolCall",
-          id: `call-${messages.length}`,
-          name: "search_history",
-          arguments: { query: text.slice(SEARCH_PREFIX.length) },
-        },
-      ]
-    : [];
+  if (text.startsWith(SEARCH_PREFIX)) {
+    return [
+      {
+        type: "toolCall",
+        id: `call-${messages.length}`,
+        name: "search_history",
+        arguments: { query: text.slice(SEARCH_PREFIX.length) },
+      },
+    ];
+  }
+
+  if (text.startsWith(CODEMODE_PREFIX)) {
+    return [
+      {
+        type: "toolCall",
+        id: `call-${messages.length}`,
+        name: "codemode",
+        arguments: { code: text.slice(CODEMODE_PREFIX.length) },
+      },
+    ];
+  }
+
+  return [];
+}
+
+function codemodeSection(messages: ReadonlyArray<Message>): string | null {
+  const sections = messages.flatMap((message) =>
+    message.role === "system" && message.sections !== undefined ? [message.sections] : [],
+  );
+
+  return sections.findLast((entry) => "codemode" in entry)?.codemode ?? null;
 }
 
 function recordTools(messages: ReadonlyArray<Message>): void {
   const record = env.SEARCH_RPC_RECORD;
 
   if (record !== undefined && record !== "") {
+    const current = getCurrentTools(messages);
     appendFileSync(
       record,
-      `${JSON.stringify({ tools: getCurrentTools(messages).map(({ name }) => name) })}\n`,
+      `${JSON.stringify({
+        tools: current.map(({ name }) => name),
+        descriptions: Object.fromEntries(
+          current.map(({ name, description }) => [name, description]),
+        ),
+        codemode: codemodeSection(messages),
+      })}\n`,
     );
   }
 }

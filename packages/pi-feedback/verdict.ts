@@ -13,7 +13,7 @@ const NETWORK_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const OUTSIDE_FAILURE =
-  /Request failed \(\d{3}\b|Connection (?:refused|reset) by|Could not resolve host|TLS certificate error for|timed out|rate.?limit|too many requests|HTTP 5\d{2}\b|\b429\b|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/iu;
+  /Request failed \(\d{3}\b|Connection (?:refused|reset) by|Could not resolve host|TLS certificate error for|timed out|rate.?limit|too many requests|HTTP 5\d{2}\b|\b429\b|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|\bCRAWL_NOT_FOUND\b|\binsufficient credit\b/iu;
 
 const ALL_PROVIDERS_FAILED = /^All search providers failed \((?<attempts>.*)\)\.?$/su;
 

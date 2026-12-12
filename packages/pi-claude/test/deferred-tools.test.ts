@@ -1,13 +1,14 @@
 import process from "node:process";
-import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import type { Tool } from "@earendil-works/pi-ai";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { Schema } from "effect";
 import { Type } from "typebox";
 import { describe, expect, test, vi } from "vitest";
+import { z } from "zod";
 import { createDeferredCallCapture, createDeferredPiTools } from "../sdk/deferred-tools";
 import { compileToolCatalog } from "../sdk/tool-catalog";
 import { deliverToolUse } from "./fixtures";
+import { advertisedTools, contractOf, jsonSchemaObject } from "./mcp-server-helper";
 
 const declaration = {
   name: "read",
@@ -67,48 +68,49 @@ describe("schema-faithful deferred tools", () => {
       },
     ]);
 
-    const server = createSdkMcpServer({ name: "pi", tools: [] });
-
-    for (const tool of createDeferredPiTools(catalog)) {
-      server.instance.registerTool(
-        tool.name,
-        { description: tool.description, inputSchema: tool.inputSchema },
-        tool.handler,
-      );
-    }
-
-    const response = Promise.withResolvers<unknown>();
-
-    const transport: Parameters<typeof server.instance.connect>[0] = {
-      start: async () => undefined,
-      close: async () => undefined,
-      send: async (message) => {
-        response.resolve(message);
-      },
-    };
-
-    await server.instance.connect(transport);
-
-    try {
-      transport.onmessage?.({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
-      await expect(response.promise).resolves.toMatchObject({
-        result: {
-          tools: [
-            {
-              name: "read",
-              inputSchema: {
-                type: "object",
-                required: ["path"],
-                properties: { path: { type: "string", minLength: 1 }, $schema: { type: "string" } },
-                additionalProperties: false,
-              },
-            },
-          ],
+    await expect(advertisedTools(catalog)).resolves.toMatchObject([
+      {
+        name: "read",
+        inputSchema: {
+          type: "object",
+          required: ["path"],
+          properties: { path: { type: "string", minLength: 1 }, $schema: { type: "string" } },
+          additionalProperties: false,
         },
-      });
-    } finally {
-      await server.instance.close();
-    }
+      },
+    ]);
+  });
+
+  test("advertises exactly the compiled schema, including additionalProperties, for every catalog shape", async () => {
+    const catalog = compileToolCatalog([
+      { ...declaration, name: "strict" },
+      { ...declaration, name: "open", parameters: Type.Object({ path: Type.String() }) },
+      {
+        ...declaration,
+        name: "union",
+        parameters: Type.Object({ v: Type.Union([Type.Literal("x"), Type.Number()]) }),
+      },
+      {
+        ...declaration,
+        name: "degraded",
+        parameters: Type.Object({ url: Type.String({ format: "uri" }) }),
+      },
+    ]);
+
+    const advertised = await advertisedTools(catalog);
+
+    expect(advertised.map(({ name }) => name)).toStrictEqual(catalog.map(({ mcpName }) => mcpName));
+    expect(advertised.map(({ inputSchema }) => contractOf(inputSchema))).toStrictEqual(
+      catalog.map(({ schema }) =>
+        contractOf(jsonSchemaObject(z.toJSONSchema(schema, { target: "draft-7", io: "input" }))),
+      ),
+    );
+    expect(advertised.map(({ inputSchema }) => inputSchema.additionalProperties)).toStrictEqual([
+      false,
+      {},
+      {},
+      { $ref: "#/definitions/__schema0" },
+    ]);
   });
 
   test("maps punctuation, long and unicode names deterministically without collisions", () => {

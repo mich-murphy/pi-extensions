@@ -114,7 +114,17 @@ describe("isOutsideService", () => {
     ["bash", "curl: (6) Could not resolve host example.invalid", false],
     ["mcp__exa__web_search_exa", "HTTP 503 Service Unavailable", true],
     ["mcp__exa__web_fetch_exa", "Connection reset by example.com", true],
+    [
+      "mcp__exa__web_fetch_exa",
+      "Error fetching URL(s): https://example.com/page.html: CRAWL_NOT_FOUND",
+      true,
+    ],
     ["mcp__parallel__web_search", "429 Too Many Requests", true],
+    [
+      "mcp__parallel__web_search",
+      "Error executing tool web_search: 402: Insufficient credit in account, please check your plan",
+      true,
+    ],
     ["mcp__parallel__web_fetch", "The page request timed out", true],
     ["mcp__parallel__web_fetch", "No URL supplied", false],
     ["mcp__exa__web_search_exa_preview", "HTTP 503 Service Unavailable", false],

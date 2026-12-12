@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, integers, oneOf, optional, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
@@ -132,29 +133,56 @@ function acceptsLabel(label: string): boolean {
   }
 }
 
-function assertConfiguredFirst(label: string, configured: string, sessionName: string): void {
-  const visible = plainText(configured);
-  assert(visible.length > 0, "the config accepted a label with no visible text");
-  assert(label.startsWith(visible), "the configured label was cut or replaced");
+function assertLabelPriority(
+  label: string,
+  location: string,
+  configured: string,
+  sessionName: string,
+): void {
+  const worktree = plainText(location);
   const name = plainText(sessionName);
-  const pair = `${visible} · ${name}`;
-  assert(
-    name.length === 0 || Buffer.byteLength(pair) > 128 || label.startsWith(pair),
-    "the session name was dropped though it fits",
-  );
+
+  if (worktree.length > 0) {
+    assert(
+      Buffer.byteLength(worktree) > 128 || label.startsWith(worktree),
+      "the worktree name was dropped or moved though it fits",
+    );
+    const pair = `${worktree} · ${name}`;
+    assert(
+      name.length === 0 ||
+        name === worktree ||
+        Buffer.byteLength(pair) > 128 ||
+        label.startsWith(pair),
+      "the session name was dropped though it fits",
+    );
+
+    return;
+  }
+
+  if (acceptsLabel(configured)) {
+    const visible = plainText(configured);
+    assert(visible.length > 0, "the config accepted a label with no visible text");
+    assert(
+      name.length > 0 || label.startsWith(visible),
+      "the configured label was cut or replaced",
+    );
+  }
 }
 
 function assertLabel(tc: TestCase): void {
   const configured = tc.draw(piece, "configured");
   const sessionName = tc.draw(optional(piece), "sessionName");
   const repo = tc.draw(piece, "repo");
+  const worktree = tc.draw(optional(piece), "worktree");
   const parent = tc.draw(optional(piece), "parent");
   const branch = tc.draw(optional(piece), "branch");
+  const cwd = repo.length === 0 ? "/" : `/work/${repo}`;
 
   const label = composeLabel({
     configured,
     machineId: "alpha",
-    cwd: `/work/${repo}`,
+    cwd,
+    worktree: worktree ?? undefined,
     sessionName: sessionName ?? undefined,
     parentSession: parent === null ? undefined : `/sessions/2026_${parent}.jsonl`,
     branch: branch ?? undefined,
@@ -163,10 +191,8 @@ function assertLabel(tc: TestCase): void {
   assert(Buffer.byteLength(label) <= 128, "the label is over 128 bytes");
   assert(label.length > 0, "the label is empty");
   assert.equal(plainText(label), label, "the label has control, bidi or repeated whitespace");
-
-  if (acceptsLabel(configured)) {
-    assertConfiguredFirst(label, configured, sessionName ?? "");
-  }
+  const expectedLocation = plainText(worktree ?? "") || plainText(basename(cwd));
+  assertLabelPriority(label, expectedLocation, configured, sessionName ?? "");
 }
 
 describe("Hegel session identity properties", () => {
@@ -180,7 +206,7 @@ describe("Hegel session identity properties", () => {
     },
   );
   test(
-    "a label fits 128 bytes on one plain line and keeps the configured label first",
+    "a label fits 128 bytes on one plain line and keeps the worktree name first",
     { timeout: propertyTimeout(30_000) },
     () => {
       assertHegel(settings, (tc) => {

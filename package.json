@@ -39,10 +39,11 @@
     "fallow": "npm run fallow:dead-code && npm run fallow:dupes && npm run fallow:health",
     "markdownlint": "prek run markdownlint --all-files",
     "vale": "prek run vale --all-files",
-    "check:rust": "cd packages/pi-peers/gateway && export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2 && cargo fmt --all -- --check && cargo check --locked --all-targets --all-features && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked --all-features -- --test-threads=2 && RUSTDOCFLAGS='-D warnings' cargo doc --locked --all-features --no-deps",
-    "check": "npm run format:check && npm run lint && npm run typecheck && npm run check:rust && npm run test:coverage && npm run fallow && npm run markdownlint && npm run vale",
+    "check:replies-model": "node scripts/check-replies-model.ts",
+    "check:rust": "cd packages/pi-peers/gateway && export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2 && cargo fmt --all -- --check && cargo check --locked --all-targets --all-features && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked --all-features -- --test-threads=2 && RUSTDOCFLAGS='-D warnings' cargo doc --locked --all-features --no-deps && cd ../../.. && node scripts/check-rust-file-lines.ts",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run check:rust && npm run test:coverage && npm run fallow && npm run markdownlint && npm run vale && npm run check:replies-model",
     "format:check": "oxfmt --check --threads=2",
-    "test:tooling": "node --experimental-strip-types --test test-support/no-comments.test.ts test-support/notify-length.test.ts test-support/synchronized-output.test.ts"
+    "test:tooling": "node --experimental-strip-types --test test-support/no-comments.test.ts test-support/notify-length.test.ts test-support/socket-temp-dir.test.ts test-support/socket-temp-dir-rule.test.ts test-support/synchronized-output.test.ts"
   },
   "dependencies": {
     "effect": "4.2.1"
@@ -50,15 +51,15 @@
   "devDependencies": {
     "@antithesishq/bombadil": "0.8.1",
     "@cloudflare/oxlint-config": "0.2.0",
-    "@earendil-works/pi-agent-core": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-coding-agent": "1.8.0",
-    "@earendil-works/pi-tui": "1.8.0",
+    "@earendil-works/pi-agent-core": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0",
     "@effect/vitest": "4.2.1",
-    "@hegeldev/hegel": "0.6.3",
+    "@hegeldev/hegel": "0.6.5",
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.2",
-    "fallow": "3.54.0",
+    "fallow": "3.55.0",
     "fallow-type-aware": "3.54.0",
     "jiti": "2.7.0",
     "markdownlint-cli2": "0.24.2",

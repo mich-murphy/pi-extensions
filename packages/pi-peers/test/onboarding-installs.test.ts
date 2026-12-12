@@ -1,17 +1,8 @@
 import { existsSync } from "node:fs";
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  realpath,
-  rm,
-  symlink,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { applyLocal, setupPaths } from "../onboarding/backend.js";
 import { INSTALL_GRACE_MS, pruneSupersededInstalls, UNFINISHED } from "../onboarding/installs.js";
 import { managedLauncher } from "../onboarding/managed.js";
@@ -61,7 +52,7 @@ async function nativeInstall(directory: string, name: string, ageMs: number) {
 describe("superseded gateway install folders", () => {
   let directory: string;
   beforeEach(async () => {
-    directory = await realpath(await mkdtemp(join(tmpdir(), "pi-installs-")));
+    directory = await mkdtempSocket("pi-installs-");
   });
   afterEach(async () => {
     await rm(directory, { recursive: true, force: true });

@@ -1,8 +1,8 @@
-import { copyFile, chmod, mkdir, mkdtemp, realpath, lstat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { copyFile, chmod, mkdir, lstat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { vi } from "vitest";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { errnoCode } from "../../shared/errno.js";
 import type { GatewayCatalog } from "../onboarding/catalog.js";
 import type { DialogContext } from "../onboarding/dialog.js";
@@ -10,7 +10,7 @@ import type { DialogContext } from "../onboarding/dialog.js";
 export const builtGateway = resolve("packages/pi-peers/gateway/target/debug/pi-gateway");
 
 export async function nativeFixture() {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "pc-")));
+  const root = await mkdtempSocket("pc-");
   const executable = join(root, "pi-gateway");
   await copyFile(builtGateway, executable);
   await chmod(executable, 0o500);

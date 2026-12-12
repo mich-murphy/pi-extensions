@@ -121,7 +121,10 @@ const TOKENS = [
 ];
 
 const EDIT_TOKENS = ["x", "dd", "dw", "diw", "u", "k", "j", "0", "$", "ESC"];
-const tokenGen = oneOf(sampledFrom(TOKENS), sampledFrom(EDIT_TOKENS));
+const REACH_TOKENS = ["ciw", "raw"];
+const REACH_CLUSTERS = ["👩‍💻", "e\u0301"];
+
+const tokenGen = oneOf(sampledFrom(TOKENS), sampledFrom(EDIT_TOKENS), sampledFrom(REACH_TOKENS));
 const UNDO_EDITS = ["x", "dd", "dw", "diw", "D"];
 
 const segmentGen = oneOf(
@@ -135,7 +138,11 @@ const segmentGen = oneOf(
   sampledFrom(["C", "cc", "cw", "ciw"]).map((command) => [command, "Z", "Z", "ESC", "u", "u"]),
 );
 
-const charGen = oneOf(sampledFrom(ALPHABET), sampledFrom(["😀", "é", " ", "a"]));
+const charGen = oneOf(
+  sampledFrom(ALPHABET),
+  sampledFrom(["😀", "é", " ", "a"]),
+  sampledFrom(REACH_CLUSTERS),
+);
 
 function assertDeleteWord(keyboard: Keyboard, line: string, col: number): void {
   setKittyProtocolActive(keyboard.kittyProtocol);
@@ -269,6 +276,36 @@ const TRACE_WITNESSES = new Map<
   ["cancel", (_before, input) => (input.prefix.length === 2 ? "two-key cancel" : undefined)],
 ]);
 
+const WITNESS_INPUT: TraceInput = {
+  prefix: "ci",
+  delta: 0,
+  atomic: "dd 界",
+  xtermModifier: 1,
+};
+
+const WITNESS_TRACES: ReadonlyArray<{
+  readonly reach: TraceReach;
+  readonly lines: ReadonlyArray<ReadonlyArray<string>>;
+  readonly tokens: ReadonlyArray<string>;
+}> = [
+  { reach: "cluster x", lines: [["a", "👩‍💻"]], tokens: ["x"] },
+  { reach: "nonfirst cc", lines: [["a"], ["b"]], tokens: ["cc", "ESC"] },
+  { reach: "in-word ciw", lines: [["a", "b", "c"]], tokens: ["ciw", "ESC"] },
+  { reach: "atomic input", lines: [["a", "b"]], tokens: ["raw"] },
+  { reach: "two-key cancel", lines: [["a", "b"]], tokens: ["cancel"] },
+];
+
+function replayWitnesses(keyboard: Keyboard, hit: Hit<TraceReach>): void {
+  for (const witness of WITNESS_TRACES) {
+    const seen = new Set<TraceReach>();
+    assertTrace(keyboard, witness.lines, witness.tokens, WITNESS_INPUT, (label) => {
+      seen.add(label);
+      hit(label);
+    });
+    assert.ok(seen.has(witness.reach), `witness trace reaches ${witness.reach}`);
+  }
+}
+
 function markTraceReach(
   hit: Hit<TraceReach>,
   label: string,
@@ -290,6 +327,7 @@ describe.each(KEYBOARDS)("vimEditor properties with a $name keyboard", (keyboard
     { timeout: propertyTimeout(30_000) },
     async () => {
       await reachRun(propertySettings(), TRACE_REACH, (tc, hit) => {
+        replayWitnesses(keyboard, hit);
         const lines = tc.draw(
           arrays(arrays(charGen, { maxSize: 12 }), {
             minSize: 1,

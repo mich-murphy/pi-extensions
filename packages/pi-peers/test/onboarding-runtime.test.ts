@@ -6,18 +6,16 @@ import {
   lstat,
   copyFile,
   chmod,
-  mkdtemp,
   readFile,
-  realpath,
   readdir,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { GatewayClient } from "../adapter/client.js";
 import { loadConfiguration } from "../adapter/config.js";
 import type { Delay } from "../adapter/send.js";
@@ -127,7 +125,7 @@ describe("actual setup plan/apply lifecycle", () => {
     }
 
     participants = nativeParticipants();
-    root = await realpath(await mkdtemp(join(tmpdir(), "pc-")));
+    root = await mkdtempSocket("pc-");
     agent = join(root, "agent");
     executable = join(root, "pi-gateway");
     await copyFile(builtExecutable, executable);

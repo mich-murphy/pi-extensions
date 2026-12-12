@@ -34,13 +34,33 @@ const lintStrictTypedBoundariesAndUnusedBindings = {
 
 const readlineImportMessage = String.raw`readline splits lines on U+2028 and U+2029, which are legal inside JSON strings, so it silently corrupts JSONL. Read the file and split on \n only.`;
 
+const readlineRestrictedPaths = [
+  "readline",
+  "node:readline",
+  "readline/promises",
+  "node:readline/promises",
+].map((name) => ({ name, message: readlineImportMessage }));
+
 const preserveJsonLines = {
   "eslint/no-restricted-imports": [
     "error",
     {
-      paths: ["readline", "node:readline", "readline/promises", "node:readline/promises"].map(
-        (name) => ({ name, message: readlineImportMessage }),
-      ),
+      paths: readlineRestrictedPaths,
+    },
+  ],
+} satisfies Rules;
+
+const bombadilImportMessage =
+  "Bombadil evaluates specifications as scripts without import.meta or TextEncoder. Import effect/Predicate instead of the root effect barrel or effect/Schema.";
+
+const bombadilRestrictedImports = {
+  "eslint/no-restricted-imports": [
+    "error",
+    {
+      paths: [
+        ...readlineRestrictedPaths,
+        ...["effect", "effect/Schema"].map((name) => ({ name, message: bombadilImportMessage })),
+      ],
     },
   ],
 } satisfies Rules;
@@ -60,7 +80,11 @@ export default defineConfig({
     reportUnusedDisableDirectives: "error",
   },
   plugins: [...new Set([...(cloudflare.plugins ?? []), ...projectPlugins])],
-  jsPlugins: ["./config/oxlint/no-comments.ts", "./config/oxlint/notify-length.ts"],
+  jsPlugins: [
+    "./config/oxlint/no-comments.ts",
+    "./config/oxlint/notify-length.ts",
+    "./config/oxlint/socket-temp-dir.ts",
+  ],
   rules: {
     ...immutableValuesOverInPlaceSpreads,
     ...allowEffectTaggedErrorFactories,
@@ -196,6 +220,7 @@ export default defineConfig({
     "unicorn/prefer-module": "error",
     "pi-extensions/no-comments": "error",
     "pi-notify/max-length": "error",
+    "pi-socket/no-raw-tmpdir": "error",
   },
   overrides: [
     {
@@ -211,6 +236,17 @@ export default defineConfig({
       rules: {
         "import/no-default-export": "off",
       },
+    },
+    {
+      files: [
+        "packages/*/test/bombadil/*.bombadil.ts",
+        "packages/*/test/bombadil/*-keys.ts",
+        "packages/*/test/bombadil/*-screen.ts",
+        "packages/*/test/bombadil/*-prompts.ts",
+        "packages/*/test/bombadil/*-submit.ts",
+        "test-support/bombadil-*.ts",
+      ],
+      rules: bombadilRestrictedImports,
     },
     {
       files: ["packages/*/test/**"],

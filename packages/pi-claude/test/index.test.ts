@@ -173,6 +173,19 @@ describe("bash output safety hooks", () => {
     },
   );
 
+  test("warns in claude-scratchpad guidance that /tmp/claude-* scratchpads are ephemeral", () => {
+    const sections: Record<string, string> = {};
+
+    void loadExtension().emit(
+      "before_agent_start",
+      { systemPromptOptions: { sections } },
+      { ...noModel, model: { provider: "claude" } },
+    );
+
+    expect(sections["claude-scratchpad"]).toContain("/tmp/claude-* scratchpads are ephemeral");
+    expect(sections["claude-scratchpad"]).toContain("verify recorded scratch paths still exist");
+  });
+
   test("adds only the bash output rule when no model is selected", () => {
     const sections = { "mm-mode": "Router." };
 
@@ -228,6 +241,33 @@ describe("bash output safety hooks", () => {
     const warning: unknown = expect.stringContaining("Quarantined binary-like");
     expect(notifications).toStrictEqual([[warning, "warning"]]);
     expect(emit("tool_result", { toolName: "bash", content: binaryOutput })).toStrictEqual(result);
+  });
+
+  test("preserves structuredContent when quarantining bash results", () => {
+    const { emit } = loadExtension();
+
+    const structuredContent = {
+      output: "\u0000payload".repeat(5000),
+      truncated: false,
+      exit_code: 2,
+      wall_time_seconds: 1.5,
+    };
+
+    const result = emit("tool_result", {
+      toolName: "bash",
+      content: binaryOutput,
+      structuredContent,
+    });
+
+    expect(result).toStrictEqual({
+      content: [{ type: "text", text: quarantineNotice }],
+      structuredContent: {
+        output: quarantineNotice,
+        truncated: false,
+        exit_code: 2,
+        wall_time_seconds: 1.5,
+      },
+    });
   });
 
   test("leaves clean bash results and other tools' results untouched", () => {
