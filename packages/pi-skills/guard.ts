@@ -260,11 +260,21 @@ function realPath(path: string): string | undefined {
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/gu;
 
-export function toolPath(path: string, cwd: string): string {
-  const spaced = path.replaceAll(UNICODE_SPACES, " ");
-  const withoutAt = spaced.startsWith("@") ? spaced.slice(1) : spaced;
+function resolveToolPath(path: string, cwd: string): string {
+  return resolve(cwd, expandHome(path) ?? fileUrlPath(path) ?? path);
+}
 
-  return resolve(cwd, expandHome(withoutAt) ?? fileUrlPath(withoutAt) ?? withoutAt);
+export function toolPaths(path: string, cwd: string): ReadonlyArray<string> {
+  const spaced = path.replaceAll(UNICODE_SPACES, " ");
+  const literal = resolveToolPath(spaced, cwd);
+
+  if (!spaced.startsWith("@")) {
+    return [literal];
+  }
+
+  const stripped = resolveToolPath(spaced.slice(1), cwd);
+
+  return stripped === literal ? [literal] : [literal, stripped];
 }
 
 function expandHome(path: string): string | undefined {
