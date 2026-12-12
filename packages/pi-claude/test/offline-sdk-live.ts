@@ -17,6 +17,7 @@ import {
   summarizeResult,
 } from "./offline-sdk-observations";
 import { replySse, splitAt } from "./offline-sdk-sse";
+import type { SseResponse } from "./offline-sdk-sse";
 import { startOfflineTransport } from "./offline-sdk-transport";
 
 export const liveModelsPlanSchema = z.strictObject({
@@ -308,6 +309,52 @@ const wireRequest = z.object({
   tools: z.array(z.object({ name: z.string() })).optional(),
 });
 
+function piToolName(probe: Probe): string {
+  return `mcp__pi__${probe.tool?.name ?? ""}`;
+}
+
+function observeWire(probe: Probe, request: z.infer<typeof wireRequest>) {
+  const canonicalWireModel = undatedModelId(request.model);
+  const toolName = piToolName(probe);
+
+  return {
+    id: probe.id,
+    model: canonicalWireModel,
+    modelMatches: canonicalWireModel === probe.canonical,
+    toolAdvertised:
+      probe.tool === undefined || request.tools?.some((item) => item.name === toolName) === true,
+    maxTokens: request.max_tokens ?? null,
+    thinkingType: request.thinking?.type ?? null,
+    thinkingBudget: request.thinking?.budget_tokens ?? null,
+    effort: request.output_config?.effort ?? null,
+  };
+}
+
+function scriptedReply(
+  probe: Probe,
+  request: z.infer<typeof wireRequest>,
+  serial: number,
+  split: number,
+): SseResponse {
+  const { tool } = probe;
+
+  return {
+    serial,
+    model: request.model,
+    stop: tool === undefined ? "end_turn" : "tool_use",
+    blocks:
+      tool === undefined
+        ? [{ kind: "text", parts: splitAt(probe.marker, split) }]
+        : [
+            {
+              kind: "tool",
+              name: piToolName(probe),
+              parts: splitAt(JSON.stringify({ [tool.field]: tool.value }), split),
+            },
+          ],
+  };
+}
+
 async function runLiveProbes(
   script: ReadonlyArray<Probe>,
   split: number,
@@ -329,35 +376,8 @@ async function runLiveProbes(
       }
 
       const request = wireRequest.parse(body);
-      const { tool } = probe;
-      const toolName = `mcp__pi__${tool?.name ?? ""}`;
-      const canonicalWireModel = undatedModelId(request.model);
-      wire.push({
-        id: probe.id,
-        model: canonicalWireModel,
-        modelMatches: canonicalWireModel === probe.canonical,
-        toolAdvertised:
-          tool === undefined || request.tools?.some((item) => item.name === toolName) === true,
-        maxTokens: request.max_tokens ?? null,
-        thinkingType: request.thinking?.type ?? null,
-        thinkingBudget: request.thinking?.budget_tokens ?? null,
-        effort: request.output_config?.effort ?? null,
-      });
-      replySse(response, {
-        serial: current,
-        model: request.model,
-        stop: tool === undefined ? "end_turn" : "tool_use",
-        blocks:
-          tool === undefined
-            ? [{ kind: "text", parts: splitAt(probe.marker, split) }]
-            : [
-                {
-                  kind: "tool",
-                  name: toolName,
-                  parts: splitAt(JSON.stringify({ [tool.field]: tool.value }), split),
-                },
-              ],
-      });
+      wire.push(observeWire(probe, request));
+      replySse(response, scriptedReply(probe, request, current, split));
     },
   );
 
