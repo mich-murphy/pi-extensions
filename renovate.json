@@ -40,7 +40,7 @@
       }
     },
     {
-      "description": "Skip the release-age wait and automerge once the required checks pass. CI requires sdk-release-contract.json to attest the pinned SDK, so an SDK PR stays red until the live verification rewrites the attestation",
+      "description": "Skip the release-age wait and automerge once the required checks pass. CI runs the real SDK and the Claude Code build it ships with against a local fake Anthropic API inside a network-less jail, so the PR automerges when the required checks pass",
       "matchPackageNames": ["@anthropic-ai/claude-agent-sdk"],
       "minimumReleaseAge": "0 days",
       "automerge": true,
@@ -49,7 +49,7 @@
         "automerge": true
       },
       "prBodyNotes": [
-        ":warning: Run `npm run test:claude-upgrade` on a workstation with a Claude subscription, then update `sdk-release-contract.json` with the SDK version, the bundled Claude Code version, the UTC verification time, and the observed defer shape. CI checks that the attestation matches the pin but cannot produce it. See `packages/pi-claude/docs/sdk-upgrade.md`."
+        "CI verifies this update offline by running the real SDK and the Claude Code build it ships with against a local fake Anthropic API inside a network-less jail, so this PR automerges when the required checks pass. Run `npm run test:live` periodically on a signed-in machine for an optional live check. See `packages/pi-claude/docs/sdk-upgrade.md`."
       ]
     },
     {
