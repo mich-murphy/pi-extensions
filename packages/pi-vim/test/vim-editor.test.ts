@@ -55,6 +55,7 @@ describe.each(KEYBOARDS)("vimEditor with a $name keyboard", (keyboard) => {
   test.each([
     { keys: "aX", text: "ab", expected: "abX" },
     { keys: "IX", text: "ab", expected: "Xab" },
+    { keys: "kaX", text: "\nab", expected: "X\nab" },
     { keys: "otwo", text: "one", expected: "one\ntwo" },
     { keys: "Oone", text: "two", expected: "one\ntwo" },
   ])("enters Insert mode with $keys", ({ keys, text, expected }) => {
@@ -62,6 +63,17 @@ describe.each(KEYBOARDS)("vimEditor with a $name keyboard", (keyboard) => {
 
     expect(editor.getText()).toBe(expected);
     expectLabel(editor, "INSERT");
+  });
+
+  test("keeps l on an empty line within the line", () => {
+    expect(normalMode("\nabc", "kl").getCursor()).toStrictEqual({ line: 0, col: 0 });
+  });
+
+  test("leaves the text alone for whitespace", () => {
+    const editor = normalMode("\n one", " ");
+
+    expect(editor.getText()).toBe("\n one");
+    expectLabel(editor, "NORMAL");
   });
 
   test.each([{ keys: "hhhdiw", text: "one.two", expected: "onetwo" }])(
