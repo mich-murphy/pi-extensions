@@ -1,63 +1,89 @@
 import assert from "node:assert/strict";
 import { arrays, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
-import { z } from "zod";
+import type { z } from "zod";
 import { reachRun } from "../../../test-support/hegel-reach";
+import { models } from "../models";
 import { runOfflineSdk } from "./offline-sdk-launcher";
-import { ledgerSchema, resultSchema } from "./offline-sdk-observations";
+import { liveModelsReportSchema, liveReportSchema } from "./offline-sdk-live";
+import type { resultSchema } from "./offline-sdk-observations";
 import {
   expectRequestLedger,
   offlinePropertySettings,
   printReach,
   skipUnlessSandboxed,
 } from "./offline-sdk-property-support";
+import { assertModelMetadata } from "./sdk-model-metadata";
 
-const reportSchema = z.object({
-  metadataOk: z.boolean(),
-  observed: z.array(
-    z.object({
-      results: z.array(resultSchema),
-      initMatches: z.boolean(),
-      limitsMatch: z.boolean(),
-      cleanText: z.boolean(),
-      deltas: z.number(),
-      intactCall: z.boolean(),
-    }),
-  ),
-  wire: z.array(
-    z.object({
-      modelMatches: z.boolean(),
-      toolAdvertised: z.boolean(),
-      reasoningMatches: z.boolean(),
-    }),
-  ),
-  ledger: ledgerSchema,
-});
+type LiveReport = z.infer<typeof liveReportSchema>;
+type LiveModelsReport = z.infer<typeof liveModelsReportSchema>;
+
 const textLabels = ["sonnet", "opus", "fable", "haiku", "legacy-haiku"] as const;
 const toolLabels = ["contract-deferred", "coding-read-deferred", "legacy-bash-deferred"] as const;
 const probes = [...textLabels, ...toolLabels];
 
-function assertWire(wire: z.infer<typeof reportSchema>["wire"]) {
+function assertModelContracts(report: LiveModelsReport) {
+  assertModelMetadata(
+    report.supportedModels,
+    models.filter((entry) => entry.canonicalModel !== "claude-haiku-4-5"),
+  );
+  expectRequestLedger(report.ledger, models.length);
+  expect(report.observed).toHaveLength(models.length);
+  expect(report.wire).toHaveLength(models.length);
+
+  for (const [index, entry] of models.entries()) {
+    const turn = report.observed[index];
+    const wire = report.wire[index];
+    const adaptive = entry.canonicalModel !== "claude-haiku-4-5";
+
+    assert(turn !== undefined, `${entry.id}: missing model probe observation`);
+    assert(wire !== undefined, `${entry.id}: missing wire request`);
+    expect(turn.id, `${entry.id}: probe identity`).toBe(entry.id);
+    expect(turn.initMatches, `${entry.id}: CLI version from actual system/init`).toBe(true);
+    expect(turn.results, `${entry.id}: clean SDK result`).toMatchObject([
+      { numTurns: 1, isError: false },
+    ]);
+    expect(turn.observationCount, `${entry.id}: modelObserver count`).toBe(1);
+    expect(turn.observation, `${entry.id}: modelObserver limits`).toStrictEqual({
+      canonicalModel: entry.canonicalModel,
+      contextWindow: entry.contextWindow,
+      maxOutputTokens: entry.maxTokens,
+    });
+    expect(
+      {
+        model: wire.model,
+        maxTokens: wire.maxTokens,
+        thinkingType: wire.thinkingType,
+        thinkingBudget: wire.thinkingBudget,
+        effort: wire.effort,
+      },
+      `${entry.id}: outbound canonical model, max_tokens, thinking, and effort`,
+    ).toStrictEqual({
+      model: entry.canonicalModel,
+      maxTokens: entry.maxTokens,
+      thinkingType: adaptive ? "adaptive" : "enabled",
+      thinkingBudget: adaptive ? null : 8192,
+      effort: adaptive ? "medium" : null,
+    });
+  }
+}
+
+function assertWire(wire: LiveReport["wire"]) {
   for (const [index, request] of wire.entries()) {
     assert(
       request.modelMatches,
       `${probes[index] ?? "unexpected probe"}: outbound canonical model`,
     );
     assert(request.toolAdvertised, `${probes[index] ?? "unexpected probe"}: tool advertised`);
-    assert(
-      request.reasoningMatches,
-      `${probes[index] ?? "unexpected probe"}: reasoning and max_tokens wire contract`,
-    );
   }
   expect(wire).toHaveLength(probes.length);
 }
 
-function assertCleanResults(observed: z.infer<typeof reportSchema>["observed"]) {
-  expect(observed).toHaveLength(8);
+function assertCleanResults(observed: LiveReport["observed"]) {
+  expect(observed).toHaveLength(probes.length);
 
-  for (const [index, turn] of observed.entries()) {
+  for (const turn of observed) {
     assert(turn.initMatches, "CLI version from actual system/init");
-    assert(turn.limitsMatch, `${probes[index] ?? "unexpected probe"}: modelObserver limits`);
     expect(turn.results).toMatchObject([{ numTurns: 1, isError: false }]);
   }
 }
@@ -71,13 +97,23 @@ function assertDeferred(result: z.infer<typeof resultSchema> | undefined, label:
 
 describe("offline SDK live-contract proxies", () => {
   test(
-    "real SDK streams exact text, verifies model limits and effort, and defers exact tool arguments",
+    "real SDK matches advertised model metadata, limits, and reasoning wire contract",
+    { timeout: 30_000 },
+    async (context) => {
+      skipUnlessSandboxed(context);
+      const report = await runOfflineSdk({ kind: "live-models" }, liveModelsReportSchema);
+      assertModelContracts(report);
+    },
+  );
+
+  test(
+    "real SDK streams exact text and defers exact tool arguments",
     { timeout: 60_000 },
     async (context) => {
       skipUnlessSandboxed(context);
       const hits = await reachRun(
         offlinePropertySettings(),
-        [...textLabels, ...toolLabels, "split-text", "escaped-json", "model-metadata"],
+        [...textLabels, ...toolLabels, "split-text", "escaped-json"],
         async (tc, hit) => {
           const plan = {
             kind: "live" as const,
@@ -94,9 +130,7 @@ describe("offline SDK live-contract proxies", () => {
             ),
           };
           tc.note(JSON.stringify(plan));
-          const { metadataOk, observed, wire, ledger } = await runOfflineSdk(plan, reportSchema);
-          assert(metadataOk, "offline supportedModels metadata for 5.x selectors");
-          hit("model-metadata");
+          const { observed, wire, ledger } = await runOfflineSdk(plan, liveReportSchema);
           assertWire(wire);
           expectRequestLedger(ledger, 8);
           assertCleanResults(observed);
