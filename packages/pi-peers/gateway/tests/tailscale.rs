@@ -81,13 +81,24 @@ impl Gateway {
     }
     /// whois answers for `ip`: the node `name`, holding `caps` toward this node.
     fn knows(&self, name: &str, ip: &str, caps: &Value) {
+        let tmp = format!("whois-{ip}.tmp");
         self.file(
-            &format!("whois-{ip}.json"),
+            &tmp,
             &json!({"Node":{"ID":7,"StableID":format!("n-{name}"),"Name":format!("{name}.example.ts.net."),"Addresses":[format!("{ip}/32")],"Tags":["tag:dev"]},"UserProfile":{"LoginName":"tagged-devices"},"CapMap":{"github.com/mich-murphy/cap/pi-peers":caps}}).to_string(),
         );
+        fs::rename(self.path(&tmp), self.path(&format!("whois-{ip}.json")))
+            .expect("replace whois fixture");
     }
     fn remote(&self, mode: &str, address: &str) -> Value {
-        json!({"endpoint":{"mode":mode,"address":address},"tailscale":self.path("tailscale")})
+        self.remote_with(mode, address, json!({}))
+    }
+    fn remote_with(&self, mode: &str, address: &str, extra: Value) -> Value {
+        let mut remote =
+            json!({"endpoint":{"mode":mode,"address":address},"tailscale":self.path("tailscale")});
+        if let (Some(target), Value::Object(extra)) = (remote.as_object_mut(), extra) {
+            target.extend(extra);
+        }
+        remote
     }
     /// Writes the config: local grants on both scopes, and `remote` if given.
     fn config(&self, remote: Option<Value>) -> PathBuf {
@@ -151,7 +162,10 @@ impl Gateway {
     /// Waits up to 3 s for the audit log to contain `text`; the routing loop writes it after the
     /// connection it describes was already closed.
     fn logged(&self, text: &str) -> bool {
-        let end = std::time::Instant::now() + Duration::from_secs(3);
+        self.logged_within(text, Duration::from_secs(3))
+    }
+    fn logged_within(&self, text: &str, within: Duration) -> bool {
+        let end = std::time::Instant::now() + within;
         loop {
             if self.stderr().contains(text) {
                 return true;

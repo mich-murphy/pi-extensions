@@ -194,7 +194,7 @@ fn remote() -> Remote {
             "beta",
             &json!([{"scopes":["team"],"allow":["push"]}]),
         ),
-        refresh: Refresh::new(Instant::now()),
+        refresh: Refresh::new(Instant::now(), crate::remote::DEFAULT_REFRESH_EVERY),
         replies: crate::replies::Replies::default(),
         refs: crate::intern::Refs::default(),
         listening: true,

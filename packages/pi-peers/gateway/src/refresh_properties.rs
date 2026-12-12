@@ -98,6 +98,7 @@ impl Fixture {
             .buffers
             .open(id, kind)
             .expect("fresh generation");
+        let refresh_every = self.daemon.refresh_every();
         self.daemon.clients.insert(
             id,
             Client {
@@ -117,7 +118,7 @@ impl Fixture {
                     ping: None,
                     scopes: vec!["team".into(), "other".into()],
                     peer,
-                    refresh: Refresh::new(Instant::now()),
+                    refresh: Refresh::new(Instant::now(), refresh_every),
                     replies: crate::replies::Replies::default(),
                     refs: crate::intern::Refs::default(),
                     listening: true,

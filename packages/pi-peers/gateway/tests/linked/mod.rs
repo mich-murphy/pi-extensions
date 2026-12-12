@@ -5,22 +5,28 @@ const ALPHA: &str = "127.0.0.1";
 const BETA: &str = "127.0.0.2";
 
 /// beta listening on 127.0.0.2; whois knows alpha at 127.0.0.1 holding `alpha_caps`.
-fn beta(alpha_caps: Option<&Value>, args: &[&str]) -> Gateway {
+fn beta_with(alpha_caps: Option<&Value>, args: &[&str], extra: Value) -> Gateway {
     let mut beta = Gateway::new("beta", BETA);
     if let Some(caps) = alpha_caps {
         beta.knows("alpha", ALPHA, caps);
     }
-    let remote = beta.remote("listen", &format!("{BETA}:0"));
+    let remote = beta.remote_with("listen", &format!("{BETA}:0"), extra);
     beta.start(args, Some(remote));
     beta
 }
+fn beta(alpha_caps: Option<&Value>, args: &[&str]) -> Gateway {
+    beta_with(alpha_caps, args, json!({}))
+}
 /// alpha dialing `address`; whois knows beta at 127.0.0.2 holding `beta_caps`.
-fn alpha(beta_caps: &Value, address: SocketAddr) -> Gateway {
+fn alpha_with(beta_caps: &Value, address: SocketAddr, extra: Value) -> Gateway {
     let mut alpha = Gateway::new("alpha", ALPHA);
     alpha.knows("beta", BETA, beta_caps);
-    let remote = alpha.remote("connect", &address.to_string());
+    let remote = alpha.remote_with("connect", &address.to_string(), extra);
     alpha.start(&[], Some(remote));
     alpha
+}
+fn alpha(beta_caps: &Value, address: SocketAddr) -> Gateway {
+    alpha_with(beta_caps, address, json!({}))
 }
 fn remote_read(stream: &mut TcpStream) -> std::io::Result<Value> {
     let mut header = [0; 4];
@@ -741,7 +747,11 @@ fn link_up_audit_names_the_peer_login() {
 fn a_connector_whose_listener_holds_no_caps_stays_linked_and_refuses_its_frames() {
     // The test process is beta, listening on 127.0.0.2; alpha's whois says beta holds no caps.
     let listener = std::net::TcpListener::bind(format!("{BETA}:0")).expect("listen as beta");
-    let alpha = alpha(&json!([]), listener.local_addr().expect("bound"));
+    let alpha = alpha_with(
+        &json!([]),
+        listener.local_addr().expect("bound"),
+        json!({"refreshMilliseconds": 300}),
+    );
     let mut a = alpha.connect();
     let alpha_peer = register(&mut a, "alpha-session", 1);
     let mut stream = accept(&listener, &alpha);
@@ -782,12 +792,41 @@ fn a_connector_whose_listener_holds_no_caps_stays_linked_and_refuses_its_frames(
         alpha.stderr()
     );
     // Refreshes apply the caps as they change and never close the connector's link.
-    alpha.knows("beta", BETA, &json!([{"scopes":["team"],"allow":["push"]}]));
-    std::thread::sleep(Duration::from_secs(17));
+    alpha.knows(
+        "beta",
+        BETA,
+        &json!([{"scopes":["team"],"allow":["discover","push"]}]),
+    );
+    assert!(
+        alpha.logged_within("\"caps_changed\"", Duration::from_secs(10)),
+        "{}",
+        alpha.stderr()
+    );
     write(&mut stream, &push(13, request(13)));
     assert_eq!(read(&mut a)["message"]["id"], rid(1013), "push granted");
+    // Events coalesce a second caps_changed for 30 s, so watch invalidation observes the next refresh.
+    write(
+        &mut stream,
+        &json!({"v":2,"op":"discover","rid":rid(15),"scopeIds":["team"],"watch":true}),
+    );
+    assert_eq!(answer_to(&mut stream, &rid(15))["outcome"]["tag"], "ok");
     alpha.knows("beta", BETA, &json!([]));
-    std::thread::sleep(Duration::from_secs(17));
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    loop {
+        let frame = remote_read(&mut stream).expect("watch invalidated on caps removal");
+        if frame["op"] == "roster.event"
+            && frame["rid"] == rid(15)
+            && frame["event"]["tag"] == "invalidated"
+        {
+            assert_eq!(frame["event"]["reason"], "policy_changed");
+            break;
+        }
+    }
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout");
     write(&mut stream, &push(14, request(14)));
     assert_eq!(
         answer_to(&mut stream, &rid(14))["outcome"]["code"],
@@ -805,23 +844,25 @@ fn a_connector_whose_listener_holds_no_caps_stays_linked_and_refuses_its_frames(
 #[test]
 fn revoking_the_caps_closes_the_link_at_the_next_refresh() {
     let caps = json!([{"scopes":["team"],"allow":["push"]}]);
-    let beta = beta(Some(&caps), &[]);
+    let beta = beta_with(Some(&caps), &[], json!({"refreshMilliseconds": 300}));
     let (mut stream, _) = link(&beta, &[]);
     beta.knows("alpha", ALPHA, &json!([]));
     let started = Instant::now();
     assert!(
-        closed(&mut stream, Duration::from_secs(25)),
+        closed(&mut stream, Duration::from_secs(10)),
         "empty caps close the link"
     );
     assert!(
-        started.elapsed() <= Duration::from_secs(20),
+        started.elapsed() <= Duration::from_secs(5),
         "within one refresh"
     );
-    let audit = beta.stderr();
     assert!(
-        audit.contains("\"link_revoked\"") && audit.contains("no-caps"),
-        "{audit}"
+        beta.logged_within("\"link_revoked\"", Duration::from_secs(10)),
+        "{}",
+        beta.stderr()
     );
+    let audit = beta.stderr();
+    assert!(audit.contains("no-caps"), "{audit}");
 }
 
 #[test]

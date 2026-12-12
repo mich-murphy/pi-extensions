@@ -143,6 +143,29 @@ fn reply_window_is_an_optional_bounded_integer() {
 }
 
 #[test]
+fn refresh_milliseconds_is_an_optional_bounded_integer() {
+    let mut config = valid();
+    config["remote"] = json!({"endpoint":{"mode":"connect","address":"100.64.0.2:7443"}});
+    for (interval, valid) in [
+        (json!(250), true),
+        (json!(3_600_000), true),
+        (json!(249), false),
+        (json!(3_600_001), false),
+        (json!(-250), false),
+        (json!(250.5), false),
+        (json!("300"), false),
+        (Value::Null, false),
+    ] {
+        config["remote"]["refreshMilliseconds"] = interval.clone();
+        assert_eq!(
+            Config::parse(&serde_json::to_vec(&config).expect("JSON config")).is_ok(),
+            valid,
+            "{interval}"
+        );
+    }
+}
+
+#[test]
 fn loaded_fingerprint_cannot_be_supplied_in_config_json() {
     for field in [
         "loadedConfigSha256",

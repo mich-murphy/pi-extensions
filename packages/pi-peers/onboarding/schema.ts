@@ -45,6 +45,9 @@ const tailscaleRemote = Schema.Struct({
   replyWindowSeconds: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 60, maximum: 86_400 })),
   ),
+  refreshMilliseconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 250, maximum: 3_600_000 })),
+  ),
 });
 
 const pinnedRemote = Schema.Struct({

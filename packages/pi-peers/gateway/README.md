@@ -44,6 +44,7 @@ The configuration is strict JSON, 32 KiB or smaller, with no unknown fields.
 | `remote.endpoint` | `{"mode":"listen"\|"connect","address":"IP:port"}`. A listener uses its own tailnet IP, and can use port `0`. |
 | `remote.tailscale` | Optional absolute path to the `tailscale` command. |
 | `remote.replyWindowSeconds` | Optional integer from `60` to `86400`. Defaults to `7200` (2 hours) from the original send. Omit it for gateways that don't recognise it. |
+| `remote.refreshMilliseconds` | Optional integer from `250` to `3600000`. Defaults to `15000` (15 seconds). Sets how often the gateway asks Tailscale again who a linked peer is and what it can do, so a revocation takes effect within one interval. Lower values are mainly for tests and add `tailscale` command calls. Leave the field unset if the gateway doesn't recognise it. |
 
 Without `remote.tailscale`, the gateway tries `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`, `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, `/usr/bin/tailscale`, `/run/current-system/sw/bin/tailscale`, and `/nix/var/nix/profiles/default/bin/tailscale`. It never searches `PATH`.
 
@@ -70,7 +71,7 @@ Each grant entry is `{"scopes":[…],"allow":[…]}` and grants its actions on i
 
 Only the last linked peer's reply windows survive a disconnect. To recover them, the peer must reconnect with the same Tailscale StableID and machine name. A link to another peer discards the previous peer's windows. A gateway restart forgets all entries. A link revocation discards them, including an identity change, a vanished node, an expired key, two failed identity refreshes, or a listener losing all grants for the peer. A transport drop alone doesn't revoke the link. Each answer still needs a current grant.
 
-The destination decides. The gateway rereads `whois` every 15 seconds. A changed or expired node, or two failed refreshes, closes the link. Only one remote link is active at a time.
+The destination decides. The gateway rereads `whois` every 15 seconds by default. A changed or expired node, or two failed refreshes, closes the link. Only one remote link is active at a time.
 
 `--diagnose` reports `{"state":"configured","trust":"tailscale",…}`, and in connect mode the peer and its grants. Otherwise it reports `{"state":"degraded","reason":…}` with `tailscale-missing`, `tailscale-not-running`, `tailscale-error`, or `not-tailnet-address`. A remote failure, including `remote-listen-unavailable`, leaves the local gateway running.
 
@@ -79,7 +80,7 @@ The destination decides. The gateway rereads `whois` every 15 seconds. A changed
 | Item | Value |
 | --- | --- |
 | Link setup | 5 seconds, and 2 seconds for each `tailscale` call |
-| Identity refresh | 15 seconds, closing after 2 failures |
+| Identity refresh | 15 seconds by default, closing after 2 failures |
 | Ping, close after silence | 30 seconds, 90 seconds |
 | Reconnect | 6 attempts in 60 seconds from 250 ms, then the breaker opens |
 | Breaker probe | 30 seconds to 5 minutes with jitter, forever |

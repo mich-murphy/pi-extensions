@@ -85,14 +85,16 @@ struct Remote {
 /// The periodic whois of a linked peer, run as a task so routing never waits on the CLI.
 #[derive(Debug)]
 struct Refresh {
+    every: Duration,
     due: Instant,
     failures: u8,
     running: bool,
 }
 impl Refresh {
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, every: Duration) -> Self {
         Self {
-            due: now + remote_routing::REFRESH_EVERY,
+            every,
+            due: now + every,
             failures: 0,
             running: false,
         }
