@@ -11,6 +11,9 @@ const CASES: ReadonlyArray<Case> = [
   { spec: "Replies", bug: "retryAfterUnknown", invariant: "UnknownClosesSlot" },
   { spec: "Replies", bug: "chargeRefusedUpdate", invariant: "ChargedUpdatesWereDelivered" },
   { spec: "Replies", bug: "dropOnDisconnect", invariant: "WindowSurvivesReconnect" },
+  { spec: "Replies", bug: "expiryParkWithoutPrune", invariant: "ExpiryNoExpiredParked" },
+  { spec: "Replies", bug: "expiryMutationAtDeadline", invariant: "ExpiryNoAnswerAfterDeadline" },
+  { spec: "Replies", bug: "expiryMutationResendExtends", invariant: "ExpiryDeadlineStable" },
 ];
 
 const work = mkdtempSync(join(tmpdir(), "replies-tla-"));
