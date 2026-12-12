@@ -193,63 +193,6 @@ fn two_gateways_link_route_exact_receipts_and_report_link_down_after_loss() {
     );
 }
 
-#[test]
-fn a_reply_only_remote_answers_only_what_was_sent_to_it_and_only_once() {
-    let beta = beta(
-        Some(&json!([{"scopes":["team"],"allow":["discover","push"]}])),
-        &[],
-    );
-    let mut b = beta.connect();
-    let beta_peer = register(&mut b, "beta-session", 1);
-    let alpha = alpha(
-        &json!([{"scopes":["team"],"allow":["discover","reply"]}]),
-        beta.address(),
-    );
-    let mut a = alpha.connect();
-    let alpha_peer = register(&mut a, "alpha-session", 2);
-    let mut observer = alpha.connect();
-    register(&mut observer, "observer", 3);
-    await_peer(&mut observer, 4, &beta_peer);
-    let answer = |kind: &str, n: u32, to: u32| json!({"id":rid(n),"kind":kind,"content":"answer","format":"text","replyTo":{"sender":alpha_peer,"messageId":rid(to)}});
-    send(&mut b, &alpha_peer, 10, &request(10));
-    assert_eq!(
-        read(&mut b)["outcome"],
-        json!({"tag":"not_admitted","messageId":rid(1010),"code":"forbidden"}),
-        "a request is never admitted under reply"
-    );
-    send(&mut b, &alpha_peer, 11, &answer("reply", 11, 5005));
-    assert_eq!(
-        read(&mut b)["outcome"]["code"],
-        "forbidden",
-        "nothing was sent to beta yet"
-    );
-    send(&mut a, &beta_peer, 5, &request(4005));
-    let delivery = read(&mut b);
-    write(&mut b, &receipt(&delivery, "none"));
-    assert_eq!(read(&mut a)["outcome"]["tag"], "admitted");
-    for (n, kind) in [(12, "update"), (13, "reply")] {
-        send(&mut b, &alpha_peer, n, &answer(kind, n, 5005));
-        let delivered = read(&mut a);
-        assert_eq!(delivered["message"]["kind"], kind);
-        write(&mut a, &receipt(&delivered, "verified"));
-        assert_eq!(read(&mut b)["outcome"]["tag"], "admitted", "{kind}");
-    }
-    send(&mut b, &alpha_peer, 14, &answer("reply", 14, 5005));
-    assert_eq!(
-        read(&mut b)["outcome"]["code"],
-        "forbidden",
-        "a second reply is refused"
-    );
-    send(&mut b, &alpha_peer, 15, &answer("reply", 15, 5006));
-    assert_eq!(read(&mut b)["outcome"]["code"], "forbidden", "forged id");
-    assert!(alpha.logged("\"event\":\"refused\""), "{}", alpha.stderr());
-    assert!(
-        !alpha.stderr().contains("\"answer\""),
-        "no content in audit"
-    );
-    drop(beta);
-}
-
 /// Two linked gateways where alpha may discover and push to beta's sessions, and beta holds
 /// only `reply` on team toward alpha, so it never receives alpha's sessions in a roster.
 /// One request from alpha's session has been admitted at beta's session.
@@ -366,6 +309,11 @@ fn a_reply_only_remote_without_discover_answers_what_was_sent_to_it_once() {
         read(&mut link.b)["outcome"]["code"],
         "forbidden",
         "a second reply is refused"
+    );
+    assert!(
+        link.alpha.logged("\"reason\":\"reply-spent\""),
+        "{}",
+        link.alpha.stderr()
     );
     assert!(
         !link.alpha.stderr().contains("\"answer\""),
