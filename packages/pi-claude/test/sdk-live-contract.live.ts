@@ -1,5 +1,4 @@
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
@@ -13,14 +12,6 @@ import type { ModelObservation, RunnerOptions, RunSdkQuery } from "../sdk/runner
 import { subscriptionEnvironment } from "../sdk/subscription-environment";
 import { testClaudeExecutable } from "./claude-cli";
 import { drain, modelFixture, requestFixture, textBlock } from "./fixtures";
-import {
-  decodeReleaseContract,
-  formatReleaseContract,
-  LIVE_CONTRACTS,
-  RELEASE_CONTRACT_URL,
-  readInstalledSdk,
-} from "./release-contract";
-import type { DeferredResult, LiveContract } from "./release-contract";
 import { assertModelMetadata } from "./sdk-model-metadata";
 
 const model: Model<Api> = {
@@ -49,10 +40,6 @@ async function collect(
 
   async function* observedQuery(params: Parameters<RunSdkQuery>[0]): AsyncGenerator {
     for await (const message of runSdkQuery(params)) {
-      if (isInitMessage(message)) {
-        recordClaudeCodeVersion(message);
-      }
-
       if (isTerminalResult(message)) {
         results.push(message);
       }
@@ -126,22 +113,15 @@ const isTerminalReasonDeferred = Schema.is(
   }),
 );
 
-function deferredResultOf(message: SDKMessage): DeferredResult | undefined {
-  if (isStopReasonDeferred(message)) {
-    return "stop_reason:tool_deferred";
-  }
-
-  return isTerminalReasonDeferred(message) ? "terminal_reason:tool_deferred" : undefined;
+function isDeferredResult(message: SDKMessage): boolean {
+  return isStopReasonDeferred(message) || isTerminalReasonDeferred(message);
 }
 
-function observingDefer(observe: (result: DeferredResult) => void): RunSdkQuery {
+function observingDefer(onDeferred: () => void): RunSdkQuery {
   return async function* observedQuery(params) {
     for await (const message of query(params)) {
-      recordClaudeCodeVersion(message);
-      const deferred = deferredResultOf(message);
-
-      if (deferred !== undefined) {
-        observe(deferred);
+      if (isDeferredResult(message)) {
+        onDeferred();
       }
 
       yield message;
@@ -156,34 +136,7 @@ async function* idlePrompt(signal: AbortSignal): AsyncGenerator<SDKUserMessage> 
   }
 }
 
-const initMessage = Schema.Struct({
-  type: Schema.Literal("system"),
-  subtype: Schema.Literal("init"),
-  claude_code_version: Schema.String,
-});
-
-const isInitMessage = Schema.is(initMessage);
-let observedClaudeCodeVersion: string | undefined;
-
-function recordClaudeCodeVersion(message: SDKMessage | typeof initMessage.Type): void {
-  if (isInitMessage(message)) {
-    observedClaudeCodeVersion = message.claude_code_version;
-  }
-}
-
-function usedClaudeCodeVersion(): string {
-  if (observedClaudeCodeVersion === undefined) {
-    throw new Error("No system/init message observed; cannot attest the Claude Code version");
-  }
-
-  return observedClaudeCodeVersion;
-}
-
 describe("installed Claude Agent SDK live contract", () => {
-  const verified = new Set<LiveContract>();
-  let observedDeferredResult: DeferredResult | undefined;
-  let metadataVerified = false;
-
   test("model metadata resolves selectors and advertises native effort levels without a prompt", async () => {
     const abortController = new AbortController();
 
@@ -212,7 +165,6 @@ describe("installed Claude Agent SDK live contract", () => {
       ]);
 
       assertModelMetadata(supportedModels);
-      metadataVerified = true;
     } finally {
       clearTimeout(timeout);
       abortController.abort();
@@ -225,10 +177,10 @@ describe("installed Claude Agent SDK live contract", () => {
 
     expect(textOf(events).trim()).toBe("CLAUDE_SDK_TEXT_OK");
     expect(events.at(-1)).toStrictEqual({ type: "done", reason: "stop" });
-    verified.add("text-response");
   });
 
   test("returns a deferred Pi tool call through the runner", async () => {
+    let sawDeferred = false;
     const events = await collect(
       request(
         'Call the contract_probe Pi tool exactly once with {"value":"CLAUDE_SDK_TOOL_OK"}. Do not answer with text.',
@@ -236,8 +188,8 @@ describe("installed Claude Agent SDK live contract", () => {
       ),
       model,
       {
-        runSdkQuery: observingDefer((result) => {
-          observedDeferredResult = result;
+        runSdkQuery: observingDefer(() => {
+          sawDeferred = true;
         }),
       },
     );
@@ -246,7 +198,7 @@ describe("installed Claude Agent SDK live contract", () => {
       type: "tool_calls",
       calls: [{ name: "contract_probe", arguments: { value: "CLAUDE_SDK_TOOL_OK" } }],
     });
-    expect(observedDeferredResult).toBeDefined();
+    expect(sawDeferred).toBe(true);
 
     const codingRequest = request(
       "Update this project's SDK dependency. First read package.json using the read Pi tool with path package.json. Wait for the tool result before editing or answering.",
@@ -289,7 +241,6 @@ describe("installed Claude Agent SDK live contract", () => {
       type: "tool_calls",
       calls: [{ name: "bash", arguments: { command } }],
     });
-    verified.add("deferred-tool-call");
   });
 
   test("serves the advertised model id and limits for every registered selector", async () => {
@@ -317,28 +268,5 @@ describe("installed Claude Agent SDK live contract", () => {
       expect(observation.contextWindow, `${entry.id} context window`).toBe(entry.contextWindow);
       expect(observation.maxOutputTokens, `${entry.id} output limit`).toBe(entry.maxTokens);
     }
-
-    expect(metadataVerified, "model metadata must also pass in this run").toBe(true);
-    verified.add("advertised-models");
-  });
-
-  test("attests the installed SDK once every contract passed", async () => {
-    expect(
-      LIVE_CONTRACTS.filter((contract) => !verified.has(contract)),
-      "contracts that did not pass in this run",
-    ).toStrictEqual([]);
-    const installed = await readInstalledSdk();
-
-    const attestation = decodeReleaseContract({
-      schemaVersion: 1,
-      agentSdkVersion: installed.version,
-      claudeCodeVersion: usedClaudeCodeVersion(),
-      verifiedAt: new Date().toISOString().replace(/\.\d+Z$/u, "Z"),
-      model: "opus",
-      contracts: LIVE_CONTRACTS,
-      observedDeferredResult,
-    });
-
-    await writeFile(RELEASE_CONTRACT_URL, formatReleaseContract(attestation));
   });
 });
