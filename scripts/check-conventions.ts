@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Schema } from "effect";
 
 const EXACT = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/u;
@@ -63,14 +63,14 @@ function peerProblems(path: string, manifest: Manifest) {
 }
 
 function namingProblems(dir: string, manifest: Manifest) {
-  const dirName = dir.split("/").at(-1) ?? "";
+  const dirName = basename(dir);
   const badDir = PACKAGE_DIR.test(dirName)
     ? []
     : [`${dir}: name the directory pi-<word>, one lowercase word that says what it does.`];
   const badName =
     manifest.name === dirName
       ? []
-      : [`${dir}/package.json: "name" is ${manifest.name ?? "missing"}; it must equal ${dirName}.`];
+      : [`${dir}/package.json: "name" is ${manifest.name}; it must equal ${dirName}.`];
   return [...badDir, ...badName];
 }
 
