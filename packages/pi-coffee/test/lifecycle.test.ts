@@ -71,6 +71,21 @@ describe("coffee lifecycle", () => {
     ]);
   });
 
+  test("stops caffeinate on session shutdown", async () => {
+    const pi = harness();
+
+    await pi.emit("agent_start");
+    await pi.emit("session_shutdown");
+
+    expect(pi.spawned[0]?.child.stops).toBe(1);
+    expect(pi.clock.active.size).toBe(0);
+    pi.setIdle(false);
+    await pi.emit("session_before_compact");
+    await pi.emit("agent_start");
+    await pi.command("on");
+    expect(pi.spawned).toHaveLength(1);
+  });
+
   test("keeps separate Pi runtimes independent", async () => {
     const first = harness();
     const second = harness();
@@ -220,6 +235,20 @@ describe("/coffee command", () => {
     expect(pi.spawned).toHaveLength(1);
   });
 
+  test("off stops the running child at once and prevents new ones", async () => {
+    const pi = harness();
+    await pi.emit("agent_start");
+    pi.setIdle(false);
+
+    await pi.command("off");
+    expect(pi.spawned[0]?.child.stops).toBe(1);
+
+    await pi.emit("agent_start");
+    await pi.command("off");
+    expect(pi.spawned).toHaveLength(1);
+    expect(pi.notifications.filter((note) => note.level !== "info")).toStrictEqual([]);
+  });
+
   test("on while an agent run is active starts sleep prevention immediately", async () => {
     const pi = harness();
     await pi.command("off");
@@ -232,6 +261,9 @@ describe("/coffee command", () => {
     await pi.command("on");
     await pi.emit("agent_start");
     expect(pi.spawned).toHaveLength(1);
+
+    await pi.emit("agent_end");
+    expect(pi.spawned[0]?.child.stops).toBe(0);
 
     pi.setIdle(true);
     await pi.emit("agent_settled");
