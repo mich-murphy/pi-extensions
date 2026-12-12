@@ -39,6 +39,7 @@ const MESSAGES: Readonly<Record<typeof ResultFailureCategory.Type, string>> = {
 const TERMINAL_CATEGORIES: ReadonlyMap<string, typeof ResultFailureCategory.Type> = new Map([
   ["blocking_limit", "usage-limit"],
   ["rapid_refill_breaker", "usage-limit"],
+  ["five_hour_line_reached", "usage-limit"],
   ["prompt_too_long", "context-limit"],
   ["image_error", "request"],
   ["aborted_streaming", "cancelled"],
