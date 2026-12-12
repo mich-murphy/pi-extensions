@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Real Pi CLI/RPC journeys; isolated state and durable, private evidence."""
+"""Real Pi CLI/RPC journeys; isolated state and durable, private evidence.
+
+Merge gate: launch, then all --approve-recovery-live, with a fresh --evidence directory under /tmp.
+Exit 0 passed, 1 failed, 2 blocked (for example an exhausted allowance); only all exiting 0 counts.
+Run cleanup after any run.
+"""
 import argparse
 import hashlib
 import json
@@ -34,7 +39,7 @@ def stop(p):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('action', choices=['launch', 'doctor', 'catalog', 'commands', 'metadata', 'live', 'recovery', 'offline-recovery', 'usage-limit', 'cache', 'all', 'cleanup'])
     ap.add_argument('--evidence', required=True, type=Path)
     ap.add_argument('--approve-recovery-live', action='store_true', help='reviewed approval for bounded recovery model prompts (required by live/all/recovery)')
