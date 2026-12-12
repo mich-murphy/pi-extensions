@@ -104,15 +104,19 @@ export function keptLink(plan: LocalPlan, saved: LocalPlan): LocalPlan {
 
 export function linkedPlan(plan: LocalPlan, endpoint: Endpoint, tailscale?: string): LocalPlan {
   const base = unlinkedPlan(plan);
+  const saved = plan.gateway.remote;
+  const replyWindowSeconds =
+    saved === undefined || isRetiredRemote(saved) ? undefined : saved.replyWindowSeconds;
+  const remote =
+    tailscale === undefined
+      ? { endpoint: { ...endpoint } }
+      : { endpoint: { ...endpoint }, tailscale };
 
   return {
     ...base,
     gateway: {
       ...base.gateway,
-      remote:
-        tailscale === undefined
-          ? { endpoint: { ...endpoint } }
-          : { endpoint: { ...endpoint }, tailscale },
+      remote: replyWindowSeconds === undefined ? remote : { ...remote, replyWindowSeconds },
     },
   };
 }
