@@ -48,9 +48,33 @@
       "groupName": "oxc"
     },
     {
+      "description": "Update Fallow and its type-aware companion in one PR so their wire protocol versions stay matched",
+      "matchPackageNames": ["fallow", "fallow-type-aware"],
+      "groupName": "fallow"
+    },
+    {
       "description": "Update Effect and its Vitest companion in one PR so the exact Effect pins satisfy the companion's peer dependency",
       "matchPackageNames": ["effect", "@effect/vitest"],
       "groupName": "effect"
+    },
+    {
+      "description": "Automerge minor bumps for CI and quality-gate dev tools once the full gate passes; @cloudflare/oxlint-config is excluded below so preset updates still get manual rule review",
+      "matchPackageNames": [
+        "renovate",
+        "fallow",
+        "fallow-type-aware",
+        "oxlint",
+        "oxlint-tsgolint",
+        "oxfmt"
+      ],
+      "matchUpdateTypes": ["minor"],
+      "automerge": true
+    },
+    {
+      "description": "New Cloudflare preset releases may introduce lint rules that CONTRIBUTING.md requires turning on in the same change",
+      "matchPackageNames": ["@cloudflare/oxlint-config"],
+      "matchUpdateTypes": ["minor"],
+      "automerge": false
     }
   ]
 }

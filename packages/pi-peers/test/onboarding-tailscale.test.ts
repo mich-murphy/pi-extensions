@@ -71,13 +71,39 @@ describe("Tailscale link plans", () => {
       { machineId: "laptop", scopeId: "local", permissions: ["discover", "push"] },
     ]);
   });
-  test("a linked plan writes only the endpoint and an optional tailscale path", () => {
+  test("a new link omits the reply window for compatibility with older gateways", () => {
     const endpoint = { mode: "connect" as const, address: "100.64.0.2:7443" };
     expect(linkedPlan(basePlan(), endpoint).gateway.remote).toStrictEqual({ endpoint });
     const pinned = linkedPlan(basePlan(), endpoint, "/opt/tailscale");
     expect(pinned.gateway.remote).toStrictEqual({ endpoint, tailscale: "/opt/tailscale" });
     expect(decodeGateway(parseJson(JSON.stringify(pinned.gateway)))).toStrictEqual(pinned.gateway);
   });
+  test("an explicit reply window survives decoding and relinking", () => {
+    const endpoint = { mode: "connect" as const, address: "100.64.0.2:7443" };
+    const linked = linkedPlan(basePlan(), endpoint);
+    const saved = {
+      ...linked.gateway,
+      remote: { endpoint, replyWindowSeconds: 120 },
+    };
+    const gateway = decodeGateway(parseJson(JSON.stringify(saved)));
+    expect(gateway).toStrictEqual(saved);
+    const moved = { ...endpoint, address: "100.64.0.3:7443" };
+    expect(linkedPlan({ ...linked, gateway }, moved).gateway.remote).toStrictEqual({
+      endpoint: moved,
+      replyWindowSeconds: 120,
+    });
+  });
+  test.each([null, 59, 60.5, 86_401, "120"])(
+    "rejects a reply window of %s",
+    (replyWindowSeconds) => {
+      const remote = {
+        endpoint: { mode: "connect", address: "100.64.0.2:7443" },
+        replyWindowSeconds,
+      };
+      const config = { ...basePlan().gateway, remote };
+      expect(() => decodeGateway(parseJson(JSON.stringify(config)))).toThrow("replyWindowSeconds");
+    },
+  );
   test("an old file with remote policies and directions decodes; linking drops them", () => {
     const old = {
       ...basePlan().gateway,
