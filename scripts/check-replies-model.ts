@@ -23,6 +23,8 @@ const CASES: ReadonlyArray<Case> = [
   { spec: "Replies", bug: "identLateRefreshDrift", invariant: "IdentDriftDropsParked" },
   { spec: "Replies", bug: "identRefusalDriftLive", invariant: "IdentDriftRevokesLiveLink" },
   { spec: "Replies", bug: "identMutationRestoreOther", invariant: "IdentWindowBoundToOwner" },
+  { spec: "Replies", bug: "revokeSkipParkedRefresh", invariant: "RevokeTableEmpty" },
+  { spec: "Replies", bug: "revokeSkipSetupRefusal", invariant: "RevokeTableEmpty" },
 ];
 
 const work = mkdtempSync(join(tmpdir(), "replies-tla-"));
