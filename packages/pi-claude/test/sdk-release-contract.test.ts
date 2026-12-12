@@ -64,6 +64,7 @@ describe("claude SDK release contract", () => {
           Schema.String,
           Schema.Struct({
             link: Schema.optional(Schema.Boolean),
+            resolved: Schema.optional(Schema.String),
             optionalDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
           }),
         ),
@@ -85,6 +86,10 @@ describe("claude SDK release contract", () => {
         lock.packages[`node_modules/${name}`]?.link,
       ]),
     ).toStrictEqual(platforms.map((name) => [name, stub, true]));
+    expect(
+      platforms.map((name) => lock.packages[`node_modules/${name}`]?.resolved),
+      "the stub link must not resolve under node_modules/@anthropic-ai/claude-agent-sdk/, or Renovate deletes it as part of the SDK and its lockfile update fails",
+    ).toStrictEqual(platforms.map(() => "packages/pi-claude/vendor/no-bundled-claude"));
   });
 
   test("keeps the attestation in the format the live gate writes", async () => {

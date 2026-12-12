@@ -22,12 +22,12 @@ Wait for the window shown by `/claude usage`. Don't call the upgrade verified. T
 npm run test:live -- --testNamePattern="model metadata"
 ```
 
-## If the account blocks the skill's live stages
+## If the account blocks live prompts
 
-The [verification skill](../../../.agents/skills/verify-pi-claude/SKILL.md) refuses its `live`, `recovery`, and `cache` stages when Extra Usage is on or the allowance is exhausted. On macOS, run the offline gate instead:
+Don't call the upgrade verified while a usage limit or Extra Usage blocks live prompts. On macOS, run the offline gate instead:
 
 ```sh
 PI_CLAUDE_PATH=/absolute/path/to/claude npm run test:claude-offline-gate
 ```
 
-It doesn't write the attestation, so step 3 still applies. See the [offline gate page](../../../.agents/skills/verify-pi-claude/features/offline-gate.md).
+It doesn't write the attestation, so step 3 still applies.
