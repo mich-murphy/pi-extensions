@@ -73,6 +73,8 @@
             pkgs.git
             pkgs.prek
             (pkgs.vale.withStyles (s: [s.google]))
+            pkgs.jdk
+            pkgs.tlaplus
           ];
           CARGO_BUILD_JOBS = "2";
           RUST_TEST_THREADS = "2";
