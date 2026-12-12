@@ -206,7 +206,7 @@ async function runCase(
     ownPackages: ["pi-claude", "pi-feedback", "pi-skills"],
     agentDir,
     home: root,
-    piVersion: "1.9.0",
+    piVersion: "1.10.0",
     clock: fakeClock(),
   });
 

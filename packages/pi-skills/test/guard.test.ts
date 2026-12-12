@@ -16,8 +16,9 @@ import type { Skill } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { afterEach, assert, describe, expect, test } from "vitest";
 import { resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js";
+import { resolvePath } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/paths.js";
 import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tui";
-import { disabledResourceMatcher, toolPath } from "../guard";
+import { disabledResourceMatcher, toolPaths } from "../guard";
 import { isSubagentSession, registerPiSkills } from "../index";
 import type { GuardContext, GuardedToolCall, ToggleDialogFactory, ToggleHandlers } from "../index";
 import { resourcePathId } from "../resource-path";
@@ -299,15 +300,22 @@ describe("pi-skills guard", () => {
     });
 
     test("converts file:// URLs the way Pi's file tools do", () => {
-      expect(toolPath("file:///abs/AGENTS.md", "/repo")).toBe("/abs/AGENTS.md");
-      expect(toolPath("@file:///abs/web/../AGENTS.md", "/repo")).toBe("/abs/AGENTS.md");
-      expect(toolPath("file:///a%20b/AGENTS.md", "/repo")).toBe("/a b/AGENTS.md");
-      expect(toolPath("file://host/abs/AGENTS.md", "/repo")).toBe("/repo/file:/host/abs/AGENTS.md");
+      expect(toolPaths("file:///abs/AGENTS.md", "/repo")).toStrictEqual(["/abs/AGENTS.md"]);
+      expect(toolPaths("@file:///abs/web/../AGENTS.md", "/repo")).toStrictEqual([
+        "/repo/@file:/abs/AGENTS.md",
+        "/abs/AGENTS.md",
+      ]);
+      expect(toolPaths("file:///a%20b/AGENTS.md", "/repo")).toStrictEqual(["/a b/AGENTS.md"]);
+      expect(toolPaths("file://host/abs/AGENTS.md", "/repo")).toStrictEqual([
+        "/repo/file:/host/abs/AGENTS.md",
+      ]);
+      expect(toolPaths("@foo/../AGENTS.md", "/repo")).toStrictEqual(["/repo/AGENTS.md"]);
     });
 
-    test("toolPath mirrors Pi's resolveToCwd from utils/paths for every input Pi can read", () => {
+    test("toolPaths mirrors Pi's path resolution under both literal and stripped @ rules", () => {
       for (const input of [
         "@web/AGENTS.md",
+        "@/abs/AGENTS.md",
         "./x/../AGENTS.md",
         "/abs/AGENTS.md",
         "~",
@@ -319,9 +327,15 @@ describe("pi-skills guard", () => {
         "@file:///a%20b/AGENTS.md",
         "a\u00A0b\u3000c/AGENTS.md",
       ]) {
-        expect({ input, path: toolPath(input, "/repo") }).toStrictEqual({
+        const literal = resolvePath(input, "/repo", {
+          normalizeUnicodeSpaces: true,
+          stripAtPrefix: false,
+        });
+        const stripped = resolveToCwd(input, "/repo");
+
+        expect({ input, paths: toolPaths(input, "/repo") }).toStrictEqual({
           input,
-          path: resolveToCwd(input, "/repo"),
+          paths: [...new Set([literal, stripped])],
         });
       }
     });
@@ -461,6 +475,49 @@ describe("pi-skills guard", () => {
       });
       expect(guard.call("read", { path: "web/AGENTS.md" })).toBeUndefined();
       expect(guard.call("read", { path: "README.md" }, subagent)).toBeUndefined();
+    });
+
+    test("refuses @-prefixed reads under both stripped and literal @ interpretations", () => {
+      const { main } = repository();
+      const literalSkillPath = write(join(main, "@scoped/secret/SKILL.md"));
+      write(join(main, "@scoped/secret/references/steps.md"));
+      write(join(main, "@scoped/README.md"));
+      const literalSkill: Skill = {
+        name: "scoped-secret",
+        description: "Scoped secret skill",
+        filePath: literalSkillPath,
+        baseDir: dirname(literalSkillPath),
+        sourceInfo: {
+          path: literalSkillPath,
+          source: "local",
+          scope: "project",
+          origin: "top-level",
+        },
+        disableModelInvocation: false,
+      };
+      const deploy = deploySkill(main);
+      const guard = guarded(storeWith({}), main);
+      guard.start([deploy, literalSkill], []);
+
+      const absBlocked = guard.call("read", { path: `@${deploy.filePath}` });
+      expect(absBlocked?.block).toBe(true);
+      expect(absBlocked?.reason).toContain('skill "deploy"');
+
+      const relBlocked = guard.call("read", { path: "@.agents/skills/deploy/SKILL.md" });
+      expect(relBlocked?.block).toBe(true);
+      expect(relBlocked?.reason).toContain('skill "deploy"');
+
+      const literalBlocked = guard.call("read", { path: "@scoped/secret/SKILL.md" });
+      expect(literalBlocked?.block).toBe(true);
+      expect(literalBlocked?.reason).toContain('skill "scoped-secret"');
+
+      const nestedLiteralBlocked = guard.call("read", {
+        path: "@scoped/secret/references/steps.md",
+      });
+      expect(nestedLiteralBlocked?.block).toBe(true);
+      expect(nestedLiteralBlocked?.reason).toContain('skill "scoped-secret"');
+
+      expect(guard.call("read", { path: "@scoped/README.md" })).toBeUndefined();
     });
 
     test("leaves edit, write, grep, find, and ls alone", () => {

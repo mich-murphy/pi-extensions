@@ -144,7 +144,7 @@ function extractToolResultOutcome(
   };
 }
 
-describe("bash output safety in Pi 1.9.0 codemode only mode", () => {
+describe("bash output safety in Pi 1.10.0 codemode only mode", () => {
   test("passes ANSI output untouched and keeps structured bash fields when binary output is quarantined", async () => {
     const dir = await mkdtemp(join(tmpdir(), "pi-claude-safety-cm-"));
 

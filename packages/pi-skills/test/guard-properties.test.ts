@@ -7,9 +7,10 @@ import { arrays, booleans, integers, sampledFrom, tuples } from "@hegeldev/hegel
 import { Result } from "effect";
 import { describe, expect, test } from "vitest";
 import { resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js";
+import { resolvePath } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/paths.js";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
-import { disabledResourceMatcher, toolPath } from "../guard";
+import { disabledResourceMatcher, toolPaths } from "../guard";
 import type { ResourceMatcher } from "../guard";
 import type { ToggleResource, ToggleValue } from "../resources";
 import {
@@ -132,6 +133,7 @@ function write(path: string) {
 
 function aliasFixture(root: string) {
   const target = fixtureResource(write(join(root, "target space-é/SKILL.md")), "skill", "target");
+  const scoped = fixtureResource(write(join(root, "@scoped/SKILL.md")), "skill", "scoped");
   const other = fixtureResource(write(join(root, "other/SKILL.md")), "skill", "other");
   const ref = write(join(dirname(target.id), "refs/info.md"));
   const edge = join(dirname(other.id), "edge.md");
@@ -145,6 +147,7 @@ function aliasFixture(root: string) {
   const caseAlias = target.id.replace(/SKILL\.md$/u, "skill.md");
   return {
     target,
+    scoped,
     other,
     edge,
     ref,
@@ -159,17 +162,37 @@ const aliasLabels = ["symlink-ref", "hardlink-primary", "enabled-alias", "encode
 const caseLabel = "case-alias";
 const unicodeSpace = sampledFrom(["\u00a0", "\u2003", "\u3000"]);
 
-function checkSpelling(tc: TestCase, root: string, path: string) {
+function matchCandidates(
+  matcher: ResourceMatcher,
+  candidates: ReadonlyArray<string>,
+): string | undefined {
+  for (const candidate of candidates) {
+    const matched = matcher.match(candidate);
+
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+
+  return undefined;
+}
+
+function checkSpelling(tc: TestCase, root: string, path: string): ReadonlyArray<string> {
   const relativePath = relative(root, path);
   const forms = [
     path,
+    `@${path}`,
     pathToFileURL(path).href,
     `@./${relativePath}`,
     relativePath.replaceAll(" ", tc.draw(unicodeSpace)),
   ];
   const input = tc.draw(sampledFrom(forms), "read spelling");
-  expect(toolPath(input, root)).toBe(resolveToCwd(input, root));
-  return toolPath(input, root);
+  const candidates = toolPaths(input, root);
+  expect(candidates).toContain(resolveToCwd(input, root));
+  expect(candidates).toContain(
+    resolvePath(input, root, { normalizeUnicodeSpaces: true, stripAtPrefix: false }),
+  );
+  return candidates;
 }
 
 function aliasReachLabels(path: string | undefined) {
@@ -204,14 +227,16 @@ describe("path aliases", () => {
           (tc, hit) => {
             const value = tc.draw(values, "target choice");
             const matcher = disabledResourceMatcher(
-              [f.target, f.other],
+              [f.target, f.scoped, f.other],
               fileChoices([
                 [f.target.id, value],
+                [f.scoped.id, value],
                 [f.other.id, "enabled"],
               ]),
               new Set(),
             );
             const expected = includesWhenDisabled(value, skillLabel(f.target));
+            const expectedScoped = includesWhenDisabled(value, skillLabel(f.scoped));
             for (const path of [
               f.target.id,
               f.ref,
@@ -219,11 +244,20 @@ describe("path aliases", () => {
               join(f.directory, "refs/info.md"),
               f.hard,
             ]) {
-              assert.equal(matcher.match(checkSpelling(tc, root, path)), expected, path);
+              assert.equal(matchCandidates(matcher, checkSpelling(tc, root, path)), expected, path);
             }
             const url = `@${pathToFileURL(f.target.id).href}`;
-            expect(toolPath(url, root)).toBe(resolveToCwd(url, root));
-            expect(matcher.match(toolPath(url, root))).toBe(expected);
+            const urlCandidates = toolPaths(url, root);
+            expect(urlCandidates).toContain(resolveToCwd(url, root));
+            expect(matchCandidates(matcher, urlCandidates)).toBe(expected);
+            const literalScoped = toolPaths("@scoped/SKILL.md", root);
+            expect(literalScoped).toContain(
+              resolvePath("@scoped/SKILL.md", root, {
+                normalizeUnicodeSpaces: true,
+                stripAtPrefix: false,
+              }),
+            );
+            expect(matchCandidates(matcher, literalScoped)).toBe(expectedScoped);
             expect(matcher.match(f.copy)).toBeUndefined();
             hit("encoded-url");
             hit("symlink-ref");
