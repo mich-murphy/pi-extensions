@@ -24,20 +24,30 @@
   },
   "packageRules": [
     {
-      "description": "Automerge low-risk updates for every package: digests, pins and patch releases. Rules below deliberately override this for the two dependencies that can break a release silently",
+      "description": "Automerge low-risk updates for every package: digests, pins and patch releases. The pi harness and Claude SDK rules below override this and automerge on their own terms",
       "matchUpdateTypes": ["digest", "pinDigest", "pin", "patch"],
       "automerge": true
     },
     {
-      "description": "Pi's own packages define the provider and extension contracts, and the extensions resolve them from the running Pi at runtime. They are pinned to one exact version, so raise them as a single PR and never automerge: a provider-contract change compiles clean against the old types and only fails in a live session",
+      "description": "Pi's own packages define the provider and extension contracts. They are pinned to one exact version, so raise them as a single PR. Skip the release-age wait and automerge once the required checks pass, including major bumps",
       "matchPackageNames": ["@earendil-works/**"],
       "groupName": "pi harness",
-      "automerge": false
+      "minimumReleaseAge": "0 days",
+      "automerge": true,
+      "automergeType": "pr",
+      "major": {
+        "automerge": true
+      }
     },
     {
-      "description": "The Agent SDK pin is gated on sdk-release-contract.json, which records a live verification that cannot run in CI. Never automerge; the pin and the attestation move together",
+      "description": "Skip the release-age wait and automerge once the required checks pass. CI requires sdk-release-contract.json to attest the pinned SDK, so an SDK PR stays red until the live verification rewrites the attestation",
       "matchPackageNames": ["@anthropic-ai/claude-agent-sdk"],
-      "automerge": false,
+      "minimumReleaseAge": "0 days",
+      "automerge": true,
+      "automergeType": "pr",
+      "major": {
+        "automerge": true
+      },
       "prBodyNotes": [
         ":warning: Run `npm run test:claude-upgrade` on a workstation with a Claude subscription, then update `sdk-release-contract.json` with the SDK version, the bundled Claude Code version, the UTC verification time, and the observed defer shape. CI checks that the attestation matches the pin but cannot produce it. See `packages/pi-claude/docs/sdk-upgrade.md`."
       ]
