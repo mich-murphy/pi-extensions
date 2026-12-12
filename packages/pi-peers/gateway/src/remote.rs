@@ -24,8 +24,16 @@ const SETUP: Duration = Duration::from_secs(5);
 pub(crate) const DEFAULT_REPLY_WINDOW: Duration =
     Duration::from_secs(default_reply_window_seconds());
 
+/// How often a linked peer's identity and caps are asked for again when no override is configured.
+pub(crate) const DEFAULT_REFRESH_EVERY: Duration =
+    Duration::from_millis(default_refresh_milliseconds());
+
 const fn default_reply_window_seconds() -> u64 {
     7200
+}
+
+const fn default_refresh_milliseconds() -> u64 {
+    15_000
 }
 
 /// Exactly one configured outbound initiator or inbound listener for the pair.
@@ -46,7 +54,7 @@ impl Endpoint {
     }
 }
 
-/// Strict remote settings for link setup and reply windows.
+/// Strict remote settings for link setup, identity refresh and reply windows.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Settings {
@@ -55,6 +63,8 @@ pub(crate) struct Settings {
     tailscale: Option<PathBuf>,
     #[serde(default = "default_reply_window_seconds")]
     reply_window_seconds: u64,
+    #[serde(default = "default_refresh_milliseconds")]
+    refresh_milliseconds: u64,
 }
 
 /// A resolved CLI for one configured endpoint.
@@ -92,18 +102,24 @@ impl Refusal {
 }
 
 impl Settings {
-    /// Validates the CLI path, dialled port and reply-window bounds.
+    /// Validates the CLI path, dialled port, reply-window and refresh-interval bounds.
     pub(crate) fn valid(&self) -> bool {
         self.tailscale
             .as_ref()
             .is_none_or(|path| path.is_absolute())
             && !matches!(self.endpoint, Endpoint::Connect { address } if address.port() == 0)
             && (60..=86_400).contains(&self.reply_window_seconds)
+            && (250..=3_600_000).contains(&self.refresh_milliseconds)
     }
 
     /// How long this gateway permits a reply-only peer to answer a local send.
     pub(crate) fn reply_window(&self) -> Duration {
         Duration::from_secs(self.reply_window_seconds)
+    }
+
+    /// How often this gateway re-asks tailscaled who a linked peer is and what it may do.
+    pub(crate) fn refresh_every(&self) -> Duration {
+        Duration::from_millis(self.refresh_milliseconds)
     }
 
     /// Resolves the trusted CLI; runs nothing and opens no socket.

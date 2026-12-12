@@ -17,17 +17,21 @@ use crate::breaker::LinkView;
 use crate::budget::{BufferClass, ConnectionId, ConnectionKind};
 use crate::caps::Verb;
 use crate::config::Permission;
-use crate::remote::Authenticated;
+use crate::remote::{Authenticated, DEFAULT_REFRESH_EVERY, Settings};
 use crate::replies::{Answer, AnswerOutcome, Denied, Full, Replies};
 use crate::tailscale::{Failure, Peer};
 use crate::transport::{self, Charge, Event, SourceEpoch};
 
 const PING_AFTER: Duration = Duration::from_secs(30);
 const CLOSE_AFTER: Duration = Duration::from_secs(90);
-/// How often a linked peer's identity and caps are asked for again.
-pub(super) const REFRESH_EVERY: Duration = Duration::from_secs(15);
 
 impl Daemon {
+    pub(super) fn refresh_every(&self) -> Duration {
+        self.config
+            .remote
+            .as_ref()
+            .map_or(DEFAULT_REFRESH_EVERY, Settings::refresh_every)
+    }
     pub(super) fn is_remote(&self, id: ConnectionId) -> bool {
         self.clients
             .get(&id)
@@ -344,6 +348,7 @@ impl Daemon {
                 crate::remote::Endpoint::Listen { .. }
             )
         });
+        let refresh_every = self.refresh_every();
         self.clients.insert(
             id,
             Client {
@@ -361,7 +366,7 @@ impl Daemon {
                     last_progress: Instant::now(),
                     ping: None,
                     peer,
-                    refresh: Refresh::new(Instant::now()),
+                    refresh: Refresh::new(Instant::now(), refresh_every),
                     replies,
                     refs: crate::intern::Refs::default(),
                     listening,
@@ -515,7 +520,7 @@ impl Daemon {
                 remote.refresh.running = true;
                 due.push((*id, remote.peer.ip));
             } else {
-                remote.refresh.due = now + REFRESH_EVERY;
+                remote.refresh.due = now + remote.refresh.every;
             }
         }
         let Some(prepared) = prepared else {
@@ -542,7 +547,7 @@ impl Daemon {
             return;
         };
         remote.refresh.running = false;
-        remote.refresh.due = Instant::now() + REFRESH_EVERY;
+        remote.refresh.due = Instant::now() + remote.refresh.every;
         let stable_id = remote.peer.stable_id.clone();
         let identity = RefreshIdentity {
             stable_id: &stable_id,

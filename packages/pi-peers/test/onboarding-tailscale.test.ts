@@ -104,6 +104,32 @@ describe("Tailscale link plans", () => {
       expect(() => decodeGateway(parseJson(JSON.stringify(config)))).toThrow("replyWindowSeconds");
     },
   );
+  test("an explicit refresh interval survives decoding and relinking", () => {
+    const endpoint = { mode: "connect" as const, address: "100.64.0.2:7443" };
+    const linked = linkedPlan(basePlan(), endpoint);
+    const saved = {
+      ...linked.gateway,
+      remote: { endpoint, refreshMilliseconds: 300 },
+    };
+    const gateway = decodeGateway(parseJson(JSON.stringify(saved)));
+    expect(gateway).toStrictEqual(saved);
+    const moved = { ...endpoint, address: "100.64.0.3:7443" };
+    expect(linkedPlan({ ...linked, gateway }, moved).gateway.remote).toStrictEqual({
+      endpoint: moved,
+      refreshMilliseconds: 300,
+    });
+  });
+  test.each([null, 249, 250.5, 3_600_001, "300"])(
+    "rejects a refresh interval of %s",
+    (refreshMilliseconds) => {
+      const remote = {
+        endpoint: { mode: "connect", address: "100.64.0.2:7443" },
+        refreshMilliseconds,
+      };
+      const config = { ...basePlan().gateway, remote };
+      expect(() => decodeGateway(parseJson(JSON.stringify(config)))).toThrow("refreshMilliseconds");
+    },
+  );
   test("an old file with remote policies and directions decodes; linking drops them", () => {
     const old = {
       ...basePlan().gateway,

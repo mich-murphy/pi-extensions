@@ -141,6 +141,7 @@ async fn remote_liveness_has_one_ping_and_only_complete_valid_frames_reset_progr
         .accept(stream, &events, &mut tasks)
         .expect("fixture connection");
     let id = ConnectionId(1);
+    let refresh_every = daemon.refresh_every();
     daemon.clients.get_mut(&id).expect("fixture client").remote = Some(Remote {
         roster: Vec::new(),
         snapshot_rid: "00000000000000000000000000000001".to_owned(),
@@ -149,7 +150,7 @@ async fn remote_liveness_has_one_ping_and_only_complete_valid_frames_reset_progr
         ping: None,
         scopes: vec!["team".to_owned()],
         peer: crate::tailscale::tests_support::peer("beta", &serde_json::json!([])),
-        refresh: Refresh::new(Instant::now()),
+        refresh: Refresh::new(Instant::now(), refresh_every),
         replies: crate::replies::Replies::default(),
         refs: crate::intern::Refs::default(),
         listening: true,
@@ -237,6 +238,7 @@ pub(super) fn linked_fixture(
         .accept(stream, &events, &mut tasks)
         .expect("fixture connection");
     let id = ConnectionId(1);
+    let refresh_every = daemon.refresh_every();
     daemon.clients.get_mut(&id).expect("fixture client").remote = Some(Remote {
         roster: Vec::new(),
         snapshot_rid: "00000000000000000000000000000001".to_owned(),
@@ -245,7 +247,7 @@ pub(super) fn linked_fixture(
         ping: None,
         scopes: vec!["team".to_owned()],
         peer: crate::tailscale::tests_support::peer("beta", caps),
-        refresh: Refresh::new(Instant::now()),
+        refresh: Refresh::new(Instant::now(), refresh_every),
         replies: crate::replies::Replies::default(),
         refs: crate::intern::Refs::default(),
         listening: true,
@@ -592,6 +594,78 @@ async fn refresh_is_scheduled_every_fifteen_seconds_and_never_stacks() {
     assert!(daemon.refreshes.is_empty());
     drop(daemon);
     drop(tasks);
+    std::fs::remove_dir_all(directory).expect("cleanup");
+}
+
+#[tokio::test(start_paused = true)]
+async fn configured_refresh_interval_is_honoured_by_scheduling() {
+    let directory = PathBuf::from("/tmp")
+        .canonicalize()
+        .expect("canonical temporary directory")
+        .join(format!("gw-refresh-{}", random_id().expect("nonce")));
+    std::fs::create_dir(&directory).expect("isolated directory");
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .expect("private directory");
+    let fake = crate::tailscale::fake::Fake::new(crate::tailscale::fake::SCRIPT);
+    let config = Config::parse(&serde_json::to_vec(&json!({"machineId":"alpha","socketPath":directory.join("s"),"scopeIds":["team"],"policies":[],"remote":{"endpoint":{"mode":"connect","address":"127.0.0.1:9"},"tailscale":fake.program(),"refreshMilliseconds":300}})).expect("config JSON")).expect("configured refresh interval");
+    let mut daemon = Daemon::bind(config).expect("isolated bind");
+    assert_eq!(daemon.refresh_every(), Duration::from_millis(300));
+    let peer = crate::tailscale::tests_support::peer(
+        "beta",
+        &json!([{"scopes":["team"],"allow":["push"]}]),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("TCP fixture");
+    let _dialler = tokio::net::TcpStream::connect(listener.local_addr().expect("bound"))
+        .await
+        .expect("connect fixture");
+    let (stream, remote_addr) = listener.accept().await.expect("accept fixture");
+    let (events, _receive) = mpsc::channel(68);
+    let mut tasks = JoinSet::new();
+    let start = Instant::now();
+    daemon
+        .activate(
+            crate::remote::Authenticated {
+                local: stream.local_addr().expect("local"),
+                stream,
+                peer: peer.clone(),
+                remote: remote_addr,
+            },
+            &events,
+            &mut tasks,
+        )
+        .expect("activate remote");
+    let id = ConnectionId(1);
+    let due = start + Duration::from_millis(300);
+    assert_eq!(daemon.deadline(), Some(due));
+    tokio::time::advance(Duration::from_millis(299)).await;
+    daemon.refresh_due(Instant::now());
+    assert!(daemon.refreshes.is_empty());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    daemon.refresh_due(Instant::now());
+    assert_eq!(daemon.refreshes.len(), 1);
+    let completed = Instant::now();
+    daemon.refreshed(id, Ok(peer));
+    let remote = daemon.clients[&id].remote.as_ref().expect("remote");
+    assert!(!remote.refresh.running);
+    assert_eq!(remote.refresh.due, completed + Duration::from_millis(300));
+    daemon.link = None;
+    tokio::time::advance(Duration::from_millis(300)).await;
+    let rescheduled = Instant::now();
+    daemon.refresh_due(rescheduled);
+    assert_eq!(
+        daemon.clients[&id]
+            .remote
+            .as_ref()
+            .expect("remote")
+            .refresh
+            .due,
+        rescheduled + Duration::from_millis(300)
+    );
+    daemon.refreshes.abort_all();
+    tasks.abort_all();
+    drop(daemon);
     std::fs::remove_dir_all(directory).expect("cleanup");
 }
 async fn read_frame(stream: &mut UnixStream) -> Value {

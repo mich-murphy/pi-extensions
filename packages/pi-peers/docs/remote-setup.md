@@ -86,6 +86,8 @@ On each machine, run `/peers` and choose Setup › **Link a remote computer**. S
 
    To change this gateway's reply window, set `remote.replyWindowSeconds` to an integer from `60` to `86400`. Leave the field unset if the gateway doesn't recognise it.
 
+   To change how often the gateway asks Tailscale again who a linked peer is and what it can do, set `remote.refreshMilliseconds` to an integer from `250` to `3600000`. The default is `15000` (15 seconds). A revocation takes effect within one interval. Lower values are mainly for tests and add `tailscale` command calls. Leave the field unset if the gateway doesn't recognise it.
+
 3. Check the configuration:
 
    ```sh
