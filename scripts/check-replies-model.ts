@@ -4,46 +4,44 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const DIR = "formal/replies";
-const CASES: ReadonlyArray<{ readonly bug: string; readonly invariant: string | null }> = [
-  { bug: "none", invariant: null },
-  { bug: "spendBeforeAdmission", invariant: "NoLeakOnRefusedReply" },
-  { bug: "retryAfterUnknown", invariant: "UnknownClosesSlot" },
-  { bug: "chargeRefusedUpdate", invariant: "ChargedUpdatesWereDelivered" },
-  { bug: "dropOnDisconnect", invariant: "WindowSurvivesReconnect" },
+type Case = { readonly spec: string; readonly bug: string; readonly invariant: string | null };
+const CASES: ReadonlyArray<Case> = [
+  { spec: "Replies", bug: "none", invariant: null },
+  { spec: "Replies", bug: "spendBeforeAdmission", invariant: "NoLeakOnRefusedReply" },
+  { spec: "Replies", bug: "retryAfterUnknown", invariant: "UnknownClosesSlot" },
+  { spec: "Replies", bug: "chargeRefusedUpdate", invariant: "ChargedUpdatesWereDelivered" },
+  { spec: "Replies", bug: "dropOnDisconnect", invariant: "WindowSurvivesReconnect" },
 ];
 
-const base = readFileSync(join(DIR, "Replies.cfg"), "utf8");
 const work = mkdtempSync(join(tmpdir(), "replies-tla-"));
+const started = performance.now();
 let failed = false;
 
-for (const { bug, invariant } of CASES) {
-  const cfg = join(work, `${bug}.cfg`);
+for (const { spec, bug, invariant } of CASES) {
+  const base = readFileSync(join(DIR, `${spec}.cfg`), "utf8");
+  const name = `${spec}-${bug}`;
+  const cfg = join(work, `${name}.cfg`);
   writeFileSync(cfg, base.replace(/Bug = "[^"]*"/u, `Bug = "${bug}"`));
+  const t0 = performance.now();
   const run = spawnSync(
     "tlc",
-    [
-      "-deadlock",
-      "-workers",
-      "2",
-      "-metadir",
-      join(work, bug),
-      "-config",
-      cfg,
-      join(DIR, "Replies.tla"),
-    ],
+    ["-deadlock", "-workers", "2", "-metadir", join(work, name), "-config", cfg, join(DIR, `${spec}.tla`)],
     { encoding: "utf8" },
   );
+  const seconds = ((performance.now() - t0) / 1000).toFixed(1);
   const out = run.stdout + run.stderr;
   const violated = /Invariant (?<name>\w+) is violated/u.exec(out)?.groups?.name ?? null;
+  const states = /(?<n>\d+) distinct states found/u.exec(out)?.groups?.n ?? "?";
   const ok = invariant === null ? run.status === 0 && violated === null : violated === invariant;
   const outcome = violated ?? (run.status === 0 ? "no violation" : "error");
-  process.stdout.write(`${ok ? "ok" : "NOT OK"}: Bug=${bug} -> ${outcome}\n`);
+  process.stdout.write(`${ok ? "ok" : "NOT OK"}: ${spec} Bug=${bug} -> ${outcome} (${states} states, ${seconds}s)\n`);
   if (!ok) {
     failed = true;
     process.stderr.write(out);
   }
 }
 
+process.stdout.write(`total ${((performance.now() - started) / 1000).toFixed(1)}s\n`);
 if (failed) {
   process.exitCode = 1;
 }
