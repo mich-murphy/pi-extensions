@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TestCase } from "@hegeldev/hegel";
 import {
@@ -529,6 +530,14 @@ const classifications = [
   },
   { label: "budget", error: "Claude reached its budget limit and stopped.", retry: false },
   { label: "cancellation", error: "Request was cancelled by the user.", retry: false },
+  {
+    label: "overflow",
+    error: "prompt is too long: 213000 tokens > 200000 maximum",
+    retry: false,
+  },
+  { label: "overflow-terminated", error: "context_length_exceeded: terminated", retry: false },
+  { label: "unrecognised", error: "Something unexpected happened", retry: false },
+  { label: "oversized-413", error: "413 Connection error.", retry: false },
   { label: "sdk-exact", error: TRANSIENT_MESSAGES[5], retry: true },
   { label: "sdk-exact", error: TRANSIENT_MESSAGES[6], retry: true },
   { label: "sdk-near-miss", error: TRANSIENT_MESSAGES[5], retry: false },
@@ -544,22 +553,29 @@ function checkClassification(
   const provider = tc.draw(sampledFrom(["claude", "claude-sdk", "openai", "cerebras"]));
   const suffix = tc.draw(sampledFrom([" (request id abc)", " [request xyz]", ": no details"]));
   const prefix = tc.draw(sampledFrom(["", "Provider response: ", "Upstream: "]));
-  const sdkForms: Partial<Record<typeof label, string>> = {
+  const verbatimForms: Partial<Record<typeof label, string>> = {
     "sdk-exact": error,
+    "oversized-413": error,
     "sdk-near-miss": `${error}${suffix}`,
   };
-  const errorText = sdkForms[label] ?? `${prefix}${error}${suffix}`;
+  const errorText = verbatimForms[label] ?? `${prefix}${error}${suffix}`;
   const prior = tc.draw(booleans()) ? [assistantEntry("old", "error", "Connection error.")] : [];
   tc.note(JSON.stringify({ label, mode, provider, errorText }));
+  const failed = assistantEntry("a", "error", errorText, provider);
+  if (label === "oversized-413") {
+    const message = failed.messages[0];
+    assert(message?.role === "assistant");
+    assert.equal(
+      isRetryableAssistantError(message),
+      true,
+      "Pi's own pattern calls an oversized prompt retryable; this extension must not",
+    );
+  }
   const pi = fakePi(mode);
   registerRetry(pi.pi, pi.deps);
   pi.startRun();
   assert.deepEqual(
-    pi.settle("error", [
-      ...prior,
-      userEntry("u"),
-      assistantEntry("a", "error", errorText, provider),
-    ]),
+    pi.settle("error", [...prior, userEntry("u"), failed]),
     retry ? omitted("a") : undefined,
   );
   assert.equal(pi.timerCount(), Number(retry));
@@ -725,25 +741,13 @@ describe("transient backoff properties", () => {
     );
   });
 
-  test("RT03 a finite delay and window cannot crash retry scheduling", () => {
-    const delay = 1e12;
-    const pi = fakePi("tui", {
-      piRetry: { transient: { delaysMinutes: [delay], windowMinutes: delay } },
-    });
-    const clockTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-    registerRetry(pi.pi, { ...pi.deps, formatTime: (at) => clockTime.format(at) });
-    pi.startRun();
-    assert.doesNotThrow(() => settleError(pi));
-    pi.shutdown();
-  });
-
   test("accepted settings never throw when scheduling and formatting a retry", async () => {
     await reachRun(settings, formatLabels, checkAcceptedSettingsFormat);
   });
 
   test("RT01 classifies labeled terminal provider failures", async () => {
     await reachRun(
-      propertySettings(100),
+      propertySettings(200),
       classifications.map(({ label }) => label),
       checkClassification,
     );
