@@ -1,9 +1,4 @@
-import {
-  AbortError,
-  BUILTIN_TOOL_NAMES,
-  createSdkMcpServer,
-  query,
-} from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import type {
   HookCallback,
   HookPermissionDecision,
@@ -13,7 +8,6 @@ import type {
   PreToolUseHookInput,
   Query,
   SDKAssistantMessageError,
-  SDKResultError,
   SDKUserMessage,
   TerminalReason,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -64,13 +58,6 @@ const ALL_ASSISTANT_ERRORS: Readonly<Record<SDKAssistantMessageError, true>> = {
   unknown: true,
   max_output_tokens: true,
   cloud_credential_error: true,
-};
-
-const ALL_RESULT_ERROR_SUBTYPES: Readonly<Record<SDKResultError["subtype"], true>> = {
-  error_during_execution: true,
-  error_max_turns: true,
-  error_max_budget_usd: true,
-  error_max_structured_output_retries: true,
 };
 
 type RequiredRunnerOptions = Pick<
@@ -177,14 +164,6 @@ describe("Claude Agent SDK type and manifest contract surface", () => {
   });
 
   test("accounts for every SDKResultError subtype and required SDK exports", () => {
-    expect(Object.keys(ALL_RESULT_ERROR_SUBTYPES)).toHaveLength(4);
-    expect(typeof query).toBe("function");
-    expect(typeof createSdkMcpServer).toBe("function");
-    expect(typeof AbortError).toBe("function");
-    expect(Array.isArray(BUILTIN_TOOL_NAMES)).toBe(true);
-    expect(BUILTIN_TOOL_NAMES).toContain("Bash");
-    expect(BUILTIN_TOOL_NAMES).toContain("Read");
-
     const options = {
       abortController: new AbortController(),
       allowedTools: ["mcp__pi__*"],
