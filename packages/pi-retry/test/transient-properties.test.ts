@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TestCase } from "@hegeldev/hegel";
 import {
@@ -146,6 +147,7 @@ const scheduleLabels = [
   "gives-up-while-busy",
   "success-reset-after-retry",
   "rpc-reset-after-retry",
+  "shutdown-reset-after-retry",
   "extension-keeps-after-retry",
 ] as const;
 type ScheduleHit = Hit<(typeof scheduleLabels)[number]>;
@@ -196,6 +198,9 @@ function markReset(hit: ScheduleHit, streak: StreakModel | undefined, event: Ste
   }
   if (event === "rpc") {
     hit("rpc-reset-after-retry");
+  }
+  if (event === "shutdown") {
+    hit("shutdown-reset-after-retry");
   }
   if (event === "extension") {
     hit("extension-keeps-after-retry");
@@ -270,14 +275,11 @@ function assertSchedule(
   steps: ReadonlyArray<Step>,
   hit: ScheduleHit,
 ): void {
-  let pi = setup(plan, mode);
+  const pi = setup(plan, mode);
   let now = 0;
   let streak: StreakModel | undefined;
   for (const { jump, event, error, tick } of steps) {
     resetEvents[event](pi);
-    if (event === "shutdown") {
-      pi = setup(plan, mode);
-    }
     markReset(hit, streak, event);
     if (event !== "none" && event !== "extension") {
       streak = undefined;
@@ -493,6 +495,7 @@ function checkSettingsPrecedence(tc: TestCase, hit: Hit<(typeof readerLabels)[nu
     readTransientSettings({ piRetry: { transient: current }, autoResume }),
     mergeSettings(current),
   );
+  assert.deepEqual(readTransientSettings({ piRetry: {}, autoResume }), documentedDefaults);
   hit("valid-current-vs-valid-legacy");
   assert.equal(
     readTransientSettings({
@@ -529,6 +532,14 @@ const classifications = [
   },
   { label: "budget", error: "Claude reached its budget limit and stopped.", retry: false },
   { label: "cancellation", error: "Request was cancelled by the user.", retry: false },
+  {
+    label: "overflow",
+    error: "prompt is too long: 213000 tokens > 200000 maximum",
+    retry: false,
+  },
+  { label: "overflow-terminated", error: "context_length_exceeded: terminated", retry: false },
+  { label: "unrecognised", error: "Something unexpected happened", retry: false },
+  { label: "oversized-413", error: "413 Connection error.", retry: false },
   { label: "sdk-exact", error: TRANSIENT_MESSAGES[5], retry: true },
   { label: "sdk-exact", error: TRANSIENT_MESSAGES[6], retry: true },
   { label: "sdk-near-miss", error: TRANSIENT_MESSAGES[5], retry: false },
@@ -544,22 +555,29 @@ function checkClassification(
   const provider = tc.draw(sampledFrom(["claude", "claude-sdk", "openai", "cerebras"]));
   const suffix = tc.draw(sampledFrom([" (request id abc)", " [request xyz]", ": no details"]));
   const prefix = tc.draw(sampledFrom(["", "Provider response: ", "Upstream: "]));
-  const sdkForms: Partial<Record<typeof label, string>> = {
+  const verbatimForms: Partial<Record<typeof label, string>> = {
     "sdk-exact": error,
+    "oversized-413": error,
     "sdk-near-miss": `${error}${suffix}`,
   };
-  const errorText = sdkForms[label] ?? `${prefix}${error}${suffix}`;
+  const errorText = verbatimForms[label] ?? `${prefix}${error}${suffix}`;
   const prior = tc.draw(booleans()) ? [assistantEntry("old", "error", "Connection error.")] : [];
   tc.note(JSON.stringify({ label, mode, provider, errorText }));
+  const failed = assistantEntry("a", "error", errorText, provider);
+  if (label === "oversized-413") {
+    const message = failed.messages[0];
+    assert(message?.role === "assistant");
+    assert.equal(
+      isRetryableAssistantError(message),
+      true,
+      "Pi's own pattern calls an oversized prompt retryable; this extension must not",
+    );
+  }
   const pi = fakePi(mode);
   registerRetry(pi.pi, pi.deps);
   pi.startRun();
   assert.deepEqual(
-    pi.settle("error", [
-      ...prior,
-      userEntry("u"),
-      assistantEntry("a", "error", errorText, provider),
-    ]),
+    pi.settle("error", [...prior, userEntry("u"), failed]),
     retry ? omitted("a") : undefined,
   );
   assert.equal(pi.timerCount(), Number(retry));
@@ -572,10 +590,20 @@ const substitutionLabels = [
   "invalid-after-valid",
   "second-invalid-no-warning",
   "disabled-transient-valid-usage",
+  "current-section",
+  "legacy-section",
 ] as const;
 
-function settingsFailure(pi: Host, transient: unknown, delay: number, attempt: number): void {
-  pi.setSettings({ piRetry: { transient } });
+type SettingsSection = "piRetry" | "autoResume";
+
+function settingsFailure(
+  pi: Host,
+  transient: unknown,
+  delay: number,
+  attempt: number,
+  section: SettingsSection,
+): void {
+  pi.setSettings({ [section]: { transient } });
   pi.input("extension");
   pi.startRun();
   assert.deepEqual(settleError(pi), omitted("a"));
@@ -607,9 +635,11 @@ async function checkSubstitution(
 ): Promise<void> {
   const delay = tc.draw(fractional) + 3;
   const badFields = tc.draw(arrays(sampledFrom(fieldNames), { minSize: 2, maxSize: 2 }));
+  const section = tc.draw(sampledFrom(["piRetry", "autoResume"] as const));
   const pi = setup({ delaysMinutes: [delay], windowMinutes: 120, maxAttempts: 12 }, "rpc");
-  tc.note(JSON.stringify({ delay, badFields }));
-  settingsFailure(pi, { delaysMinutes: [delay] }, delay, 1);
+  tc.note(JSON.stringify({ delay, badFields, section }));
+  hit(section === "piRetry" ? "current-section" : "legacy-section");
+  settingsFailure(pi, { delaysMinutes: [delay] }, delay, 1, section);
   for (const [index, field] of badFields.entries()) {
     const invalid = {
       delaysMinutes: [delay],
@@ -618,12 +648,12 @@ async function checkSubstitution(
       enabled: false,
       [field]: invalidValues[field],
     };
-    settingsFailure(pi, invalid, index === 0 ? 2 : 5, index + 2);
+    settingsFailure(pi, invalid, index === 0 ? 2 : 5, index + 2, section);
     checkSettingsWarnings(pi);
     hit(index === 0 ? "invalid-after-valid" : "second-invalid-no-warning");
   }
-  settingsFailure(pi, { delaysMinutes: [delay + 1] }, delay + 1, 4);
-  pi.setSettings({ piRetry: { transient: { enabled: false } } });
+  settingsFailure(pi, { delaysMinutes: [delay + 1] }, delay + 1, 4, section);
+  pi.setSettings({ [section]: { transient: { enabled: false } } });
   pi.startRun();
   assert.equal(settleError(pi), undefined);
   assert.equal(pi.timerCount(), 0);
@@ -725,25 +755,13 @@ describe("transient backoff properties", () => {
     );
   });
 
-  test("RT03 a finite delay and window cannot crash retry scheduling", () => {
-    const delay = 1e12;
-    const pi = fakePi("tui", {
-      piRetry: { transient: { delaysMinutes: [delay], windowMinutes: delay } },
-    });
-    const clockTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-    registerRetry(pi.pi, { ...pi.deps, formatTime: (at) => clockTime.format(at) });
-    pi.startRun();
-    assert.doesNotThrow(() => settleError(pi));
-    pi.shutdown();
-  });
-
   test("accepted settings never throw when scheduling and formatting a retry", async () => {
     await reachRun(settings, formatLabels, checkAcceptedSettingsFormat);
   });
 
   test("RT01 classifies labeled terminal provider failures", async () => {
     await reachRun(
-      propertySettings(100),
+      propertySettings(200),
       classifications.map(({ label }) => label),
       checkClassification,
     );

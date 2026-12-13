@@ -40,7 +40,10 @@ describe("extension factory", () => {
     };
 
     schedule();
+    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 2 * CHECK_INTERVAL_MS });
     pi.navigateTree();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pi.settle("error", [assistantEntry("a1", "error")])).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
     schedule();
     pi.shutdown();

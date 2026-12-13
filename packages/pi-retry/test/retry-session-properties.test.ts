@@ -13,7 +13,7 @@ import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import { registerRetry, RETRY_TYPE, SETTING_TYPE } from "../retry";
 import { assistantEntry, fakePi } from "./fake-pi";
 
-const args = ["", "on", "off"] as const;
+const args = ["", "  ", "on", "off"] as const;
 type Argument = (typeof args)[number];
 type Host = ReturnType<typeof fakePi>;
 
@@ -58,7 +58,7 @@ class History {
   }
 
   async toggle(choice: Argument, failWrite: boolean): Promise<void> {
-    const next = choice === "" ? !this.enabled : choice === "on";
+    const next = choice.trim() === "" ? !this.enabled : choice === "on";
     const sessionId = this.session.getSessionId();
     const append = this.pi.pi.appendEntry;
     const writes: Array<unknown> = [];
@@ -147,6 +147,7 @@ class History {
       "other-extension": () => this.session.appendCustomEntry("fixture", data),
       "non-custom-noise": () =>
         this.session.appendCustomMessageEntry(SETTING_TYPE, "not a setting", false, data),
+      "null-data": () => this.session.appendCustomEntry(SETTING_TYPE, null),
     };
     noise[kind]();
   }
@@ -173,6 +174,7 @@ const decorations = [
   "foreign-session",
   "other-extension",
   "non-custom-noise",
+  "null-data",
 ] as const;
 const labels = [
   ...scenarios,

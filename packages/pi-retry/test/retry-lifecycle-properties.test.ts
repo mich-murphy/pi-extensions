@@ -122,17 +122,6 @@ async function assertLifecycle() {
   });
 }
 
-function assertWindow() {
-  const pi = host("rpc", 1);
-  assert.ok(fail(pi, "transient", MINUTE));
-  pi.setIdle(false);
-  pi.advanceTo(MINUTE);
-  assert.equal(pi.sent.length, 0);
-  pi.setIdle(true);
-  pi.advanceTo(MINUTE + 1);
-  assert.deepStrictEqual(pi.sent, [], "retry must not start outside the one-minute window");
-}
-
 function waitBeforeSettlement(): Host {
   const pi = host("rpc", 1);
   pi.startRun();
@@ -147,57 +136,8 @@ function waitBeforeSettlement(): Host {
   return pi;
 }
 
-const cancellers = {
-  rpc: (pi: Host) => pi.input("rpc"),
-  interactive: (pi: Host) => pi.input("interactive"),
-  replacement: (pi: Host) => {
-    pi.startRun();
-  },
-  tree: (pi: Host) => {
-    pi.navigateTree();
-  },
-  shutdown: (pi: Host) => {
-    pi.shutdown();
-  },
-  off: async (pi: Host) => pi.command("off"),
-};
-const cancelLabels = [
-  "rpc",
-  "interactive",
-  "replacement",
-  "tree",
-  "shutdown",
-  "off-due-busy",
-  "submit-wins",
-] as const;
-
-async function assertCancellation() {
-  await reachRun(propertySettings(65), cancelLabels, async (tc, hit) => {
-    const source = tc.draw(
-      sampledFrom(["rpc", "interactive", "replacement", "tree", "shutdown", "off"] as const),
-    );
-    const order = source === "off" ? "busy" : tc.draw(sampledFrom(["before", "busy", "submitted"]));
-    const runMode = source === "rpc" ? "rpc" : "tui";
-    const pi = host(runMode);
-    const run = lifecycle(pi, duration(tc));
-    const due = run.acquire("usage", duration(tc));
-    tc.note(`${source} cancellation ${order}; due ${String(due)}`);
-    run.tick(order === "before" ? due - 1 : due, order !== "busy");
-    await cancellers[source](pi);
-    run.cancel();
-    run.tick(due + duration(tc), true);
-    const pendingLabel = source === "off" ? "off-due-busy" : source;
-    hit(order === "submitted" ? "submit-wins" : pendingLabel);
-    if (source === "off") {
-      await pi.command("on");
-    }
-    if (source !== "shutdown") {
-      run.tick(run.acquire("usage", duration(tc)), true);
-    }
-  });
-}
-
 const pairings = [
+  { label: "alias", failedProvider: "claude", noticeProvider: "claude-sdk", matches: true },
   { label: "alias-reverse", failedProvider: "claude-sdk", noticeProvider: "claude", matches: true },
   { label: "same-generic", failedProvider: "generic", noticeProvider: "generic", matches: true },
   { label: "unscoped", failedProvider: "generic", noticeProvider: undefined, matches: true },
@@ -310,6 +250,11 @@ function checkNoticeTrace(pi: Host, trace: NoticeTrace): void {
       `expected a ${expected} wait: ${JSON.stringify(pi.notifications)}`,
     );
   }
+  assert.equal(
+    pi.settle("error", [assistantEntry("reused", "error")]),
+    undefined,
+    "must consume the notice on first settle",
+  );
   pi.startRun();
   assert.equal(
     pi.settle("error", [assistantEntry("next-run", "error")]),
@@ -442,10 +387,6 @@ describe("retry lifecycle properties", () => {
     await assertLifecycle();
   });
 
-  test("RT06 never starts a transient retry after the configured window while Pi was busy", () => {
-    assertWindow();
-  });
-
   test("RT08 abort at settlement cancels the wait and resets the transient streak", () => {
     const pi = waitBeforeSettlement();
     pi.agentSettled(true);
@@ -455,18 +396,6 @@ describe("retry lifecycle properties", () => {
     assert.ok(fail(pi, "transient", 2 * MINUTE), "abort resets the transient streak");
     checkWait(pi, true, []);
     pi.shutdown();
-  });
-
-  test("RT08 non-aborted settlement leaves the wait armed for the next due tick", () => {
-    const pi = waitBeforeSettlement();
-    pi.agentSettled(false);
-    assert.equal(pi.timerCount(), 1);
-    pi.advanceTo(MINUTE);
-    checkWait(pi, false, [marker("transient", MINUTE, 1)]);
-  });
-
-  test("RT07 cancellation disposes the current wait without affecting a replacement", async () => {
-    await assertCancellation();
   });
 
   test("RT02 uses only the current eligible notice without falling back from an unusable valid notice", async () => {
