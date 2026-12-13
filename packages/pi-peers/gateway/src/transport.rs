@@ -123,7 +123,6 @@ impl SourceEpoch {
     pub(crate) fn active(&self) -> bool {
         *self.0.borrow()
     }
-    // Dropping either owner withdraws the same connection generation synchronously.
     pub(crate) fn shared_guard(&self) -> Self {
         Self(self.0.clone())
     }
@@ -169,7 +168,6 @@ async fn read_frames<R: AsyncRead + Unpin>(
 ) -> io::Result<()> {
     loop {
         let mut header = [0_u8; 4];
-        // No timer is created while waiting for the first byte on an idle stream.
         reader.read_exact(&mut header[..1]).await?;
         let deadline = Instant::now() + PROGRESS;
         tokio::time::timeout_at(deadline, reader.read_exact(&mut header[1..])).await??;
@@ -205,9 +203,6 @@ pub(crate) async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
                 drop(frame.reservation);
                 continue;
             }
-            // AsyncWrite may accept plaintext while retaining ciphertext internally.
-            // Flush shares the original enqueue deadline and withdrawal guard; only
-            // then may Written release watch quota or the serialized-byte charge.
             let deadline = frame.enqueued + PROGRESS;
             let write = tokio::time::timeout_at(deadline, async {
                 writer.write_all(&frame.bytes).await?;
@@ -284,7 +279,6 @@ mod tests {
             Poll::Pending
         ));
         tokio::task::yield_now().await;
-        // Drain any initial registration readiness notification before measuring idle time.
         let _ = connection.as_mut().poll(&mut context);
         count.0.store(0, Ordering::SeqCst);
         tokio::time::advance(Duration::from_secs(3600)).await;
@@ -337,7 +331,6 @@ mod tests {
             let (events, _receive) = mpsc::channel(2);
             let (_send, output) = mpsc::channel(2);
             let task = tokio::spawn(connection(id, stream, accounting, events, output));
-            // One header byte, or a complete header announcing a body that never arrives.
             let prefix: &[u8] = if partial_body { &[0, 0, 0, 4, 1] } else { &[0] };
             peer.write_all(prefix).await.expect("partial frame prefix");
             tokio::task::yield_now().await;
@@ -488,7 +481,6 @@ mod tests {
             .reserve(id, BufferClass::Data, 8)
             .expect("frame charge");
         let (send, receive) = mpsc::channel(1);
-        // The frame waited two seconds before the connection task can write it.
         let enqueued = Instant::now();
         tokio::time::advance(Duration::from_secs(2)).await;
         send.try_send(Output {

@@ -180,8 +180,6 @@ impl Daemon {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        // A linked remote's export is already filtered by the caps it grants this node, so local
-        // sessions see remote entries without a local grant; local entries still need one.
         if !scopes.iter().all(|scope| {
             self.descriptor(id).is_some_and(|own| member(own, scope))
                 && (self.link.is_some()

@@ -538,7 +538,6 @@ async fn refused_updates_do_not_spend_the_update_allowance() {
     fixture.input(LINK, &snapshot(IMPORT, &[descriptor("beta", 1, "remote")]));
     record_local_request(&mut fixture, &from, "team", 6);
 
-    // Local pre-queue refusals (`expired`) must not consume any of the 8 update slots.
     for call in 10..19 {
         let mut expired = update_for(&from, &to, "team", call, 6);
         expired["budgetMs"] = json!(500);
@@ -547,7 +546,6 @@ async fn refused_updates_do_not_spend_the_update_allowance() {
         assert!(fixture.pop(LOCAL).is_none());
     }
 
-    // Eight concurrent pending updates fill the allowance; a ninth is forbidden.
     let mut deliveries = Vec::new();
     for call in 20..28 {
         let update = update_for(&from, &to, "team", call, 6);
@@ -556,7 +554,6 @@ async fn refused_updates_do_not_spend_the_update_allowance() {
     }
     check_forbidden(&mut fixture, &update_for(&from, &to, "team", 28, 6));
 
-    // A receiver-side `not_admitted` refusal releases its update slot.
     let (refused_call, refused_delivery) = deliveries.remove(0);
     deliver_result(
         &mut fixture,
@@ -570,7 +567,6 @@ async fn refused_updates_do_not_spend_the_update_allowance() {
     deliveries.push((29, replacement_delivery));
     check_forbidden(&mut fixture, &update_for(&from, &to, "team", 30, 6));
 
-    // One retired update (`unknown`) plus seven admitted updates spend all 8 slots.
     let (retired_call, retired_delivery) = deliveries.remove(0);
     fixture.daemon.retire(
         retired_delivery["rid"].as_str().expect("forward rid"),
@@ -589,7 +585,6 @@ async fn refused_updates_do_not_spend_the_update_allowance() {
     }
     check_forbidden(&mut fixture, &update_for(&from, &to, "team", 31, 6));
 
-    // The reply slot is still open after all 8 updates are spent.
     let final_reply = answer_for(&from, &to, "team", 32, 6);
     fixture.input(LINK, &final_reply);
     let reply_delivery = fixture.next(LOCAL);

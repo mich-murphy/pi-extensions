@@ -86,7 +86,6 @@ impl ManagedGuard {
         guard.file.set_len(0)?;
         guard.file.write_all(&bytes)?;
         guard.file.sync_all()?;
-        // Persist the socket and initial lock directory entries as well.
         File::open(daemon.socket_path().parent().ok_or_else(|| {
             io::Error::other("socket path has no parent folder; use an absolute socketPath")
         })?)?
@@ -145,7 +144,6 @@ impl ManagedGuard {
                 "managed-ownership-ambiguous: oversized record; stop participating Pi sessions and select a new private socket path; never unlink an unverified socket",
             ));
         }
-        // A nonempty corrupt record is ambiguous even if the socket is absent.
         let record: Option<Record> = if bytes.is_empty() {
             None
         } else {
@@ -153,8 +151,6 @@ impl ManagedGuard {
         };
         match Record::read(socket) {
             Ok(actual) => {
-                // The socket must be the recorded incarnation, on the filesystem that holds the
-                // lock now (not the device number saved at bind time, which a reboot can change).
                 if actual.device != metadata.dev()
                     || !record
                         .as_ref()
@@ -164,10 +160,6 @@ impl ManagedGuard {
                         "managed-ownership-ambiguous: socket incarnation is not recorded; stop participating Pi sessions and select a new private socket path; never unlink an unverified socket",
                     ));
                 }
-                // Never block on a live listener's saturated backlog while holding
-                // the lifetime lock. EINPROGRESS/EAGAIN and all other ambiguous
-                // outcomes fail closed. Only immediate ECONNREFUSED permits recovery,
-                // after the lifetime-lock and recorded-incarnation proofs above.
                 let probe = rustix::net::socket(
                     rustix::net::AddressFamily::UNIX,
                     rustix::net::SocketType::STREAM,

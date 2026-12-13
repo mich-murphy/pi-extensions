@@ -147,8 +147,6 @@ pub(crate) fn decode_json_bounded(bytes: &[u8], maximum: usize) -> Result<Value,
     if bytes.is_empty() || bytes.len() > maximum {
         return Err(DecodeError);
     }
-    // Bound nesting before serde recurses or allocates containers. Outside strings,
-    // minus, decimal and exponent tokens are forbidden even when numerically integral.
     let mut quoted = false;
     let mut escaped = false;
     let mut depth = 0_u8;

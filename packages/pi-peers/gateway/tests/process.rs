@@ -323,13 +323,10 @@ fn thirty_local_connections_are_served_and_the_thirty_first_is_closed_until_one_
     write(&mut leaving, &json!({"v":2,"op":"close","rid":rid(2)}));
     assert_eq!(read(&mut leaving)["outcome"]["tag"], "ok");
     drop(leaving);
-    // The gateway reaps the closed task asynchronously, so poll the observable state (a refused
-    // connection is closed at once) up to a generous hang guard rather than a fixed attempt count.
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut admitted = false;
     while Instant::now() < deadline {
         let mut again = gateway.connect();
-        // A refused connection is closed by the gateway, so its write may fail as well as its read.
         let registered = try_write(
             &mut again,
             &json!({"v":2,"op":"register","rid":rid(1),"sessionId":"replacement","runtimeNonce":rid(900),"scopeIds":["team"],"label":"replacement"}),
@@ -371,10 +368,8 @@ fn nine_concurrent_sends_on_one_connection_are_refused_as_overloaded_operations(
         rid(1010),
         "the refusal is bound to the refused message"
     );
-    // The cap is per connection: another connection is unaffected.
     send_to(&mut other, &target, 2);
     assert_eq!(read(&mut receiver)["from"]["sessionId"], "other");
-    // Settling one operation frees one slot on the saturated connection.
     let first = &deliveries[0];
     write(
         &mut receiver,
@@ -468,7 +463,6 @@ fn gateway_refuses_a_socket_directory_that_others_can_enter() {
     BufReader::new(child.stdout.take().expect("piped stdout"))
         .read_line(&mut first_line)
         .expect("stdout until ready or exit");
-    // A gateway that wrongly started would stay up, so never wait on it.
     let _ = child.kill();
     assert!(
         first_line.is_empty(),
@@ -516,7 +510,6 @@ fn draw_world(tc: &hegel::TestCase) -> World {
         let permissions = subset(tc, &PERMISSIONS, 0);
         if !permissions.is_empty() {
             let mut policy = json!({"machineId":"alpha","scopeId":scope,"permissions":permissions});
-            // 0.3.0 onboarding wrote "outgoing" on every local grant; it is accepted and ignored.
             if tc.draw(hegel::generators::booleans()) {
                 policy["direction"] = json!("outgoing");
             }
@@ -595,7 +588,6 @@ fn check_send_and_discover(tc: &hegel::TestCase, hit: &dyn Fn(&'static str)) {
     let scope = tc.draw(gs::sampled_from(SCOPES.to_vec()));
     let target = draw_target(tc, &world.receiver_peer);
     let machine = target["machineId"].as_str().unwrap_or("");
-    // Sends to another machine are left to its gateway; local ones need a local push grant.
     let authorized = world.sender_scopes.contains(&scope)
         && (machine != "alpha" || granted(&world.policies, machine, scope, "push"));
     let delivered =

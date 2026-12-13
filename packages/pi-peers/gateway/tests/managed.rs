@@ -48,7 +48,6 @@ impl Fixture {
     }
     fn ready(&mut self, index: usize) {
         let stdout = self.children[index].stdout.take().expect("stdout");
-        // A thread/channel bounds readiness so startup regressions cannot hang this test.
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut line = String::new();
@@ -235,7 +234,6 @@ fn startup_has_bounded_grace_even_with_unregistered_connections() {
             "unregistered traffic must not reset startup grace"
         );
         if let Ok(mut stream) = UnixStream::connect(fixture.directory.join("s")) {
-            // Incomplete prefix traffic is not a registration/participant.
             let _ = stream.write_all(&[0]);
         }
         std::thread::sleep(Duration::from_millis(40));
@@ -282,8 +280,6 @@ fn lock_contention_and_recorded_crash_recovery() {
 
 #[test]
 fn a_recorded_socket_survives_a_reboot_that_renumbers_its_volume() {
-    // macOS can give an APFS volume a new device number at boot. The dead socket keeps its
-    // inode and change time, so it is still the recorded incarnation and must be recovered.
     let mut fixture = Fixture::new();
     let owner = fixture.start();
     fixture.kill(owner);
@@ -423,16 +419,8 @@ fn recorded_live_socket_with_saturated_backlog_is_rejected_promptly() {
         i32::try_from(fixture.children[owner].id()).expect("PID fits"),
     )
     .expect("positive PID");
-    // Freeze the actual owner before filling its queue. Its kernel lifetime lock
-    // must reject a contender before any potentially ambiguous socket probe.
     rustix::process::kill_process(pid, rustix::process::Signal::STOP)
         .expect("stop isolated fixture");
-    // Mio requests listen(-1), so the OS cap applies (commonly 4096 on Linux,
-    // 128 on Darwin). Closing a queued client does not drain the stopped owner's
-    // accept queue on either platform. Avoid retaining one FD per queue entry:
-    // a low test-process RLIMIT_NOFILE must not masquerade as saturation.
-    // Allow up to a 64K queue plus Linux's extra entry and the failing probe,
-    // with a separate time bound; unusually larger OS caps fail explicitly.
     let started = Instant::now();
     let mut saturated = false;
     for _ in 0..MAX_ATTEMPTS {
@@ -488,8 +476,6 @@ fn interrupted_record_write_preserves_unproven_socket_and_reports_safe_recovery(
         fixture.kill(owner);
         let socket = fixture.directory.join("s");
         let before = fs::symlink_metadata(&socket).expect("stale socket");
-        // Fault injection: durable record is empty/torn as if killed between bind
-        // and record sync. Do not forge a matching record or unlink the socket.
         fs::write(fixture.directory.join("s.managed.lock"), record).expect("inject torn record");
         let contender = fixture.spawn(&["--managed"]);
         assert!(
@@ -662,9 +648,6 @@ fn stopped_owner_accepts_closed_queued_peer_without_terminating_surviving_or_new
         status.stopped(),
         "kernel confirms owner is stopped before queue injection"
     );
-    // This connect-and-close is deliberately completed before accept can execute.
-    // Darwin LOCAL_PEEREPID then returns ENOTCONN for the disconnected peer.
-    // The TS launcher's connect/destroy reachability probe can do exactly this.
     drop(fixture.connect());
     rustix::process::kill_process(pid, rustix::process::Signal::CONT)
         .expect("resume only owned child");
@@ -697,7 +680,6 @@ fn guarded_registration_binds_loaded_bytes_not_changed_disk_and_has_no_rejection
     let mut survivor = fixture.connect();
     register(&mut survivor, "legacy-survivor");
 
-    // Same JSON meaning, different bytes, after successful startup.
     let formatted = serde_json::to_vec_pretty(&config).expect("formatted config");
     let new_hash = fingerprint(&formatted);
     assert_ne!(old_hash, new_hash, "formatting is part of the generation");
@@ -708,7 +690,6 @@ fn guarded_registration_binds_loaded_bytes_not_changed_disk_and_has_no_rejection
         json!({"tag":"error","code":"config_mismatch"}),
         "must not reread new disk bytes"
     );
-    // The failed attempt must not reserve the identity. Same socket and identity work.
     assert_eq!(
         guarded(&mut rejected, "candidate", &old_hash)["outcome"]["tag"],
         "ok",
@@ -716,7 +697,6 @@ fn guarded_registration_binds_loaded_bytes_not_changed_disk_and_has_no_rejection
     );
     let admitted = rejected;
 
-    // A genuinely narrower policy is likewise not served by this old process.
     config["policies"][0]["permissions"] = json!(["read"]);
     let narrowed = serde_json::to_vec(&config).expect("narrowed config");
     fs::write(&path, &narrowed).expect("commit narrowed config");

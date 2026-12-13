@@ -102,7 +102,6 @@ impl Caps {
             {
                 return Err(Bounds);
             }
-            // Strict decoding refuses duplicate keys, so an entry can never mean two things.
             let strict = wire::decode_json(entry.get().as_bytes(), Role::RemoteLink).is_ok();
             let (true, Some(scopes), Some(allow)) =
                 (strict, strings(&value["scopes"]), strings(&value["allow"]))

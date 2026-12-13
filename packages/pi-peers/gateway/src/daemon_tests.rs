@@ -587,7 +587,6 @@ async fn refresh_is_scheduled_every_fifteen_seconds_and_never_stacks() {
     assert!(daemon.deadline().is_some_and(|deadline| deadline <= due));
     tokio::time::advance(Duration::from_secs(15)).await;
     daemon.refresh_due(Instant::now());
-    // No link driver in this fixture: nothing runs, the next refresh is rescheduled.
     let remote = daemon.clients[&id].remote.as_ref().expect("remote");
     assert!(!remote.refresh.running);
     assert!(remote.refresh.due > Instant::now());

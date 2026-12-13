@@ -170,7 +170,6 @@ impl Daemon {
             },
         };
         let parent = config.socket_path.parent().ok_or_else(denied)?;
-        // peer credentials are not process attestation; the socket directory is the boundary.
         let owner = current_uid();
         let metadata = std::fs::symlink_metadata(parent)?;
         if !metadata.is_dir()
@@ -340,8 +339,6 @@ impl Daemon {
         events: &mpsc::Sender<Event>,
         tasks: &mut JoinSet<ConnectionId>,
     ) -> io::Result<()> {
-        // A peer may disconnect before accept/credential inspection. Reject that
-        // connection only; it must not terminate the listener or managed grace.
         if !stream
             .peer_cred()
             .is_ok_and(|credentials| credentials.uid() == current_uid())
@@ -505,7 +502,6 @@ impl Daemon {
     }
 
     fn respond(&mut self, id: ConnectionId, request: &Value, outcome: Value) {
-        // Echo the request's version: only a v1 `gateway.restart` can differ from v2.
         let version = if request["op"] == "gateway.restart" && request["v"] == 1 {
             1
         } else {
@@ -670,7 +666,6 @@ fn encoded_length(value: &Value) -> Option<usize> {
     Some(counter.0)
 }
 fn reject_symlink_ancestors(path: &Path) -> io::Result<()> {
-    // Canonicalization would silently follow operator-supplied symlinks. Reject instead.
     let mut current = PathBuf::new();
     for component in path.components() {
         if matches!(

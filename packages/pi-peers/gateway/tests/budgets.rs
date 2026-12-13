@@ -50,7 +50,6 @@ fn aggregate_is_not_thirty_reserved_entitlements() {
             .reserve(remote, BufferClass::Data, 896 * 1024)
             .unwrap(),
     );
-    // Control has its own 256 KiB aggregate ceiling, even below the absolute cap.
     for generation in 1..=8 {
         reservations.push(
             buffers
@@ -69,8 +68,6 @@ fn aggregate_is_not_thirty_reserved_entitlements() {
 fn arbitrary_header_never_accepts_out_of_range(tc: hegel::TestCase) {
     use hegel::generators as gs;
     use hegel::generators::Generator as _;
-    // Arbitrary byte vectors are rarely exactly four bytes long, so a weighted branch also draws
-    // four-byte headers, with the edges of the accepted range among them.
     let bytes = tc.draw(hegel::one_of!(
         gs::vecs(gs::integers::<u8>()).max_size(64),
         hegel::one_of!(
@@ -91,8 +88,6 @@ fn arbitrary_header_never_accepts_out_of_range(tc: hegel::TestCase) {
 #[hegel::test(support::property_settings(200, 23456))]
 fn reservation_sequences_preserve_atomic_accounting(tc: hegel::TestCase) {
     use hegel::generators as gs;
-    // Small sizes alone rarely reach the 224 KiB data share; a weighted branch of large
-    // reservations makes saturation (and the exact-fit edge) common without excluding any size.
     let sizes = tc.draw(
         gs::vecs(hegel::one_of!(
             gs::integers::<u16>(),
