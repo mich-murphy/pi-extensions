@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import { describe, test } from "vitest";
+import { describe, test, vi } from "vitest";
 import { pathsReadByCommand } from "../shell-reads";
 
 const cwd = "/repo";
@@ -75,6 +75,20 @@ describe("arithmetic expansions and heredoc bodies", () => {
 
   test("a quote in a heredoc body does not start a string", () => {
     assert.deepEqual(reads('cat <<EOF\n"$(cat ")")"\nEOF'), paths(")"));
+  });
+
+  test("nested arithmetic expansions are lexed in work linear in the command length", () => {
+    const depth = 100;
+    const body = `${"$(( $(cat a) + ".repeat(depth)}1${" ))".repeat(depth)}`;
+    const command = `echo ${body}`;
+    const charAt = vi.spyOn(String.prototype, "charAt");
+
+    try {
+      assert.deepEqual(reads(command), paths("a"));
+      assert.ok(charAt.mock.calls.length < 50 * command.length);
+    } finally {
+      charAt.mockRestore();
+    }
   });
 
   test("deeply nested arithmetic stays bounded and keeps the read", () => {
