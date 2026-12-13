@@ -60,6 +60,15 @@ describe("registerSearch", () => {
     expect(fake.active()).toStrictEqual(NEITHER);
   });
 
+  test("session_tree declares the tools once the branch has a compaction", () => {
+    const fake = fakePi(compacted());
+    registerSearch(fake.pi, manualScheduler().scheduler);
+    fake.emit("session_tree");
+    fake.emit("session_tree");
+
+    expect(fake.active()).toStrictEqual(["read", "bash", SEARCH_TOOL, READ_TOOL]);
+  });
+
   test("warms the index in slices and the tools answer from the branch", async () => {
     const session = compacted();
 
@@ -191,6 +200,20 @@ describe("registerSearch", () => {
 
     expect(manual.runAll()).toBe(1);
     expect(session.calls()).toBe(before);
+  });
+
+  test("a newer warm-up makes the earlier one stop without work", () => {
+    const session = counting(compacted());
+    const fake = fakePi(newSession());
+    const manual = manualScheduler();
+    registerSearch(fake.pi, manual.scheduler);
+
+    fake.emit("session_compact", session.ctx);
+    fake.emit("session_tree", session.ctx);
+    const before = session.calls();
+    const slices = manual.runAll();
+
+    expect(session.calls() - before).toBe(slices - 1);
   });
 });
 

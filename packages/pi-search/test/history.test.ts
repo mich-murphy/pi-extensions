@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { readHistory, searchHistory } from "../history.ts";
-import { assistant, newSession, toolResult, user } from "./session.ts";
+import { assistant, idAt, newSession, toolResult, user } from "./session.ts";
 
 function compactedSession() {
   const session = newSession();
@@ -40,12 +40,43 @@ describe("searchHistory", () => {
     expect(result).toContain("→ result (error): src/ledger.ts:12");
   });
 
+  test.each([
+    { query: "  ", expected: "Empty query." },
+    { query: "zebra", expected: 'No matches for "zebra". Try other keywords or an exact string.' },
+  ])("answers $query plainly", ({ query, expected }) => {
+    expect(searchHistory(compactedSession().getBranch(), { query })).toBe(expected);
+  });
+
+  test("caps the number of hits at the limit", () => {
+    const session = newSession();
+
+    for (let n = 0; n < 8; n += 1) {
+      user(session, `release note ${n}`);
+    }
+
+    expect(searchHistory(session.getBranch(), { query: "release", limit: 2 })).toMatch(
+      /^8 matching parts; top 2 by relevance:/u,
+    );
+  });
+
   test("returns no index for an empty branch", () => {
     expect(searchHistory([], { query: "anything" })).toMatch(/^No matches/u);
   });
 });
 
 describe("readHistory", () => {
+  test("clamps neighbours and ignores non-finite counts", () => {
+    const session = compactedSession();
+    const id = idAt(session, 2);
+
+    expect(readHistory(session.getBranch(), { id, before: 99, after: 0 })).toContain(
+      "/var/lib/pi/ledger.jsonl",
+    );
+    expect(readHistory(session.getBranch(), { id, before: Number.NaN, after: 0 })).not.toContain(
+      "/var/lib/pi/ledger.jsonl",
+    );
+  });
+
   test("cuts long parts and long reads", () => {
     const session = newSession();
     const id = user(session, "a".repeat(3500));
