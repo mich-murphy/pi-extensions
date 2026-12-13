@@ -6,13 +6,11 @@
     url = "github:oxalica/rust-overlay/4e81a34ecf6f8bb19dd28a404b2682af0ae7f6f3";
     inputs.nixpkgs.follows = "nixpkgs";
   };
-  inputs.skills.url = "github:mich-murphy/skills/17db6fc28aee1b6ce5715f2cab8a5d0a06b12237";
 
   outputs = {
     self,
     nixpkgs,
     rust-overlay,
-    skills,
     ...
   }: let
     systems = ["aarch64-darwin" "aarch64-linux" "x86_64-linux"];
@@ -69,7 +67,6 @@
             rustToolchain
             pkgs.git
             pkgs.prek
-            skills.packages.${pkgs.stdenv.hostPlatform.system}.vale
             pkgs.jdk
             pkgs.tlaplus
           ];

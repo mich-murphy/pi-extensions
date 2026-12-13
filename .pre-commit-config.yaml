@@ -51,14 +51,6 @@ repos:
         types: [markdown]
         priority: format
         stages: [pre-commit]
-      - id: vale
-        name: "vale: fix the flagged text to match the Google developer documentation style (CI enforces this)"
-        entry: vale --no-wrap
-        language: system
-        types: [markdown]
-        exclude: ^\.agents/tasks/
-        priority: checks
-        stages: [pre-commit]
       - id: typecheck
         name: typecheck
         entry: "npm run typecheck"
