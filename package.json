@@ -37,7 +37,7 @@
     "mutation": "scripts/mutation-sandbox.sh",
     "fallow": "npm run fallow:dead-code && npm run fallow:dupes && npm run fallow:health",
     "markdownlint": "prek run markdownlint --all-files",
-    "vale": "prek run vale --all-files",
+    "vale": "git ls-files -z -- '*.md' ':!.agents/tasks/' | xargs -0 vale --no-wrap",
     "check:conventions": "node scripts/check-conventions.ts",
     "check:replies-model": "node scripts/check-replies-model.ts",
     "check:rust": "cd packages/pi-peers/gateway && export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2 && cargo fmt --all -- --check && cargo check --locked --all-targets --all-features && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked --all-features -- --test-threads=2 && RUSTDOCFLAGS='-D warnings' cargo doc --locked --all-features --no-deps && cd ../../.. && node scripts/check-rust-file-lines.ts",

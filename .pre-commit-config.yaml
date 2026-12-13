@@ -52,7 +52,7 @@ repos:
         priority: format
         stages: [pre-commit]
       - id: vale
-        name: vale (Google style)
+        name: "vale: fix the flagged text to match the Google developer documentation style (CI enforces this)"
         entry: vale --no-wrap
         language: system
         types: [markdown]

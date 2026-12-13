@@ -61,6 +61,8 @@ jobs:
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
           claude="$(nix develop -c node --experimental-strip-types scripts/fetch-claude-cli.ts "$RUNNER_TEMP/claude")"
           echo "PI_CLAUDE_PATH=$claude" >> "$GITHUB_ENV"
+      - name: Vale (Google developer documentation style)
+        run: nix develop -c npm run -s vale
       - name: Run quality gate
         env:
           PI_CLAUDE_OFFLINE_GATE: "1"
