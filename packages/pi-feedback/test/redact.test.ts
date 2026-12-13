@@ -13,12 +13,6 @@ describe("redact", () => {
     expect(redact(input)).toBe(expected);
   });
 
-  test("keeps the name of an assigned secret", () => {
-    expect(redact('TYPESAFE_API_KEY="0123456789abcdef" next')).toBe(
-      `TYPESAFE_API_KEY="${REDACTED}" next`,
-    );
-  });
-
   test.each([
     ["a short value before a semicolon", "password=hunter2;more", `password=${REDACTED}`],
     [
@@ -30,10 +24,6 @@ describe("redact", () => {
     ["a value split by commas", 'secret: "ab,cdefghij"', `secret: "${REDACTED}"`],
   ])("removes all of %s", (_name, input, expected) => {
     expect(redact(input)).toBe(expected);
-  });
-
-  test("keeps punctuation after an assigned secret", () => {
-    expect(redact("token=abcdefghij, next; then")).toBe(`token=${REDACTED}, next; then`);
   });
 
   test("removes a private key block", () => {

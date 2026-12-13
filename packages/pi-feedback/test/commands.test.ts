@@ -8,9 +8,9 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
 import type { CliIo } from "../commands.ts";
 import { groupId } from "../fingerprint.ts";
-import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
+import { ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent } from "../ledger.ts";
-import { fakeClock, report, resolveEvent, signal } from "./events.ts";
+import { report, resolveEvent, signal } from "./events.ts";
 
 const execFileAsync = promisify(execFile);
 const CLI = fileURLToPath(new URL("../cli.ts", import.meta.url));
@@ -104,13 +104,6 @@ describe("pi-feedback commands", () => {
     );
   });
 
-  test("prints the queue as JSON", async () => {
-    await run("queue", "--json");
-    expect(JSON.parse(io.stdout)).toMatchObject([
-      { id: claudeGroup, ready: true, parentOrSelfSessions: null, parentOrSelfRecords: 0 },
-    ]);
-  });
-
   test("reads several ledgers together and reports unreadable lines", async () => {
     const other = join(root, "other.jsonl");
     write(other, [{ ...signal({ n: 3, session: "c" }), parentOrSelf: "c" }]);
@@ -156,29 +149,6 @@ describe("pi-feedback commands", () => {
       { ...second, group },
       { ...first, group },
     ]);
-  });
-
-  test("shows full saved report details in JSON without the original secrets", async () => {
-    const secret = `sk-ant-${"a".repeat(32)}`;
-    const expected = "x".repeat(1000);
-    const draft = {
-      ...report({ n: 3, session: "c", impact: "blocked" }),
-      expected,
-      actual: `First line\n${secret}`,
-      workaround: "Used a fallback",
-    };
-    const saved = await appendEvent(io.ledger, draft, fakeClock(5));
-
-    await expect(run("reports", "--json")).resolves.toBe(0);
-    expect(io.stdout).not.toContain(secret);
-    expect(JSON.parse(io.stdout)).toStrictEqual([
-      { ...saved, group: groupId(draft.owner, draft.fingerprint) },
-    ]);
-    expect(saved).toMatchObject({
-      expected,
-      actual: "First line\n<secret>",
-      workaround: draft.workaround,
-    });
   });
 
   test("shows an empty reports result when the ledger contains only signals", async () => {

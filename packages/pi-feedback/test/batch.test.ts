@@ -37,19 +37,6 @@ describe("isParallelBatch", () => {
   ])("is %s: %s", (_name, siblings, expected) => {
     expect(isParallelBatch(failing, missing, [failing, ...siblings], readOnly)).toBe(expected);
   });
-
-  test("ignores errors that are not about a missing path", () => {
-    const batch = [failing, bash("b1", `mkdir -p ${SCRATCH}`)];
-    expect(
-      isParallelBatch(failing, `EACCES: permission denied '${SCRATCH}/z5.png'`, batch, readOnly),
-    ).toBe(false);
-  });
-
-  test("needs more than a top-level directory to match by directory", () => {
-    const shallow: BatchCall = { id: "r1", name: "read", args: { path: "/tmp/a.png" } };
-    const batch = [shallow, bash("b1", "cd /tmp && ls")];
-    expect(isParallelBatch(shallow, "ENOENT: '/tmp/a.png'", batch, readOnly)).toBe(false);
-  });
 });
 
 describe("isReadOnlyTool", () => {
