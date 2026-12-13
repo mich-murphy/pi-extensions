@@ -56,9 +56,7 @@
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
   ],
-  "overrides": [
-    { "files": ["test-support/**"], "rules": { "test-only-exports": "off" } }
-  ],
+  "overrides": [{ "files": ["test-support/**"], "rules": { "test-only-exports": "off" } }],
   "failOnParseError": true,
   "usedClassMembers": [{ "extends": "Error", "members": ["_tag"] }],
   "typeAware": {
