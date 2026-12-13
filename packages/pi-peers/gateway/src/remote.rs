@@ -209,15 +209,12 @@ impl Prepared {
             let (Ok(local), Ok(remote)) = (stream.local_addr(), stream.peer_addr()) else {
                 return Err(refused("unreachable", &peer));
             };
-            // The route must have gone through the Tailscale interface to the node whois named.
             if !own_address(&own, local) {
                 return Err(refused("local-address", &peer));
             }
             if remote.ip().to_canonical() != peer.ip {
                 return Err(refused("address", &peer));
             }
-            // A listener holding no caps here may do nothing here; the link still serves this
-            // node's sessions toward it, and every frame it sends is refused.
             Ok(Authenticated {
                 stream,
                 peer,
@@ -292,9 +289,6 @@ pub(crate) fn degradation(error: &io::Error) -> Option<&'static str> {
         .map(|failure| failure.reason)
 }
 
-// Only known operational errors from the TCP bind call degrade remote startup.
-// Descriptor exhaustion, invalid arguments and subsequent listener setup defects
-// remain fatal; diagnostics never call this or attempt a bind.
 pub(crate) fn listen_error(error: io::Error) -> io::Error {
     match error.kind() {
         io::ErrorKind::AddrInUse

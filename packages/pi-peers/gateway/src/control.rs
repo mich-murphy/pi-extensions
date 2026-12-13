@@ -96,7 +96,6 @@ pub async fn request_restart(config: &crate::config::Config) -> io::Result<()> {
         let mut nonce = [0; 16];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| io::Error::other("no system randomness for the restart request; nothing was restarted, try again"))?;
         let rid = nonce.iter().fold(String::new(), |mut output, byte| { use std::fmt::Write; write!(output,"{byte:02x}").expect("writing to String"); output });
-        // v1 on purpose: a running 0.2.0 gateway accepts only v1, and 0.3.0 accepts v1 for this op alone.
         let body = serde_json::to_vec(&json!({"v":1,"op":"gateway.restart","rid":rid,"expectedMachineId":config.machine_id}))?;
         stream.write_all(&u32::try_from(body.len()).map_err(io::Error::other)?.to_be_bytes()).await?;
         stream.write_all(&body).await?;

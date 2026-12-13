@@ -162,7 +162,6 @@ def main():
                     wait(name, "switched", "Reloaded" if name == "reload" else "New session started")
             else:
                 assert "/retry off to cancel" not in capture(name, "settled"), name
-        # Every case is observed beyond its own genuine 60-second interval.
         time.sleep(max(0, max(deadlines) - time.monotonic()))
         for name in scenarios:
             text = capture(name, "final")

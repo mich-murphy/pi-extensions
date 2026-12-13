@@ -1,9 +1,5 @@
 name: Tests audit
 
-# Reports the tests in the test files changed in the past week that add no detection: every code
-# change that they catch, another test catches too. Each package's report is its job summary. A
-# finding never fails a job and nothing is removed; a person reads each test first
-# (CONTRIBUTING.md). A job fails when Fallow cannot run.
 on:
   schedule:
     - cron: "41 4 * * 1"
@@ -45,7 +41,6 @@ jobs:
             | sort -u | while read -r file; do [ -f "$file" ] && echo "$file"; done > "$RUNNER_TEMP/changed-tests.txt"
           echo "Test files changed since ${since}:"
           cat "$RUNNER_TEMP/changed-tests.txt"
-          # A test file can kill mutants in its own package only; one job per package.
           packages=$(jq -Rnc '[inputs | select(length > 0)] | group_by(split("/")[1])
             | map({package: (.[0] | split("/")[1]), files: join(" ")})' < "$RUNNER_TEMP/changed-tests.txt")
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
@@ -84,11 +79,9 @@ jobs:
       - name: Run the kill matrix of each changed test file
         timeout-minutes: 40
         run: |
-          # The report stays outside the checkout: Fallow refuses to mutate a dirty worktree.
           mkdir -p "$RUNNER_TEMP/reports"
           targets=()
           for file in $FILES; do targets+=(--kill-matrix-for "$file"); done
-          # The runner is a throwaway VM, so mutants near file, process and network calls run too.
           nix develop -c npx fallow mutation "packages/${PACKAGE}" -c config/fallow-mutation.jsonc \
             "${targets[@]}" --allow-side-effects --concurrency 2 --time-budget 20m \
             --format json --quiet --output-file "$RUNNER_TEMP/reports/${PACKAGE}.json"

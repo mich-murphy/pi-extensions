@@ -260,7 +260,6 @@ impl Cli {
         })
         .await;
         let Ok(Ok((status, out, err))) = finished else {
-            // A wrapper's child shares the group, so it cannot outlive the call either.
             if let Some(group) = group {
                 let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
             }
@@ -730,7 +729,6 @@ mod tests {
         assert!(owner_ok(0, 1000), "root's file");
         assert!(owner_ok(1000, 1000), "the caller's own file");
         assert!(!owner_ok(1001, 1000), "another user's file");
-        // A trusted wrapper whose target is writable by others is not trusted.
         fake.write("target", SCRIPT);
         fake.mode("target", 0o700);
         let wrapper = format!(
@@ -876,7 +874,6 @@ mod tests {
                 .map(|out| out.len()),
             Ok(65_536)
         );
-        // The orphaned `sleep` of a killed wrapper dies with its process group.
         let orphan =
             Fake::new("#!/bin/sh\nsleep 30 &\necho $! > \"$(dirname \"$0\")/pid\"\nwait\n");
         let _ = Cli::resolve(Some(&orphan.program()))

@@ -87,7 +87,6 @@ impl Daemon {
                 } else if machine == self.config.machine_id {
                     self.config.permits(machine, scope, Permission::Discover)
                 } else {
-                    // Imported from the remote, which already filtered by what it grants us.
                     true
                 }
             })
@@ -340,7 +339,6 @@ impl Daemon {
         });
         let snapshot_rid = random_id()?;
         let replies = self.take_reply_windows(&peer);
-        // The remote exports only what its own caps for this node allow.
         let scopes = self.config.scope_ids.clone();
         let listening = self.link.as_ref().is_some_and(|link| {
             matches!(
@@ -637,7 +635,6 @@ impl Daemon {
             self.fail(id);
             return;
         }
-        // Only complete authenticated structurally valid inbound frames count as progress.
         if let Some(remote) = self
             .clients
             .get_mut(&id)
@@ -695,9 +692,6 @@ impl Daemon {
                     self.fail(id);
                     return;
                 }
-                // The sender must be a session of the linked machine. Its roster here lists only
-                // the scopes this node may discover, so it cannot bound where the session sends;
-                // the caps it holds here and the reply table decide that.
                 let valid_source = self
                     .linked_machine(id)
                     .is_some_and(|machine| request["from"]["machineId"] == machine);

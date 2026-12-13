@@ -423,7 +423,6 @@ mod tests {
         let mut replies = table(now);
         let update = json!({"from":remote(),"to":local(),"scopeId":"team",
             "message":{"kind":"update","replyTo":{"messageId":ID}}});
-        // Authorization alone (e.g. refused before queueing) never spends a slot.
         for _ in 0..=MAX_UPDATES {
             assert!(
                 replies
@@ -431,7 +430,6 @@ mod tests {
                     .is_ok()
             );
         }
-        // Eight concurrent pending updates saturate the allowance.
         for n in 0..MAX_UPDATES {
             assert!(
                 replies
@@ -445,14 +443,12 @@ mod tests {
                 .authorize_answer(&update, "team", Answer::Update, now)
                 .is_err()
         );
-        // A stale rid cannot free a slot.
         replies.settle_answer(&update, "stale", AnswerOutcome::Refused);
         assert!(
             replies
                 .authorize_answer(&update, "team", Answer::Update, now)
                 .is_err()
         );
-        // A definitive refusal frees its slot; an unknown outcome spends its slot.
         replies.settle_answer(&update, "u0", AnswerOutcome::Refused);
         assert!(
             replies

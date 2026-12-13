@@ -65,8 +65,8 @@ class ArtifactTests(CatalogFixture, unittest.TestCase):
         other = self.directory / "other"
         record = artifacts.stage(binary, other, REVISION, target)
         self.assertEqual(first, (other / record["file"]).read_bytes())
-        self.assertEqual(first[4:8], b"\x00" * 4)  # gzip mtime
-        self.assertEqual(first[3] & 8, 0)  # no gzip filename field
+        self.assertEqual(first[4:8], b"\x00" * 4, "gzip mtime")
+        self.assertEqual(first[3] & 8, 0, "gzip filename flag")
 
     def test_manifest_requires_trusted_pin(self):
         with self.assertRaisesRegex(ValueError, "trusted pinned"):
@@ -342,7 +342,6 @@ class ExtractTests(CatalogFixture, unittest.TestCase):
         with patch("artifacts.os.fsync", side_effect=replace_parent):
             with self.assertRaisesRegex(ValueError, "parent was replaced") as raised:
                 self.extract()
-        # Cleanup is anchored to the original parent descriptor: only our inode there is removed.
         self.assertIn("removed created output", raised.exception.__notes__)
         self.assertEqual(list(moved.iterdir()), [])
         self.assertEqual((self.out_dir / "pi-gateway").read_bytes(), b"foreign")
@@ -351,7 +350,6 @@ class ExtractTests(CatalogFixture, unittest.TestCase):
         real_stat = os.stat
 
         def deny_anchored(path, *args, dir_fd=None, **kwargs):
-            # Only the dir_fd-anchored cleanup inspection fails; Path.stat() elsewhere is real.
             if dir_fd is not None:
                 raise PermissionError(errno.EACCES, "denied")
             return real_stat(path, *args, **kwargs)

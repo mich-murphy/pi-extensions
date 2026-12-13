@@ -241,7 +241,6 @@ fn reply_only_link() -> ReplyOnly {
     let alpha_peer = register(&mut a, "alpha-session", 3);
     let mut observer = alpha.connect();
     register(&mut observer, "observer", 4);
-    // Both beta sessions registered before the link, so one snapshot holds both.
     await_peer(&mut observer, 5, &beta_peer);
     let mut watcher = beta.connect();
     register(&mut watcher, "watcher", 7);
@@ -330,8 +329,6 @@ fn a_reply_only_remote_without_discover_answers_what_was_sent_to_it_once() {
 
 #[test]
 fn a_sender_seen_in_fewer_scopes_still_sends_where_caps_allow() {
-    // beta may discover alpha's sessions only in team but answer in private too, so its roster
-    // lists alpha's session in team alone. That must not bound where the session sends.
     let beta = beta(
         Some(&json!([{"scopes":["team","private"],"allow":["discover","push"]}])),
         &[],
@@ -530,8 +527,6 @@ fn malformed_rosters_and_unadvertised_sources_close_the_link() {
             );
         }
         if case == 4 {
-            // A sender the remote never advertised (it may hold no discover here) is
-            // answered, not dropped: caps and routing decide.
             assert_eq!(
                 answer_to(&mut stream, &rid(802))["outcome"]["code"],
                 "no_route",
@@ -745,7 +740,6 @@ fn link_up_audit_names_the_peer_login() {
 
 #[test]
 fn a_connector_whose_listener_holds_no_caps_stays_linked_and_refuses_its_frames() {
-    // The test process is beta, listening on 127.0.0.2; alpha's whois says beta holds no caps.
     let listener = std::net::TcpListener::bind(format!("{BETA}:0")).expect("listen as beta");
     let alpha = alpha_with(
         &json!([]),
@@ -791,7 +785,6 @@ fn a_connector_whose_listener_holds_no_caps_stays_linked_and_refuses_its_frames(
         "{}",
         alpha.stderr()
     );
-    // Refreshes apply the caps as they change and never close the connector's link.
     alpha.knows(
         "beta",
         BETA,
@@ -804,7 +797,6 @@ fn a_connector_whose_listener_holds_no_caps_stays_linked_and_refuses_its_frames(
     );
     write(&mut stream, &push(13, request(13)));
     assert_eq!(read(&mut a)["message"]["id"], rid(1013), "push granted");
-    // Events coalesce a second caps_changed for 30 s, so watch invalidation observes the next refresh.
     write(
         &mut stream,
         &json!({"v":2,"op":"discover","rid":rid(15),"scopeIds":["team"],"watch":true}),

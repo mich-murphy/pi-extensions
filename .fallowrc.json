@@ -1,23 +1,19 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
   "minimumVersion": "3.52.0",
-  // Real Pi subprocess/evaluation entrypoints are launched outside the TS import graph.
   "framework": [
     {
-      // Run by the gateway-release consumer job via `node --import jiti/register`.
       "name": "gateway-nix-consumer-ci",
       "enablers": ["jiti"],
       "entryPoints": ["scripts/verify-gateway-nix.ts"],
       "entryPointRole": "support"
     },
     {
-      // Run by the gateway-release consumer job via `node --import jiti/register`.
       "name": "gateway-public-native-consumer-ci",
       "enablers": ["jiti"],
       "entryPoints": ["scripts/verify-gateway-native.ts"],
       "entryPointRole": "support"
     },
-    // Bombadil loads a specification and reads every export as a property or action generator.
     {
       "name": "bombadil-terminal-specifications",
       "enablers": ["@antithesishq/bombadil"],
@@ -35,7 +31,6 @@
     "stale-suppressions": "error",
     "require-suppression-reason": "error",
     "private-type-leaks": "error",
-    // Clean today; at error so they cannot come back.
     "test-only-exports": "error",
     "unused-namespace-members": "error",
     "unused-effect-layers": "error",
@@ -46,35 +41,22 @@
     "deprecated-exports-in-use": "error",
     "namespace-escapes": "error",
     "unused-protected-class-members": "error",
-    // An export that no test reaches, even through other modules.
     "coverage-gaps": "error",
-    // A file over health.maxFileLines fails the run.
     "complexity-file-lines": "error",
-    // Each package stands alone; no layers or rule packs to enforce.
     "boundary-violation": "off",
     "policy-violation": "off",
-    // fallow audit: a person reviews each of these, so they report without failing.
     "weakened-tests": "warn",
     "added-suppression": "warn",
     "test-only-branch": "warn",
     "diverged-clone-sibling": "warn"
   },
-  // A stray export from a package entry is dead too: Pi reads only the default export
   "includeEntryExports": true,
-  // Bombadil reads every export of a specification by name, so none has a static consumer.
   "ignoreExports": [
-    // Pi loads an extension through its default export.
     { "file": "packages/*/index.ts", "exports": ["default"] },
-    // Bombadil reads every export of a specification; Pi and the launcher read the default export
-    // of test-only extensions and fixtures.
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
-    // Pi loads a test fixture extension with -e and reads its default export.
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
   ],
-  "overrides": [
-    // Shared test helpers exist for tests; they have no production caller to test through.
-    { "files": ["test-support/**"], "rules": { "test-only-exports": "off" } }
-  ],
+  "overrides": [{ "files": ["test-support/**"], "rules": { "test-only-exports": "off" } }],
   "failOnParseError": true,
   "usedClassMembers": [{ "extends": "Error", "members": ["_tag"] }],
   "typeAware": {
@@ -82,11 +64,8 @@
     "projects": ["tsconfig.json"],
     "require": "best-effort"
   },
-  // The pi-scrollback journey drives the system tmux and skips without it off CI; prek and tlc (tlaplus) come from the flake dev shell.
   "ignoreBinaries": ["tmux", "prek", "tlc"],
-  // prek runs markdownlint-cli2 from .pre-commit-config.yaml, which fallow does not read.
   "ignoreDependencies": ["markdownlint-cli2"],
-  // Every operator, opt-in ones included: the default set misses changes such as `every` to `some`.
   "mutation": {
     "runner": "vitest",
     "operators": [
@@ -119,7 +98,6 @@
     "mode": "strict",
     "minOccurrences": 3
   },
-  // Split a file by concern before it passes 1000 lines; no file is exempt.
   "health": {
     "maxFileLines": 1000
   }

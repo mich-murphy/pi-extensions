@@ -78,7 +78,6 @@ async fn run() -> io::Result<()> {
     let config = match Config::read(&path) {
         Ok(config) => config,
         Err(error) => {
-            // A pre-0.4.0 remote config never starts; diagnose names it so setup can re-link.
             if command.as_deref() == Some(std::ffi::OsStr::new("--diagnose"))
                 && let Some(report) = pi_gateway::config::retired_certificates(&path)
             {
@@ -123,7 +122,6 @@ async fn serve(config: Config, mode: Mode) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     let mut ready = serde_json::json!({"event":"ready","socketPath":daemon.socket_path(),"machineId":daemon.machine_id()});
     if let Some(address) = daemon.remote_listen_address() {
-        // The bound address, so a configured port 0 is reported as the port the OS chose.
         ready["remoteListenAddress"] = serde_json::Value::String(address.to_string());
     }
     serde_json::to_writer(&mut stdout, &ready)?;

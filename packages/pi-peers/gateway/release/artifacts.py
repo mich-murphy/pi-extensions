@@ -350,7 +350,6 @@ def extract(manifest_path, manifest_sha256, directory, target, output):
             raise ValueError("output parent must be an existing real directory")
         if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
             raise ValueError("output parent must be owned and not group/other writable")
-        # An existing name (file, link or anything else) fails here; it is never removed.
         descriptor = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
                              | os.O_CLOEXEC, 0o500, dir_fd=parent_fd)
         try:

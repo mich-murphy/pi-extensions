@@ -93,7 +93,6 @@ async fn forwarded_operation_stays_pending_for_its_budget_less_the_hop_reserve_t
         &json!({"v":2,"op":"send","rid":rid(2),"to":receiver_peer,"scopeId":"team","budgetMs":15000,"message":{"id":rid(500),"kind":"request","content":"hello","format":"text"}}),
     )
     .await;
-    // The delivery proves the gateway has accepted the operation; the receiver never answers it.
     assert_eq!(read(&mut receiver).await["op"], "deliver");
 
     assert!(

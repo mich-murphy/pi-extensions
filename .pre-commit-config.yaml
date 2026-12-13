@@ -1,7 +1,4 @@
 minimum_prek_version: "0.5.0"
-# Stages: pre-commit runs the fast checks (each well under a few seconds); pre-push runs the
-# coverage suite and checks that read its output; manual runs the expensive suites:
-#   prek run --stage manual --all-files
 default_install_hook_types: [pre-commit, pre-push]
 priorities:
   hygiene: 0
@@ -32,7 +29,6 @@ repos:
         stages: [pre-commit]
   - repo: local
     hooks:
-      # --- pre-commit: fixers on the changed files, then whole-program checks ---
       - id: lint
         name: lint (oxlint --fix)
         entry: node_modules/.bin/oxlint --fix --threads=2
@@ -56,7 +52,7 @@ repos:
         priority: format
         stages: [pre-commit]
       - id: vale
-        name: vale (Google style)
+        name: "vale: fix the flagged text to match the Google developer documentation style (CI enforces this)"
         entry: vale --no-wrap
         language: system
         types: [markdown]
@@ -87,7 +83,6 @@ repos:
         pass_filenames: false
         priority: checks
         stages: [pre-commit]
-      # Shows findings the staged change introduces, such as new complexity or weakened tests.
       - id: fallow-audit
         name: fallow audit (staged change)
         entry: node_modules/.bin/fallow audit --staged --quiet
@@ -110,11 +105,17 @@ repos:
         name: lint rule and tooling tests
         entry: "npm run test:tooling"
         language: system
-        files: ^(config/oxlint/|test-support/)
+        files: ^(config/oxlint/|scripts/no-comments-files\.ts|test-support/)
         pass_filenames: false
         priority: checks
         stages: [pre-commit]
-      # --- pre-push: tests and the checks that read coverage ---
+      - id: check-conventions
+        name: repo conventions and non-TS comments
+        entry: "npm run check:conventions"
+        language: system
+        pass_filenames: false
+        priority: checks
+        stages: [pre-commit]
       - id: gateway-build
         name: build gateway (native adapter tests need it)
         entry: "bash -c 'cd packages/pi-peers/gateway && CARGO_BUILD_JOBS=2 cargo build --locked'"
@@ -139,7 +140,6 @@ repos:
         always_run: true
         priority: after-tests
         stages: [pre-push]
-      # --- manual: expensive suites (prek run --stage manual --all-files) ---
       - id: rust
         name: gateway fmt, clippy, tests and docs
         entry: "npm run check:rust"
@@ -165,7 +165,6 @@ repos:
         always_run: true
         priority: after-tests
         stages: [manual]
-      # Bombadil drives a real terminal; each suite gets its own priority so they never overlap.
       - id: bombadil-vim
         name: Bombadil pi-vim
         entry: "npm run test:bombadil"

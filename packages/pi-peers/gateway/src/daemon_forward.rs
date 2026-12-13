@@ -27,7 +27,6 @@ impl Daemon {
     pub(super) fn route(&mut self, origin: ConnectionId, request: &Value) -> Option<ConnectionId> {
         let target = &request["to"];
         let scope = request["scopeId"].as_str().unwrap_or("");
-        // Deny before looking up existence, so policy failures cannot probe hidden routes.
         let machine = target["machineId"].as_str().unwrap_or("");
         let remote_origin = self.is_remote(origin);
         let authorized = if remote_origin {
@@ -43,7 +42,6 @@ impl Daemon {
             }
             refusal.is_none()
         } else {
-            // Another machine's gateway decides what reaches its sessions.
             self.descriptor(origin)
                 .is_some_and(|own| member(own, scope))
                 && (machine != self.config.machine_id
@@ -72,9 +70,6 @@ impl Daemon {
                 })
                 .map(|(id, _)| *id)
         } else {
-            // An answer may go to a remote session this node never received in a roster (the
-            // remote holds only `reply` here): it travels to the linked machine, whose gateway
-            // admits it only for a message that session sent this one.
             let answer = request["message"].get("replyTo").is_some();
             self.destination(origin, target, scope).or_else(|| {
                 self.remote_id().filter(|id| {
@@ -151,7 +146,6 @@ impl Daemon {
             self.reject(origin, &request, "delivery_too_large", None);
             return;
         }
-        // Record what a `reply`-only remote may answer before the message can reach it.
         let Some(recorded) = self.record_for(origin, destination, &forwarded["from"], &request)
         else {
             drop(reservation);
@@ -211,7 +205,6 @@ impl Daemon {
     pub(super) fn forward_permit(&self, id: ConnectionId, peer: &Value) -> Option<ForwardPermit> {
         let client = self.clients.get(&id)?;
         if let Some(remote) = &client.remote {
-            // A session never advertised in a roster (a reply-only remote) is bound to the link.
             let mut permit = remote
                 .roster
                 .iter()
@@ -228,7 +221,7 @@ impl Daemon {
         let rid = response["rid"].as_str().unwrap_or("");
         let Some(forward) = self.forwards.get(rid) else {
             return;
-        }; // structurally valid retired controls allocate nothing
+        };
         let expected_op = if self.is_remote(forward.destination) {
             "send"
         } else {
@@ -238,7 +231,6 @@ impl Daemon {
             || response["forOp"] != expected_op
             || !matches_result(forward, &response["outcome"])
         {
-            // A malformed/misbound receipt cannot authoritatively deny possible admission.
             let rid = rid.to_owned();
             self.retire(&rid, "protocol_error");
             self.fail(id);

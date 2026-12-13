@@ -5,12 +5,15 @@ import { errnoCode } from "../../shared/errno.js";
 import { stateLocations } from "./locations.js";
 
 function hasControls(value: string): boolean {
-  // eslint-disable-next-line typescript/no-misused-spread -- Inspect Unicode code points only for forbidden control ranges.
-  return [...value].some((character) => {
+  for (const character of value) {
     const code = character.codePointAt(0) ?? 0;
 
-    return code <= 31 || (code >= 127 && code <= 159);
-  });
+    if (code <= 31 || (code >= 127 && code <= 159)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export const SOCKET_PATH_MAX_BYTES = 100;

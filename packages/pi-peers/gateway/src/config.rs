@@ -16,7 +16,6 @@ const MAX_CONFIG_BYTES: usize = 32 * 1024;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
-    // Set only by read, from the successfully parsed buffer; never refreshed at admission.
     #[serde(skip)]
     pub(crate) loaded_config_sha256: Option<String>,
     pub(crate) machine_id: String,
@@ -227,7 +226,6 @@ pub fn retired_certificates(path: &Path) -> Option<serde_json::Value> {
     if !retired {
         return None;
     }
-    // Only the retired parts may be wrong: the rest must parse once they are removed.
     let config = Config::parse(&serde_json::to_vec(&value).ok()?).ok()?;
     Some(
         serde_json::json!({"version":1,"machineId":config.machine_id,"remote":{"state":"retired-certificates"}}),

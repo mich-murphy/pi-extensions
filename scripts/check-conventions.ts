@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { Schema } from "effect";
+import { checkFileComments } from "./no-comments-files.ts";
 
 const EXACT = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/u;
 const PI_SCOPE = "@earendil-works/";
@@ -101,6 +103,23 @@ function skillProblems(skill: string) {
     : [];
 }
 
+function markdownlintConfigProblems() {
+  const path = "config/markdownlint-cli2.yaml";
+  const content = readFileSync(path, "utf8");
+  return /^\s*ignores\s*:/mu.test(content)
+    ? [
+        `${path}: do not add \`ignores\`; micromatch ignores can silently drop literal newline paths. Pass tracked files from prek instead.`,
+      ]
+    : [];
+}
+
+function trackedCommentProblems() {
+  const tracked = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
+    .split("\0")
+    .filter((file) => file.length > 0 && existsSync(file));
+  return tracked.flatMap((file) => checkFileComments(file, readFileSync(file, "utf8")));
+}
+
 const packageDirs = directories("packages")
   .filter((entry) => entry.name.startsWith("pi-"))
   .map((entry) => join("packages", entry.name));
@@ -108,6 +127,8 @@ const packageDirs = directories("packages")
 const problems = [
   ...[".", ...packageDirs].flatMap((dir) => manifestProblems(dir)),
   ...directories(SKILLS).flatMap((skill) => skillProblems(skill.name)),
+  ...markdownlintConfigProblems(),
+  ...trackedCommentProblems(),
 ];
 
 for (const problem of problems) {

@@ -2,16 +2,17 @@
   description = "pi-extensions development environment";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-  # Official Rust binaries, pinned independently of nixpkgs.
   inputs.rust-overlay = {
     url = "github:oxalica/rust-overlay/50e7fb59e4cb12a3371e42eebfb392fe9ffc963d";
     inputs.nixpkgs.follows = "nixpkgs";
   };
+  inputs.skills.url = "github:mich-murphy/skills/17db6fc28aee1b6ce5715f2cab8a5d0a06b12237";
 
   outputs = {
     self,
     nixpkgs,
     rust-overlay,
+    skills,
     ...
   }: let
     systems = ["aarch64-darwin" "aarch64-linux" "x86_64-linux"];
@@ -37,8 +38,6 @@
           };
           cargoLock.lockFile = ./packages/pi-peers/gateway/Cargo.lock;
           cargoBuildFlags = ["--bin" "pi-gateway"];
-          # The repository Rust gate owns the full test matrix. This derivation
-          # builds the executable without running native property tests.
           doCheck = false;
           meta.mainProgram = "pi-gateway";
         };
@@ -62,8 +61,6 @@
         extensions = ["clippy" "rustfmt"];
       };
     in {
-      # mkShell includes a C compiler for the gateway build. Hegel's native
-      # engine ships as an npm platform package and needs nothing from Nix.
       default = assert pkgs.lib.assertMsg (rustVersion == gatewayChannel)
       "flake.nix rustVersion (${rustVersion}) must equal channel in packages/pi-peers/gateway/rust-toolchain.toml (${gatewayChannel})";
         pkgs.mkShell {
@@ -72,7 +69,7 @@
             rustToolchain
             pkgs.git
             pkgs.prek
-            (pkgs.vale.withStyles (s: [s.google]))
+            skills.packages.${pkgs.stdenv.hostPlatform.system}.vale
             pkgs.jdk
             pkgs.tlaplus
           ];
