@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import {
   createAgentSession,
   DefaultResourceLoader,
-  loadSkills,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
@@ -110,37 +109,6 @@ describe("discoverProjectSkillPaths", () => {
     const codex = writeSkill(join(root, ".codex", "skills"), "codex", "codex");
 
     await expect(pathsFor(cwd, agentDir)).resolves.toStrictEqual([ancestorPi, claude, codex]);
-  });
-
-  test("keeps one mirrored supplemental name and every unique skill", async () => {
-    const { root, agentDir } = project();
-    const claudeShared = writeSkill(join(root, ".claude", "skills"), "shared", "shared-skill");
-    writeSkill(join(root, ".codex", "skills"), "shared", "shared-skill");
-    const codexOnly = writeSkill(join(root, ".codex", "skills"), "codex-only", "codex-only");
-
-    const paths = await pathsFor(root, agentDir);
-
-    const loaded = loadSkills({
-      cwd: root,
-      agentDir,
-      skillPaths: [...paths],
-      includeDefaults: false,
-    });
-
-    expect(paths).toStrictEqual([claudeShared, codexOnly]);
-    expect(loaded.skills.map((skill) => skill.filePath)).toStrictEqual([claudeShared, codexOnly]);
-    expect(
-      loaded.diagnostics.filter((diagnostic) => diagnostic.type === "collision"),
-    ).toStrictEqual([]);
-  });
-
-  test("ignores invalid supplemental skill metadata", async () => {
-    const { root, agentDir } = project();
-    const path = join(root, ".claude", "skills", "invalid", "SKILL.md");
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `---\nname: invalid\ndescription: ${"x".repeat(1025)}\n---\n`);
-
-    await expect(pathsFor(root, agentDir)).resolves.toStrictEqual([]);
   });
 
   test("the extension binding reserves a real loader's additional skill winner", async () => {

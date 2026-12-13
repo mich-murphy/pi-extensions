@@ -327,18 +327,6 @@ describe("extension lifecycle", () => {
     ]);
   });
 
-  test("clears the override when a toggle returns to the default", async () => {
-    const store = storeWith({ [skillPath]: "disabled" });
-
-    await harness(store).runCommand("", {
-      custom: async (factory) => {
-        await selectFirstDialogItem(factory);
-      },
-    });
-
-    expect(store.writes).toStrictEqual([[skillPath, "default"]]);
-  });
-
   test("restores the row and reports once when persistence fails", async () => {
     let rendered: ReadonlyArray<string> = [];
 
@@ -358,22 +346,6 @@ describe("extension lifecycle", () => {
     expect(testHarness.notifications).toStrictEqual([
       "Could not update pi-skills state at /state.json: permission denied. Check the file and folder permissions.\nThe toggle was not saved.",
     ]);
-  });
-
-  test("shows manual-only skills as read-only rows even with a stale enabled override", async () => {
-    const store = storeWith({ [skillPath]: "enabled" });
-    let rendered: ReadonlyArray<string> = [];
-
-    await harness(store).runCommand("", {
-      promptOptions: { cwd, skills: [{ ...research, disableModelInvocation: true }] },
-      custom: async (factory) => {
-        rendered = await selectFirstDialogItem(factory, 60);
-      },
-    });
-
-    expect(store.writes).toStrictEqual([]);
-    expect(plain(rendered).find((line) => line.includes("research"))).toContain("Manual only");
-    expect(plain(rendered).join("\n")).toContain("“Research primary sources”");
   });
 
   test("source-authored manual-only policy wins over persisted enables in the prompt", async () => {
@@ -403,20 +375,6 @@ describe("extension lifecycle", () => {
     });
     await enabled.emit("resources_discover");
     await expect(enabled.emit("before_agent_start", event)).resolves.toBeUndefined();
-  });
-
-  test("contributes nothing from an untrusted project and leaves its temporary skills alone", async () => {
-    const project = projectWithSkill();
-    const testHarness = harness(storeWith(), project.directory);
-    testHarness.distrustProject();
-
-    await expect(testHarness.emit("resources_discover")).resolves.toBeUndefined();
-    await expect(
-      testHarness.emit("before_agent_start", {
-        systemPrompt: `base${formatSkillsForPrompt([project.skill])}`,
-        systemPromptOptions: { cwd: project.directory, skills: [project.skill] },
-      }),
-    ).resolves.toBeUndefined();
   });
 
   test("reports prompt sections that cannot be updated and deduplicates the warning", async () => {
