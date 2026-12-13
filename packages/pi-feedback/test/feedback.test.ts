@@ -1,9 +1,10 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from "vitest";
 import { errorText, FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
-import type { FeedbackParams } from "../feedback.ts";
+import type { FeedbackParams, FeedbackRegistration } from "../feedback.ts";
 import { groupId, reportFingerprint } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
@@ -53,6 +54,10 @@ describe("harness feedback extension", () => {
   afterEach(() => {
     chmodSync(root, 0o700);
     rmSync(root, { recursive: true, force: true });
+  });
+
+  test("fits Pi's extension API", () => {
+    expectTypeOf<ExtensionAPI>().toExtend<FeedbackRegistration>();
   });
 
   test("registers an active tool that names itself in its guidelines", () => {
@@ -126,6 +131,18 @@ describe("harness feedback extension", () => {
     pi.toolResult("b1");
     await pi.end("read", true, `ENOENT: '${scratch}/a.png'`, "r1");
     await expect(ledgerEvents(ledger)).resolves.toMatchObject([{ cause: "parallel-batch" }]);
+  });
+
+  test("forgets the batch when a reply has no tool calls", async () => {
+    const scratch = "/tmp/claude-1/-home-u-dev-x/0a1b/scratchpad";
+    pi.batch([
+      { id: "b1", name: "bash", args: { command: `mkdir -p ${scratch}` } },
+      { id: "r1", name: "read", args: { path: `${scratch}/a.png` } },
+    ]);
+    pi.batch([]);
+    await pi.end("read", true, `ENOENT: '${scratch}/a.png'`, "r1");
+    const events = await ledgerEvents(ledger);
+    expect(events[0]).not.toHaveProperty("cause");
   });
 
   test("/feedback off hides the tool, stops recording and names the ledger", async () => {

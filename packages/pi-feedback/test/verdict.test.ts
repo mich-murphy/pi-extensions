@@ -129,6 +129,25 @@ describe("isOutsideService", () => {
   ])("treats %s failing with %j as outside: %s", (tool, error, expected) => {
     expect(isOutsideService(record("a", { tool, error, piPath: false }))).toBe(expected);
   });
+
+  test("never treats a report as outside", () => {
+    const report: RecordEvent = {
+      type: "report",
+      id: "00000000-0000-4000-8000-000000000001",
+      at: "2026-11-25T00:00:00.000Z",
+      session: "a",
+      owner: "pi-external-web",
+      fingerprint: "webfetch/tool_error",
+      kind: "tool_error",
+      component: "webfetch",
+      summary: "Fetch failed",
+      expected: "",
+      actual: "Connection refused by example.com",
+      impact: "slowed",
+    };
+
+    expect(isOutsideService(report)).toBe(false);
+  });
 });
 
 describe("isExcluded", () => {

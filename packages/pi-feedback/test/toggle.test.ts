@@ -4,12 +4,23 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import type { FeedbackParams } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 
 const PACKAGES = "/repo/packages";
 const BUILTINS = ["read", "bash"];
+const WITH_TOOL = [...BUILTINS, FEEDBACK_TOOL];
+
+const params: FeedbackParams = {
+  kind: "workaround",
+  component: "pi-claude",
+  summary: "Scratch path changed between turns",
+  expected: "One scratch path per session",
+  actual: "ENOENT on a path from an earlier turn",
+  impact: "slowed",
+};
 
 function exchange(session: SessionManager, text: string): string {
   session.appendMessage({ role: "user", content: text, timestamp: 0 });
@@ -58,6 +69,14 @@ describe("/feedback for the whole session", () => {
     return events.length;
   };
 
+  const expectOff = async (pi: ReturnType<typeof registered>) => {
+    const before = await signals();
+    await pi.end("read", true, "ENOENT");
+    await expect(pi.call(params)).resolves.toMatchObject({ details: { status: "off" } });
+    await expect(signals()).resolves.toBe(before);
+    expect(pi.active()).not.toContain(FEEDBACK_TOOL);
+  };
+
   const expectRecording = async (pi: ReturnType<typeof registered>) => {
     const before = await signals();
     await pi.end("read", true, "ENOENT");
@@ -73,6 +92,41 @@ describe("/feedback for the whole session", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  test("stays off after /reload re-activates the tool", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    exchange(session, "first");
+    await registered(session).command("off");
+
+    const reloaded = registered(session);
+    reloaded.start("reload", WITH_TOOL);
+    await expectOff(reloaded);
+  });
+
+  test("restoring off keeps a restored tool that registers later", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    exchange(session, "first");
+    await registered(session).command("off");
+
+    const reopened = registered(session);
+    reopened.start("resume", [...WITH_TOOL, "late_tool"]);
+    await expectOff(reopened);
+    expect(reopened.pending()).toStrictEqual(["late_tool"]);
+    reopened.registerLate("late_tool");
+    expect(reopened.active()).toContain("late_tool");
+  });
+
+  test("/feedback off keeps a restored tool that registers later", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    exchange(session, "first");
+    const pi = registered(session);
+    pi.start("resume", [...WITH_TOOL, "late_tool"]);
+    await pi.command("off");
+
+    await expectOff(pi);
+    pi.registerLate("late_tool");
+    expect(pi.active()).toContain("late_tool");
+  });
+
   test("/feedback on asks Pi to declare a tool its restored loadout left out", async () => {
     const session = SessionManager.inMemory("/repo", { id: "session-a" });
     exchange(session, "first");
@@ -85,6 +139,18 @@ describe("/feedback for the whole session", () => {
     expect(pi.active()).toContain(FEEDBACK_TOOL);
     pi.registerLate("late_tool");
     expect(pi.active()).toContain("late_tool");
+  });
+
+  test("/feedback on cannot declare a tool that Pi's filters keep unregistered", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    exchange(session, "first");
+    const pi = registered(session, [FEEDBACK_TOOL]);
+    pi.start("startup", BUILTINS);
+    await pi.command("off");
+    await pi.command("on");
+
+    await expectRecording(pi);
+    expect(pi.active()).toStrictEqual(BUILTINS);
   });
 
   test.each([
