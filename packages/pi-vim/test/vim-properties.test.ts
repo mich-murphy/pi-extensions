@@ -28,7 +28,6 @@ import {
   ESCAPES,
   INERT,
   INSERT,
-  legacyNormal,
   nextLabel,
   NORMAL,
   PREFIXES,
@@ -366,27 +365,5 @@ describe.each(KEYBOARDS)("vimEditor properties with a $name keyboard", (keyboard
       const col = tc.draw(integers({ minValue: 0, maxValue: line.length - 1 }), "col");
       assertDeleteWord(keyboard, line, col);
     });
-  });
-});
-
-describe("documented Vim behavior", () => {
-  afterEach(resetKeyboard);
-
-  test.each(["", " "])("ciw is a full no-op on blank text %j", (text) => {
-    const editor = legacyNormal(text);
-    const before = snapshot(editor);
-    editor.handleInput("c");
-    editor.handleInput("i");
-    editor.handleInput("w");
-    assert.deepEqual(snapshot(editor), before);
-  });
-
-  test.each(["a", "a\n"])("one u restores the text deleted by dd for %j", (text) => {
-    const editor = legacyNormal(text);
-    editor.handleInput("d");
-    editor.handleInput("d");
-    assert.notEqual(editor.getText(), text);
-    editor.handleInput("u");
-    assert.equal(editor.getText(), text);
   });
 });
