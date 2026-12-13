@@ -57,7 +57,7 @@
     "@earendil-works/pi-tui": "1.10.0",
     "@effect/vitest": "4.2.1",
     "@hegeldev/hegel": "0.6.5",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@vitest/coverage-v8": "5.1.2",
     "fallow": "3.56.0",
     "fallow-type-aware": "3.56.0",
