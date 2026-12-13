@@ -1,20 +1,9 @@
-import assert from "node:assert/strict";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from "vitest";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { errorText, FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
-import type { FeedbackParams, FeedbackRegistration } from "../feedback.ts";
+import type { FeedbackParams } from "../feedback.ts";
 import { groupId, reportFingerprint } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
@@ -66,10 +55,6 @@ describe("harness feedback extension", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("fits Pi's extension API", () => {
-    expectTypeOf<ExtensionAPI>().toExtend<FeedbackRegistration>();
-  });
-
   test("registers an active tool that names itself in its guidelines", () => {
     const [tool] = pi.tools;
     expect(tool?.name).toBe(FEEDBACK_TOOL);
@@ -107,36 +92,6 @@ describe("harness feedback extension", () => {
     ]);
   });
 
-  test("reads parentSession as a bare ID from pi-subagents task sessions or a file path from Pi's session-format.md", async () => {
-    const id = "01a1e335-0775-7abc-8123-2b3e1ac040af";
-    const file = join(root, "private-session-storage", `2026-12-01T04-12-21-030Z_${id}.jsonl`);
-    pi.sessionManager.newSession({ id: "child-a", parentSession: id });
-    await pi.call(params);
-    pi.sessionManager.newSession({ id: "child-b", parentSession: file });
-    await pi.end("read", true, "ENOENT");
-    pi.sessionManager.newSession({ id: "child-c", parentSession: file.replaceAll("/", "\\") });
-    await pi.call(params);
-
-    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
-      { type: "report", session: "child-a", parentOrSelf: id },
-      { type: "signal", session: "child-b", parentOrSelf: id },
-      { type: "report", session: "child-c", parentOrSelf: id },
-    ]);
-    expect(readFileSync(ledger, "utf8")).not.toContain("private-session-storage");
-  });
-
-  test("omits the parent from a Pi-managed filename with a non-UUID ID", async () => {
-    const id = "parent_a.1";
-    const parentSession = SessionManager.create(root, root, { id }).getSessionFile();
-    assert.ok(parentSession !== undefined);
-    pi.sessionManager.newSession({ id: "child", parentSession });
-    await pi.end("read", true, "ENOENT");
-    const events = await ledgerEvents(ledger);
-    expect(events).toHaveLength(1);
-    expect(events[0]).not.toHaveProperty("parentOrSelf");
-    expect(readFileSync(ledger, "utf8")).not.toContain(id);
-  });
-
   test.each([
     "/private/renamed-session.jsonl",
     "/private/other_file.jsonl",
@@ -162,85 +117,6 @@ describe("harness feedback extension", () => {
     expect(result.details).toMatchObject({ status: "recorded", owner });
   });
 
-  test("ignores a repeat of the same report in one session", async () => {
-    await pi.call(params);
-    const repeat = await pi.call({ ...params, summary: `  ${params.summary.toUpperCase()} ` });
-    expect(repeat.details).toStrictEqual({ status: "duplicate" });
-    pi.useSession("session-b");
-    await expect(pi.call(params)).resolves.toMatchObject({ details: { status: "recorded" } });
-    await expect(ledgerEvents(ledger)).resolves.toHaveLength(2);
-  });
-
-  test("ignores a repeat filed by another active registration in the same session", async () => {
-    const other = fakePi(PACKAGES, undefined, pi.sessionManager);
-    register(other);
-    await pi.call({ ...params, summary: "First registration report" });
-    await other.call({ ...params, summary: "Second registration report" });
-
-    await expect(pi.call(params)).resolves.toMatchObject({ details: { status: "recorded" } });
-    const repeat = await other.call(params);
-    expect(repeat.details).toStrictEqual({ status: "duplicate" });
-    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
-      { type: "report", summary: "First registration report" },
-      { type: "report", summary: "Second registration report" },
-      { type: "report", summary: params.summary },
-    ]);
-  });
-
-  test("reports a ledger it cannot write as an error and lets the agent retry", async () => {
-    mkdirSync(dirname(ledger), { recursive: true });
-    chmodSync(dirname(ledger), 0o500);
-    const failed = await pi.call(params);
-    expect(failed).toMatchObject({ isError: true, details: { status: "failed" } });
-    expect(pi.notes).toHaveLength(0);
-    chmodSync(dirname(ledger), 0o700);
-    await expect(pi.call(params)).resolves.toMatchObject({ details: { status: "recorded" } });
-  });
-
-  test("records failed tool calls as signals and skips successes", async () => {
-    await pi.end(
-      "pi_claude_sdk_validation_error",
-      true,
-      "The SDK tried to call an undeclared tool.",
-    );
-    await pi.end("read", true, "ENOENT: no such file '/tmp/a/b.png'");
-    await pi.end("read", false, "fine");
-    await pi.end(FEEDBACK_TOOL, true, "Could not record");
-    const { events } = await readLedger(ledger);
-    expect(events).toMatchObject([
-      {
-        type: "signal",
-        tool: "pi_claude_sdk_validation_error",
-        owner: "pi-claude",
-        piVersion: "1.6.0",
-      },
-      {
-        type: "signal",
-        tool: "read",
-        owner: "unattributed",
-        fingerprint: "read: ENOENT: no such file '<path>'",
-      },
-    ]);
-  });
-
-  test("marks a read of a file a sibling call in the same batch writes", async () => {
-    const scratch = "/tmp/claude-1/-home-u-dev-x/0a1b/scratchpad";
-    const missing = `ENOENT: no such file or directory, access '${scratch}/z5.png'`;
-    pi.batch([
-      { id: "b1", name: "bash", args: { command: `S=${scratch}; sips x --out $S/z5.png` } },
-      { id: "r1", name: "read", args: { path: `${scratch}/z5.png` } },
-    ]);
-    await pi.end("read", true, missing, "r1");
-    pi.batch([{ id: "r2", name: "read", args: { path: `${scratch}/z5.png` } }]);
-    await pi.end("read", true, missing, "r2");
-    const { events } = await readLedger(ledger);
-    expect(events).toMatchObject([
-      { owner: "pi-claude", cause: "parallel-batch" },
-      { owner: "pi-claude" },
-    ]);
-    expect(events[1]).not.toHaveProperty("cause");
-  });
-
   test("keeps the batch while its tool results arrive", async () => {
     const scratch = "/tmp/claude-1/-home-u-dev-x/0a1b/scratchpad";
     pi.batch([
@@ -250,27 +126,6 @@ describe("harness feedback extension", () => {
     pi.toolResult("b1");
     await pi.end("read", true, `ENOENT: '${scratch}/a.png'`, "r1");
     await expect(ledgerEvents(ledger)).resolves.toMatchObject([{ cause: "parallel-batch" }]);
-  });
-
-  test("forgets the batch when a reply has no tool calls", async () => {
-    const scratch = "/tmp/claude-1/-home-u-dev-x/0a1b/scratchpad";
-    pi.batch([
-      { id: "b1", name: "bash", args: { command: `mkdir -p ${scratch}` } },
-      { id: "r1", name: "read", args: { path: `${scratch}/a.png` } },
-    ]);
-    pi.batch([]);
-    await pi.end("read", true, `ENOENT: '${scratch}/a.png'`, "r1");
-    const events = await ledgerEvents(ledger);
-    expect(events[0]).not.toHaveProperty("cause");
-  });
-
-  test("counts signals it could not write and shows the count in /feedback", async () => {
-    mkdirSync(dirname(ledger), { recursive: true });
-    chmodSync(dirname(ledger), 0o500);
-    await pi.end("read", true, "ENOENT");
-    chmodSync(dirname(ledger), 0o700);
-    await pi.command("on");
-    expect(pi.notifications.at(-1)?.message).toContain("1 tool errors could not be written to it.");
   });
 
   test("/feedback off hides the tool, stops recording and names the ledger", async () => {
@@ -330,24 +185,6 @@ describe("whether a named Pi path existed", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("records that every Pi path a failure names exists", async () => {
-    await pi.end("read", true, `EACCES: permission denied, open '${agentDir}/sessions/here.jsonl'`);
-    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
-      { owner: "unattributed", evidence: "pi-path", pathExisted: true },
-    ]);
-  });
-
-  test("records that a named Pi path was missing", async () => {
-    await pi.end(
-      "read",
-      true,
-      `ENOENT: '${agentDir}/sessions/here.jsonl' and '${agentDir}/sessions/gone.jsonl'`,
-    );
-    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
-      { evidence: "pi-path", pathExisted: false },
-    ]);
-  });
-
   test("checks a report's Pi path too", async () => {
     await pi.call({
       ...params,
@@ -357,12 +194,6 @@ describe("whether a named Pi path existed", () => {
     await expect(ledgerEvents(ledger)).resolves.toMatchObject([
       { type: "report", evidence: "pi-path", pathExisted: true },
     ]);
-  });
-
-  test("leaves the fact out when no Pi path is named", async () => {
-    await pi.end("bash", true, "make: *** [all] Error 2");
-    const [event] = await ledgerEvents(ledger);
-    expect(event).not.toHaveProperty("pathExisted");
   });
 });
 

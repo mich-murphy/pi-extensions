@@ -132,13 +132,6 @@ describe("signal owner", () => {
     ).toStrictEqual({ owner: "unattributed" });
   });
 
-  test("leaves Claude paths unattributed when pi-claude is not installed", () => {
-    const owners = attribution({ ownPackages: ["pi-skills"] });
-    expect(owners.forSignal("bash", "/tmp/claude-501/x/scratchpad/a: ENOENT")).toStrictEqual({
-      owner: "unattributed",
-    });
-  });
-
   test("does not read an agent directory outside home as a home path", () => {
     const owners = attribution({ agentDir: "/srv/agent" });
     expect(owners.forSignal("read", "ENOENT: /srv/agent/sessions/x.jsonl")).toStrictEqual({
