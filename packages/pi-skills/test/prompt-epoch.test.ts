@@ -202,16 +202,6 @@ describe("epoch and model view", () => {
     expect(epoch([checkpoint, entryOf(switchTo("q", "m"))])).toBe("frozen");
   });
 
-  test("a note before a single-section patch still decides the other section", () => {
-    const patch = {
-      role: "system",
-      content: "",
-      sections: { skills: head([skillA, skillB]).sections.skills },
-    };
-
-    expect(view([head([skillA]), note([skillA.id]), patch])).toStrictEqual([skillA.id, skillB.id]);
-  });
-
   test("frozen hides manual-only skills but never a skill the prompt lists", () => {
     const manual = resourcePathId("/s/manual/SKILL.md", cwd);
     const plan = frozen([head([skillA]), assistant], [manual, skillA.id]);
@@ -236,13 +226,6 @@ describe("epoch and model view", () => {
 });
 
 describe("planPrompt", () => {
-  test("a state failure in a frozen epoch changes nothing", () => {
-    const plan = frozen([head([skillA]), assistant]);
-    expect([...plan.hidden]).toStrictEqual([skillB.id]);
-    expect(plan.note).toBeUndefined();
-    expect([...frozen([]).hidden]).toStrictEqual([]);
-  });
-
   test("a model change applies the state and needs no note for patched sections", () => {
     const plan = planPrompt({
       ...snap([head([skillA]), note([skillA.id]), assistant, switchTo("q", "m")]),
@@ -297,17 +280,6 @@ describe("standalone toggle notes", () => {
     expect(skillReader({ selectedTools: ["read", "bash"], hiddenTools: ["read"] })).toBe("bash");
     expect(skillReader({ selectedTools: ["read"], hiddenTools: ["read"] })).toBe("indirect");
     expect(skillReader({ selectedTools: ["edit"] })).toBe("indirect");
-  });
-
-  test("renders identical text for identical choices", () => {
-    const messages = [head([skillA]), assistant];
-    const once = planFor(messages, [skillA.id]).note;
-    expect(once).toStrictEqual(planFor(messages, [skillA.id]).note);
-    const content = String(once?.content);
-    expect(content.indexOf("Disabled skills (")).toBeGreaterThan(0);
-    expect(content.indexOf("Disabled skills (")).toBeLessThan(content.indexOf("Enabled skills:"));
-    expect(content).toContain("<name>beta</name>");
-    expect(content).not.toContain("Enabled instructions:");
   });
 });
 

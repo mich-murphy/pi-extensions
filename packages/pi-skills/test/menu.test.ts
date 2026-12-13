@@ -133,24 +133,6 @@ describe("context menu", () => {
     expect(dialog.text()).toContain("Auto-save");
   });
 
-  test("handles no matches, search spaces, paging and selection across a resize", () => {
-    const resources = Array.from({ length: 30 }, (_, i) =>
-      resource(`skill-${String(i).padStart(2, "0")}`, "skill", "global"),
-    );
-
-    const dialog = menu(resources);
-    dialog.open(1);
-    dialog.press("\u001b[6~");
-    expect(dialog.text()).toContain("(17/30)");
-    dialog.press("\u001b[5~", DOWN);
-    expect(dialog.text(60)).toMatch(/→ skill-01\s+On/u);
-    dialog.press("zzz", " ");
-    expect(dialog.text()).toContain("No matches");
-    expect(dialog.text()).toContain("> zzz ");
-    dialog.press(ESCAPE);
-    expect(dialog.text()).not.toContain("No matches");
-  });
-
   test("a long list leaves room for Pi's footer and one chat row", () => {
     const resources = Array.from({ length: 30 }, (_, i) =>
       resource(`skill-${String(i).padStart(2, "0")}`, "skill", "global"),

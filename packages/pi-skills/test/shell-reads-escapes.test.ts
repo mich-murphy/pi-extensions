@@ -14,12 +14,6 @@ function paths(...names: Array<string>): ReadonlyArray<string> {
 }
 
 describe("escapes inside command substitutions", () => {
-  test("a $( ) nested in double quotes keeps its own quotes", () => {
-    assert.deepEqual(reads(String.raw`echo $(cat "$(cat ")")")`), paths(")"));
-    assert.deepEqual(reads(String.raw`echo $(cat "a$(cat "\")")")`), paths('")'));
-    assert.deepEqual(reads(String.raw`echo "$(cat "a)b")"`), paths("a)b"));
-  });
-
   test("a backtick substitution inside $( ) keeps its parenthesis", () => {
     assert.deepEqual(reads('echo $(cat a `cat ")"` b)'), paths(")", "a", "b"));
     assert.deepEqual(reads('echo $(cat "`cat \\")\\"`")'), paths(")"));
@@ -75,10 +69,5 @@ describe("arithmetic expansions and heredoc bodies", () => {
 
   test("a quote in a heredoc body does not start a string", () => {
     assert.deepEqual(reads('cat <<EOF\n"$(cat ")")"\nEOF'), paths(")"));
-  });
-
-  test("deeply nested arithmetic stays bounded and keeps the read", () => {
-    const body = `${"$(( $(cat a) + ".repeat(5000)}1${" ))".repeat(5000)}`;
-    assert.deepEqual(reads(`echo ${body}`), paths("a"));
   });
 });

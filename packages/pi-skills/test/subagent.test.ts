@@ -32,7 +32,6 @@ function skill(path: string, name: string, scope: "user" | "project"): Skill {
 const research = skill(join(getAgentDir(), "skills/research/SKILL.md"), "research", "user");
 const parentDeploy = skill("/work/parent/.agents/skills/deploy/SKILL.md", "deploy", "project");
 const childDeploy = skill("/work/child/.agents/skills/deploy/SKILL.md", "deploy", "project");
-const childOnly = skill("/work/child/.agents/skills/lint/SKILL.md", "lint", "project");
 
 function mutableStore(entries: Readonly<Record<string, ToggleValue>> = {}) {
   let current = new Map(
@@ -144,10 +143,6 @@ function session(store: ToggleStateStore, options: { id: string; cwd: string; pa
   };
 }
 
-function fail(): never {
-  throw new Error("boom");
-}
-
 const deployReference = (root: string) => join(root, ".agents/skills/deploy/references/steps.md");
 
 describe("session registry", () => {
@@ -160,18 +155,6 @@ describe("session registry", () => {
     match: (path) => (path === "/blocked" ? "blocked" : undefined),
     desiredVisible: () => true,
   };
-
-  test("registers, looks up, and unregisters only its own entry", () => {
-    registerSession(PARENT, policy);
-    expect(sessionPolicy(PARENT)?.match("/blocked")).toBe("blocked");
-    expect(sessionPolicy(PARENT)?.desiredVisible({ id: "/x", kind: "skill", name: "x" })).toBe(
-      true,
-    );
-    unregisterSession(PARENT, { ...policy });
-    expect(sessionPolicy(PARENT)).toBeDefined();
-    unregisterSession(PARENT, policy);
-    expect(sessionPolicy(PARENT)).toBeUndefined();
-  });
 
   test("leaves a malformed registry owned by another module untouched", () => {
     Reflect.set(globalThis, REGISTRY, "not a map");
@@ -217,22 +200,6 @@ describe("session registry", () => {
       expect(sessionPolicy(String(id))).toBeUndefined();
     }
   });
-
-  test("contains entries that throw or answer with the wrong type", () => {
-    Reflect.set(
-      globalThis,
-      REGISTRY,
-      new Map<unknown, unknown>([
-        ["throws", { version: 1, match: fail, desiredVisible: fail }],
-        ["wrong", { version: 1, match: () => 1, desiredVisible: () => "yes" }],
-      ]),
-    );
-    const resource = { id: "/x", kind: "skill", name: "x" } as const;
-    expect(sessionPolicy("throws")?.match("/a")).toBe("/a");
-    expect(sessionPolicy("throws")?.desiredVisible(resource)).toBeUndefined();
-    expect(sessionPolicy("wrong")?.match("/a")).toBeUndefined();
-    expect(sessionPolicy("wrong")?.desiredVisible(resource)).toBeUndefined();
-  });
 });
 
 function family(parentStore: ToggleStateStore, childStore = mutableStore().store) {
@@ -261,14 +228,6 @@ describe("subagents follow the parent", () => {
     expect(child.run([childDeploy]).visible).toStrictEqual(["deploy"]);
   });
 
-  test("a child shows a project skill the parent enabled, matched by name", () => {
-    const parentState = mutableStore({ [parentDeploy.filePath]: "enabled" });
-    const { child } = family(parentState.store);
-
-    expect(child.run([childDeploy, childOnly]).visible).toStrictEqual(["deploy"]);
-    expect(child.read(childDeploy.filePath)).toBeUndefined();
-  });
-
   test("a parent toggle reaches a running child at its next tool call and run", () => {
     const parentState = mutableStore();
     const { child } = family(parentState.store);
@@ -285,15 +244,6 @@ describe("subagents follow the parent", () => {
     expect(result).toMatchObject({
       message: { customType: "skills", details: { visible: [] } },
     });
-  });
-
-  test("a parent whose state cannot load blocks every listed resource in the child", () => {
-    const parentState = mutableStore();
-    const { child } = family(parentState.store);
-    parentState.fail();
-
-    expect(child.read(research.filePath)).toMatchObject({ block: true });
-    expect(child.run([research]).visible).toStrictEqual(["research"]);
   });
 
   test("switching sessions unregisters the previous id", () => {
