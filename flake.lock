@@ -16,10 +16,27 @@
         "type": "github"
       }
     },
+    "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1797024251,
+        "narHash": "sha256-9VCZAHS3oQT7vzDKhjNkBHUmtvBx/83xRaDsR0+qYyc=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "5845f98838c97f955775009bea141c8e442b692c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "nixpkgs": "nixpkgs",
-        "rust-overlay": "rust-overlay"
+        "rust-overlay": "rust-overlay",
+        "skills": "skills"
       }
     },
     "rust-overlay": {
@@ -40,6 +57,25 @@
         "owner": "oxalica",
         "repo": "rust-overlay",
         "rev": "50e7fb59e4cb12a3371e42eebfb392fe9ffc963d",
+        "type": "github"
+      }
+    },
+    "skills": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_2"
+      },
+      "locked": {
+        "lastModified": 1797139648,
+        "narHash": "sha256-tOwGaHo3T1NRKQOsXWs2EaNSwEodeopyXfZ3AWlGRlM=",
+        "owner": "mich-murphy",
+        "repo": "skills",
+        "rev": "80a99886cb511e73741d576b12b6256df31e6c41",
+        "type": "github"
+      },
+      "original": {
+        "owner": "mich-murphy",
+        "repo": "skills",
+        "rev": "80a99886cb511e73741d576b12b6256df31e6c41",
         "type": "github"
       }
     }
