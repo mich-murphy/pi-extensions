@@ -1,6 +1,7 @@
 import { basename, extname } from "node:path";
 
 type CommentKind = "rust" | "hash" | "python" | "yaml" | "json";
+type HashKind = "hash" | "python" | "yaml";
 
 const LICENSE_HEADER = /^\s*(?:\*\s*)*(?:SPDX-License-Identifier:|@license\b|Copyright\b)/mu;
 const BARE_URL = /^https?:\/\/\S+$/u;
@@ -10,16 +11,34 @@ const HAS_REASON = /\s--\s+\S/u;
 const RUST_SAFETY = /^\s*SAFETY:\s+\S/u;
 const SHA_PIN_TAG = /^\s*-?\s*uses:\s+\S+@[0-9a-f]{40}\s+#\s+v?\d+(?:\.\d+)*(?:-[\w.-]+)?\s*$/u;
 const RENOVATE_DIRECTIVE = /^\s*renovate:\s+datasource=\S+/u;
-const SHELLCHECK_DISABLE = /^\s*shellcheck\s+disable=/u;
-const SHELLCHECK_DISABLE_SCOPED = /^\s*shellcheck\s+disable=SC\d+(?:,SC\d+)*\b/u;
 const SHELLCHECK_OTHER = /^\s*shellcheck\s+(?:source|shell|source-path)=\S+\s*$/u;
-const PYTHON_NOQA = /^\s*noqa\b/u;
-const PYTHON_NOQA_SCOPED = /^\s*noqa:\s*[A-Z]+\d+(?:,\s*[A-Z]+\d+)*\b/u;
-const PYTHON_TYPE_IGNORE = /^\s*type:\s*ignore\b/u;
-const PYTHON_TYPE_IGNORE_SCOPED = /^\s*type:\s*ignore\[[\w-]+(?:,\s*[\w-]+)*\]/u;
 const HASH_EXTENSIONS = new Set([".sh", ".toml", ".nix", ".ini"]);
 const YAML_EXTENSIONS = new Set([".yml", ".yaml"]);
 const JSON_EXTENSIONS = new Set([".json", ".jsonc"]);
+
+type SuppressionRule = {
+  readonly kinds: ReadonlySet<HashKind>;
+  readonly detect: RegExp;
+  readonly scoped: RegExp;
+};
+
+const SUPPRESSION_RULES: ReadonlyArray<SuppressionRule> = [
+  {
+    kinds: new Set(["hash", "python", "yaml"]),
+    detect: /^\s*shellcheck\s+disable=/u,
+    scoped: /^\s*shellcheck\s+disable=SC\d+(?:,SC\d+)*\b/u,
+  },
+  {
+    kinds: new Set(["python"]),
+    detect: /^\s*noqa\b/u,
+    scoped: /^\s*noqa:\s*[A-Z]+\d+(?:,\s*[A-Z]+\d+)*\b/u,
+  },
+  {
+    kinds: new Set(["python"]),
+    detect: /^\s*type:\s*ignore\b/u,
+    scoped: /^\s*type:\s*ignore\[[\w-]+(?:,\s*[\w-]+)*\]/u,
+  },
+];
 
 const TODO_MESSAGE =
   "TODO/FIXME/XXX comments without an issue URL are banned. Track the work in an issue and link it with a bare `https://...` URL, or fix it now.";
@@ -75,60 +94,42 @@ function isBareUrlOrLicense(text: string): boolean {
   return BARE_URL.test(stripped) || LICENSE_HEADER.test(text);
 }
 
-function validateSuppressionDirective(
-  text: string,
-  kind: "hash" | "python" | "yaml",
-): string | undefined {
-  if (SHELLCHECK_DISABLE.test(text)) {
-    if (!SHELLCHECK_DISABLE_SCOPED.test(text)) {
-      return UNSCOPED_SUPPRESSION_MESSAGE;
-    }
-    return HAS_REASON.test(text) ? undefined : MISSING_REASON_MESSAGE;
+function matchingSuppressionRule(text: string, kind: HashKind): SuppressionRule | undefined {
+  return SUPPRESSION_RULES.find((rule) => rule.kinds.has(kind) && rule.detect.test(text));
+}
+
+function validateSuppressionDirective(text: string, kind: HashKind): string | undefined {
+  const rule = matchingSuppressionRule(text, kind);
+  if (rule === undefined) {
+    return undefined;
   }
-  if (kind === "python" && PYTHON_NOQA.test(text)) {
-    if (!PYTHON_NOQA_SCOPED.test(text)) {
-      return UNSCOPED_SUPPRESSION_MESSAGE;
-    }
-    return HAS_REASON.test(text) ? undefined : MISSING_REASON_MESSAGE;
+  if (!rule.scoped.test(text)) {
+    return UNSCOPED_SUPPRESSION_MESSAGE;
   }
-  if (kind === "python" && PYTHON_TYPE_IGNORE.test(text)) {
-    if (!PYTHON_TYPE_IGNORE_SCOPED.test(text)) {
-      return UNSCOPED_SUPPRESSION_MESSAGE;
-    }
-    return HAS_REASON.test(text) ? undefined : MISSING_REASON_MESSAGE;
-  }
-  return undefined;
+  return HAS_REASON.test(text) ? undefined : MISSING_REASON_MESSAGE;
+}
+
+function isValidSuppressionDirective(text: string, kind: HashKind): boolean {
+  const rule = matchingSuppressionRule(text, kind);
+  return rule !== undefined && rule.scoped.test(text) && HAS_REASON.test(text);
 }
 
 function isAllowedHashComment(
   text: string,
   line: string,
   lineNumber: number,
-  kind: "hash" | "python" | "yaml",
+  kind: HashKind,
 ): boolean {
   if (lineNumber === 1 && line.startsWith("#!")) {
     return true;
   }
-  if (isBareUrlOrLicense(text)) {
+  if (isBareUrlOrLicense(text) || SHELLCHECK_OTHER.test(text)) {
     return true;
   }
   if (kind === "yaml" && (SHA_PIN_TAG.test(line) || RENOVATE_DIRECTIVE.test(text))) {
     return true;
   }
-  if (SHELLCHECK_OTHER.test(text)) {
-    return true;
-  }
-  if (SHELLCHECK_DISABLE_SCOPED.test(text) && HAS_REASON.test(text)) {
-    return true;
-  }
-  if (
-    kind === "python" &&
-    (PYTHON_NOQA_SCOPED.test(text) || PYTHON_TYPE_IGNORE_SCOPED.test(text)) &&
-    HAS_REASON.test(text)
-  ) {
-    return true;
-  }
-  return false;
+  return isValidSuppressionDirective(text, kind);
 }
 
 function checkHashCommentText(
@@ -136,7 +137,7 @@ function checkHashCommentText(
   lineNumber: number,
   line: string,
   text: string,
-  kind: "hash" | "python" | "yaml",
+  kind: HashKind,
 ): string | undefined {
   const suppressionError = validateSuppressionDirective(text, kind);
   if (suppressionError !== undefined) {
@@ -151,78 +152,106 @@ function checkHashCommentText(
   return `${filePath}:${lineNumber}: ${HASH_COMMENT_MESSAGE}`;
 }
 
-function scanHashCommentIndex(
-  line: string,
-  kind: "hash" | "python" | "yaml",
-  inTripleQuote: string | undefined,
-) {
-  let quote: string | undefined = inTripleQuote;
-  let triple = inTripleQuote !== undefined;
-
-  for (let index = 0; index < line.length; index += 1) {
-    const ch = line[index];
-    if (triple && quote !== undefined) {
-      if (ch === "\\" && quote !== "''") {
-        index += 1;
-        continue;
-      }
-      if (line.startsWith(quote, index)) {
-        index += quote.length - 1;
-        quote = undefined;
-        triple = false;
-      }
+function consumeTripleQuote(line: string, start: number, delimiter: string): number {
+  for (let index = start; index < line.length; index += 1) {
+    if (line[index] === "\\") {
+      index += 1;
       continue;
     }
-
-    if (quote !== undefined) {
-      if (ch === "\\" && quote === '"') {
-        index += 1;
-        continue;
-      }
-      if (ch === "\\" && kind === "python" && quote === "'") {
-        index += 1;
-        continue;
-      }
-      if (ch === quote) {
-        quote = undefined;
-      }
-      continue;
-    }
-
-    if (kind === "python" && (line.startsWith('"""', index) || line.startsWith("'''", index))) {
-      quote = line.slice(index, index + 3);
-      triple = true;
-      index += 2;
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      const previous = index === 0 ? " " : (line[index - 1] ?? " ");
-      const canOpenQuote =
-        kind === "python" || ch === '"' || index === 0 || /[\s:,[\]{=(]/u.test(previous);
-      if (canOpenQuote) {
-        quote = ch;
-      }
-      continue;
-    }
-
-    if (ch === "#") {
-      const previous = index === 0 ? " " : (line[index - 1] ?? " ");
-      const startsComment = kind === "python" || index === 0 || /\s/u.test(previous);
-      if (startsComment) {
-        return { commentIndex: index, nextTripleQuote: undefined };
-      }
+    if (line.startsWith(delimiter, index)) {
+      return index + delimiter.length;
     }
   }
-
-  return { commentIndex: -1, nextTripleQuote: triple ? quote : undefined };
+  return -1;
 }
 
-function checkHashComments(
-  filePath: string,
-  content: string,
-  kind: "hash" | "python" | "yaml",
-): Array<string> {
+function consumeSingleLineQuote(
+  line: string,
+  start: number,
+  quote: string,
+  allowEscape: boolean,
+): number {
+  for (let index = start + 1; index < line.length; index += 1) {
+    if (allowEscape && line[index] === "\\") {
+      index += 1;
+      continue;
+    }
+    if (line[index] === quote) {
+      return index + 1;
+    }
+  }
+  return line.length;
+}
+
+function canOpenQuote(line: string, index: number, ch: string, kind: HashKind): boolean {
+  if (kind === "python" || ch === '"' || index === 0) {
+    return true;
+  }
+  return /[\s:,[\]{=(]/u.test(line[index - 1] ?? "");
+}
+
+function startsHashComment(line: string, index: number, kind: HashKind): boolean {
+  if (kind === "python" || index === 0) {
+    return true;
+  }
+  return /\s/u.test(line[index - 1] ?? " ");
+}
+
+function tripleQuoteAt(line: string, index: number, kind: HashKind): string | undefined {
+  if (kind !== "python") {
+    return undefined;
+  }
+  if (line.startsWith('"""', index)) {
+    return '"""';
+  }
+  return line.startsWith("'''", index) ? "'''" : undefined;
+}
+
+function stepTripleQuote(line: string, index: number, triple: string) {
+  const after = consumeTripleQuote(line, index + 3, triple);
+  return after === -1
+    ? { done: true, commentIndex: -1, nextTripleQuote: triple, nextIndex: line.length }
+    : { done: false, commentIndex: -1, nextTripleQuote: undefined, nextIndex: after };
+}
+
+function stepHashChar(line: string, index: number, kind: HashKind) {
+  const triple = tripleQuoteAt(line, index, kind);
+  if (triple !== undefined) {
+    return stepTripleQuote(line, index, triple);
+  }
+  const ch = line[index] ?? "";
+  if ((ch === '"' || ch === "'") && canOpenQuote(line, index, ch, kind)) {
+    const after = consumeSingleLineQuote(line, index, ch, ch === '"' || kind === "python");
+    return { done: false, commentIndex: -1, nextTripleQuote: undefined, nextIndex: after };
+  }
+  if (ch === "#" && startsHashComment(line, index, kind)) {
+    return { done: true, commentIndex: index, nextTripleQuote: undefined, nextIndex: line.length };
+  }
+  return { done: false, commentIndex: -1, nextTripleQuote: undefined, nextIndex: index + 1 };
+}
+
+function scanHashCommentIndex(line: string, kind: HashKind, inTripleQuote: string | undefined) {
+  let index = 0;
+  if (inTripleQuote !== undefined) {
+    const after = consumeTripleQuote(line, 0, inTripleQuote);
+    if (after === -1) {
+      return { commentIndex: -1, nextTripleQuote: inTripleQuote };
+    }
+    index = after;
+  }
+
+  while (index < line.length) {
+    const step = stepHashChar(line, index, kind);
+    if (step.done) {
+      return { commentIndex: step.commentIndex, nextTripleQuote: step.nextTripleQuote };
+    }
+    index = step.nextIndex;
+  }
+
+  return { commentIndex: -1, nextTripleQuote: undefined };
+}
+
+function checkHashComments(filePath: string, content: string, kind: HashKind): Array<string> {
   const lines = content.split("\n");
   const problems: Array<string> = [];
   let tripleQuote: string | undefined;
@@ -236,8 +265,13 @@ function checkHashComments(
     const scan = scanHashCommentIndex(line, kind, tripleQuote);
     tripleQuote = scan.nextTripleQuote;
     if (scan.commentIndex !== -1) {
-      const text = line.slice(scan.commentIndex + 1);
-      const failure = checkHashCommentText(filePath, lineNumber, line, text, kind);
+      const failure = checkHashCommentText(
+        filePath,
+        lineNumber,
+        line,
+        line.slice(scan.commentIndex + 1),
+        kind,
+      );
       if (failure !== undefined) {
         problems.push(failure);
       }
@@ -252,8 +286,7 @@ function isIdentChar(ch: string | undefined): boolean {
 }
 
 function matchRustRawString(content: string, index: number) {
-  const prev = index > 0 ? content[index - 1] : undefined;
-  if (isIdentChar(prev)) {
+  if (isIdentChar(index > 0 ? content[index - 1] : undefined)) {
     return undefined;
   }
   let cursor = index;
@@ -269,10 +302,7 @@ function matchRustRawString(content: string, index: number) {
     hashes += 1;
     cursor += 1;
   }
-  if (content[cursor] === '"') {
-    return { hashes, bodyStart: cursor + 1 };
-  }
-  return undefined;
+  return content[cursor] === '"' ? { hashes, bodyStart: cursor + 1 } : undefined;
 }
 
 function skipRustRawString(content: string, bodyStart: number, hashes: number) {
@@ -311,8 +341,9 @@ function skipDoubleQuotedString(content: string, start: number) {
 }
 
 function matchRustCharLiteralEnd(content: string, start: number): number | undefined {
-  const slice = content.slice(start, start + 16);
-  const match = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'/u.exec(slice);
+  const match = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'/u.exec(
+    content.slice(start, start + 16),
+  );
   return match === null ? undefined : start + match[0].length;
 }
 
@@ -361,8 +392,7 @@ function checkRustBlockComment(
   body: string,
 ): string | undefined {
   const isOuterDoc = body.startsWith("*") && !body.startsWith("**") && body.length > 0;
-  const isInnerDoc = body.startsWith("!");
-  const isDoc = isOuterDoc || isInnerDoc;
+  const isDoc = isOuterDoc || body.startsWith("!");
   const text = isDoc ? body.slice(1) : body;
   if (hasTodoWithoutLink(text)) {
     return `${filePath}:${lineNumber}: ${TODO_MESSAGE}`;
@@ -373,63 +403,52 @@ function checkRustBlockComment(
   return `${filePath}:${lineNumber}: ${RUST_COMMENT_MESSAGE}`;
 }
 
+function stepRustToken(content: string, cursor: number, lineNumber: number, filePath: string) {
+  const rawString = matchRustRawString(content, cursor);
+  if (rawString !== undefined) {
+    const skipped = skipRustRawString(content, rawString.bodyStart, rawString.hashes);
+    return { nextIndex: skipped.nextIndex, newlines: skipped.newlines, failure: undefined };
+  }
+  if (content[cursor] === '"') {
+    const skipped = skipDoubleQuotedString(content, cursor);
+    return { nextIndex: skipped.nextIndex, newlines: skipped.newlines, failure: undefined };
+  }
+  if (content[cursor] === "'") {
+    const charEnd = matchRustCharLiteralEnd(content, cursor);
+    return { nextIndex: charEnd ?? cursor + 1, newlines: 0, failure: undefined };
+  }
+  if (content.startsWith("//", cursor)) {
+    const lineEnd = content.indexOf("\n", cursor);
+    const end = lineEnd === -1 ? content.length : lineEnd;
+    return {
+      nextIndex: end,
+      newlines: 0,
+      failure: checkRustLineComment(filePath, lineNumber, content.slice(cursor, end)),
+    };
+  }
+  if (content.startsWith("/*", cursor)) {
+    const block = skipRustBlockComment(content, cursor);
+    return {
+      nextIndex: block.nextIndex,
+      newlines: block.newlines,
+      failure: checkRustBlockComment(filePath, lineNumber, block.body),
+    };
+  }
+  return { nextIndex: cursor + 1, newlines: content[cursor] === "\n" ? 1 : 0, failure: undefined };
+}
+
 function checkRustComments(filePath: string, content: string): Array<string> {
   const problems: Array<string> = [];
   let lineNumber = 1;
   let cursor = 0;
 
   while (cursor < content.length) {
-    const ch = content[cursor];
-    if (ch === "\n") {
-      lineNumber += 1;
-      cursor += 1;
-      continue;
+    const step = stepRustToken(content, cursor, lineNumber, filePath);
+    if (step.failure !== undefined) {
+      problems.push(step.failure);
     }
-
-    const rawString = matchRustRawString(content, cursor);
-    if (rawString !== undefined) {
-      const skipped = skipRustRawString(content, rawString.bodyStart, rawString.hashes);
-      lineNumber += skipped.newlines;
-      cursor = skipped.nextIndex;
-      continue;
-    }
-
-    if (ch === '"') {
-      const skipped = skipDoubleQuotedString(content, cursor);
-      lineNumber += skipped.newlines;
-      cursor = skipped.nextIndex;
-      continue;
-    }
-
-    if (ch === "'") {
-      const charEnd = matchRustCharLiteralEnd(content, cursor);
-      cursor = charEnd ?? cursor + 1;
-      continue;
-    }
-
-    if (content.startsWith("//", cursor)) {
-      const lineEnd = content.indexOf("\n", cursor);
-      const end = lineEnd === -1 ? content.length : lineEnd;
-      const failure = checkRustLineComment(filePath, lineNumber, content.slice(cursor, end));
-      if (failure !== undefined) {
-        problems.push(failure);
-      }
-      cursor = end;
-      continue;
-    }
-
-    if (content.startsWith("/*", cursor)) {
-      const block = skipRustBlockComment(content, cursor);
-      const failure = checkRustBlockComment(filePath, lineNumber, block.body);
-      if (failure !== undefined) {
-        problems.push(failure);
-      }
-      lineNumber += block.newlines;
-      cursor = block.nextIndex;
-      continue;
-    }
-
-    cursor += 1;
+    lineNumber += step.newlines;
+    cursor = step.nextIndex;
   }
 
   return problems;
@@ -449,51 +468,44 @@ function checkJsonCommentText(
   return `${filePath}:${lineNumber}: ${JSON_COMMENT_MESSAGE}`;
 }
 
+function stepJsonToken(content: string, cursor: number, lineNumber: number, filePath: string) {
+  if (content[cursor] === '"') {
+    const skipped = skipDoubleQuotedString(content, cursor);
+    return { nextIndex: skipped.nextIndex, newlines: skipped.newlines, failure: undefined };
+  }
+  if (content.startsWith("//", cursor)) {
+    const lineEnd = content.indexOf("\n", cursor);
+    const end = lineEnd === -1 ? content.length : lineEnd;
+    return {
+      nextIndex: end,
+      newlines: 0,
+      failure: checkJsonCommentText(filePath, lineNumber, content.slice(cursor + 2, end)),
+    };
+  }
+  if (content.startsWith("/*", cursor)) {
+    const end = content.indexOf("*/", cursor + 2);
+    const body = content.slice(cursor + 2, end === -1 ? content.length : end);
+    return {
+      nextIndex: end === -1 ? content.length : end + 2,
+      newlines: body.split("\n").length - 1,
+      failure: checkJsonCommentText(filePath, lineNumber, body),
+    };
+  }
+  return { nextIndex: cursor + 1, newlines: content[cursor] === "\n" ? 1 : 0, failure: undefined };
+}
+
 function checkJsonComments(filePath: string, content: string): Array<string> {
   const problems: Array<string> = [];
   let lineNumber = 1;
   let cursor = 0;
 
   while (cursor < content.length) {
-    const ch = content[cursor];
-    if (ch === "\n") {
-      lineNumber += 1;
-      cursor += 1;
-      continue;
+    const step = stepJsonToken(content, cursor, lineNumber, filePath);
+    if (step.failure !== undefined) {
+      problems.push(step.failure);
     }
-
-    if (ch === '"') {
-      const skipped = skipDoubleQuotedString(content, cursor);
-      lineNumber += skipped.newlines;
-      cursor = skipped.nextIndex;
-      continue;
-    }
-
-    if (content.startsWith("//", cursor)) {
-      const lineEnd = content.indexOf("\n", cursor);
-      const end = lineEnd === -1 ? content.length : lineEnd;
-      const failure = checkJsonCommentText(filePath, lineNumber, content.slice(cursor + 2, end));
-      if (failure !== undefined) {
-        problems.push(failure);
-      }
-      cursor = end;
-      continue;
-    }
-
-    if (content.startsWith("/*", cursor)) {
-      const end = content.indexOf("*/", cursor + 2);
-      const bodyEnd = end === -1 ? content.length : end;
-      const body = content.slice(cursor + 2, bodyEnd);
-      const failure = checkJsonCommentText(filePath, lineNumber, body);
-      if (failure !== undefined) {
-        problems.push(failure);
-      }
-      lineNumber += body.split("\n").length - 1;
-      cursor = end === -1 ? content.length : end + 2;
-      continue;
-    }
-
-    cursor += 1;
+    lineNumber += step.newlines;
+    cursor = step.nextIndex;
   }
 
   return problems;
