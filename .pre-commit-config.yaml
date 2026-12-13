@@ -105,7 +105,14 @@ repos:
         name: lint rule and tooling tests
         entry: "npm run test:tooling"
         language: system
-        files: ^(config/oxlint/|test-support/)
+        files: ^(config/oxlint/|scripts/no-comments-files\.ts|test-support/)
+        pass_filenames: false
+        priority: checks
+        stages: [pre-commit]
+      - id: check-conventions
+        name: repo conventions and non-TS comments
+        entry: "npm run check:conventions"
+        language: system
         pass_filenames: false
         priority: checks
         stages: [pre-commit]
