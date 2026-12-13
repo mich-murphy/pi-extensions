@@ -348,6 +348,14 @@ describe("extension lifecycle", () => {
     ]);
   });
 
+  test("source-authored manual-only policy wins over persisted enables in the prompt", async () => {
+    const manual = { ...research, disableModelInvocation: true };
+    const testHarness = harness(storeWith({ [skillPath]: "enabled" }));
+    const systemPromptOptions = { cwd, sections: {}, skills: [manual] };
+    await testHarness.emit("before_agent_start", { systemPrompt: "base", systemPromptOptions });
+    expect(systemPromptOptions.skills).toStrictEqual([]);
+  });
+
   test("contributes trusted project skills and hides them until enabled", async () => {
     const project = projectWithSkill();
 
@@ -378,6 +386,29 @@ describe("extension lifecycle", () => {
     expect(testHarness.notifications).toStrictEqual([
       "pi-skills could not hide disabled skills: another extension may have changed the prompt.",
     ]);
+  });
+
+  test("leaves the prompt unchanged, reports a state failure once, and again after it recovers", async () => {
+    let result: ReturnType<ToggleStateStore["load"]> = failure("load");
+    const testHarness = harness({ load: () => result, set: () => failure("update") });
+
+    const event = {
+      systemPrompt: `base${formatSkillsForPrompt([research])}`,
+      systemPromptOptions: options,
+    };
+
+    await expect(testHarness.emit("before_agent_start", event)).resolves.toBeUndefined();
+    await expect(testHarness.emit("before_agent_start", event)).resolves.toBeUndefined();
+    expect(testHarness.notifications).toHaveLength(1);
+
+    result = Result.succeed(overrides());
+    await testHarness.emit("before_agent_start", event);
+    result = failure("load");
+    await testHarness.emit("before_agent_start", event);
+    expect(testHarness.notifications).toHaveLength(2);
+    expect(testHarness.notifications[1]).toContain(
+      "Until the file is fixed, the prompt is unchanged and all skill and instruction reads are blocked.",
+    );
   });
 
   test("the menu shows one accurate key hint and keeps other list hints", async () => {

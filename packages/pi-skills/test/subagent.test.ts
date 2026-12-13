@@ -246,6 +246,15 @@ describe("subagents follow the parent", () => {
     });
   });
 
+  test("a parent whose state cannot load blocks every listed resource in the child", () => {
+    const parentState = mutableStore();
+    const { child } = family(parentState.store);
+    parentState.fail();
+
+    expect(child.read(research.filePath)).toMatchObject({ block: true });
+    expect(child.run([research]).visible).toStrictEqual(["research"]);
+  });
+
   test("switching sessions unregisters the previous id", () => {
     const { parent } = family(mutableStore().store);
     parent.switchTo("0199aaaa-0000-7000-8000-000000000009");

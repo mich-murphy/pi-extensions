@@ -422,6 +422,49 @@ describe("pi-skills guard", () => {
       expect(guard.call("read", { path: "README.md" }, subagent)).toBeUndefined();
     });
 
+    test("refuses @-prefixed reads under both stripped and literal @ interpretations", () => {
+      const { main } = repository();
+      const literalSkillPath = write(join(main, "@scoped/secret/SKILL.md"));
+      write(join(main, "@scoped/secret/references/steps.md"));
+      write(join(main, "@scoped/README.md"));
+      const literalSkill: Skill = {
+        name: "scoped-secret",
+        description: "Scoped secret skill",
+        filePath: literalSkillPath,
+        baseDir: dirname(literalSkillPath),
+        sourceInfo: {
+          path: literalSkillPath,
+          source: "local",
+          scope: "project",
+          origin: "top-level",
+        },
+        disableModelInvocation: false,
+      };
+      const deploy = deploySkill(main);
+      const guard = guarded(storeWith({}), main);
+      guard.start([deploy, literalSkill], []);
+
+      const absBlocked = guard.call("read", { path: `@${deploy.filePath}` });
+      expect(absBlocked?.block).toBe(true);
+      expect(absBlocked?.reason).toContain('skill "deploy"');
+
+      const relBlocked = guard.call("read", { path: "@.agents/skills/deploy/SKILL.md" });
+      expect(relBlocked?.block).toBe(true);
+      expect(relBlocked?.reason).toContain('skill "deploy"');
+
+      const literalBlocked = guard.call("read", { path: "@scoped/secret/SKILL.md" });
+      expect(literalBlocked?.block).toBe(true);
+      expect(literalBlocked?.reason).toContain('skill "scoped-secret"');
+
+      const nestedLiteralBlocked = guard.call("read", {
+        path: "@scoped/secret/references/steps.md",
+      });
+      expect(nestedLiteralBlocked?.block).toBe(true);
+      expect(nestedLiteralBlocked?.reason).toContain('skill "scoped-secret"');
+
+      expect(guard.call("read", { path: "@scoped/README.md" })).toBeUndefined();
+    });
+
     test("refuses subagent bash commands that print a disabled resource, and nothing else", () => {
       const { main } = repository();
       const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
