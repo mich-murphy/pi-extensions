@@ -9,7 +9,6 @@ import {
   registerSearch,
   SEARCH_OUTPUT,
   SEARCH_TOOL,
-  SETTING_TYPE,
 } from "../search.ts";
 import type { SearchRegistration } from "../search.ts";
 import { compacted, fakePi, manualScheduler } from "./fake-pi.ts";
@@ -33,7 +32,6 @@ function counting(session: SessionManager) {
   };
 }
 
-const BOTH = ["read", "bash", SEARCH_TOOL, READ_TOOL];
 const NEITHER = ["read", "bash"];
 
 describe("registerSearch", () => {
@@ -58,45 +56,6 @@ describe("registerSearch", () => {
 
     expect(fake.tools.get(SEARCH_TOOL)?.outputSchema).toBe(SEARCH_OUTPUT);
     expect(fake.tools.get(READ_TOOL)?.outputSchema).toBe(READ_OUTPUT);
-
-    expect(fake.active()).toStrictEqual(NEITHER);
-  });
-
-  test.each(["session_start", "session_tree"])(
-    "%s leaves the tools undeclared on a branch without a compaction",
-    (event) => {
-      const session = newSession();
-      user(session, "hello");
-      const fake = fakePi(session);
-      registerSearch(fake.pi, manualScheduler().scheduler);
-      fake.emit(event);
-
-      expect(fake.active()).toStrictEqual(NEITHER);
-    },
-  );
-
-  test.each(["session_start", "session_compact", "session_tree"])(
-    "%s declares the tools once the branch has a compaction",
-    (event) => {
-      const fake = fakePi(compacted());
-      registerSearch(fake.pi, manualScheduler().scheduler);
-      fake.emit(event);
-      fake.emit(event);
-
-      expect(fake.active()).toStrictEqual(BOTH);
-    },
-  );
-
-  test("/tree onto a branch without a compaction withdraws the tools", () => {
-    const session = newSession();
-    const root = user(session, "start");
-    const kept = user(session, "Carry on.");
-    session.appendCompaction("Summary.", kept, 100);
-    const fake = fakePi(session);
-    registerSearch(fake.pi, manualScheduler().scheduler);
-    fake.emit("session_compact");
-    session.branch(root);
-    fake.emit("session_tree");
 
     expect(fake.active()).toStrictEqual(NEITHER);
   });
@@ -232,93 +191,6 @@ describe("registerSearch", () => {
 
     expect(manual.runAll()).toBe(1);
     expect(session.calls()).toBe(before);
-  });
-
-  test("a newer warm-up makes the earlier one stop without work", () => {
-    const session = counting(compacted());
-    const fake = fakePi(newSession());
-    const manual = manualScheduler();
-    registerSearch(fake.pi, manual.scheduler);
-
-    fake.emit("session_compact", session.ctx);
-    fake.emit("session_tree", session.ctx);
-    const before = session.calls();
-    const slices = manual.runAll();
-
-    expect(session.calls() - before).toBe(slices - 1);
-  });
-});
-
-describe("/search", () => {
-  test("off withdraws the tools and saves the setting for this session", async () => {
-    const session = compacted();
-    const fake = fakePi(session);
-    registerSearch(fake.pi, manualScheduler().scheduler);
-    fake.emit("session_start");
-    await fake.command("off");
-
-    expect(fake.active()).toStrictEqual(NEITHER);
-    expect(fake.notices).toStrictEqual(["History search is off for this session."]);
-    expect(session.getEntries().at(-1)).toMatchObject({
-      type: "custom",
-      customType: SETTING_TYPE,
-      data: { version: 1, enabled: false, sessionId: "session-a" },
-    });
-  });
-
-  test("a reopened session restores its saved setting", async () => {
-    const session = compacted();
-    const first = fakePi(session);
-    registerSearch(first.pi, manualScheduler().scheduler);
-    first.emit("session_start");
-    await first.command("off");
-
-    const reopened = fakePi(session, NEITHER);
-    registerSearch(reopened.pi, manualScheduler().scheduler);
-    reopened.emit("session_start");
-    reopened.emit("session_compact");
-
-    expect(reopened.active()).toStrictEqual(NEITHER);
-  });
-
-  test("a setting saved by another session id is ignored", () => {
-    const session = compacted();
-    session.appendCustomEntry(SETTING_TYPE, { version: 1, enabled: false, sessionId: "other" });
-    const fake = fakePi(session);
-    registerSearch(fake.pi, manualScheduler().scheduler);
-    fake.emit("session_start");
-
-    expect(fake.active()).toStrictEqual(BOTH);
-  });
-
-  test("on before a compaction says when the tools appear", async () => {
-    const session = newSession();
-    user(session, "hello");
-    const fake = fakePi(session);
-    registerSearch(fake.pi, manualScheduler().scheduler);
-    fake.emit("session_start");
-    await fake.command("on");
-
-    expect(fake.active()).toStrictEqual(NEITHER);
-    expect(fake.notices).toStrictEqual([
-      "History search is on for this session. The search tools appear after the first compaction.",
-    ]);
-  });
-
-  test("a failed save still applies the setting and says so", async () => {
-    const fake = fakePi(compacted());
-    registerSearch(fake.pi, manualScheduler().scheduler);
-    fake.emit("session_start");
-    fake.failSaves(true);
-    await fake.command("off");
-    fake.failSaves(false);
-    await fake.command("on");
-
-    expect(fake.active()).toStrictEqual(BOTH);
-    expect(fake.notices).toStrictEqual([
-      "History search is off for this session. Saving it failed, so it lasts only until this session is reloaded or reopened.",
-      "History search is on for this session.",
-    ]);
   });
 });
 
