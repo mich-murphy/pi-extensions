@@ -74,7 +74,6 @@ CI verifies `@anthropic-ai/claude-agent-sdk` updates offline with the matching C
 ## Dependencies
 
 - Run every Cargo command with `--locked`.
-- `npm run check:conventions` enforces exact npm versions, `*` peer ranges for `@earendil-works/*`, and `pi-<word>` package names.
 - Renovate updates npm lockfiles without installing dependencies. When Renovate or npm changes major version, or the `file:` overrides change, check that an npm update followed by lock file maintenance leaves no installed tree. Both lockfiles must pass the CI provenance check.
 - For a Claude Agent SDK update, follow the [SDK upgrade steps](packages/pi-claude/docs/sdk-upgrade.md).
 
