@@ -34,7 +34,6 @@
     "test-only-export:packages/pi-feedback/fingerprint.ts:normalizeErrorText",
     "test-only-export:packages/pi-feedback/fingerprint.ts:reportFingerprint",
     "test-only-export:packages/pi-feedback/fingerprint.ts:signalFingerprint",
-    "test-only-export:packages/pi-feedback/ledger.ts:FIELD_LIMIT",
     "test-only-export:packages/pi-feedback/ledger.ts:IMPACTS",
     "test-only-export:packages/pi-feedback/ledger.ts:KINDS",
     "test-only-export:packages/pi-feedback/ledger.ts:canRecordSessionId",
