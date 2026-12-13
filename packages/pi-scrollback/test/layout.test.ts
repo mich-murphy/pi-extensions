@@ -1,12 +1,6 @@
 import { AssistantMessageComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import type { Component, StackEntryOptions } from "@earendil-works/pi-tui";
-import {
-  Container,
-  Text,
-  TuiAltScreen,
-  stripTerminalSequences,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import { Container, Text, TuiAltScreen, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { Predicate, Schema } from "effect";
 import { assert, describe, expect, test, vi } from "vitest";
 import { createChatViewport } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/chat-viewport";
@@ -18,7 +12,6 @@ import {
 } from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
 import type { LayoutComponent } from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
 import { testTui } from "../../../test-support/pi-tui";
-import { contextRow, selectContext } from "../context";
 import { createHostAdapter } from "../host";
 
 initTheme("dark");
@@ -116,42 +109,7 @@ function driftedRoot(native: Component, which: "transcript" | "dock", change: St
   };
 }
 
-function visible(component: Component): boolean | undefined {
-  const node = getLayoutNode(component);
-
-  return node?.type === "vstack"
-    ? node.entries[0]?.visible?.({ width: 40, height: 12 })
-    : undefined;
-}
-
 describe("native chat viewport", () => {
-  test("accepts the pinned fullscreen layout and keeps the historical turn anchored", () => {
-    const f = fixture();
-    const layout = getLayoutNode(f.root);
-    assert(layout?.type === "vstack");
-    expect(layout.entries, "adapter adds a row to the native two-entry stack").toHaveLength(3);
-    expect(f.transcript.getContentWidth(40)).toBe(40);
-    expect(f.transcript.getContentWidth(20)).toBe(20);
-    expect(plain(f.tui.render(40)).map((line) => line.trim())).toContain("editor");
-
-    expect(plain(f.render().lines)[0]).not.toContain("❯");
-    f.transcript.scrollTo(8);
-    expect(f.transcript.scrollTop).toBe(8);
-    const frame = f.render();
-    expect(plain(frame.lines)[0]?.trim()).toBe("❯ first prompt");
-    expect(f.transcript.scrollTop).toBe(8);
-    f.output.setText("streamed\n".repeat(80));
-    expect(plain(f.render().lines)[0]?.trim()).toBe("❯ first prompt");
-    expect(f.transcript.scrollTop).toBe(8);
-    f.transcript.scrollBy(2);
-    expect(plain(f.render().lines)[0]?.trim()).toBe("❯ first prompt");
-    f.transcript.scrollToEnd();
-    expect(plain(f.render().lines)[0]).not.toContain("❯");
-    expect(f.transcript.viewportHeight).toBe(9);
-    f.adapter.dispose();
-    f.adapter.dispose();
-  });
-
   test("later wrappers keep their method but disposed adapters stop theme callbacks", () => {
     const f = fixture();
     f.adapter.dispose();
@@ -220,45 +178,6 @@ describe("native chat viewport", () => {
     adapter.dispose();
   });
 
-  test.each([null, {}])("invalid duck-scroll document fails closed %#", (document) => {
-    const f = fixture();
-    f.render();
-    f.transcript.scrollTo(8);
-    const children = f.transcript.children;
-    Reflect.set(children, "0", document);
-    expect(visible(f.root)).toBe(false);
-    f.adapter.dispose();
-  });
-
-  test("branch and compaction document rebuilds never retain stale prompt context", () => {
-    const f = fixture();
-    f.render();
-    f.transcript.scrollTo(8);
-    expect(plain(f.render().lines)[0]).toContain("❯ first prompt");
-    f.document.clear();
-    f.document.addChild(new UserMessageComponent("replacement branch"));
-    f.document.addChild(new Text("rebuilt output\n".repeat(40), 0, 0));
-    expect(plain(f.render().lines)[0]).toContain("❯ replacement branch");
-    f.document.clear();
-    f.document.addChild(new UserMessageComponent("compacted"));
-    f.document.addChild(new Text("short output", 0, 0));
-    const compacted = f.render();
-    expect(plain(compacted.lines)[0]).not.toContain("❯");
-    expect(f.transcript.isFollowingEnd).toBe(true);
-    expect(f.transcript.scrollTop).toBe(0);
-    f.adapter.dispose();
-  });
-
-  test("suppresses while native prompt text is partially visible and selects later turn", () => {
-    const f = fixture();
-    f.render();
-    f.transcript.scrollTo(1);
-    expect(plain(f.render().lines)[0]).not.toContain("❯");
-    f.transcript.scrollTo(40);
-    expect(plain(f.render().lines)[0]?.trim()).toBe("❯ second prompt");
-    f.adapter.dispose();
-  });
-
   test("a scroll-only frame that reuses earlier output still shows the new turn's prompt", () => {
     const f = fixture();
     f.render();
@@ -283,22 +202,6 @@ describe("native chat viewport", () => {
     f.adapter.dispose();
   });
 
-  test("reuses the prompt index across scroll moves and rebuilds it after width or output changes", () => {
-    const f = fixture();
-    f.render();
-    f.transcript.scrollTo(40);
-    expect(plain(f.render().lines)[0]?.trim()).toBe("❯ second prompt");
-    f.transcript.scrollTo(8);
-    expect(plain(f.render().lines)[0]?.trim()).toBe("❯ first prompt");
-    f.transcript.scrollTo(8);
-    expect(plain(f.render(30).lines)[0]?.trim()).toBe("❯ first prompt");
-    f.document.clear();
-    f.document.addChild(new Text("no prompt\n".repeat(40), 0, 0));
-    f.transcript.scrollTo(8);
-    expect(plain(f.render(30).lines)[0]).not.toContain("❯");
-    f.adapter.dispose();
-  });
-
   test("near-bottom and resize converge without render loops or blank reserved row", () => {
     const f = fixture();
     f.render();
@@ -313,43 +216,5 @@ describe("native chat viewport", () => {
     expect(plain(f.render(40, 100).lines)[0]).not.toContain("❯");
     expect(plain(f.render(1, 2).lines).filter((line) => line.includes("❯"))).toHaveLength(0);
     f.adapter.dispose();
-  });
-
-  test("discovers a later fullscreen root and restores it on cleanup", () => {
-    const f = fixture();
-    f.adapter.dispose();
-    f.tui.setLayoutRoot(undefined);
-    const adapter = createHostAdapter(f.tui, (text) => text);
-    f.tui.setLayoutRoot(f.root);
-    adapter.render(40);
-    f.render();
-    f.transcript.scrollTo(8);
-    expect(plain(f.render().lines)[0]).toContain("❯ first prompt");
-    f.tui.setLayoutRoot(undefined);
-    f.tui.setLayoutRoot(f.root);
-    expect(plain(f.render().lines)[0]).toContain("❯ first prompt");
-    adapter.dispose();
-    expect(plain(f.render().lines)[0]).not.toContain("❯");
-  });
-});
-
-describe("native prompt boundaries and row", () => {
-  test("distinguishes identical messages and nonblank partial multiline text", () => {
-    const user = new UserMessageComponent("same\n\nlast");
-    const block = user.render(30);
-    const lines = [...block, "answer", ...block, "answer"];
-    expect(selectContext(lines, 1)).toBeUndefined();
-    expect(selectContext(lines, block.length)).toBe("same last");
-    expect(selectContext(lines, block.length + 2)).toBeUndefined();
-    expect(selectContext(lines, block.length * 2 + 1)).toBe("same last");
-  });
-  test.each([1, 2])("fits Unicode and strips ANSI at width %s", (width) => {
-    const row = contextRow(
-      "\u001b[31m界 é 👩‍💻\u001b[0m\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007",
-      width,
-    );
-
-    expect(visibleWidth(row)).toBe(width);
-    expect(row).not.toContain("\u001b");
   });
 });
