@@ -2,17 +2,17 @@ import type { ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-age
 import { Value } from "typebox/value";
 import { describe, expect, expectTypeOf, test } from "vitest";
 import piSearch from "../index.ts";
-import {
-  HISTORY_NAMESPACE,
-  READ_OUTPUT,
-  READ_TOOL,
-  registerSearch,
-  SEARCH_OUTPUT,
-  SEARCH_TOOL,
-} from "../search.ts";
+import { registerSearch } from "../search.ts";
 import type { SearchRegistration } from "../search.ts";
-import { compacted, fakePi, manualScheduler } from "./fake-pi.ts";
+import { compacted, fakePi, manualScheduler, READ_OUTPUT, SEARCH_OUTPUT } from "./fake-pi.ts";
 import { assistant, idAt, newSession, toolResult, user } from "./session.ts";
+
+const SEARCH_TOOL = "search_history";
+const READ_TOOL = "read_history";
+const HISTORY_NAMESPACE = {
+  name: "history",
+  description: "Search and read entries from the current session's branch history.",
+} as const;
 
 function counting(session: SessionManager) {
   let calls = 0;
@@ -54,8 +54,8 @@ describe("registerSearch", () => {
       expect(tool).not.toHaveProperty("promptGuidelines");
     }
 
-    expect(fake.tools.get(SEARCH_TOOL)?.outputSchema).toBe(SEARCH_OUTPUT);
-    expect(fake.tools.get(READ_TOOL)?.outputSchema).toBe(READ_OUTPUT);
+    expect(fake.tools.get(SEARCH_TOOL)?.outputSchema).toStrictEqual(SEARCH_OUTPUT);
+    expect(fake.tools.get(READ_TOOL)?.outputSchema).toStrictEqual(READ_OUTPUT);
 
     expect(fake.active()).toStrictEqual(NEITHER);
   });

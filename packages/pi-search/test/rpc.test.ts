@@ -6,13 +6,14 @@ import { RpcClient } from "@earendil-works/pi-coding-agent";
 import { Option, Schema } from "effect";
 import { Value } from "typebox/value";
 import { describe, expect, test } from "vitest";
-import {
-  HISTORY_NAMESPACE,
-  READ_OUTPUT,
-  READ_TOOL,
-  SEARCH_OUTPUT,
-  SEARCH_TOOL,
-} from "../search.ts";
+import { READ_OUTPUT, SEARCH_OUTPUT } from "./fake-pi.ts";
+
+const SEARCH_TOOL = "search_history";
+const READ_TOOL = "read_history";
+const HISTORY_NAMESPACE = {
+  name: "history",
+  description: "Search and read entries from the current session's branch history.",
+} as const;
 
 const REPOSITORY = fileURLToPath(new URL("../../..", import.meta.url));
 const PI_PACKAGE = join(REPOSITORY, "node_modules/@earendil-works/pi-coding-agent");

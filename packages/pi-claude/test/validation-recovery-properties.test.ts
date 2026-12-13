@@ -11,16 +11,32 @@ import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import {
   VALIDATION_ERROR_TOOL,
-  VALIDATION_REASONS,
+  blockValidationRecovery,
   decodeValidationInput,
   normalizeValidationResult,
-  validationRecoveryReason,
 } from "../validation-recovery";
+import type { ValidationInput } from "../validation-recovery";
 import type { MessageFixture } from "./fixtures";
 import { transcriptFixture } from "./fixtures";
 
 const settings = propertySettings(200);
 const MAX_REASON_LENGTH = 400;
+
+const VALIDATION_REASONS = [
+  "invalid_tool_input",
+  "unexpected_sdk_tool",
+  "uncaptured_tool_batch",
+  "sdk_input_rejected",
+  "printed_tool_call",
+] as const;
+
+function recoveryReason(input: ValidationInput | undefined): string {
+  const result = blockValidationRecovery(VALIDATION_ERROR_TOOL, input);
+  assert.equal(result?.block, true);
+  assert.ok(typeof result?.reason === "string");
+
+  return result.reason;
+}
 
 function drawMarker(tc: TestCase): string {
   return `ZQ${tc.draw(integers({ minValue: 1e9, maxValue: 9e15 }))}QZ`;
@@ -50,14 +66,14 @@ function assertTotalBoundedValueFree(tc: TestCase): void {
   const marker = drawMarker(tc);
 
   for (const error of VALIDATION_REASONS) {
-    const reason = validationRecoveryReason(
+    const reason = recoveryReason(
       Option.getOrUndefined(decodeValidationInput({ error, message: marker, [marker]: marker })),
     );
 
     assert.ok(!reason.includes(marker), reason);
   }
 
-  const reason = validationRecoveryReason(
+  const reason = recoveryReason(
     Option.getOrUndefined(decodeValidationInput(drawInput(tc, marker))),
   );
 
@@ -71,19 +87,19 @@ function assertReasonsDistinct(tc: TestCase): void {
   const noise = tc.draw(sampledFrom([{}, { extra: marker }, { nested: { error: marker } }]));
 
   const messages = new Map(
-    VALIDATION_REASONS.map((error) => [error, validationRecoveryReason({ ...noise, error })]),
+    VALIDATION_REASONS.map((error) => [error, recoveryReason({ ...noise, error })]),
   );
 
-  const fallback = validationRecoveryReason(
+  const fallback = recoveryReason(
     Option.getOrUndefined(decodeValidationInput({ ...noise, error: marker })),
   );
 
   const shared = messages.get("invalid_tool_input");
   assert.equal(shared, fallback);
-  assert.equal(shared, validationRecoveryReason(undefined));
+  assert.equal(shared, recoveryReason(undefined));
 
-  const others = VALIDATION_REASONS.filter((reason) => reason !== "invalid_tool_input").map(
-    (reason) => messages.get(reason),
+  const others = VALIDATION_REASONS.flatMap((reason) =>
+    reason === "invalid_tool_input" ? [] : [messages.get(reason)],
   );
 
   assert.equal(new Set(others).size, others.length);
@@ -196,7 +212,7 @@ function checkCorrelation(tc: TestCase, hit: Hit<CorrelationRow>) {
   const error = tc.draw(sampledFrom(VALIDATION_REASONS), "canonical reason");
   const stamp = tc.draw(integers({ minValue: 0, maxValue: 50_000 }), "execution metadata");
   const id = drawMarker(tc);
-  const reason = validationRecoveryReason({ error });
+  const reason = recoveryReason({ error });
   const original = tc.draw(
     sampledFrom([reason, `Tool ${VALIDATION_ERROR_TOOL} not found`]),
     "Pi rejection text",

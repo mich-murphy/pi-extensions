@@ -7,14 +7,14 @@ import type { OnOffCommand } from "../shared/on-off-command.ts";
 import { readHistoryOutput, searchHistoryOutput, warmIndex } from "./history.ts";
 import type { ReadData, SearchData } from "./history.ts";
 
-export const SEARCH_TOOL = "search_history";
-export const READ_TOOL = "read_history";
-export const HISTORY_NAMESPACE = {
+const SEARCH_TOOL = "search_history";
+const READ_TOOL = "read_history";
+const HISTORY_NAMESPACE = {
   name: "history",
   description: "Search and read entries from the current session's branch history.",
 } as const;
 const TOOL_NAMES: ReadonlyArray<string> = [SEARCH_TOOL, READ_TOOL];
-export const SETTING_TYPE = "pi-search-toggle";
+const SETTING_TYPE = "pi-search-toggle";
 const WARM_SLICE_MS = 8;
 const UNSAVED_NOTE =
   " Saving it failed, so it lasts only until this session is reloaded or reopened.";
@@ -41,7 +41,7 @@ const HISTORY_SOURCE = Type.Union([
   Type.Literal("summary"),
 ]);
 
-export const SEARCH_OUTPUT = Type.Object({
+const SEARCH_OUTPUT = Type.Object({
   total: Type.Number(),
   hits: Type.Array(
     Type.Object({
@@ -58,7 +58,7 @@ export const SEARCH_OUTPUT = Type.Object({
   error: Type.Optional(Type.String()),
 });
 
-export const READ_OUTPUT = Type.Object({
+const READ_OUTPUT = Type.Object({
   found: Type.Boolean(),
   parts: Type.Array(
     Type.Object({

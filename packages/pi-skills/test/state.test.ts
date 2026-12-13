@@ -17,12 +17,7 @@ import { afterEach, assert, describe, expect, test } from "vitest";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
 import type { ToggleOverrides } from "../resources";
-import {
-  ToggleStateFile,
-  ToggleStateInvalidJson,
-  ToggleStateMalformed,
-  ToggleStateTooNew,
-} from "../state";
+import { ToggleStateFile, ToggleStateMalformed } from "../state";
 import type { ToggleStateError, ToggleStateResult } from "../state";
 
 const FILE_NAME_MAX_BYTES = 255;
@@ -114,25 +109,21 @@ describe("toggleStateFile", () => {
     });
   });
 
-  test.each<
-    readonly [
-      string,
-      StateDocument,
-      typeof ToggleStateInvalidJson | typeof ToggleStateTooNew | typeof ToggleStateMalformed,
-    ]
-  >([
-    ["array overrides", { version: 7, repositories: {}, files: [] }, ToggleStateMalformed],
-    ["invalid JSON", "{", ToggleStateInvalidJson],
-    ["a newer version", { version: 8, repositories: {}, files: {} }, ToggleStateTooNew],
-  ])("returns %s as a typed failure without replacing the file", (_name, malformed, errorClass) => {
+  test.each<readonly [string, StateDocument, ToggleStateError["_tag"]]>([
+    ["array overrides", { version: 7, repositories: {}, files: [] }, "ToggleStateMalformed"],
+    ["invalid JSON", "{", "ToggleStateInvalidJson"],
+    ["a newer version", { version: 8, repositories: {}, files: {} }, "ToggleStateTooNew"],
+  ])("returns %s as a typed failure without replacing the file", (_name, malformed, tag) => {
     const context = testContext();
     context.writeState(malformed);
     const before = readFileSync(context.statePath, "utf8");
 
-    expect(failureOf(context.store.load())).toBeInstanceOf(errorClass);
-    expect(failureOf(context.store.set(context.resourceFile("skill"), "disabled"))).toBeInstanceOf(
-      errorClass,
-    );
+    const loadFailure = failureOf(context.store.load());
+    expect(loadFailure).toBeInstanceOf(Error);
+    expect(loadFailure).toMatchObject({ _tag: tag, name: tag });
+    const updateFailure = failureOf(context.store.set(context.resourceFile("skill"), "disabled"));
+    expect(updateFailure).toBeInstanceOf(Error);
+    expect(updateFailure).toMatchObject({ _tag: tag, name: tag });
     expect(readFileSync(context.statePath, "utf8")).toBe(before);
   });
 

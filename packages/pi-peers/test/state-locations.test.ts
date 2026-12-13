@@ -4,9 +4,9 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { loadConfiguration } from "../adapter/config.js";
 import { stateLocations } from "../adapter/locations.js";
-import { isWakeNotice, NOTICE_TYPE } from "../adapter/session.js";
 import { setupPaths } from "../onboarding/backend.js";
 import { doctor } from "../onboarding/doctor.js";
+import { inboxFixture, wireDelivery } from "./inbox-session-fixture.js";
 
 const config = {
   machineId: "alpha",
@@ -97,10 +97,31 @@ describe("saved-state set selection", () => {
 
 describe("wake notice type", () => {
   test("recognises the new and the legacy message type", () => {
-    expect(NOTICE_TYPE).toBe("peers-wake");
-    expect(isWakeNotice("peers-wake")).toBe(true);
-    expect(isWakeNotice("session-communication-wake")).toBe(true);
-    expect(isWakeNotice("other")).toBe(false);
-    expect(isWakeNotice(undefined)).toBe(false);
+    const fx = inboxFixture();
+
+    try {
+      fx.register();
+      fx.deliver(wireDelivery(1));
+      fx.session.pumpIdle();
+      const first = fx.notices[0];
+      expect(first?.customType).toBe("peers-wake");
+      fx.session.observed({ role: "custom", customType: "other", details: first?.details });
+      fx.session.observed({ role: "custom", details: first?.details });
+      expect(fx.session.status().notice).toBe("submitted_unobserved");
+      fx.session.observed({ role: "custom", customType: "peers-wake", details: first?.details });
+      expect(fx.session.status().notice).toBe("none");
+      fx.deliver(wireDelivery(2));
+      fx.session.pumpIdle();
+      const second = fx.notices[1];
+      expect(second?.customType).toBe("peers-wake");
+      fx.session.observed({
+        role: "custom",
+        customType: "session-communication-wake",
+        details: second?.details,
+      });
+      expect(fx.session.status().notice).toBe("none");
+    } finally {
+      fx.session.close();
+    }
   });
 });

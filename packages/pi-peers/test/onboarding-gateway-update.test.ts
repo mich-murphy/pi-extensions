@@ -15,9 +15,16 @@ import type { GatewayCatalog } from "../onboarding/catalog.js";
 import { GATEWAY_REMOTE_SETUP_CAPABILITIES } from "../onboarding/catalog.js";
 import { gatewayVersion, requestManagedRestart } from "../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
-import { prepareSetup, setupCommand } from "../onboarding/setup.js";
+import { prepareSetup } from "../onboarding/setup.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
-import { builtGateway, dialog, nativeFixture, nativeUntil, noPins } from "./onboarding-fixtures.js";
+import {
+  builtGateway,
+  dialog,
+  nativeFixture,
+  nativeUntil,
+  noPins,
+  setupCommand,
+} from "./onboarding-fixtures.js";
 
 async function oldGateway(root: string, real: string) {
   const executable = join(root, "pi-gateway-old");

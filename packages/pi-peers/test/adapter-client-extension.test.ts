@@ -15,7 +15,7 @@ import {
 import { afterEach, describe, expect, test } from "vitest";
 import { sessionHandle } from "../adapter/handles.js";
 import { createAdapterRuntime } from "../adapter/runtime.js";
-import { AdapterSession, NOTICE_TYPE } from "../adapter/session.js";
+import { AdapterSession } from "../adapter/session.js";
 import { registerTools } from "../adapter/tools.js";
 import type { ToolArguments, ToolValue } from "../adapter/tools.js";
 import type { Reply, Request } from "../adapter/transport.js";
@@ -223,7 +223,7 @@ async function offlinePeersSession(tools: Array<string>) {
   const notices = () =>
     manager
       .getEntries()
-      .filter((entry) => entry.type === "custom_message" && entry.customType === NOTICE_TYPE);
+      .filter((entry) => entry.type === "custom_message" && entry.customType === "peers-wake");
 
   return { session, faux, deliver, notices, errors };
 }

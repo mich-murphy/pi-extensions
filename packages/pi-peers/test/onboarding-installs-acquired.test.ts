@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { acquireGateway } from "../onboarding/acquire.js";
 import type { AcquisitionPlan, AcquisitionSeams } from "../onboarding/acquire.js";
 import { gatewayTarget } from "../onboarding/catalog.js";
-import { INSTALL_GRACE_MS, pruneSupersededInstalls } from "../onboarding/installs.js";
+import { pruneSupersededInstalls } from "../onboarding/installs.js";
 import { fixture } from "./onboarding-artifact-fixture.js";
 
 const fs = {
@@ -45,6 +45,8 @@ const VERSION = JSON.stringify({
 function installName(kind: "install" | "repair-install", index: number): string {
   return `${kind}-${index.toString(16).padStart(24, "0")}`;
 }
+
+const INSTALL_GRACE_MS = 60 * 60 * 1000;
 
 function afterGrace(): number {
   return Date.now() + 2 * INSTALL_GRACE_MS;

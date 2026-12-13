@@ -8,9 +8,12 @@ import { reachRun } from "../../../test-support/hegel-reach";
 import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
-import { LEGACY_RETRY_TYPE, MAX_WAIT_MS, RETRY_TYPE, registerRetry } from "../retry";
+import { registerRetry } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
 
+const RETRY_TYPE = "retry";
+const LEGACY_RETRY_TYPE = "auto-resume";
+const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
 const MINUTE = 60_000;
 const CONNECTION_ERROR = "Connection error.";
 const reasons = ["usage", "transient"] as const;

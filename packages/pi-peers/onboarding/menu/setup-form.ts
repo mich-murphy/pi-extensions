@@ -103,7 +103,7 @@ function localGate(
   }
 }
 
-export function applyState(draft: SetupDraft, blocked?: string): Gate<SetupChoice> {
+function applyState(draft: SetupDraft, blocked?: string): Gate<SetupChoice> {
   if (blocked !== undefined) {
     return { kind: "blocked", reason: blocked };
   }
@@ -278,7 +278,7 @@ function sameChoices(left: LocalChoices, right: LocalChoices): boolean {
   );
 }
 
-export function editState(
+function editState(
   saved: LocalChoices,
   edited: LocalChoices,
   rebuild: ((choices: LocalChoices) => LocalPlan) | undefined,

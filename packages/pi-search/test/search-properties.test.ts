@@ -7,9 +7,13 @@ import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
-import { READ_TOOL, registerSearch, SEARCH_TOOL, SETTING_TYPE } from "../search.ts";
+import { registerSearch } from "../search.ts";
 import { fakePi, manualScheduler } from "./fake-pi.ts";
 import { newSession, user } from "./session.ts";
+
+const SEARCH_TOOL = "search_history";
+const READ_TOOL = "read_history";
+const SETTING_TYPE = "pi-search-toggle";
 
 const BASE = ["read", "bash"];
 const STEPS = 16;

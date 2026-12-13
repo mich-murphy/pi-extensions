@@ -19,8 +19,7 @@ import { defaultChoices } from "../onboarding/plan.js";
 import { sharedFolder } from "../onboarding/refusal.js";
 import type { RemoteIntent } from "../onboarding/remote.js";
 import { NO_CHANGES } from "../onboarding/route.js";
-import { setupCommand } from "../onboarding/setup.js";
-import { dialog, noPins } from "./onboarding-fixtures.js";
+import { dialog, noPins, setupCommand } from "./onboarding-fixtures.js";
 
 const ready = (overrides: Partial<RemoteDraft> = {}): RemoteDraft => ({
   ...remoteDraft(),

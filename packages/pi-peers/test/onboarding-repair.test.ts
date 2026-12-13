@@ -29,9 +29,15 @@ import {
 import { digest } from "../onboarding/files.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { decodeManaged, parseJson } from "../onboarding/schema.js";
-import { setupCommand } from "../onboarding/setup.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
-import { builtGateway, dialog, nativeFixture, nativeUntil, noPins } from "./onboarding-fixtures.js";
+import {
+  builtGateway,
+  dialog,
+  nativeFixture,
+  nativeUntil,
+  noPins,
+  setupCommand,
+} from "./onboarding-fixtures.js";
 
 type Damage = "missing" | "script" | "fifo" | "symlink" | "oversized";
 

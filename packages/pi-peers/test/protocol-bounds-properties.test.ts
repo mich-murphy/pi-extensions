@@ -4,22 +4,10 @@ import { booleans, integers } from "@hegeldev/hegel/generators";
 import type { Schema } from "effect";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import {
-  decodeJson,
-  MAX_ARRAY_ITEMS,
-  MAX_BODY_BYTES,
-  MAX_NESTING_DEPTH,
-  ProtocolError,
-} from "../protocol/json.js";
+import { decodeJson, MAX_BODY_BYTES, ProtocolError } from "../protocol/json.js";
 import { MAX_AUTHORED_BYTES } from "../protocol/schema.js";
 import type { BoundaryRole } from "../protocol/wire.js";
-import {
-  decodeFrame,
-  encodeFrame,
-  frameBodyLength,
-  MAX_DESCRIPTOR_BYTES,
-  validateFrame,
-} from "../protocol/wire.js";
+import { decodeFrame, encodeFrame, frameBodyLength, validateFrame } from "../protocol/wire.js";
 
 const settings = propertySettings(200);
 const rid = "1".repeat(32);
@@ -181,11 +169,7 @@ describe("Hegel size-bound edges", () => {
   test("descriptor accepted iff <= MAX_DESCRIPTOR_BYTES JSON bytes", () => {
     property("descriptor", (tc) => {
       const offset = tc.draw(edge, "offset");
-      assertFrameEdge(
-        upsertWithDescriptorBytes(MAX_DESCRIPTOR_BYTES + offset),
-        "gateway-forward",
-        offset <= 0,
-      );
+      assertFrameEdge(upsertWithDescriptorBytes(512 + offset), "gateway-forward", offset <= 0);
     });
   });
 
@@ -193,7 +177,7 @@ describe("Hegel size-bound edges", () => {
     property("array", (tc) => {
       const offset = tc.draw(edge, "offset");
       assert.equal(
-        accepts(() => decodeJson(arrayObject(MAX_ARRAY_ITEMS + offset))),
+        accepts(() => decodeJson(arrayObject(64 + offset))),
         offset <= 0,
       );
     });
@@ -203,7 +187,7 @@ describe("Hegel size-bound edges", () => {
     property("depth", (tc) => {
       const offset = tc.draw(edge, "offset");
       assert.equal(
-        accepts(() => decodeJson(nestedObject(MAX_NESTING_DEPTH + offset))),
+        accepts(() => decodeJson(nestedObject(16 + offset))),
         offset <= 0,
       );
     });

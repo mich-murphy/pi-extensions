@@ -5,9 +5,9 @@ import { parseCacheDiagnosticsMode } from "../cache-diagnostics";
 import { resolveClaudeExecutable } from "../sdk/claude-executable";
 import { extraUsageAllowed, subscriptionEnvironment } from "../sdk/subscription-environment";
 import {
+  blockValidationRecovery,
   normalizeValidationResult,
   VALIDATION_ERROR_TOOL,
-  validationRecoveryReason,
 } from "../validation-recovery";
 
 function label(source: Record<string, string>): string | undefined {
@@ -73,11 +73,14 @@ function assistant(provider: string): AssistantMessage {
   };
 }
 
+const printedReason =
+  blockValidationRecovery(VALIDATION_ERROR_TOOL, { error: "printed_tool_call" })?.reason ?? "";
+
 const rejection: ToolResultMessage = {
   role: "toolResult",
   toolCallId: "call-1",
   toolName: VALIDATION_ERROR_TOOL,
-  content: [{ type: "text", text: validationRecoveryReason({ error: "printed_tool_call" }) }],
+  content: [{ type: "text", text: printedReason }],
   isError: true,
   timestamp: 0,
 };

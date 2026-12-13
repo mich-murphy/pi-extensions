@@ -46,7 +46,7 @@ export class ToggleStateUnavailable extends Error {
   }
 }
 
-export class ToggleStateInvalidJson extends Error {
+class ToggleStateInvalidJson extends Error {
   readonly _tag = "ToggleStateInvalidJson" as const;
 
   constructor(
@@ -60,7 +60,7 @@ export class ToggleStateInvalidJson extends Error {
   }
 }
 
-export class ToggleStateTooNew extends Error {
+class ToggleStateTooNew extends Error {
   readonly _tag = "ToggleStateTooNew" as const;
 
   constructor(
@@ -92,8 +92,16 @@ export class ToggleStateMalformed extends Error {
 
 export type ToggleStateError =
   | ToggleStateUnavailable
-  | ToggleStateInvalidJson
-  | ToggleStateTooNew
+  | (Error & {
+      readonly _tag: "ToggleStateInvalidJson";
+      readonly path: string;
+      readonly cause: unknown;
+    })
+  | (Error & {
+      readonly _tag: "ToggleStateTooNew";
+      readonly path: string;
+      readonly version: number;
+    })
   | ToggleStateMalformed;
 
 export type ToggleStateResult = Result.Result<ToggleOverrides, ToggleStateError>;

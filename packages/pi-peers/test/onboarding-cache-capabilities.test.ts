@@ -22,13 +22,13 @@ import type { LocalPlan } from "../onboarding/plan.js";
 import { linkedPlan } from "../onboarding/remote.js";
 import { repairRoute } from "../onboarding/repair.js";
 import { decodeCached, decodeManaged, parseJson } from "../onboarding/schema.js";
-import { setupCommand } from "../onboarding/setup.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
 import {
   dialog,
   nativeFixture,
   nativeUntil,
   noPins,
+  setupCommand,
   tailscaleGateway,
 } from "./onboarding-fixtures.js";
 

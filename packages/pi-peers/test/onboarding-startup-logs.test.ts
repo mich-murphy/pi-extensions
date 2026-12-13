@@ -11,12 +11,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import {
-  pruneStartupLogs,
-  STARTUP_LOG_MAX_AGE_MS,
-  STARTUP_LOGS_KEPT,
-} from "../onboarding/managed.js";
+import { pruneStartupLogs } from "../onboarding/managed.js";
 
+const STARTUP_LOGS_KEPT = 20;
+const STARTUP_LOG_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 10, 29, 12);
 const MINUTE = 60_000;
 

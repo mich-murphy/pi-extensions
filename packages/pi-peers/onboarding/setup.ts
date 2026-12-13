@@ -17,15 +17,10 @@ import {
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
   pinnedGatewayVersion,
 } from "./catalog.js";
-import { requireAttendedUI } from "./dialog.js";
 import { requestManagedRestart } from "./managed.js";
 import { report, withTechnical } from "./menu/forms.js";
 import type { Progress } from "./menu/forms.js";
-import { outcomeLevel, outcomeText } from "./menu/progress.js";
 import type { Outcome, Step } from "./menu/progress.js";
-import { peersMenu } from "./menu/root.js";
-import { runMenu } from "./menu/run.js";
-import type { MenuContext } from "./menu/run.js";
 import { setupForm } from "./menu/setup-form.js";
 import type { SetupChoice, SetupDraft, SetupFormOptions } from "./menu/setup-form.js";
 import {
@@ -450,48 +445,6 @@ export async function prepareSetup(
   } catch (error) {
     return unreadableRoute(error instanceof Error ? error : undefined);
   }
-}
-
-async function unavailable(): Promise<Outcome> {
-  return failed("Not available here", "open the full menu", "Run /peers.");
-}
-
-export async function setupCommand(
-  agentDir: string,
-  ctx: MenuContext,
-  activate: ActivatePlan,
-  supplied?: Supplied,
-  reconnect?: Reconnect,
-  options: SetupOptions = {},
-): Promise<void> {
-  requireAttendedUI(ctx);
-  const route = await prepareSetup(agentDir, activate, supplied, reconnect, options);
-
-  const model = peersMenu(
-    {
-      state: () => ({
-        status: { value: "", lines: ["Run /peers status for details."] },
-        doctor: ["Run /peers doctor for details."],
-        setup: route,
-        resettable: false,
-        busy: false,
-      }),
-      reset: unavailable,
-      reconnect: unavailable,
-      started: () => undefined,
-      finished: (outcome) => {
-        ctx.ui.notify(outcomeText(outcome), outcomeLevel(outcome));
-        model.close();
-      },
-    },
-    undefined,
-    "setup",
-  );
-
-  await runMenu(ctx, model, () => {
-    const notice = route.cancelled();
-    ctx.ui.notify(notice.message, notice.level);
-  });
 }
 
 function effectReview(

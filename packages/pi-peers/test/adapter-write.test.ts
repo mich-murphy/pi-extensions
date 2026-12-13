@@ -3,15 +3,14 @@ import { Socket } from "node:net";
 import { Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { sendWithRetries } from "../adapter/send.js";
-import {
-  CONNECTION_WRITE_BYTES,
-  CONTROL_WRITE_BYTES,
-  connectTransport,
-} from "../adapter/transport.js";
+import { connectTransport } from "../adapter/transport.js";
 import type { Reply, Request } from "../adapter/transport.js";
 import type { Frame } from "../protocol/schema.js";
 import { encodeFrame } from "../protocol/wire.js";
 import { fakeDelay } from "./fake-delay.js";
+
+const CONTROL_WRITE_BYTES = 32_768;
+const CONNECTION_WRITE_BYTES = 262_144;
 
 class BlockedSocket extends Socket {
   readonly chunks: Array<Buffer> = [];

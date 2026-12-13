@@ -9,7 +9,12 @@ import {
   propertySettings,
   propertyTimeout,
 } from "../../../test-support/hegel-settings";
-import { diagnostics, footerStatus, toolPresentation } from "../adapter/presentation.js";
+import {
+  footerStatus,
+  statusSummary,
+  statusText,
+  toolPresentation,
+} from "../adapter/presentation.js";
 import type { RenderContext, RenderPayload } from "../adapter/presentation.js";
 import { registerTools } from "../adapter/tools.js";
 import { toolRecorder } from "./adapter-tool-fixture.js";
@@ -595,7 +600,7 @@ describe("presentation-only session tool rendering", () => {
     "%s has a plain footer; diagnostics explain passive versus explicit activation",
     (status, footer) => {
       expect(footerStatus({ status }, true)).toBe(footer);
-      const detail = diagnostics({ enabled: true, status }, "enabled");
+      const detail = statusText(statusSummary({ enabled: true, status }, "enabled"));
       expect(detail).toContain("Passive reconnect never restarts a gateway");
       expect(detail).toContain("/peers setup, then Activate saved configuration");
       expect(detail).toContain("Existing sessions may still use old trust");
@@ -606,32 +611,34 @@ describe("presentation-only session tool rendering", () => {
     expect(footerStatus({ status: "unavailable" }, true)).toBe("peers ✕ offline");
     expect(footerStatus({ status: "disconnected" }, true)).toBe("peers ✕ offline");
     expect(footerStatus({ status: "unavailable\u001b[31m" }, true)).toBe("peers ✕ offline");
-    expect(diagnostics(undefined, "not enabled")).toBe("Session communication: not enabled");
-    expect(diagnostics(undefined, "enabled")).toBe(
-      "Session communication: not enabled · runtime unavailable",
+    expect(statusText(statusSummary(undefined, "not enabled"))).toContain("Peers is not set up");
+    expect(statusText(statusSummary(undefined, "enabled"))).toContain(
+      "Peers is unavailable in this session",
     );
-    expect(diagnostics(undefined, "not enabled (no user-agent pi-peers.json)")).toBe(
-      "Session communication: not enabled · (no user-agent pi-peers.json)",
-    );
-    expect(diagnostics(undefined, "configuration or startup failed")).toBe(
-      "Session communication: not enabled · configuration or startup failed",
+    expect(
+      statusText(statusSummary(undefined, "not enabled (no user-agent pi-peers.json)")),
+    ).toContain("Diagnostic: not enabled (no user-agent pi-peers.json)");
+    expect(statusText(statusSummary(undefined, "configuration or startup failed"))).toContain(
+      "Peers could not start in this session",
     );
 
-    const status = diagnostics(
-      {
-        enabled: true,
-        status: "connected",
-        peer,
-        scopes: ["team"],
-        watching: true,
-        inboxMessages: 2,
-        inboxBytes: 128,
-        receipts: 3,
-        operations: 1,
-        relations: 1,
-        notice: "degraded_unobserved",
-      },
-      "unused",
+    const status = statusText(
+      statusSummary(
+        {
+          enabled: true,
+          status: "connected",
+          peer,
+          scopes: ["team"],
+          watching: true,
+          inboxMessages: 2,
+          inboxBytes: 128,
+          receipts: 3,
+          operations: 1,
+          relations: 1,
+          notice: "degraded_unobserved",
+        },
+        "unused",
+      ),
     );
 
     expect(status).toContain(`session=${peer.sessionId} nonce=${peer.runtimeNonce}`);
@@ -639,9 +646,10 @@ describe("presentation-only session tool rendering", () => {
       "Inbox: 2 messages / 128 bytes · receipts=3 · operations=1 · relations=1",
     );
     expect(status).not.toContain("Publications");
-    expect(status).toContain("watch=active");
+    expect(status).toContain("Peers seen: Watching for other sessions");
     expect(status).toContain("degraded_unobserved");
     expect(status).not.toContain('{"');
-    expect(diagnostics({}, "unused")).toContain("Scopes: none · watch=off");
+    expect(statusText(statusSummary({}, "unused"))).toContain("Scopes: none");
+    expect(statusText(statusSummary({}, "unused"))).toContain("Peers seen: Unknown — not watching");
   });
 });

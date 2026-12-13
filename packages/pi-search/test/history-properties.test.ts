@@ -7,7 +7,7 @@ import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
-import { readHistory, searchHistory, warmIndex } from "../history.ts";
+import { readHistoryOutput, searchHistoryOutput, warmIndex } from "../history.ts";
 import {
   clampLimit,
   clampNeighbours,
@@ -213,9 +213,9 @@ class Driver {
     const query = tc.draw(sampledFrom(QUERIES), "query");
     const limit = tc.draw(sampledFrom(LIMITS), "limit");
     const branch = this.branch();
-    const output = searchHistory(branch, { query, limit });
+    const output = searchHistoryOutput(branch, { query, limit }).text;
     tc.note(output.slice(0, 600));
-    assert.equal(output, searchHistory(structuredClone(branch), { query, limit }));
+    assert.equal(output, searchHistoryOutput(structuredClone(branch), { query, limit }).text);
     this.reached();
 
     if (output.startsWith("Invalid regex")) {
@@ -250,9 +250,9 @@ class Driver {
     const id = tc.draw(sampledFrom([...this.ids(), "missing"]), "id");
     const before = tc.draw(sampledFrom(NEIGHBOURS), "before");
     const after = tc.draw(sampledFrom(NEIGHBOURS), "after");
-    const output = readHistory(branch, { id, before, after });
+    const output = readHistoryOutput(branch, { id, before, after }).text;
     tc.note(output.slice(0, 600));
-    assert.equal(output, readHistory(structuredClone(branch), { id, before, after }));
+    assert.equal(output, readHistoryOutput(structuredClone(branch), { id, before, after }).text);
     this.reached();
     const at = branch.findIndex((entry) => entry.id === id);
 

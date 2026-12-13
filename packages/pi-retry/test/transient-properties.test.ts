@@ -19,10 +19,11 @@ import { reachRun } from "../../../test-support/hegel-reach";
 import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
-import { readTransientSettings, registerRetry, RETRY_TYPE } from "../retry";
+import { registerRetry } from "../retry";
 import type { RetrySettingsInput, TransientSettings } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
 
+const RETRY_TYPE = "retry";
 const MINUTE = 60_000;
 const settings = propertySettings(200);
 
@@ -62,7 +63,7 @@ type Step = {
   tick: (typeof TICKS)[number] | typeof KNOWN_IDLE_EXPIRY_CASE;
 };
 
-type Plan = { delaysMinutes: Array<number>; maxAttempts: number; windowMinutes: number };
+type Plan = { delaysMinutes: ReadonlyArray<number>; maxAttempts: number; windowMinutes: number };
 type StreakModel = { startedAt: number; attempts: number };
 
 function expectedOutcome(plan: Plan, now: number, streak?: StreakModel) {
@@ -358,18 +359,123 @@ const leaf = oneOf<SettingsLeaf>(
   arrays(floats({ allowNan: true, allowInfinity: true }), { maxSize: 3 }),
 );
 
-function checkValid(result: TransientSettings): void {
-  assert.ok(typeof result.enabled === "boolean");
-  assert.ok(Number.isInteger(result.maxAttempts) && result.maxAttempts > 0);
-  assert.ok(Number.isFinite(result.windowMinutes) && result.windowMinutes > 0);
-  assert.ok(result.delaysMinutes.length > 0);
-  assert.ok(result.delaysMinutes.every((d) => Number.isFinite(d) && d > 0));
-  assert.deepEqual(Object.keys(result).toSorted(), [
-    "delaysMinutes",
-    "enabled",
-    "maxAttempts",
-    "windowMinutes",
-  ]);
+const INVALID_SETTINGS_WARNING = "Invalid piRetry.transient settings; using the defaults.";
+
+type SettingsRecord = {
+  readonly piRetry?: unknown;
+  readonly autoResume?: unknown;
+};
+
+function hasInvalidWarning(pi: Host): boolean {
+  return pi.notifications.some(({ message }) => message === INVALID_SETTINGS_WARNING);
+}
+
+function probeWindowExpiry(input: RetrySettingsInput, checkpoints: ReadonlyArray<number>) {
+  const pi = fakePi("tui", input);
+  registerRetry(pi.pi, pi.deps);
+  pi.startRun();
+  if (settleError(pi) === undefined) {
+    pi.shutdown();
+    return [];
+  }
+  pi.setIdle(false);
+  const alive: Array<boolean> = [];
+  for (const at of checkpoints) {
+    pi.advanceTo(at);
+    alive.push(pi.timerCount() === 1);
+  }
+  pi.shutdown();
+  return alive;
+}
+
+function assertScheduledForward(scheduledAt: number, now: number, first: boolean): void {
+  assert.ok(Number.isFinite(scheduledAt) && scheduledAt >= now);
+  if (first) {
+    assert.ok(scheduledAt > 0);
+  }
+}
+
+function windowCheckpoints(extraWindowMs: number | undefined): Array<number> {
+  const checkpoints = [9 * MINUTE, 9 * MINUTE + 1, 120 * MINUTE, 120 * MINUTE + 1];
+  if (extraWindowMs !== undefined && Number.isFinite(extraWindowMs) && extraWindowMs > 0) {
+    checkpoints.push(extraWindowMs, extraWindowMs + 1);
+  }
+  return checkpoints.toSorted((left, right) => left - right);
+}
+
+function probeTransientSettings(input: RetrySettingsInput, extraWindowMs?: number) {
+  let scheduledAt: number | undefined;
+  const pi = fakePi("tui", input);
+  registerRetry(pi.pi, {
+    ...pi.deps,
+    formatTime: (at) => {
+      scheduledAt = at;
+      return pi.deps.formatTime(at);
+    },
+  });
+  let now = 0;
+  const steps: Array<{ readonly omitted: boolean; readonly resetsAt: number | undefined }> = [];
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    scheduledAt = undefined;
+    pi.startRun();
+    const result = settleError(pi);
+    steps.push({ omitted: result !== undefined, resetsAt: scheduledAt });
+    if (result === undefined || scheduledAt === undefined) {
+      break;
+    }
+    assertScheduledForward(scheduledAt, now, attempt === 0);
+    now = scheduledAt;
+    pi.advanceTo(now);
+  }
+  pi.shutdown();
+  const warned = hasInvalidWarning(pi);
+  const checkpoints = windowCheckpoints(extraWindowMs);
+  const windowAlive =
+    !warned && steps[0]?.omitted === true ? probeWindowExpiry(input, checkpoints) : [];
+  return { warned, steps, notifications: pi.notifications, windowAlive };
+}
+
+function assertObservedSettings(
+  input: RetrySettingsInput,
+  expected: TransientSettings | undefined,
+): void {
+  const pi = fakePi("tui", input);
+  registerRetry(pi.pi, pi.deps);
+  if (expected === undefined) {
+    pi.startRun();
+    assert.deepEqual(settleError(pi), omitted("a"));
+    assert.equal(hasInvalidWarning(pi), true, "invalid settings must emit a warning");
+    pi.shutdown();
+    return;
+  }
+  if (!expected.enabled) {
+    pi.startRun();
+    assert.equal(settleError(pi), undefined);
+    assert.deepEqual(pi.notifications, []);
+    assert.equal(pi.timerCount(), 0);
+    pi.shutdown();
+    return;
+  }
+  let now = 0;
+  let streak: StreakModel | undefined;
+  for (let attempt = 1; attempt <= expected.maxAttempts + 1; attempt += 1) {
+    const want = expectedOutcome(expected, now, streak);
+    assertScheduleNotice(failOnce(pi, now, TRANSIENT_MESSAGES[0]), want);
+    assert.equal(hasInvalidWarning(pi), false, "valid settings must not emit a warning");
+    assert.equal(pi.timerCount(), Number(!want.gaveUp));
+    if (want.gaveUp) {
+      break;
+    }
+    now = checkSubmission(pi, want, "due");
+    streak = { startedAt: want.startedAt, attempts: want.attempt };
+  }
+  pi.shutdown();
+  const firstDelay = expected.delaysMinutes[0];
+  assert.ok(firstDelay !== undefined);
+  if (firstDelay <= expected.windowMinutes) {
+    const expiresAt = expected.windowMinutes * MINUTE;
+    assert.deepEqual(probeWindowExpiry(input, [expiresAt, expiresAt + 1]), [true, false]);
+  }
 }
 
 function assertReader(settingsCase: number, fields: TestFields, junkKeys: Array<string>): void {
@@ -397,14 +503,11 @@ function assertReader(settingsCase: number, fields: TestFields, junkKeys: Array<
         )
       : top;
 
-  const base = readTransientSettings(plain);
-  const result = readTransientSettings(polluted);
+  const extraWindowMs =
+    typeof fields.windowMinutes === "number" ? fields.windowMinutes * MINUTE : undefined;
+  const base = probeTransientSettings(plain, extraWindowMs);
+  const result = probeTransientSettings(polluted, extraWindowMs);
   assert.deepEqual(result, base, "junk keys such as __proto__/constructor change nothing");
-
-  if (result !== undefined) {
-    checkValid(result);
-    assert.equal(Object.getPrototypeOf(result), Object.prototype);
-  }
 }
 
 function drawFields(tc: TestCase): TestFields {
@@ -427,7 +530,7 @@ function unpollutedSettings(
   settingsCase: number,
   transient: TestFields,
   fields: TestFields,
-): RetrySettingsInput & TestFields {
+): SettingsRecord & TestFields {
   if (settingsCase === 0) {
     return { piRetry: { transient } };
   }
@@ -435,9 +538,9 @@ function unpollutedSettings(
   return settingsCase === 1 ? { piRetry: fields.enabled } : { ...fields };
 }
 
-function wrap<Fields extends RetrySettingsInput | TestFields | { transient: TestFields }>(
+function wrap<Fields extends SettingsRecord | TestFields | { transient: TestFields }>(
   own: Fields,
-  proto: RetrySettingsInput | TestFields | { transient: TestFields },
+  proto: SettingsRecord | TestFields | { transient: TestFields },
 ): Fields {
   const copy = { ...own };
   Object.setPrototypeOf(copy, proto);
@@ -489,19 +592,16 @@ function checkSettingsPrecedence(tc: TestCase, hit: Hit<(typeof readerLabels)[nu
   const legacyExpected = { ...mergeSettings(legacy), maxAttempts: 15 };
   tc.note(JSON.stringify({ current, autoResume, invalidField: field }));
   const absent = tc.draw(sampledFrom([{}, { piRetry: undefined }, { piRetry: null }]));
-  assert.deepEqual(readTransientSettings({ ...absent, autoResume }), legacyExpected);
+  assertObservedSettings({ ...absent, autoResume }, legacyExpected);
   hit("legacy-only");
-  assert.deepEqual(
-    readTransientSettings({ piRetry: { transient: current }, autoResume }),
-    mergeSettings(current),
-  );
-  assert.deepEqual(readTransientSettings({ piRetry: {}, autoResume }), documentedDefaults);
+  assertObservedSettings({ piRetry: { transient: current }, autoResume }, mergeSettings(current));
+  assertObservedSettings({ piRetry: {}, autoResume }, documentedDefaults);
   hit("valid-current-vs-valid-legacy");
-  assert.equal(
-    readTransientSettings({
+  assertObservedSettings(
+    {
       piRetry: { transient: { ...current, [field]: invalidValues[field] } },
       autoResume,
-    }),
+    },
     undefined,
   );
   hit("bad-current-vs-valid-legacy");
@@ -704,7 +804,6 @@ function checkAcceptedSettingsFormat(tc: TestCase, hit: Hit<(typeof formatLabels
   );
   const input = { piRetry: { transient } };
   tc.note(JSON.stringify(transient));
-  assert.deepEqual(readTransientSettings(input), transient);
 
   const now = tc.draw(
     oneOf(integers({ minValue: -maxDateMs, maxValue: maxDateMs }), just(maxDateMs)),
@@ -715,6 +814,11 @@ function checkAcceptedSettingsFormat(tc: TestCase, hit: Hit<(typeof formatLabels
   pi.advanceTo(now);
   pi.startRun();
   const result = settleError(pi);
+  assert.equal(hasInvalidWarning(pi), false, "valid settings must be accepted without warning");
+  if (!transient.enabled) {
+    assert.equal(result, undefined);
+    assert.equal(pi.timerCount(), 0);
+  }
   if (result !== undefined) {
     assert.match(pi.notifications.at(-1)?.message ?? "", /Pi will retry at .+/u);
     assert.match(pi.widgetText(RETRY_TYPE) ?? "", /retry at .+/u);
@@ -723,15 +827,19 @@ function checkAcceptedSettingsFormat(tc: TestCase, hit: Hit<(typeof formatLabels
   const resetsAt = now + delay * MINUTE;
   const expiresAt = now + transient.windowMinutes * MINUTE;
   if (transient.enabled && resetsAt <= expiresAt && resetsAt > maxDateMs) {
-    assert.equal(result, undefined);
-    assert.equal(pi.timerCount(), 0);
-    assert.equal(
-      pi.notifications.at(-1)?.message,
-      "Provider error persists after 0 automatic retries. Send a message to continue.",
-    );
+    assertGaveUpOnDateOverflow(pi, result);
     hit("date-overflow");
   }
   pi.shutdown();
+}
+
+function assertGaveUpOnDateOverflow(pi: Host, result: unknown): void {
+  assert.equal(result, undefined);
+  assert.equal(pi.timerCount(), 0);
+  assert.equal(
+    pi.notifications.at(-1)?.message,
+    "Provider error persists after 0 automatic retries. Send a message to continue.",
+  );
 }
 
 describe("transient backoff properties", () => {

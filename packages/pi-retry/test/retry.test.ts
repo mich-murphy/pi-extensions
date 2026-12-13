@@ -2,17 +2,13 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
-import {
-  RETRY_TYPE,
-  CHECK_INTERVAL_MS,
-  LEGACY_RETRY_TYPE,
-  MAX_WAIT_MS,
-  registerRetry,
-} from "../retry";
+import { registerRetry } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
 import type { TestUsageNotice } from "./fake-pi";
 
-const MINUTE = CHECK_INTERVAL_MS;
+const RETRY_TYPE = "retry";
+const MINUTE = 60_000;
+const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
 const RESETS_AT = 90 * MINUTE;
 const NOTICE = { provider: "claude", resetsAt: RESETS_AT };
 
@@ -120,9 +116,8 @@ describe("the resume marker", () => {
   test("hides markers saved under the old type from the model", () => {
     const pi = harness();
     const user: AgentMessage = { role: "user", content: "go", timestamp: 0 };
-    const legacy: AgentMessage = { ...marker, customType: LEGACY_RETRY_TYPE };
+    const legacy: AgentMessage = { ...marker, customType: "auto-resume" };
 
-    expect(LEGACY_RETRY_TYPE).toBe("auto-resume");
     expect(pi.context([user, legacy, marker])).toStrictEqual({ messages: [user] });
   });
 
@@ -133,7 +128,7 @@ describe("the resume marker", () => {
       "↻ Retried after the usage limit reset at t+90m",
     );
     expect(pi.renderMarker([{ type: "text", text: "x" }])).toBe("↻");
-    expect(pi.renderMarker("Auto-resumed after the usage limit reset", LEGACY_RETRY_TYPE)).toBe(
+    expect(pi.renderMarker("Auto-resumed after the usage limit reset", "auto-resume")).toBe(
       "↻ Auto-resumed after the usage limit reset",
     );
   });

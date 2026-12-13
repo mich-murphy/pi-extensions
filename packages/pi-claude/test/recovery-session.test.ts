@@ -19,8 +19,8 @@ import type { RunSdkQuery } from "../sdk/runner";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import {
   VALIDATION_ERROR_TOOL,
+  blockValidationRecovery,
   normalizeValidationResult,
-  validationRecoveryReason,
 } from "../validation-recovery";
 import {
   deliverToolUse,
@@ -34,6 +34,15 @@ import {
 } from "./fixtures";
 
 const privateInput = "private-input-sentinel";
+
+function expectedUnexpectedToolReason(): string {
+  const reason = blockValidationRecovery(VALIDATION_ERROR_TOOL, {
+    error: "unexpected_sdk_tool",
+  })?.reason;
+  assert(reason !== undefined);
+
+  return reason;
+}
 
 async function runSessionRecovery() {
   const dir = await mkdtemp(join(tmpdir(), "sdk-recovery-session-"));
@@ -123,7 +132,7 @@ function checkNegativeResults() {
   expect(result?.message).toStrictEqual({
     ...message,
     details: { retained: true },
-    content: [{ type: "text", text: validationRecoveryReason({ error: "unexpected_sdk_tool" }) }],
+    content: [{ type: "text", text: expectedUnexpectedToolReason() }],
   });
 }
 
@@ -217,7 +226,7 @@ async function verifyPersistedRejection(
       toolName: VALIDATION_ERROR_TOOL,
       toolCallId: "bad",
       isError: true,
-      content: [{ type: "text", text: validationRecoveryReason({ error: "unexpected_sdk_tool" }) }],
+      content: [{ type: "text", text: expectedUnexpectedToolReason() }],
     },
   });
   const replay = JSON.stringify(await drain(sdkPromptFixture(prompt)));

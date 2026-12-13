@@ -10,8 +10,11 @@ import { reachRun } from "../../../test-support/hegel-reach";
 import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
-import { registerRetry, RETRY_TYPE, SETTING_TYPE } from "../retry";
+import { registerRetry } from "../retry";
 import { assistantEntry, fakePi } from "./fake-pi";
+
+const RETRY_TYPE = "retry";
+const SETTING_TYPE = "pi-retry-toggle";
 
 const args = ["", "  ", "on", "off"] as const;
 type Argument = (typeof args)[number];
