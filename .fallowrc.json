@@ -36,6 +36,7 @@
     "require-suppression-reason": "error",
     "private-type-leaks": "error",
     // Clean today; at error so they cannot come back.
+    "test-only-exports": "error",
     "unused-namespace-members": "error",
     "unused-effect-layers": "error",
     "unused-tagged-errors": "error",
@@ -62,11 +63,17 @@
   "includeEntryExports": true,
   // Bombadil reads every export of a specification by name, so none has a static consumer.
   "ignoreExports": [
+    // Pi loads an extension through its default export.
+    { "file": "packages/*/index.ts", "exports": ["default"] },
     // Bombadil reads every export of a specification; Pi and the launcher read the default export
     // of test-only extensions and fixtures.
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
     // Pi loads a test fixture extension with -e and reads its default export.
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
+  ],
+  "overrides": [
+    // Shared test helpers exist for tests; they have no production caller to test through.
+    { "files": ["test-support/**"], "rules": { "test-only-exports": "off" } }
   ],
   "failOnParseError": true,
   "usedClassMembers": [{ "extends": "Error", "members": ["_tag"] }],

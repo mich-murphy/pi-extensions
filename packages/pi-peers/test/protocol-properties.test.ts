@@ -14,7 +14,6 @@ import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import { messageFingerprint, scopedMessageKey, stableValue } from "../protocol/identity.js";
 import { decodeJson, ProtocolError } from "../protocol/json.js";
-import { Message } from "../protocol/schema.js";
 import type { BoundaryRole } from "../protocol/wire.js";
 import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.js";
 
@@ -231,6 +230,21 @@ function escapedCharacter(character: string): string {
   return `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`;
 }
 
+function sendFrameJson(messageJson: string): string {
+  return `{"v":2,"op":"send","rid":"${rid}","to":${JSON.stringify(peerOf("beta"))},"scopeId":"team","budgetMs":15000,"message":${messageJson}}`;
+}
+
+function decodeSendMessage(messageJson: string) {
+  const body = Buffer.from(sendFrameJson(messageJson), "utf8");
+  const bytes = new Uint8Array(body.length + 4);
+  new DataView(bytes.buffer).setUint32(0, body.length, false);
+  bytes.set(body, 4);
+  const frame = decodeFrame(bytes, "local-client");
+  assert.equal(frame.op, "send");
+
+  return frame.message;
+}
+
 describe("Hegel v16 bounded protocol properties", () => {
   test("every client-role frame variant roundtrips with astral and BOM content", () => {
     new Hegel((tc) => {
@@ -303,14 +317,15 @@ describe("Hegel v16 bounded protocol properties", () => {
         id: literal.id,
       }).replace(JSON.stringify(content), escaped);
 
-      const decodeMessage = Schema.decodeUnknownSync(Message, { onExcessProperty: "error" });
       assert.equal(
-        messageFingerprint(decodeMessage(decodeJson(Buffer.from(JSON.stringify(literal))))),
-        messageFingerprint(decodeMessage(decodeJson(Buffer.from(reordered)))),
+        messageFingerprint(decodeSendMessage(JSON.stringify(literal))),
+        messageFingerprint(decodeSendMessage(reordered)),
       );
       assert.notEqual(
-        messageFingerprint(decodeMessage(literal)),
-        messageFingerprint(decodeMessage({ ...literal, content: `${content}!` })),
+        messageFingerprint(decodeSendMessage(JSON.stringify(literal))),
+        messageFingerprint(
+          decodeSendMessage(JSON.stringify({ ...literal, content: `${content}!` })),
+        ),
       );
     })
       .settings(settings)

@@ -25,13 +25,13 @@ export type DebugSink = (
     | NonNullable<ReturnType<typeof usageRecord>>,
 ) => void;
 
-export function cacheDebugValue(
+function cacheDebugValue(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string | undefined {
   return env[CACHE_DEBUG_ENV] ?? env[LEGACY_CACHE_DEBUG_ENV];
 }
 
-export function debugPath(
+function debugPath(
   value: string | undefined,
   agentDir: () => string = getAgentDir,
 ): string | undefined {
@@ -63,7 +63,7 @@ export function cacheDebugSink(
   };
 }
 
-export function fingerprint(lines: ReadonlyArray<string>): string {
+function fingerprint(lines: ReadonlyArray<string>): string {
   return createHash("sha256").update(lines.join("\0")).digest("hex").slice(0, 16);
 }
 

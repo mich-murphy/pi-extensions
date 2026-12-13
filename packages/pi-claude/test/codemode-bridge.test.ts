@@ -19,7 +19,7 @@ import { createAgentSdkStream } from "../bridge";
 import registerClaudeProvider from "../index";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import { compileToolCatalog } from "../sdk/tool-catalog";
-import { VALIDATION_ERROR_TOOL, validationRecoveryReason } from "../validation-recovery";
+import { VALIDATION_ERROR_TOOL, blockValidationRecovery } from "../validation-recovery";
 import {
   deliverToolUse,
   drain,
@@ -270,15 +270,18 @@ describe("codemode only mode through the Claude bridge", () => {
 
       const recoveryEntry = findToolResult(manager.getEntries(), "hidden-direct");
 
+      const expectedReason = blockValidationRecovery(VALIDATION_ERROR_TOOL, {
+        error: "unexpected_sdk_tool",
+      })?.reason;
+      assert(expectedReason !== undefined);
+
       expect(recoveryEntry).toMatchObject({
         type: "message",
         message: {
           role: "toolResult",
           toolName: VALIDATION_ERROR_TOOL,
           isError: true,
-          content: [
-            { type: "text", text: validationRecoveryReason({ error: "unexpected_sdk_tool" }) },
-          ],
+          content: [{ type: "text", text: expectedReason }],
         },
       });
     } finally {

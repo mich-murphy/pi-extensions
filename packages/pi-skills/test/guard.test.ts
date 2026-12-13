@@ -19,7 +19,7 @@ import { resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-ag
 import { resolvePath } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/paths.js";
 import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tui";
 import { disabledResourceMatcher, toolPaths } from "../guard";
-import { isSubagentSession, registerPiSkills } from "../index";
+import { registerPiSkills } from "../index";
 import type { GuardContext, GuardedToolCall, ToggleDialogFactory, ToggleHandlers } from "../index";
 import { resourcePathId } from "../resource-path";
 import { emptyOverrides, ResourcePolicy } from "../resources";
@@ -111,11 +111,13 @@ function overrides(entries: Readonly<Record<string, ToggleValue>>): ToggleOverri
   return loaded.success;
 }
 
-const header = (parentSession?: string): Pick<GuardContext, "sessionManager"> => ({
-  sessionManager: {
-    getHeader: () => (parentSession === undefined ? {} : { parentSession }),
-  },
-});
+function headerFor(parentSession?: string | null): { readonly parentSession?: string } | null {
+  if (parentSession === null) {
+    return null;
+  }
+
+  return parentSession === undefined ? {} : { parentSession };
+}
 
 function guarded(stateStore: ToggleStateStore, cwd: string) {
   const handlers: Partial<ToggleHandlers> = {};
@@ -132,10 +134,10 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
     stateStore,
   );
 
-  const context = (parentSession?: string): GuardContext => ({
+  const context = (parentSession?: string | null): GuardContext => ({
     cwd,
     ui: { notify: (message: string) => notifications.push(message) },
-    sessionManager: { getHeader: () => (parentSession === undefined ? {} : { parentSession }) },
+    sessionManager: { getHeader: () => headerFor(parentSession) },
   });
 
   const start = (skills: ReadonlyArray<Skill>, contextPaths: ReadonlyArray<string>) =>
@@ -159,7 +161,7 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
       },
     );
 
-  const call = (toolName: string, input: GuardedToolCall["input"], parentSession?: string) =>
+  const call = (toolName: string, input: GuardedToolCall["input"], parentSession?: string | null) =>
     handlers.tool_call?.({ toolName, input }, context(parentSession));
 
   const type = (text: string, parentSession?: string) => {
@@ -445,14 +447,22 @@ describe("pi-skills guard", () => {
     });
   });
 
-  describe("isSubagentSession", () => {
+  describe("session classification", () => {
     test("keeps main sessions, forks, and new sessions as main sessions", () => {
-      expect(isSubagentSession(header())).toBe(false);
-      expect(isSubagentSession(header(""))).toBe(false);
-      expect(isSubagentSession(header("/home/dev/.pi/agent/sessions/x/2026_abc.jsonl"))).toBe(
-        false,
-      );
-      expect(isSubagentSession({ sessionManager: { getHeader: () => null } })).toBe(false);
+      const { main } = repository();
+      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
+      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
+
+      expect(guard.call("bash", { command: "cat AGENTS.md" })).toBeUndefined();
+      expect(guard.call("bash", { command: "cat AGENTS.md" }, "")).toBeUndefined();
+      expect(
+        guard.call(
+          "bash",
+          { command: "cat AGENTS.md" },
+          "/home/dev/.pi/agent/sessions/x/2026_abc.jsonl",
+        ),
+      ).toBeUndefined();
+      expect(guard.call("bash", { command: "cat AGENTS.md" }, null)).toBeUndefined();
     });
   });
 

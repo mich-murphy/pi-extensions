@@ -11,9 +11,14 @@ import {
 } from "../onboarding/backend.js";
 import type { SetupBackend } from "../onboarding/backend.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
-import { setupCommand } from "../onboarding/setup.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
-import { builtGateway, dialog, nativeFixture, noPins } from "./onboarding-fixtures.js";
+import {
+  builtGateway,
+  dialog,
+  nativeFixture,
+  noPins,
+  setupCommand,
+} from "./onboarding-fixtures.js";
 
 const local = "Local only — no remote connections (recommended)";
 

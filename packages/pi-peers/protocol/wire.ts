@@ -3,7 +3,7 @@ import { decodeJson, MAX_BODY_BYTES, ProtocolError } from "./json.js";
 import type { ObjectBytesVisitor, ScannedJson } from "./json.js";
 import { Frame, MAX_AUTHORED_BYTES, retiredOps } from "./schema.js";
 
-export const MAX_DESCRIPTOR_BYTES = 512;
+const MAX_DESCRIPTOR_BYTES = 512;
 
 export type BoundaryRole = "local-client" | "gateway-forward" | "adapter-delivery" | "remote-link";
 

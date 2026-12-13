@@ -3,7 +3,7 @@ import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { applyLocal, setupPaths } from "../onboarding/backend.js";
-import { diagnoseManaged, managedLauncher } from "../onboarding/managed.js";
+import { managedLauncher, managedSnapshot } from "../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { nativeFixture, nativeUntil } from "./onboarding-fixtures.js";
 
@@ -44,7 +44,9 @@ describe("managed startup remains demand-owned across readonly version/filesyste
 
     const before = await readFile(setup.gatewayPath);
     const entries = await readdir(setupPaths(agent).directory);
-    await expect(diagnoseManaged(setup)).resolves.toContain("Remote config snapshot: disabled");
+    await expect(managedSnapshot(setup).then((snapshot) => snapshot.text)).resolves.toContain(
+      "Remote config snapshot: disabled",
+    );
     expect(existsSync(setup.socketPath)).toBe(false);
     await expect(readFile(setup.gatewayPath)).resolves.toStrictEqual(before);
     await expect(readdir(setupPaths(agent).directory)).resolves.toStrictEqual(entries);
@@ -70,7 +72,7 @@ describe("managed startup remains demand-owned across readonly version/filesyste
       `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(JSON.stringify(response))}\n`,
       { mode: 0o500 },
     );
-    await expect(diagnoseManaged({ ...setup, executable })).rejects.toThrow(
+    await expect(managedSnapshot({ ...setup, executable })).rejects.toThrow(
       "The gateway program gave an unexpected status report",
     );
     expect(existsSync(setup.socketPath)).toBe(false);
@@ -107,7 +109,9 @@ describe("managed startup remains demand-owned across readonly version/filesyste
       `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(JSON.stringify({ version: 1, machineId: "m", remote }))}\n`,
       { mode: 0o500 },
     );
-    await expect(diagnoseManaged({ ...setup, executable })).resolves.toContain(text);
+    await expect(
+      managedSnapshot({ ...setup, executable }).then((snapshot) => snapshot.text),
+    ).resolves.toContain(text);
   });
   test.each(["abort", "deadline"] as const)(
     "%s during delayed real --version leaves no log or gateway/socket spawn",

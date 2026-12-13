@@ -31,7 +31,7 @@ export const RESOURCE_SECTIONS = {
   skill: "skills",
 } as const satisfies Record<ToggleResource["kind"], string>;
 
-export function escapeXml(text: string): string {
+function escapeXml(text: string): string {
   return text
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")

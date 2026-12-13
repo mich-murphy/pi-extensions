@@ -101,7 +101,7 @@ const reportFields = {
   refs: Schema.optionalKey(refs),
 };
 
-export const Message = Schema.Struct({
+const Message = Schema.Struct({
   id: randomId,
   kind: Schema.Literals(["request", "reply", "update"]),
   content: text(MAX_AUTHORED_BYTES),

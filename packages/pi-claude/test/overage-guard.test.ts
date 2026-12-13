@@ -2,7 +2,7 @@ import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import type { BridgeEvent } from "../bridge";
 import { SdkOverageError } from "../sdk/errors";
-import { diagnoseSdkRunError, formatSdkRunError } from "../sdk/failure-diagnostics";
+import { formatSdkRunError, writeSdkFailureDiagnostic } from "../sdk/failure-diagnostics";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunnerOptions, RunSdkQuery } from "../sdk/runner";
 import { drain, requestFixture, resultMessage, sonnet } from "./fixtures";
@@ -72,7 +72,13 @@ describe("Extra Usage guard", () => {
     expect(error.message).toBe(
       `Plan limit hit until ${new Date(RESET * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC; stopped to avoid Extra Usage. To allow it, run \`/claude extra-usage on\`.`,
     );
-    expect(diagnoseSdkRunError(error).kind).toBe("usage-limit");
+    const lines: Array<string> = [];
+    writeSdkFailureDiagnostic(error, (line) => {
+      lines.push(line);
+    });
+    expect(lines).toStrictEqual([
+      '[claude-error] {"schemaVersion":1,"kind":"usage-limit","errorTag":"SdkOverageError"}\n',
+    ]);
     expect(formatSdkRunError(error)).toContain("Extra Usage");
     expect(signal?.aborted).toBe(true);
   });

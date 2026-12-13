@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { readHistory, searchHistory } from "../history.ts";
+import { readHistoryOutput, searchHistoryOutput } from "../history.ts";
 import { assistant, idAt, newSession, toolResult, user } from "./session.ts";
 
 function compactedSession() {
@@ -19,9 +19,9 @@ function compactedSession() {
 
 describe("searchHistory", () => {
   test("finds a detail the summary dropped and marks it as before compaction", () => {
-    const result = searchHistory(compactedSession().getBranch(), {
+    const result = searchHistoryOutput(compactedSession().getBranch(), {
       query: '"/var/lib/pi/ledger.jsonl"',
-    });
+    }).text;
 
     const [top] = result.split("\n\n").slice(1);
 
@@ -30,9 +30,9 @@ describe("searchHistory", () => {
   });
 
   test("ranks the part with more query terms first and links calls to results", () => {
-    const result = searchHistory(compactedSession().getBranch(), {
+    const result = searchHistoryOutput(compactedSession().getBranch(), {
       query: "appendEvent TypeError",
-    });
+    }).text;
     const [first] = result.split("\n\n").slice(1);
 
     expect(first).toContain("tool_result:bash (error)");
@@ -44,7 +44,7 @@ describe("searchHistory", () => {
     { query: "  ", expected: "Empty query." },
     { query: "zebra", expected: 'No matches for "zebra". Try other keywords or an exact string.' },
   ])("answers $query plainly", ({ query, expected }) => {
-    expect(searchHistory(compactedSession().getBranch(), { query })).toBe(expected);
+    expect(searchHistoryOutput(compactedSession().getBranch(), { query }).text).toBe(expected);
   });
 
   test("caps the number of hits at the limit", () => {
@@ -54,13 +54,13 @@ describe("searchHistory", () => {
       user(session, `release note ${n}`);
     }
 
-    expect(searchHistory(session.getBranch(), { query: "release", limit: 2 })).toMatch(
+    expect(searchHistoryOutput(session.getBranch(), { query: "release", limit: 2 }).text).toMatch(
       /^8 matching parts; top 2 by relevance:/u,
     );
   });
 
   test("returns no index for an empty branch", () => {
-    expect(searchHistory([], { query: "anything" })).toMatch(/^No matches/u);
+    expect(searchHistoryOutput([], { query: "anything" }).text).toMatch(/^No matches/u);
   });
 });
 
@@ -69,12 +69,12 @@ describe("readHistory", () => {
     const session = compactedSession();
     const id = idAt(session, 2);
 
-    expect(readHistory(session.getBranch(), { id, before: 99, after: 0 })).toContain(
+    expect(readHistoryOutput(session.getBranch(), { id, before: 99, after: 0 }).text).toContain(
       "/var/lib/pi/ledger.jsonl",
     );
-    expect(readHistory(session.getBranch(), { id, before: Number.NaN, after: 0 })).not.toContain(
-      "/var/lib/pi/ledger.jsonl",
-    );
+    expect(
+      readHistoryOutput(session.getBranch(), { id, before: Number.NaN, after: 0 }).text,
+    ).not.toContain("/var/lib/pi/ledger.jsonl");
   });
 
   test("cuts long parts and long reads", () => {
@@ -85,7 +85,7 @@ describe("readHistory", () => {
       user(session, "b".repeat(3500));
     }
 
-    const result = readHistory(session.getBranch(), { id, after: 4 });
+    const result = readHistoryOutput(session.getBranch(), { id, after: 4 }).text;
 
     expect(result).toContain("…[500 chars cut]");
     expect(result).toMatch(/…\[truncated at 9000 characters\]$/u);
@@ -109,9 +109,9 @@ describe("searchHistory sources", () => {
     session.appendCustomMessageEntry("note", "kestrel reminder", false);
     const branch = session.getBranch();
 
-    expect(searchHistory(branch, { query: "heron" })).toContain("user_bash");
-    expect(searchHistory(branch, { query: "kestrel" })).toContain("custom");
-    expect(searchHistory(branch, { query: "osprey" })).toContain("summary");
+    expect(searchHistoryOutput(branch, { query: "heron" }).text).toContain("user_bash");
+    expect(searchHistoryOutput(branch, { query: "kestrel" }).text).toContain("custom");
+    expect(searchHistoryOutput(branch, { query: "osprey" }).text).toContain("summary");
   });
 
   test("matches a phrase with no word characters", () => {
@@ -119,7 +119,7 @@ describe("searchHistory sources", () => {
     user(session, "arrow --> here");
     user(session, "plain text");
 
-    expect(searchHistory(session.getBranch(), { query: '"-->"' })).toMatch(
+    expect(searchHistoryOutput(session.getBranch(), { query: '"-->"' }).text).toMatch(
       /^1 matching parts;[\s\S]*arrow --> here/u,
     );
   });
@@ -130,7 +130,7 @@ describe("searchHistory sources", () => {
     const branch = session.getBranch();
 
     for (const query of ["needle", String.raw`/needle-\d/`]) {
-      const result = searchHistory(branch, { query });
+      const result = searchHistoryOutput(branch, { query }).text;
       expect(result).toMatch(/\n {2}….*needle-9 sits here.*…$/u);
     }
   });
@@ -142,10 +142,10 @@ describe("searchHistory separator characters", () => {
     user(session, "plain text");
     user(session, "nul \u0000 here");
 
-    expect(searchHistory(session.getBranch(), { query: '"\u0000"' })).toMatch(
+    expect(searchHistoryOutput(session.getBranch(), { query: '"\u0000"' }).text).toMatch(
       /^1 matching parts;/u,
     );
-    expect(searchHistory(session.getBranch(), { query: '"\u0000 h"' })).toMatch(
+    expect(searchHistoryOutput(session.getBranch(), { query: '"\u0000 h"' }).text).toMatch(
       /^1 matching parts;/u,
     );
   });

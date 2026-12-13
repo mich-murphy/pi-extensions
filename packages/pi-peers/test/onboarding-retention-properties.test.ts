@@ -6,13 +6,13 @@ import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir";
-import { INSTALL_GRACE_MS, pruneSupersededInstalls, UNFINISHED } from "../onboarding/installs.js";
-import {
-  pruneStartupLogs,
-  STARTUP_LOG_MAX_AGE_MS,
-  STARTUP_LOGS_KEPT,
-} from "../onboarding/managed.js";
+import { pruneSupersededInstalls } from "../onboarding/installs.js";
+import { pruneStartupLogs } from "../onboarding/managed.js";
 
+const INSTALL_GRACE_MS = 60 * 60 * 1000;
+const UNFINISHED = ["pending.json", "prepared.json", "repair.json", "reset.json"] as const;
+const STARTUP_LOGS_KEPT = 20;
+const STARTUP_LOG_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const now = Date.UTC(2026, 10, 30);
 const cases = 200;
 const hexName = (serial: number) => serial.toString(16).padStart(24, "0");

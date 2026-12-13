@@ -121,12 +121,6 @@ export async function managedSnapshot(setup: ManagedSetup): Promise<ManagedSnaps
   return snapshot;
 }
 
-export async function diagnoseManaged(setup: ManagedSetup): Promise<string> {
-  const snapshot = await managedSnapshot(setup);
-
-  return snapshot.text;
-}
-
 export function gatewayEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", LANG: "C" };
   const home = process.env.HOME;
@@ -287,9 +281,9 @@ export function managedLauncher(
 
 const STARTUP_LOG = /^startup-[0-9a-f]{24}\.log$/u;
 
-export const STARTUP_LOGS_KEPT = 20;
+const STARTUP_LOGS_KEPT = 20;
 
-export const STARTUP_LOG_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const STARTUP_LOG_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 type StartupLog = { readonly path: string; readonly modified: number };
 

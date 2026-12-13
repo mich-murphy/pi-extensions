@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { MenuModel, hint } from "../onboarding/menu/model.js";
 import type { Screen } from "../onboarding/menu/model.js";
 import { driveRpc } from "../onboarding/menu/rpc.js";
-import { applyState, editState, manageForm, setupForm } from "../onboarding/menu/setup-form.js";
+import { manageForm, setupForm } from "../onboarding/menu/setup-form.js";
 import type {
   ManageFormOptions,
   SetupChoice,
@@ -107,12 +107,15 @@ describe("peers menu model", () => {
     expect([apply.mock.calls.length, consented.mock.calls.length]).toStrictEqual([0, 0]);
   });
   test("a required socket shows Missing until it is chosen", () => {
-    expect(applyState(draft({ socketRequired: true, socket: "" }))).toStrictEqual({
-      kind: "missing",
-      reason: "Socket",
+    const missing = harness(undefined, draft({ socketRequired: true, socket: "" }));
+    expect(row(missing.form, "apply")).toMatchObject({
+      value: "Missing: Socket",
+      activation: { kind: "none" },
     });
-    expect(applyState(draft({ socketRequired: true, socket: "/tmp/s" }))).toMatchObject({
-      kind: "invalid",
+    const invalid = harness(undefined, draft({ socketRequired: true, socket: "/tmp/s" }));
+    expect(row(invalid.form, "apply")).toMatchObject({
+      value: "Invalid: check Socket",
+      activation: { kind: "none" },
     });
   });
   test("RPC: a forged answer means back, root Esc closes, nothing applies", async () => {
@@ -266,16 +269,30 @@ describe("Manage form", () => {
     await model.submit("Other");
     expect(row(model.top, "apply")?.description).toContain("restarts the shared gateway once");
   });
-  test("editState: unchanged, invalid, ready", () => {
-    const saved = defaultChoices("State Host");
-    const rebuild = (choices: typeof saved) => localPlan(choices, "/private/owned/s");
-    expect(editState(saved, { ...saved }, rebuild)).toStrictEqual({
-      kind: "unchanged",
+  test("editState: unchanged, invalid, ready", async () => {
+    const saved = { ...defaultChoices("State Host"), label: "" };
+    const form = manageForm({
+      saved,
+      note: "",
+      rebuild: (choices) => localPlan(choices, "/private/owned/s"),
+      shared: () => false,
+      details: () => [],
+      apply: vi.fn<(plan: LocalPlan) => void>(),
+      actions: () => [],
     });
-    expect(editState(saved, { ...saved, label: "" }, rebuild)).toStrictEqual({
-      kind: "invalid",
-      reason: "check Label",
+    const model = new MenuModel(form);
+    expect(row(model.top, "apply")?.value).toBe("No changes");
+    model.activate("scopeId");
+    await model.submit("team");
+    expect(row(model.top, "apply")).toMatchObject({
+      value: "Invalid: check Label",
+      activation: { kind: "none" },
     });
-    expect(editState(saved, { ...saved, label: "x" }, rebuild).kind).toBe("ready");
+    model.activate("label");
+    await model.submit("x");
+    expect(row(model.top, "apply")).toMatchObject({
+      value: "Ready",
+      activation: { kind: "consent" },
+    });
   });
 });

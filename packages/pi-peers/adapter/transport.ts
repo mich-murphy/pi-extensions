@@ -24,8 +24,8 @@ export class ConnectionFailureError extends Error {
   }
 }
 
-export const CONTROL_WRITE_BYTES = 32_768;
-export const CONNECTION_WRITE_BYTES = 262_144;
+const CONTROL_WRITE_BYTES = 32_768;
+const CONNECTION_WRITE_BYTES = 262_144;
 
 type QueuedWrite = { bytes: number; control: boolean; deadline: number };
 

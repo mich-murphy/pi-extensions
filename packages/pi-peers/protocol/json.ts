@@ -7,8 +7,8 @@ export type ScannedJson = typeof ScannedJson.Type;
 const decodeObject = Schema.decodeUnknownSync(ScannedJson);
 
 export const MAX_BODY_BYTES = 32_764;
-export const MAX_ARRAY_ITEMS = 64;
-export const MAX_NESTING_DEPTH = 16;
+const MAX_ARRAY_ITEMS = 64;
+const MAX_NESTING_DEPTH = 16;
 
 export class ProtocolError extends Error {
   constructor() {

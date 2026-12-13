@@ -311,14 +311,6 @@ export function sanitizeBashToolResult(
   };
 }
 
-export function sanitizeBashContent(
-  content: ReadonlyArray<TextContent | ImageContent>,
-): SanitizedBashContent {
-  const sanitized = sanitizeBashToolResult(content);
-
-  return { content: sanitized.content, detected: sanitized.detected };
-}
-
 export function inspectBashCommand(command: string): string | undefined {
   if (!hasExecutableCat(command)) {
     return undefined;
@@ -349,7 +341,7 @@ export function sanitizeContextMessages(
       return message;
     }
 
-    const sanitized = sanitizeBashContent(message.content);
+    const sanitized = sanitizeBashToolResult(message.content);
 
     return sanitized.detected ? { ...message, content: sanitized.content } : message;
   });

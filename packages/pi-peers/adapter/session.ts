@@ -29,11 +29,11 @@ export type AdapterHost = {
   ui: Pick<ExtensionContext["ui"], "setStatus"> & { readonly theme?: FooterTheme };
 };
 
-export const NOTICE_TYPE = "peers-wake";
+const NOTICE_TYPE = "peers-wake";
 const isNoticeDetails = Schema.is(Schema.Struct({ noticeId: Schema.String }));
 const LEGACY_NOTICE_TYPE = "session-communication-wake";
 
-export function isWakeNotice(customType: string | undefined): boolean {
+function isWakeNotice(customType: string | undefined): boolean {
   return customType === NOTICE_TYPE || customType === LEGACY_NOTICE_TYPE;
 }
 

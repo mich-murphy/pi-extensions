@@ -6,13 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
 import { Handles, sessionHandle } from "../adapter/handles.js";
-import {
-  composeLabel,
-  connectLabel,
-  parentSessionId,
-  readBranch,
-  readWorktreeRoot,
-} from "../adapter/label.js";
+import { composeLabel, connectLabel } from "../adapter/label.js";
 
 const run = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
@@ -152,11 +146,18 @@ describe("own label at connect", () => {
     );
   });
   test("lineage names the parent handle, never its path", () => {
-    expect(parentSessionId("/a/b/2026-11-16T07-14-25-782Z_01a1e335-0775.jsonl")).toBe(
-      "01a1e335-0775",
+    expect(
+      composeLabel({
+        ...facts,
+        parentSession: "/a/b/2026-11-16T07-14-25-782Z_01a1e335-0775.jsonl",
+      }),
+    ).toContain(`derived from ${sessionHandle("alpha", "01a1e335-0775")}`);
+    expect(composeLabel({ ...facts, parentSession: "/a/b/no-separator.jsonl" })).not.toContain(
+      "derived from",
     );
-    expect(parentSessionId("/a/b/no-separator.jsonl")).toBeUndefined();
-    expect(parentSessionId("/a/b/trailing_.jsonl")).toBeUndefined();
+    expect(composeLabel({ ...facts, parentSession: "/a/b/trailing_.jsonl" })).not.toContain(
+      "derived from",
+    );
     const label = composeLabel({ ...facts, parentSession: "/secret/dir/t_abc.jsonl" });
     expect(label).toContain(`derived from ${sessionHandle("alpha", "abc")}`);
     expect(label).not.toContain("secret");
@@ -217,9 +218,6 @@ describe("own label at connect", () => {
       policies: [],
     };
 
-    await expect(readWorktreeRoot(nested)).resolves.toBe(repo);
-    await expect(readWorktreeRoot(linkedNested)).resolves.toBe(linked);
-    await expect(readWorktreeRoot(outside)).resolves.toBeUndefined();
     await expect(connectLabel(config, sessions(nested))).resolves.toBe("main-repo");
     await expect(connectLabel(config, sessions(linkedNested, "review"))).resolves.toBe(
       "feat-auth · review",
@@ -229,7 +227,6 @@ describe("own label at connect", () => {
     await expect(connectLabel({ ...config, shareBranch: true }, sessions(repo))).resolves.toMatch(
       / · branch feat\/labels at connect$/u,
     );
-    await expect(readBranch(outside)).resolves.toBeUndefined();
     await expect(
       connectLabel({ ...config, shareBranch: true }, sessions(outside)),
     ).resolves.not.toContain("branch");

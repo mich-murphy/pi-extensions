@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import piRetry from "../index";
-import { CHECK_INTERVAL_MS } from "../retry";
 import { assistantEntry, fakePi } from "./fake-pi";
+
+const CHECK_INTERVAL_MS = 60_000;
 
 describe("extension factory", () => {
   afterEach(() => {

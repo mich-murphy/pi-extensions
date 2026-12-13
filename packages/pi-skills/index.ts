@@ -162,7 +162,7 @@ export function registerPiSkills(
   }
 }
 
-export function isSubagentSession(ctx: Pick<GuardContext, "sessionManager">): boolean {
+function isSubagentSession(ctx: Pick<GuardContext, "sessionManager">): boolean {
   return parentSessionId(ctx.sessionManager) !== undefined;
 }
 

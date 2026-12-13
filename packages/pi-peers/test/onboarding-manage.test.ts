@@ -8,9 +8,14 @@ import type { DialogContext } from "../onboarding/dialog.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { linkedPlan } from "../onboarding/remote.js";
 import { decodeGateway, parseJson } from "../onboarding/schema.js";
-import { setupCommand } from "../onboarding/setup.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
-import { dialog, nativeFixture, nativeUntil, tailscaleFixture } from "./onboarding-fixtures.js";
+import {
+  dialog,
+  nativeFixture,
+  nativeUntil,
+  setupCommand,
+  tailscaleFixture,
+} from "./onboarding-fixtures.js";
 
 describe("fresh Review details and the Manage form's edit Apply", () => {
   let fixture: Awaited<ReturnType<typeof nativeFixture>>;

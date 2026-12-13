@@ -13,7 +13,7 @@ import {
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { contextRow, selectContext } from "../context";
+import { contextRow, labelPrompts, promptSpans, selectPrompt } from "../context";
 
 const ZONE_START = "\u001B]133;A\u0007";
 const ZONE_END = "\u001B]133;B\u0007";
@@ -67,7 +67,7 @@ function expectedContext(placed: ReadonlyArray<Placed>, scrollTop: number): stri
 function assertSelect(blocks: ReadonlyArray<Block>, raw: number): void {
   const { lines, placed } = layout(blocks);
   const scrollTop = raw % (lines.length + 1);
-  const got = selectContext(lines, scrollTop);
+  const got = selectPrompt(labelPrompts(promptSpans(lines)), scrollTop);
   assert.equal(got, expectedContext(placed, scrollTop));
   assert.ok(got === undefined || got.trim() !== "", "never blank");
 }

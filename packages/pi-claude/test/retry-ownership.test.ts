@@ -18,7 +18,7 @@ import {
   SdkToolContractError,
 } from "../sdk/errors";
 import type { SdkTurnFailure } from "../sdk/errors";
-import { diagnoseSdkRunError, formatSdkRunError } from "../sdk/failure-diagnostics";
+import { formatSdkRunError, writeSdkFailureDiagnostic } from "../sdk/failure-diagnostics";
 import { parseSdkMessage } from "../sdk/messages";
 import { ResultFailureCategory } from "../sdk/result-failure";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
@@ -266,14 +266,15 @@ describe("stream lifecycle parsing", () => {
   });
 
   test("diagnoses an interruption with its evidence and nothing else", () => {
-    expect(
-      diagnoseSdkRunError(new SdkStreamInterruptedError({ evidence: "api-retry" })),
-    ).toStrictEqual({
-      schemaVersion: 1,
-      kind: "stream-interrupted",
-      errorTag: "SdkStreamInterruptedError",
-      streamInterruption: "api-retry",
+    const lines: Array<string> = [];
+
+    writeSdkFailureDiagnostic(new SdkStreamInterruptedError({ evidence: "api-retry" }), (line) => {
+      lines.push(line);
     });
+
+    expect(lines).toStrictEqual([
+      '[claude-error] {"schemaVersion":1,"kind":"stream-interrupted","errorTag":"SdkStreamInterruptedError","streamInterruption":"api-retry"}\n',
+    ]);
   });
 });
 

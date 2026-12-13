@@ -8,10 +8,9 @@ import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import type { LocalPlan } from "../onboarding/plan.js";
 import { grantInto, linkedPlan, unlinkedPlan } from "../onboarding/remote.js";
 import { decodeGateway, parseJson } from "../onboarding/schema.js";
-import { setupCommand } from "../onboarding/setup.js";
 import { findTailscale, resolveHost, tailscaleSelf, whoisName } from "../onboarding/tailscale.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
-import { dialog, TAILNET, tailscaleFixture } from "./onboarding-fixtures.js";
+import { dialog, setupCommand, TAILNET, tailscaleFixture } from "./onboarding-fixtures.js";
 
 const LINK = "Link a remote computer";
 

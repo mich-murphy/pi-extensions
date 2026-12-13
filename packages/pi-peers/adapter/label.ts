@@ -19,7 +19,7 @@ export type LabelFacts = {
   readonly branch?: string | undefined;
 };
 
-export function parentSessionId(path: string): string | undefined {
+function parentSessionId(path: string): string | undefined {
   const name = basename(path).replace(/\.jsonl$/u, "");
   const index = name.lastIndexOf("_");
 
@@ -88,7 +88,7 @@ export function composeLabel(facts: LabelFacts): string {
   return parts[0] === undefined ? "Pi" : truncated(parts[0]);
 }
 
-export async function readWorktreeRoot(cwd: string): Promise<string | undefined> {
+async function readWorktreeRoot(cwd: string): Promise<string | undefined> {
   try {
     const { stdout } = await run("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
       timeout: 1000,
@@ -102,7 +102,7 @@ export async function readWorktreeRoot(cwd: string): Promise<string | undefined>
   }
 }
 
-export async function readBranch(cwd: string): Promise<string | undefined> {
+async function readBranch(cwd: string): Promise<string | undefined> {
   try {
     const { stdout } = await run("git", ["-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], {
       timeout: 1000,

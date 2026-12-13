@@ -36,11 +36,10 @@ import { managedLauncher } from "../onboarding/managed.js";
 import type { LocalPlan } from "../onboarding/plan.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { parseJson } from "../onboarding/schema.js";
-import { setupCommand } from "../onboarding/setup.js";
 import { saveOwnedPlan } from "../onboarding/update.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
 import { toolRecorder } from "./adapter-tool-fixture.js";
-import { nativeIncarnation, nativeParticipants } from "./onboarding-fixtures.js";
+import { nativeIncarnation, nativeParticipants, setupCommand } from "./onboarding-fixtures.js";
 
 const builtExecutable = resolve("packages/pi-peers/gateway/target/debug/pi-gateway");
 let executable: string;

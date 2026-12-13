@@ -1,14 +1,10 @@
 import { describe, expect, test } from "vitest";
-import {
-  RETRY_TYPE,
-  CHECK_INTERVAL_MS,
-  DEFAULT_TRANSIENT_SETTINGS,
-  readTransientSettings,
-  registerRetry,
-} from "../retry";
+import { registerRetry } from "../retry";
+import type { RetrySettingsInput } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
 
-const MINUTE = CHECK_INTERVAL_MS;
+const RETRY_TYPE = "retry";
+const MINUTE = 60_000;
 
 function harness() {
   const pi = fakePi("tui", {});
@@ -105,30 +101,66 @@ describe("cancelling a transient wait", () => {
 });
 
 describe("piRetry.transient settings", () => {
-  test.each([[[]], [null], [undefined], [false], ["settings"]])(
+  test.each<readonly [RetrySettingsInput]>([[[]], [null], [undefined], [false], ["settings"]])(
     "uses defaults for a non-object root: %j",
     (settings) => {
-      expect(readTransientSettings(settings)).toStrictEqual(DEFAULT_TRANSIENT_SETTINGS);
+      const pi = harness();
+      pi.setSettings(settings);
+      const clock = { now: 0 };
+
+      const delays = Array.from({ length: 8 }, () => failAndResume(pi, clock));
+
+      expect(delays).toStrictEqual([1, 2, 5, 10, 15, 15, 15, 15]);
+      expect(fail(pi)).toBeUndefined();
+      expect(pi.notifications.some(({ message }) => message.startsWith("Invalid piRetry"))).toBe(
+        false,
+      );
     },
   );
 
   test("positive delays may contain unoccupied array slots", () => {
     const delaysMinutes = [1, 2];
     delaysMinutes.length = 3;
+    const pi = harness();
+    pi.setSettings({ piRetry: { transient: { delaysMinutes } } });
+    const clock = { now: 0 };
 
-    expect(readTransientSettings({ piRetry: { transient: { delaysMinutes } } })).toStrictEqual({
-      ...DEFAULT_TRANSIENT_SETTINGS,
-      delaysMinutes,
+    expect(failAndResume(pi, clock)).toBe(1);
+    expect(failAndResume(pi, clock)).toBe(2);
+    expect(fail(pi)).toStrictEqual({
+      entries: [{ type: "context_edit", targetId: "a1", replacement: null }],
     });
+    expect(pi.notifications.at(-1)).toStrictEqual({
+      message: "Provider error. Pi will retry at t+3m (attempt 3); `/retry off` cancels.",
+      level: "warning",
+    });
+    expect(pi.notifications.some(({ message }) => message.startsWith("Invalid piRetry"))).toBe(
+      false,
+    );
   });
 
-  test.each([
+  test.each<readonly [string, RetrySettingsInput]>([
     ["piRetry is not an object", { piRetry: true }],
     ["piRetry is a function", { piRetry: () => ({}) }],
     ["transient is not an object", { piRetry: { transient: [] } }],
     ["maxAttempts is zero", { piRetry: { transient: { maxAttempts: 0 } } }],
     ["autoResume.transient is invalid", { autoResume: { transient: { maxAttempts: 0 } } }],
   ])("rejects settings when %s", (_case, settings) => {
-    expect(readTransientSettings(settings)).toBeUndefined();
+    const pi = harness();
+    pi.setSettings(settings);
+
+    expect(fail(pi)).toStrictEqual({
+      entries: [{ type: "context_edit", targetId: "a1", replacement: null }],
+    });
+    expect(pi.notifications).toStrictEqual([
+      {
+        message: "Invalid piRetry.transient settings; using the defaults.",
+        level: "warning",
+      },
+      {
+        message: "Provider error. Pi will retry at t+1m (attempt 1); `/retry off` cancels.",
+        level: "warning",
+      },
+    ]);
   });
 });

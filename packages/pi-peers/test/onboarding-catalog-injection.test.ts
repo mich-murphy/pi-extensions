@@ -12,7 +12,7 @@ import type { GatewayCatalog } from "../onboarding/catalog.js";
 
 const run = promisify(execFile);
 const repository = path.resolve(import.meta.dirname, "../../..");
-const setupSource = path.resolve(import.meta.dirname, "../onboarding/setup.ts");
+const setupSource = path.resolve(import.meta.dirname, "./onboarding-fixtures.ts");
 
 const childScript = `
 import childProcess from "node:child_process";

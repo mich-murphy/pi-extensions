@@ -8,9 +8,9 @@ import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
-import { readHistory, readHistoryOutput, searchHistory, searchHistoryOutput } from "../history.ts";
+import { readHistoryOutput, searchHistoryOutput } from "../history.ts";
 import type { ReadOutput, SearchHit, SearchOutput } from "../history.ts";
-import { READ_OUTPUT, SEARCH_OUTPUT } from "../search.ts";
+import { READ_OUTPUT, SEARCH_OUTPUT } from "./fake-pi.ts";
 import { clampLimit, headers, keptPosition, naiveNeedles, regexOf } from "./naive.ts";
 import { assistant, newSession, toolResult, user } from "./session.ts";
 
@@ -180,7 +180,6 @@ function verifySearchHits(
     }
 
     const chained = readHistoryOutput(branch, { id: item.id });
-    assert.equal(chained.text, readHistory(branch, { id: item.id }));
     verifyReadResult(branch, item.id, chained, hit);
     assert.ok(chained.data.parts.some((part) => part.id === item.id));
   }
@@ -208,7 +207,6 @@ class OutputDriver {
     const branch = this.branch();
     const output = searchHistoryOutput(branch, { query, limit });
 
-    assert.equal(output.text, searchHistory(branch, { query, limit }));
     assert.equal(Value.Check(SEARCH_OUTPUT, output.data), true);
 
     if (isErrorQuery(query)) {
@@ -231,7 +229,6 @@ class OutputDriver {
     const after = tc.draw(sampledFrom(WINDOW_CHOICES), "after");
     const readOut = readHistoryOutput(branch, { id, before, after });
 
-    assert.equal(readOut.text, readHistory(branch, { id, before, after }));
     verifyReadResult(branch, id, readOut, this.hit);
   }
 }
