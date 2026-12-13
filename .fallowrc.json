@@ -71,7 +71,6 @@
     // Pi loads a test fixture extension with -e and reads its default export.
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
   ],
-  "baselines": { "deadCode": "config/fallow-dead-code-baseline.json" },
   "overrides": [
     // Shared test helpers exist for tests; they have no production caller to test through.
     { "files": ["test-support/**"], "rules": { "test-only-exports": "off" } }
