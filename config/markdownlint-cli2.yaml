@@ -1,5 +1,3 @@
-# prek passes the files to check; see .pre-commit-config.yaml.
-# Do not add ignores: micromatch ignores can silently drop literal newline paths.
 config:
   line-length: false
   first-line-heading: false

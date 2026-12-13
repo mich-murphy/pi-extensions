@@ -8,7 +8,6 @@ on:
       - scripts/verify-gateway-nix*.ts
       - scripts/verify-gateway-native.ts
       - packages/pi-peers/gateway/**
-      # Inputs of the native-backed consumer suite; over-triggering is accepted.
       - packages/pi-peers/adapter/**
       - packages/pi-peers/onboarding/**
       - packages/pi-peers/protocol/**
@@ -23,7 +22,6 @@ on:
       - flake.nix
       - flake.lock
 
-# Staging only: no release creation, upload to Releases, signing keys or OIDC.
 permissions:
   contents: read
 
@@ -65,10 +63,6 @@ jobs:
           channel=$(python3 -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("packages/pi-peers/gateway/rust-toolchain.toml").read_text())["toolchain"]["channel"])')
           mkdir -p staged "$CARGO_TARGET_DIR"
           if [ "$(uname -s)" = Linux ]; then
-            # Linux builds link against Debian bookworm's glibc 2.36, not the runner's 2.39.
-            # Rust std's Command::spawn references pidfd_spawnp/pidfd_getpid weakly, but a
-            # glibc 2.39 link still records GLIBC_2.39 as required and older loaders refuse it.
-            # Multi-platform rust:1.98-slim-bookworm, pinned by digest.
             image='rust@sha256:ff521445a372125ed4f76e1453a1f8098f2d05332d1601d30db1c1f62757e730'
             docker run --rm -e CARGO_BUILD_JOBS -e CHANNEL="$channel" -e OWNER="$(id -u):$(id -g)" \
               -e CARGO_TARGET_DIR=/target -v "$PWD:/work:ro" -v "$CARGO_TARGET_DIR:/target" -w /work \
@@ -82,7 +76,6 @@ jobs:
             mv "$CARGO_TARGET_DIR/rustc.txt" staged/rustc.txt
           else
             rustup toolchain install "$channel" --profile minimal
-            # Native runner linker/libc, NOT Nix's store-only runtime closure.
             cargo +"$channel" build --locked --release \
               --manifest-path packages/pi-peers/gateway/Cargo.toml --bin pi-gateway
             rustc +"$channel" -vV > staged/rustc.txt
@@ -105,8 +98,6 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          # Immutable multi-platform Debian bookworm image; this is a loader/version
-          # smoke, not permission to lower the declared supported/tested baseline.
           image='node@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059'
           docker pull "$image"
           docker run --rm --network=none --read-only --cap-drop=ALL \
@@ -157,7 +148,6 @@ jobs:
             --directory release --revision "$GITHUB_SHA")
           echo "$pin"
           [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
-          # Consumers authenticate the manifest with this job output, never the adjacent file.
           echo "manifest-sha256=$pin" >> "$GITHUB_OUTPUT"
           cp -R candidates release/build-evidence
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -167,8 +157,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Consumer proof of the EXTRACTED archive binary on each native target. Still
-  # staging only: no release, tag, asset upload, signing key or OIDC token.
   consumer:
     name: Consumer ${{ matrix.target }}
     needs: catalog
@@ -202,7 +190,6 @@ jobs:
           [[ "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
           test "$(python3 packages/pi-peers/gateway/release/artifacts.py native-target)" = '${{ matrix.target }}'
           python3 -m unittest discover -s packages/pi-peers/gateway/release -p 'test_*.py'
-          # Fresh checkout: the fixture location must not already exist.
           test ! -e "$CONSUMER_BINARY"
           mkdir -p packages/pi-peers/gateway/target
           mkdir -m 700 packages/pi-peers/gateway/target/debug
@@ -260,7 +247,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Same six files as the local release-binary proof; no skip or bound changes.
           PI_SESSION_GATEWAY_BINARY="$PWD/$CONSUMER_BINARY" nix develop -c npx vitest run \
             --coverage.enabled=false --maxWorkers=2 \
             --reporter=default --reporter=json --outputFile.json=consumer/vitest.json \
@@ -270,7 +256,6 @@ jobs:
             packages/pi-peers/test/onboarding-tailscale.test.ts \
             packages/pi-peers/test/onboarding-generation.test.ts \
             packages/pi-peers/test/onboarding-repair.test.ts 2>&1 | tee consumer/vitest.log
-          # Exactly the six files ran, nothing skipped, todo or failed, and the suite did not shrink.
           python3 - <<'PY'
           import json, os, pathlib
           report = json.loads(pathlib.Path("consumer/vitest.json").read_text())
@@ -289,16 +274,12 @@ jobs:
           assert len(statuses) == report["numTotalTests"] and set(statuses) == {"passed"}, set(statuses)
           print(f"vitest report: 6 files, {report['numPassedTests']} passed, 0 skipped/todo/failed")
           PY
-          # The file must still be the authenticated binary after the suite.
           python3 - <<'PY'
           import hashlib, json, pathlib, os
           record = json.loads(pathlib.Path("consumer/extracted.json").read_text())
           path = pathlib.Path(os.environ["CONSUMER_BINARY"])
           assert hashlib.sha256(path.read_bytes()).hexdigest() == record["binarySha256"]
           PY
-      # Production Nix acquisition with the DEFAULT catalog, then the same six files against that
-      # binary. Runs only after the native suite and its post-test hash passed. Nix builds are not
-      # bit-reproducible, so every hash below is this run's own record, never another build's.
       - name: Acquire gateway through production Nix path (default catalog)
         id: nix-acquire
         shell: bash
@@ -346,7 +327,6 @@ jobs:
           assert len(statuses) == report["numTotalTests"] and set(statuses) == {"passed"}, set(statuses)
           print(f"nix vitest report: 6 files, {report['numPassedTests']} passed, 0 skipped/todo/failed")
           PY
-          # The fixture must still be this run's Nix binary, and its store path still GC-rooted.
           nix develop -c node --import jiti/register scripts/verify-gateway-nix.ts verify-fixture \
             --record consumer-nix/record.json --runner-temp "$RUNNER_TEMP" \
             --fixture "$CONSUMER_BINARY" > consumer-nix/post-test.json
@@ -363,7 +343,6 @@ jobs:
         shell: bash
         run: |
           mkdir -p consumer-nix
-          # Never removed on failure: if record.json exists it names the root left for runner teardown.
           if [ -f consumer-nix/record.json ]; then
             echo "Nix root named in record.json intentionally retained for runner teardown: a Nix step failed or cleanup was uncertain." > consumer-nix/retained.txt
           else
@@ -376,10 +355,6 @@ jobs:
           path: consumer-nix/
           if-no-files-found: error
           retention-days: 14
-      # PUBLIC release acquisition through production native acquireGateway with the DEFAULT catalog
-      # pin, after every native and Nix stage above. Proves CDN download, manifest pin, digest and
-      # version/capabilities only; the six-file runtime suite is not rerun here. Fails (never skips)
-      # while gatewayCatalog.native is null. Only metadata and logs are uploaded.
       - name: Acquire gateway from public release through production native path (default catalog)
         id: public-native
         shell: bash
