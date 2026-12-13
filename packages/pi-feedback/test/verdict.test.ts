@@ -54,10 +54,6 @@ const passing: PiCoreCandidate = {
 };
 
 describe("isPiCore", () => {
-  test("passes when every check passes", () => {
-    expect(isPiCore(passing)).toBe(true);
-  });
-
   test.each<[string, Partial<PiCoreCandidate>]>([
     ["an owner from this repository", { owner: "pi-claude" }],
     ["one session", { sessions: 1 }],

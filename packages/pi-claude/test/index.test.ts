@@ -1,16 +1,20 @@
+import { rmSync } from "node:fs";
 import type {
   ToolCallEvent,
   ProviderConfig,
   ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
-import { assert, describe, expect, test } from "vitest";
+import { assert, describe, expect, test, vi } from "vitest";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import type { ClaudeHandlers, ClaudeEvents } from "../index";
-import registerClaudeProvider, { usageLimitPublisher } from "../index";
+import registerClaudeProvider from "../index";
+import { installFakeClaude } from "./fake-claude-cli";
+import { contextFixture, drain, resultMessage, sonnet } from "./fixtures";
 
 function loadExtension() {
   const handlers: Partial<ClaudeHandlers> = {};
   const providers = new Map<string, ProviderConfig>();
+  const emitted: Array<{ channel: string; data: unknown }> = [];
 
   const piMock = {
     registerCommand: () => undefined,
@@ -21,7 +25,11 @@ function loadExtension() {
     registerProvider: (name: string, config: ProviderConfig) => {
       providers.set(name, config);
     },
-    events: { emit: () => undefined },
+    events: {
+      emit: (channel: string, data: unknown) => {
+        emitted.push({ channel, data });
+      },
+    },
   };
 
   registerClaudeProvider(piMock);
@@ -41,7 +49,7 @@ function loadExtension() {
     return handler(event, ctx);
   };
 
-  return { providers, emit };
+  return { providers, emit, emitted };
 }
 
 const binaryOutput: Pick<ToolResultEvent, "content">["content"] = [
@@ -125,24 +133,45 @@ describe("recovery hook overhead", () => {
 });
 
 describe("usage limit notices", () => {
-  test("publishes the reset time on the shared usage-limit channel", () => {
-    const emitted: Array<{ channel: string; data: unknown }> = [];
+  test(
+    "publishes the reset time on the shared usage-limit channel",
+    { timeout: 30_000 },
+    async () => {
+      const claude = installFakeClaude({
+        version: "2.1.317",
+        turn: [
+          { type: "system", subtype: "init", claude_code_version: "2.1.317" },
+          {
+            type: "rate_limit_event",
+            rate_limit_info: { status: "rejected", resetsAt: 1_792_548_000 },
+            uuid: "u",
+            session_id: "s",
+          },
+          resultMessage({ is_error: true, terminal_reason: "blocking_limit" }),
+        ],
+      });
+      vi.stubEnv("PI_CLAUDE_PATH", claude.path);
 
-    const publish = usageLimitPublisher({
-      emit: (channel, data) => {
-        emitted.push({ channel, data });
-      },
-    });
+      try {
+        const { providers, emitted } = loadExtension();
+        const config = providers.get("claude");
+        assert(config?.streamSimple !== undefined, "test setup: provider not registered");
+        const context = contextFixture({ messages: [{ role: "user", content: "hi" }], tools: [] });
 
-    publish({ resetsAt: 1_792_548_000_000 });
+        await drain(config.streamSimple(sonnet, context, {}));
 
-    expect(emitted).toStrictEqual([
-      {
-        channel: USAGE_LIMIT_CHANNEL,
-        data: { provider: "claude", resetsAt: 1_792_548_000_000 },
-      },
-    ]);
-  });
+        expect(emitted).toStrictEqual([
+          {
+            channel: USAGE_LIMIT_CHANNEL,
+            data: { provider: "claude", resetsAt: 1_792_548_000_000 },
+          },
+        ]);
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(claude.directory, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("bash output safety hooks", () => {

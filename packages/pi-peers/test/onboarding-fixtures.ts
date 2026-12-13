@@ -6,6 +6,14 @@ import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { errnoCode } from "../../shared/errno.js";
 import type { GatewayCatalog } from "../onboarding/catalog.js";
 import type { DialogContext } from "../onboarding/dialog.js";
+import { outcomeLevel, outcomeText } from "../onboarding/menu/progress.js";
+import type { Outcome } from "../onboarding/menu/progress.js";
+import { peersMenu } from "../onboarding/menu/root.js";
+import { runMenu } from "../onboarding/menu/run.js";
+import type { MenuContext } from "../onboarding/menu/run.js";
+import type { ActivatePlan, Reconnect } from "../onboarding/route.js";
+import { prepareSetup } from "../onboarding/setup.js";
+import type { SetupOptions, Supplied } from "../onboarding/setup.js";
 
 export const builtGateway = resolve("packages/pi-peers/gateway/target/debug/pi-gateway");
 
@@ -308,3 +316,53 @@ export function nativeParticipants() {
 export const noPins = { catalog: { nix: null, native: null } } satisfies {
   catalog: GatewayCatalog;
 };
+
+async function unavailable(): Promise<Outcome> {
+  return {
+    ok: false,
+    headline: "✗ Not available here: open the full menu",
+    facts: [],
+    next: "Run /peers.",
+  };
+}
+
+export async function setupCommand(
+  agentDir: string,
+  ctx: MenuContext,
+  activate: ActivatePlan,
+  supplied?: Supplied,
+  reconnect?: Reconnect,
+  options: SetupOptions = {},
+): Promise<void> {
+  if (!ctx.hasUI || (ctx.mode !== "tui" && ctx.mode !== "rpc")) {
+    throw new Error("Setup and reset need the TUI or attended RPC. Nothing was changed.");
+  }
+
+  const route = await prepareSetup(agentDir, activate, supplied, reconnect, options);
+
+  const model = peersMenu(
+    {
+      state: () => ({
+        status: { value: "", lines: ["Run /peers status for details."] },
+        doctor: ["Run /peers doctor for details."],
+        setup: route,
+        resettable: false,
+        busy: false,
+      }),
+      reset: unavailable,
+      reconnect: unavailable,
+      started: () => undefined,
+      finished: (outcome) => {
+        ctx.ui.notify(outcomeText(outcome), outcomeLevel(outcome));
+        model.close();
+      },
+    },
+    undefined,
+    "setup",
+  );
+
+  await runMenu(ctx, model, () => {
+    const notice = route.cancelled();
+    ctx.ui.notify(notice.message, notice.level);
+  });
+}

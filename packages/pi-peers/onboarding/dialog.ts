@@ -20,7 +20,7 @@ function dialogOptions(signal: AbortSignal | undefined): ExtensionUIDialogOption
   return options;
 }
 
-export function requireAttendedUI(ctx: DialogContext): void {
+function requireAttendedUI(ctx: DialogContext): void {
   if (!ctx.hasUI || (ctx.mode !== "tui" && ctx.mode !== "rpc")) {
     throw new Error("Setup and reset need the TUI or attended RPC. Nothing was changed.");
   }

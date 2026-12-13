@@ -15,7 +15,6 @@ import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
 import {
   inspectBashCommand,
-  sanitizeBashContent,
   sanitizeBashToolResult,
   sanitizeContextMessages,
 } from "../output-safety";
@@ -101,7 +100,7 @@ function noticeOf(content: ReadonlyArray<Block>): string {
 }
 
 function assertVerdict(blocks: ReadonlyArray<Block>, found: Case): void {
-  const result = sanitizeBashContent(blocks);
+  const result = sanitizeBashToolResult(blocks);
   assert.equal(result.detected, found.expected);
 
   if (found.expected === undefined) {
@@ -114,7 +113,7 @@ function assertVerdict(blocks: ReadonlyArray<Block>, found: Case): void {
   assert.ok(notice.length < NOTICE_LIMIT);
   assert.ok(notice.includes(found.expected === "binary" ? "Binary-like" : "Base64-like"));
   assert.ok(notice.includes(`${found.text.length.toLocaleString("en-US")} characters`));
-  assert.equal(sanitizeBashContent(result.content).detected, undefined);
+  assert.equal(sanitizeBashToolResult(result.content).detected, undefined);
 }
 
 function assertSanitizes(tc: TestCase): void {
@@ -124,8 +123,8 @@ function assertSanitizes(tc: TestCase): void {
   assertVerdict(whole, found);
   assertVerdict(split, found);
   assert.deepEqual(
-    sanitizeBashContent(whole).content,
-    found.expected === undefined ? whole : sanitizeBashContent(split).content,
+    sanitizeBashToolResult(whole).content,
+    found.expected === undefined ? whole : sanitizeBashToolResult(split).content,
   );
 }
 
@@ -253,7 +252,7 @@ function assertNeverThrows(tc: TestCase): void {
 }
 
 describe("output safety properties", () => {
-  test("sanitizeBashContent quarantines exactly the documented thresholds", () => {
+  test("sanitizeBashToolResult quarantines exactly the documented thresholds", () => {
     new Hegel((tc) => {
       assertSanitizes(tc);
     })
@@ -431,19 +430,19 @@ function checkRepartition(tc: TestCase, hit: (label: `${EncodingRow}: ${Boundary
   const whole: Array<Block> = [{ type: "text", text }];
   for (const blocks of [whole, split]) {
     assertVerdict(blocks, { text, expected });
-    const result = sanitizeBashContent(blocks);
+    const result = sanitizeBashToolResult(blocks);
     if (expected !== undefined) {
       assert.ok(!noticeOf(result.content).includes(marker));
-      assert.deepStrictEqual(sanitizeBashContent(result.content), {
+      assert.deepStrictEqual(sanitizeBashToolResult(result.content), {
         content: result.content,
         detected: undefined,
       });
-      assert.deepStrictEqual(result, sanitizeBashContent(whole));
+      assert.deepStrictEqual(result, sanitizeBashToolResult(whole));
     }
   }
   if (paired !== undefined) {
     assert.equal(
-      sanitizeBashContent([{ type: "text", text: paired }]).detected,
+      sanitizeBashToolResult([{ type: "text", text: paired }]).detected,
       offset >= 0 ? "base64" : undefined,
     );
   }
@@ -536,7 +535,7 @@ function checkAnsiEscapeSpace(tc: TestCase, hit: (label: AnsiReach) => void): vo
     const bad = tc.draw(sampledFrom(MALFORMED_ESCAPES));
     const repeats = tc.draw(integers({ minValue: 12, maxValue: 30 }));
     const text = `${bad.repeat(repeats)}${prose(4200)}`;
-    const result = sanitizeBashContent([{ type: "text", text }]);
+    const result = sanitizeBashToolResult([{ type: "text", text }]);
     assert.equal(result.detected, "binary");
     hit(kind);
 
@@ -547,7 +546,7 @@ function checkAnsiEscapeSpace(tc: TestCase, hit: (label: AnsiReach) => void): vo
     const seq = tc.draw(booleans()) ? drawCsi(tc) : drawOsc(tc, "\u001B\\");
     const b64 = "ABCDabcd0123+/".repeat(600);
     const wrapped = `${seq}${b64.slice(0, 4200)}\u001B[0m${b64.slice(4200)}`;
-    const result = sanitizeBashContent([{ type: "text", text: wrapped }]);
+    const result = sanitizeBashToolResult([{ type: "text", text: wrapped }]);
     assert.equal(result.detected, "base64");
     hit(kind);
 
@@ -555,7 +554,7 @@ function checkAnsiEscapeSpace(tc: TestCase, hit: (label: AnsiReach) => void): vo
   }
 
   const payload = drawValidAnsiPayload(tc, kind);
-  const clean = sanitizeBashContent([{ type: "text", text: payload }]);
+  const clean = sanitizeBashToolResult([{ type: "text", text: payload }]);
   assert.equal(clean.detected, undefined);
   assert.deepStrictEqual(clean.content, [{ type: "text", text: payload }]);
   hit(kind);

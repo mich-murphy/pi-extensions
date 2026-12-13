@@ -2,12 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Result } from "effect";
-import { afterEach, describe, expect, test } from "vitest";
-import { cacheDebugValue } from "../cache-debug";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { cacheDebugSink } from "../cache-debug";
 import { resourcePathId } from "../resource-path";
 import { ToggleStateFile } from "../state";
 import type { ToggleStateResult } from "../state";
-import { noteView, TOGGLE_NOTE_TYPE } from "../toggle-note";
+import { noteView, toggleNote } from "../toggle-note";
 
 const directories: Array<string> = [];
 
@@ -49,8 +49,23 @@ function loaded(result: ToggleStateResult): Record<string, string> {
   return Object.fromEntries(result.success.files);
 }
 
+function debugTarget(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  vi.stubEnv("PI_CODING_AGENT_DIR", "/agent");
+  vi.stubEnv("PI_SKILLS_CACHE_DEBUG", env.PI_SKILLS_CACHE_DEBUG);
+  vi.stubEnv("PI_SKILL_TOGGLE_CACHE_DEBUG", env.PI_SKILL_TOGGLE_CACHE_DEBUG);
+  let target: string | undefined;
+  const sink = cacheDebugSink(undefined, (path) => {
+    target = path;
+  });
+  sink?.({ type: "discover", cwd: "/project", contributed: 0, durationMs: 0 });
+
+  return target;
+}
+
 describe("renamed names", () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
+
     for (const directory of directories.splice(0)) {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -83,7 +98,22 @@ describe("renamed names", () => {
 
   describe("toggle note type rename", () => {
     test("notes use the new type and old notes are still recognised", () => {
-      expect(TOGGLE_NOTE_TYPE).toBe("skills");
+      const resource = {
+        id: resourcePathId("/a", "/"),
+        kind: "skill" as const,
+        path: "/a",
+        name: "a",
+        body: "",
+      };
+      expect(
+        toggleNote({
+          resources: [resource],
+          view: new Set([resource.id]),
+          desired: new Set(),
+          changes: { enabled: [], disabled: [resource] },
+          reader: "read",
+        })?.customType,
+      ).toBe("skills");
       expect(noteView(noteMessage("skills"))).toStrictEqual(new Set(["/a"]));
       expect(noteView(noteMessage("pi-skill-toggle"))).toStrictEqual(new Set(["/a"]));
       expect(noteView(noteMessage("pi-skills"))).toBeUndefined();
@@ -92,14 +122,16 @@ describe("renamed names", () => {
 
   describe("cache debug variable rename", () => {
     test("PI_SKILLS_CACHE_DEBUG wins and the old name is the fallback", () => {
-      expect(cacheDebugValue({})).toBeUndefined();
-      expect(cacheDebugValue({ PI_SKILL_TOGGLE_CACHE_DEBUG: "1" })).toBe("1");
+      expect(debugTarget({})).toBeUndefined();
+      expect(debugTarget({ PI_SKILL_TOGGLE_CACHE_DEBUG: "1" })).toBe(
+        "/agent/pi-skills-cache-debug.jsonl",
+      );
+      expect(debugTarget({ PI_SKILLS_CACHE_DEBUG: "/x", PI_SKILL_TOGGLE_CACHE_DEBUG: "1" })).toBe(
+        "/x",
+      );
       expect(
-        cacheDebugValue({ PI_SKILLS_CACHE_DEBUG: "/x", PI_SKILL_TOGGLE_CACHE_DEBUG: "1" }),
-      ).toBe("/x");
-      expect(
-        cacheDebugValue({ PI_SKILLS_CACHE_DEBUG: "0", PI_SKILL_TOGGLE_CACHE_DEBUG: "1" }),
-      ).toBe("0");
+        debugTarget({ PI_SKILLS_CACHE_DEBUG: "0", PI_SKILL_TOGGLE_CACHE_DEBUG: "1" }),
+      ).toBeUndefined();
     });
   });
 });

@@ -1,6 +1,51 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import type { SearchRegistration, SessionContext } from "../search.ts";
 import { assistant, newSession, user } from "./session.ts";
+
+const HISTORY_SOURCE = Type.Union([
+  Type.Literal("user"),
+  Type.Literal("assistant"),
+  Type.Literal("tool_call"),
+  Type.Literal("tool_result"),
+  Type.Literal("user_bash"),
+  Type.Literal("custom"),
+  Type.Literal("summary"),
+]);
+
+export const SEARCH_OUTPUT = Type.Object({
+  total: Type.Number(),
+  hits: Type.Array(
+    Type.Object({
+      id: Type.String(),
+      source: HISTORY_SOURCE,
+      tool: Type.Optional(Type.String()),
+      isError: Type.Optional(Type.Boolean()),
+      timestamp: Type.String(),
+      beforeCompaction: Type.Boolean(),
+      score: Type.Number(),
+      excerpt: Type.String(),
+    }),
+  ),
+  error: Type.Optional(Type.String()),
+});
+
+export const READ_OUTPUT = Type.Object({
+  found: Type.Boolean(),
+  parts: Type.Array(
+    Type.Object({
+      id: Type.String(),
+      source: HISTORY_SOURCE,
+      tool: Type.Optional(Type.String()),
+      isError: Type.Optional(Type.Boolean()),
+      timestamp: Type.String(),
+      beforeCompaction: Type.Boolean(),
+      text: Type.String(),
+      truncated: Type.Boolean(),
+    }),
+  ),
+  truncated: Type.Boolean(),
+});
 
 type Registered = Parameters<SearchRegistration["registerTool"]>[0];
 type Command = Parameters<SearchRegistration["registerCommand"]>[1];

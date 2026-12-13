@@ -1,13 +1,14 @@
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import type { BridgeEvent } from "../bridge";
-import { usageLimitPublisher } from "../index";
-import { diagnoseSdkRunError } from "../sdk/failure-diagnostics";
+import { writeSdkFailureDiagnostic } from "../sdk/failure-diagnostics";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
+import type { UsageLimitObservation } from "../sdk/runner";
 import { requestFixture, resultMessage, sonnet } from "./fixtures";
 
 const changes = [
@@ -85,11 +86,19 @@ function drawTurn(tc: TestCase) {
 
 type Turn = ReturnType<typeof drawTurn>;
 
-type Entry = { readonly channel: string; readonly data: unknown } | string;
+type Entry = UsageLimitObservation | string;
+
+const decodeDiagnostic = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ kind: Schema.String })),
+);
 
 function terminal(event: BridgeEvent) {
   if (event.type === "failed") {
-    return diagnoseSdkRunError(event.error).kind;
+    let line = "";
+    writeSdkFailureDiagnostic(event.error, (written) => {
+      line = written;
+    });
+    return decodeDiagnostic(line.slice("[claude-error] ".length)).kind;
   }
   return event.type === "done" ? "done" : undefined;
 }
@@ -97,11 +106,6 @@ function terminal(event: BridgeEvent) {
 async function observe({ frames, observer }: Turn) {
   const observed: Array<Entry> = [];
   let activeFrames = frames;
-  const publish = usageLimitPublisher({
-    emit: (channel, data) => {
-      observed.push({ channel, data });
-    },
-  });
   const run = createClaudeAgentSdkRunner({
     claudeExecutable: "/offline/claude",
     sdkEnvironment: {},
@@ -109,7 +113,7 @@ async function observe({ frames, observer }: Turn) {
       yield* activeFrames;
     },
     usageLimitObserver: (limit): Promise<never> | undefined => {
-      publish(limit);
+      observed.push(limit);
       if (observer === "throw") {
         throw new Error("offline synchronous observer");
       }
@@ -145,10 +149,7 @@ function expectedOutcome({ updates, failure }: Turn) {
     success: "done",
   }[failure];
   const reset = latest?.reset;
-  const notice =
-    kind === "usage-limit" && reset !== undefined
-      ? [{ channel: "usage-limit", data: { provider: "claude", resetsAt: reset * 1000 } }]
-      : [];
+  const notice = kind === "usage-limit" && reset !== undefined ? [{ resetsAt: reset * 1000 }] : [];
   return { notice, kind };
 }
 

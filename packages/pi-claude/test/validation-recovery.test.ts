@@ -19,7 +19,6 @@ import {
   blockValidationRecovery,
   decodeValidationInput,
   VALIDATION_ERROR_TOOL,
-  validationRecoveryReason,
 } from "../validation-recovery";
 import type { ValidationInput } from "../validation-recovery";
 import {
@@ -176,9 +175,14 @@ const isBadResult = (message: AgentMessage): boolean =>
   message.role === "toolResult" && message.toolCallId === "bad";
 
 function rejectionText(rejectionKind: ValidationInput["error"], inactive: boolean): string {
-  return inactive
-    ? `Tool ${VALIDATION_ERROR_TOOL} not found`
-    : validationRecoveryReason({ error: rejectionKind });
+  if (inactive) {
+    return `Tool ${VALIDATION_ERROR_TOOL} not found`;
+  }
+
+  const reason = blockValidationRecovery(VALIDATION_ERROR_TOOL, { error: rejectionKind })?.reason;
+  assert(reason !== undefined);
+
+  return reason;
 }
 
 async function runRecoveryScenario(path: RecoveryPath, inactive: boolean) {

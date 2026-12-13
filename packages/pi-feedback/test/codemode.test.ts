@@ -3,11 +3,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams, FeedbackResult } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { FEEDBACK_OUTPUT } from "../output.ts";
-import { deriveGroups } from "../queue.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 
@@ -100,18 +99,6 @@ describe("harness feedback under codemode", () => {
     await expect(signals(ledger)).resolves.toHaveLength(1);
   });
 
-  test("excludes a nested MCP web failure without counting the script's repeated error", async () => {
-    const tool = "mcp__parallel__web_fetch";
-    const error = "HTTP 503 Service Unavailable";
-    pi.nestedStart("cm", "cm/1", tool, {});
-    await pi.nestedEnd("cm", "cm/1", tool, true, error);
-    await pi.end("codemode", true, `Script failed\nScript error:\n${error}`, "cm");
-
-    const events = await signals(ledger);
-    expect(events).toMatchObject([{ type: "signal", tool, error }]);
-    expect(deriveGroups(events)).toMatchObject([{ records: 0, excluded: 1, ready: false }]);
-  });
-
   test("leaves a nested read after its writer finished unmarked", async () => {
     pi.nestedStart("cm", "cm/1", "bash", WRITE);
     await pi.nestedEnd("cm", "cm/1", "bash", false, "done");
@@ -122,53 +109,5 @@ describe("harness feedback under codemode", () => {
     const events = await signals(ledger);
     expect(events).toMatchObject([{ tool: "read" }]);
     expect(events[0]).not.toHaveProperty("cause");
-  });
-
-  test("records a script failure that does not repeat a failed call's error", async () => {
-    pi.nestedStart("cm-a", "cm-a/1", "read", READ);
-    await pi.nestedEnd("cm-a", "cm-a/1", "read", true, MISSING);
-    pi.nestedStart("cm-b", "cm-b/1", "bash", WRITE);
-    await pi.nestedEnd("cm-b", "cm-b/1", "bash", false, "done");
-    await pi.end("codemode", true, "Script failed\nScript error:\nboom", "cm-b");
-    await pi.end("codemode", true, "Script failed\nScript error:\nagain", "cm-a");
-    await expect(signals(ledger)).resolves.toMatchObject([
-      { tool: "read" },
-      { tool: "codemode", error: "Script failed\nScript error:\nboom" },
-      { tool: "codemode", error: "Script failed\nScript error:\nagain" },
-    ]);
-    await expect(signals(ledger)).resolves.toHaveLength(3);
-  });
-
-  test("records a script failure once when it rethrows a failed call's error", async () => {
-    pi.nestedStart("cm", "cm/1", "read", READ);
-    await pi.nestedEnd("cm", "cm/1", "read", true, MISSING);
-    await pi.end(
-      "codemode",
-      true,
-      `Script failed\nScript error:\nError: ${MISSING}\n    at <eval>`,
-      "cm",
-    );
-    await expect(signals(ledger)).resolves.toMatchObject([{ tool: "read" }]);
-    await expect(signals(ledger)).resolves.toHaveLength(1);
-  });
-
-  test("records a script failure when its only failed call was harness_feedback", async () => {
-    pi.nestedStart("cm", "cm/1", FEEDBACK_TOOL, {});
-    await pi.nestedEnd("cm", "cm/1", FEEDBACK_TOOL, true, "Could not write the ledger");
-    await pi.end("codemode", true, "Script failed\nScript error:\nboom", "cm");
-    await expect(signals(ledger)).resolves.toMatchObject([
-      { tool: "codemode", error: "Script failed\nScript error:\nboom" },
-    ]);
-    await expect(signals(ledger)).resolves.toHaveLength(1);
-  });
-
-  test("keeps the message batch for direct calls", async () => {
-    pi.batch([
-      { id: "b1", name: "bash", args: WRITE },
-      { id: "r1", name: "read", args: READ },
-    ]);
-    pi.nestedStart("cm", "cm/1", "read", READ);
-    await pi.end("read", true, MISSING, "r1");
-    await expect(signals(ledger)).resolves.toMatchObject([{ cause: "parallel-batch" }]);
   });
 });

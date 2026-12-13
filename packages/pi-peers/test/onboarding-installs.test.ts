@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { applyLocal, setupPaths } from "../onboarding/backend.js";
-import { INSTALL_GRACE_MS, pruneSupersededInstalls, UNFINISHED } from "../onboarding/installs.js";
+import { pruneSupersededInstalls } from "../onboarding/installs.js";
 import { managedLauncher } from "../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { nativeFixture, nativeUntil } from "./onboarding-fixtures.js";
 
+const INSTALL_GRACE_MS = 60 * 60 * 1000;
+const UNFINISHED = ["pending.json", "prepared.json", "repair.json", "reset.json"] as const;
 const NOW = Date.UTC(2026, 10, 30, 12);
 const OLD = INSTALL_GRACE_MS * 2;
 

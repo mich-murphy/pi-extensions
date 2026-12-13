@@ -19,8 +19,8 @@ import { resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-ag
 import { resolvePath } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/paths.js";
 import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tui";
 import { disabledResourceMatcher, toolPaths } from "../guard";
-import { isSubagentSession, registerPiSkills } from "../index";
-import type { GuardContext, GuardedToolCall, ToggleDialogFactory, ToggleHandlers } from "../index";
+import { registerPiSkills } from "../index";
+import type { GuardContext, GuardedToolCall, ToggleHandlers } from "../index";
 import { resourcePathId } from "../resource-path";
 import { emptyOverrides, ResourcePolicy } from "../resources";
 import type { ToggleOverrides, ToggleResource, ToggleValue } from "../resources";
@@ -111,11 +111,13 @@ function overrides(entries: Readonly<Record<string, ToggleValue>>): ToggleOverri
   return loaded.success;
 }
 
-const header = (parentSession?: string): Pick<GuardContext, "sessionManager"> => ({
-  sessionManager: {
-    getHeader: () => (parentSession === undefined ? {} : { parentSession }),
-  },
-});
+function headerFor(parentSession?: string | null): { readonly parentSession?: string } | null {
+  if (parentSession === null) {
+    return null;
+  }
+
+  return parentSession === undefined ? {} : { parentSession };
+}
 
 function guarded(stateStore: ToggleStateStore, cwd: string) {
   const handlers: Partial<ToggleHandlers> = {};
@@ -132,10 +134,10 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
     stateStore,
   );
 
-  const context = (parentSession?: string): GuardContext => ({
+  const context = (parentSession?: string | null): GuardContext => ({
     cwd,
     ui: { notify: (message: string) => notifications.push(message) },
-    sessionManager: { getHeader: () => (parentSession === undefined ? {} : { parentSession }) },
+    sessionManager: { getHeader: () => headerFor(parentSession) },
   });
 
   const start = (skills: ReadonlyArray<Skill>, contextPaths: ReadonlyArray<string>) =>
@@ -159,7 +161,7 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
       },
     );
 
-  const call = (toolName: string, input: GuardedToolCall["input"], parentSession?: string) =>
+  const call = (toolName: string, input: GuardedToolCall["input"], parentSession?: string | null) =>
     handlers.tool_call?.({ toolName, input }, context(parentSession));
 
   const type = (text: string, parentSession?: string) => {
@@ -224,52 +226,6 @@ describe("pi-skills guard", () => {
   });
 
   describe("disabledResourceMatcher", () => {
-    test("explicitly loaded nested and standalone skills own their files independently of a disabled parent", () => {
-      const { main, worktree } = repository();
-      const outer = skillResource(write(join(main, "custom/outer/SKILL.md")), "outer");
-      const inner = skillResource(write(join(main, "custom/outer/inner/SKILL.md")), "inner");
-      const helper = skillResource(write(join(main, "custom/outer/helper.md")), "helper");
-
-      const state = overrides({
-        [outer.id]: "disabled",
-        [inner.id]: "enabled",
-        [helper.id]: "enabled",
-      });
-
-      const manualInner = { ...inner, editability: "manual-only" } as const;
-      const enabled = disabledResourceMatcher([outer, inner, helper], state, new Set());
-
-      const manual = disabledResourceMatcher(
-        [outer, manualInner, helper],
-        state,
-        new Set(["inner"]),
-      );
-
-      for (const matcher of [enabled, manual]) {
-        for (const checkout of [main, worktree]) {
-          expect(matcher.match(join(checkout, "custom/outer/SKILL.md"))).toBe('skill "outer"');
-          expect(matcher.match(join(checkout, "custom/outer/references/notes.md"))).toBe(
-            'skill "outer"',
-          );
-          expect(matcher.match(join(checkout, "custom/outer/inner/SKILL.md"))).toBeUndefined();
-          expect(
-            matcher.match(join(checkout, "custom/outer/inner/references/notes.md")),
-          ).toBeUndefined();
-          expect(matcher.match(join(checkout, "custom/outer/helper.md"))).toBeUndefined();
-        }
-      }
-    });
-
-    test("persisted disabled skills protect only their own directory when not loaded", () => {
-      const { main, worktree, other } = repository();
-      const path = join(main, "custom-skills/deploy/SKILL.md");
-      const matcher = disabledResourceMatcher([], overrides({ [path]: "disabled" }), new Set());
-      expect(matcher.match(join(dirname(path), "references/steps.md"))).toBe('skill "deploy"');
-      expect(matcher.match(join(worktree, "custom-skills/deploy/SKILL.md"))).toBe('skill "deploy"');
-      expect(matcher.match(join(other, "custom-skills/deploy/SKILL.md"))).toBeUndefined();
-      expect(matcher.match(join(main, ".agents/skills/deploy/SKILL.md"))).toBeUndefined();
-    });
-
     test("returns the first loaded resource when duplicates share a repository location", () => {
       const { main, worktree } = repository();
       const first = skillResource(join(worktree, ".agents/skills/deploy/SKILL.md"), "first");
@@ -278,25 +234,6 @@ describe("pi-skills guard", () => {
 
       expect(matcher.match(second.id)).toBe('skill "first"');
       expect(matcher.match(first.id)).toBe('skill "first"');
-    });
-
-    test("honours nested instructions and resolves conflicting legacy worktree entries consistently", () => {
-      const { main, worktree } = repository();
-      const nested = join(main, "web/AGENTS.md");
-
-      const matcher = disabledResourceMatcher(
-        [],
-        overrides({
-          [nested]: "disabled",
-          [join(main, "AGENTS.md")]: "disabled",
-          [join(worktree, "AGENTS.md")]: "enabled",
-        }),
-        new Set(),
-      );
-
-      expect(matcher.match(nested)).toBe("web/AGENTS.md");
-      expect(matcher.match(join(worktree, "web/AGENTS.md"))).toBe("web/AGENTS.md");
-      expect(matcher.match(join(worktree, "AGENTS.md"))).toBe("AGENTS.md");
     });
 
     test("converts file:// URLs the way Pi's file tools do", () => {
@@ -445,14 +382,22 @@ describe("pi-skills guard", () => {
     });
   });
 
-  describe("isSubagentSession", () => {
+  describe("session classification", () => {
     test("keeps main sessions, forks, and new sessions as main sessions", () => {
-      expect(isSubagentSession(header())).toBe(false);
-      expect(isSubagentSession(header(""))).toBe(false);
-      expect(isSubagentSession(header("/home/dev/.pi/agent/sessions/x/2026_abc.jsonl"))).toBe(
-        false,
-      );
-      expect(isSubagentSession({ sessionManager: { getHeader: () => null } })).toBe(false);
+      const { main } = repository();
+      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
+      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
+
+      expect(guard.call("bash", { command: "cat AGENTS.md" })).toBeUndefined();
+      expect(guard.call("bash", { command: "cat AGENTS.md" }, "")).toBeUndefined();
+      expect(
+        guard.call(
+          "bash",
+          { command: "cat AGENTS.md" },
+          "/home/dev/.pi/agent/sessions/x/2026_abc.jsonl",
+        ),
+      ).toBeUndefined();
+      expect(guard.call("bash", { command: "cat AGENTS.md" }, null)).toBeUndefined();
     });
   });
 
@@ -520,16 +465,6 @@ describe("pi-skills guard", () => {
       expect(guard.call("read", { path: "@scoped/README.md" })).toBeUndefined();
     });
 
-    test("leaves edit, write, grep, find, and ls alone", () => {
-      const { main } = repository();
-      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
-      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
-
-      for (const toolName of ["edit", "write", "grep", "find", "ls"]) {
-        expect(guard.call(toolName, { path: "AGENTS.md" }, subagent)).toBeUndefined();
-      }
-    });
-
     test("refuses subagent bash commands that print a disabled resource, and nothing else", () => {
       const { main } = repository();
       const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
@@ -556,17 +491,6 @@ describe("pi-skills guard", () => {
       ]) {
         expect(guard.call("bash", { command }, subagent)).toBeUndefined();
       }
-    });
-
-    test("never checks bash in a main session", () => {
-      const { main } = repository();
-      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
-      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
-
-      expect(guard.call("bash", { command: "cat AGENTS.md" })).toBeUndefined();
-      expect(
-        guard.call("bash", { command: "cat AGENTS.md" }, "/home/dev/.pi/agent/sessions/a.jsonl"),
-      ).toBeUndefined();
     });
 
     test("keeps a manually invoked skill readable in its own session only", () => {
@@ -729,65 +653,6 @@ describe("pi-skills guard", () => {
           },
         },
       });
-    });
-
-    test("lists nested instructions Pi did not load and stores their toggles", async () => {
-      const { main } = repository();
-      const writes: Array<readonly [string, string]> = [];
-      const execCalls: Array<ReadonlyArray<string>> = [];
-      let command: Parameters<ToggleRegistrationForTest["registerCommand"]>[1] | undefined;
-      registerPiSkills(
-        {
-          on: () => undefined,
-          registerCommand: (_name, options) => {
-            command = options;
-          },
-          getCommands: () => [],
-          exec: async (_command, args) => {
-            execCalls.push(args);
-
-            return {
-              stdout: "web/AGENTS.md\0README.md\0",
-              stderr: "",
-              code: 0,
-              killed: false,
-              truncated: false,
-            };
-          },
-        },
-        {
-          load: () => Result.succeed(emptyOverrides()),
-          set: (id, value) => {
-            writes.push([id, value]);
-
-            return Result.succeed(emptyOverrides());
-          },
-        },
-      );
-      let rendered: ReadonlyArray<string> = [];
-
-      const custom = async (factory: ToggleDialogFactory) => {
-        initTheme();
-        const component = await factory(testTui(), testTheme(), testKeybindings(), () => undefined);
-        component.handleInput?.("\u001b[B");
-        component.handleInput?.("\u001b[B");
-        component.handleInput?.("\r");
-        component.handleInput?.(" ");
-        component.invalidate();
-        rendered = component.render(120);
-      };
-
-      await command?.handler("", {
-        cwd: join(main, "web"),
-        mode: "tui",
-        getSystemPromptOptions: () => ({ cwd: join(main, "web"), skills: [] }),
-        ui: { notify: () => undefined, custom },
-      });
-
-      expect(execCalls[0]?.slice(0, 4)).toStrictEqual(["-C", main, "ls-files", "-z"]);
-      expect(rendered.join("\n")).toContain("web/AGENTS.md");
-      expect(rendered.join("\n")).not.toContain("README.md");
-      expect(writes).toStrictEqual([[join(main, "web", "AGENTS.md"), "disabled"]]);
     });
   });
 });

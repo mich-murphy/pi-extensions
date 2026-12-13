@@ -107,7 +107,7 @@ export function fakePi(
   let clock = 0;
   let idle = true;
 
-  let currentSettings = settings;
+  let currentSettings: RetrySettingsInput = settings;
 
   const ctx = {
     mode,
@@ -139,7 +139,7 @@ export function fakePi(
         return () => channels.delete(channel);
       },
     },
-    getSettings: () => structuredClone(currentSettings),
+    getSettings: () => currentSettings,
     sendMessage: (message, options) => {
       sent.push({ message, options });
     },

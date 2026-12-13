@@ -31,6 +31,7 @@
     "stale-suppressions": "error",
     "require-suppression-reason": "error",
     "private-type-leaks": "error",
+    "test-only-exports": "error",
     "unused-namespace-members": "error",
     "unused-effect-layers": "error",
     "unused-tagged-errors": "error",
@@ -51,8 +52,12 @@
   },
   "includeEntryExports": true,
   "ignoreExports": [
+    { "file": "packages/*/index.ts", "exports": ["default"] },
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
+  ],
+  "overrides": [
+    { "files": ["test-support/**"], "rules": { "test-only-exports": "off" } }
   ],
   "failOnParseError": true,
   "usedClassMembers": [{ "extends": "Error", "members": ["_tag"] }],

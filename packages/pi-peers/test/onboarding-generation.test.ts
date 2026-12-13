@@ -19,13 +19,13 @@ import { requestManagedRestart } from "../onboarding/managed.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 import { localPlan } from "../onboarding/plan.js";
 import type { LocalPlan } from "../onboarding/plan.js";
-import { setupCommand } from "../onboarding/setup.js";
 import {
   dialog,
   nativeFixture,
   nativeUntil,
   nativeParticipants,
   nativeIncarnation,
+  setupCommand,
 } from "./onboarding-fixtures.js";
 
 const local = "Local only — no remote connections (recommended)";

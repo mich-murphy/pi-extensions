@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
-import { sanitizeBashContent } from "../output-safety";
+import { sanitizeBashToolResult } from "../output-safety";
 
 function scan(text: string) {
-  return sanitizeBashContent([{ type: "text", text }]).detected;
+  return sanitizeBashToolResult([{ type: "text", text }]).detected;
 }
 
 describe("suspicious output scan", () => {

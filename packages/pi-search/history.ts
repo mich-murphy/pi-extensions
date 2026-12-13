@@ -858,13 +858,6 @@ export function searchHistoryOutput(
   };
 }
 
-export function searchHistory(
-  branch: ReadonlyArray<SessionEntry>,
-  params: { readonly query: string; readonly limit?: number | undefined },
-): string {
-  return searchHistoryOutput(branch, params).text;
-}
-
 function neighbours(value: number | undefined, fallback: number): number {
   const wanted = value ?? fallback;
 
@@ -921,15 +914,4 @@ export function readHistoryOutput(
     : joined;
 
   return { text, data: { found: true, parts, truncated } };
-}
-
-export function readHistory(
-  branch: ReadonlyArray<SessionEntry>,
-  params: {
-    readonly id: string;
-    readonly before?: number | undefined;
-    readonly after?: number | undefined;
-  },
-): string {
-  return readHistoryOutput(branch, params).text;
 }

@@ -513,33 +513,6 @@ export type StatusSnapshot = {
   readonly links?: ReadonlyArray<LinkState>;
 };
 
-export function diagnostics(status: StatusSnapshot | undefined, diagnostic: string): string {
-  if (status === undefined) {
-    const reason =
-      diagnostic === "enabled" ? "runtime unavailable" : diagnostic.replace(/^not enabled\s*/u, "");
-
-    return `Session communication: not enabled${reason.length > 0 ? ` · ${visibleText(reason)}` : ""}`;
-  }
-
-  const { peer } = status;
-
-  return [
-    `Session communication: ${status.enabled === true ? "enabled" : "not enabled"} · ${preview(status.status)}`,
-    ...(status.status === "activation_pending" || status.status === "activation_unconfirmed"
-      ? ACTIVATION_PENDING_DETAILS
-      : []),
-    `Exact runtime: machine=${visibleText(text(peer?.machineId))} session=${visibleText(text(peer?.sessionId))} nonce=${visibleText(text(peer?.runtimeNonce))}`,
-    `Scopes: ${
-      (status.scopes ?? [])
-        .slice(0, 4)
-        .map((scope) => preview(scope))
-        .join(", ") || "none"
-    } · watch=${status.watching === true ? "active" : "off"}`,
-    `Inbox: ${text(status.inboxMessages, "0")} messages / ${text(status.inboxBytes, "0")} bytes · receipts=${text(status.receipts, "0")} · operations=${text(status.operations, "0")} · relations=${text(status.relations, "0")}`,
-    `Wake notice: ${preview(status.notice)} · inbox admission does not imply reading or work completion.`,
-  ].join("\n");
-}
-
 export type StatusState = "off" | "connected" | "pending" | "unavailable" | "failed";
 
 export type StatusSummary = {

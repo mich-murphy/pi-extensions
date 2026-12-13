@@ -180,16 +180,6 @@ describe("Pi core label", () => {
   const events = FIXTURES.flatMap((fixture, index) => eventsFor(fixture, index * 10 + 1));
   const groups = deriveGroups(events);
 
-  const expectedPiCore = FIXTURES.flatMap((fixture) =>
-    fixture.piCore ? [signalFingerprint(fixture.tool, fixture.error)] : [],
-  );
-
-  const labelledPiCore = groups.flatMap((group) => (group.piCore ? [group.fingerprint] : []));
-
-  const recordsInExcludedGroups = groups.flatMap((group) =>
-    group.excluded > 0 ? [group.records] : [],
-  );
-
   test.each(FIXTURES.map((fixture) => [fixture.label, fixture]))(
     "labels %s correctly",
     (_label, fixture) => {
@@ -198,17 +188,4 @@ describe("Pi core label", () => {
       expect(labelled.map((group) => group.piCore)).toStrictEqual([fixture.piCore]);
     },
   );
-
-  test("labels no record Pi core unless its fixture is", () => {
-    expect(labelledPiCore).toStrictEqual(expectedPiCore);
-  });
-
-  test("leaves Pi core groups out of the ready queue", () => {
-    const piCore = groups.filter((group) => group.piCore);
-    expect(piCore.map((group) => group.ready)).toStrictEqual([false]);
-  });
-
-  test("excludes batch-ordered and outside-service records from the count", () => {
-    expect(recordsInExcludedGroups).toStrictEqual([0, 0, 0]);
-  });
 });

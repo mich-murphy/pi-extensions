@@ -1,10 +1,6 @@
 import type { ContextEvent } from "@earendil-works/pi-coding-agent";
 import { assert, describe, expect, test } from "vitest";
-import {
-  sanitizeBashContent,
-  sanitizeBashToolResult,
-  sanitizeContextMessages,
-} from "../output-safety";
+import { sanitizeBashToolResult, sanitizeContextMessages } from "../output-safety";
 
 function bashResult(
   toolCallId: string,
@@ -40,7 +36,7 @@ function sanitizedText(messages: ContextEvent["messages"], index: number) {
 describe("bash output safety", () => {
   test("quarantines binary output before it enters the transcript", () => {
     const binary = `Mach-O\u0000\u0001\u0002${"\u0000binary".repeat(5000)}`;
-    const result = sanitizeBashContent([{ type: "text", text: binary }]);
+    const result = sanitizeBashToolResult([{ type: "text", text: binary }]);
 
     expect(result.detected).toBe("binary");
     const [notice] = result.content;
@@ -57,7 +53,7 @@ describe("bash output safety", () => {
       text,
     }));
 
-    const live = sanitizeBashContent(splitPayload);
+    const live = sanitizeBashToolResult(splitPayload);
     expect(live.detected).toBe("base64");
     const [liveNotice] = live.content;
     assert(liveNotice?.type === "text", "missing live quarantine notice");
@@ -76,22 +72,22 @@ describe("bash output safety", () => {
     const ansiOutput = line.repeat(80);
     expect(ansiOutput.length).toBeGreaterThan(4096);
 
-    const result = sanitizeBashContent([{ type: "text", text: ansiOutput }]);
+    const result = sanitizeBashToolResult([{ type: "text", text: ansiOutput }]);
     expect(result.detected).toBeUndefined();
     expect(result.content).toStrictEqual([{ type: "text", text: ansiOutput }]);
   });
 
   test("still quarantines lone escape floods and real binary mixed with ANSI sequences", () => {
     const loneEscapes = "\u001B".repeat(5000);
-    expect(sanitizeBashContent([{ type: "text", text: loneEscapes }]).detected).toBe("binary");
+    expect(sanitizeBashToolResult([{ type: "text", text: loneEscapes }]).detected).toBe("binary");
 
     const mixed = `\u001B[32mheader\u001B[0m\n${"\u0000binary".repeat(800)}`;
-    expect(sanitizeBashContent([{ type: "text", text: mixed }]).detected).toBe("binary");
+    expect(sanitizeBashToolResult([{ type: "text", text: mixed }]).detected).toBe("binary");
   });
 
   test("preserves trailing bash exit status when structured output is absent", () => {
     const failedBinary = `${"\u0000binary".repeat(800)}\n\nCommand exited with code 2`;
-    const result = sanitizeBashContent([{ type: "text", text: failedBinary }]);
+    const result = sanitizeBashToolResult([{ type: "text", text: failedBinary }]);
 
     expect(result.detected).toBe("binary");
     const [notice] = result.content;
@@ -100,7 +96,7 @@ describe("bash output safety", () => {
     expect(notice.text).toContain("Command exited with code 2");
 
     const timedOut = `${"\u0000binary".repeat(800)}\n\nCommand timed out after 60 seconds`;
-    const timeoutResult = sanitizeBashContent([{ type: "text", text: timedOut }]);
+    const timeoutResult = sanitizeBashToolResult([{ type: "text", text: timedOut }]);
     const [timeoutNotice] = timeoutResult.content;
     assert(timeoutNotice?.type === "text", "missing timeout quarantine notice");
     expect(timeoutNotice.text).toContain("Command timed out after 60 seconds");

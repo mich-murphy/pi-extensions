@@ -4,7 +4,7 @@ import { Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { EnsureGateway } from "../adapter/client.js";
 import { sessionHandle } from "../adapter/handles.js";
-import { AdapterSession, NOTICE_TYPE } from "../adapter/session.js";
+import { AdapterSession } from "../adapter/session.js";
 import { encodeFrame } from "../protocol/wire.js";
 import {
   authored,
@@ -16,6 +16,8 @@ import {
 } from "./adapter-gateway-fixture.js";
 
 type SentNotice = Parameters<ExtensionAPI["sendMessage"]>;
+
+const NOTICE_TYPE = "peers-wake";
 
 describe("public adapter transport and notice accounting", () => {
   afterEach(runCleanups);

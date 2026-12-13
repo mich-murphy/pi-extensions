@@ -35,19 +35,19 @@ import { onOffCommand } from "../shared/on-off-command";
 import { USAGE_LIMIT_CHANNEL, readUsageLimitNotice } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
 
-export const RETRY_TYPE = "retry";
+const RETRY_TYPE = "retry";
 
-export const LEGACY_RETRY_TYPE = "auto-resume";
+const LEGACY_RETRY_TYPE = "auto-resume";
 
-export const SETTING_TYPE = "pi-retry-toggle";
+const SETTING_TYPE = "pi-retry-toggle";
 
 const MARKER_TYPES: ReadonlySet<string> = new Set([RETRY_TYPE, LEGACY_RETRY_TYPE]);
 
 const CLAUDE_PROVIDER_IDS: ReadonlySet<string> = new Set(["claude", "claude-sdk"]);
 
-export const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
+const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
 
-export const CHECK_INTERVAL_MS = 60 * 1000;
+const CHECK_INTERVAL_MS = 60 * 1000;
 
 const MINUTE_MS = 60 * 1000;
 
@@ -63,7 +63,7 @@ export type TransientSettings = {
   readonly windowMinutes: number;
 };
 
-export const DEFAULT_TRANSIENT_SETTINGS: TransientSettings = {
+const DEFAULT_TRANSIENT_SETTINGS: TransientSettings = {
   enabled: true,
   delaysMinutes: [1, 2, 5, 10, 15],
   maxAttempts: 8,
@@ -146,10 +146,16 @@ type Wait = WaitPlan & {
 
 type Streak = { readonly attempts: number; readonly firstFailureAt: number };
 
-export type RetrySettingsInput = {
-  readonly piRetry?: unknown;
-  readonly autoResume?: unknown;
-};
+export type RetrySettingsInput =
+  | {
+      readonly piRetry?: unknown;
+      readonly autoResume?: unknown;
+    }
+  | ReadonlyArray<unknown>
+  | string
+  | boolean
+  | null
+  | undefined;
 
 type DataDescriptor = { readonly value?: unknown };
 
@@ -194,7 +200,7 @@ function validateTransientSettings(transient: unknown): TransientSettings | unde
   return isTransientSettings(candidate) ? candidate : undefined;
 }
 
-export function readTransientSettings(settings: unknown): TransientSettings | undefined {
+function readTransientSettings(settings: unknown): TransientSettings | undefined {
   const section =
     ownField(settings, "piRetry")?.value ?? ownField(settings, "autoResume")?.value ?? {};
   const transient = isSettingsObject(section)

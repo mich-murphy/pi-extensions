@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { inputChoice, requireAttendedUI, selectChoice } from "../onboarding/dialog.js";
+import { inputChoice, selectChoice } from "../onboarding/dialog.js";
 import { dialog } from "./onboarding-fixtures.js";
 
 describe("attended RPC dialog validation", () => {
@@ -22,9 +22,8 @@ describe("attended RPC dialog validation", () => {
     await expect(inputChoice(ctx, "Title", "x")).resolves.toBeUndefined();
     expect(ctx.ui.select).not.toHaveBeenCalled();
   });
-  test.each(["print"] as const)("%s mode refuses mutations", (mode) => {
-    expect(() => {
-      requireAttendedUI(dialog([], mode));
-    }).toThrow("attended RPC");
+  test.each(["print"] as const)("%s mode refuses mutations", async (mode) => {
+    await expect(selectChoice(dialog([], mode), "Title", ["A"])).rejects.toThrow("attended RPC");
+    await expect(inputChoice(dialog([], mode), "Title", "x")).rejects.toThrow("attended RPC");
   });
 });

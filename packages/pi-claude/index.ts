@@ -79,7 +79,7 @@ export type ClaudeHandlers = {
   }[K];
 };
 
-export function usageLimitPublisher(
+function usageLimitPublisher(
   events: Pick<ExtensionAPI["events"], "emit">,
 ): (limit: UsageLimitObservation) => void {
   return ({ resetsAt }) => {

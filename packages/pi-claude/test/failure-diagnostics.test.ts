@@ -2,6 +2,7 @@ import { AbortError } from "@anthropic-ai/claude-agent-sdk";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
+import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
 import {
   InvalidDeferredCallError,
@@ -15,11 +16,8 @@ import {
   SdkStreamInterruptedError,
   SdkToolContractError,
 } from "../sdk/errors";
-import {
-  diagnoseSdkRunError,
-  formatSdkRunError,
-  writeSdkFailureDiagnostic,
-} from "../sdk/failure-diagnostics";
+import type { SdkTurnFailure } from "../sdk/errors";
+import { formatSdkRunError, writeSdkFailureDiagnostic } from "../sdk/failure-diagnostics";
 import { ResultFailureCategory } from "../sdk/result-failure";
 
 type ProcessFailure = {
@@ -30,6 +28,21 @@ type ProcessFailure = {
 
 function sdkRejection(message: string, fields: ProcessFailure): Error {
   return Object.assign(new Error(message), fields);
+}
+
+const decodeDiagnostic = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
+
+function diagnosticFor(error: SdkTurnFailure): Schema.JsonObject {
+  let line = "";
+
+  writeSdkFailureDiagnostic(error, (written) => {
+    line = written;
+  });
+
+  expect(line.startsWith("[claude-error] ")).toBe(true);
+  expect(line.endsWith("\n")).toBe(true);
+
+  return decodeDiagnostic(line.slice("[claude-error] ".length));
 }
 
 const outOfUsage = new SdkResultError({
@@ -62,14 +75,14 @@ describe("claude SDK failure diagnostics", () => {
     [new SdkMissingResultError(), "provider"],
     [new SdkProviderDefect({ reason: "no-terminal-event" }), "defect"],
   ] as const)("classifies %s as %s", (error, expectedKind) => {
-    expect(diagnoseSdkRunError(error).kind).toBe(expectedKind);
+    expect(diagnosticFor(error).kind).toBe(expectedKind);
   });
 
   test.each([
     ["schema", "A tool's parameter schema cannot be sent to Claude, so nothing was sent."],
   ] as const)("catalog %s failures have bounded value-free diagnostics", (reason, expected) => {
     const error = new SdkToolContractError({ reason });
-    expect(diagnoseSdkRunError(error)).toStrictEqual({
+    expect(diagnosticFor(error)).toStrictEqual({
       schemaVersion: 1,
       kind: "tool-contract",
       errorTag: "SdkToolContractError",
@@ -179,7 +192,7 @@ describe("claude SDK failure diagnostics", () => {
     expect(message).toContain("Restart Pi from an existing folder");
     expect(message).not.toContain("/secret");
     expect(message).not.toContain("executable not found");
-    expect(diagnoseSdkRunError(error)).toStrictEqual({
+    expect(diagnosticFor(error)).toStrictEqual({
       schemaVersion: 1,
       kind: "provider",
       errorTag: "SdkQueryError",

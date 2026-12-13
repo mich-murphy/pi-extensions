@@ -9,7 +9,7 @@ import type {
 } from "./errors";
 import { effectiveResultCategory, safeTerminalReason } from "./result-failure";
 
-export type SdkFailureKind =
+type SdkFailureKind =
   | "authentication"
   | "cancelled"
   | "defect"
@@ -25,7 +25,7 @@ export type SdkFailureKind =
   | "tool-contract"
   | "usage-limit";
 
-export type SdkFailureDiagnostic = {
+type SdkFailureDiagnostic = {
   readonly schemaVersion: 1;
   readonly kind: SdkFailureKind;
   readonly errorTag: SdkTurnFailure["_tag"];
@@ -107,7 +107,7 @@ const failureKind = Match.type<SdkTurnFailure>().pipe(
   }),
 );
 
-export function diagnoseSdkRunError(error: SdkTurnFailure): SdkFailureDiagnostic {
+function diagnoseSdkRunError(error: SdkTurnFailure): SdkFailureDiagnostic {
   const diagnostic: Types.Mutable<SdkFailureDiagnostic> = {
     schemaVersion: 1,
     kind: failureKind(error),

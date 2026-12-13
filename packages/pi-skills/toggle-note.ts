@@ -4,7 +4,7 @@ import { Schema } from "effect";
 import type { PromptResource, SkillReader } from "./prompt-view";
 import type { ResourcePath } from "./resource-path";
 
-export const TOGGLE_NOTE_TYPE = "skills";
+const TOGGLE_NOTE_TYPE = "skills";
 
 const LEGACY_TOGGLE_NOTE_TYPE = "pi-skill-toggle";
 
@@ -91,7 +91,7 @@ export function toggleNote(input: ToggleNoteInput): ToggleNote | undefined {
   };
 }
 
-export function renderToggleNote(changes: ToggleChanges, reader: SkillReader): string {
+function renderToggleNote(changes: ToggleChanges, reader: SkillReader): string {
   if (changes.enabled.length === 0 && changes.disabled.length === 0) {
     return REVERT;
   }

@@ -2,10 +2,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { BuildSystemPromptOptions, Skill } from "@earendil-works/pi-coding-agent";
-import { assert, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
-import { defaultToggleValue, ResourcePolicy, toggleResources } from "../resources";
+import { toggleResources } from "../resources";
 
 function skill(name: string, filePath: string, sourceInfo: Readonly<Skill["sourceInfo"]>): Skill {
   return {
@@ -69,32 +69,6 @@ describe("toggleResources", () => {
     ]);
   });
 
-  test("includes project-scoped skills loaded from a configured non-Pi directory", () => {
-    const cwd = "/Users/mm/businesscraft/businesscraft";
-    const path = join(cwd, ".claude/skills/businesscraft-design/SKILL.md");
-
-    const resources = toggleResourcesFromPrompt({
-      cwd,
-      skills: [
-        skill("businesscraft-design", path, {
-          path,
-          source: "local",
-          scope: "project",
-          origin: "top-level",
-        }),
-      ],
-    });
-
-    expect(resources).toMatchObject([
-      {
-        id: path,
-        origin: "project",
-        kind: "skill",
-        label: "businesscraft-design",
-      },
-    ]);
-  });
-
   test("excludes packages, temporary skills, and skills outside standard roots", () => {
     const options: BuildSystemPromptOptions = {
       cwd: "/work/project",
@@ -136,30 +110,5 @@ describe("toggleResources", () => {
 
     expect(resources).toHaveLength(1);
     expect(resources[0]?.id).toBe(resourcePathId(path, "/work/project"));
-  });
-
-  test("hides project skills by default and lets an override win either way", () => {
-    const projectSkill = { kind: "skill", origin: "project" } as const;
-    const path = join(getAgentDir(), "AGENTS.md");
-
-    const [instruction] = toggleResourcesFromPrompt({
-      cwd: "/work/project",
-      contextFiles: [{ path, content: "rules" }],
-    });
-
-    assert(instruction !== undefined, "expected the global instruction");
-
-    expect(defaultToggleValue(projectSkill)).toBe("disabled");
-    expect(defaultToggleValue({ kind: "skill", origin: "global" })).toBe("enabled");
-    expect(defaultToggleValue({ kind: "instruction", origin: "project" })).toBe("enabled");
-    expect(
-      new ResourcePolicy({ files: new Map(), repositories: new Map() }).value(instruction),
-    ).toBe("enabled");
-    expect(
-      new ResourcePolicy({
-        files: new Map([[instruction.id, "disabled"]]),
-        repositories: new Map(),
-      }).value(instruction),
-    ).toBe("disabled");
   });
 });

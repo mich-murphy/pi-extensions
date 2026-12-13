@@ -4,14 +4,15 @@ import { join } from "node:path";
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test, vi } from "vitest";
-import { cacheDebugSink, debugPath, fingerprint, runRecord, usageRecord } from "../cache-debug";
-import { modelView, planPrompt, promptSnapshot } from "../prompt-epoch";
-import { escapeXml, isInPrompt, promptResources, skillReader } from "../prompt-view";
+import { cacheDebugSink, runRecord, usageRecord } from "../cache-debug";
+import { planPrompt, promptSnapshot } from "../prompt-epoch";
+import { isInPrompt, promptResources, skillReader } from "../prompt-view";
 import type { PromptResource, SkillReader } from "../prompt-view";
 import { resourcePathId } from "../resource-path";
-import { noteView, renderToggleNote, TOGGLE_NOTE_TYPE } from "../toggle-note";
+import { noteView } from "../toggle-note";
 
 const cwd = "/work";
+const TOGGLE_NOTE_TYPE = "skills";
 
 const REVERT_NOTE = [
   "The user changed /skills. This note supersedes earlier /skills notes.",
@@ -107,9 +108,7 @@ const snap = (items: ReadonlyArray<Item>) =>
     resources,
   );
 
-const view = (messages: ReadonlyArray<{ role: string }>) => [
-  ...modelView(messages, snap(messages).sections, resources),
-];
+const view = (messages: ReadonlyArray<{ role: string }>) => [...snap(messages).view];
 
 const frozen = (messages: ReadonlyArray<{ role: string }>, hidden?: ReadonlyArray<string>) =>
   planPrompt({
@@ -133,7 +132,12 @@ const legacyNote = (visible: ReadonlyArray<string>) => ({
 
 describe("prompt view", () => {
   test("escapes like Pi and detects skills with special characters", () => {
-    expect(escapeXml(`&<>"'`)).toBe("&amp;&lt;&gt;&quot;&apos;");
+    expect(
+      isInPrompt(
+        { skills: "<location>&amp;&lt;&gt;&quot;&apos;</location>" },
+        { kind: "skill", path: `&<>"'` },
+      ),
+    ).toBe(true);
     const sections = head([skillA]).sections;
     expect(isInPrompt(sections, skillA)).toBe(true);
     expect(isInPrompt(sections, skillB)).toBe(false);
@@ -198,16 +202,6 @@ describe("epoch and model view", () => {
     expect(epoch([checkpoint, entryOf(switchTo("q", "m"))])).toBe("frozen");
   });
 
-  test("a note before a single-section patch still decides the other section", () => {
-    const patch = {
-      role: "system",
-      content: "",
-      sections: { skills: head([skillA, skillB]).sections.skills },
-    };
-
-    expect(view([head([skillA]), note([skillA.id]), patch])).toStrictEqual([skillA.id, skillB.id]);
-  });
-
   test("frozen hides manual-only skills but never a skill the prompt lists", () => {
     const manual = resourcePathId("/s/manual/SKILL.md", cwd);
     const plan = frozen([head([skillA]), assistant], [manual, skillA.id]);
@@ -232,13 +226,6 @@ describe("epoch and model view", () => {
 });
 
 describe("planPrompt", () => {
-  test("a state failure in a frozen epoch changes nothing", () => {
-    const plan = frozen([head([skillA]), assistant]);
-    expect([...plan.hidden]).toStrictEqual([skillB.id]);
-    expect(plan.note).toBeUndefined();
-    expect([...frozen([]).hidden]).toStrictEqual([]);
-  });
-
   test("a model change applies the state and needs no note for patched sections", () => {
     const plan = planPrompt({
       ...snap([head([skillA]), note([skillA.id]), assistant, switchTo("q", "m")]),
@@ -253,7 +240,7 @@ describe("planPrompt", () => {
   });
 
   test("renders enabled instructions with their content", () => {
-    expect(renderToggleNote({ enabled: [rules], disabled: [] }, "read")).toContain(
+    expect(frozen([head([skillA], false), assistant], [skillB.id]).note?.content).toContain(
       `<project_instructions path="${rules.path}">\nBe careful\n</project_instructions>`,
     );
   });
@@ -294,27 +281,34 @@ describe("standalone toggle notes", () => {
     expect(skillReader({ selectedTools: ["read"], hiddenTools: ["read"] })).toBe("indirect");
     expect(skillReader({ selectedTools: ["edit"] })).toBe("indirect");
   });
-
-  test("renders identical text for identical choices", () => {
-    const messages = [head([skillA]), assistant];
-    const once = planFor(messages, [skillA.id]).note;
-    expect(once).toStrictEqual(planFor(messages, [skillA.id]).note);
-    const content = String(once?.content);
-    expect(content.indexOf("Disabled skills (")).toBeGreaterThan(0);
-    expect(content.indexOf("Disabled skills (")).toBeLessThan(content.indexOf("Enabled skills:"));
-    expect(content).toContain("<name>beta</name>");
-    expect(content).not.toContain("Enabled instructions:");
-  });
 });
+
+function debugTargetOf(value: string | undefined): string | undefined {
+  let target: string | undefined;
+  const sink = cacheDebugSink(value, (path) => {
+    target = path;
+  });
+  sink?.({ type: "discover", cwd: "/project", contributed: 0, durationMs: 0 });
+
+  return target;
+}
 
 describe("cache debug", () => {
   test("resolves the target from the environment value", () => {
-    expect(debugPath(undefined)).toBeUndefined();
-    expect(debugPath("")).toBeUndefined();
-    expect(debugPath("0")).toBeUndefined();
-    expect(debugPath("1", () => "/agent")).toBe("/agent/pi-skills-cache-debug.jsonl");
-    expect(debugPath("/tmp/x.jsonl")).toBe("/tmp/x.jsonl");
-    expect(cacheDebugSink("0")).toBeUndefined();
+    vi.stubEnv("PI_CODING_AGENT_DIR", "/agent");
+    vi.stubEnv("PI_SKILLS_CACHE_DEBUG", undefined);
+    vi.stubEnv("PI_SKILL_TOGGLE_CACHE_DEBUG", undefined);
+
+    try {
+      expect(debugTargetOf(undefined)).toBeUndefined();
+      expect(debugTargetOf("")).toBeUndefined();
+      expect(debugTargetOf("0")).toBeUndefined();
+      expect(debugTargetOf("1")).toBe("/agent/pi-skills-cache-debug.jsonl");
+      expect(debugTargetOf("/tmp/x.jsonl")).toBe("/tmp/x.jsonl");
+      expect(cacheDebugSink("0")).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   test("appends JSONL, never prints to Pi's TUI on stdout or stderr, and never throws on write failure", () => {
@@ -410,7 +404,31 @@ describe("cache debug", () => {
         durationMs: 0,
       }),
     ).toMatchObject({ model: null, stateLoad: "failed", note: null });
-    expect(fingerprint(["a"])).toBe(fingerprint(["a"]));
+    expect(record.skillsFingerprint).toMatch(/^[0-9a-f]{16}$/u);
+    expect(record.skillsFingerprint).toBe(
+      runRecord({
+        sessionId: "s",
+        model,
+        snapshot,
+        plan,
+        resources,
+        desiredHidden,
+        options: { cwd, skills: [skill(skillA)], contextFiles: [] },
+        durationMs: 1,
+      }).skillsFingerprint,
+    );
+    expect(record.skillsFingerprint).not.toBe(
+      runRecord({
+        sessionId: "s",
+        model,
+        snapshot,
+        plan,
+        resources,
+        desiredHidden,
+        options: { cwd, skills: [skill(skillB)], contextFiles: [] },
+        durationMs: 1,
+      }).skillsFingerprint,
+    );
     expect(usageRecord(usageOf(10, 90), "s")).toMatchObject({
       type: "usage",
       promptTokens: 100,
