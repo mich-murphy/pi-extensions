@@ -6,7 +6,7 @@
     url = "github:oxalica/rust-overlay/50e7fb59e4cb12a3371e42eebfb392fe9ffc963d";
     inputs.nixpkgs.follows = "nixpkgs";
   };
-  inputs.skills.url = "github:mich-murphy/skills/80a99886cb511e73741d576b12b6256df31e6c41";
+  inputs.skills.url = "github:mich-murphy/skills/17db6fc28aee1b6ce5715f2cab8a5d0a06b12237";
 
   outputs = {
     self,
