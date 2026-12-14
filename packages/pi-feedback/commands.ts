@@ -1,8 +1,8 @@
+import { compactLedger } from "./compact.ts";
 import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
 import { deriveGroups, listReports } from "./queue.ts";
 import type { Group } from "./queue.ts";
-import { tidyLedger } from "./tidy.ts";
 
 export type CliIo = {
   readonly out: (text: string) => void;
@@ -17,7 +17,7 @@ const USAGE = `Usage:
   pi-feedback reports [--json] [ledger.jsonl ...]
   pi-feedback resolve <group> <commit> <${LAYERS.join("|")}>
   pi-feedback reopen <group> <reason>
-  pi-feedback tidy
+  pi-feedback compact
 `;
 
 const HEADER = [
@@ -209,14 +209,14 @@ async function reopen(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
   return 0;
 }
 
-async function tidy(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
+async function compact(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
   if (args.length > 0) {
     io.err(USAGE);
 
     return 2;
   }
 
-  const { kept, removed, shortened } = await tidyLedger(io.ledger, new Date(), true);
+  const { kept, removed, shortened } = await compactLedger(io.ledger, new Date(), true);
   io.out(`Kept ${kept} rows, removed ${removed}, shortened ${shortened}.\n`);
 
   return 0;
@@ -228,7 +228,7 @@ const COMMANDS = new Map(
     reports: readView.bind(undefined, "reports"),
     resolve,
     reopen,
-    tidy,
+    compact,
   }),
 );
 

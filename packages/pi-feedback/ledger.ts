@@ -10,7 +10,7 @@ const FIELD_LIMIT = 2000;
 const FIELD_TAIL_LIMIT = 320;
 const APPEND_ATTEMPTS = 10;
 const READ_ATTEMPTS = 5;
-const STAGED = ".tidy-";
+const STAGED = ".compact-";
 const STAGED_TIME_DIGITS = 15;
 const WRITE_CHUNK = 65_536;
 

@@ -28,12 +28,15 @@ type SessionStartHandler = (
 
 type SessionTreeHandler = (event: SessionTreeEvent) => void;
 
+type ShutdownHandler = () => Promise<void>;
+
 type Handler =
   | EndHandler
   | MessageHandler
   | StartHandler
   | SessionStartHandler
-  | SessionTreeHandler;
+  | SessionTreeHandler
+  | ShutdownHandler;
 
 type Exposure = NonNullable<FeedbackTool["exposure"]>;
 
@@ -55,6 +58,10 @@ function isSessionStartHandler(name: string, _handler: Handler): _handler is Ses
 
 function isSessionTreeHandler(name: string, _handler: Handler): _handler is SessionTreeHandler {
   return name === "session_tree";
+}
+
+function isShutdownHandler(name: string, _handler: Handler): _handler is ShutdownHandler {
+  return name === "session_shutdown";
 }
 
 const renderOptions = { expanded: false, keyText: () => "", keyHint: () => "" };
@@ -82,6 +89,7 @@ export function fakePi(
   const startHandlers: Array<StartHandler> = [];
   const sessionStartHandlers: Array<SessionStartHandler> = [];
   const sessionTreeHandlers: Array<SessionTreeHandler> = [];
+  const shutdownHandlers: Array<ShutdownHandler> = [];
   const notes: Array<{ customType: string; data: unknown }> = [];
   const notifications: Array<{ message: string; level: string | undefined }> = [];
   const builtins = ["read", "bash"];
@@ -151,7 +159,9 @@ export function fakePi(
       commands.set(name, options);
     },
     on: (name: string, handler: Handler) => {
-      if (isSessionStartHandler(name, handler)) {
+      if (isShutdownHandler(name, handler)) {
+        shutdownHandlers.push(handler);
+      } else if (isSessionStartHandler(name, handler)) {
         sessionStartHandlers.push(handler);
       } else if (isSessionTreeHandler(name, handler)) {
         sessionTreeHandlers.push(handler);
@@ -245,6 +255,11 @@ export function fakePi(
     },
     registerLate: (name: string) => {
       register(name, "direct", false);
+    },
+    shutdown: async () => {
+      for (const handler of shutdownHandlers) {
+        await handler();
+      }
     },
     start: (reason: SessionStartEvent["reason"], restoredTools?: ReadonlyArray<string>) => {
       restore(restoredTools);

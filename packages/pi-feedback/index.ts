@@ -2,10 +2,10 @@ import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
+import { compactLedger } from "./compact.ts";
 import { registerFeedback } from "./feedback.ts";
 import type { FeedbackRegistration } from "./feedback.ts";
 import { ledgerPath } from "./ledger.ts";
-import { tidyLedger } from "./tidy.ts";
 
 const PACKAGES_DIR = fileURLToPath(new URL("..", import.meta.url));
 
@@ -14,8 +14,8 @@ export default function feedback(pi: FeedbackRegistration): void {
   const ledger = ledgerPath(agentDir);
   registerFeedback(pi, {
     ledger,
-    tidy: async () => {
-      await tidyLedger(ledger);
+    compact: async () => {
+      await compactLedger(ledger);
     },
     agentDir,
     home: homedir(),

@@ -20,7 +20,7 @@ const DROP_AFTER = 30 * DAY;
 const SHORTEN_AFTER = 7 * DAY;
 const SHORT_ERROR = 600;
 const SHORT_ERROR_TAIL = 200;
-const TIDY_EVERY = DAY;
+const COMPACT_EVERY = DAY;
 const ORPHAN_AGE = 10 * 60_000;
 const RETIRED: ReadonlySet<string | undefined> = new Set(["verdict", "same_cause", "owner"]);
 
@@ -37,7 +37,7 @@ type Row = { readonly line: string; readonly event: LedgerEvent | undefined };
 
 type ReadRows = { readonly rows: ReadonlyArray<Row>; readonly removed: number };
 
-type Tidied = {
+type Compacted = {
   readonly rows: ReadonlyArray<string>;
   readonly removed: number;
   readonly shortened: number;
@@ -51,8 +51,8 @@ type GroupFacts = {
   lastResolve?: Stamp;
 };
 
-export type TidyResult = {
-  readonly status: "skipped" | "tidied";
+export type CompactResult = {
+  readonly status: "skipped" | "compacted";
   readonly kept: number;
   readonly removed: number;
   readonly shortened: number;
@@ -224,7 +224,7 @@ function decide(row: Row, kept: ReadonlySet<string>, now: number): Decision {
     : { line: rewrite(line, error), shortened: true };
 }
 
-function tidyText(text: string, now: number): Tidied {
+function compactText(text: string, now: number): Compacted {
   const { rows, removed: unreadable } = readRows(text);
   const events = rows.flatMap((row) => row.event ?? []);
   const facts = groupFacts(events);
@@ -250,11 +250,11 @@ function tidyText(text: string, now: number): Tidied {
   return { rows: out, removed, shortened };
 }
 
-async function recentlyTidied(stamp: string, now: Date): Promise<boolean> {
+async function recentlyCompacted(stamp: string, now: Date): Promise<boolean> {
   try {
-    const tidied = await stat(stamp);
+    const compacted = await stat(stamp);
 
-    return now.getTime() - tidied.mtimeMs < TIDY_EVERY;
+    return now.getTime() - compacted.mtimeMs < COMPACT_EVERY;
   } catch (error) {
     if (errnoCode(error) === "ENOENT") {
       return false;
@@ -280,14 +280,14 @@ async function claim(file: string, path: string, now: Date): Promise<string | un
   }
 }
 
-export async function tidyLedger(
+export async function compactLedger(
   file: string,
   now = new Date(),
   force = false,
-): Promise<TidyResult> {
-  const stamp = `${file}.tidied`;
+): Promise<CompactResult> {
+  const stamp = `${file}.compacted`;
 
-  if (!force && (await recentlyTidied(stamp, now))) {
+  if (!force && (await recentlyCompacted(stamp, now))) {
     return { status: "skipped", kept: 0, removed: 0, shortened: 0 };
   }
 
@@ -300,15 +300,15 @@ export async function tidyLedger(
   const claimed = [own, ...others].flatMap((path) => path ?? []);
 
   if (claimed.length === 0) {
-    return { status: "tidied", kept: 0, removed: 0, shortened: 0 };
+    return { status: "compacted", kept: 0, removed: 0, shortened: 0 };
   }
 
   const texts = await Promise.all(claimed.map(async (path) => readFile(path, "utf8")));
-  const { rows, removed, shortened } = tidyText(texts.join("\n"), now.getTime());
+  const { rows, removed, shortened } = compactText(texts.join("\n"), now.getTime());
   await appendRows(file, rows, true);
   await Promise.all(claimed.map(async (path) => unlink(path)));
   await writeFile(stamp, "", { mode: 0o600 });
   await utimes(stamp, now, now);
 
-  return { status: "tidied", kept: rows.length, removed, shortened };
+  return { status: "compacted", kept: rows.length, removed, shortened };
 }

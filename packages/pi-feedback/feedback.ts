@@ -126,6 +126,7 @@ export type FeedbackRegistration = {
       handler: (event: ToolExecutionEndEvent, ctx: FeedbackContext) => Promise<void>,
     ): void;
     (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): void;
+    (name: "session_shutdown", handler: () => Promise<void>): void;
   };
   readonly appendEntry: ToggleRegistration["appendEntry"] &
     ((customType: string, data: FeedbackNote) => void);
@@ -143,7 +144,7 @@ export type FeedbackDependencies = {
   readonly home: string;
   readonly piVersion: string;
   readonly clock?: Clock;
-  readonly tidy?: () => Promise<void>;
+  readonly compact?: () => Promise<void>;
 };
 
 const decodeNote = Schema.decodeUnknownOption(
@@ -360,7 +361,7 @@ export function registerFeedback(
   const nested = createNestedTracker();
   let reportQueue = Promise.resolve();
   let unwritten = 0;
-  let untidy: string | undefined;
+  let uncompacted: string | undefined;
 
   const toggle = registerFeedbackToggle(pi, {
     tool: FEEDBACK_TOOL,
@@ -368,23 +369,28 @@ export function registerFeedback(
       pi.registerTool({ ...feedbackTool, exposure });
     },
     note: () =>
-      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${untidy === undefined ? "" : ` Tidying it failed: ${untidy}.`}`,
+      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}`,
   });
 
-  const { tidy } = dependencies;
+  const { compact } = dependencies;
 
-  const runTidy = async (run: () => Promise<void>): Promise<void> => {
+  const runCompact = async (run: () => Promise<void>): Promise<void> => {
     try {
       await run();
-      untidy = undefined;
+      uncompacted = undefined;
     } catch (error) {
-      untidy = error instanceof Error ? error.message : String(error);
+      uncompacted = error instanceof Error ? error.message : String(error);
     }
   };
 
-  if (tidy !== undefined) {
+  let compacting = Promise.resolve();
+
+  if (compact !== undefined) {
     pi.on("session_start", () => {
-      void runTidy(tidy);
+      compacting = runCompact(compact);
+    });
+    pi.on("session_shutdown", async () => {
+      await compacting;
     });
   }
 
