@@ -1,9 +1,20 @@
 import { describe, expect, test } from "vitest";
 import { groupId } from "../fingerprint.ts";
+import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
-import { resolveEvent, signal } from "./events.ts";
+import { report, resolveEvent, signal } from "./events.ts";
 
 const claudeGroup = groupId("pi-claude", "read: ENOENT");
+
+function calls(n: number, session: string, count: number, failures: number): LedgerEvent {
+  return {
+    type: "calls",
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+    at: new Date(Date.UTC(2026, 10, 25, 0, 0, 0, n)).toISOString(),
+    session,
+    tools: { read: { calls: count, failures } },
+  };
+}
 
 describe("deriveGroups", () => {
   test("clears a resolved group and reopens it on a new record", () => {
@@ -37,5 +48,45 @@ describe("deriveGroups", () => {
 
     expect(groups[0]?.example.startsWith("latest y")).toBe(true);
     expect(groups[0]?.example).toHaveLength(80);
+  });
+
+  test("compares the failure rate before and after the last resolve", () => {
+    const [group] = deriveGroups([
+      signal({ n: 1, session: "a" }),
+      signal({ n: 2, session: "a" }),
+      calls(3, "a", 4, 2),
+      resolveEvent(4, claudeGroup),
+      signal({ n: 5, session: "b" }),
+      calls(6, "b", 10, 1),
+      calls(7, "c", 10, 0),
+    ]);
+
+    expect(group).toMatchObject({
+      status: "reopened",
+      records: 1,
+      tool: "read",
+      rateBeforeResolve: { calls: 4, records: 2, rate: 0.5 },
+      rate: { calls: 20, records: 1, rate: 0.05 },
+    });
+  });
+
+  test("shows an unknown rate without call counts and for report groups", () => {
+    const groups = deriveGroups([signal({ n: 1, session: "a" }), report({ n: 2, session: "a" })]);
+
+    expect(
+      groups
+        .map(({ tool, rate }) => ({ tool, rate }))
+        .toSorted((a, b) => Number(a.tool === null) - Number(b.tool === null)),
+    ).toStrictEqual([
+      { tool: "read", rate: { calls: 0, records: 0, rate: null } },
+      { tool: null, rate: null },
+    ]);
+  });
+
+  test("ignores a report's links to calls of another session", () => {
+    const failure = { ...signal({ n: 1, session: "a" }), toolCallId: "call-1" };
+    const elsewhere = { ...report({ n: 2, session: "b" }), toolCallIds: ["call-1"] };
+
+    expect(deriveGroups([failure, elsewhere])).toHaveLength(2);
   });
 });

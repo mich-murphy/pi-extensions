@@ -17,7 +17,15 @@ While recording is on, the tool is visible only if Pi's tool list includes it. `
 ## What it records
 
 - **Reports**: the model calls `harness_feedback` when something gets in its way, even after a workaround. The tool ignores repeat reports in a session. The repeat check still applies after restarting Pi with the same session file. The tool writes the ledger row before adding the `Harness feedback filed` session note (hidden from the model), and the report still counts if the note fails.
-- **Signals**: every failed tool call, with its error text.
+- **Signals**: every failed tool call, with its error text and Pi's tool call ID.
+- **Call counts**: how many times each tool was called and how many of those calls failed, as a `calls` row per session. The extension adds up counts in memory and writes them at the end of each agent run (`agent_end`) and at `session_shutdown`, only when something was called, so a crash loses at most the current run's counts. A failed write keeps the counts for the next attempt. Calls inside a codemode script count under their own tool, and a script failure that repeats a nested error doesn't count as a failure, the same rule as for signals. `harness_feedback` calls don't count. Nothing is counted while recording is off.
+
+**Linking reports to failures.** When the model calls `harness_feedback`, the extension, not the model, adds the IDs of failed calls from the same agent run to the report as `toolCallIds`. A run starts at Pi's `before_agent_start` event, which fires once per submitted prompt. Pi also fires `agent_start` when it continues a run internally, so that event would split one run. Only signals that were written count, and a failure links only if:
+
+- its tool name equals the report's component, lowercased and trimmed, such as `read`, or
+- its owner equals the report's owner and that owner isn't `unattributed`, such as a `pi-claude` tool failure under a report about `pi-claude`.
+
+A report about `AGENTS.md` therefore doesn't link to an unrelated `bash` failure.
 
 Each record has the session ID, the model, and Pi's version. A failed call inside a codemode script is recorded once. The script's own failure is recorded too, unless it repeats that error.
 
@@ -49,7 +57,7 @@ Records go to `~/.pi/agent/harness-feedback/ledger.jsonl`, or under `PI_CODING_A
 - Removes excluded failure records older than 30 days, except the newest excluded record in each group and any record before a group's first `resolve`.
 - Cuts the error text of failure records older than 7 days to 600 code units, keeping the start and end, unless that would change whether the record is excluded or the queue's example text.
 
-Counted records, reports, and `resolve` and `reopen` rows are always kept, so the queue's counts don't change. Rows of types this version doesn't know are kept as they are. A compaction failure shows in the `/feedback` message.
+Counted records, reports, `calls` rows, signals a report links to, and `resolve` and `reopen` rows are always kept, so the queue's counts don't change. Rows of types this version doesn't know are kept as they are. A compaction failure shows in the `/feedback` message.
 
 Secrets become `<secret>`. This covers common token formats, URL passwords, `Authorization`, `Bearer`, and cookie values, and values of names that contain key, secret, password, token, credential, auth, session ID, or cookie. A bare `Bearer` value shorter than 12 characters is redacted only when `Bearer <value>` appears alone on a line. Placeholders such as `${API_KEY}` stay. A password in plain prose isn't found.
 
@@ -63,7 +71,7 @@ node --experimental-strip-types packages/pi-feedback/cli.ts reports
 
 | Command | Effect |
 | --- | --- |
-| `reports [--json] [ledger.jsonl ...]` | Lists reports, newest first. `--json` shows every saved field. |
+| `reports [--json] [ledger.jsonl ...]` | Lists reports, newest first. `GROUP` is the group of the failure a report links to, if any. `--json` shows every saved field, plus `group` and, for a linked report, `linkedGroups`. |
 | `queue [--all] [--json] [ledger.jsonl ...]` | Lists open groups, ready ones first. `--all` adds resolved groups. |
 | `resolve <group> <commit> <architecture\|types\|lint\|test\|docs>` | Marks a group fixed by a commit at that layer. |
 | `reopen <group> <reason>` | Reopens a resolved group. |
@@ -72,5 +80,9 @@ node --experimental-strip-types packages/pi-feedback/cli.ts reports
 Pass several ledgers, such as copies from other machines, to read them together without duplicates.
 
 Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's component and kind. A group is ready when it's open or reopened, its owner isn't `pi-core` or `unattributed`, and it has counted records from at least two sessions. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
+
+A report whose `toolCallIds` match signals of the same session joins those signals' groups instead of its own. It counts toward `blocked` and is listed in `linkedReports`, but it isn't another record: the signal is the occurrence. A report that links to nothing keeps its own group.
+
+`queue --json` adds failure rates to each group of failed tool calls. `tool` is the failing tool. `rate` covers the time since the last `resolve`, or all time for a group never resolved, and `rateBeforeResolve` covers the time between the previous `resolve` and the last one. Each has `calls` (calls of that tool in `calls` rows in that time), `records` (the group's counted records in that time, at most the failures those rows report for each session) and `rate` (`records / calls`). `rate` is `null` when there are no counts, as in ledgers written before call counting, not 0. Report groups have `tool`, `rate` and `rateBeforeResolve` set to `null`, and so does `rateBeforeResolve` for a group never resolved. The table doesn't show rates.
 
 `SESSIONS` counts distinct sessions. `PARENT/SELF` counts distinct parent IDs, or the session's own ID if it has no parent. `?` means no record has lineage, and `>=N` means some lack it.

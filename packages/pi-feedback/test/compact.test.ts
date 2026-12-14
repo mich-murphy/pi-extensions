@@ -140,6 +140,27 @@ describe("ledger compaction", () => {
     expect(counted(after)).toStrictEqual(counted(before));
   });
 
+  test("keeps calls rows, linked reports and the old excluded signals they link to", async () => {
+    const linked = { ...signal({ n: 1, session: "a", ...OUTSIDE }), toolCallId: "call-1" };
+    const newest = signal({ n: 2, session: "b", ...OUTSIDE });
+    const linking = { ...report({ n: 3, session: "a" }), toolCallIds: ["call-1"] };
+    const calls = {
+      type: "calls",
+      id: "00000000-0000-4000-8000-000000000004",
+      at: "2026-11-25T00:00:00.004Z",
+      session: "a",
+      piVersion: "test",
+      tools: { webfetch: { calls: 3, failures: 1 } },
+    } as const;
+    await write([linked, newest, linking, calls]);
+    const before = deriveGroups([linked, newest, linking, calls]);
+
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 4, removed: 0 });
+    const { events } = await readLedger(file);
+    expect(events).toStrictEqual([linked, newest, linking, calls]);
+    expect(deriveGroups(events)).toStrictEqual(before);
+  });
+
   test("compacts at most once a day unless forced", async () => {
     await write([signal({ n: 1, session: "a" })]);
 

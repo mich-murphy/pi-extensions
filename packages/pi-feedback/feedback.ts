@@ -1,6 +1,7 @@
 import { lstat } from "node:fs/promises";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type {
+  AgentEndEvent,
   AgentToolUpdateCallback,
   EntryRenderOptions,
   ExtensionContext,
@@ -17,6 +18,7 @@ import { Type } from "typebox";
 import type { Static } from "typebox";
 import { isParallelBatch, isReadOnlyTool } from "./batch.ts";
 import type { BatchCall } from "./batch.ts";
+import { createCallCounter } from "./calls.ts";
 import { groupId, reportFingerprint, signalFingerprint } from "./fingerprint.ts";
 import {
   appendEvent,
@@ -29,7 +31,7 @@ import {
 import type { Clock, EventDraft, RecordEvent } from "./ledger.ts";
 import { createNestedTracker } from "./nested.ts";
 import { FEEDBACK_OUTPUT } from "./output.ts";
-import { createAttribution } from "./owner.ts";
+import { createAttribution, UNATTRIBUTED } from "./owner.ts";
 import type { Attribution, CommandSource, ToolSource } from "./owner.ts";
 import { registerFeedbackToggle } from "./toggle.ts";
 import type { FeedbackExposure, ToggleRegistration } from "./toggle.ts";
@@ -127,6 +129,8 @@ export type FeedbackRegistration = {
     ): void;
     (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): void;
     (name: "session_shutdown", handler: () => Promise<void>): void;
+    (name: "agent_end", handler: (event: Pick<AgentEndEvent, "type">) => Promise<void>): void;
+    (name: "before_agent_start", handler: () => void): void;
   };
   readonly appendEntry: ToggleRegistration["appendEntry"] &
     ((customType: string, data: FeedbackNote) => void);
@@ -201,6 +205,13 @@ async function withPathFact(
 
 type SessionFacts = Pick<RecordEvent, "session" | "parentOrSelf">;
 
+type RunFailure = {
+  readonly session: string;
+  readonly toolCallId: string;
+  readonly tool: string;
+  readonly owner: string;
+};
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const SESSION_FILENAME = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_(?<id>.+)\.jsonl$/u;
 
@@ -229,6 +240,36 @@ function sessionFacts(manager: FeedbackContext["sessionManager"]): SessionFacts 
   return id !== undefined && canRecordSessionId(id) ? { session, parentOrSelf: id } : { session };
 }
 
+function modelName(ctx: FeedbackContext): string | undefined {
+  return ctx.model === undefined ? undefined : `${ctx.model.provider}/${ctx.model.id}`;
+}
+
+function modelOf(ctx: FeedbackContext): { model?: string } {
+  const model = modelName(ctx);
+
+  return model === undefined ? {} : { model };
+}
+
+function linkedCalls(
+  failures: ReadonlyArray<RunFailure>,
+  report: {
+    readonly session: string;
+    readonly fingerprint: string;
+    readonly kind: string;
+    readonly owner: string;
+  },
+): ReadonlyArray<string> {
+  const ids = failures.flatMap((failure) =>
+    failure.session === report.session &&
+    (reportFingerprint(failure.tool, report.kind) === report.fingerprint ||
+      (report.owner !== UNATTRIBUTED && failure.owner === report.owner))
+      ? [failure.toolCallId]
+      : [],
+  );
+
+  return ids;
+}
+
 function recordProvenance(
   draft: Types.Mutable<Pick<RecordEvent, "evidence" | "pathExisted" | "piVersion" | "model">>,
   ctx: FeedbackContext,
@@ -244,9 +285,10 @@ function recordProvenance(
   }
 
   draft.piVersion = piVersion;
+  const model = modelName(ctx);
 
-  if (ctx.model !== undefined) {
-    draft.model = `${ctx.model.provider}/${ctx.model.id}`;
+  if (model !== undefined) {
+    draft.model = model;
   }
 }
 
@@ -254,7 +296,12 @@ function reportDraft(
   ctx: FeedbackContext,
   piVersion: string,
   params: FeedbackParams,
-  record: { session: SessionFacts; fingerprint: string; attribution: Attribution },
+  record: {
+    session: SessionFacts;
+    fingerprint: string;
+    attribution: Attribution;
+    toolCallIds: ReadonlyArray<string>;
+  },
 ): EventDraft {
   type ReportDraft = Extract<EventDraft, { type: "report" }>;
 
@@ -275,6 +322,10 @@ function reportDraft(
     report.workaround = params.workaround;
   }
 
+  if (record.toolCallIds.length > 0) {
+    report.toolCallIds = record.toolCallIds;
+  }
+
   recordProvenance(report, ctx, piVersion, record.attribution);
 
   return report;
@@ -284,11 +335,17 @@ function signalDraft(
   ctx: FeedbackContext,
   piVersion: string,
   attribution: Attribution,
-  failure: { session: SessionFacts; tool: string; error: string; ordered: boolean },
+  failure: {
+    session: SessionFacts;
+    tool: string;
+    error: string;
+    ordered: boolean;
+    toolCallId: string;
+  },
 ): EventDraft {
   type SignalDraft = Extract<EventDraft, { type: "signal" }>;
 
-  const { session, tool, error, ordered } = failure;
+  const { session, tool, error, ordered, toolCallId } = failure;
 
   const signal: Types.Mutable<SignalDraft> = {
     type: "signal",
@@ -302,6 +359,8 @@ function signalDraft(
   if (ordered) {
     signal.cause = "parallel-batch";
   }
+
+  signal.toolCallId = toolCallId;
 
   recordProvenance(signal, ctx, piVersion, attribution);
 
@@ -361,6 +420,8 @@ export function registerFeedback(
   const nested = createNestedTracker();
   let reportQueue = Promise.resolve();
   let unwritten = 0;
+  let runFailures: Array<RunFailure> = [];
+  const counter = createCallCounter(ledger, piVersion, clock);
   let uncompacted: string | undefined;
 
   const toggle = registerFeedbackToggle(pi, {
@@ -389,10 +450,20 @@ export function registerFeedback(
     pi.on("session_start", () => {
       compacting = runCompact(compact);
     });
-    pi.on("session_shutdown", async () => {
-      await compacting;
-    });
   }
+
+  pi.on("before_agent_start", () => {
+    runFailures = [];
+  });
+
+  pi.on("agent_end", async () => {
+    await counter.flush();
+  });
+
+  pi.on("session_shutdown", async () => {
+    await counter.flush();
+    await compacting;
+  });
 
   const record = async (
     ctx: FeedbackContext,
@@ -412,9 +483,20 @@ export function registerFeedback(
 
       const named = owners.forReport(params.component, params.actual);
       const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
+      const toolCallIds = linkedCalls(runFailures, {
+        session: facts.session,
+        fingerprint,
+        kind: params.kind,
+        owner: attribution.owner,
+      });
       const event = await appendEvent(
         ledger,
-        reportDraft(ctx, piVersion, params, { session: facts, fingerprint, attribution }),
+        reportDraft(ctx, piVersion, params, {
+          session: facts,
+          fingerprint,
+          attribution,
+          toolCallIds,
+        }),
         clock,
       );
 
@@ -497,28 +579,44 @@ export function registerFeedback(
       error,
     );
 
-    if (
-      !toggle.enabled() ||
-      !event.isError ||
-      event.toolName === FEEDBACK_TOOL ||
-      ended.suppressed
-    ) {
+    if (!toggle.enabled() || event.toolName === FEEDBACK_TOOL) {
       return;
     }
 
     const session = sessionFacts(ctx.sessionManager);
+    const failed = event.isError && !ended.suppressed;
+    counter.count({ ...session, ...modelOf(ctx) }, event.toolName, failed);
+
+    if (!failed) {
+      return;
+    }
+
     const calls = ended.batch ?? batch;
     const failing = calls.find((call) => call.id === event.toolCallId);
     const ordered = failing !== undefined && isParallelBatch(failing, error, calls, readOnly);
     const named = owners.forSignal(event.toolName, error);
     const attribution = await withPathFact(named, owners.piPathsIn(error));
 
+    const { toolCallId } = event;
+
     try {
       await appendEvent(
         ledger,
-        signalDraft(ctx, piVersion, attribution, { session, tool: event.toolName, error, ordered }),
+        signalDraft(ctx, piVersion, attribution, {
+          session,
+          tool: event.toolName,
+          error,
+          ordered,
+          toolCallId,
+        }),
         clock,
       );
+      runFailures.push({
+        session: session.session,
+        toolCallId,
+        tool: event.toolName,
+        owner: attribution.owner,
+      });
     } catch {
       unwritten += 1;
     }

@@ -12,6 +12,7 @@ import {
   stagedPath,
 } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
+import { linkedSignalIds } from "./links.ts";
 import { exampleOf } from "./queue.ts";
 import { isExcluded } from "./verdict.ts";
 
@@ -228,10 +229,13 @@ function compactText(text: string, now: number): Compacted {
   const { rows, removed: unreadable } = readRows(text);
   const events = rows.flatMap((row) => row.event ?? []);
   const facts = groupFacts(events);
-  const kept = protectedIds(
-    events.filter((event) => isRecord(event)),
-    facts,
-  );
+  const kept = new Set([
+    ...protectedIds(
+      events.filter((event) => isRecord(event)),
+      facts,
+    ),
+    ...linkedSignalIds(events),
+  ]);
   const out: Array<string> = [];
   let removed = unreadable;
   let shortened = 0;
