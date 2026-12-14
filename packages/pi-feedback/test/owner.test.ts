@@ -50,6 +50,12 @@ describe("signal owner", () => {
       { owner: "pi-claude" },
     ],
     [
+      "a path error on a different line from the Claude scratch path",
+      "bash",
+      "ENOENT: no such file or directory\n'/tmp/claude-1/-fixture-dev/scratchpad/f.txt'",
+      { owner: "unattributed" },
+    ],
+    [
       "a Claude project directory name",
       "bash",
       "find: unknown predicate `-home-u-dev-x'",

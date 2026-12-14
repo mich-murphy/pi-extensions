@@ -26,7 +26,7 @@ Each record has the session ID, the model, and Pi's version. A failed call insid
 Code assigns each record to one owner:
 
 1. The extension in this repository that registered the failing tool.
-2. `pi-claude`, for `pi_claude_sdk_validation_error`, a `pi-claude` bash output quarantine notice or report, or a path, access, or option error that names a Claude scratch or project directory.
+2. `pi-claude`, for `pi_claude_sdk_validation_error`, a `pi-claude` bash output quarantine notice or report, or a path, access, or option error that names a Claude scratch or project directory on the same line.
 3. For a report, an extension in this repository that the report names or that registered the named tool or slash command. A command counts only if the component starts with `/`.
 4. Otherwise `unattributed`, including Pi's built-in tools.
 

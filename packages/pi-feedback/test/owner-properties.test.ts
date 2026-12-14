@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestCase } from "@hegeldev/hegel";
-import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { arrays, booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
@@ -300,7 +300,33 @@ function checkClaudeEvidence(tc: TestCase, hit: Hit<ClaudeEvidenceReach>) {
   });
 }
 
+const CLAUDE_LINE_BREAKS = ["\n", "\r\n", "\r", "\u2028", "\u2029"] as const;
+
+function checkClaudePathLine(tc: TestCase, hit: Hit<(typeof CLAUDE_LINE_BREAKS)[number]>) {
+  const lineBreak = tc.draw(sampledFrom(CLAUDE_LINE_BREAKS), "line break");
+  const pathKind = tc.draw(sampledFrom([...CLAUDE_PATHS]), "Claude path kind");
+  const n = tc.draw(integers({ minValue: 1, maxValue: 999 }), "path suffix");
+  const path = pathSample(pathKind, n);
+  const error = tc.draw(sampledFrom(CLAUDE_PATH_ERRORS), "path error");
+  const filler = tc.draw(
+    arrays(sampledFrom(["Traceback:", "  inspect()", "", "make: *** Error 2"]), { maxSize: 6 }),
+    "filler lines",
+  );
+  const owners = claudeAttributionFixture(true);
+  const sameLine = [...filler, `${error} '${path}'`].join(lineBreak);
+  const differentLines = [error, ...filler, `'${path}'`].join(lineBreak);
+
+  expect(owners.forSignal("bash", sameLine).owner).toBe("pi-claude");
+  expect(owners.forReport("bash", sameLine).owner).toBe("pi-claude");
+  expect(owners.forSignal("bash", differentLines).owner).toBe("unattributed");
+  expect(owners.forReport("bash", differentLines).owner).toBe("unattributed");
+  hit(lineBreak);
+}
+
 describe("owner properties", () => {
+  test("requires Claude paths and path errors on the same line for signals and reports", async () =>
+    reachRun(propertySettings(), CLAUDE_LINE_BREAKS, checkClaudePathLine));
+
   test("uses explicit command syntax and lets registered ownership beat Claude evidence", async () =>
     reachRun(propertySettings(), sourceCases, checkOwner));
 
