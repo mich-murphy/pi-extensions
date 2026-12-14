@@ -40,8 +40,17 @@ export function isOutsideService(record: RecordEvent): boolean {
   return record.type === "signal" && NETWORK_TOOLS.has(record.tool) && isOutsideText(record.error);
 }
 
+function isCommandExit(record: RecordEvent): boolean {
+  return (
+    record.type === "signal" &&
+    record.tool === "bash" &&
+    record.owner === UNATTRIBUTED &&
+    /(?:^|\n)Command exited with code -?[1-9]\d*$/u.test(record.error)
+  );
+}
+
 export function isExcluded(record: RecordEvent): boolean {
-  return isBatchOrdered(record) || isOutsideService(record);
+  return isBatchOrdered(record) || isOutsideService(record) || isCommandExit(record);
 }
 
 export function isPiCore(candidate: PiCoreCandidate): boolean {
