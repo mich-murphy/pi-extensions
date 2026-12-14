@@ -27,6 +27,11 @@ async function piEvents(
   return drain(createAgentSdkStream({ model: sonnet, context, options, run }));
 }
 
+async function* failingRun(): AsyncGenerator<BridgeEvent> {
+  yield { type: "text_delta", text: "Partial" };
+  throw new Error("adapter defect");
+}
+
 function breakTerminalPush(stream: AssistantMessageEventStream, type: "done" | "error") {
   const push = stream.push.bind(stream);
 
@@ -126,6 +131,42 @@ describe("broken stderr", () => {
     } else {
       Object.defineProperty(stderr, "isTTY", ttyDescriptor);
     }
+  });
+
+  async function drainWithBrokenStderr(run: () => AsyncIterable<BridgeEvent>) {
+    Object.defineProperty(stderr, "isTTY", { configurable: true, value: false });
+    vi.spyOn(stderr, "write").mockImplementation(() => {
+      throw new Error("EPIPE");
+    });
+    let unhandled = 0;
+
+    const listener = (): void => {
+      unhandled++;
+    };
+
+    process.on("unhandledRejection", listener);
+
+    try {
+      const events = await drain(
+        createAgentSdkStream({ model: sonnet, context, options: {}, run }),
+      );
+
+      for (let turn = 0; turn < 2; turn += 1) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+
+      return { events, unhandled };
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
+  }
+
+  test("a rejecting run still ends the stream with an error", async () => {
+    const { events, unhandled } = await drainWithBrokenStderr(failingRun);
+    expect(terminalOf(events).reason).toBe("error");
+    expect(unhandled).toBe(0);
   });
 
   test("a throw while pushing the error event still ends the stream and settles its result", async () => {

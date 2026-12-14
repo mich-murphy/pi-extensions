@@ -54,6 +54,26 @@ const binaryOutput: Pick<ToolResultEvent, "content">["content"] = [
 
 const quarantineNotice: unknown = expect.stringContaining("Binary-like bash output");
 
+describe("extension entry point", () => {
+  test("registers every model without the routing fields Pi does not know about", () => {
+    const provider = loadExtension().providers.get("claude");
+
+    expect(provider?.models?.map((model) => model.id)).toStrictEqual([
+      "claude-5.5-sonnet",
+      "claude-5.5-opus",
+      "claude-5.2-fable",
+      "claude-5.5-haiku",
+      "claude-4.5-haiku",
+    ]);
+    assert(provider?.models !== undefined, "test setup: provider not registered");
+
+    for (const model of provider.models) {
+      expect(model).not.toHaveProperty("sdkModel");
+      expect(model).not.toHaveProperty("canonicalModel");
+    }
+  });
+});
+
 describe("recovery hook overhead", () => {
   test("does not read history for ordinary messages or successful reserved results", () => {
     const { emit } = loadExtension();

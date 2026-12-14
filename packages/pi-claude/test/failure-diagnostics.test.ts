@@ -91,6 +91,24 @@ describe("claude SDK failure diagnostics", () => {
     expect(formatSdkRunError(error)).toBe(expected);
   });
 
+  test("emits structured routing fields without the provider message or cause", () => {
+    const error = SdkQueryError.fromCause(
+      "iterate",
+      new Error("getaddrinfo ENOTFOUND secret.internal.example"),
+    );
+
+    const lines: Array<string> = [];
+
+    writeSdkFailureDiagnostic(error, (line) => {
+      lines.push(line);
+    });
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('"kind":"network","errorTag":"SdkQueryError","operation":"iterate"');
+    expect(lines[0]).not.toContain("secret.internal.example");
+    expect(lines[0]).not.toContain("ENOTFOUND");
+  });
+
   test("returns the safe summary without an SDK prefix", () => {
     expect(formatSdkRunError(outOfUsage)).toBe(
       "Claude usage or billing limit reached; `/claude usage` shows your limits.",

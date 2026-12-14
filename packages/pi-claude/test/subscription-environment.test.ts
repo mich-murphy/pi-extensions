@@ -20,6 +20,14 @@ describe("subscription environment", () => {
     expect(environment.CLAUDE_CODE_USE_VERTEX).toBeUndefined();
     expect(environment.CLAUDE_CODE_USE_FOUNDRY).toBeUndefined();
   });
+
+  test("background-traffic pins also apply under the PI_CLAUDE_CLI_CACHE=1 escape hatch", () => {
+    const environment = subscriptionEnvironment({ PI_CLAUDE_CLI_CACHE: "1" });
+    expect(environment.DISABLE_ERROR_REPORTING).toBe("1");
+    expect(environment.DISABLE_AUTOUPDATER).toBe("1");
+    expect(environment.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY).toBe("1");
+    expect(environment.DISABLE_PROMPT_CACHING).toBeUndefined();
+  });
 });
 
 describe("subscription environment hardening", () => {

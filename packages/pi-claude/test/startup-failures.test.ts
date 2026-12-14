@@ -27,6 +27,17 @@ async function shownToUser(query: RunSdkQuery, collaborators: RunnerOptions, too
 }
 
 describe("startup failures reach the user", () => {
+  test("a Claude Code older than the minimum asks for `claude update`", async () => {
+    const message = await shownToUser(async function* oldClaude() {
+      yield { type: "system", subtype: "init", claude_code_version: "2.1.316" };
+      yield resultMessage();
+    }, installed);
+
+    expect(message).toBe(
+      "Claude Code 2.1.316 is too old; 2.1.317 or newer is required. Run `claude update`.",
+    );
+  });
+
   test("a tool catalogue Pi cannot advertise faithfully (unnamed tool) fails before the query starts", async () => {
     let started = false;
     const unnamed = { ...readTool, name: "" };

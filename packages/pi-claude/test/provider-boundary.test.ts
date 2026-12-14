@@ -26,6 +26,7 @@ import {
   sonnet,
   textBlock,
   textDelta,
+  unsettled,
 } from "./fixtures";
 import type { SdkPromptBlock } from "./fixtures";
 
@@ -486,6 +487,36 @@ describe("public SDK-adapted instrumentation", () => {
     },
   );
 
+  test("a read-only payload observer preserves unsupported historical image fallback", async () => {
+    const historical = contextFixture({
+      messages: [
+        { role: "user", content: [{ type: "image", data: "fixture", mimeType: "image/bmp" }] },
+      ],
+      tools: [],
+    });
+
+    const run = createClaudeAgentSdkRunner({
+      claudeExecutable: "/usr/bin/claude",
+      sdkEnvironment: { PATH: "/bin" },
+      async *runSdkQuery({ prompt }) {
+        const [message] = await drain(sdkPromptFixture(prompt));
+        expect(JSON.stringify(sdkContentRecords(message))).toContain("image/bmp");
+        yield resultMessage();
+      },
+    });
+
+    const events = await drain(
+      createAgentSdkStream({
+        model: sonnet,
+        context: historical,
+        options: { onPayload: () => undefined },
+        run,
+      }),
+    );
+
+    expect(terminalOf(events).stopReason).toBe("stop");
+  });
+
   test("a callback failure after tool capture never releases the deferred call", async () => {
     const lines = captureDiagnostics();
 
@@ -553,4 +584,42 @@ describe("public SDK-adapted instrumentation", () => {
       expect(sdkSignal?.aborted).toBe(phaseSignal(phase));
     },
   );
+
+  test("abandoning the real runner interrupts an awaited event callback and closes an abnormal iterator", async () => {
+    const entered = Promise.withResolvers<undefined>();
+    let closed = 0;
+    let sdkSignal: AbortSignal | undefined;
+
+    const run = createClaudeAgentSdkRunner({
+      claudeExecutable: "/usr/bin/claude",
+      sdkEnvironment: { PATH: "/bin" },
+      runSdkQuery: (params) => {
+        sdkSignal = params.options?.abortController?.signal;
+
+        return {
+          [Symbol.asyncIterator]: () => ({
+            next: async () => ({ done: false, value: textDelta("pending") }),
+            return: async () => {
+              closed++;
+              throw new Error(PRIVATE);
+            },
+          }),
+        };
+      },
+    });
+
+    const iterator = run(buildAgentRequest(context), sonnet, {
+      onProviderStreamEvent: async () => {
+        entered.resolve(undefined);
+        await unsettled();
+      },
+    })[Symbol.asyncIterator]();
+
+    const next = iterator.next();
+    await entered.promise;
+    await iterator.return?.();
+    await next;
+    expect(closed).toBe(1);
+    expect(sdkSignal?.aborted).toBe(true);
+  }, 1000);
 });
