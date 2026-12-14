@@ -75,8 +75,13 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
   const claudeEvidence = (text: string): boolean =>
     own.has(CLAUDE) &&
     (CLAUDE_QUARANTINE.test(text) ||
-      ((CLAUDE_SCRATCH.test(text) || claudeProjectName.test(text)) &&
-        CLAUDE_PATH_ERROR.test(text)));
+      text
+        .split(/[\r\n\u2028\u2029]/u)
+        .some(
+          (line) =>
+            (CLAUDE_SCRATCH.test(line) || claudeProjectName.test(line)) &&
+            CLAUDE_PATH_ERROR.test(line),
+        ));
 
   const piPathsIn = (text: string): ReadonlyArray<string> => {
     const underSessions = sessionsDirs.flatMap((dir) =>
