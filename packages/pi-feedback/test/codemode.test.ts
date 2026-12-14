@@ -7,6 +7,7 @@ import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams, FeedbackResult } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { FEEDBACK_OUTPUT } from "../output.ts";
+import { deriveGroups } from "../queue.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 
@@ -97,6 +98,19 @@ describe("harness feedback under codemode", () => {
       { tool: "read", owner: "pi-claude", cause: "parallel-batch" },
     ]);
     await expect(signals(ledger)).resolves.toHaveLength(1);
+  });
+
+  test("records a nested bash exit but excludes it from the queue counts", async () => {
+    const error = "Command exited with code 1";
+    pi.nestedStart("cm", "cm/1", "bash", { command: "exit 1" });
+    await pi.nestedEnd("cm", "cm/1", "bash", true, error);
+    await pi.end("codemode", true, `Script failed\nScript error:\n${error}`, "cm");
+
+    const events = await signals(ledger);
+    expect(events).toMatchObject([{ type: "signal", tool: "bash", owner: "unattributed", error }]);
+    expect(deriveGroups(events)).toMatchObject([
+      { records: 0, excluded: 1, ready: false, rank: 0 },
+    ]);
   });
 
   test("leaves a nested read after its writer finished unmarked", async () => {

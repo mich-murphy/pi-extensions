@@ -36,6 +36,7 @@ These records don't count toward a group:
 
 - **`parallel-batch`**: a call failed on a missing path that another call in the same batch writes.
 - **Outside service**: an Exa, Parallel, `webfetch`, or `websearch` call that failed on an HTTP status, connection, DNS, TLS, timeout, rate limit, `CRAWL_NOT_FOUND`, or insufficient credit.
+- **Command exit**: an `unattributed` `bash` failure with a non-zero exit status at the end of the saved error. Timeouts, aborted commands, and failures without a saved exit status still count unless another exclusion applies.
 
 ## Ledger
 

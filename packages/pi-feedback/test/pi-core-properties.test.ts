@@ -8,7 +8,7 @@ import {
   weightedBooleans,
 } from "@hegeldev/hegel/generators";
 import type { Types } from "effect";
-import { describe, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
@@ -154,6 +154,7 @@ const vetoes = [
   "one session",
   "batch",
   "outside",
+  "command exit",
   "owned",
 ] as const;
 
@@ -182,10 +183,14 @@ function checkVeto(tc: TestCase, hit: Hit<(typeof vetoes)[number]>) {
     "one session": second,
     batch: evidenceSignal(n + 2, "c", { cause: "parallel-batch" }),
     outside: evidenceSignal(n + 2, "c", { tool: "webfetch", error: "HTTP 503" }),
+    "command exit": evidenceSignal(n + 2, "c", {
+      tool: "bash",
+      error: "Command exited with code 1",
+    }),
     owned: second,
   };
   const events =
-    veto === "batch" || veto === "outside"
+    veto === "batch" || veto === "outside" || veto === "command exit"
       ? [first, second, variants[veto]]
       : [first, variants[veto]];
   const groups = deriveGroups(events);
@@ -272,6 +277,58 @@ function checkOutsideQuotaExclusions(
   assert.equal(group?.records, isNetwork ? 0 : 1);
   hit(isNetwork ? "network-excluded" : "non-network-kept");
 }
+
+const LIVE_BASH = { excluded: 0, records: 2, sessions: 2, rank: 4, ready: false };
+const EXCLUDED_BASH = { excluded: 2, records: 0, sessions: 0, rank: 0, ready: false };
+
+function bashErrors(tc: TestCase) {
+  const code = tc.draw(integers({ minValue: 1, maxValue: 255 }), "exit code");
+  const seconds = tc.draw(integers({ minValue: 1, maxValue: 600 }), "timeout seconds");
+  const output = tc.draw(sampledFrom(["", "check failed\n\n"]), "command output");
+  const exit = `Command exited with code ${code}`;
+
+  return {
+    "command exit": `${output}${exit}`,
+    timeout: `${output}Command timed out after ${seconds} seconds`,
+    abort: `${output}Command aborted`,
+    "no exit code": `${output}Command terminated without an exit code`,
+    "owned exit": `ls: cannot access '/private/tmp/claude-501/run/scratchpad': No such file or directory\n\n${exit}`,
+    "truncated output": `${output}check fai…`,
+    "exit text in command output": `${output}${exit}\n\nCommand aborted`,
+  };
+}
+
+const bashCases: ReadonlyArray<{
+  readonly kind: keyof ReturnType<typeof bashErrors>;
+  readonly expected: typeof LIVE_BASH;
+  readonly index: number;
+  readonly owner?: string;
+}> = [
+  { kind: "command exit", expected: EXCLUDED_BASH, index: 1 },
+  { kind: "timeout", expected: LIVE_BASH, index: 0 },
+  { kind: "abort", expected: LIVE_BASH, index: 0 },
+  { kind: "no exit code", expected: LIVE_BASH, index: 0 },
+  { kind: "owned exit", expected: { ...LIVE_BASH, ready: true }, index: 0, owner: "pi-claude" },
+  { kind: "truncated output", expected: LIVE_BASH, index: 0 },
+  { kind: "exit text in command output", expected: LIVE_BASH, index: 0 },
+];
+
+describe("bash exit exclusion properties", () => {
+  test.each(bashCases)(
+    "counts $kind signals as expected",
+    ({ kind, owner = "unattributed", expected, index }) => {
+      assertHegel(settings, (tc) => {
+        const fingerprint = "bash: test command";
+        const error = bashErrors(tc)[kind];
+        const records = ["a", "b"].map((session, i) =>
+          signal({ n: i + 1, session, owner, tool: "bash", error, fingerprint }),
+        );
+        const groups = deriveGroups([...records, signal({ n: 3, session: "a", owner })]);
+        expect(groups[index]).toMatchObject({ fingerprint, ...expected });
+      });
+    },
+  );
+});
 
 describe("pi core properties", () => {
   test("excludes CRAWL_NOT_FOUND and insufficient credit only for network tools", async () =>
