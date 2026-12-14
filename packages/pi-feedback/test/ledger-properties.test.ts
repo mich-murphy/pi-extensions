@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,7 +122,7 @@ const clipFields = ["error", "fingerprint", "actual", "reason"] as const;
 const clipLengths = { 1999: "below limit", 2000: "at limit", 2001: "over limit" } as const;
 
 function clipExpected(text: string): string {
-  return text.length > 2000 ? `${text.slice(0, 1999)}…` : text;
+  return text.length > 2000 ? `${text.slice(0, 1679)}…${text.slice(-320)}` : text;
 }
 
 describe("feedback ledger properties", () => {
@@ -218,6 +219,44 @@ describe("feedback ledger properties", () => {
           await expect(appendEvent(file, draft, clock)).rejects.toThrow(TypeError);
           await expect(readFile(file)).resolves.toStrictEqual(prefix);
           hit(kind);
+        });
+      }),
+    propertyTimeout(5000),
+  );
+
+  test(
+    "keeps well-formed diagnostic ends and bash status within the ledger field limit",
+    async () =>
+      reachRun(propertySettings(), [], async (tc) => {
+        const astral = tc.draw(sampledFrom(["🌱", "𐍈", "🛠"]), "astral character");
+        const status = tc.draw(
+          sampledFrom([
+            "Command exited with code 1",
+            "Command timed out after 10 seconds",
+            "Command aborted",
+          ]),
+          "bash status",
+        );
+        const extra = tc.draw(integers({ minValue: 0, maxValue: 300 }), "middle padding");
+        const error = `${"h".repeat(1678)}${astral}${"m".repeat(318 + extra)}${astral}${"t".repeat(317 - status.length)}\n\n${status}`;
+        await withLedger(async (file) => {
+          const saved = await appendEvent(
+            file,
+            { ...signalDraft, tool: "bash", error },
+            fakeClock(),
+          );
+          assert.equal(saved.type, "signal");
+          const clipped = saved.error;
+          expect(clipped.isWellFormed()).toBe(true);
+          expect(clipped.length).toBeLessThanOrEqual(2000);
+          const [head = "", tail = "", ...more] = clipped.split("…");
+          expect(more).toHaveLength(0);
+          expect(head).toHaveLength(1678);
+          expect(error.startsWith(head)).toBe(true);
+          expect(tail.length).toBeGreaterThanOrEqual(319);
+          expect(error.endsWith(tail)).toBe(true);
+          expect(tail.endsWith(`\n\n${status}`)).toBe(true);
+          await expect(readLedger(file)).resolves.toStrictEqual({ events: [saved], skipped: 0 });
         });
       }),
     propertyTimeout(5000),

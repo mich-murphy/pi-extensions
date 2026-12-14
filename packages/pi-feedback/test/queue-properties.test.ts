@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import { groupId } from "../fingerprint.ts";
+import { parseLedger } from "../ledger.ts";
 import type { LedgerEvent, RecordEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import type { Group } from "../queue.ts";
@@ -82,6 +83,35 @@ function assertPriorityOrder(groups: ReadonlyArray<Group>): void {
 }
 
 describe("deriveGroups properties", () => {
+  test("clips examples without splitting astral characters", () => {
+    assertHegel(settings, (tc) => {
+      const prefix = "x".repeat(tc.draw(integers({ minValue: 78, maxValue: 80 }), "prefix length"));
+      const astral = tc.draw(sampledFrom(["🌱", "𐍈", "🛠"]), "astral character");
+      const error = `${prefix}${astral}end`;
+      const [group] = deriveGroups([signal({ n: 1, session: "s", error })]);
+      assert.equal(group?.example, `${"x".repeat(Math.min(prefix.length, 79))}…`);
+    });
+  });
+
+  test("accepts legacy lone surrogates and replaces them in queue display text", () => {
+    const row = signal({
+      n: 1,
+      session: "s",
+      error: "bad \ud800",
+      fingerprint: "read: bad \ud800",
+    });
+    const saved = parseLedger(JSON.stringify(row));
+    expect(saved).toStrictEqual({ events: [row], skipped: 0 });
+    expect(deriveGroups(saved.events)).toMatchObject([
+      {
+        id: groupId(row.owner, row.fingerprint),
+        example: "bad �",
+        fingerprint: "read: bad �",
+        fingerprints: ["read: bad �"],
+      },
+    ]);
+  });
+
   test("does not depend on the order ledgers are read in", () => {
     assertHegel(settings, (tc) => {
       const events = drawEvents(tc);

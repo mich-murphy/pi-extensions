@@ -112,9 +112,16 @@ function apply(builders: Map<string, Builder>, event: LedgerEvent): void {
 function exampleOf(event: RecordEvent): string {
   const text = (event.type === "report" ? event.summary : event.error)
     .replaceAll(/\s+/gu, " ")
-    .trim();
+    .trim()
+    .toWellFormed();
+  if (text.length <= EXAMPLE_LIMIT) {
+    return text;
+  }
 
-  return text.length > EXAMPLE_LIMIT ? `${text.slice(0, EXAMPLE_LIMIT - 1)}…` : text;
+  const end = EXAMPLE_LIMIT - 1;
+  const splitsPair = (text.codePointAt(end - 1) ?? 0) > 0xff_ff;
+
+  return `${text.slice(0, end - Number(splitsPair))}…`;
 }
 
 function finish(builder: Builder): Group {
@@ -126,14 +133,14 @@ function finish(builder: Builder): Group {
   const blocked = live.some((event) => event.type === "report" && event.impact === "blocked");
   const latest = live.at(-1);
   const open = status !== "resolved";
-  const fingerprints = [...builder.fingerprints].toSorted(order);
+  const fingerprints = [...builder.fingerprints].toSorted(order).map((text) => text.toWellFormed());
 
   const piCore = isPiCore({ owner: builder.owner, live, excluded, sessions });
 
   return {
     id: builder.id,
     owner: builder.owner,
-    fingerprint: builder.fingerprint,
+    fingerprint: builder.fingerprint.toWellFormed(),
     fingerprints,
     status,
     records: live.length,
