@@ -68,22 +68,6 @@ export function signal({
   return event;
 }
 
-export type VerdictScores = {
-  readonly harnessPath: number;
-  readonly outsideService: number;
-};
-
-export function verdictEvent(n: number, fingerprint: string, scores: VerdictScores): LedgerEvent {
-  return {
-    type: "verdict",
-    id: eventId(n),
-    at: eventAt(n),
-    fingerprint,
-    model: "typesafe/jev-1.14.0",
-    ...scores,
-  };
-}
-
 export type ReportOptions = SignalOptions & { readonly impact?: "blocked" | "slowed" };
 
 export function report({
@@ -122,47 +106,4 @@ export function resolveEvent(n: number, group: string): LedgerEvent {
 
 export function reopenEvent(n: number, group: string): LedgerEvent {
   return { type: "reopen", id: eventId(n), at: eventAt(n), group, reason: "Seen again" };
-}
-
-export function ownerEvent(
-  n: number,
-  fingerprint: string,
-  owner: string,
-  probability: number,
-): LedgerEvent {
-  return {
-    type: "owner",
-    id: eventId(n),
-    at: eventAt(n),
-    fingerprint,
-    owner,
-    model: "typesafe/jev-1.14.0",
-    probability,
-  };
-}
-
-export function sameCauseEvent(
-  n: number,
-  owner: string,
-  pair: readonly [string, string],
-  sameCause: number,
-): LedgerEvent {
-  return {
-    type: "same_cause",
-    id: eventId(n),
-    at: eventAt(n),
-    owner,
-    a: pair[0],
-    b: pair[1],
-    model: "typesafe/jev-1.14.0",
-    sameCause,
-  };
-}
-
-const CLASSIFIER_TYPES: ReadonlySet<string> = new Set(["verdict", "owner", "same_cause"]);
-
-export function withoutClassifierEvents(
-  events: ReadonlyArray<LedgerEvent>,
-): ReadonlyArray<LedgerEvent> {
-  return events.filter((event) => !CLASSIFIER_TYPES.has(event.type));
 }

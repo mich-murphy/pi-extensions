@@ -53,17 +53,14 @@ describe("ledger", () => {
     expect(parseLedger(text)).toStrictEqual({ events: [legacy, known], skipped: 1 });
   });
 
-  test("reads older classifier events without skipping them, and the queue ignores them", async () => {
+  test("skips retired classifier events, and the queue groups the records alone", async () => {
     const { events, skipped } = await readLedger(CLASSIFIER_LEDGER);
-    expect(skipped).toBe(0);
+    expect(skipped).toBe(3);
     expect(events.map((event) => event.type)).toStrictEqual([
       "signal",
-      "verdict",
       "signal",
       "signal",
-      "same_cause",
       "report",
-      "owner",
     ]);
     expect(
       deriveGroups(events).map((group) => [group.owner, group.fingerprint, group.excluded]),

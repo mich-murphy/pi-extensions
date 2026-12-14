@@ -143,6 +143,7 @@ export type FeedbackDependencies = {
   readonly home: string;
   readonly piVersion: string;
   readonly clock?: Clock;
+  readonly tidy?: () => Promise<void>;
 };
 
 const decodeNote = Schema.decodeUnknownOption(
@@ -359,6 +360,7 @@ export function registerFeedback(
   const nested = createNestedTracker();
   let reportQueue = Promise.resolve();
   let unwritten = 0;
+  let untidy: string | undefined;
 
   const toggle = registerFeedbackToggle(pi, {
     tool: FEEDBACK_TOOL,
@@ -366,8 +368,25 @@ export function registerFeedback(
       pi.registerTool({ ...feedbackTool, exposure });
     },
     note: () =>
-      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}`,
+      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${untidy === undefined ? "" : ` Tidying it failed: ${untidy}.`}`,
   });
+
+  const { tidy } = dependencies;
+
+  const runTidy = async (run: () => Promise<void>): Promise<void> => {
+    try {
+      await run();
+      untidy = undefined;
+    } catch (error) {
+      untidy = error instanceof Error ? error.message : String(error);
+    }
+  };
+
+  if (tidy !== undefined) {
+    pi.on("session_start", () => {
+      void runTidy(tidy);
+    });
+  }
 
   const record = async (
     ctx: FeedbackContext,

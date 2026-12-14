@@ -189,10 +189,18 @@ describe("pi-feedback commands", () => {
     [["reopen", claudeGroup]],
     [["queue", "--verbose"]],
     [["reports", "--all"]],
+    [["tidy", "extra"]],
     [["unknown"]],
   ])("rejects bad arguments: %j", async (args) => {
     await expect(run(...args)).resolves.toBe(2);
     expect(io.stderr).toContain("Usage:");
+  });
+
+  test("tidies the ledger on request and prints the counts", async () => {
+    write(io.ledger, [signal({ n: 1, session: "a" })]);
+
+    await expect(run("tidy")).resolves.toBe(0);
+    expect(io.stdout).toBe("Kept 2 rows, removed 1, shortened 0.\n");
   });
 
   test("rejects a commit the ledger cannot store", async () => {

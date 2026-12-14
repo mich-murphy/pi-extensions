@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import type { TestCase } from "@hegeldev/hegel";
-import {
-  booleans,
-  floats,
-  integers,
-  sampledFrom,
-  weightedBooleans,
-} from "@hegeldev/hegel/generators";
+import { booleans, integers, sampledFrom, weightedBooleans } from "@hegeldev/hegel/generators";
 import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
@@ -16,7 +10,7 @@ import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import type { Group } from "../queue.ts";
 import { isOutsideService } from "../verdict.ts";
-import { report, signal, verdictEvent, withoutClassifierEvents } from "./events.ts";
+import { report, signal } from "./events.ts";
 import type { SignalOptions } from "./events.ts";
 
 const OWNERS = ["pi-claude", "unattributed"] as const;
@@ -35,14 +29,9 @@ type Drawn = {
   readonly records: ReadonlyArray<Extract<LedgerEvent, { readonly type: "signal" }>>;
 };
 
-function drawScore(tc: TestCase, label: string): number {
-  return tc.draw(floats({ minValue: 0, maxValue: 1 }), label);
-}
-
 function drawEvents(tc: TestCase): Drawn {
   const count = tc.draw(integers({ minValue: 0, maxValue: 12 }), "count");
   const records: Array<Extract<LedgerEvent, { readonly type: "signal" }>> = [];
-  const verdicts: Array<LedgerEvent> = [];
 
   for (let n = 1; n <= count; n += 1) {
     const fingerprint = tc.draw(sampledFrom([...FINGERPRINTS]), "fingerprint");
@@ -70,18 +59,9 @@ function drawEvents(tc: TestCase): Drawn {
     const made = signal(options);
     assert.ok(made.type === "signal");
     records.push(made);
-
-    if (tc.draw(booleans(), "verdict")) {
-      verdicts.push(
-        verdictEvent(100 + n, fingerprint, {
-          harnessPath: drawScore(tc, "harnessPath"),
-          outsideService: drawScore(tc, "outsideService"),
-        }),
-      );
-    }
   }
 
-  return { events: [...records, ...verdicts], records };
+  return { events: records, records };
 }
 
 function recordsOf(group: Group, records: Drawn["records"]) {
@@ -136,13 +116,6 @@ describe("Pi core label properties", () => {
       const [group] = deriveGroups([signal({ n: 1, session: "a", tool, error: `HTTP ${status}` })]);
       assert.equal(group?.excluded, excluded);
       assert.equal(group?.records, 1 - excluded);
-    });
-  });
-
-  test("ignores older verdicts", () => {
-    assertHegel(settings, (tc) => {
-      const { events } = drawEvents(tc);
-      assert.deepEqual(deriveGroups(events), deriveGroups(withoutClassifierEvents(events)));
     });
   });
 });
