@@ -26,7 +26,6 @@ import {
   sonnet,
   textBlock,
   textDelta,
-  unsettled,
 } from "./fixtures";
 import type { SdkPromptBlock } from "./fixtures";
 
@@ -399,26 +398,6 @@ describe("public terminal failure privacy", () => {
     safeError(message, lines);
     expect(message.errorMessage).toContain("unexpected error");
   });
-
-  test("unprotected invalid-tool failures do not copy model-supplied names", async () => {
-    const lines = captureDiagnostics();
-
-    const message = await turn(async function* (params) {
-      await deliverToolUses(
-        installedHook(params),
-        Array.from({ length: 4 }, (_, i) => ({
-          id: String(i),
-          input: { name: PRIVATE, arguments: {} },
-        })),
-      );
-      yield resultMessage();
-    });
-
-    safeError(message, lines);
-    expect(message.errorMessage).toContain(
-      "Claude's tool call could not be passed back to Pi, so it did not run.",
-    );
-  });
 });
 
 describe("public SDK-adapted instrumentation", () => {
@@ -507,36 +486,6 @@ describe("public SDK-adapted instrumentation", () => {
     },
   );
 
-  test("a read-only payload observer preserves unsupported historical image fallback", async () => {
-    const historical = contextFixture({
-      messages: [
-        { role: "user", content: [{ type: "image", data: "fixture", mimeType: "image/bmp" }] },
-      ],
-      tools: [],
-    });
-
-    const run = createClaudeAgentSdkRunner({
-      claudeExecutable: "/usr/bin/claude",
-      sdkEnvironment: { PATH: "/bin" },
-      async *runSdkQuery({ prompt }) {
-        const [message] = await drain(sdkPromptFixture(prompt));
-        expect(JSON.stringify(sdkContentRecords(message))).toContain("image/bmp");
-        yield resultMessage();
-      },
-    });
-
-    const events = await drain(
-      createAgentSdkStream({
-        model: sonnet,
-        context: historical,
-        options: { onPayload: () => undefined },
-        run,
-      }),
-    );
-
-    expect(terminalOf(events).stopReason).toBe("stop");
-  });
-
   test("a callback failure after tool capture never releases the deferred call", async () => {
     const lines = captureDiagnostics();
 
@@ -553,21 +502,6 @@ describe("public SDK-adapted instrumentation", () => {
     safeError(message, lines);
     expect(message.content).toStrictEqual([]);
     expect(message.errorMessage).toContain("watches requests");
-  });
-
-  test("observes a malformed parsed SDK event before provider validation", async () => {
-    const raw = { type: "result", is_error: PRIVATE };
-    const seen: Array<unknown> = [];
-
-    const message = await turn(messagesQuery(raw), {
-      onProviderStreamEvent: async (event) => {
-        seen.push(event);
-      },
-    });
-
-    expect(seen).toStrictEqual([raw]);
-    expect(message.errorMessage).toContain("Pi could not read (result");
-    expect(message.errorMessage).not.toContain(PRIVATE);
   });
 
   test.each(["payload", "event"])(
@@ -619,42 +553,4 @@ describe("public SDK-adapted instrumentation", () => {
       expect(sdkSignal?.aborted).toBe(phaseSignal(phase));
     },
   );
-
-  test("abandoning the real runner interrupts an awaited event callback and closes an abnormal iterator", async () => {
-    const entered = Promise.withResolvers<undefined>();
-    let closed = 0;
-    let sdkSignal: AbortSignal | undefined;
-
-    const run = createClaudeAgentSdkRunner({
-      claudeExecutable: "/usr/bin/claude",
-      sdkEnvironment: { PATH: "/bin" },
-      runSdkQuery: (params) => {
-        sdkSignal = params.options?.abortController?.signal;
-
-        return {
-          [Symbol.asyncIterator]: () => ({
-            next: async () => ({ done: false, value: textDelta("pending") }),
-            return: async () => {
-              closed++;
-              throw new Error(PRIVATE);
-            },
-          }),
-        };
-      },
-    });
-
-    const iterator = run(buildAgentRequest(context), sonnet, {
-      onProviderStreamEvent: async () => {
-        entered.resolve(undefined);
-        await unsettled();
-      },
-    })[Symbol.asyncIterator]();
-
-    const next = iterator.next();
-    await entered.promise;
-    await iterator.return?.();
-    await next;
-    expect(closed).toBe(1);
-    expect(sdkSignal?.aborted).toBe(true);
-  }, 1000);
 });

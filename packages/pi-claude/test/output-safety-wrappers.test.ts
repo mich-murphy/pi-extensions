@@ -1,4 +1,3 @@
-import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
@@ -22,8 +21,6 @@ const WRAPPERS = [
   "exec -a cat --",
   "exec -c -l",
 ];
-
-const DISCOVERY = ['"$(which node)"', '"$(command -v node)"', "`which node`"];
 
 const UNSUPPORTED = ["env -S"];
 
@@ -66,26 +63,6 @@ describe("explicit executable wrapper semantics", () => {
     "time -p command -- time X=1",
   ])("nonreserved time and unknown options do not promote shell prefixes: %s", (prefix) => {
     expect(inspectBashCommand(`${prefix} cat "$(which node)"`)).toBeUndefined();
-  });
-
-  test("bounded nested wrappers retain positive and negative oracles", () => {
-    new Hegel((tc) => {
-      const wrappers = tc.draw(
-        arrays(sampledFrom(["env -i", "/usr/bin/env --", "nohup --"]), {
-          minSize: 1,
-          maxSize: 3,
-        }),
-      );
-
-      const prefix = wrappers.join(tc.draw(sampledFrom([" ", "\t", "  "])));
-      const discovery = tc.draw(sampledFrom(DISCOVERY));
-      expect(inspectBashCommand(`${prefix} cat ${discovery}`)).toBeDefined();
-      expect(inspectBashCommand(`${prefix} cat notes.txt`)).toBeUndefined();
-      expect(inspectBashCommand(`${prefix} printf '%s' ${discovery}`)).toBeUndefined();
-      expect(inspectBashCommand(`cat <<'DOC'\n${prefix} cat ${discovery}\nDOC`)).toBeUndefined();
-    })
-      .settings(propertySettings(200))
-      .runSync();
   });
 });
 

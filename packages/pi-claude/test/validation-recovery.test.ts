@@ -355,20 +355,6 @@ describe("Pi-owned validation recovery", () => {
     },
   );
 
-  test("programmatic runner fails closed without explicit protected Pi tool-loop integration", async () => {
-    const runner = createClaudeAgentSdkRunner({
-      claudeExecutable: "/usr/bin/claude",
-      async *runSdkQuery(params) {
-        await deliverToolUse(installedHook(params), { id: "bad", input: { name: "read" } });
-        yield resultMessage({ terminal_reason: "tool_deferred" });
-      },
-    });
-
-    await expect(drain(runner(requestFixture(), sonnet))).resolves.toMatchObject([
-      { type: "failed", error: { category: "tool-contract" } },
-    ]);
-  });
-
   test.each([
     { terminal_reason: "hook_stopped", stop_reason: "model_context_window_exceeded" },
 

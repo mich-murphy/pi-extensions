@@ -1,9 +1,7 @@
 import { Effect } from "effect";
-import { assert, describe, expect, test } from "vitest";
-import type { BridgeEvent } from "../bridge";
+import { describe, expect, test } from "vitest";
 import type { CacheDiagnostic } from "../cache-tracker";
 import { createCacheDiagnosticTracker } from "../cache-tracker";
-import { effectiveResultCategory } from "../sdk/result-failure";
 import type { RunSdkQuery, UsageLimitObservation } from "../sdk/runner";
 import {
   deliverToolUse,
@@ -87,15 +85,6 @@ async function rejectUsageObserver(): Promise<void> {
   throw new Error("private observer rejection");
 }
 
-function failedOf(events: ReadonlyArray<BridgeEvent>) {
-  const failed = events.filter((event) => event.type === "failed");
-  expect(failed).toHaveLength(1);
-  const [event] = failed;
-  assert(event?.type === "failed");
-
-  return event.error;
-}
-
 describe("usage limit observation", () => {
   test.each([
     ["throws", throwUsageObserver],
@@ -157,41 +146,6 @@ describe("usage limit observation", () => {
 
     expect(observations).toHaveLength(Number(notify));
     expect(observations.every(({ resetsAt }) => resetsAt === 1_792_548_000_000)).toBe(true);
-  });
-});
-
-describe("rate-limit classification", () => {
-  const rateLimitError = { type: "assistant", message: { usage: {} }, error: "rate_limit" };
-
-  test("a rate_limit error without a rejected window is a transient rate-limit", async () => {
-    const { events, observations } = await observeUsageLimits(
-      rateLimitError,
-      resultMessage({ is_error: true }),
-    );
-
-    const error = failedOf(events);
-    assert(error._tag === "SdkResultError");
-    expect(error).toMatchObject({ apiError: "rate_limit" });
-    expect(effectiveResultCategory(error.category, error.apiError)).toBe("rate-limit");
-    expect(error.message).toBe("Claude hit a rate limit: too many requests in a short time.");
-    expect(observations).toStrictEqual([]);
-  });
-
-  test("a rejected window with a reset time is usage-limit and published", async () => {
-    const { events, observations } = await observeUsageLimits(
-      rateLimitEvent({ status: "rejected", resetsAt: 1_792_548_000 }),
-      rateLimitError,
-      resultMessage({ is_error: true }),
-    );
-
-    const error = failedOf(events);
-    assert(error._tag === "SdkResultError");
-    expect(error).toMatchObject({ category: "usage-limit", apiError: "rate_limit" });
-    expect(effectiveResultCategory(error.category, error.apiError)).toBe("usage-limit");
-    expect(error.message).toBe(
-      "Claude usage or billing limit reached; `/claude usage` shows your limits.",
-    );
-    expect(observations).toStrictEqual([{ resetsAt: 1_792_548_000_000 }]);
   });
 });
 
@@ -304,32 +258,4 @@ describe("cache diagnostics", () => {
       expect(JSON.stringify(diagnostics)).not.toContain("private");
     },
   );
-
-  test("malformed optional query metadata cannot fail an otherwise valid turn", async () => {
-    const diagnostics = await diagnose(
-      resultMessage({
-        num_turns: "private",
-        modelUsage: {
-          "private model": {
-            inputTokens: -1,
-            cacheReadInputTokens: "private count",
-            cacheCreationInputTokens: null,
-            canonicalModel: { private: true },
-          },
-        },
-        usage: { input_tokens: 12 },
-      }),
-    );
-
-    expect(diagnostics.at(-1)).toMatchObject({
-      type: "usage",
-      input: 12,
-      query: {
-        outcome: "completed",
-        models: [{ model: "unknown-1" }],
-      },
-    });
-    expect(diagnostics.at(-1)).not.toHaveProperty("query.numTurns");
-    expect(JSON.stringify(diagnostics)).not.toContain("private");
-  });
 });

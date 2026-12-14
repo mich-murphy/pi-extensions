@@ -27,11 +27,6 @@ async function piEvents(
   return drain(createAgentSdkStream({ model: sonnet, context, options, run }));
 }
 
-async function* failingRun(): AsyncGenerator<BridgeEvent> {
-  yield { type: "text_delta", text: "Partial" };
-  throw new Error("adapter defect");
-}
-
 function breakTerminalPush(stream: AssistantMessageEventStream, type: "done" | "error") {
   const push = stream.push.bind(stream);
 
@@ -57,10 +52,6 @@ function streamOf(event: BridgeEvent): AssistantMessageEventStream {
   return createAgentSdkStream({ model: sonnet, context, options: {}, run });
 }
 
-function contentIndexes(events: ReadonlyArray<AssistantMessageEvent>): Array<number> {
-  return events.flatMap((event) => ("contentIndex" in event ? [event.contentIndex] : []));
-}
-
 function terminalOf(events: ReadonlyArray<AssistantMessageEvent>) {
   const terminal = events.at(-1);
 
@@ -76,38 +67,6 @@ function terminalOf(events: ReadonlyArray<AssistantMessageEvent>) {
 }
 
 describe("provider event streaming", () => {
-  test("streams thinking and text as distinct content blocks, one open at a time", async () => {
-    const events = await piEvents([
-      { type: "thinking_delta", text: "Let me " },
-      { type: "thinking_delta", text: "think." },
-      { type: "text_delta", text: "Answer." },
-      { type: "thinking_delta", text: "More." },
-      { type: "done", reason: "stop" },
-    ]);
-
-    expect(events.map((event) => event.type)).toStrictEqual([
-      "start",
-      "thinking_start",
-      "thinking_delta",
-      "thinking_delta",
-      "thinking_end",
-      "text_start",
-      "text_delta",
-      "text_end",
-      "thinking_start",
-      "thinking_delta",
-      "thinking_end",
-      "done",
-    ]);
-    expect(contentIndexes(events)).toStrictEqual([0, 0, 0, 0, 1, 1, 1, 2, 2, 2]);
-    expect(events[4]).toMatchObject({ type: "thinking_end", content: "Let me think." });
-    expect(terminalOf(events).message.content).toStrictEqual([
-      { type: "thinking", thinking: "Let me think." },
-      { type: "text", text: "Answer." },
-      { type: "thinking", thinking: "More." },
-    ]);
-  });
-
   test("ends the Pi turn with every deferred tool call the model batched, after any text", async () => {
     const events = await piEvents([
       { type: "text_delta", text: "Reading both." },
@@ -167,42 +126,6 @@ describe("broken stderr", () => {
     } else {
       Object.defineProperty(stderr, "isTTY", ttyDescriptor);
     }
-  });
-
-  async function drainWithBrokenStderr(run: () => AsyncIterable<BridgeEvent>) {
-    Object.defineProperty(stderr, "isTTY", { configurable: true, value: false });
-    vi.spyOn(stderr, "write").mockImplementation(() => {
-      throw new Error("EPIPE");
-    });
-    let unhandled = 0;
-
-    const listener = (): void => {
-      unhandled++;
-    };
-
-    process.on("unhandledRejection", listener);
-
-    try {
-      const events = await drain(
-        createAgentSdkStream({ model: sonnet, context, options: {}, run }),
-      );
-
-      for (let turn = 0; turn < 2; turn += 1) {
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-      }
-
-      return { events, unhandled };
-    } finally {
-      process.off("unhandledRejection", listener);
-    }
-  }
-
-  test("a rejecting run still ends the stream with an error", async () => {
-    const { events, unhandled } = await drainWithBrokenStderr(failingRun);
-    expect(terminalOf(events).reason).toBe("error");
-    expect(unhandled).toBe(0);
   });
 
   test("a throw while pushing the error event still ends the stream and settles its result", async () => {

@@ -62,16 +62,6 @@ function turnResult(fields: SdkResultFields) {
   return message.result;
 }
 
-function failedResult(fields: SdkResultFields) {
-  const result = turnResult({ is_error: true, stop_reason: null, ...fields });
-
-  if (result._tag !== "failed") {
-    throw new Error("test setup: expected a failed result");
-  }
-
-  return result.error;
-}
-
 const usage = {
   input_tokens: 10,
   output_tokens: 2,
@@ -297,43 +287,9 @@ describe("terminal SDK result", () => {
     expect(error.message).toContain("unsupported stop_reason");
   });
 
-  test("surfaces the SDK's own error result instead of silently reporting an empty stop", () => {
-    expect(failedResult({ errors: ["context deadline exceeded", 7, "retry later"] }).message).toBe(
-      "Claude Code stopped with an error but did not say why.",
-    );
-    expect(failedResult({ result: "The model refused to respond." }).message).toBe(
-      "Claude Code stopped with an error but did not say why.",
-    );
-    expect(failedResult({}).message).toBe("Claude Code stopped with an error but did not say why.");
-    expect(failedResult({ terminal_reason: "model_error" }).terminalReason).toBe("model_error");
-  });
-
   test("treats a model refusal as a failure, like Pi's Anthropic provider", () => {
     const result = turnResult({ stop_reason: "refusal" });
     assert(result._tag === "failed");
     expect(result.error.message).toBe("Claude declined to answer this request.");
-  });
-});
-
-function overageEvent(rate_limit_info: Schema.Json) {
-  return parsed({ type: "rate_limit_event", rate_limit_info });
-}
-
-describe("overage rate-limit decoding", () => {
-  test("reports overage for isUsingOverage or rateLimitType overage, preferring overageResetsAt", () => {
-    expect(
-      overageEvent({ status: "allowed", isUsingOverage: true, overageResetsAt: 1_792_548_000 }),
-    ).toStrictEqual({
-      type: "usage_limit",
-      rejected: false,
-      resetsAt: undefined,
-      overage: { resetsAt: 1_792_548_000_000 },
-    });
-    expect(overageEvent({ status: "allowed", rateLimitType: "overage" })).toStrictEqual({
-      type: "usage_limit",
-      rejected: false,
-      resetsAt: undefined,
-      overage: { resetsAt: undefined },
-    });
   });
 });

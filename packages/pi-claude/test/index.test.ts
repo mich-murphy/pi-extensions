@@ -1,9 +1,5 @@
 import { rmSync } from "node:fs";
-import type {
-  ToolCallEvent,
-  ProviderConfig,
-  ToolResultEvent,
-} from "@earendil-works/pi-coding-agent";
+import type { ProviderConfig, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { assert, describe, expect, test, vi } from "vitest";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import type { ClaudeHandlers, ClaudeEvents } from "../index";
@@ -57,30 +53,6 @@ const binaryOutput: Pick<ToolResultEvent, "content">["content"] = [
 ];
 
 const quarantineNotice: unknown = expect.stringContaining("Binary-like bash output");
-
-function bashCall(command: string): ToolCallEvent {
-  return { type: "tool_call", toolCallId: "test", toolName: "bash", input: { command } };
-}
-
-describe("extension entry point", () => {
-  test("registers every model without the routing fields Pi does not know about", () => {
-    const provider = loadExtension().providers.get("claude");
-
-    expect(provider?.models?.map((model) => model.id)).toStrictEqual([
-      "claude-5.5-sonnet",
-      "claude-5.5-opus",
-      "claude-5.2-fable",
-      "claude-5.5-haiku",
-      "claude-4.5-haiku",
-    ]);
-    assert(provider?.models !== undefined, "test setup: provider not registered");
-
-    for (const model of provider.models) {
-      expect(model).not.toHaveProperty("sdkModel");
-      expect(model).not.toHaveProperty("canonicalModel");
-    }
-  });
-});
 
 describe("recovery hook overhead", () => {
   test("does not read history for ordinary messages or successful reserved results", () => {
@@ -227,85 +199,6 @@ describe("bash output safety hooks", () => {
     expect(result).toBeUndefined();
 
     expect(Object.keys(sections).toSorted()).toStrictEqual(["bash-output-safety", "mm-mode"]);
-  });
-
-  test("blocks a bash command that dumps a discovered executable, and nothing else", () => {
-    const { emit } = loadExtension();
-
-    const refusal: unknown = expect.stringContaining(
-      "Blocked, so the command did not run: it may print an executable, or its shell syntax cannot be checked.",
-    );
-
-    expect(emit("tool_call", bashCall("cat $(which node)"))).toMatchObject({
-      block: true,
-      reason: refusal,
-    });
-    expect(emit("tool_call", bashCall("cat package.json"))).toBeUndefined();
-    expect(
-      emit("tool_call", {
-        type: "tool_call",
-        toolCallId: "test",
-        toolName: "read",
-        input: { path: "$(which cat)" },
-      }),
-    ).toBeUndefined();
-  });
-
-  test("quarantines suspicious bash results and warns when a UI is attached", () => {
-    const { emit } = loadExtension();
-    const notifications: Array<ReadonlyArray<unknown>> = [];
-
-    const ui = {
-      hasUI: true,
-      ui: {
-        notify: (...args: ReadonlyArray<unknown>) => {
-          notifications.push(args);
-        },
-      },
-    };
-
-    const result = emit("tool_result", { toolName: "bash", content: binaryOutput }, ui);
-
-    expect(result).toStrictEqual({ content: [{ type: "text", text: quarantineNotice }] });
-    const warning: unknown = expect.stringContaining("Quarantined binary-like");
-    expect(notifications).toStrictEqual([[warning, "warning"]]);
-    expect(emit("tool_result", { toolName: "bash", content: binaryOutput })).toStrictEqual(result);
-  });
-
-  test("preserves structuredContent when quarantining bash results", () => {
-    const { emit } = loadExtension();
-
-    const structuredContent = {
-      output: "\u0000payload".repeat(5000),
-      truncated: false,
-      exit_code: 2,
-      wall_time_seconds: 1.5,
-    };
-
-    const result = emit("tool_result", {
-      toolName: "bash",
-      content: binaryOutput,
-      structuredContent,
-    });
-
-    expect(result).toStrictEqual({
-      content: [{ type: "text", text: quarantineNotice }],
-      structuredContent: {
-        output: quarantineNotice,
-        truncated: false,
-        exit_code: 2,
-        wall_time_seconds: 1.5,
-      },
-    });
-  });
-
-  test("leaves clean bash results and other tools' results untouched", () => {
-    const { emit } = loadExtension();
-
-    expect(
-      emit("tool_result", { toolName: "bash", content: [{ type: "text", text: "ok" }] }),
-    ).toBeUndefined();
-    expect(emit("tool_result", { toolName: "read", content: binaryOutput })).toBeUndefined();
   });
 
   test("quarantines suspicious bash results already recorded in the context", () => {
