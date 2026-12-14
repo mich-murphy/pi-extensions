@@ -75,6 +75,16 @@ describe("ledger", () => {
     ]);
   });
 
+  test("keeps bash status when the old cutoff bisected an astral character", async () => {
+    const status = "Command exited with code 1";
+    const error = `${"x".repeat(1998)}🌱\ud800\n\n${status}`;
+    await appendEvent(file, { ...draft, tool: "bash", error }, fakeClock());
+    const { events } = await readLedger(file);
+    expect(events[0]).toMatchObject({
+      error: `${"x".repeat(1679)}…${"x".repeat(289)}🌱�\n\n${status}`,
+    });
+  });
+
   test("keeps line and paragraph separators inside strings", async () => {
     await appendEvent(file, { ...draft, error: "a b c" }, fakeClock());
     const { events } = await readLedger(file);

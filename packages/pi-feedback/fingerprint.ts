@@ -23,7 +23,10 @@ export function normalizeErrorText(text: string): string {
 }
 
 export function signalFingerprint(tool: string, error: string): string {
-  return `${tool}: ${normalizeErrorText(error).slice(0, SIGNAL_TEXT_LIMIT).trimEnd()}`;
+  const normalized = normalizeErrorText(error);
+  const splitsPair = (normalized.codePointAt(SIGNAL_TEXT_LIMIT - 1) ?? 0) > 0xff_ff;
+
+  return `${tool}: ${normalized.slice(0, SIGNAL_TEXT_LIMIT - Number(splitsPair)).trimEnd()}`;
 }
 
 export function reportFingerprint(component: string, kind: string): string {

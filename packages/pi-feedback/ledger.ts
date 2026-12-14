@@ -6,6 +6,7 @@ import { errnoCode } from "../shared/errno.ts";
 import { redact } from "./redact.ts";
 
 const FIELD_LIMIT = 2000;
+const FIELD_TAIL_LIMIT = 320;
 
 export const KINDS = [
   "tool_error",
@@ -150,9 +151,17 @@ export function ledgerPath(agentDir: string): string {
 }
 
 export function cleanLedgerText(text: string): string {
-  const redacted = redact(text);
+  const redacted = redact(text).toWellFormed();
+  if (redacted.length <= FIELD_LIMIT) {
+    return redacted;
+  }
 
-  return redacted.length > FIELD_LIMIT ? `${redacted.slice(0, FIELD_LIMIT - 1)}…` : redacted;
+  const headEnd = FIELD_LIMIT - FIELD_TAIL_LIMIT - 1;
+  const tailStart = redacted.length - FIELD_TAIL_LIMIT;
+  const headSplitsPair = (redacted.codePointAt(headEnd - 1) ?? 0) > 0xff_ff;
+  const tailSplitsPair = (redacted.codePointAt(tailStart - 1) ?? 0) > 0xff_ff;
+
+  return `${redacted.slice(0, headEnd - Number(headSplitsPair))}…${redacted.slice(tailStart + Number(tailSplitsPair))}`;
 }
 
 type FieldValue<Event extends LedgerEvent> = Event extends LedgerEvent ? Event[keyof Event] : never;
