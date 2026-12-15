@@ -36,6 +36,7 @@ export type EvidenceBundle = {
     readonly result: string;
   }>;
   readonly ownerPackage?: { readonly dir: string; readonly recentCommits: ReadonlyArray<string> };
+  readonly upstreamPackage?: { readonly name: string; readonly installDir: string | null };
   readonly priorResolutions: ReadonlyArray<LedgerEvent>;
   readonly ledgerDigest: string;
 };
@@ -216,6 +217,10 @@ export async function gatherEvidence(options: {
     ),
     ledgerDigest: options.ledgerDigest,
   };
+
+  if (group.fixedIn === "upstream") {
+    return { ...bundle, upstreamPackage: { name: group.owner, installDir: group.ownerDir } };
+  }
 
   return owned === undefined ? bundle : { ...bundle, ownerPackage: owned };
 }

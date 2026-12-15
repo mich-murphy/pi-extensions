@@ -8,6 +8,8 @@ export const MAX_INVALID_VERDICTS = 3;
 
 export const TRIAGE_ENV = "PI_FEEDBACK_TRIAGE";
 
+export const TRIAGE_OWNER_ENV = "PI_FEEDBACK_TRIAGE_OWNER";
+
 const decode = Schema.decodeUnknownResult(TriageVerdict, { onExcessProperty: "error" });
 const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1();
 

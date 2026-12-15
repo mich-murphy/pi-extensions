@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, parse, relative, sep } from "node:path";
 import { Option, Schema } from "effect";
+import type { InstalledPackage } from "./owner.ts";
 
 export const PI_AREA = "pi";
 
@@ -89,7 +90,7 @@ export function createAreas(sources: AreaSources, settings: AreaSettings) {
     return known;
   };
 
-  const packageOf = (file: string): string | undefined => {
+  const packageOf = (file: string): InstalledPackage | undefined => {
     let current = dirname(file);
 
     while (basename(current) !== "node_modules") {
@@ -97,7 +98,7 @@ export function createAreas(sources: AreaSources, settings: AreaSettings) {
       const parent = dirname(current);
 
       if (manifest.found || parent === current) {
-        return manifest.name;
+        return manifest.name === undefined ? undefined : { name: manifest.name, dir: current };
       }
 
       current = parent;
@@ -118,13 +119,37 @@ export function createAreas(sources: AreaSources, settings: AreaSettings) {
       return PI_AREA;
     }
 
-    const named = isAbsolute(path) ? (ownPackageAt(path) ?? packageOf(path)) : undefined;
+    const named = isAbsolute(path) ? (ownPackageAt(path) ?? packageOf(path)?.name) : undefined;
 
     return named !== undefined && isArea(named) ? named : fileArea(path);
   };
 
   const toolArea = (tool: AreaTool): string =>
     mcpArea(tool.namespace?.name) ?? pathArea(tool.sourceInfo.path);
+
+  const installedAt = (path: string): InstalledPackage | undefined => {
+    if (isSyntheticPath(path) || !isAbsolute(path) || ownPackageAt(path) !== undefined) {
+      return undefined;
+    }
+
+    return packageOf(path);
+  };
+
+  const toolPackage = (tool: AreaTool): InstalledPackage | undefined =>
+    mcpArea(tool.namespace?.name) === undefined ? installedAt(tool.sourceInfo.path) : undefined;
+
+  const packageNamed = (name: string): InstalledPackage | undefined => {
+    const paths = [
+      ...sources
+        .getAllTools()
+        .flatMap((tool) => (toolPackage(tool) === undefined ? [] : [tool.sourceInfo.path])),
+      ...sources
+        .getCommands()
+        .flatMap((command) => (command.source === "extension" ? [command.sourceInfo.path] : [])),
+    ];
+
+    return paths.map((path) => installedAt(path)).find((found) => found?.name === name);
+  };
 
   const list = (): ReadonlyArray<string> => {
     const found = new Set<string>();
@@ -151,5 +176,5 @@ export function createAreas(sources: AreaSources, settings: AreaSettings) {
     return [...FIXED_AREAS, ...named];
   };
 
-  return { list, toolArea };
+  return { list, toolArea, toolPackage, packageNamed };
 }

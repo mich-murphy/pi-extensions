@@ -1,4 +1,3 @@
-import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
@@ -7,6 +6,7 @@ import { compactLedger } from "./compact.ts";
 import { registerFeedback } from "./feedback.ts";
 import type { FeedbackRegistration } from "./feedback.ts";
 import { ledgerPath } from "./ledger.ts";
+import { ownPackages } from "./packages.ts";
 import { registerTriageTool } from "./triage-tool.ts";
 import type { TriageRegistration } from "./triage-tool.ts";
 import { TRIAGE_ENV } from "./triage-verdict.ts";
@@ -38,7 +38,7 @@ export default function feedback(
     agentDir,
     home: homedir(),
     packagesDir: PACKAGES_DIR,
-    ownPackages: readdirSync(PACKAGES_DIR).filter((name) => name.startsWith("pi-")),
+    ownPackages: [...ownPackages()],
     piVersion: VERSION,
     triage: async (model) => {
       const ran = await pi.exec(

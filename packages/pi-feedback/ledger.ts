@@ -35,7 +35,13 @@ const stamp = {
   at: matching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u),
 };
 
-const Owner = matching(/^[a-z0-9][a-z0-9-]{0,63}$/u);
+const OWNER_LIMIT = 214;
+
+const Owner = matching(/^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u).pipe(
+  Schema.check(Schema.isMaxLength(OWNER_LIMIT)),
+);
+
+export const isOwnerName = Schema.is(Owner);
 
 const SessionId = Line.pipe(
   Schema.check(Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/u)),
@@ -62,6 +68,7 @@ const recorded = {
   session: Line,
   parentOrSelf: Schema.optionalKey(SessionId),
   owner: Owner,
+  ownerDir: Schema.optionalKey(Line),
   fingerprint: Line,
   model: Schema.optionalKey(Line),
   piVersion: Schema.optionalKey(Line),
@@ -179,6 +186,12 @@ export const TriageVerdict = Schema.Union([
   }),
   Schema.Struct({ decision: Schema.Literal("duplicate"), of: GroupId }),
   Schema.Struct({ decision: Schema.Literal("needs-human"), question: Line }),
+  Schema.Struct({
+    decision: Schema.Literal("upstream"),
+    package: Owner,
+    title: Line,
+    body: Line,
+  }),
 ]);
 
 const Cost = Schema.Number.pipe(Schema.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)));

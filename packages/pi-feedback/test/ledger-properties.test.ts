@@ -111,7 +111,7 @@ function drawInvalidDraft(tc: TestCase, kind: (typeof invalidKinds)[number]): Ev
     group: { ...open, group: `${currentGroup}0` },
     "tool length": { ...signalDraft, tool: "t".repeat(129) },
     "tool alphabet": { ...signalDraft, tool: "read/child" },
-    owner: { ...signalDraft, owner: "a".repeat(65) },
+    owner: { ...signalDraft, owner: "a".repeat(215) },
     id: signalDraft,
     impact: Object.assign(report({ n: 9, session: "invalid" }), { impact: "unknown" }),
   };

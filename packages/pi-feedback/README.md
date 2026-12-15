@@ -49,10 +49,12 @@ Each record has the session ID, the model, and Pi's version. A failed call insid
 
 Code assigns each record to one owner:
 
-1. The extension in this repository that registered the failing tool.
+1. The extension in this repository that registered the failing tool, or else the installed extension package that registered it, such as `@gotgenes/pi-subagents`. The package is the nearest `package.json` above the tool's `sourceInfo.path`, the same lookup that builds the report areas. Pi's docs call `sourceInfo` "the canonical provenance field".
 2. `pi-claude`, for `pi_claude_sdk_validation_error`, a `pi-claude` bash output quarantine notice or report, or a path, access, or option error that names a Claude scratch or project directory on the same line.
-3. For a report, the report's area when it is an extension in this repository. Otherwise the `pi-claude` evidence above, found in the report's `actual` text.
-4. Otherwise `unattributed`, including Pi's built-in tools, MCP servers, outside packages, `instructions` and `environment`.
+3. For a report, the report's area when it is an extension in this repository or an installed extension package. Otherwise the `pi-claude` evidence above, found in the report's `actual` text.
+4. Otherwise `unattributed`, including Pi's built-in tools, MCP servers, `pi`, `instructions` and `environment`.
+
+A record owned by an installed package also saves `ownerDir`, the package's install directory, so triage can point the model at its code. Rows keep the owner they were written with: an older `unattributed` row from an installed package's tool stays in its own group.
 
 The queue shows a group as `pi-core` only if every record is a built-in tool failure that names existing Pi paths. The records must also come from at least two sessions, and none can be `parallel-batch` or an outside-service failure.
 
@@ -98,7 +100,7 @@ node --experimental-strip-types packages/pi-feedback/cli.ts reports
 
 Pass several ledgers, such as copies from other machines, to read them together without duplicates.
 
-Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's area, component (lowercased, with whitespace collapsed) and kind, such as `pi: read/tool_error`. Reports written before areas existed keep their component-and-kind fingerprint, so they don't join the new groups. A group is ready when it's open or reopened, its owner isn't `pi-core` or `unattributed`, and it has counted records from at least two sessions. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
+Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's area, component (lowercased, with whitespace collapsed) and kind, such as `pi: read/tool_error`. Reports written before areas existed keep their component-and-kind fingerprint, so they don't join the new groups. A group is ready when it's open or reopened, its owner isn't `pi-core` or `unattributed`, and it has counted records from at least two sessions. `FIXED IN` (`fixedIn` in `--json`) is `repo` when the owner is a package in this repository, `upstream` when it is an installed package from elsewhere, and `-` (`null`) for `pi-core` and `unattributed`. `--json` also gives `ownerDir`, the newest install directory its records saved, or `null`. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
 
 A report whose `toolCallIds` match signals of the same session joins those signals' groups instead of its own. It counts toward `blocked` and is listed in `linkedReports`, but it isn't another record: the signal is the occurrence. A report that links to nothing keeps its own group.
 
@@ -112,17 +114,18 @@ A user report (`type: "user"`) linked the same way joins those groups too, never
 
 `pi-feedback triage` hands one ready group to a model and turns its verdict into a pull request or a ledger row. Code does every step it can; the model only investigates, edits files, and ends with one `triage_verdict` call.
 
-1. Code picks the top ready group, or `--group`. It skips a group with an active verdict: `not-ours`, `duplicate`, `needs-human`, or an opened pull request. A record from a session that started after that verdict makes the group eligible again. The queue still lists the group.
+1. Code picks the top ready group, or `--group`. It skips a group with an active verdict: `not-ours`, `duplicate`, `needs-human`, `upstream`, or an opened pull request. A record from a session that started after that verdict makes the group eligible again. The queue still lists the group.
 2. It adds a git worktree of `origin/main` in a temporary directory, on a new `feedback-triage/<group>-<run>` branch.
 3. It gathers evidence: up to five records from different sessions, linked reports, the failed calls' arguments and results from your Pi session files, redacted and cut like ledger text, the owner package's recent commits, earlier verdicts and resolutions, and the SHA-256 of the ledger it read. It renders [`prompts/triage.md`](prompts/triage.md) with the evidence inside a `data` element marked untrusted.
 4. It runs the checkout's own Pi in JSON mode, in the worktree, with your agent directory so your provider login works. Pi loads only this package's `triage_verdict` tool and the repository extension that registers the model's provider, such as `pi-claude` for `claude/...`, with no other extensions, skills, prompt templates, themes, MCP servers or context files. It fails before starting if no extension registers the provider and Pi has no models for it. `PI_FEEDBACK_TRIAGE_EXTENSIONS` adds extension files, separated by `:`.
-5. `triage_verdict` checks the verdict against a schema and returns any error to the model. After three invalid calls the run ends.
-6. For `fix`, code stages the changes, runs `npm run check` in the worktree, commits, pushes the branch and runs `gh pr create`. A failing check stops before the commit. `--dry-run` stops before the push.
-7. It appends a `triage` row to the ledger and removes the worktree.
+5. `triage_verdict` checks the verdict against a schema and returns any error to the model. After three invalid calls the run ends. For a group fixed `upstream`, the evidence has `upstreamPackage` with the package and its install directory, which the model may read but not change, and `fix` is invalid: the model returns `upstream` with a `package`, an issue `title` and a Markdown `body`. `upstream` naming a package in this repository is invalid, because that package can be fixed here.
+6. For `upstream`, code writes the issue to `upstream.md` in the trace and records the outcome `recorded`. It never files the issue: filing in someone else's repository is for you to do.
+7. For `fix`, code stages the changes, runs `npm run check` in the worktree, commits, pushes the branch and runs `gh pr create`. A failing check stops before the commit. `--dry-run` stops before the push.
+8. It appends a `triage` row to the ledger and removes the worktree.
 
-The model is `--model`, or for `/feedback triage` the session's current model. Without either, it is the highest-versioned `claude` model whose ID contains `opus` in `pi --list-models opus`.
+The model is `--model`, or for `/feedback triage` the session's current model. Without either, it is the `openai` model with the highest version among IDs that are exactly `gpt-<version>-sol`, such as `gpt-6.2-sol`, in `pi --offline --list-models sol`. Variants such as `gpt-6.2-sol-healthcare` don't count. `openai` is built into Pi, so the default loads no provider extension.
 
-The `triage` row records the group, verdict, `outcome` (`pr-opened`, `gates-failed`, `recorded`, `invalid-verdict` or `dry-run`), pull request, model, token usage, the prompt version (the first 16 hex digits of the template's SHA-256), the ledger digest, the extensions loaded, and the trace directory. Compaction keeps triage rows. The trace, at `harness-feedback/triage/<run>/` in your agent directory, keeps the prompt, the run setup, Pi's session and event stream, the patch and the check log.
+The `triage` row records the group, verdict, `outcome` (`pr-opened`, `gates-failed`, `recorded`, `invalid-verdict` or `dry-run`), pull request, model, token usage, the prompt version (the first 16 hex digits of the template's SHA-256), the ledger digest, the extensions loaded, and the trace directory. Compaction keeps triage rows. The trace, at `harness-feedback/triage/<run>/` in your agent directory, keeps the prompt, the run setup, Pi's session and event stream, the patch and the check log, and `upstream.md` for an `upstream` verdict.
 
 `triage sync` asks `gh` about each opened pull request and appends a `resolve` naming the merge commit and the verdict's layer once it has merged. Nothing else writes `resolve` for a triage.
 

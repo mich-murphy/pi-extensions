@@ -59,6 +59,10 @@ function verdictText(verdict: Triage["verdict"]): string {
     return `not-ours ${verdict.belongsTo}: ${verdict.reason}`;
   }
 
+  if (verdict.decision === "upstream") {
+    return `upstream ${verdict.package}: ${verdict.title}`;
+  }
+
   return verdict.decision === "duplicate"
     ? `duplicate of ${verdict.of}`
     : `needs-human: ${verdict.question}`;

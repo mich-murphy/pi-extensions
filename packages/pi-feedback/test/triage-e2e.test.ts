@@ -242,4 +242,54 @@ describe("triage pipeline, offline", () => {
     );
     await expect(ghCalls()).resolves.toStrictEqual([]);
   });
+  test("an installed package's group gets an upstream issue file and nothing is filed", async () => {
+    const owner = "@gotgenes/pi-subagents";
+    const fingerprint = "get_subagent_result: No run with id <id>";
+    await writeFile(
+      ledger,
+      ["a", "b"]
+        .map((session, n) => ({
+          ...signal({ n: n + 1, session, owner, fingerprint, tool: "get_subagent_result" }),
+          ownerDir: "/installed/@gotgenes/pi-subagents",
+        }))
+        .map((row) => `${JSON.stringify(row)}\n`)
+        .join(""),
+    );
+    const upstream = {
+      decision: "upstream",
+      package: owner,
+      title: "get_subagent_result fails for an unknown id",
+      body: "Steps to reproduce: call get_subagent_result with an unknown id.",
+    };
+    const row = await triage([
+      [fix],
+      [{ name: "triage_verdict", arguments: { ...upstream, package: "pi-claude" } }],
+      [{ name: "triage_verdict", arguments: upstream }],
+    ]);
+
+    expect(row).toMatchObject({ outcome: "recorded", verdict: upstream });
+    const trace = String(row?.trace);
+    await expect(readFile(join(trace, "upstream.md"), "utf8")).resolves.toBe(
+      `# ${upstream.title}\n\nPackage: ${owner}\n\n${upstream.body}\n`,
+    );
+    const prompt = await readFile(join(trace, "prompt.md"), "utf8");
+    expect(prompt).toContain('"upstreamPackage": {');
+    expect(prompt).toContain('"installDir": "/installed/@gotgenes/pi-subagents"');
+    const events = await readFile(join(trace, "events.jsonl"), "utf8");
+    expect(events).toMatch(/installed from outside this repository.*return upstream/u);
+    expect(events).toMatch(/pi-claude is in this repository/u);
+    await expect(ghCalls()).resolves.toStrictEqual([]);
+  });
+
+  test("upstream is invalid for a group this repository owns", async () => {
+    const ours = {
+      name: "triage_verdict",
+      arguments: { decision: "upstream", package: "pi-claude", title: "t", body: "b" },
+    };
+    const row = await triage([[ours], [ours], [ours]]);
+
+    expect(row).toMatchObject({ outcome: "invalid-verdict" });
+    expect(row?.verdict).toBeUndefined();
+    await expect(readdir(String(row?.trace))).resolves.not.toContain("upstream.md");
+  });
 });

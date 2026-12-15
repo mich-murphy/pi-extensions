@@ -87,7 +87,7 @@ describe("pi-feedback commands", () => {
       /^READY\s+RANK\s+SESSIONS\s+PARENT\/SELF\s+RECORDS\s+STATUS/u,
     );
     expect(io.stdout).toContain(
-      `yes    4     2         ?            2        open    pi-claude  ${claudeGroup}`,
+      `yes    4     2         ?            2        open    pi-claude  repo      ${claudeGroup}`,
     );
   });
 
@@ -100,7 +100,7 @@ describe("pi-feedback commands", () => {
     ]);
     await run("queue");
     expect(io.stdout).toContain(
-      `no     4     2         ?            2        open    pi-core    ${groupId("unattributed", fingerprint)}`,
+      `no     4     2         ?            2        open    pi-core    -         ${groupId("unattributed", fingerprint)}`,
     );
   });
 
