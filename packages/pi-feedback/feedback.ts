@@ -6,6 +6,8 @@ import type {
   EntryRenderOptions,
   ExtensionContext,
   MessageEndEvent,
+  SessionCompactEvent,
+  SessionStartEvent,
   Theme,
   ToolExecutionEndEvent,
   ToolExecutionStartEvent,
@@ -20,6 +22,8 @@ import { isParallelBatch, isReadOnlyTool } from "./batch.ts";
 import type { BatchCall } from "./batch.ts";
 import { createCallCounter } from "./calls.ts";
 import { groupId, reportFingerprint, signalFingerprint } from "./fingerprint.ts";
+import { createFooter } from "./footer.ts";
+import type { FooterContext, LedgerReader } from "./footer.ts";
 import {
   appendEvent,
   canRecordSessionId,
@@ -36,7 +40,12 @@ import type { Attribution, ToolSource } from "./owner.ts";
 import { createAreas, FIXED_AREAS, PI_AREA, sameAreas } from "./report-area.ts";
 import type { AreaCommand } from "./report-area.ts";
 import { registerFeedbackToggle } from "./toggle.ts";
-import type { FeedbackCommandContext, FeedbackExposure, ToggleRegistration } from "./toggle.ts";
+import type {
+  FeedbackCommandContext,
+  FeedbackExposure,
+  ToggleRegistration,
+  ToggleSessionContext,
+} from "./toggle.ts";
 
 export const FEEDBACK_TOOL = "harness_feedback";
 export const FEEDBACK_NOTE_TYPE = "feedback-report";
@@ -130,17 +139,22 @@ export type FeedbackRegistration = {
   readonly registerTool: (tool: FeedbackTool) => void;
   readonly registerEntryRenderer: (customType: string, renderer: NoteRenderer) => void;
   readonly registerCommand: ToggleRegistration["registerCommand"];
-  readonly on: ToggleRegistration["on"] & {
-    (name: "tool_execution_start", handler: (event: ToolExecutionStartEvent) => void): void;
-    (
-      name: "tool_execution_end",
-      handler: (event: ToolExecutionEndEvent, ctx: FeedbackContext) => Promise<void>,
-    ): void;
-    (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): void;
-    (name: "session_shutdown", handler: () => Promise<void>): void;
-    (name: "agent_end", handler: (event: Pick<AgentEndEvent, "type">) => Promise<void>): void;
-    (name: "before_agent_start", handler: () => void): void;
-  };
+  readonly on: ((
+    name: "session_start",
+    handler: (event: SessionStartEvent, ctx: ToggleSessionContext & FooterContext) => void,
+  ) => void) &
+    ToggleRegistration["on"] & {
+      (name: "tool_execution_start", handler: (event: ToolExecutionStartEvent) => void): void;
+      (
+        name: "tool_execution_end",
+        handler: (event: ToolExecutionEndEvent, ctx: FeedbackContext) => Promise<void>,
+      ): void;
+      (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): void;
+      (name: "session_shutdown", handler: () => Promise<void>): void;
+      (name: "agent_end", handler: (event: Pick<AgentEndEvent, "type">) => Promise<void>): void;
+      (name: "before_agent_start", handler: () => void): void;
+      (name: "session_compact", handler: (event: Pick<SessionCompactEvent, "type">) => void): void;
+    };
   readonly appendEntry: ToggleRegistration["appendEntry"] &
     ((customType: string, data: FeedbackNote) => void);
   readonly getAllTools: () => ReadonlyArray<ToolSource>;
@@ -161,6 +175,7 @@ export type FeedbackDependencies = {
   readonly piVersion: string;
   readonly clock?: Clock;
   readonly compact?: () => Promise<void>;
+  readonly read?: LedgerReader;
   readonly triage?: (
     model: string | undefined,
   ) => Promise<{ readonly code: number; readonly text: string }>;
@@ -508,6 +523,10 @@ export function registerFeedback(
   const counter = createCallCounter(ledger, piVersion, clock);
   let uncompacted: string | undefined;
   let exposure: FeedbackExposure | undefined;
+  const footer = createFooter(ledger, dependencies.read ?? readLedger);
+  const refreshFooter = (): void => {
+    void footer.refresh(toggle.enabled());
+  };
 
   const notePersisted = (note: FeedbackNote): void => {
     try {
@@ -541,15 +560,22 @@ export function registerFeedback(
         `Triaging the top ready group with ${modelName(ctx) ?? "the latest openai gpt-*-sol model"}.`,
         "info",
       );
-      const ran = await triage(modelName(ctx));
-      ctx.ui.notify(ran.text, ran.code === 0 ? "info" : "warning");
+      try {
+        const ran = await triage(modelName(ctx));
+        ctx.ui.notify(ran.text, ran.code === 0 ? "info" : "warning");
+      } finally {
+        refreshFooter();
+      }
+    },
+    changed: (recording) => {
+      void footer.refresh(recording);
     },
     expose: (next) => {
       exposure = next;
       pi.registerTool({ ...feedbackTool, exposure: next });
     },
     note: () =>
-      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}`,
+      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${footer.note()}`,
   });
 
   const { compact } = dependencies;
@@ -585,6 +611,13 @@ export function registerFeedback(
     refreshAreas();
   });
 
+  pi.on("session_start", (_event, ctx) => {
+    footer.attach(ctx);
+    void footer.refresh(toggle.enabled(), compacting);
+  });
+
+  pi.on("session_compact", refreshFooter);
+
   pi.on("before_agent_start", () => {
     runFailures = [];
     refreshAreas();
@@ -595,6 +628,7 @@ export function registerFeedback(
   });
 
   pi.on("session_shutdown", async () => {
+    footer.detach();
     await counter.flush();
     await compacting;
   });
@@ -639,6 +673,7 @@ export function registerFeedback(
       }
 
       const group = groupId(event.owner, event.fingerprint);
+      refreshFooter();
       pi.appendEntry(FEEDBACK_NOTE_TYPE, { group, owner: event.owner, summary: event.summary });
 
       return result(`Recorded in group ${group} (owner ${event.owner}). Carry on with the task.`, {
@@ -714,6 +749,7 @@ export function registerFeedback(
 
       const own = groupId(event.owner, event.fingerprint);
       const groups = groupsOf(failures, event);
+      refreshFooter();
       notePersisted({ group: groups[0] ?? own, owner: event.owner, summary: event.reason });
       ctx.ui.notify(userNotice(groups, own, toggle.enabled()), "info");
     } catch (error) {
