@@ -214,6 +214,28 @@ describe("triage pipeline, offline", () => {
     expect(selectCandidate([...events, later])?.group.id).toBe(row?.group);
   });
 
+  test("cannot-reproduce is recorded, keeps the group out until it recurs, and a question is invalid", async () => {
+    const cannot = {
+      decision: "cannot-reproduce",
+      tried: "ran the read tests",
+      missing: "the file path the session read",
+    };
+    const row = await triage([
+      [{ name: "triage_verdict", arguments: { decision: "needs-human", question: "Can you?" } }],
+      [{ name: "triage_verdict", arguments: cannot }],
+    ]);
+
+    expect(row).toMatchObject({ outcome: "recorded", verdict: cannot });
+    const events = await readFile(join(String(row?.trace), "events.jsonl"), "utf8");
+    expect(events).toMatch(/decision: expected one of \[[^\]]*\\"cannot-reproduce\\"/u);
+    const { events: ledgerEvents } = await readLedger(ledger);
+    expect(selectCandidate(ledgerEvents)).toBeUndefined();
+
+    const later = { ...signal({ n: 3, session: "c" }), at: "2999-01-01T00:00:00.000Z" };
+    expect(selectCandidate([...ledgerEvents, later])?.group.id).toBe(row?.group);
+    await expect(ghCalls()).resolves.toStrictEqual([]);
+  });
+
   test("a fix that fails the gate is neither committed nor pushed", async () => {
     const row = await triage([
       [{ name: "write", arguments: { path: "fail.txt", content: "broken\n" } }],

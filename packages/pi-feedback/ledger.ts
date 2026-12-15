@@ -170,28 +170,56 @@ const TRIAGE_OUTCOMES = [
 
 const MAX_FIX_FILES = 50;
 
+const FixVerdict = Schema.Struct({
+  decision: Schema.Literal("fix"),
+  layer: Schema.Literals(LAYERS),
+  summary: Line,
+  files: Schema.Array(Line).pipe(
+    Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_FIX_FILES)),
+  ),
+});
+
+const NotOursVerdict = Schema.Struct({
+  decision: Schema.Literal("not-ours"),
+  belongsTo: Schema.Literals(BELONGS_TO),
+  reason: Line,
+});
+
+const DuplicateVerdict = Schema.Struct({ decision: Schema.Literal("duplicate"), of: GroupId });
+
+const CannotReproduceVerdict = Schema.Struct({
+  decision: Schema.Literal("cannot-reproduce"),
+  tried: Line,
+  missing: Line,
+});
+
+const UpstreamVerdict = Schema.Struct({
+  decision: Schema.Literal("upstream"),
+  package: Owner,
+  title: Line,
+  body: Line,
+});
+
 export const TriageVerdict = Schema.Union([
-  Schema.Struct({
-    decision: Schema.Literal("fix"),
-    layer: Schema.Literals(LAYERS),
-    summary: Line,
-    files: Schema.Array(Line).pipe(
-      Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_FIX_FILES)),
-    ),
-  }),
-  Schema.Struct({
-    decision: Schema.Literal("not-ours"),
-    belongsTo: Schema.Literals(BELONGS_TO),
-    reason: Line,
-  }),
-  Schema.Struct({ decision: Schema.Literal("duplicate"), of: GroupId }),
-  Schema.Struct({ decision: Schema.Literal("needs-human"), question: Line }),
-  Schema.Struct({
-    decision: Schema.Literal("upstream"),
-    package: Owner,
-    title: Line,
-    body: Line,
-  }),
+  FixVerdict,
+  NotOursVerdict,
+  DuplicateVerdict,
+  CannotReproduceVerdict,
+  UpstreamVerdict,
+]);
+
+const RetiredNeedsHumanVerdict = Schema.Struct({
+  decision: Schema.Literal("needs-human"),
+  question: Line,
+});
+
+const VerdictOrRetired = Schema.Union([
+  FixVerdict,
+  NotOursVerdict,
+  DuplicateVerdict,
+  CannotReproduceVerdict,
+  UpstreamVerdict,
+  RetiredNeedsHumanVerdict,
 ]);
 
 const Cost = Schema.Number.pipe(Schema.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)));
@@ -209,7 +237,7 @@ const TriageEvent = Schema.Struct({
   type: Schema.Literal("triage"),
   ...stamp,
   group: GroupId,
-  verdict: Schema.optionalKey(TriageVerdict),
+  verdict: Schema.optionalKey(VerdictOrRetired),
   promptVersion: matching(/^[0-9a-f]{16}$/u),
   ledgerDigest: matching(/^[0-9a-f]{64}$/u),
   model: Line,

@@ -30,7 +30,11 @@ function triageRow(n: number, outcome: Triage["outcome"], group = GROUP): Triage
     id: `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`,
     at: new Date(Date.UTC(2026, 10, 25, 0, 0, 0, n)).toISOString(),
     group,
-    verdict: { decision: "needs-human", question: "Is this ours?" },
+    verdict: {
+      decision: "cannot-reproduce",
+      tried: "ran the pi-peers tests",
+      missing: "whether the recipient restarted",
+    },
     promptVersion: "0123456789abcdef",
     ledgerDigest: DIGEST,
     model: "claude/claude-5.5-opus",
@@ -177,7 +181,7 @@ describe("decodeVerdict", () => {
       { decision: "fix", layer: "test", summary: "Add a test", files: ["a.ts"] },
       { decision: "not-ours", belongsTo: "pi-core", reason: "Pi's read tool" },
       { decision: "duplicate", of: "0123456789ab" },
-      { decision: "needs-human", question: "Which owner?" },
+      { decision: "cannot-reproduce", tried: "ran the tests", missing: "the restart time" },
     ]) {
       expect(Result.getOrUndefined(decodeVerdict(verdict))).toStrictEqual(verdict);
     }
@@ -189,7 +193,9 @@ describe("decodeVerdict", () => {
       { decision: "fix", layer: "style", summary: "x", files: ["a"] },
       { decision: "fix", layer: "test", summary: "x", files: [] },
       { decision: "duplicate", of: "not-a-group" },
-      { decision: "needs-human", question: "Q", reason: "extra" },
+      { decision: "cannot-reproduce", tried: "x", missing: "y", question: "extra" },
+      { decision: "cannot-reproduce", tried: "x" },
+      { decision: "needs-human", question: "Retired: nobody can answer during a run" },
       { decision: "maybe" },
     ]) {
       expect(failureOf(decodeVerdict(verdict))).toMatch(/\S/u);

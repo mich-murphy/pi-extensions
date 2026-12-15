@@ -28,7 +28,11 @@ function verdict(n: number, group: string): LedgerEvent {
     id: `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`,
     at: new Date(Date.UTC(2026, 10, 25, 0, 0, 0, n)).toISOString(),
     group,
-    verdict: { decision: "needs-human", question: "Is this ours?" },
+    verdict: {
+      decision: "cannot-reproduce",
+      tried: "ran the pi-peers tests",
+      missing: "whether the recipient restarted",
+    },
     promptVersion: "0123456789abcdef",
     ledgerDigest: "a".repeat(64),
     model: "claude/claude-5.5-opus",

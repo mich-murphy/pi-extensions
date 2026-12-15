@@ -63,6 +63,10 @@ function verdictText(verdict: Triage["verdict"]): string {
     return `upstream ${verdict.package}: ${verdict.title}`;
   }
 
+  if (verdict.decision === "cannot-reproduce") {
+    return `cannot-reproduce: missing ${verdict.missing}`;
+  }
+
   return verdict.decision === "duplicate"
     ? `duplicate of ${verdict.of}`
     : `needs-human: ${verdict.question}`;

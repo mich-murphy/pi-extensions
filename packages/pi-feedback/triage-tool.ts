@@ -11,9 +11,9 @@ import { decodeVerdict, TRIAGE_OWNER_ENV, TRIAGE_TOOL } from "./triage-verdict.t
 const BELONGS_TO = ["pi-core", "user-project", "outside-service"] as const;
 
 const PARAMETERS = Type.Object({
-  decision: StringEnum(["fix", "not-ours", "duplicate", "needs-human", "upstream"] as const, {
+  decision: StringEnum(["fix", "not-ours", "duplicate", "cannot-reproduce", "upstream"] as const, {
     description:
-      "fix: you changed files in this worktree. not-ours: the cause is outside this repository. duplicate: another group has the same cause. needs-human: you can't decide without the user. upstream: the cause is in an installed extension package from outside this repository.",
+      "fix: you changed files in this worktree. not-ours: the cause is outside this repository. duplicate: another group has the same cause. cannot-reproduce: you tried and could not reproduce the failure from the evidence. upstream: the cause is in an installed extension package from outside this repository.",
   }),
   layer: Type.Optional(
     StringEnum(LAYERS, { description: "fix only: the layer your change works at." }),
@@ -31,8 +31,16 @@ const PARAMETERS = Type.Object({
   of: Type.Optional(
     Type.String({ description: "duplicate only: the 12-hex-digit ID of the other group." }),
   ),
-  question: Type.Optional(
-    Type.String({ description: "needs-human only: the one question the user must answer." }),
+  tried: Type.Optional(
+    Type.String({
+      description: "cannot-reproduce only: what you ran or read to reproduce the failure.",
+    }),
+  ),
+  missing: Type.Optional(
+    Type.String({
+      description:
+        "cannot-reproduce only: the evidence that was missing and would let the failure be reproduced.",
+    }),
   ),
   package: Type.Optional(
     Type.String({ description: "upstream only: the npm name of the package the cause is in." }),
