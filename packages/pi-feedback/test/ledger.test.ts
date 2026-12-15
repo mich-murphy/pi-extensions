@@ -1,13 +1,53 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { appendFile, open, readFile } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { appendEvent, ledgerPath, parseLedger, readLedger } from "../ledger.ts";
 import type { EventDraft } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { fakeClock, signal } from "./events.ts";
+
+function isHandlePrototype(prototype: unknown): prototype is Pick<FileHandle, "stat" | "chmod"> {
+  return (
+    typeof prototype === "object" &&
+    prototype !== null &&
+    "stat" in prototype &&
+    typeof prototype.stat === "function" &&
+    "chmod" in prototype &&
+    typeof prototype.chmod === "function"
+  );
+}
+
+async function finishWritesOnChmod(file: string, pending: Array<string | Buffer>) {
+  const handle = await open(file, "r");
+  const prototype = Reflect.getPrototypeOf(handle);
+  await handle.close();
+
+  if (!isHandlePrototype(prototype)) {
+    throw new Error("Expected FileHandle.stat and chmod on the handle prototype.");
+  }
+
+  const sampled = vi.spyOn(prototype, "stat");
+  const chmod = prototype.chmod;
+  const barrier = vi.spyOn(prototype, "chmod").mockImplementation(async function (
+    this: FileHandle,
+    mode,
+  ) {
+    const bytes = sampled.mock.calls.length > 0 ? pending.shift() : undefined;
+    if (bytes !== undefined) {
+      await appendFile(file, bytes);
+    }
+    await chmod.call(this, mode);
+  });
+
+  return () => {
+    barrier.mockRestore();
+    sampled.mockRestore();
+  };
+}
 
 const CLASSIFIER_LEDGER = fileURLToPath(
   new URL("fixtures/classifier-ledger.jsonl", import.meta.url),
@@ -99,6 +139,51 @@ describe("ledger", () => {
 
     await expect(readFile(file, "utf8")).resolves.toBe(`${prefix}\n${JSON.stringify(second)}\n`);
     await expect(readLedger(file)).resolves.toStrictEqual({ events: [first, second], skipped: 0 });
+  });
+
+  test("does not add a blank line when the sampled EOF was inside a concurrent append", async () => {
+    const first = await appendEvent(file, draft, fakeClock());
+    const prefix = await readFile(file, "utf8");
+    const concurrent = signal({ n: 2, session: "concurrent", error: "界".repeat(1750) });
+    const row = Buffer.from(`${JSON.stringify(concurrent)}\n`);
+    const pageEnd = 4096 - Buffer.byteLength(prefix);
+    await appendFile(file, row.subarray(0, pageEnd));
+
+    const restore = await finishWritesOnChmod(file, [row.subarray(pageEnd)]);
+    try {
+      const last = await appendEvent(file, { ...draft, session: "last" }, fakeClock(3));
+      await expect(readLedger(file)).resolves.toStrictEqual({
+        events: [first, concurrent, last],
+        skipped: 0,
+      });
+      const raw = await readFile(file, "utf8");
+      expect(raw.split("\n")).toHaveLength(4);
+      expect(raw).toBe(`${prefix}${row.toString()}${JSON.stringify(last)}\n`);
+    } finally {
+      restore();
+    }
+  });
+
+  test("bounds tail checks when an unfinished row keeps growing", async () => {
+    const first = await appendEvent(file, draft, fakeClock());
+    const prefix = await readFile(file, "utf8");
+    await appendFile(file, "{");
+    const growthLimit = 20;
+    const restore = await finishWritesOnChmod(
+      file,
+      Array.from({ length: growthLimit }, () => "x"),
+    );
+    try {
+      const last = await appendEvent(file, draft, fakeClock(2));
+      const raw = await readFile(file, "utf8");
+      const fragment = raw.slice(prefix.length).split("\n")[0];
+      expect(fragment).toMatch(/^\{xx+$/u);
+      expect(fragment?.length).toBeLessThan(growthLimit);
+      expect(raw).toBe(`${prefix}${fragment}\n${JSON.stringify(last)}\n`);
+      await expect(readLedger(file)).resolves.toStrictEqual({ events: [first, last], skipped: 1 });
+    } finally {
+      restore();
+    }
   });
 
   test("reports other read failures", async () => {
