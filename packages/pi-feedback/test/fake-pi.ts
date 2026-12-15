@@ -16,6 +16,7 @@ import type {
   FeedbackTool,
   NoteRenderer,
 } from "../feedback.ts";
+import type { FooterContext } from "../footer.ts";
 import type { FeedbackCommandContext } from "../toggle.ts";
 import type { TriageRegistration } from "../triage-tool.ts";
 import { TRIAGE_TOOL } from "../triage-verdict.ts";
@@ -28,7 +29,7 @@ type StartHandler = (event: ToolExecutionStartEvent) => void;
 
 type SessionStartHandler = (
   event: SessionStartEvent,
-  ctx: { sessionManager: SessionManager },
+  ctx: { sessionManager: SessionManager } & FooterContext,
 ) => void;
 
 type SessionTreeHandler = (event: SessionTreeEvent) => void;
@@ -39,6 +40,8 @@ type RunStartHandler = () => void;
 
 type AgentEndHandler = (event: { type: "agent_end" }) => Promise<void>;
 
+type CompactHandler = (event: { type: "session_compact" }) => void;
+
 type Handler =
   | EndHandler
   | MessageHandler
@@ -47,7 +50,8 @@ type Handler =
   | SessionTreeHandler
   | ShutdownHandler
   | RunStartHandler
-  | AgentEndHandler;
+  | AgentEndHandler
+  | CompactHandler;
 
 type Exposure = NonNullable<FeedbackTool["exposure"]>;
 
@@ -83,6 +87,10 @@ function isAgentEndHandler(name: string, _handler: Handler): _handler is AgentEn
   return name === "agent_end";
 }
 
+function isCompactHandler(name: string, _handler: Handler): _handler is CompactHandler {
+  return name === "session_compact";
+}
+
 function isRunStartHandler(name: string, _handler: Handler): _handler is RunStartHandler {
   return name === "before_agent_start";
 }
@@ -116,8 +124,17 @@ export function fakePi(
   const shutdownHandlers: Array<ShutdownHandler> = [];
   const agentEndHandlers: Array<AgentEndHandler> = [];
   const runStartHandlers: Array<RunStartHandler> = [];
+  const compactHandlers: Array<CompactHandler> = [];
   const notes: Array<{ customType: string; data: unknown }> = [];
   const notifications: Array<{ message: string; level: string | undefined }> = [];
+  const statusCalls: Array<{ key: string; text: string | undefined }> = [];
+  let ui = true;
+  const footerUi: FooterContext["ui"] = {
+    theme: { fg: (color: string, text: string) => `<${color}>${text}</${color}>` },
+    setStatus: (key, text) => {
+      statusCalls.push({ key, text });
+    },
+  };
   const builtins = ["read", "bash"];
   let active = [...builtins];
   let pending = new Set<string>();
@@ -219,6 +236,8 @@ export function fakePi(
         shutdownHandlers.push(handler);
       } else if (isAgentEndHandler(name, handler)) {
         agentEndHandlers.push(handler);
+      } else if (isCompactHandler(name, handler)) {
+        compactHandlers.push(handler);
       } else if (isRunStartHandler(name, handler)) {
         runStartHandlers.push(handler);
       } else if (isSessionStartHandler(name, handler)) {
@@ -308,6 +327,11 @@ export function fakePi(
     },
     notes,
     notifications,
+    statusCalls,
+    status: (key: string) => statusCalls.findLast((call) => call.key === key)?.text,
+    withoutUi: () => {
+      ui = false;
+    },
     active: () => active,
     sessionManager,
     failAppends: (error: Error | undefined) => {
@@ -338,6 +362,11 @@ export function fakePi(
     registerLate: (name: string) => {
       register(name, "direct", false);
     },
+    compacted: () => {
+      for (const handler of compactHandlers) {
+        handler({ type: "session_compact" });
+      }
+    },
     runStart: () => {
       for (const handler of runStartHandlers) {
         handler();
@@ -357,7 +386,7 @@ export function fakePi(
       restore(restoredTools);
 
       for (const handler of sessionStartHandlers) {
-        handler({ type: "session_start", reason }, { sessionManager });
+        handler({ type: "session_start", reason }, { sessionManager, hasUI: ui, ui: footerUi });
       }
     },
     tree: (newLeafId: string | null, restoredTools?: ReadonlyArray<string>) => {

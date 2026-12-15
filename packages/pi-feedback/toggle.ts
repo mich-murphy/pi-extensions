@@ -68,6 +68,7 @@ export function registerFeedbackToggle(
     readonly note: () => string;
     readonly report: (reason: string, ctx: FeedbackCommandContext) => Promise<void>;
     readonly triage: (ctx: FeedbackCommandContext) => Promise<void>;
+    readonly changed: (recording: boolean) => void;
   },
 ) {
   let recording = true;
@@ -96,6 +97,7 @@ export function registerFeedbackToggle(
     apply: (next, ctx) => {
       recording = next;
       hide(!next);
+      options.changed(next);
 
       const active = pi.getActiveTools();
       if (next && !active.includes(options.tool)) {

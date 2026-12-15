@@ -18,6 +18,8 @@ A report you write with `/feedback <reason>` is saved even while recording is of
 
 While recording is on, the tool is visible only if Pi's tool list includes it. `--tools`, `--no-tools`, `--exclude-tools`, and the restored session history can keep it hidden.
 
+In the terminal UI, the footer shows `feedback ●` while recording is on and the ledger has a group that `/feedback triage` would pick. The extension reads the ledger again at session start, after compaction, after `/feedback triage`, and after a report is recorded, not on every turn. If the read fails, the footer entry stays hidden and the next `/feedback on` or `off` message says why.
+
 ## What it records
 
 - **Reports**: the model calls `harness_feedback` when something gets in its way, even after a workaround. Each report names an `area`, chosen from a closed list (see [Areas](#areas)), and a free-text `component` for the specific tool, command, file or setting. The tool ignores repeat reports in a session. The repeat check still applies after restarting Pi with the same session file. The tool writes the ledger row before adding the `Harness feedback filed` session note (hidden from the model), and the report still counts if the note fails.
