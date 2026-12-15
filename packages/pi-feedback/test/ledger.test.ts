@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,6 +87,18 @@ describe("ledger", () => {
     await appendEvent(file, { ...draft, error: "a b c" }, fakeClock());
     const { events } = await readLedger(file);
     expect(events[0]).toMatchObject({ error: "a b c" });
+  });
+
+  test("preserves a complete legacy row without a final newline when appending", async () => {
+    const first = await appendEvent(file, draft, fakeClock());
+    const raw = await readFile(file, "utf8");
+    const prefix = raw.slice(0, -1);
+    writeFileSync(file, prefix);
+
+    const second = await appendEvent(file, { ...draft, error: "new" }, fakeClock(2));
+
+    await expect(readFile(file, "utf8")).resolves.toBe(`${prefix}\n${JSON.stringify(second)}\n`);
+    await expect(readLedger(file)).resolves.toStrictEqual({ events: [first, second], skipped: 0 });
   });
 
   test("reports other read failures", async () => {

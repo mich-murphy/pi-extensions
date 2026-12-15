@@ -31,3 +31,4 @@ The extension adds no prompt rules and doesn't change the compaction summary. Th
 
 - A regular expression with nested or bounded wildcards, such as `/.{0,75}(a|b)/`, can take a few hundred milliseconds on a large session.
 - The index lives in memory and is rebuilt after a restart or `/reload`.
+- Excerpts, linked previews, and reads have size limits measured in UTF-16 code units. If a limit falls inside a surrogate pair, neither half is shown.

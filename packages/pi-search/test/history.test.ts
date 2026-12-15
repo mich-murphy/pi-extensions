@@ -136,6 +136,116 @@ describe("searchHistory sources", () => {
   });
 });
 
+describe("history Unicode clipping", () => {
+  test.each([
+    { edge: "end", body: `${"a".repeat(1599)}🚀`, query: "/a/", expected: `${"a".repeat(1599)}…` },
+    {
+      edge: "start",
+      body: `🚀${"a".repeat(559)}needle${"a".repeat(1600)}`,
+      query: "needle",
+      expected: `…${"a".repeat(559)}needle${"a".repeat(1034)}…`,
+    },
+  ])("omits a rocket split at the $edge of an excerpt", ({ body, query, expected }) => {
+    const session = newSession();
+    user(session, body);
+    const output = searchHistoryOutput(session.getBranch(), { query });
+
+    expect(output.data.hits[0]?.excerpt).toBe(expected);
+    expect(output.text.split("\n").at(-1)).toBe(`  ${expected}`);
+  });
+
+  test.each([
+    {
+      side: "result",
+      value: "needle",
+      result: `${"a".repeat(239)}🚀`,
+      preview: `  → result: ${"a".repeat(239)}`,
+    },
+    {
+      side: "call",
+      value: `${"a".repeat(133)}🚀`,
+      result: "needle",
+      preview: `  ← call example: {"value":"${"a".repeat(133)}`,
+    },
+  ])("omits a rocket split at the end of a linked $side preview", ({ value, result, preview }) => {
+    const session = newSession();
+    assistant(session, "", [{ id: "pair", name: "example", arguments: { value } }]);
+    toolResult(session, "pair", "example", result);
+    const output = searchHistoryOutput(session.getBranch(), { query: "needle" });
+
+    expect(output.text.split("\n").at(-1)).toBe(preview);
+  });
+
+  test("omits a rocket split by the read part budget and counts both units as cut", () => {
+    const session = newSession();
+    const prefix = "a".repeat(2999);
+    const id = user(session, `${prefix}🚀`);
+    const output = readHistoryOutput(session.getBranch(), { id });
+
+    expect(output.data.parts[0]).toMatchObject({ text: prefix, truncated: true });
+    expect(output.text.split("\n").at(-1)).toBe(`${prefix} …[2 chars cut]`);
+  });
+
+  test("omits a rocket split by the total read budget without changing intact parts", () => {
+    const session = newSession();
+    const first = "a".repeat(3000);
+    const second = "b".repeat(3000);
+    const third = "🚀".repeat(1499);
+    const id = user(session, first);
+    user(session, second);
+    user(session, third);
+    const output = readHistoryOutput(session.getBranch(), { id, after: 2 });
+
+    expect(output.data.parts.map(({ text, truncated }) => [text, truncated])).toStrictEqual([
+      [first, false],
+      [second, false],
+      [third, false],
+    ]);
+    expect(output.data.truncated).toBe(true);
+    const [retained = "", notice] = output.text.split("\n…[");
+    expect(retained.slice(-2)).toBe("🚀");
+    expect(retained).toHaveLength(8999);
+    expect(notice).toBe("truncated at 9000 characters]");
+  });
+});
+
+describe("history zero-width regex matches", () => {
+  test.each(["u", "v"])(
+    "counts a rocket once with the %s flag and ranks the newer tie first",
+    (flag) => {
+      const session = newSession();
+      const older = user(session, "🚀a");
+      const newer = user(session, "ba");
+      const { data } = searchHistoryOutput(session.getBranch(), { query: `/(?=.)/${flag}` });
+
+      expect(data.hits.map(({ id, score }) => [id, score])).toStrictEqual([
+        [newer, 1 + Math.log(2)],
+        [older, 1 + Math.log(2)],
+      ]);
+    },
+  );
+
+  test("counts code units without a Unicode flag and caps scores at 20 matches", () => {
+    const session = newSession();
+    const older = user(session, "🚀a");
+    const newer = user(session, "x".repeat(21));
+    const { data } = searchHistoryOutput(session.getBranch(), { query: "/(?=.)/" });
+
+    expect(data.hits.map(({ id, score }) => [id, score])).toStrictEqual([
+      [newer, 1 + Math.log(20)],
+      [older, 1 + Math.log(3)],
+    ]);
+  });
+
+  test("keeps later excerpt marks after an early zero-width Unicode match", () => {
+    const session = newSession();
+    user(session, `🚀${"a".repeat(2000)}needlehook${"b".repeat(1200)}`);
+    const { data } = searchHistoryOutput(session.getBranch(), { query: "/(?=🚀)|needle|hook/u" });
+
+    expect(data.hits[0]?.excerpt).toBe(`…${"a".repeat(560)}needlehook${"b".repeat(1030)}…`);
+  });
+});
+
 describe("searchHistory separator characters", () => {
   test("a phrase starting with U+0000 matches only parts that contain it", () => {
     const session = newSession();
