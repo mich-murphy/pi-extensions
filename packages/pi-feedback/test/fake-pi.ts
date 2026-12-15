@@ -233,6 +233,7 @@ export function fakePi(
 
   const commandCtx: FeedbackCommandContext = {
     sessionManager,
+    model: { provider: "claude", id: "claude-opus-5-5" },
     ui: {
       notify: (message, level) => {
         notifications.push({ message, level });

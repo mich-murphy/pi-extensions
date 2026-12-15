@@ -23,7 +23,8 @@ export type ToggleSessionContext = {
 
 export type FeedbackCommandContext = {
   readonly ui: Pick<ExtensionContext["ui"], "notify">;
-  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getSessionId">;
+  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getHeader" | "getSessionId">;
+  readonly model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "id"> | undefined;
 };
 
 export type ToggleRegistration = {
@@ -63,6 +64,7 @@ export function registerFeedbackToggle(
     readonly tool: string;
     readonly expose: (exposure: FeedbackExposure) => void;
     readonly note: () => string;
+    readonly report: (reason: string, ctx: FeedbackCommandContext) => Promise<void>;
   },
 ) {
   let recording = true;
@@ -85,7 +87,8 @@ export function registerFeedbackToggle(
   const command = onOffCommand<FeedbackCommandContext>({
     name: "feedback",
     label: "Harness feedback",
-    description: "Turn harness feedback recording on or off for this session",
+    description:
+      "Turn harness feedback recording on or off for this session, or report a problem with /feedback <reason>",
     enabled,
     apply: (next, ctx) => {
       recording = next;
@@ -112,9 +115,18 @@ export function registerFeedbackToggle(
   pi.registerCommand("feedback", {
     ...command,
     handler: async (args, ctx) => {
+      const reason = args.trim();
+
+      if (reason !== "" && reason !== "on" && reason !== "off") {
+        await options.report(reason, ctx);
+
+        return;
+      }
+
       unsaved = undefined;
       await command.handler(args, {
         sessionManager: ctx.sessionManager,
+        model: ctx.model,
         ui: {
           notify: (message, level) => {
             if (unsaved === undefined) {

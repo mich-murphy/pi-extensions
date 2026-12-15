@@ -114,13 +114,16 @@ function formatReports(reports: ReturnType<typeof listReports>): string {
     return "No reports.\n";
   }
 
-  const rows = reports.map(({ at, group, owner, impact, summary }) => {
-    const line = summary.replaceAll(/[\p{Cc}\s]+/gu, " ").trim();
+  const rows = reports.map((report) => {
+    const text = report.type === "user" ? report.reason : report.summary;
+    const impact = report.type === "user" ? "-" : report.impact;
+    const source = report.type === "user" ? "user" : "model";
+    const line = text.replaceAll(/[\p{Cc}\s]+/gu, " ").trim();
 
-    return [at, group, owner, impact, line];
+    return [report.at, report.group, source, report.owner, impact, line];
   });
 
-  return formatTable(["AT", "GROUP", "OWNER", "IMPACT", "SUMMARY"], rows);
+  return formatTable(["AT", "GROUP", "SOURCE", "OWNER", "IMPACT", "SUMMARY"], rows);
 }
 
 async function readView(view: View, args: ReadonlyArray<string>, io: CliIo): Promise<number> {

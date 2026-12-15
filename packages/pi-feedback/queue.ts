@@ -1,5 +1,5 @@
 import { groupId } from "./fingerprint.ts";
-import type { LedgerEvent, RecordEvent, Report } from "./ledger.ts";
+import type { LedgerEvent, RecordEvent, Report, UserReport } from "./ledger.ts";
 import { linkedGroups, linkIndex } from "./links.ts";
 import { PI_CORE, UNATTRIBUTED } from "./owner.ts";
 import { callIndex, rateOf } from "./rates.ts";
@@ -33,6 +33,7 @@ export type Group = {
   readonly rank: number;
   readonly resolution: Resolution | undefined;
   readonly linkedReports: ReadonlyArray<string>;
+  readonly userReports: ReadonlyArray<string>;
   readonly tool: string | null;
   readonly rate: Rate | null;
   readonly rateBeforeResolve: Rate | null;
@@ -49,6 +50,7 @@ type Builder = {
   status: GroupStatus;
   live: Array<RecordEvent>;
   linked: Array<Report>;
+  users: Array<UserReport>;
   previous: ReadonlyArray<RecordEvent>;
   resolution: Resolution | undefined;
   resolved: Stamp | undefined;
@@ -97,6 +99,7 @@ function builderFor(
     status: "open",
     live: [],
     linked: [],
+    users: [],
     previous: [],
     resolution: undefined,
     resolved: undefined,
@@ -123,7 +126,11 @@ function addRecord(builders: Map<string, Builder>, event: RecordEvent): void {
   builder.live.push(event);
 }
 
-function addReport(builders: Map<string, Builder>, report: Report, indexes: Indexes): void {
+function addReport(
+  builders: Map<string, Builder>,
+  report: Report | UserReport,
+  indexes: Indexes,
+): void {
   const linked = linkedGroups(report, indexes.links);
 
   if (linked.length === 0) {
@@ -133,7 +140,13 @@ function addReport(builders: Map<string, Builder>, report: Report, indexes: Inde
   }
 
   for (const key of linked) {
-    builderFor(builders, key).linked.push(report);
+    const builder = builderFor(builders, key);
+
+    if (report.type === "user") {
+      builder.users.push(report);
+    } else {
+      builder.linked.push(report);
+    }
   }
 }
 
@@ -145,10 +158,11 @@ function resolveGroup(builder: Builder, event: Extract<LedgerEvent, { type: "res
   builder.previous = builder.live;
   builder.live = [];
   builder.linked = [];
+  builder.users = [];
 }
 
 function apply(builders: Map<string, Builder>, event: LedgerEvent, indexes: Indexes): void {
-  if (event.type === "report") {
+  if (event.type === "report" || event.type === "user") {
     addReport(builders, event, indexes);
 
     return;
@@ -177,11 +191,16 @@ function apply(builders: Map<string, Builder>, event: LedgerEvent, indexes: Inde
   }
 }
 
+function textOf(event: RecordEvent): string {
+  if (event.type === "report") {
+    return event.summary;
+  }
+
+  return event.type === "user" ? event.reason : event.error;
+}
+
 export function exampleOf(event: RecordEvent): string {
-  const text = (event.type === "report" ? event.summary : event.error)
-    .replaceAll(/\s+/gu, " ")
-    .trim()
-    .toWellFormed();
+  const text = textOf(event).replaceAll(/\s+/gu, " ").trim().toWellFormed();
   if (text.length <= EXAMPLE_LIMIT) {
     return text;
   }
@@ -243,6 +262,9 @@ function finish(builder: Builder, calls: Indexes["calls"]): Group {
     rank: open ? sessions * live.length * (blocked ? 2 : 1) : 0,
     resolution: builder.resolution,
     linkedReports: builder.linked.map((report) => report.id),
+    userReports: [...live.filter((event) => event.type === "user"), ...builder.users].map(
+      (report) => report.id,
+    ),
     ...rates(builder, calls),
   };
 }
@@ -275,7 +297,9 @@ export function listReports(events: ReadonlyArray<LedgerEvent>) {
   const links = linkIndex(unique);
 
   return unique
-    .filter((event): event is Report => event.type === "report")
+    .filter(
+      (event): event is Report | UserReport => event.type === "report" || event.type === "user",
+    )
     .toReversed()
     .map((event) => {
       const linked = linkedGroups(event, links).map((group) => group.id);

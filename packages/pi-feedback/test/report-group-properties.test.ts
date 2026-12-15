@@ -38,7 +38,7 @@ async function recordedLink(component: string, summary: string, resolve = false)
     const groups = deriveGroups(events);
     const reports = listReports(events);
     const [report] = reports;
-    if (structuredContent.status !== "recorded" || report === undefined) {
+    if (structuredContent.status !== "recorded" || report?.type !== "report") {
       throw new Error("Expected a recorded report for group-link verification");
     }
     const resolution = resolve

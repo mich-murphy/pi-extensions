@@ -18,7 +18,7 @@ const TOOL = "harness_feedback";
 const ENTRY = "pi-feedback-toggle";
 const sessions = ["original", "fork"] as const;
 const milestones = [
-  "invalid after failed save",
+  "reason after failed save",
   "third toggle",
   "restart before save",
   "restart after save",
@@ -29,8 +29,12 @@ type Model = { saved: boolean | undefined; current: boolean };
 
 function register(root: string, session: SessionManager) {
   const pi = fakePi(join(root, "packages"), root, session);
+  const reasons: Array<string> = [];
   const toggle = registerFeedbackToggle(pi.pi, {
     tool: TOOL,
+    report: async (reason) => {
+      reasons.push(reason);
+    },
     note: () => ` Ledger: ${ledgerPath(root)}.`,
     expose: (exposure) => {
       pi.registerTestTool(TOOL, exposure);
@@ -38,7 +42,7 @@ function register(root: string, session: SessionManager) {
   });
   pi.registerTestTool(TOOL, "direct");
   pi.start("resume");
-  return { ...pi, enabled: toggle.enabled };
+  return { ...pi, reasons, enabled: toggle.enabled };
 }
 
 class Driver {
@@ -80,8 +84,11 @@ class Driver {
   async command(tc: TestCase, args: string, next: boolean | undefined, fail: boolean) {
     tc.note(`${this.id}: /feedback ${JSON.stringify(args)} (append fault: ${String(fail)})`);
     const before = this.pi.notes.length;
+    const reasonsBefore = this.pi.reasons.length;
+    const noticesBefore = this.pi.notifications.length;
     this.pi.failAppends(fail ? new Error("synthetic disk failure") : undefined);
     await this.pi.command(args);
+    assert.deepEqual(this.pi.reasons.slice(reasonsBefore), next === undefined ? [args.trim()] : []);
     if (next !== undefined) {
       this.expected.current = next;
     }
@@ -94,16 +101,16 @@ class Driver {
     } else {
       assert.deepEqual(newNotes, []);
     }
-    this.checkNotice(next, fail);
+    if (next === undefined) {
+      assert.equal(this.pi.notifications.length, noticesBefore);
+    } else {
+      this.checkNotice(next, fail);
+    }
     this.check();
   }
 
-  checkNotice(next: boolean | undefined, fail: boolean) {
+  checkNotice(next: boolean, fail: boolean) {
     const notice = this.pi.notifications.at(-1);
-    if (next === undefined) {
-      assert.deepEqual(notice, { message: "Usage: /feedback [on|off]", level: "warning" });
-      return;
-    }
     const state = next ? "on" : "off";
     assert.equal(notice?.level, fail ? "warning" : "info");
     assert.ok(
@@ -143,10 +150,10 @@ const machine: stateful.StateMachine<Driver> = {
     toggle: async (tc, driver) => {
       await driver.command(tc, "", !driver.expected.current, tc.draw(booleans(), "save fails"));
     },
-    invalid: async (tc, driver) => {
+    reason: async (tc, driver) => {
       await driver.command(
         tc,
-        tc.draw(sampledFrom(["ON", "off extra", "unknown"]), "invalid argument"),
+        tc.draw(sampledFrom(["ON", " off extra ", "unknown", "on off"]), "reason"),
         undefined,
         false,
       );
@@ -167,7 +174,7 @@ async function crossBoundaries(
 ) {
   await driver.command(tc, "off", false, true);
   await driver.command(tc, "off extra", undefined, false);
-  hit("invalid after failed save");
+  hit("reason after failed save");
   driver.restart(tc, "original");
   hit("restart before save");
 
