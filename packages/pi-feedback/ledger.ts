@@ -46,6 +46,17 @@ export function canRecordSessionId(id: string): boolean {
   return isSessionId(id) && redact(id) === id;
 }
 
+const MAX_TOOL_CALL_LINKS = 64;
+
+const ToolCallId = matching(/^[!-~]{1,256}$/u);
+const isToolCallId = Schema.is(ToolCallId);
+
+function canRecordToolCallId(id: string): boolean {
+  return isToolCallId(id) && redact(id) === id;
+}
+
+const ToolName = matching(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+
 const recorded = {
   ...stamp,
   session: Line,
@@ -70,14 +81,43 @@ const ReportEvent = Schema.Struct({
   actual: Line,
   workaround: Schema.optionalKey(Text),
   impact: Schema.Literals(IMPACTS),
+  toolCallIds: Schema.optionalKey(
+    Schema.Array(ToolCallId).pipe(
+      Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_TOOL_CALL_LINKS)),
+    ),
+  ),
 });
 
 const SignalEvent = Schema.Struct({
   type: Schema.Literal("signal"),
   ...recorded,
-  tool: matching(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u),
+  tool: ToolName,
   error: Text,
   cause: Schema.optionalKey(Schema.Literal("parallel-batch")),
+  toolCallId: Schema.optionalKey(ToolCallId),
+});
+
+const Count = Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)));
+
+const ToolCounts = Schema.Struct({ calls: Count, failures: Count }).pipe(
+  Schema.check(
+    Schema.makeFilter(
+      (counts: { calls: number; failures: number }) => counts.failures <= counts.calls,
+      {
+        description: "no more failures than calls",
+      },
+    ),
+  ),
+);
+
+const CallsEvent = Schema.Struct({
+  type: Schema.Literal("calls"),
+  ...stamp,
+  session: Line,
+  parentOrSelf: Schema.optionalKey(SessionId),
+  model: Schema.optionalKey(Line),
+  piVersion: Schema.optionalKey(Line),
+  tools: Schema.Record(ToolName, ToolCounts),
 });
 
 const ResolveEvent = Schema.Struct({
@@ -95,13 +135,17 @@ const ReopenEvent = Schema.Struct({
   reason: Line,
 });
 
-const LedgerEvent = Schema.Union([ReportEvent, SignalEvent, ResolveEvent, ReopenEvent]);
+const LedgerEvent = Schema.Union([ReportEvent, SignalEvent, CallsEvent, ResolveEvent, ReopenEvent]);
 
 export type LedgerEvent = typeof LedgerEvent.Type;
 
 export type Report = typeof ReportEvent.Type;
 
-export type RecordEvent = Report | typeof SignalEvent.Type;
+export type Signal = typeof SignalEvent.Type;
+
+export type Calls = typeof CallsEvent.Type;
+
+export type RecordEvent = Report | Signal;
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -143,12 +187,31 @@ function clean(value: LedgerField): LedgerField {
   return typeof value === "string" ? cleanLedgerText(value) : value;
 }
 
+function withRecordableLinks(draft: EventDraft): EventDraft {
+  if (draft.type === "signal" && draft.toolCallId !== undefined) {
+    const { toolCallId, ...rest } = draft;
+
+    return canRecordToolCallId(toolCallId) ? draft : rest;
+  }
+
+  if (draft.type === "report" && draft.toolCallIds !== undefined) {
+    const { toolCallIds, ...rest } = draft;
+    const kept = [...new Set(toolCallIds.filter((id) => canRecordToolCallId(id)))].slice(
+      -MAX_TOOL_CALL_LINKS,
+    );
+
+    return kept.length === 0 ? rest : { ...rest, toolCallIds: kept };
+  }
+
+  return draft;
+}
+
 export async function appendEvent(
   file: string,
   draft: EventDraft,
   clock: Clock = systemClock,
 ): Promise<LedgerEvent> {
-  const stamped = { ...draft, id: clock.id(), at: clock.now().toISOString() };
+  const stamped = { ...withRecordableLinks(draft), id: clock.id(), at: clock.now().toISOString() };
 
   const cleaned = Object.fromEntries(
     Object.entries<LedgerField>(stamped).map(([key, value]) => [key, clean(value)]),

@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import type { RpcClient } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "../feedback.ts";
@@ -36,7 +35,9 @@ async function checkInvalidCalls(client: RpcClient, ledger: string) {
   const parent = validation.find(({ toolName }) => toolName === "codemode");
   expect(parent?.isError).toBe(false);
   expect(parent?.text).toContain("rejected:");
-  expect(existsSync(ledger)).toBe(false);
+  const { events } = await readLedger(ledger);
+  expect(events.filter((event) => event.type !== "calls")).toStrictEqual([]);
+  expect(events).toMatchObject([{ type: "calls", tools: { codemode: { calls: 1, failures: 0 } } }]);
   await expect(noteCount(client)).resolves.toBe(0);
 }
 
@@ -86,10 +87,11 @@ describe("the real Pi feedback dispatch boundary", () => {
           await checkRetry(client);
         },
       );
-      await expect(readLedger(rpc.ledger)).resolves.toMatchObject({
-        events: [{ type: "report", summary: max }],
-        skipped: 0,
-      });
+      const { events, skipped } = await readLedger(rpc.ledger);
+      expect(skipped).toBe(0);
+      expect(events.filter((event) => event.type !== "calls")).toMatchObject([
+        { type: "report", summary: max },
+      ]);
     });
   }, 20_000);
 });

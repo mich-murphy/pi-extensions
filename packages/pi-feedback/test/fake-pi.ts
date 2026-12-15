@@ -30,13 +30,19 @@ type SessionTreeHandler = (event: SessionTreeEvent) => void;
 
 type ShutdownHandler = () => Promise<void>;
 
+type RunStartHandler = () => void;
+
+type AgentEndHandler = (event: { type: "agent_end" }) => Promise<void>;
+
 type Handler =
   | EndHandler
   | MessageHandler
   | StartHandler
   | SessionStartHandler
   | SessionTreeHandler
-  | ShutdownHandler;
+  | ShutdownHandler
+  | RunStartHandler
+  | AgentEndHandler;
 
 type Exposure = NonNullable<FeedbackTool["exposure"]>;
 
@@ -62,6 +68,14 @@ function isSessionTreeHandler(name: string, _handler: Handler): _handler is Sess
 
 function isShutdownHandler(name: string, _handler: Handler): _handler is ShutdownHandler {
   return name === "session_shutdown";
+}
+
+function isAgentEndHandler(name: string, _handler: Handler): _handler is AgentEndHandler {
+  return name === "agent_end";
+}
+
+function isRunStartHandler(name: string, _handler: Handler): _handler is RunStartHandler {
+  return name === "before_agent_start";
 }
 
 const renderOptions = { expanded: false, keyText: () => "", keyHint: () => "" };
@@ -90,6 +104,8 @@ export function fakePi(
   const sessionStartHandlers: Array<SessionStartHandler> = [];
   const sessionTreeHandlers: Array<SessionTreeHandler> = [];
   const shutdownHandlers: Array<ShutdownHandler> = [];
+  const agentEndHandlers: Array<AgentEndHandler> = [];
+  const runStartHandlers: Array<RunStartHandler> = [];
   const notes: Array<{ customType: string; data: unknown }> = [];
   const notifications: Array<{ message: string; level: string | undefined }> = [];
   const builtins = ["read", "bash"];
@@ -161,6 +177,10 @@ export function fakePi(
     on: (name: string, handler: Handler) => {
       if (isShutdownHandler(name, handler)) {
         shutdownHandlers.push(handler);
+      } else if (isAgentEndHandler(name, handler)) {
+        agentEndHandlers.push(handler);
+      } else if (isRunStartHandler(name, handler)) {
+        runStartHandlers.push(handler);
       } else if (isSessionStartHandler(name, handler)) {
         sessionStartHandlers.push(handler);
       } else if (isSessionTreeHandler(name, handler)) {
@@ -255,6 +275,16 @@ export function fakePi(
     },
     registerLate: (name: string) => {
       register(name, "direct", false);
+    },
+    runStart: () => {
+      for (const handler of runStartHandlers) {
+        handler();
+      }
+    },
+    runEnd: async () => {
+      for (const handler of agentEndHandlers) {
+        await handler({ type: "agent_end" });
+      }
     },
     shutdown: async () => {
       for (const handler of shutdownHandlers) {
