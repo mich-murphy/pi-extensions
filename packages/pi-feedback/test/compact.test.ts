@@ -182,6 +182,14 @@ describe("ledger compaction", () => {
     expect(names.toSorted()).toStrictEqual(["ledger.jsonl", "ledger.jsonl.compacted"]);
   });
 
+  test("reads a row once when compaction has appended it back but not yet removed the staged file", async () => {
+    const row = signal({ n: 1, session: "a" });
+    await write([row]);
+    await appendFile(`${file}.compact-000000000000001-abcdef012345`, lines([row]));
+
+    await expect(readLedger(file)).resolves.toStrictEqual({ events: [row], skipped: 0 });
+  });
+
   test("reads and later compacts a staged file left by an interrupted compaction", async () => {
     const live = signal({ n: 2, session: "b" });
     const stranded = signal({ n: 1, session: "a" });

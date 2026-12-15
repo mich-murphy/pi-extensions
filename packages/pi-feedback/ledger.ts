@@ -362,5 +362,11 @@ export async function readLedger(file: string, attempt = 1): Promise<LedgerRead>
     return readLedger(file, attempt + 1);
   }
 
-  return parseLedger([...staged, live, ...late].join("\n"));
+  const { events, skipped } = parseLedger([...staged, live, ...late].join("\n"));
+  const seen = new Set<string>();
+
+  return {
+    events: events.filter((event) => !seen.has(event.id) && Boolean(seen.add(event.id))),
+    skipped,
+  };
 }
