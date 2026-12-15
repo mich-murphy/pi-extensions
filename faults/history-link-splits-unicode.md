@@ -1,6 +1,6 @@
 # Linked tool previews can corrupt Unicode even when the hit is intact
 
-**Reproduce** on `a0f95ca6` with the added tests (Node 26.14.0, Hegel 0.6.5):
+**Original reproduction** on `a0f95ca6` with the added tests, also reproduced on `ead5f3b5` (Node 26.14.0, Hegel 0.6.5):
 
 ```sh
 HEGEL_SEED=12345 npm run test:properties -- packages/pi-search/test/search-output-properties.test.ts -t 'linked .* preview preserves Unicode'
@@ -12,4 +12,8 @@ HEGEL_SEED=12345 npm run test:properties -- packages/pi-search/test/search-outpu
 
 **Mechanism.** `linkFor` cuts the result at 240 UTF-16 units and the serialized call at 144. The JSON prefix before the value is ten units. Both cuts can land inside the final scalar. The two directions share the linked-preview formatter.
 
-[Source](../packages/pi-search/history.ts#L731) · [Catalog evidence](../antithesis/scratchbook/properties/history-unicode-clipping.md)
+## Resolved in `c003f56c`
+
+Both directions use the same code-point-safe slice as the excerpt. In the examples above the rendered previews ended at the last complete `a` and the matched excerpts remained intact.
+
+[Fixed source](../packages/pi-search/history.ts#L726) · [Regression examples](../packages/pi-search/test/history.test.ts) · [Catalog evidence](../antithesis/scratchbook/properties/history-unicode-clipping.md)

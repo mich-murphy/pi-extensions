@@ -11,6 +11,20 @@ external_references: null
 - **Refinements applied:** [implementability](implementability.md) narrowed the cleanup postcondition to a settled iterator and specified the retry clock. [Fault fit](antithesis-fit.md) separates local data generation from restart and ordering experiments.
 - **Bias retained:** [coverage balance](coverage-balance.md) favors reproducible local fixtures over live systems. The native example now enumerates the three journal-present prefixes, but seeding them does not test real power loss.
 
+## Resolution verification
+
+The original failures below are historical. On `37562bfa` plus the original tests (`ead5f3b5`), a clean lockfile install reproduced all eight failures. On `c003f56c`, the same three regression files are unchanged and all six [reported issues](#failure-index) have fixes.
+
+| Command or probe | Result on the fixes |
+| --- | --- |
+| `HEGEL_SEED=12345 npm run test:properties` | 471 tests passed across 114 files, 2,000 examples configured per property. The suite grew on the newer base. |
+| `HEGEL_SEED=6637200855563839825 npm run test:properties -- packages/pi-search/test/history-properties.test.ts packages/pi-search/test/search-output-properties.test.ts packages/pi-feedback/test/feedback-properties.test.ts -t 'Unicode\|feedback-recorded-means-readable'` | All nine selected tests passed; ten unrelated tests filtered out. |
+| Search examples in `packages/pi-search/test/history.test.ts` | Nine failed on the old code, one control passed. All ten passed on the fix; 42 tests passed across the search package. |
+| Feedback reopen after a lone opening brace | One readable report and a duplicate response on retry, instead of zero readable reports and a second success. |
+| Multi-chunk append after a partial UTF-8 character | All 512 new rows matched; one malformed row skipped. Checked the entire 1,120,844-byte file against the original bytes plus a separator and the appended rows. |
+
+No live provider or hosted Antithesis run. The feedback fix addresses an existing incomplete tail, not a concurrent process failing between the last-byte check and append.
+
 ## Local verification
 
 Reproduce from the repository root with the added tests on the source revision above. Node 26.14.0, Hegel 0.6.5, Vitest 5.1.2 and Bombadil 0.8.1. The pinned Bombadil CLI lacks `skill show`; the terminal commands and formulas use that version’s CLI help and installed declarations.
@@ -27,7 +41,7 @@ The feedback property with a terminating newline passed; the unterminated proper
 
 ## Failure index
 
-- [Feedback acknowledgment](../../../faults/feedback-recorded-means-readable.md): two failing tests; the stronger status contract remains a question for the maintainer.
+- [Feedback acknowledgment](../../../faults/feedback-recorded-means-readable.md): two original failures, fixed for pre-existing torn rows.
 - [Regex ranking](../../../faults/history-unicode-regex-counts.md): one failing test.
 - [Search excerpts](../../../faults/history-excerpt-splits-unicode.md): one failing test.
 - [Linked previews](../../../faults/history-link-splits-unicode.md): two failing directions in one formatter.

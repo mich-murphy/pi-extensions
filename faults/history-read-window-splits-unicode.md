@@ -1,6 +1,6 @@
 # The total history read budget can split Unicode across intact parts
 
-**Reproduce** on `a0f95ca6` with the added tests (Node 26.14.0, Hegel 0.6.5):
+**Original reproduction** on `a0f95ca6` with the added tests, also reproduced on `ead5f3b5` (Node 26.14.0, Hegel 0.6.5):
 
 ```sh
 HEGEL_SEED=12345 npm run test:properties -- packages/pi-search/test/search-output-properties.test.ts -t 'a truncated read window'
@@ -12,4 +12,8 @@ HEGEL_SEED=12345 npm run test:properties -- packages/pi-search/test/search-outpu
 
 **Mechanism.** `readHistoryOutput` joins headers and bodies before slicing the aggregate at 9000 UTF-16 units. This is a separate boundary from the per-part slice; the header and separator lengths affect where the aggregate cut falls.
 
-[Source](../packages/pi-search/history.ts#L913) · [Catalog evidence](../antithesis/scratchbook/properties/history-unicode-clipping.md)
+## Resolved in `c003f56c`
+
+The aggregate cut moves inward when necessary. The example now keeps 8,999 UTF-16 units before the notice and all three structured parts remain intact.
+
+[Fixed source](../packages/pi-search/history.ts#L906) · [Regression examples](../packages/pi-search/test/history.test.ts) · [Catalog evidence](../antithesis/scratchbook/properties/history-unicode-clipping.md)

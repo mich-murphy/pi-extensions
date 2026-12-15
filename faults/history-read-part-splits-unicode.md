@@ -1,6 +1,6 @@
 # Reading one history part can return a broken surrogate pair
 
-**Reproduce** on `a0f95ca6` with the added tests (Node 26.14.0, Hegel 0.6.5):
+**Original reproduction** on `a0f95ca6` with the added tests, also reproduced on `ead5f3b5` (Node 26.14.0, Hegel 0.6.5):
 
 ```sh
 HEGEL_SEED=12345 npm run test:properties -- packages/pi-search/test/search-output-properties.test.ts -t 'read parts preserve Unicode'
@@ -12,4 +12,8 @@ HEGEL_SEED=12345 npm run test:properties -- packages/pi-search/test/search-outpu
 
 **Mechanism.** `readHistoryOutput` slices each part at a fixed 3000 UTF-16 units before rendering. The aggregate budget is not reached. This failure affects structured consumers as well as the displayed text.
 
-[Source](../packages/pi-search/history.ts#L899) · [Catalog evidence](../antithesis/scratchbook/properties/history-unicode-clipping.md)
+## Resolved in `c003f56c`
+
+The read prefix now stops before a split scalar. The example kept 2,999 `a` characters and the notice counted both omitted units (`2 chars cut`). Structured and rendered strings were well-formed.
+
+[Fixed source](../packages/pi-search/history.ts#L893) · [Regression examples](../packages/pi-search/test/history.test.ts) · [Catalog evidence](../antithesis/scratchbook/properties/history-unicode-clipping.md)

@@ -7,7 +7,7 @@ external_references: null
 
 # Pi extension property catalog
 
-These are hypotheses, not run results. P1 means lost work, wrong context or stalled progress; P2 means a narrower incorrect result or an exercise prerequisite. Each slug is a unique proposed assertion message. The two Unicode checks are local Hegel checks only; Always specifies their semantics, not a recommendation to run them in a hosted deployment. “Existing” identifies adjacent local checks, not verified SDK coverage. “New” marks the implementation targets of this pass. See [local verification and the six fault reports](evaluation/synthesis.md#local-verification) for results and limits.
+These are hypotheses, not run results. P1 means lost work, wrong context or stalled progress; P2 means a narrower incorrect result or an exercise prerequisite. Each slug is a unique proposed assertion message. The two Unicode checks are local Hegel checks only; Always specifies their semantics, not a recommendation to run them in a hosted deployment. “Existing” identifies adjacent local checks, not verified SDK coverage. “New” marks the implementation targets of this pass. See [verification and the six resolved fault reports](evaluation/synthesis.md#resolution-verification) for results and limits.
 
 ## Assumptions
 
@@ -15,7 +15,7 @@ Use synthetic inputs and the [local topology](deployment-topology.md). Source pa
 
 ## Open Questions
 
-No external project references supplied yet. The proposed feedback acknowledgment is stronger than the documented torn-row limitation. No hosted run assumed.
+No external project references supplied yet. The original torn-row question was resolved for pre-existing tails by the [append fix](../../faults/feedback-recorded-means-readable.md). No hosted run assumed.
 
 ## Persistence and coordination
 
@@ -32,9 +32,7 @@ Check what survives reopening, replay, ownership changes and partial updates.
 | Why it matters | A success note could mask a lost report. |
 | [Evidence](properties/feedback-recorded-means-readable.md) | new · `packages/pi-feedback/test/feedback-properties.test.ts` |
 
-**Open Questions:**
-
-- Must `recorded` imply fresh readability after an unterminated row? (needs human input)
+**Open Questions:** None for pre-existing torn rows. A simultaneous short write by another process is outside this check.
 
 ### peers-repair-resumes
 

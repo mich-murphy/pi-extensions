@@ -1,6 +1,8 @@
 # Feedback reports `recorded` when a torn ledger tail hides the new row
 
-**Base:** unchanged `pi-feedback` product in the local research checkout. The [scratchbook](../antithesis/scratchbook/sut-analysis.md) pins source commit `a0f95ca6e401cf376877b7d3ad6d930682315618`.
+**Resolved in `c003f56c`.** [The append path](../packages/pi-feedback/ledger.ts#L349) now checks the last byte of the open ledger before each chunk and includes a missing newline in the same append as the new data. With the one-byte tail, the same report went from zero readable matches and a second `recorded` on `ead5f3b5` to one match and `duplicate` on retry. The torn row itself is still skipped. This covers an existing torn tail, not a second writer failing between the check and the append.
+
+**Original base:** unchanged `pi-feedback` product in the local research checkout. The [scratchbook](../antithesis/scratchbook/sut-analysis.md) pins source commit `a0f95ca6e401cf376877b7d3ad6d930682315618`.
 
 **Run:**
 

@@ -1,6 +1,6 @@
 # Search excerpts can lose half of a Unicode character at either edge
 
-**Reproduce** on `a0f95ca6` with the added tests (Node 26.14.0, Hegel 0.6.5):
+**Original reproduction** on `a0f95ca6` with the added tests, also reproduced on `ead5f3b5` (Node 26.14.0, Hegel 0.6.5):
 
 ```sh
 HEGEL_SEED=12345 npm run test:properties -- packages/pi-search/test/search-output-properties.test.ts -t 'search excerpts preserve Unicode'
@@ -12,4 +12,8 @@ HEGEL_SEED=12345 npm run test:properties -- packages/pi-search/test/search-outpu
 
 **Mechanism.** `excerpt` computes the window in UTF-16 code units. Its slice can end between a pair or start at the trailing half. This is distinct from linked previews: neither reproduction contains a tool call.
 
-[Source](../packages/pi-search/history.ts#L688) · [Catalog evidence](../antithesis/scratchbook/properties/history-unicode-clipping.md)
+## Resolved in `c003f56c`
+
+Both edges of the excerpt now move inward when a UTF-16 offset would split a pair. Both examples above returned intact structured and displayed text, and the adjacent control still kept the rocket.
+
+[Fixed source](../packages/pi-search/history.ts#L683) · [Regression examples](../packages/pi-search/test/history.test.ts) · [Catalog evidence](../antithesis/scratchbook/properties/history-unicode-clipping.md)
