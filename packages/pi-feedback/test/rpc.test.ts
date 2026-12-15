@@ -90,6 +90,7 @@ describe("pi-feedback in a real Pi over RPC", () => {
             name: FEEDBACK_TOOL,
             arguments: {
               kind: "workaround",
+              area: "pi-feedback",
               component: "pi-claude",
               summary: "Scratch path changed between turns",
               expected: "One scratch path per session",
@@ -145,7 +146,7 @@ describe("pi-feedback in a real Pi over RPC", () => {
         { tool: "read", owner: "unattributed", evidence: "pi-path", pathExisted: false },
       ]);
       expect(ofType(events, "report")).toMatchObject([
-        { owner: "pi-claude", component: "pi-claude", kind: "workaround" },
+        { owner: "pi-feedback", area: "pi-feedback", component: "pi-claude", kind: "workaround" },
       ]);
       const { entries } = await client.getEntries();
       expect(JSON.stringify(entries)).toContain(FEEDBACK_NOTE_TYPE);

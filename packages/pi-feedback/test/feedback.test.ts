@@ -20,6 +20,7 @@ async function ledgerEvents(file: string) {
 
 const params: FeedbackParams = {
   kind: "workaround",
+  area: "pi-claude",
   component: "pi-claude",
   summary: "Scratch path changed between turns",
   expected: "One scratch path per session",
@@ -74,7 +75,7 @@ describe("harness feedback extension", () => {
 
   test("records a report with its owner, context and a session note", async () => {
     const result = await pi.call({ ...params, workaround: "Re-created the file" });
-    const group = groupId("pi-claude", reportFingerprint("pi-claude", "workaround"));
+    const group = groupId("pi-claude", reportFingerprint("pi-claude", "pi-claude", "workaround"));
     expect(result.details).toStrictEqual({ status: "recorded", group, owner: "pi-claude" });
     expect(result.isError).toBeUndefined();
     const { events } = await readLedger(ledger);
@@ -112,13 +113,12 @@ describe("harness feedback extension", () => {
   });
 
   test.each([
-    ["an extension package named first", "pi-skills: saved toggles", "pi-skills"],
-    ["a tool one of our extensions registered", "pi_claude_sdk_validation_error", "pi-claude"],
-    ["a Pi built-in tool", "read", "unattributed"],
-    ["a tool from outside this repository", "outside", "unattributed"],
-    ["an instruction file", "AGENTS.md", "unattributed"],
-  ])("attributes %s", async (_name, component, owner) => {
-    const result = await pi.call({ ...params, component });
+    ["an extension package in this repository", "pi-skills", "pi-skills"],
+    ["Pi", "pi", "unattributed"],
+    ["instructions", "instructions", "unattributed"],
+    ["the environment", "environment", "unattributed"],
+  ])("attributes %s", async (_name, area, owner) => {
+    const result = await pi.call({ ...params, area });
     expect(result.details).toMatchObject({ status: "recorded", owner });
   });
 
@@ -205,6 +205,7 @@ describe("whether a named Pi path existed", () => {
   test("checks a report's Pi path too", async () => {
     await pi.call({
       ...params,
+      area: "pi",
       component: "read",
       actual: `EACCES: ~/.pi/agent/sessions/here.jsonl`,
     });

@@ -15,6 +15,7 @@ const WITH_TOOL = [...BUILTINS, FEEDBACK_TOOL];
 
 const params: FeedbackParams = {
   kind: "workaround",
+  area: "pi-claude",
   component: "pi-claude",
   summary: "Scratch path changed between turns",
   expected: "One scratch path per session",

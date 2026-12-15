@@ -131,6 +131,7 @@ function cliPath(): string {
 
 const REPORT = {
   kind: "tool_error",
+  area: "pi-feedback",
   component: "pi-feedback",
   summary: "Synthetic codemode report",
   expected: "A structured result",

@@ -16,11 +16,6 @@ const tools: ReadonlyArray<ToolSource> = [
   { name: "relative", sourceInfo: { path: "pi-claude/index.ts", source: "local" } },
 ];
 
-const commands = [
-  { name: "skills", sourceInfo: { path: `${PACKAGES}/pi-skills/index.ts` } },
-  { name: "skill:tidy", sourceInfo: { path: "/home/u/.pi/agent/skills/tidy/SKILL.md" } },
-];
-
 const settings: OwnerSettings = {
   packagesDir: PACKAGES,
   ownPackages: ["pi-claude", "pi-skills"],
@@ -29,10 +24,7 @@ const settings: OwnerSettings = {
 };
 
 function attribution(overrides: Partial<OwnerSettings> = {}) {
-  return createAttribution(
-    { getAllTools: () => tools, getCommands: () => commands },
-    { ...settings, ...overrides },
-  );
+  return createAttribution({ getAllTools: () => tools }, { ...settings, ...overrides });
 }
 
 describe("signal owner", () => {
@@ -122,17 +114,14 @@ describe("signal owner", () => {
   });
 
   test("attributes pi-claude's rejected-call tool in a session that did not register it", () => {
-    const unregistered = createAttribution(
-      { getAllTools: () => [], getCommands: () => [] },
-      settings,
-    );
+    const unregistered = createAttribution({ getAllTools: () => [] }, settings);
 
     expect(
       unregistered.forSignal(VALIDATION_ERROR_TOOL, `Tool ${VALIDATION_ERROR_TOOL} not found`),
     ).toStrictEqual({ owner: "pi-claude" });
     expect(
       createAttribution(
-        { getAllTools: () => [], getCommands: () => [] },
+        { getAllTools: () => [] },
         { ...settings, ownPackages: ["pi-skills"] },
       ).forSignal(VALIDATION_ERROR_TOOL, `Tool ${VALIDATION_ERROR_TOOL} not found`),
     ).toStrictEqual({ owner: "unattributed" });
@@ -185,52 +174,48 @@ describe("Pi paths named in an error", () => {
 
 describe("report owner", () => {
   test.each([
-    ["an extension named first", "pi-skills: saved toggles", "", { owner: "pi-skills" }],
-    ["an extension's command", "/skills", "", { owner: "pi-skills" }],
-    ["an extension's command with an argument", "/skills project", "", { owner: "pi-skills" }],
-    ["a bare word that is also a command name", "skills", "", { owner: "unattributed" }],
-    ["a bare command word with more words", "skills menu", "", { owner: "unattributed" }],
-    ["a command this repository does not own", "/skill:tidy", "", { owner: "unattributed" }],
-    ["a Pi command", "/compact", "", { owner: "unattributed" }],
+    ["an extension package in this repository", "pi-skills", "", { owner: "pi-skills" }],
+    ["a package outside this repository", "pi-subagents", "", { owner: "unattributed" }],
+    ["instructions", "instructions", "", { owner: "unattributed" }],
+    ["the environment", "environment", "", { owner: "unattributed" }],
+    ["an MCP server", "mcp:exa", "", { owner: "unattributed" }],
     [
-      "a tool our extension registered",
-      "pi_claude_sdk_validation_error",
-      "",
-      { owner: "pi-claude" },
-    ],
-    ["a skill outside this repository", "tidy", "", { owner: "unattributed" }],
-    ["an instruction file", "AGENTS.md", "", { owner: "unattributed" }],
-    [
-      "a built-in tool and a Pi path",
-      "read",
+      "Pi with a Pi path",
+      "pi",
       "ENOENT: /home/u/.pi/agent/sessions/x",
       { owner: "unattributed", evidence: "pi-path" },
     ],
     [
-      "a built-in tool and a Claude path",
-      "bash",
+      "the environment with a Pi path",
+      "environment",
+      "ENOENT: /home/u/.pi/agent/sessions/x",
+      { owner: "unattributed" },
+    ],
+    [
+      "Pi with a Claude path error",
+      "pi",
       "/tmp/claude-501/x/scratchpad/a: ENOENT",
       { owner: "pi-claude" },
     ],
     [
-      "a report naming bash output quarantine",
-      "bash output quarantine",
-      "Terminal test quarantine hid the bash exit status",
+      "Pi with a bash output quarantine notice",
+      "pi",
+      "A Bombadil run returned only a binary-like bash output quarantined notice",
       { owner: "pi-claude" },
     ],
     [
-      "a report naming bash output safety",
-      "functions.bash output safety",
-      "A Bombadil run returned only a binary-like output quarantine notice",
-      { owner: "pi-claude" },
-    ],
-    [
-      "a report naming a Claude scratchpad without a path error",
-      "edit",
+      "a Claude scratchpad without a path error",
+      "pi",
       "Could not find edits[0] in /tmp/claude-501/x/scratchpad/a.md",
       { owner: "unattributed" },
     ],
-  ])("attributes %s", (_name, component, actual, expected) => {
-    expect(attribution().forReport(component, actual)).toStrictEqual(expected);
+    [
+      "an owned package beats Claude evidence",
+      "pi-skills",
+      "/tmp/claude-501/x/scratchpad/a: ENOENT",
+      { owner: "pi-skills" },
+    ],
+  ])("attributes %s", (_name, area, actual, expected) => {
+    expect(attribution().forReport(area, actual, area === "pi")).toStrictEqual(expected);
   });
 });

@@ -39,10 +39,6 @@ function checkOwner(tc: TestCase, hit: Hit<(typeof sourceCases)[number]>) {
           sourceInfo: { path: `${packagesDir}/pi-claude/tool.ts`, source: "local" },
         },
       ],
-      getCommands: () => [
-        { name: command, sourceInfo: { path: `${packagesDir}/pi-skills/command.ts` } },
-        { name: `solo-${n}`, sourceInfo: { path: `${packagesDir}/pi-skills/command.ts` } },
-      ],
     },
     {
       packagesDir,
@@ -57,11 +53,10 @@ function checkOwner(tc: TestCase, hit: Hit<(typeof sourceCases)[number]>) {
   expect(owners.forSignal(command, nonPathError).owner).toBe(
     source === "owned" ? "pi-skills" : "unattributed",
   );
-  expect(owners.forReport(command, error).owner).toBe(toolOwner);
-  expect(owners.forReport(`/${command}`, error).owner).toBe("pi-skills");
-  expect(owners.forReport(`/${command} status`, error).owner).toBe("pi-skills");
-  expect(owners.forReport(`solo-${n}`, "").owner).toBe("unattributed");
-  expect(owners.forReport("pi-skills", error).owner).toBe("pi-skills");
+  expect(owners.forReport("pi", error, true).owner).toBe(fallback);
+  expect(owners.forReport(`pi-outside-${n}`, error, false).owner).toBe(fallback);
+  expect(owners.forReport(`pi-outside-${n}`, "", false).owner).toBe("unattributed");
+  expect(owners.forReport("pi-skills", error, false).owner).toBe("pi-skills");
   hit(source);
 }
 
@@ -261,7 +256,6 @@ function claudeAttributionFixture(claudeInstalled: boolean) {
         { name: "bash", sourceInfo: { path: "builtin:bash", source: "builtin" } },
         { name: "edit", sourceInfo: { path: "builtin:edit", source: "builtin" } },
       ],
-      getCommands: () => [],
     },
     {
       packagesDir,
@@ -287,7 +281,7 @@ function checkClaudeEvidence(tc: TestCase, hit: Hit<ClaudeEvidenceReach>) {
   expect(signalResult.evidence).toBe(expected.evidence);
 
   const quarantineComponent = tc.draw(sampledFrom(QUARANTINE_COMPONENTS));
-  expect(owners.forReport(quarantineComponent, "quarantined output").owner).toBe(
+  expect(owners.forReport("pi", quarantineComponent, true).owner).toBe(
     claudeInstalled ? "pi-claude" : "unattributed",
   );
 
@@ -317,9 +311,9 @@ function checkClaudePathLine(tc: TestCase, hit: Hit<(typeof CLAUDE_LINE_BREAKS)[
   const differentLines = [error, ...filler, `'${path}'`].join(lineBreak);
 
   expect(owners.forSignal("bash", sameLine).owner).toBe("pi-claude");
-  expect(owners.forReport("bash", sameLine).owner).toBe("pi-claude");
+  expect(owners.forReport("pi", sameLine, true).owner).toBe("pi-claude");
   expect(owners.forSignal("bash", differentLines).owner).toBe("unattributed");
-  expect(owners.forReport("bash", differentLines).owner).toBe("unattributed");
+  expect(owners.forReport("pi", differentLines, true).owner).toBe("unattributed");
   hit(lineBreak);
 }
 
@@ -341,7 +335,7 @@ describe("owner properties", () => {
 
   test("does not mistake a sessions-old sibling for a Pi sessions path", () => {
     const settings = { packagesDir, agentDir: "/fixture/agent", home: "/fixture", ownPackages: [] };
-    const owners = createAttribution({ getCommands: () => [], getAllTools: () => [] }, settings);
+    const owners = createAttribution({ getAllTools: () => [] }, settings);
     expect(owners.piPathsIn("Read failed '/fixture/agent/sessions-old/x'")).toStrictEqual([]);
   });
 });

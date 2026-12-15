@@ -109,6 +109,7 @@ describe("/feedback <reason>", () => {
     await expect(
       pi.call({
         kind: "workaround",
+        area: "pi",
         component: "read",
         summary: "x",
         expected: "y",

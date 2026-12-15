@@ -327,6 +327,7 @@ function schemaInput(tc: TestCase, field: (typeof schemaFields)[number]) {
 
 async function checkSchema() {
   return withFeedback(async ({ pi }) => {
+    pi.start("startup");
     const [tool] = pi.tools;
     assert.ok(tool);
     await reachRun(propertySettings(), schemaFields, (tc, hit) => {
