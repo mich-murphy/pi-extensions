@@ -1,0 +1,491 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Result } from "effect";
+import type { Types } from "effect";
+import { errnoCode } from "../shared/errno.ts";
+import { appendEvent, cleanLedgerText, readLedger } from "./ledger.ts";
+import type { EventDraft, Triage, TriageVerdict } from "./ledger.ts";
+import { digest, gatherEvidence, promptVersion, renderPrompt } from "./triage-evidence.ts";
+import type { EvidenceBundle } from "./triage-evidence.ts";
+import { git, run } from "./triage-exec.ts";
+import {
+  latestOpus,
+  OPUS_PROVIDER,
+  parseModelList,
+  providerExtensions,
+  splitModel,
+} from "./triage-model.ts";
+import type { ExtensionSource } from "./triage-model.ts";
+import { selectCandidate } from "./triage-select.ts";
+import type { Candidate } from "./triage-select.ts";
+import { EMPTY_STREAM, foldEvent, gaveUp } from "./triage-stream.ts";
+import type { StreamState } from "./triage-stream.ts";
+import { decodeVerdict, TRIAGE_ENV, TRIAGE_TOOL } from "./triage-verdict.ts";
+
+const TEMPLATE = fileURLToPath(new URL("prompts/triage.md", import.meta.url));
+const OWN_EXTENSION = fileURLToPath(new URL("index.ts", import.meta.url));
+const EXTRA_EXTENSIONS = "PI_FEEDBACK_TRIAGE_EXTENSIONS";
+const BASE = "origin/main";
+const RUN_TIMEOUT = 30 * 60_000;
+const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", TRIAGE_TOOL];
+
+export type TriageOptions = {
+  readonly ledger: string;
+  readonly agentDir: string;
+  readonly repo: string;
+  readonly piCli: string;
+  readonly group: string | undefined;
+  readonly model: string | undefined;
+  readonly dryRun: boolean;
+  readonly env: NodeJS.ProcessEnv;
+  readonly out: (text: string) => void;
+};
+
+type Workspace = {
+  readonly runId: string;
+  readonly trace: string;
+  readonly worktree: string;
+  readonly branch: string;
+};
+
+type Prepared = {
+  readonly candidate: Candidate;
+  readonly model: string;
+  readonly extensions: ReadonlyArray<string>;
+  readonly promptVersion: string;
+  readonly ledgerDigest: string;
+};
+
+type CommitMessage = { readonly subject: string; readonly body: string };
+
+type Applied = { readonly outcome: Triage["outcome"]; readonly pr?: string };
+
+async function readText(file: string): Promise<string> {
+  try {
+    return await readFile(file, "utf8");
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") {
+      return "";
+    }
+
+    throw error;
+  }
+}
+
+async function exists(path: string): Promise<boolean> {
+  return stat(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function readSources(
+  repo: string,
+  env: NodeJS.ProcessEnv,
+): Promise<ReadonlyArray<ExtensionSource>> {
+  const listed = await git(repo, ["ls-files", "--", "packages/pi-*/index.ts"]);
+  const own = listed
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => join(repo, line));
+  const extra = (env[EXTRA_EXTENSIONS] ?? "").split(":").filter((path) => path !== "");
+  const paths = [...own, ...extra].filter((path) => path !== OWN_EXTENSION);
+  const texts = await Promise.all(paths.map(async (path) => readText(path)));
+
+  return paths.map((path, index) => ({ path, text: texts[index] ?? "" }));
+}
+
+async function listModels(
+  options: TriageOptions,
+  extensions: ReadonlyArray<string>,
+  search: ReadonlyArray<string>,
+): Promise<string> {
+  const listed = await run(
+    process.execPath,
+    [
+      options.piCli,
+      "--offline",
+      "--no-extensions",
+      ...extensions.flatMap((path) => ["-e", path]),
+      "--list-models",
+      ...search,
+    ],
+    { env: options.env },
+  );
+
+  return listed.stdout;
+}
+
+async function chooseModel(
+  options: TriageOptions,
+  sources: ReadonlyArray<ExtensionSource>,
+): Promise<string> {
+  if (options.model !== undefined) {
+    return options.model;
+  }
+
+  const extensions = Result.getOrElse(
+    providerExtensions(OPUS_PROVIDER, sources, new Set()),
+    () => [],
+  );
+  const model = latestOpus(parseModelList(await listModels(options, extensions, ["opus"])));
+
+  if (model === undefined) {
+    throw new TypeError(`Pi lists no ${OPUS_PROVIDER} Opus model. Pass --model provider/id.`);
+  }
+
+  return model;
+}
+
+async function extensionsFor(
+  options: TriageOptions,
+  model: string,
+  sources: ReadonlyArray<ExtensionSource>,
+): Promise<ReadonlyArray<string>> {
+  const provider = splitModel(model)?.provider;
+
+  if (provider === undefined) {
+    throw new TypeError(`--model must be provider/id, not ${model}.`);
+  }
+
+  let found = providerExtensions(provider, sources, new Set());
+
+  if (Result.isFailure(found)) {
+    const builtin = parseModelList(await listModels(options, [], []));
+    found = providerExtensions(provider, sources, new Set(builtin.map((known) => known.provider)));
+  }
+
+  if (Result.isFailure(found)) {
+    throw new TypeError(found.failure);
+  }
+
+  return [...found.success, OWN_EXTENSION];
+}
+
+async function openWorkspace(options: TriageOptions, group: string): Promise<Workspace> {
+  const runId = randomUUID();
+  const trace = join(dirname(options.ledger), "triage", runId);
+  await mkdir(trace, { recursive: true, mode: 0o700 });
+  const scratch = await mkdtemp(join(tmpdir(), "pi-feedback-triage-"));
+  const worktree = join(scratch, `triage-${group}`);
+  const branch = `feedback-triage/${group}-${runId.slice(0, 8)}`;
+  const fetched = await run("git", ["fetch", "-q", "origin", "main"], {
+    cwd: options.repo,
+    env: { ...options.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+
+  if (fetched.code !== 0) {
+    options.out(`Could not fetch origin main, so the run uses the local ${BASE}.\n`);
+  }
+
+  await git(options.repo, ["worktree", "add", "-q", "-b", branch, worktree, BASE]);
+
+  const modules = join(options.repo, "node_modules");
+
+  if (await exists(modules)) {
+    await symlink(modules, join(worktree, "node_modules"));
+  }
+
+  return { runId, trace, worktree, branch };
+}
+
+async function closeWorkspace(repo: string, workspace: Workspace): Promise<void> {
+  await run("git", ["worktree", "remove", "--force", workspace.worktree], { cwd: repo });
+  await run("git", ["branch", "-D", workspace.branch], { cwd: repo });
+  await rm(dirname(workspace.worktree), { recursive: true, force: true });
+}
+
+function piArgs(prepared: Prepared, workspace: Workspace, prompt: string): Array<string> {
+  return [
+    "--mode",
+    "json",
+    "--session-dir",
+    join(workspace.trace, "session"),
+    "--no-extensions",
+    ...prepared.extensions.flatMap((path) => ["-e", path]),
+    "--no-mcp",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-themes",
+    "--no-context-files",
+    "--no-approve",
+    "--offline",
+    "--tools",
+    TOOLS.join(","),
+    "--model",
+    prepared.model,
+    "--",
+    prompt,
+  ];
+}
+
+async function runModel(
+  options: TriageOptions,
+  prepared: Prepared,
+  workspace: Workspace,
+  prompt: string,
+): Promise<StreamState> {
+  const controller = new AbortController();
+  let state = EMPTY_STREAM;
+  let pending = "";
+  const fold = (line: string): void => {
+    state = foldEvent(state, line.replace(/\r$/u, ""));
+
+    if (gaveUp(state)) {
+      controller.abort();
+    }
+  };
+  const ran = await run(process.execPath, [options.piCli, ...piArgs(prepared, workspace, prompt)], {
+    cwd: workspace.worktree,
+    env: { ...options.env, [TRIAGE_ENV]: "1" },
+    timeout: RUN_TIMEOUT,
+    signal: controller.signal,
+    onStdout: (chunk) => {
+      const lines = `${pending}${chunk}`.split("\n");
+      pending = lines.pop() ?? "";
+
+      for (const line of lines) {
+        fold(line);
+      }
+    },
+  });
+  fold(pending);
+  await writeFile(join(workspace.trace, "events.jsonl"), ran.stdout, { mode: 0o600 });
+  await writeFile(join(workspace.trace, "stderr.txt"), ran.stderr, { mode: 0o600 });
+
+  return state;
+}
+
+function commitMessage(
+  group: Candidate["group"],
+  verdict: Extract<TriageVerdict, { decision: "fix" }>,
+  prepared: Prepared,
+  runId: string,
+): CommitMessage {
+  const scope = group.owner.replace(/^pi-/u, "");
+
+  return {
+    subject: `fix(${scope}): ${verdict.summary}`,
+    body: [
+      `Triage of feedback group ${group.id} at the ${verdict.layer} layer.`,
+      "",
+      `Model: ${prepared.model}`,
+      `Prompt version: ${prepared.promptVersion}`,
+      `Ledger digest: ${prepared.ledgerDigest}`,
+      `Run: ${runId}`,
+    ].join("\n"),
+  };
+}
+
+async function runGates(workspace: Workspace, env: NodeJS.ProcessEnv): Promise<boolean> {
+  await git(workspace.worktree, ["add", "-A", "--", ".", ":(exclude)node_modules"]);
+  const patch = await git(workspace.worktree, ["diff", "--cached", "HEAD"]);
+  await writeFile(join(workspace.trace, "patch.diff"), patch, { mode: 0o600 });
+
+  if (patch === "") {
+    await writeFile(join(workspace.trace, "gates.log"), "The model changed no files.\n");
+
+    return false;
+  }
+
+  const gate = await run("npm", ["run", "check"], {
+    cwd: workspace.worktree,
+    env,
+    timeout: RUN_TIMEOUT,
+  });
+  await writeFile(
+    join(workspace.trace, "gates.log"),
+    `$ npm run check\n${gate.stdout}${gate.stderr}\nexit ${gate.code}\n`,
+    { mode: 0o600 },
+  );
+
+  return gate.code === 0;
+}
+
+async function openPullRequest(
+  workspace: Workspace,
+  env: NodeJS.ProcessEnv,
+  message: CommitMessage,
+): Promise<string> {
+  await git(workspace.worktree, ["push", "-q", "origin", `HEAD:refs/heads/${workspace.branch}`]);
+  const created = await run(
+    "gh",
+    [
+      "pr",
+      "create",
+      "--base",
+      "main",
+      "--head",
+      workspace.branch,
+      "--title",
+      message.subject,
+      "--body",
+      message.body,
+    ],
+    { cwd: workspace.worktree, env },
+  );
+
+  if (created.code !== 0) {
+    throw new Error(`gh pr create failed: ${created.stderr.trim()}`);
+  }
+
+  return created.stdout.trim().split("\n").at(-1) ?? "";
+}
+
+async function applyVerdict(
+  options: TriageOptions,
+  prepared: Prepared,
+  workspace: Workspace,
+  verdict: TriageVerdict | undefined,
+): Promise<Applied> {
+  if (verdict === undefined) {
+    return { outcome: "invalid-verdict" };
+  }
+
+  if (verdict.decision !== "fix") {
+    return { outcome: options.dryRun ? "dry-run" : "recorded" };
+  }
+
+  if (!(await runGates(workspace, options.env))) {
+    return { outcome: "gates-failed" };
+  }
+
+  const message = commitMessage(prepared.candidate.group, verdict, prepared, workspace.runId);
+  await git(workspace.worktree, ["commit", "-q", "-m", message.subject, "-m", message.body]);
+
+  if (options.dryRun) {
+    return { outcome: "dry-run" };
+  }
+
+  return { outcome: "pr-opened", pr: await openPullRequest(workspace, options.env, message) };
+}
+
+function cleanVerdict(verdict: TriageVerdict): TriageVerdict {
+  const cleaned: unknown = JSON.parse(JSON.stringify(verdict), (_key, value: unknown) =>
+    typeof value === "string" ? cleanLedgerText(value) : value,
+  );
+
+  return Result.getOrElse(decodeVerdict(cleaned), () => verdict);
+}
+
+function triageDraft(
+  prepared: Prepared,
+  workspace: Workspace,
+  state: StreamState,
+  applied: Applied,
+): EventDraft {
+  const draft: Types.Mutable<Extract<EventDraft, { type: "triage" }>> = {
+    type: "triage",
+    group: prepared.candidate.group.id,
+    promptVersion: prepared.promptVersion,
+    ledgerDigest: prepared.ledgerDigest,
+    model: prepared.model,
+    outcome: applied.outcome,
+    extensions: prepared.extensions,
+    trace: workspace.trace,
+  };
+
+  if (state.verdict !== undefined) {
+    draft.verdict = cleanVerdict(state.verdict);
+  }
+
+  if (applied.pr !== undefined) {
+    draft.pr = applied.pr;
+  }
+
+  if (state.usage !== undefined) {
+    draft.usage = state.usage;
+  }
+
+  return draft;
+}
+
+async function triageIn(
+  options: TriageOptions,
+  prepared: Prepared,
+  workspace: Workspace,
+  template: string,
+): Promise<Triage> {
+  const { events } = await readLedger(options.ledger);
+  const bundle: EvidenceBundle = await gatherEvidence({
+    events,
+    ledgerDigest: prepared.ledgerDigest,
+    group: prepared.candidate.group,
+    agentDir: options.agentDir,
+    repo: workspace.worktree,
+  });
+  const prompt = renderPrompt(template, bundle);
+  const head = await git(workspace.worktree, ["rev-parse", "HEAD"]);
+  const base = head.trim();
+  await writeFile(join(workspace.trace, "prompt.md"), prompt, { mode: 0o600 });
+  await writeFile(
+    join(workspace.trace, "run.json"),
+    `${JSON.stringify({ ...prepared, ...workspace, base, candidate: prepared.candidate.why }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  options.out(`Prompt: ${join(workspace.trace, "prompt.md")}\n`);
+
+  const state = await runModel(options, prepared, workspace, prompt);
+  const applied = await applyVerdict(options, prepared, workspace, state.verdict);
+  const row = await appendEvent(options.ledger, triageDraft(prepared, workspace, state, applied));
+
+  if (row.type !== "triage") {
+    throw new Error("The ledger kept a triage row as another type.");
+  }
+
+  return row;
+}
+
+async function prepare(options: TriageOptions): Promise<Prepared | undefined> {
+  const bytes = await readText(options.ledger);
+  const { events } = await readLedger(options.ledger);
+  const candidate = selectCandidate(events, options.group);
+
+  if (candidate === undefined) {
+    return undefined;
+  }
+
+  const sources = await readSources(options.repo, options.env);
+  const model = await chooseModel(options, sources);
+  const template = await readFile(TEMPLATE, "utf8");
+
+  return {
+    candidate,
+    model,
+    extensions: await extensionsFor(options, model, sources),
+    promptVersion: promptVersion(template),
+    ledgerDigest: digest(bytes),
+  };
+}
+
+export async function runTriage(options: TriageOptions): Promise<Triage | undefined> {
+  const prepared = await prepare(options);
+
+  if (prepared === undefined) {
+    options.out(
+      options.group === undefined
+        ? "No ready group without an active verdict.\n"
+        : `Group ${options.group} isn't ready, or has an active verdict.\n`,
+    );
+
+    return undefined;
+  }
+
+  const { group, why } = prepared.candidate;
+  options.out(`Group: ${group.id} (${why}, ${group.owner}) with ${prepared.model}\n`);
+  const workspace = await openWorkspace(options, group.id);
+  options.out(`Trace: ${workspace.trace}\n`);
+
+  try {
+    const row = await triageIn(options, prepared, workspace, await readFile(TEMPLATE, "utf8"));
+    options.out(`Verdict: ${JSON.stringify(row.verdict ?? null)}\n`);
+    options.out(`Triage ${row.group}: ${row.outcome}${row.pr === undefined ? "" : ` ${row.pr}`}\n`);
+
+    return row;
+  } finally {
+    await closeWorkspace(options.repo, workspace);
+  }
+}

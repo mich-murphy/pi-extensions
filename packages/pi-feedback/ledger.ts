@@ -151,6 +151,62 @@ const ReopenEvent = Schema.Struct({
   reason: Line,
 });
 
+const BELONGS_TO = ["pi-core", "user-project", "outside-service"] as const;
+
+const TRIAGE_OUTCOMES = [
+  "pr-opened",
+  "gates-failed",
+  "recorded",
+  "invalid-verdict",
+  "dry-run",
+] as const;
+
+const MAX_FIX_FILES = 50;
+
+export const TriageVerdict = Schema.Union([
+  Schema.Struct({
+    decision: Schema.Literal("fix"),
+    layer: Schema.Literals(LAYERS),
+    summary: Line,
+    files: Schema.Array(Line).pipe(
+      Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_FIX_FILES)),
+    ),
+  }),
+  Schema.Struct({
+    decision: Schema.Literal("not-ours"),
+    belongsTo: Schema.Literals(BELONGS_TO),
+    reason: Line,
+  }),
+  Schema.Struct({ decision: Schema.Literal("duplicate"), of: GroupId }),
+  Schema.Struct({ decision: Schema.Literal("needs-human"), question: Line }),
+]);
+
+const Cost = Schema.Number.pipe(Schema.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)));
+
+const TriageUsage = Schema.Struct({
+  input: Count,
+  output: Count,
+  cacheRead: Count,
+  cacheWrite: Count,
+  totalTokens: Count,
+  cost: Cost,
+});
+
+const TriageEvent = Schema.Struct({
+  type: Schema.Literal("triage"),
+  ...stamp,
+  group: GroupId,
+  verdict: Schema.optionalKey(TriageVerdict),
+  promptVersion: matching(/^[0-9a-f]{16}$/u),
+  ledgerDigest: matching(/^[0-9a-f]{64}$/u),
+  model: Line,
+  outcome: Schema.Literals(TRIAGE_OUTCOMES),
+  extensions: Schema.Array(Line),
+  trace: Line,
+  pr: Schema.optionalKey(Line),
+  usage: Schema.optionalKey(TriageUsage),
+});
+
 const LedgerEvent = Schema.Union([
   ReportEvent,
   UserEvent,
@@ -158,6 +214,7 @@ const LedgerEvent = Schema.Union([
   CallsEvent,
   ResolveEvent,
   ReopenEvent,
+  TriageEvent,
 ]);
 
 export type LedgerEvent = typeof LedgerEvent.Type;
@@ -169,6 +226,12 @@ export type UserReport = typeof UserEvent.Type;
 export type Signal = typeof SignalEvent.Type;
 
 export type Calls = typeof CallsEvent.Type;
+
+export type Triage = typeof TriageEvent.Type;
+
+export type TriageVerdict = typeof TriageVerdict.Type;
+
+export type TriageUsage = typeof TriageUsage.Type;
 
 export type RecordEvent = Report | UserReport | Signal;
 

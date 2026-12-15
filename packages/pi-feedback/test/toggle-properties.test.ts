@@ -35,6 +35,9 @@ function register(root: string, session: SessionManager) {
     report: async (reason) => {
       reasons.push(reason);
     },
+    triage: async () => {
+      reasons.push("<triage>");
+    },
     note: () => ` Ledger: ${ledgerPath(root)}.`,
     expose: (exposure) => {
       pi.registerTestTool(TOOL, exposure);

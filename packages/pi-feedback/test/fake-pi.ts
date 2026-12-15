@@ -1,6 +1,7 @@
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type {
+  ExtensionAPI,
   MessageEndEvent,
   SessionStartEvent,
   SessionTreeEvent,
@@ -16,6 +17,10 @@ import type {
   NoteRenderer,
 } from "../feedback.ts";
 import type { FeedbackCommandContext } from "../toggle.ts";
+import type { TriageRegistration } from "../triage-tool.ts";
+import { TRIAGE_TOOL } from "../triage-verdict.ts";
+
+type TriageTool = Parameters<TriageRegistration["registerTool"]>[0];
 
 type Command = Parameters<FeedbackRegistration["registerCommand"]>[1];
 
@@ -49,6 +54,10 @@ type Exposure = NonNullable<FeedbackTool["exposure"]>;
 type EndHandler = (event: ToolExecutionEndEvent, ctx: FeedbackContext) => Promise<void>;
 
 type MessageHandler = (event: Pick<MessageEndEvent, "message">) => void;
+
+function isFeedbackTool(tool: FeedbackTool | TriageTool): tool is FeedbackTool {
+  return tool.name !== TRIAGE_TOOL;
+}
 
 function isEndHandler(name: string, _handler: Handler): _handler is EndHandler {
   return name === "tool_execution_end";
@@ -95,6 +104,7 @@ export function fakePi(
   excluded: ReadonlyArray<string> = [],
 ) {
   const tools: Array<FeedbackTool> = [];
+  const triageTools: Array<TriageTool> = [];
   const extensionTools = new Map<string, { exposure: Exposure; defaultActive: boolean }>();
   const renderers = new Map<string, NoteRenderer>();
   const commands = new Map<string, Command>();
@@ -177,8 +187,22 @@ export function fakePi(
     },
   ];
 
-  const pi: FeedbackRegistration = {
-    registerTool: (tool) => {
+  const execs: Array<{ command: string; args: ReadonlyArray<string> }> = [];
+  let execResult = { stdout: "", stderr: "", code: 0, killed: false, truncated: false };
+
+  const pi: FeedbackRegistration & TriageRegistration & Pick<ExtensionAPI, "exec"> = {
+    exec: async (command, args) => {
+      execs.push({ command, args });
+
+      return execResult;
+    },
+    registerTool: (tool: FeedbackTool | TriageTool) => {
+      if (!isFeedbackTool(tool)) {
+        triageTools.push(tool);
+
+        return;
+      }
+
       registrations += 1;
       const index = tools.findIndex((known) => known.name === tool.name);
       tools.splice(index === -1 ? tools.length : index, 1, tool);
@@ -277,6 +301,11 @@ export function fakePi(
   return {
     pi,
     tools,
+    triageTools,
+    execs,
+    setExecResult: (next: { stdout: string; stderr: string; code: number }) => {
+      execResult = { ...next, killed: false, truncated: false };
+    },
     notes,
     notifications,
     active: () => active,
@@ -444,6 +473,8 @@ export function fakePi(
 
       await command.handler(args, commandCtx);
     },
+    completions: (prefix: string) =>
+      (commands.get("feedback")?.getArgumentCompletions(prefix) ?? []).map((item) => item.value),
     render: (customType: string, data: JsonValue) =>
       renderText(renderers.get(customType)?.({ data }, renderOptions, plainTheme)),
   };

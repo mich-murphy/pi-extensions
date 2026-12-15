@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VERSION } from "@earendil-works/pi-coding-agent";
+import { Result, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { FEEDBACK_TOOL } from "../feedback.ts";
 import piFeedback from "../index.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
+import { decodeVerdict } from "../triage-verdict.ts";
 import { fakePi } from "./fake-pi.ts";
 
 const PACKAGES_DIR = fileURLToPath(new URL("../..", import.meta.url));
@@ -43,5 +45,39 @@ describe("extension factory", () => {
         piVersion: VERSION,
       },
     ]);
+  });
+});
+
+const Enum = Schema.Struct({ enum: Schema.Array(Schema.String) });
+const decodeEnums = Schema.decodeUnknownSync(
+  Schema.Struct({ properties: Schema.Struct({ belongsTo: Enum, layer: Enum }) }),
+);
+
+describe("triage-only mode", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  test("registers only triage_verdict, whose enums the verdict schema accepts", () => {
+    vi.stubEnv("PI_FEEDBACK_TRIAGE", "1");
+    const pi = fakePi(PACKAGES_DIR);
+    piFeedback(pi.pi);
+    expect(pi.tools).toStrictEqual([]);
+    const [tool] = pi.triageTools;
+    expect(tool?.name).toBe("triage_verdict");
+    const { properties } = decodeEnums(tool?.parameters);
+    const belongsTo = properties.belongsTo.enum;
+    const layers = properties.layer.enum;
+    expect(belongsTo).toHaveLength(3);
+    expect(layers).toHaveLength(5);
+    const decoded = [
+      ...belongsTo.map((place) =>
+        decodeVerdict({ decision: "not-ours", belongsTo: place, reason: "r" }),
+      ),
+      ...layers.map((layer) =>
+        decodeVerdict({ decision: "fix", layer, summary: "s", files: ["a"] }),
+      ),
+    ];
+    expect(decoded.every((result) => Result.isSuccess(result))).toBe(true);
   });
 });
