@@ -28,13 +28,13 @@ import {
   KINDS,
   readLedger,
 } from "./ledger.ts";
-import type { Clock, EventDraft, RecordEvent } from "./ledger.ts";
+import type { Clock, EventDraft, RecordEvent, Report, Signal } from "./ledger.ts";
 import { createNestedTracker } from "./nested.ts";
 import { FEEDBACK_OUTPUT } from "./output.ts";
 import { createAttribution, UNATTRIBUTED } from "./owner.ts";
 import type { Attribution, CommandSource, ToolSource } from "./owner.ts";
 import { registerFeedbackToggle } from "./toggle.ts";
-import type { FeedbackExposure, ToggleRegistration } from "./toggle.ts";
+import type { FeedbackCommandContext, FeedbackExposure, ToggleRegistration } from "./toggle.ts";
 
 export const FEEDBACK_TOOL = "harness_feedback";
 export const FEEDBACK_NOTE_TYPE = "feedback-report";
@@ -210,6 +210,7 @@ type RunFailure = {
   readonly toolCallId: string;
   readonly tool: string;
   readonly owner: string;
+  readonly group: string;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -271,7 +272,7 @@ function linkedCalls(
 }
 
 function recordProvenance(
-  draft: Types.Mutable<Pick<RecordEvent, "evidence" | "pathExisted" | "piVersion" | "model">>,
+  draft: Types.Mutable<Pick<Report | Signal, "evidence" | "pathExisted" | "piVersion" | "model">>,
   ctx: FeedbackContext,
   piVersion: string,
   attribution: Attribution,
@@ -367,6 +368,57 @@ function signalDraft(
   return signal;
 }
 
+function userFingerprint(reason: string): string {
+  return signalFingerprint("user", reason.toLowerCase()).replace(/^user: /u, "user/");
+}
+
+function userDraft(
+  ctx: FeedbackContext,
+  piVersion: string,
+  reason: string,
+  record: { session: SessionFacts; toolCallIds: ReadonlyArray<string> },
+): EventDraft {
+  type UserDraft = Extract<EventDraft, { type: "user" }>;
+
+  const draft: Types.Mutable<UserDraft> = {
+    type: "user",
+    ...record.session,
+    owner: UNATTRIBUTED,
+    fingerprint: userFingerprint(cleanLedgerText(reason)),
+    reason,
+    piVersion,
+    ...modelOf(ctx),
+  };
+
+  if (record.toolCallIds.length > 0) {
+    draft.toolCallIds = record.toolCallIds;
+  }
+
+  return draft;
+}
+
+function groupsOf(
+  failures: ReadonlyArray<RunFailure>,
+  saved: { readonly session: string; readonly toolCallIds?: ReadonlyArray<string> },
+): ReadonlyArray<string> {
+  const ids = new Set(saved.toolCallIds);
+  const groups = failures.flatMap((failure) =>
+    failure.session === saved.session && ids.has(failure.toolCallId) ? [failure.group] : [],
+  );
+
+  return [...new Set(groups)].toSorted((a, b) => Number(a > b) - Number(a < b));
+}
+
+function userNotice(groups: ReadonlyArray<string>, own: string, recording: boolean): string {
+  const where =
+    groups.length === 0
+      ? `group ${own}. No failed tool calls in this run to link it to`
+      : `${groups.length === 1 ? "group" : "groups"} ${groups.join(", ")}, with the failed tool calls of this run`;
+  const off = recording ? "" : " Recording stays off.";
+
+  return `Feedback recorded in ${where}.${off}`;
+}
+
 function toolCallsOf(message: MessageEndEvent["message"]): ReadonlyArray<BatchCall> | undefined {
   if (message.role !== "assistant") {
     return undefined;
@@ -420,17 +472,35 @@ export function registerFeedback(
   const nested = createNestedTracker();
   let reportQueue = Promise.resolve();
   let unwritten = 0;
+  let unnoted = 0;
   let runFailures: Array<RunFailure> = [];
   const counter = createCallCounter(ledger, piVersion, clock);
   let uncompacted: string | undefined;
 
+  const notePersisted = (note: FeedbackNote): void => {
+    try {
+      pi.appendEntry(FEEDBACK_NOTE_TYPE, note);
+    } catch {
+      unnoted += 1;
+    }
+  };
+
   const toggle = registerFeedbackToggle(pi, {
     tool: FEEDBACK_TOOL,
+    report: async (reason, ctx) => {
+      const facts = sessionFacts(ctx.sessionManager);
+      const next = reportQueue.then(async () => recordUser(reason, ctx, facts));
+      reportQueue = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      await next;
+    },
     expose: (exposure) => {
       pi.registerTool({ ...feedbackTool, exposure });
     },
     note: () =>
-      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}`,
+      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}`,
   });
 
   const { compact } = dependencies;
@@ -557,6 +627,37 @@ export function registerFeedback(
   };
   pi.registerTool(feedbackTool);
 
+  const recordUser = async (
+    reason: string,
+    ctx: FeedbackCommandContext,
+    facts: SessionFacts,
+  ): Promise<void> => {
+    const failures = runFailures.filter((failure) => failure.session === facts.session);
+
+    try {
+      const event = await appendEvent(
+        ledger,
+        userDraft(ctx, piVersion, reason, {
+          session: facts,
+          toolCallIds: failures.map((failure) => failure.toolCallId),
+        }),
+        clock,
+      );
+
+      if (event.type !== "user") {
+        throw new TypeError("Expected a user report from the feedback ledger.");
+      }
+
+      const own = groupId(event.owner, event.fingerprint);
+      const groups = groupsOf(failures, event);
+      notePersisted({ group: groups[0] ?? own, owner: event.owner, summary: event.reason });
+      ctx.ui.notify(userNotice(groups, own, toggle.enabled()), "info");
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      ctx.ui.notify(`Could not record the feedback: ${why}`, "warning");
+    }
+  };
+
   pi.registerEntryRenderer(FEEDBACK_NOTE_TYPE, (entry, _options, theme) => {
     const note = Option.getOrUndefined(decodeNote(entry.data));
 
@@ -566,6 +667,43 @@ export function registerFeedback(
   pi.on("message_end", (event) => {
     batch = toolCallsOf(event.message) ?? batch;
   });
+
+  const recordFailure = async (
+    ctx: FeedbackContext,
+    failure: {
+      readonly event: ToolExecutionEndEvent;
+      readonly error: string;
+      readonly session: SessionFacts;
+      readonly calls: ReadonlyArray<BatchCall>;
+    },
+  ): Promise<void> => {
+    const { event, error, session, calls } = failure;
+    const { toolCallId, toolName: tool } = event;
+    const failing = calls.find((call) => call.id === toolCallId);
+    const ordered = failing !== undefined && isParallelBatch(failing, error, calls, readOnly);
+    const named = owners.forSignal(tool, error);
+    const attribution = await withPathFact(named, owners.piPathsIn(error));
+    const draft = signalDraft(ctx, piVersion, attribution, {
+      session,
+      tool,
+      error,
+      ordered,
+      toolCallId,
+    });
+
+    try {
+      const saved = await appendEvent(ledger, draft, clock);
+      runFailures.push({
+        session: session.session,
+        toolCallId,
+        tool,
+        owner: attribution.owner,
+        group: groupId(attribution.owner, "fingerprint" in saved ? saved.fingerprint : ""),
+      });
+    } catch {
+      unwritten += 1;
+    }
+  };
 
   pi.on("tool_execution_start", (event) => {
     nested.start(event);
@@ -587,38 +725,8 @@ export function registerFeedback(
     const failed = event.isError && !ended.suppressed;
     counter.count({ ...session, ...modelOf(ctx) }, event.toolName, failed);
 
-    if (!failed) {
-      return;
-    }
-
-    const calls = ended.batch ?? batch;
-    const failing = calls.find((call) => call.id === event.toolCallId);
-    const ordered = failing !== undefined && isParallelBatch(failing, error, calls, readOnly);
-    const named = owners.forSignal(event.toolName, error);
-    const attribution = await withPathFact(named, owners.piPathsIn(error));
-
-    const { toolCallId } = event;
-
-    try {
-      await appendEvent(
-        ledger,
-        signalDraft(ctx, piVersion, attribution, {
-          session,
-          tool: event.toolName,
-          error,
-          ordered,
-          toolCallId,
-        }),
-        clock,
-      );
-      runFailures.push({
-        session: session.session,
-        toolCallId,
-        tool: event.toolName,
-        owner: attribution.owner,
-      });
-    } catch {
-      unwritten += 1;
+    if (failed) {
+      await recordFailure(ctx, { event, error, session, calls: ended.batch ?? batch });
     }
   });
 }

@@ -71,6 +71,12 @@ const recorded = {
 
 const GroupId = matching(/^[0-9a-f]{12}$/u);
 
+const ToolCallLinks = Schema.optionalKey(
+  Schema.Array(ToolCallId).pipe(
+    Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_TOOL_CALL_LINKS)),
+  ),
+);
+
 const ReportEvent = Schema.Struct({
   type: Schema.Literal("report"),
   ...recorded,
@@ -81,11 +87,20 @@ const ReportEvent = Schema.Struct({
   actual: Line,
   workaround: Schema.optionalKey(Text),
   impact: Schema.Literals(IMPACTS),
-  toolCallIds: Schema.optionalKey(
-    Schema.Array(ToolCallId).pipe(
-      Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_TOOL_CALL_LINKS)),
-    ),
-  ),
+  toolCallIds: ToolCallLinks,
+});
+
+const UserEvent = Schema.Struct({
+  type: Schema.Literal("user"),
+  ...stamp,
+  session: Line,
+  parentOrSelf: Schema.optionalKey(SessionId),
+  owner: Owner,
+  fingerprint: Line,
+  model: Schema.optionalKey(Line),
+  piVersion: Schema.optionalKey(Line),
+  reason: Line,
+  toolCallIds: ToolCallLinks,
 });
 
 const SignalEvent = Schema.Struct({
@@ -135,17 +150,26 @@ const ReopenEvent = Schema.Struct({
   reason: Line,
 });
 
-const LedgerEvent = Schema.Union([ReportEvent, SignalEvent, CallsEvent, ResolveEvent, ReopenEvent]);
+const LedgerEvent = Schema.Union([
+  ReportEvent,
+  UserEvent,
+  SignalEvent,
+  CallsEvent,
+  ResolveEvent,
+  ReopenEvent,
+]);
 
 export type LedgerEvent = typeof LedgerEvent.Type;
 
 export type Report = typeof ReportEvent.Type;
 
+export type UserReport = typeof UserEvent.Type;
+
 export type Signal = typeof SignalEvent.Type;
 
 export type Calls = typeof CallsEvent.Type;
 
-export type RecordEvent = Report | Signal;
+export type RecordEvent = Report | UserReport | Signal;
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -194,7 +218,7 @@ function withRecordableLinks(draft: EventDraft): EventDraft {
     return canRecordToolCallId(toolCallId) ? draft : rest;
   }
 
-  if (draft.type === "report" && draft.toolCallIds !== undefined) {
+  if ((draft.type === "report" || draft.type === "user") && draft.toolCallIds !== undefined) {
     const { toolCallIds, ...rest } = draft;
     const kept = [...new Set(toolCallIds.filter((id) => canRecordToolCallId(id)))].slice(
       -MAX_TOOL_CALL_LINKS,

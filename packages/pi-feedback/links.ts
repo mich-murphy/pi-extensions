@@ -1,5 +1,5 @@
 import { groupId } from "./fingerprint.ts";
-import type { LedgerEvent, Report } from "./ledger.ts";
+import type { LedgerEvent, Report, UserReport } from "./ledger.ts";
 
 export type LinkedGroup = {
   readonly id: string;
@@ -27,7 +27,10 @@ export function linkIndex(events: ReadonlyArray<LedgerEvent>): LinkIndex {
   return index;
 }
 
-export function linkedGroups(report: Report, index: LinkIndex): ReadonlyArray<LinkedGroup> {
+export function linkedGroups(
+  report: Report | UserReport,
+  index: LinkIndex,
+): ReadonlyArray<LinkedGroup> {
   const found = new Map<string, LinkedGroup>();
 
   for (const toolCallId of report.toolCallIds ?? []) {
@@ -43,7 +46,7 @@ export function linkedSignalIds(events: ReadonlyArray<LedgerEvent>): ReadonlySet
   const wanted = new Set<string>();
 
   for (const event of events) {
-    if (event.type === "report") {
+    if (event.type === "report" || event.type === "user") {
       for (const toolCallId of event.toolCallIds ?? []) {
         wanted.add(callKey(event.session, toolCallId));
       }

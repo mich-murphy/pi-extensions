@@ -9,8 +9,11 @@ Lets agents report friction with Pi's tools, extensions, skills, and instruction
 | `/feedback` | Toggles recording for this session. |
 | `/feedback on` | Turns recording on and asks Pi to show the `harness_feedback` tool. |
 | `/feedback off` | Turns recording off and hides the tool from the model. |
+| `/feedback <reason>` | Records your own report, such as `/feedback the read kept failing`. Any text other than `on` or `off` counts as a reason. |
 
 Recording is on by default. The session file stores the setting, so it survives reopening, `/reload`, compaction, and `/tree`. A new session, fork, or clone starts with recording on. If Pi exits before the first message, the setting is lost. If saving fails, the command warns and applies the setting until Pi reopens the session.
+
+A report you write with `/feedback <reason>` is saved even while recording is off, because you asked for it, and it doesn't change the setting. Only the reason comes from you. The extension adds the session, lineage, model, Pi version and the IDs of every failed tool call in the current agent run, whatever the tool or owner. The current run starts at the last `before_agent_start`, so while Pi is idle it is the run that just finished. Extension commands run straight away even while the agent is streaming, so a report typed mid-run links the failures so far. A message says which group the report joined, and a `Harness feedback filed` note (hidden from the model) goes into the session. If the note can't be saved, the report still counts and the next `/feedback on` or `off` message says so.
 
 While recording is on, the tool is visible only if Pi's tool list includes it. `--tools`, `--no-tools`, `--exclude-tools`, and the restored session history can keep it hidden.
 
@@ -57,7 +60,7 @@ Records go to `~/.pi/agent/harness-feedback/ledger.jsonl`, or under `PI_CODING_A
 - Removes excluded failure records older than 30 days, except the newest excluded record in each group and any record before a group's first `resolve`.
 - Cuts the error text of failure records older than 7 days to 600 code units, keeping the start and end, unless that would change whether the record is excluded or the queue's example text.
 
-Counted records, reports, `calls` rows, signals a report links to, and `resolve` and `reopen` rows are always kept, so the queue's counts don't change. Rows of types this version doesn't know are kept as they are. A compaction failure shows in the `/feedback` message.
+Counted records, reports, user reports, `calls` rows, signals a report links to, and `resolve` and `reopen` rows are always kept, so the queue's counts don't change. Rows of types this version doesn't know are kept as they are. A compaction failure shows in the `/feedback` message.
 
 Secrets become `<secret>`. This covers common token formats, URL passwords, `Authorization`, `Bearer`, and cookie values, and values of names that contain key, secret, password, token, credential, auth, session ID, or cookie. A bare `Bearer` value shorter than 12 characters is redacted only when `Bearer <value>` appears alone on a line. Placeholders such as `${API_KEY}` stay. A password in plain prose isn't found.
 
@@ -71,7 +74,7 @@ node --experimental-strip-types packages/pi-feedback/cli.ts reports
 
 | Command | Effect |
 | --- | --- |
-| `reports [--json] [ledger.jsonl ...]` | Lists reports, newest first. `GROUP` is the group of the failure a report links to, if any. `--json` shows every saved field, plus `group` and, for a linked report, `linkedGroups`. |
+| `reports [--json] [ledger.jsonl ...]` | Lists model and user reports, newest first. `GROUP` is the group of the failure a report links to, if any. `--json` shows every saved field, plus `group` and, for a linked report, `linkedGroups`. |
 | `queue [--all] [--json] [ledger.jsonl ...]` | Lists open groups, ready ones first. `--all` adds resolved groups. |
 | `resolve <group> <commit> <architecture\|types\|lint\|test\|docs>` | Marks a group fixed by a commit at that layer. |
 | `reopen <group> <reason>` | Reopens a resolved group. |
@@ -82,6 +85,8 @@ Pass several ledgers, such as copies from other machines, to read them together 
 Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's component and kind. A group is ready when it's open or reopened, its owner isn't `pi-core` or `unattributed`, and it has counted records from at least two sessions. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
 
 A report whose `toolCallIds` match signals of the same session joins those signals' groups instead of its own. It counts toward `blocked` and is listed in `linkedReports`, but it isn't another record: the signal is the occurrence. A report that links to nothing keeps its own group.
+
+A user report (`type: "user"`) linked the same way joins those groups too, never as another record, and is listed in `userReports` so you can see the user pointed at it. One that links to nothing gets its own `unattributed` group with the fingerprint `user/` plus the reason, normalised like error text and lowercased, so repeat complaints share a group. Such a group never becomes ready, because `unattributed` groups don't. `userReports` lists the user reports of every group. `reports` lists user reports too: `SOURCE` is `user` or `model`, and a user report's `IMPACT` is `-` and its `SUMMARY` is the reason.
 
 `queue --json` adds failure rates to each group of failed tool calls. `tool` is the failing tool. `rate` covers the time since the last `resolve`, or all time for a group never resolved, and `rateBeforeResolve` covers the time between the previous `resolve` and the last one. Each has `calls` (calls of that tool in `calls` rows in that time), `records` (the group's counted records in that time, at most the failures those rows report for each session) and `rate` (`records / calls`). `rate` is `null` when there are no counts, as in ledgers written before call counting, not 0. Report groups have `tool`, `rate` and `rateBeforeResolve` set to `null`, and so does `rateBeforeResolve` for a group never resolved. The table doesn't show rates.
 

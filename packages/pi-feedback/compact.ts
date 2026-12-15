@@ -127,7 +127,7 @@ function readRows(text: string): ReadRows {
 }
 
 function isRecord(event: LedgerEvent | undefined): event is RecordEvent {
-  return event?.type === "report" || event?.type === "signal";
+  return event?.type === "report" || event?.type === "user" || event?.type === "signal";
 }
 
 function newest<T extends Stamp>(current: T | undefined, next: T): T {
