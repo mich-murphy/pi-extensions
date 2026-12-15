@@ -2,11 +2,21 @@ import assert from "node:assert/strict";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { stateful } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import { arrays, booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import {
+  arrays,
+  booleans,
+  integers,
+  sampledFrom,
+  text as unicodeText,
+} from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
-import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
+import {
+  assertHegel,
+  propertySettings,
+  propertyTimeout,
+} from "../../../test-support/hegel-settings.ts";
 import { readHistoryOutput, searchHistoryOutput, warmIndex } from "../history.ts";
 import {
   clampLimit,
@@ -347,7 +357,38 @@ const machine: stateful.StateMachine<Driver> = {
   },
 };
 
+function regexRanking(tc: TestCase) {
+  const session = newSession();
+  const pattern = tc.draw(sampledFrom(["(?=.)", "(?=🚀)", "(?=a)", "(?:)"]));
+  const regex = new RegExp(pattern, "gu");
+  const bodies = tc.draw(arrays(unicodeText({ alphabet: "a🚀界" }), { minSize: 1, maxSize: 6 }));
+  const ranked = bodies.flatMap((body, index) => {
+    const message = `${body}:${index}`;
+    user(session, message);
+    const count = [...message.matchAll(regex)].length;
+
+    return count === 0 ? [] : [{ index, score: 1 + Math.log(Math.min(count, 20)) }];
+  });
+  const branch = session.getBranch();
+  let budget = tc.draw(integers({ minValue: 0, maxValue: branch.length }));
+  warmIndex(branch, () => budget-- > 0);
+  const { data } = searchHistoryOutput(branch, { query: regex.toString() });
+
+  assert.equal(data.total, ranked.length);
+  assert.deepEqual(
+    data.hits.map(({ id, score }) => ({
+      index: branch.findIndex((entry) => entry.id === id),
+      score,
+    })),
+    ranked.toSorted((a, b) => b.score - a.score || b.index - a.index),
+  );
+}
+
 describe("history index properties", () => {
+  test("Unicode zero-width regex scores and ordering agree with matchAll", () => {
+    assertHegel(propertySettings(), regexRanking);
+  });
+
   test(
     "search and read agree with a fresh index and a naive scan across appends, compactions, branch switches and partial warm-ups",
     async () => {

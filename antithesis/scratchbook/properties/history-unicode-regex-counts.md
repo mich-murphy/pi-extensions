@@ -1,0 +1,10 @@
+
+# history-unicode-regex-counts
+
+**Source:** `pi-search/history.ts:regexCount, regexRanking, marksIn`.
+
+Use a global Unicode lookahead and distinct short texts to avoid excerpt deduplication. Native iteration advances over one full code point; the implementation adjusts lastIndex after zero-width matches. Apply the source-defined cap of 20 and score 1 + log(count).
+
+**Workload:** Alternate supplementary and BMP text with equal scalar counts; repeat after warming. At the observation point, compare ordered IDs and scores with native matchAll on each original message.
+
+**Local check:** `packages/pi-search/test/history-properties.test.ts` (new). No SDK instrumentation found. Local Hegel only. Semantics equivalent to **Always**; use `history-unicode-regex-counts` as the message and keep variable inputs in details.

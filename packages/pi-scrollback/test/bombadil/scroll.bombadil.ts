@@ -5,7 +5,7 @@ import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
 import { typeFromSet } from "@antithesishq/bombadil/terminal/defaults/actions";
 import { screenRows } from "../../../../test-support/bombadil-screen.ts";
-import { LATEST_PROMPT_LAST_ROW, PROMPTS } from "./scroll-prompts.ts";
+import { LATEST_PROMPT_LAST_ROW, PROMPTS, replyText } from "./scroll-prompts.ts";
 
 export { noReplacementChars } from "@antithesishq/bombadil/terminal/defaults/properties";
 
@@ -85,6 +85,25 @@ function firstMarker(transcript: ReadonlyArray<string>): Marker | null {
 
   return null;
 }
+
+function replyMarkers(rows: ReadonlyArray<string>): Array<string> {
+  return rows.flatMap((row) => REPLY_ROW.exec(row)?.[0].trim() ?? []);
+}
+
+const replyOrder = PROMPTS.flatMap((_, index) => replyMarkers(replyText(index + 1).split("\n")));
+
+export const repliesStayContiguous: Formula = always(() => {
+  const visible = replyMarkers(view.current?.transcript ?? []);
+  const start = replyOrder.indexOf(visible[0] ?? "");
+
+  return visible.every((id, index) => id === replyOrder[start + index]);
+}).and(
+  eventually(() => {
+    const visible = replyMarkers(view.current?.transcript ?? []);
+
+    return visible.some((id) => id.startsWith("T11")) && visible.some((id) => id.startsWith("T12"));
+  }).within(30, "seconds"),
+);
 
 export const piKeepsRunning: Formula = always(() => exitStatus.current === null);
 

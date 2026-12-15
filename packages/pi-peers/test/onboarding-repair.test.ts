@@ -26,7 +26,7 @@ import {
   resetLocal,
   setupPaths,
 } from "../onboarding/backend.js";
-import { digest } from "../onboarding/files.js";
+import { digest, regularBytes } from "../onboarding/files.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { decodeManaged, parseJson } from "../onboarding/schema.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
@@ -244,46 +244,94 @@ describe("explicit owned installation repair with actual native helper", () => {
     await expect(readFile(paths.metadata)).resolves.toStrictEqual(before);
     expect(existsSync(join(paths.directory, "repair.json"))).toBe(false);
   });
-  test("interrupted metadata-first repair resumes its verified ledger without reacquiring or changing config", async () => {
-    const agent = join(fixture.root, "agent");
-    const selected = localPlan(defaultChoices("Repair"), setupPaths(agent).socket);
-    await applyLocal(agent, selected, { acquire: async () => fixture.executable }, () => undefined);
-    const paths = setupPaths(agent);
-    const metadata = await readFile(paths.metadata);
-    const installed = await readFile(paths.installed);
-    const adapter = await readFile(paths.adapter);
-    const record = decodeManaged(parseJson(metadata));
-    const replacement = join(fixture.root, "new-native");
-    await copyFile(builtGateway, replacement);
-    await chmod(replacement, 0o500);
-    const sha256 = await executableDigest(replacement);
-    const nextManaged = { ...record, executable: replacement, executableSha256: sha256 };
-    await writeFile(
-      join(paths.directory, "repair.json"),
-      JSON.stringify({
-        version: 1,
-        beforeMetadataSha256: digest(metadata),
-        beforeInstalledSha256: digest(installed),
-        nextManaged,
-        nextInstalled: { executable: replacement, sha256 },
-      }),
-      { mode: 0o600 },
-    );
-    await writeFile(paths.metadata, `${JSON.stringify(nextManaged, null, 2)}\n`);
-    await damage(fixture.executable, "missing", join(fixture.root, "marker"));
-    const acquire = vi.fn<SetupBackend["acquire"]>(async () => builtGateway);
-    await setupCommand(agent, dialog(["APPLY"]), vi.fn<ActivatePlan>(), {
-      backend: { acquire },
-      description: "TEST",
-    });
-    expect(acquire).not.toHaveBeenCalled();
-    expect(existsSync(join(paths.directory, "repair.json"))).toBe(false);
-    await expect(readFile(paths.adapter)).resolves.toStrictEqual(adapter);
-    const repaired = await readManaged(agent, selected.adapter);
-    expect(repaired?.executable).toBe(replacement);
-    await resetLocal(agent);
-    expect(existsSync(paths.adapter)).toBe(false);
-  });
+  test.each([0, 1, 2])(
+    "repair resumes after %i record replacements without reacquiring or changing config",
+    async (written) => {
+      const agent = join(fixture.root, "agent");
+      const selected = localPlan(defaultChoices("Repair"), setupPaths(agent).socket);
+      await applyLocal(
+        agent,
+        selected,
+        { acquire: async () => fixture.executable },
+        () => undefined,
+      );
+      const paths = setupPaths(agent);
+      const metadata = await readFile(paths.metadata);
+      const installed = await readFile(paths.installed);
+      const pairing = join(paths.directory, "pairing.json");
+      const configuration = async () => ({
+        adapter: await readFile(paths.adapter),
+        gateway: await readFile(paths.gateway),
+        pairing: await regularBytes(pairing),
+      });
+      const before = await configuration();
+      const record = decodeManaged(parseJson(metadata));
+      const replacement = join(fixture.root, "new-native");
+      await copyFile(builtGateway, replacement);
+      await chmod(replacement, 0o500);
+      const sha256 = await executableDigest(replacement);
+      const nextManaged = { ...record, executable: replacement, executableSha256: sha256 };
+      const nextInstalled = { executable: replacement, sha256 };
+      const journal = join(paths.directory, "repair.json");
+      await writeFile(
+        journal,
+        JSON.stringify({
+          version: 1,
+          beforeMetadataSha256: digest(metadata),
+          beforeInstalledSha256: digest(installed),
+          nextManaged,
+          nextInstalled,
+        }),
+        { mode: 0o600 },
+      );
+      const records = [
+        [paths.metadata, nextManaged],
+        [paths.installed, nextInstalled],
+      ] as const;
+      for (const [path, value] of records.slice(0, written)) {
+        await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+      }
+      await damage(fixture.executable, "missing", join(fixture.root, "marker"));
+      const acquire = vi.fn<SetupBackend["acquire"]>(async () => builtGateway);
+      const ui = dialog(["APPLY"]);
+      const snapshot = async () => ({
+        metadata: parseJson(await readFile(paths.metadata)),
+        installed: parseJson(await readFile(paths.installed)),
+        journal: existsSync(journal),
+        configuration: await configuration(),
+      });
+      const snapshots: Array<Awaited<ReturnType<typeof snapshot>>> = [];
+      await setupCommand(
+        agent,
+        ui,
+        vi.fn<ActivatePlan>(),
+        {
+          backend: { acquire },
+          description: "TEST",
+        },
+        async () => {
+          snapshots.push(await snapshot());
+        },
+      );
+      expect(ui.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining("✓ Installation repaired"),
+        "info",
+      );
+      expect(acquire).not.toHaveBeenCalled();
+      const committed = {
+        metadata: nextManaged,
+        installed: nextInstalled,
+        journal: false,
+        configuration: before,
+      };
+      expect(snapshots).toStrictEqual([committed]);
+      await expect(snapshot()).resolves.toStrictEqual(committed);
+      const repaired = await readManaged(agent, selected.adapter);
+      expect(repaired?.executable).toBe(replacement);
+      await resetLocal(agent);
+      expect(existsSync(paths.adapter)).toBe(false);
+    },
+  );
 });
 
 async function changedProjection(path: string): Promise<string> {

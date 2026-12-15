@@ -1,8 +1,13 @@
 import process from "node:process";
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import type { AssistantMessageEvent, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { TestCase } from "@hegeldev/hegel";
+import { arrays, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { Effect, Result, Schema } from "effect";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach";
+import type { Hit } from "../../../test-support/hegel-reach";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import { buildAgentRequest } from "../agent-request";
 import { createAgentSdkStream } from "../bridge";
 import type { CacheDiagnostic } from "../cache-tracker";
@@ -125,6 +130,110 @@ function captureDiagnostics() {
 
   return lines;
 }
+
+const FIRST_RESULTS = {
+  stop: { result: resultMessage(), event: { type: "done", reason: "stop" } },
+  length: {
+    result: resultMessage({ stop_reason: "max_tokens" }),
+    event: { type: "done", reason: "length" },
+  },
+  failure: {
+    result: resultMessage({ is_error: true, terminal_reason: "max_turns" }),
+    event: {
+      type: "failed",
+      error: { _tag: "SdkResultError", category: "turn-limit", terminalReason: "max_turns" },
+    },
+  },
+} as const;
+
+const FIRST_RESULT_KINDS = ["stop", "length", "failure"] as const;
+const CLOSE_KINDS = ["resolve", "reject"] as const;
+const FIRST_RESULT_REACH = [
+  ...FIRST_RESULT_KINDS.flatMap((result) =>
+    CLOSE_KINDS.map((close) => `${result}/${close}` as const),
+  ),
+  "empty-prefix",
+  "multi-event-prefix",
+] as const;
+
+type FirstResultHit = Hit<(typeof FIRST_RESULT_REACH)[number]>;
+
+async function assertFirstResultWins(tc: TestCase, hit: FirstResultHit): Promise<void> {
+  const kind = tc.draw(sampledFrom(FIRST_RESULT_KINDS), "first result");
+  const closeKind = tc.draw(sampledFrom(CLOSE_KINDS), "iterator return");
+  const texts = tc.draw(arrays(text()), "prefix texts").map((value) => `prefix:${value}`);
+  const { result, event } = FIRST_RESULTS[kind];
+  const prefix = [...texts.map((value) => textDelta(value)), result];
+  const decoy = kind === "failure" ? FIRST_RESULTS.stop.result : FIRST_RESULTS.failure.result;
+  const messages = [...prefix, textDelta("after first result"), decoy];
+  const enteredClose = Promise.withResolvers<undefined>();
+  const releaseClose = Promise.withResolvers<undefined>();
+  const settledClose = Promise.withResolvers<undefined>();
+  const trace: Array<unknown> = [];
+
+  const run = createClaudeAgentSdkRunner({
+    claudeExecutable: "/offline/claude",
+    sdkEnvironment: {},
+    runSdkQuery: ({ options }) => ({
+      [Symbol.asyncIterator]: () => {
+        let index = 0;
+        return {
+          next: async () => {
+            const value = messages[index++];
+            trace.push({ next: value });
+            return value === undefined ? { done: true, value } : { done: false, value };
+          },
+          return: async () => {
+            trace.push({ close: options?.abortController?.signal.aborted });
+            enteredClose.resolve(undefined);
+            try {
+              await releaseClose.promise;
+              if (closeKind === "reject") {
+                throw new Error("synthetic iterator return failure");
+              }
+              return { done: true, value: undefined };
+            } finally {
+              settledClose.resolve(undefined);
+            }
+          },
+        };
+      },
+    }),
+  });
+
+  const completed = drain(run(buildAgentRequest(context), sonnet, {}));
+  const closeRequested = await Promise.race([
+    enteredClose.promise.then(() => true),
+    completed.then(() => false),
+  ]).finally(() => {
+    releaseClose.resolve(undefined);
+  });
+  expect(closeRequested, "runner reached EOF without calling SDK iterator return").toBe(true);
+  await settledClose.promise;
+  const events = await completed;
+
+  expect(trace).toStrictEqual([...prefix.map((next) => ({ next })), { close: true }]);
+  expect(events).toMatchObject([
+    ...texts.map((value) => ({ type: "text_delta", text: value })),
+    event,
+  ]);
+  hit(`${kind}/${closeKind}`);
+  if (texts.length === 0) {
+    hit("empty-prefix");
+  } else if (texts.length > 1) {
+    hit("multi-event-prefix");
+  }
+}
+
+describe("SDK result boundary", () => {
+  test(
+    "claude-first-result-wins after iterator cleanup settles",
+    { timeout: propertyTimeout(5000) },
+    async () => {
+      await reachRun(propertySettings(), FIRST_RESULT_REACH, assertFirstResultWins);
+    },
+  );
+});
 
 describe("public terminal failure privacy", () => {
   afterEach(() => {
