@@ -64,14 +64,14 @@ describe("semantic fingerprints", () => {
       const kind = tc.draw(sampledFrom(["tool_error", "missing_capability", "workaround"]), "kind");
       const component = `  Pi-${name}${gap}Addon\t`;
       const normalized = `pi-${name.toLowerCase()} addon`;
-      assert.equal(reportFingerprint(component, kind), `${normalized}/${kind}`);
+      assert.equal(reportFingerprint("pi", component, kind), `pi: ${normalized}/${kind}`);
       assert.notEqual(
-        reportFingerprint(component, "unexpected_behavior"),
-        reportFingerprint(component, kind),
+        reportFingerprint("pi", component, "unexpected_behavior"),
+        reportFingerprint("pi", component, kind),
       );
       assert.notEqual(
-        reportFingerprint(`${normalized}-other`, kind),
-        reportFingerprint(component, kind),
+        reportFingerprint("pi", `${normalized}-other`, kind),
+        reportFingerprint("pi", component, kind),
       );
     }));
 });

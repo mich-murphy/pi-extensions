@@ -19,17 +19,12 @@ const TRAILING_PUNCTUATION = /[.:]+$/u;
 export type ToolSource = {
   readonly name: string;
   readonly sourceInfo: { readonly path: string; readonly source: string };
+  readonly namespace?: { readonly name: string };
   readonly annotations?: { readonly readOnlyHint?: boolean };
-};
-
-export type CommandSource = {
-  readonly name: string;
-  readonly sourceInfo: { readonly path: string };
 };
 
 export type OwnerSources = {
   readonly getAllTools: () => ReadonlyArray<ToolSource>;
-  readonly getCommands: () => ReadonlyArray<CommandSource>;
 };
 
 export type OwnerSettings = {
@@ -131,34 +126,18 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
       ? { owner: CLAUDE }
       : attribute(toolNamed(toolName), error);
 
-  const commandNamed = (name: string): CommandSource | undefined =>
-    sources
-      .getCommands()
-      .find((candidate) => candidate.name === name || candidate.name === `skill:${name}`);
-
-  const forReport = (component: string, actual: string): Attribution => {
-    const trimmed = component.trim();
-    const named = trimmed.replace(/^\//u, "");
-    const first = named.toLowerCase().split(/[\s/:]+/u)[0] ?? "";
-
-    if (own.has(first)) {
-      return { owner: first };
+  const forReport = (area: string, actual: string, builtIn: boolean): Attribution => {
+    if (own.has(area)) {
+      return { owner: area };
     }
 
-    const invoked = named.split(/\s+/u)[0] ?? "";
-    const command = trimmed.startsWith("/") ? commandNamed(invoked) : undefined;
-
-    const commandOwner = command === undefined ? undefined : packageAt(command.sourceInfo.path);
-
-    if (commandOwner !== undefined) {
-      return { owner: commandOwner };
-    }
-
-    if (own.has(CLAUDE) && CLAUDE_QUARANTINE.test(trimmed)) {
+    if (claudeEvidence(actual)) {
       return { owner: CLAUDE };
     }
 
-    return attribute(toolNamed(named), actual);
+    return builtIn && piPathsIn(actual).length > 0
+      ? { owner: UNATTRIBUTED, evidence: "pi-path" }
+      : { owner: UNATTRIBUTED };
   };
 
   return { forSignal, forReport, toolNamed, piPathsIn };

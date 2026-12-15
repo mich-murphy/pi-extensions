@@ -6,7 +6,7 @@ import { reportParams, withBlockedAppend } from "./property-fixture.ts";
 import { runPrompt, withRpc } from "./rpc-fixture.ts";
 
 function nested(summary: string) {
-  const call = `await tools.harness_feedback(${JSON.stringify({ ...reportParams, summary })})`;
+  const call = `await tools.harness_feedback(${JSON.stringify({ ...reportParams, area: "pi-feedback", summary })})`;
   return {
     name: "codemode",
     arguments: {
@@ -70,7 +70,10 @@ describe("the real Pi feedback dispatch boundary", () => {
       const oversized = `${max}x`;
       rpc.script([
         [
-          { name: FEEDBACK_TOOL, arguments: { ...reportParams, summary: oversized } },
+          {
+            name: FEEDBACK_TOOL,
+            arguments: { ...reportParams, area: "pi-feedback", summary: oversized },
+          },
           nested(oversized),
         ],
         [],

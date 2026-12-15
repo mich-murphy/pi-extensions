@@ -81,6 +81,7 @@ const ReportEvent = Schema.Struct({
   type: Schema.Literal("report"),
   ...recorded,
   kind: Schema.Literals(KINDS),
+  area: Schema.optionalKey(Line),
   component: Line,
   summary: Line,
   expected: Text,

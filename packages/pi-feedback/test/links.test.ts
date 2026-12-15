@@ -13,9 +13,14 @@ import { fakePi } from "./fake-pi.ts";
 const PACKAGES = "/repo/packages";
 const MISSING = "ENOENT: no such file or directory, open 'missing.txt'";
 
-function params(component: string, impact: FeedbackParams["impact"] = "slowed"): FeedbackParams {
+function params(
+  area: string,
+  component: string,
+  impact: FeedbackParams["impact"] = "slowed",
+): FeedbackParams {
   return {
     kind: "tool_error",
+    area,
     component,
     summary: `Trouble with ${component}`,
     expected: "It works",
@@ -64,7 +69,7 @@ describe("linked reports and call counts", () => {
     pi.runStart();
     await pi.end("read", false, "contents", "read-0");
     await pi.end("read", true, MISSING, "read-1");
-    await pi.call(params("read", "blocked"));
+    await pi.call(params("pi", "read", "blocked"));
     await pi.runEnd();
 
     const saved = await events();
@@ -96,7 +101,7 @@ describe("linked reports and call counts", () => {
   test("does not link a report about AGENTS.md to an unrelated bash failure", async () => {
     pi.runStart();
     await pi.end("bash", true, "Command timed out after 10 seconds", "bash-1");
-    await pi.call(params("AGENTS.md"));
+    await pi.call(params("instructions", "AGENTS.md"));
 
     const saved = await events();
     expect(saved[1]).toMatchObject({ type: "report", component: "AGENTS.md" });
@@ -108,7 +113,7 @@ describe("linked reports and call counts", () => {
     pi.runStart();
     await pi.end("pi_claude_sdk_validation_error", true, "Undeclared tool.", "sdk-1");
     await pi.end("bash", true, "Command timed out after 10 seconds", "bash-1");
-    await pi.call(params("pi-claude"));
+    await pi.call(params("pi-claude", "pi-claude"));
 
     await expect(nth(2)).resolves.toMatchObject({ type: "report", toolCallIds: ["sdk-1"] });
   });
@@ -117,7 +122,7 @@ describe("linked reports and call counts", () => {
     pi.runStart();
     await pi.end("read", true, MISSING, "read-1");
     pi.runStart();
-    await pi.call(params("read"));
+    await pi.call(params("pi", "read"));
 
     await expect(nth(1)).resolves.not.toHaveProperty("toolCallIds");
   });

@@ -24,7 +24,7 @@ const tools: ReadonlyArray<ToolSource> = [
 ];
 
 const owners = createAttribution(
-  { getAllTools: () => tools, getCommands: () => [] },
+  { getAllTools: () => tools },
   {
     packagesDir: PACKAGES,
     ownPackages: ["pi-claude", "pi-skills"],

@@ -28,6 +28,7 @@ async function recordedLink(component: string, summary: string, resolve = false)
     });
     const { structuredContent } = await pi.call({
       kind: "workaround",
+      area: "pi-claude",
       component,
       summary,
       expected: "Stable output",
@@ -97,7 +98,7 @@ describe("saved report links", () => {
       "Synthetic report",
       true,
     );
-    expect(report.fingerprint).toBe("password=<secret>");
+    expect(report.fingerprint).toBe("pi-claude: password=<secret>");
     expect({ result: structuredContent.group, notes, groupIds, resolution }).toStrictEqual({
       result: report.group,
       notes: [

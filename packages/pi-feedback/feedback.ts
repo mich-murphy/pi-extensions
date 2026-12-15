@@ -32,7 +32,9 @@ import type { Clock, EventDraft, RecordEvent, Report, Signal } from "./ledger.ts
 import { createNestedTracker } from "./nested.ts";
 import { FEEDBACK_OUTPUT } from "./output.ts";
 import { createAttribution, UNATTRIBUTED } from "./owner.ts";
-import type { Attribution, CommandSource, ToolSource } from "./owner.ts";
+import type { Attribution, ToolSource } from "./owner.ts";
+import { createAreas, FIXED_AREAS, PI_AREA, sameAreas } from "./report-area.ts";
+import type { AreaCommand } from "./report-area.ts";
 import { registerFeedbackToggle } from "./toggle.ts";
 import type { FeedbackCommandContext, FeedbackExposure, ToggleRegistration } from "./toggle.ts";
 
@@ -42,28 +44,35 @@ export const FEEDBACK_NOTE_TYPE = "feedback-report";
 const SHORT_TEXT = 200;
 const LONG_TEXT = 1000;
 
-const FEEDBACK_PARAMETERS = Type.Object({
-  kind: StringEnum(KINDS, { description: "What went wrong." }),
-  component: Type.String({
-    minLength: 1,
-    maxLength: SHORT_TEXT,
-    description:
-      "The tool, extension, skill or instruction file involved, such as edit, pi-claude or AGENTS.md.",
-  }),
-  summary: Type.String({ minLength: 1, maxLength: SHORT_TEXT, description: "One line." }),
-  expected: Type.String({ maxLength: LONG_TEXT, description: "What you expected to happen." }),
-  actual: Type.String({
-    minLength: 1,
-    maxLength: LONG_TEXT,
-    description: "What actually happened: the error, output or behaviour you saw.",
-  }),
-  workaround: Type.Optional(
-    Type.String({ maxLength: LONG_TEXT, description: "What you did instead, if anything." }),
-  ),
-  impact: StringEnum(IMPACTS, { description: "Whether it stopped the task or only slowed it." }),
-});
+const AREA_DESCRIPTION =
+  "Which part of the harness: the extension package that provides the tool or command, pi for Pi's built-in tools, commands, CLI and codemode, mcp:<server> for an MCP server, instructions for AGENTS.md, skills, prompt templates and context files, or environment for the shell, TMPDIR and checkout setup.";
 
-export type FeedbackParams = Static<typeof FEEDBACK_PARAMETERS>;
+const feedbackParameters = (areas: ReadonlyArray<string>) =>
+  Type.Object({
+    kind: StringEnum(KINDS, { description: "What went wrong." }),
+    area: StringEnum(areas, { description: AREA_DESCRIPTION }),
+    component: Type.String({
+      minLength: 1,
+      maxLength: SHORT_TEXT,
+      description:
+        "The specific tool, command, file or setting within the area, such as edit, /skills or AGENTS.md.",
+    }),
+    summary: Type.String({ minLength: 1, maxLength: SHORT_TEXT, description: "One line." }),
+    expected: Type.String({ maxLength: LONG_TEXT, description: "What you expected to happen." }),
+    actual: Type.String({
+      minLength: 1,
+      maxLength: LONG_TEXT,
+      description: "What actually happened: the error, output or behaviour you saw.",
+    }),
+    workaround: Type.Optional(
+      Type.String({ maxLength: LONG_TEXT, description: "What you did instead, if anything." }),
+    ),
+    impact: StringEnum(IMPACTS, { description: "Whether it stopped the task or only slowed it." }),
+  });
+
+export type FeedbackParameters = ReturnType<typeof feedbackParameters>;
+
+export type FeedbackParams = Static<FeedbackParameters>;
 
 export type FeedbackDetails =
   | { readonly status: "recorded"; readonly group: string; readonly owner: string }
@@ -88,7 +97,7 @@ export type FeedbackTool = {
   readonly description: string;
   readonly promptSnippet: string;
   readonly promptGuidelines: Array<string>;
-  readonly parameters: typeof FEEDBACK_PARAMETERS;
+  readonly parameters: FeedbackParameters;
   readonly outputSchema: typeof FEEDBACK_OUTPUT;
   readonly annotations: {
     readonly readOnlyHint: boolean;
@@ -135,7 +144,10 @@ export type FeedbackRegistration = {
   readonly appendEntry: ToggleRegistration["appendEntry"] &
     ((customType: string, data: FeedbackNote) => void);
   readonly getAllTools: () => ReadonlyArray<ToolSource>;
-  readonly getCommands: () => ReadonlyArray<CommandSource>;
+  readonly getCommands: () => ReadonlyArray<AreaCommand>;
+  readonly getPendingNamespaces: () => ReadonlyArray<{
+    readonly namespace: { readonly name: string };
+  }>;
   readonly getActiveTools: () => Array<string>;
   readonly setActiveTools: (names: Array<string>) => void;
 };
@@ -209,6 +221,7 @@ type RunFailure = {
   readonly session: string;
   readonly toolCallId: string;
   readonly tool: string;
+  readonly area: string | undefined;
   readonly owner: string;
   readonly group: string;
 };
@@ -251,24 +264,30 @@ function modelOf(ctx: FeedbackContext): { model?: string } {
   return model === undefined ? {} : { model };
 }
 
+type LinkedReport = {
+  readonly session: string;
+  readonly area: string;
+  readonly component: string;
+  readonly owner: string;
+};
+
+function sameArea(failure: RunFailure, report: LinkedReport): boolean {
+  return (
+    failure.area === report.area &&
+    (report.area !== PI_AREA || failure.tool === report.component.trim().toLowerCase())
+  );
+}
+
 function linkedCalls(
   failures: ReadonlyArray<RunFailure>,
-  report: {
-    readonly session: string;
-    readonly fingerprint: string;
-    readonly kind: string;
-    readonly owner: string;
-  },
+  report: LinkedReport,
 ): ReadonlyArray<string> {
-  const ids = failures.flatMap((failure) =>
+  return failures.flatMap((failure) =>
     failure.session === report.session &&
-    (reportFingerprint(failure.tool, report.kind) === report.fingerprint ||
-      (report.owner !== UNATTRIBUTED && failure.owner === report.owner))
+    (sameArea(failure, report) || (report.owner !== UNATTRIBUTED && failure.owner === report.owner))
       ? [failure.toolCallId]
       : [],
   );
-
-  return ids;
 }
 
 function recordProvenance(
@@ -312,6 +331,7 @@ function reportDraft(
     owner: record.attribution.owner,
     fingerprint: record.fingerprint,
     kind: params.kind,
+    area: params.area,
     component: params.component,
     summary: params.summary,
     expected: params.expected,
@@ -467,6 +487,8 @@ export function registerFeedback(
   const { ledger, piVersion, clock } = dependencies;
 
   const owners = createAttribution(pi, dependencies);
+  const areas = createAreas(pi, dependencies);
+  let areaList: ReadonlyArray<string> = FIXED_AREAS;
   const readOnly = (name: string): boolean => isReadOnlyTool(owners.toolNamed(name));
   let batch: ReadonlyArray<BatchCall> = [];
   const nested = createNestedTracker();
@@ -476,6 +498,7 @@ export function registerFeedback(
   let runFailures: Array<RunFailure> = [];
   const counter = createCallCounter(ledger, piVersion, clock);
   let uncompacted: string | undefined;
+  let exposure: FeedbackExposure | undefined;
 
   const notePersisted = (note: FeedbackNote): void => {
     try {
@@ -496,8 +519,9 @@ export function registerFeedback(
       );
       await next;
     },
-    expose: (exposure) => {
-      pi.registerTool({ ...feedbackTool, exposure });
+    expose: (next) => {
+      exposure = next;
+      pi.registerTool({ ...feedbackTool, exposure: next });
     },
     note: () =>
       ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}`,
@@ -522,8 +546,23 @@ export function registerFeedback(
     });
   }
 
+  const refreshAreas = (): void => {
+    const next = areas.list();
+
+    if (!sameAreas(next, areaList)) {
+      areaList = next;
+      feedbackTool = { ...feedbackTool, parameters: feedbackParameters(areaList) };
+      pi.registerTool(exposure === undefined ? feedbackTool : { ...feedbackTool, exposure });
+    }
+  };
+
+  pi.on("session_start", () => {
+    refreshAreas();
+  });
+
   pi.on("before_agent_start", () => {
     runFailures = [];
+    refreshAreas();
   });
 
   pi.on("agent_end", async () => {
@@ -540,7 +579,7 @@ export function registerFeedback(
     params: FeedbackParams,
     facts: SessionFacts,
   ): Promise<FeedbackResult> => {
-    const fingerprint = reportFingerprint(params.component, params.kind);
+    const fingerprint = reportFingerprint(params.area, params.component, params.kind);
     const key = reportKey(cleanLedgerText(fingerprint), cleanLedgerText(params.summary));
 
     try {
@@ -551,12 +590,12 @@ export function registerFeedback(
         });
       }
 
-      const named = owners.forReport(params.component, params.actual);
+      const named = owners.forReport(params.area, params.actual, params.area === PI_AREA);
       const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
       const toolCallIds = linkedCalls(runFailures, {
         session: facts.session,
-        fingerprint,
-        kind: params.kind,
+        area: params.area,
+        component: params.component,
         owner: attribution.owner,
       });
       const event = await appendEvent(
@@ -600,7 +639,7 @@ export function registerFeedback(
     return next;
   };
 
-  const feedbackTool: FeedbackTool = {
+  let feedbackTool: FeedbackTool = {
     name: FEEDBACK_TOOL,
     label: "Harness feedback",
     description:
@@ -610,7 +649,7 @@ export function registerFeedback(
       "Call harness_feedback when a Pi tool, extension, skill or instruction gets in your way, even if you found a workaround, then carry on with the task.",
       "Do not use harness_feedback for bugs in the user's project or failures of outside services.",
     ],
-    parameters: FEEDBACK_PARAMETERS,
+    parameters: feedbackParameters(areaList),
     outputSchema: FEEDBACK_OUTPUT,
     annotations: {
       readOnlyHint: false,
@@ -682,6 +721,7 @@ export function registerFeedback(
     const failing = calls.find((call) => call.id === toolCallId);
     const ordered = failing !== undefined && isParallelBatch(failing, error, calls, readOnly);
     const named = owners.forSignal(tool, error);
+    const knownTool = owners.toolNamed(tool);
     const attribution = await withPathFact(named, owners.piPathsIn(error));
     const draft = signalDraft(ctx, piVersion, attribution, {
       session,
@@ -697,6 +737,7 @@ export function registerFeedback(
         session: session.session,
         toolCallId,
         tool,
+        area: knownTool === undefined ? undefined : areas.toolArea(knownTool),
         owner: attribution.owner,
         group: groupId(attribution.owner, "fingerprint" in saved ? saved.fingerprint : ""),
       });

@@ -9,6 +9,7 @@ import { fakePi } from "./fake-pi.ts";
 
 export const reportParams: FeedbackParams = {
   kind: "workaround",
+  area: "pi-claude",
   component: "pi-claude",
   summary: "Synthetic report",
   expected: "Stable output",

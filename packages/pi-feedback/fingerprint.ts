@@ -29,8 +29,8 @@ export function signalFingerprint(tool: string, error: string): string {
   return `${tool}: ${normalized.slice(0, SIGNAL_TEXT_LIMIT - Number(splitsPair)).trimEnd()}`;
 }
 
-export function reportFingerprint(component: string, kind: string): string {
-  return `${component.trim().toLowerCase().replaceAll(/\s+/gu, " ")}/${kind}`;
+export function reportFingerprint(area: string, component: string, kind: string): string {
+  return `${area}: ${component.trim().toLowerCase().replaceAll(/\s+/gu, " ")}/${kind}`;
 }
 
 export function groupId(owner: string, fingerprint: string): string {

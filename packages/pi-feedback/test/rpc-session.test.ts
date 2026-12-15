@@ -13,7 +13,7 @@ const snapshotLine = Schema.decodeUnknownSync(
 );
 
 function reportCall(summary: string) {
-  return { name: FEEDBACK_TOOL, arguments: { ...reportParams, summary } };
+  return { name: FEEDBACK_TOOL, arguments: { ...reportParams, area: "pi-feedback", summary } };
 }
 
 async function identity(client: RpcClient) {

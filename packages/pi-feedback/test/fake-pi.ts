@@ -113,6 +113,8 @@ export function fakePi(
   let pending = new Set<string>();
   let restored = new Set<string>();
   let appendError: Error | undefined;
+  let registrations = 0;
+  const pendingNamespaces: Array<string> = [];
 
   const isRegistered = (name: string): boolean =>
     builtins.includes(name) || (extensionTools.has(name) && !excluded.includes(name));
@@ -146,7 +148,12 @@ export function fakePi(
     }
   };
 
-  const registered = [
+  const registered: Array<{
+    name: string;
+    sourceInfo: { path: string; source: string };
+    namespace?: { name: string };
+    annotations?: { readOnlyHint: boolean };
+  }> = [
     { name: "read", sourceInfo: { path: "builtin:read", source: "builtin" } },
     { name: "bash", sourceInfo: { path: "builtin:bash", source: "builtin" } },
     {
@@ -158,12 +165,21 @@ export function fakePi(
   ];
 
   const slashCommands = [
-    { name: "skills", sourceInfo: { path: `${packagesDir}/pi-skills/index.ts` } },
-    { name: "skill:tidy", sourceInfo: { path: `${agentDir}/skills/tidy/SKILL.md` } },
+    {
+      name: "skills",
+      source: "extension",
+      sourceInfo: { path: `${packagesDir}/pi-skills/index.ts` },
+    },
+    {
+      name: "skill:tidy",
+      source: "skill",
+      sourceInfo: { path: `${agentDir}/skills/tidy/SKILL.md` },
+    },
   ];
 
   const pi: FeedbackRegistration = {
     registerTool: (tool) => {
+      registrations += 1;
       const index = tools.findIndex((known) => known.name === tool.name);
       tools.splice(index === -1 ? tools.length : index, 1, tool);
       register(tool.name, tool.exposure ?? "direct", true);
@@ -215,6 +231,7 @@ export function fakePi(
       ),
     ],
     getCommands: () => slashCommands,
+    getPendingNamespaces: () => pendingNamespaces.map((name) => ({ namespace: { name } })),
     getActiveTools: () => [...active],
     setActiveTools: (names) => {
       const previous = active;
@@ -273,6 +290,18 @@ export function fakePi(
     },
     registerTestTool: (name: string, exposure: NonNullable<FeedbackTool["exposure"]>) => {
       register(name, exposure, true);
+    },
+    registrations: () => registrations,
+    connectMcp: (server: string, connecting: boolean) => {
+      if (connecting) {
+        pendingNamespaces.push(`mcp__${server}`);
+      } else {
+        registered.push({
+          name: `mcp__${server}__search`,
+          sourceInfo: { path: "builtin:mcp", source: "builtin" },
+          namespace: { name: `mcp__${server}` },
+        });
+      }
     },
     registerLate: (name: string) => {
       register(name, "direct", false);

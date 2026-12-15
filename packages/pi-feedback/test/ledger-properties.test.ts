@@ -327,6 +327,7 @@ describe("feedback ledger properties", () => {
           });
           const result = await pi.call({
             kind: "workaround",
+            area: "pi-claude",
             component: "pi-claude",
             summary,
             expected: "Success",

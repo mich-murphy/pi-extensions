@@ -19,6 +19,7 @@ const READ = { path: `${SCRATCH}/z5.png` };
 
 const report: FeedbackParams = {
   kind: "tool_error",
+  area: "pi-claude",
   component: "pi-claude",
   summary: "Scratch path missing",
   expected: "The file",

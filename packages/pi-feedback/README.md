@@ -19,16 +19,28 @@ While recording is on, the tool is visible only if Pi's tool list includes it. `
 
 ## What it records
 
-- **Reports**: the model calls `harness_feedback` when something gets in its way, even after a workaround. The tool ignores repeat reports in a session. The repeat check still applies after restarting Pi with the same session file. The tool writes the ledger row before adding the `Harness feedback filed` session note (hidden from the model), and the report still counts if the note fails.
+- **Reports**: the model calls `harness_feedback` when something gets in its way, even after a workaround. Each report names an `area`, chosen from a closed list (see [Areas](#areas)), and a free-text `component` for the specific tool, command, file or setting. The tool ignores repeat reports in a session. The repeat check still applies after restarting Pi with the same session file. The tool writes the ledger row before adding the `Harness feedback filed` session note (hidden from the model), and the report still counts if the note fails.
 - **Signals**: every failed tool call, with its error text and Pi's tool call ID.
 - **Call counts**: how many times each tool was called and how many of those calls failed, as a `calls` row per session. The extension adds up counts in memory and writes them at the end of each agent run (`agent_end`) and at `session_shutdown`, only when something was called, so a crash loses at most the current run's counts. A failed write keeps the counts for the next attempt. Calls inside a codemode script count under their own tool, and a script failure that repeats a nested error doesn't count as a failure, the same rule as for signals. `harness_feedback` calls don't count. Nothing is counted while recording is off.
 
 **Linking reports to failures.** When the model calls `harness_feedback`, the extension, not the model, adds the IDs of failed calls from the same agent run to the report as `toolCallIds`. A run starts at Pi's `before_agent_start` event, which fires once per submitted prompt. Pi also fires `agent_start` when it continues a run internally, so that event would split one run. Only signals that were written count, and a failure links only if:
 
-- its tool name equals the report's component, lowercased and trimmed, such as `read`, or
+- the failing tool's area equals the report's area, and, for area `pi`, its tool name also equals the report's component, lowercased and trimmed, such as `read`, or
 - its owner equals the report's owner and that owner isn't `unattributed`, such as a `pi-claude` tool failure under a report about `pi-claude`.
 
-A report about `AGENTS.md` therefore doesn't link to an unrelated `bash` failure.
+A report in area `instructions` about `AGENTS.md` therefore doesn't link to an unrelated `bash` failure, and a report about `pi`'s `read` doesn't link to a `bash` failure.
+
+## Areas
+
+The `area` parameter is an enum, so Pi rejects any other value and its error lists the allowed ones. The extension builds the list from Pi's registry, using each tool's and extension command's `sourceInfo`, not from a list of known packages:
+
+- `pi`: Pi's built-in tools, commands and CLI, including codemode and other `builtin:` extensions.
+- `instructions`: `AGENTS.md`, skills, prompt templates and context files.
+- `environment`: the shell, `TMPDIR` and checkout setup.
+- One value per extension package that registered a tool or command: an extension in this repository by its directory, such as `pi-claude`, and any other by the `name` in the nearest `package.json` above its entry file, such as `@gotgenes/pi-subagents`. An extension without one is `extension:<file or directory name>`.
+- `mcp:<server>` for each MCP server, such as `mcp:exa`, from its tools' `mcp__<server>` namespace, including servers still connecting.
+
+The first three always come first, and the rest are sorted. Pi runs every extension's factory before `session_start`, and `getAllTools()` throws while extensions load, so the tool starts with the three fixed values and the extension rebuilds the list at `session_start` and at each `before_agent_start`. It registers the tool again only when the list changed, such as when an MCP server connects, because a changed tool declaration costs a prompt-cache miss. The ledger stores `area` as plain text, and reports written before it existed have none, so ledgers from other machines and older versions still read.
 
 Each record has the session ID, the model, and Pi's version. A failed call inside a codemode script is recorded once. The script's own failure is recorded too, unless it repeats that error.
 
@@ -38,8 +50,8 @@ Code assigns each record to one owner:
 
 1. The extension in this repository that registered the failing tool.
 2. `pi-claude`, for `pi_claude_sdk_validation_error`, a `pi-claude` bash output quarantine notice or report, or a path, access, or option error that names a Claude scratch or project directory on the same line.
-3. For a report, an extension in this repository that the report names or that registered the named tool or slash command. A command counts only if the component starts with `/`.
-4. Otherwise `unattributed`, including Pi's built-in tools.
+3. For a report, the report's area when it is an extension in this repository. Otherwise the `pi-claude` evidence above, found in the report's `actual` text.
+4. Otherwise `unattributed`, including Pi's built-in tools, MCP servers, outside packages, `instructions` and `environment`.
 
 The queue shows a group as `pi-core` only if every record is a built-in tool failure that names existing Pi paths. The records must also come from at least two sessions, and none can be `parallel-batch` or an outside-service failure.
 
@@ -82,7 +94,7 @@ node --experimental-strip-types packages/pi-feedback/cli.ts reports
 
 Pass several ledgers, such as copies from other machines, to read them together without duplicates.
 
-Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's component and kind. A group is ready when it's open or reopened, its owner isn't `pi-core` or `unattributed`, and it has counted records from at least two sessions. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
+Records with the same owner and fingerprint form a group. The fingerprint is the tool and its error text without paths, URLs, IDs, and numbers, or a report's area, component (lowercased, with whitespace collapsed) and kind, such as `pi: read/tool_error`. Reports written before areas existed keep their component-and-kind fingerprint, so they don't join the new groups. A group is ready when it's open or reopened, its owner isn't `pi-core` or `unattributed`, and it has counted records from at least two sessions. Ready groups rank by sessions × records, doubled if a report says the problem blocked work. A new record reopens a resolved group.
 
 A report whose `toolCallIds` match signals of the same session joins those signals' groups instead of its own. It counts toward `blocked` and is listed in `linkedReports`, but it isn't another record: the signal is the occurrence. A report that links to nothing keeps its own group.
 
