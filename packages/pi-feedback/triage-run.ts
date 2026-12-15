@@ -12,8 +12,9 @@ import { digest, gatherEvidence, promptVersion, renderPrompt } from "./triage-ev
 import type { EvidenceBundle } from "./triage-evidence.ts";
 import { git, run } from "./triage-exec.ts";
 import {
-  latestOpus,
-  OPUS_PROVIDER,
+  DEFAULT_PROVIDER,
+  DEFAULT_SEARCH,
+  latestSol,
   parseModelList,
   providerExtensions,
   splitModel,
@@ -23,7 +24,7 @@ import { selectCandidate } from "./triage-select.ts";
 import type { Candidate } from "./triage-select.ts";
 import { EMPTY_STREAM, foldEvent, gaveUp } from "./triage-stream.ts";
 import type { StreamState } from "./triage-stream.ts";
-import { decodeVerdict, TRIAGE_ENV, TRIAGE_TOOL } from "./triage-verdict.ts";
+import { decodeVerdict, TRIAGE_ENV, TRIAGE_OWNER_ENV, TRIAGE_TOOL } from "./triage-verdict.ts";
 
 const TEMPLATE = fileURLToPath(new URL("prompts/triage.md", import.meta.url));
 const OWN_EXTENSION = fileURLToPath(new URL("index.ts", import.meta.url));
@@ -128,13 +129,16 @@ async function chooseModel(
   }
 
   const extensions = Result.getOrElse(
-    providerExtensions(OPUS_PROVIDER, sources, new Set()),
+    providerExtensions(DEFAULT_PROVIDER, sources, new Set([DEFAULT_PROVIDER])),
     () => [],
   );
-  const model = latestOpus(parseModelList(await listModels(options, extensions, ["opus"])));
+  const listed = await listModels(options, extensions, [DEFAULT_SEARCH]);
+  const model = latestSol(parseModelList(listed));
 
   if (model === undefined) {
-    throw new TypeError(`Pi lists no ${OPUS_PROVIDER} Opus model. Pass --model provider/id.`);
+    throw new TypeError(
+      `Pi lists no ${DEFAULT_PROVIDER} gpt-<version>-sol model. Log in to ${DEFAULT_PROVIDER}, or pass --model provider/id.`,
+    );
   }
 
   return model;
@@ -240,7 +244,11 @@ async function runModel(
   };
   const ran = await run(process.execPath, [options.piCli, ...piArgs(prepared, workspace, prompt)], {
     cwd: workspace.worktree,
-    env: { ...options.env, [TRIAGE_ENV]: "1" },
+    env: {
+      ...options.env,
+      [TRIAGE_ENV]: "1",
+      [TRIAGE_OWNER_ENV]: prepared.candidate.group.owner,
+    },
     timeout: RUN_TIMEOUT,
     signal: controller.signal,
     onStdout: (chunk) => {
@@ -335,6 +343,10 @@ async function openPullRequest(
   return created.stdout.trim().split("\n").at(-1) ?? "";
 }
 
+function upstreamIssue(verdict: Extract<TriageVerdict, { decision: "upstream" }>): string {
+  return `# ${verdict.title}\n\nPackage: ${verdict.package}\n\n${verdict.body}\n`;
+}
+
 async function applyVerdict(
   options: TriageOptions,
   prepared: Prepared,
@@ -343,6 +355,10 @@ async function applyVerdict(
 ): Promise<Applied> {
   if (verdict === undefined) {
     return { outcome: "invalid-verdict" };
+  }
+
+  if (verdict.decision === "upstream") {
+    await writeFile(join(workspace.trace, "upstream.md"), upstreamIssue(verdict), { mode: 0o600 });
   }
 
   if (verdict.decision !== "fix") {

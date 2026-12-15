@@ -2,6 +2,7 @@ import { groupId } from "./fingerprint.ts";
 import type { LedgerEvent, RecordEvent, Report, UserReport } from "./ledger.ts";
 import { linkedGroups, linkIndex } from "./links.ts";
 import { PI_CORE, UNATTRIBUTED } from "./owner.ts";
+import { ownPackages } from "./packages.ts";
 import { callIndex, rateOf } from "./rates.ts";
 import type { Rate } from "./rates.ts";
 import { isExcluded, isPiCore } from "./verdict.ts";
@@ -17,6 +18,8 @@ export type Resolution = { readonly commit: string; readonly layer: string; read
 export type Group = {
   readonly id: string;
   readonly owner: string;
+  readonly fixedIn: "repo" | "upstream" | null;
+  readonly ownerDir: string | null;
   readonly fingerprint: string;
   readonly fingerprints: ReadonlyArray<string>;
   readonly status: GroupStatus;
@@ -228,6 +231,22 @@ function rates(builder: Builder, calls: Indexes["calls"]) {
   };
 }
 
+function fixedIn(owner: string): Group["fixedIn"] {
+  if (NOT_FIXED_HERE.has(owner)) {
+    return null;
+  }
+
+  return ownPackages().has(owner) ? "repo" : "upstream";
+}
+
+function ownerDirOf(live: ReadonlyArray<RecordEvent>): string | null {
+  const dirs = live.flatMap((event) =>
+    event.type === "user" || event.ownerDir === undefined ? [] : [event.ownerDir],
+  );
+
+  return dirs.at(-1) ?? null;
+}
+
 function finish(builder: Builder, calls: Indexes["calls"]): Group {
   const { status } = builder;
   const live = builder.live.filter((event) => !isExcluded(event));
@@ -246,6 +265,8 @@ function finish(builder: Builder, calls: Indexes["calls"]): Group {
   return {
     id: builder.id,
     owner: builder.owner,
+    fixedIn: fixedIn(builder.owner),
+    ownerDir: ownerDirOf(builder.live),
     fingerprint: builder.fingerprint.toWellFormed(),
     fingerprints,
     status,

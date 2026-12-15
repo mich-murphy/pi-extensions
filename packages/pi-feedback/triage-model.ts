@@ -4,9 +4,11 @@ export type ListedModel = { readonly provider: string; readonly id: string };
 
 export type ExtensionSource = { readonly path: string; readonly text: string };
 
-export const OPUS_PROVIDER = "claude";
+export const DEFAULT_PROVIDER = "openai";
 
-const DATE_SUFFIX = /-\d{8}$/u;
+export const DEFAULT_SEARCH = "sol";
+
+const SOL_MODEL = /^gpt-(?<version>\d+(?:\.\d+)*)-sol$/u;
 
 export function parseModelList(text: string): ReadonlyArray<ListedModel> {
   return text.split("\n").flatMap((line) => {
@@ -18,36 +20,29 @@ export function parseModelList(text: string): ReadonlyArray<ListedModel> {
   });
 }
 
-function versionOf(id: string): ReadonlyArray<number> {
-  return (id.replace(DATE_SUFFIX, "").match(/\d+/gu) ?? []).map(Number);
+function versionOf(id: string): ReadonlyArray<number> | undefined {
+  return SOL_MODEL.exec(id)?.groups?.version?.split(".").map(Number);
 }
 
 function compareVersions(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
-  for (const [index, part] of a.entries()) {
-    const other = b[index];
+  const length = Math.max(a.length, b.length);
+  const index = Array.from({ length }, (_, at) => at).find((at) => (a[at] ?? 0) !== (b[at] ?? 0));
 
-    if (other === undefined) {
-      return 1;
-    }
-
-    if (part !== other) {
-      return part - other;
-    }
-  }
-
-  return a.length - b.length;
+  return index === undefined ? 0 : (a[index] ?? 0) - (b[index] ?? 0);
 }
 
-export function latestOpus(models: ReadonlyArray<ListedModel>): string | undefined {
+export function latestSol(models: ReadonlyArray<ListedModel>): string | undefined {
   const [best] = models
-    .filter((model) => model.provider === OPUS_PROVIDER && model.id.includes("opus"))
+    .flatMap((model) => {
+      const version = model.provider === DEFAULT_PROVIDER ? versionOf(model.id) : undefined;
+
+      return version === undefined ? [] : [{ id: model.id, version }];
+    })
     .toSorted(
-      (a, b) =>
-        compareVersions(versionOf(b.id), versionOf(a.id)) ||
-        Number(a.id > b.id) - Number(a.id < b.id),
+      (a, b) => compareVersions(b.version, a.version) || Number(a.id > b.id) - Number(a.id < b.id),
     );
 
-  return best === undefined ? undefined : `${best.provider}/${best.id}`;
+  return best === undefined ? undefined : `${DEFAULT_PROVIDER}/${best.id}`;
 }
 
 export function splitModel(model: string): ListedModel | undefined {

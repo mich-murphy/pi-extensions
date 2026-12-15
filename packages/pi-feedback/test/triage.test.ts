@@ -12,7 +12,8 @@ import type { LedgerEvent, Triage } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { promptVersion, renderPrompt } from "../triage-evidence.ts";
 import type { EvidenceBundle } from "../triage-evidence.ts";
-import { latestOpus, parseModelList, providerExtensions, splitModel } from "../triage-model.ts";
+import { latestSol, parseModelList, providerExtensions, splitModel } from "../triage-model.ts";
+import type { ListedModel } from "../triage-model.ts";
 import { selectCandidate } from "../triage-select.ts";
 import { EMPTY_STREAM, foldEvent, gaveUp } from "../triage-stream.ts";
 import { decodeVerdict } from "../triage-verdict.ts";
@@ -104,6 +105,34 @@ function assertSelectable(events: ReadonlyArray<LedgerEvent>): void {
   assert.ok(verdictAt === undefined || recordedSince(events, picked.group.id, verdictAt));
 }
 
+const SOL = /^gpt-(?<version>\d+(?:\.\d+)*)-sol$/u;
+
+function solVersion(id: string): ReadonlyArray<number> {
+  return (SOL.exec(id)?.groups?.version ?? "").split(".").map(Number);
+}
+
+function atLeast(a: ReadonlyArray<number>, b: ReadonlyArray<number>): boolean {
+  const at = Array.from({ length: Math.max(a.length, b.length) }, (_, index) => index).find(
+    (index) => (a[index] ?? 0) !== (b[index] ?? 0),
+  );
+
+  return at === undefined || (a[at] ?? 0) > (b[at] ?? 0);
+}
+
+function assertLatestSol(models: ReadonlyArray<ListedModel>, chosen: string | undefined): void {
+  const matching = models.filter((model) => model.provider === "openai" && SOL.test(model.id));
+
+  if (matching.length === 0) {
+    assert.equal(chosen, undefined);
+
+    return;
+  }
+
+  const id = splitModel(chosen ?? "")?.id ?? "";
+  assert.ok(matching.some((model) => `openai/${model.id}` === chosen));
+  assert.ok(matching.every((model) => atLeast(solVersion(id), solVersion(model.id))));
+}
+
 describe("selectCandidate", () => {
   test("picks the top ready group and skips groups that aren't ready", () => {
     const other = signal({ n: 3, session: "a", owner: "unattributed", fingerprint: "x" });
@@ -169,21 +198,51 @@ describe("decodeVerdict", () => {
 });
 
 describe("model choice", () => {
-  test("picks the highest-versioned claude Opus from Pi's model list", () => {
+  test("picks the highest-versioned openai gpt-<version>-sol from Pi's model list", () => {
     const listed = parseModelList(
       [
-        "provider  model                     context  max-out  thinking  images",
-        "claude    claude-5.5-opus           1M       128K     yes       yes",
-        "claude    claude-5.10-opus          1M       128K     yes       yes",
-        "claude    claude-opus-4-1-20250805  200K     32K      yes       yes",
-        "claude    claude-5.5-sonnet         1M       128K     yes       yes",
-        "anthropic claude-9-opus             1M       128K     yes       yes",
+        "provider  model                   context  max-out  thinking  images",
+        "openai    gpt-5.6-sol             272K     128K     yes       yes",
+        "openai    gpt-6-sol               272K     128K     yes       yes",
+        "openai    gpt-6.1-sol             272K     128K     yes       yes",
+        "openai    gpt-6.1-sol-healthcare  1.1M     128K     yes       yes",
+        "openai    gpt-6.2-sol             272K     128K     yes       yes",
+        "openai    gpt-6.2-sol-healthcare  1.1M     128K     yes       yes",
         "",
       ].join("\n"),
     );
-    expect(latestOpus(listed)).toBe("claude/claude-5.10-opus");
-    expect(latestOpus(listed.slice(0, 1))).toBe("claude/claude-5.5-opus");
-    expect(latestOpus([{ provider: "openai", id: "gpt-5" }])).toBeUndefined();
+    expect(latestSol(listed)).toBe("openai/gpt-6.2-sol");
+    expect(latestSol(listed.slice(0, 2))).toBe("openai/gpt-6-sol");
+    expect(latestSol([{ provider: "openai", id: "gpt-6.10-sol" }, ...listed])).toBe(
+      "openai/gpt-6.10-sol",
+    );
+    expect(latestSol([{ provider: "openai", id: "gpt-9-sol-healthcare" }])).toBeUndefined();
+    expect(latestSol([{ provider: "azure", id: "gpt-9-sol" }])).toBeUndefined();
+    expect(latestSol([{ provider: "claude", id: "claude-5.5-opus" }])).toBeUndefined();
+  });
+
+  test("the chosen model always matches gpt-<version>-sol and has the highest version", () => {
+    const ids = [
+      "gpt-6-sol",
+      "gpt-6.0-sol",
+      "gpt-6.2-sol",
+      "gpt-6.10-sol",
+      "gpt-7-sol",
+      "gpt-6.2-sol-healthcare",
+      "gpt-sol",
+      "gpt-6.2-solar",
+      "xgpt-8-sol",
+    ];
+    const providers = ["openai", "azure"];
+
+    assertHegel(propertySettings(), (tc) => {
+      const count = tc.draw(integers({ minValue: 0, maxValue: 8 }), "count");
+      const models = Array.from({ length: count }, (_, n) => ({
+        provider: tc.draw(sampledFrom(providers), `provider ${n}`),
+        id: tc.draw(sampledFrom(ids), `id ${n}`),
+      }));
+      assertLatestSol(models, latestSol(models));
+    });
   });
 
   test("splits provider/id and rejects other shapes", () => {

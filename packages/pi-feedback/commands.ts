@@ -29,6 +29,7 @@ const HEADER = [
   "RECORDS",
   "STATUS",
   "OWNER",
+  "FIXED IN",
   "GROUP",
   "EXAMPLE",
 ];
@@ -66,6 +67,7 @@ function row(group: Group): Array<string> {
     String(group.records),
     group.status,
     group.piCore ? "pi-core" : group.owner,
+    group.fixedIn ?? "-",
     group.id,
     group.example,
   ];

@@ -332,6 +332,9 @@ export function fakePi(
         });
       }
     },
+    registerExtensionTool: (name: string, path: string) => {
+      registered.push({ name, sourceInfo: { path, source: "local" } });
+    },
     registerLate: (name: string) => {
       register(name, "direct", false);
     },

@@ -294,11 +294,17 @@ function linkedCalls(
 }
 
 function recordProvenance(
-  draft: Types.Mutable<Pick<Report | Signal, "evidence" | "pathExisted" | "piVersion" | "model">>,
+  draft: Types.Mutable<
+    Pick<Report | Signal, "ownerDir" | "evidence" | "pathExisted" | "piVersion" | "model">
+  >,
   ctx: FeedbackContext,
   piVersion: string,
   attribution: Attribution,
 ): void {
+  if (attribution.ownerDir !== undefined) {
+    draft.ownerDir = attribution.ownerDir;
+  }
+
   if (attribution.evidence !== undefined) {
     draft.evidence = attribution.evidence;
   }
@@ -489,8 +495,8 @@ export function registerFeedback(
 ): void {
   const { ledger, piVersion, clock } = dependencies;
 
-  const owners = createAttribution(pi, dependencies);
   const areas = createAreas(pi, dependencies);
+  const owners = createAttribution(pi, dependencies, areas);
   let areaList: ReadonlyArray<string> = FIXED_AREAS;
   const readOnly = (name: string): boolean => isReadOnlyTool(owners.toolNamed(name));
   let batch: ReadonlyArray<BatchCall> = [];
@@ -532,7 +538,7 @@ export function registerFeedback(
       }
 
       ctx.ui.notify(
-        `Triaging the top ready group with ${modelName(ctx) ?? "the latest Opus"}.`,
+        `Triaging the top ready group with ${modelName(ctx) ?? "the latest openai gpt-*-sol model"}.`,
         "info",
       );
       const ran = await triage(modelName(ctx));

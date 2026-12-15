@@ -1,4 +1,5 @@
 import { isAbsolute, join, relative, sep } from "node:path";
+import { isOwnerName } from "./ledger.ts";
 
 export const UNATTRIBUTED = "unattributed";
 export const PI_CORE = "pi-core";
@@ -15,6 +16,8 @@ const CLAUDE_QUARANTINE =
 
 const PATH_END = /[\s'"`(),;]/u;
 const TRAILING_PUNCTUATION = /[.:]+$/u;
+
+export type InstalledPackage = { readonly name: string; readonly dir: string };
 
 export type ToolSource = {
   readonly name: string;
@@ -36,6 +39,7 @@ export type OwnerSettings = {
 
 export type Attribution = {
   readonly owner: string;
+  readonly ownerDir?: string;
   readonly evidence?: "pi-path";
   readonly pathExisted?: boolean;
 };
@@ -44,7 +48,22 @@ function escapeRegExp(text: string): string {
   return text.replaceAll(/[$()*+.?[\\\]^{|}]/gu, String.raw`\$&`);
 }
 
-export function createAttribution(sources: OwnerSources, settings: OwnerSettings) {
+const NOTHING_INSTALLED = {
+  toolPackage: (_tool: ToolSource): InstalledPackage | undefined => undefined,
+  packageNamed: (_name: string): InstalledPackage | undefined => undefined,
+};
+
+function installedOwner(found: InstalledPackage | undefined): Attribution | undefined {
+  return found === undefined || !isOwnerName(found.name)
+    ? undefined
+    : { owner: found.name, ownerDir: found.dir };
+}
+
+export function createAttribution(
+  sources: OwnerSources,
+  settings: OwnerSettings,
+  installed = NOTHING_INSTALLED,
+) {
   const own: ReadonlySet<string> = new Set(settings.ownPackages);
   const encodedHome = escapeRegExp(settings.home.replace(/^\//u, "").replaceAll("/", "-"));
   const sessionName = `--${encodedHome}(?:-[^\\s'"\`/]*)?--`;
@@ -105,11 +124,23 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
   const toolNamed = (name: string): ToolSource | undefined =>
     sources.getAllTools().find((tool) => tool.name === name);
 
-  const attribute = (tool: ToolSource | undefined, text: string): Attribution => {
-    const registeredBy = tool === undefined ? undefined : packageAt(tool.sourceInfo.path);
+  const toolOwner = (tool: ToolSource | undefined): Attribution | undefined => {
+    if (tool === undefined) {
+      return undefined;
+    }
 
-    if (registeredBy !== undefined) {
-      return { owner: registeredBy };
+    const registeredBy = packageAt(tool.sourceInfo.path);
+
+    return registeredBy === undefined
+      ? installedOwner(installed.toolPackage(tool))
+      : { owner: registeredBy };
+  };
+
+  const attribute = (tool: ToolSource | undefined, text: string): Attribution => {
+    const registered = toolOwner(tool);
+
+    if (registered !== undefined) {
+      return registered;
     }
 
     if (claudeEvidence(text)) {
@@ -129,6 +160,12 @@ export function createAttribution(sources: OwnerSources, settings: OwnerSettings
   const forReport = (area: string, actual: string, builtIn: boolean): Attribution => {
     if (own.has(area)) {
       return { owner: area };
+    }
+
+    const installedAs = installedOwner(installed.packageNamed(area));
+
+    if (installedAs !== undefined) {
+      return installedAs;
     }
 
     if (claudeEvidence(actual)) {
