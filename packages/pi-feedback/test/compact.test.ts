@@ -161,6 +161,28 @@ describe("ledger compaction", () => {
     expect(deriveGroups(events)).toStrictEqual(before);
   });
 
+  test("keeps triage rows, so verdicts and their suppression survive compaction", async () => {
+    const group = groupId("pi-claude", "read: ENOENT");
+    const triage = {
+      type: "triage",
+      id: "00000000-0000-4000-8000-000000000003",
+      at: "2026-11-25T00:00:00.003Z",
+      group,
+      verdict: { decision: "not-ours", belongsTo: "pi-core", reason: "Pi's read tool" },
+      promptVersion: "0123456789abcdef",
+      ledgerDigest: "a".repeat(64),
+      model: "claude/claude-5.5-opus",
+      outcome: "recorded",
+      extensions: [],
+      trace: "/trace",
+    } as const;
+    const rows = [signal({ n: 1, session: "a" }), signal({ n: 2, session: "b" }), triage];
+    await write(rows);
+
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 3, removed: 0 });
+    await expect(readLedger(file)).resolves.toStrictEqual({ events: rows, skipped: 0 });
+  });
+
   test("compacts at most once a day unless forced", async () => {
     await write([signal({ n: 1, session: "a" })]);
 

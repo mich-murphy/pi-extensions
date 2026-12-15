@@ -161,6 +161,9 @@ export type FeedbackDependencies = {
   readonly piVersion: string;
   readonly clock?: Clock;
   readonly compact?: () => Promise<void>;
+  readonly triage?: (
+    model: string | undefined,
+  ) => Promise<{ readonly code: number; readonly text: string }>;
 };
 
 const decodeNote = Schema.decodeUnknownOption(
@@ -518,6 +521,22 @@ export function registerFeedback(
         () => undefined,
       );
       await next;
+    },
+    triage: async (ctx) => {
+      const { triage } = dependencies;
+
+      if (triage === undefined) {
+        ctx.ui.notify("Triage isn't available in this Pi.", "warning");
+
+        return;
+      }
+
+      ctx.ui.notify(
+        `Triaging the top ready group with ${modelName(ctx) ?? "the latest Opus"}.`,
+        "info",
+      );
+      const ran = await triage(modelName(ctx));
+      ctx.ui.notify(ran.text, ran.code === 0 ? "info" : "warning");
     },
     expose: (next) => {
       exposure = next;

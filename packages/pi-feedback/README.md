@@ -9,7 +9,8 @@ Lets agents report friction with Pi's tools, extensions, skills, and instruction
 | `/feedback` | Toggles recording for this session. |
 | `/feedback on` | Turns recording on and asks Pi to show the `harness_feedback` tool. |
 | `/feedback off` | Turns recording off and hides the tool from the model. |
-| `/feedback <reason>` | Records your own report, such as `/feedback the read kept failing`. Any text other than `on` or `off` counts as a reason. |
+| `/feedback triage` | Triages the top ready group with the current model, as described in [Triage with a model](#triage-with-a-model). |
+| `/feedback <reason>` | Records your own report, such as `/feedback the read kept failing`. Any text other than `on`, `off` or `triage` counts as a reason. |
 
 Recording is on by default. The session file stores the setting, so it survives reopening, `/reload`, compaction, and `/tree`. A new session, fork, or clone starts with recording on. If Pi exits before the first message, the setting is lost. If saving fails, the command warns and applies the setting until Pi reopens the session.
 
@@ -90,6 +91,9 @@ node --experimental-strip-types packages/pi-feedback/cli.ts reports
 | `queue [--all] [--json] [ledger.jsonl ...]` | Lists open groups, ready ones first. `--all` adds resolved groups. |
 | `resolve <group> <commit> <architecture\|types\|lint\|test\|docs>` | Marks a group fixed by a commit at that layer. |
 | `reopen <group> <reason>` | Reopens a resolved group. |
+| `triage [--group <group>] [--dry-run] [--model <provider/id>]` | Asks a model to triage the top ready group, as described in [Triage with a model](#triage-with-a-model). |
+| `triage sync` | Resolves each group whose triage pull request has merged. |
+| `triage log [--json]` | Lists triage runs, newest first. |
 | `compact` | Compacts the ledger now instead of waiting for the next session start, as described in [Ledger](#ledger), and prints how many rows it kept, removed, and shortened. |
 
 Pass several ledgers, such as copies from other machines, to read them together without duplicates.
@@ -103,3 +107,23 @@ A user report (`type: "user"`) linked the same way joins those groups too, never
 `queue --json` adds failure rates to each group of failed tool calls. `tool` is the failing tool. `rate` covers the time since the last `resolve`, or all time for a group never resolved, and `rateBeforeResolve` covers the time between the previous `resolve` and the last one. Each has `calls` (calls of that tool in `calls` rows in that time), `records` (the group's counted records in that time, at most the failures those rows report for each session) and `rate` (`records / calls`). `rate` is `null` when there are no counts, as in ledgers written before call counting, not 0. Report groups have `tool`, `rate` and `rateBeforeResolve` set to `null`, and so does `rateBeforeResolve` for a group never resolved. The table doesn't show rates.
 
 `SESSIONS` counts distinct sessions. `PARENT/SELF` counts distinct parent IDs, or the session's own ID if it has no parent. `?` means no record has lineage, and `>=N` means some lack it.
+
+## Triage with a model
+
+`pi-feedback triage` hands one ready group to a model and turns its verdict into a pull request or a ledger row. Code does every step it can; the model only investigates, edits files, and ends with one `triage_verdict` call.
+
+1. Code picks the top ready group, or `--group`. It skips a group with an active verdict: `not-ours`, `duplicate`, `needs-human`, or an opened pull request. A record from a session that started after that verdict makes the group eligible again. The queue still lists the group.
+2. It adds a git worktree of `origin/main` in a temporary directory, on a new `feedback-triage/<group>-<run>` branch.
+3. It gathers evidence: up to five records from different sessions, linked reports, the failed calls' arguments and results from your Pi session files, redacted and cut like ledger text, the owner package's recent commits, earlier verdicts and resolutions, and the SHA-256 of the ledger it read. It renders [`prompts/triage.md`](prompts/triage.md) with the evidence inside a `data` element marked untrusted.
+4. It runs the checkout's own Pi in JSON mode, in the worktree, with your agent directory so your provider login works. Pi loads only this package's `triage_verdict` tool and the repository extension that registers the model's provider, such as `pi-claude` for `claude/...`, with no other extensions, skills, prompt templates, themes, MCP servers or context files. It fails before starting if no extension registers the provider and Pi has no models for it. `PI_FEEDBACK_TRIAGE_EXTENSIONS` adds extension files, separated by `:`.
+5. `triage_verdict` checks the verdict against a schema and returns any error to the model. After three invalid calls the run ends.
+6. For `fix`, code stages the changes, runs `npm run check` in the worktree, commits, pushes the branch and runs `gh pr create`. A failing check stops before the commit. `--dry-run` stops before the push.
+7. It appends a `triage` row to the ledger and removes the worktree.
+
+The model is `--model`, or for `/feedback triage` the session's current model. Without either, it is the highest-versioned `claude` model whose ID contains `opus` in `pi --list-models opus`.
+
+The `triage` row records the group, verdict, `outcome` (`pr-opened`, `gates-failed`, `recorded`, `invalid-verdict` or `dry-run`), pull request, model, token usage, the prompt version (the first 16 hex digits of the template's SHA-256), the ledger digest, the extensions loaded, and the trace directory. Compaction keeps triage rows. The trace, at `harness-feedback/triage/<run>/` in your agent directory, keeps the prompt, the run setup, Pi's session and event stream, the patch and the check log.
+
+`triage sync` asks `gh` about each opened pull request and appends a `resolve` naming the merge commit and the verdict's layer once it has merged. Nothing else writes `resolve` for a triage.
+
+Context files stay off so a run depends only on the prompt version and the evidence. The prompt tells the model to read `CONTRIBUTING.md` and the owner package's README, and `npm run check` enforces the repository's rules whatever the model read.

@@ -3,6 +3,7 @@ import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
 import { deriveGroups, listReports } from "./queue.ts";
 import type { Group } from "./queue.ts";
+import { TRIAGE_USAGE, triageCommand } from "./triage-cli.ts";
 
 export type CliIo = {
   readonly out: (text: string) => void;
@@ -18,7 +19,7 @@ const USAGE = `Usage:
   pi-feedback resolve <group> <commit> <${LAYERS.join("|")}>
   pi-feedback reopen <group> <reason>
   pi-feedback compact
-`;
+${TRIAGE_USAGE}`;
 
 const HEADER = [
   "READY",
@@ -232,6 +233,7 @@ const COMMANDS = new Map(
     resolve,
     reopen,
     compact,
+    triage: triageCommand,
   }),
 );
 

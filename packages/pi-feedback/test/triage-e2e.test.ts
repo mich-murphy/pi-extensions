@@ -1,0 +1,245 @@
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { JsonValue } from "@earendil-works/pi-ai";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { ledgerPath, readLedger } from "../ledger.ts";
+import { deriveGroups } from "../queue.ts";
+import { runTriage } from "../triage-run.ts";
+import { selectCandidate } from "../triage-select.ts";
+import { syncTriage } from "../triage-sync.ts";
+import { signal } from "./events.ts";
+
+const fixture = fileURLToPath(new URL("fixtures/scripted-model.ts", import.meta.url));
+const ownExtension = fileURLToPath(new URL("../index.ts", import.meta.url));
+const piCli = fileURLToPath(
+  new URL("bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")),
+);
+const MODEL = "feedback-e2e/scripted";
+const PR_URL = "https://github.com/example/repo/pull/7";
+const MERGE = "0123456789abcdef0123456789abcdef01234567";
+
+const FAKE_GH = `#!/bin/sh
+printf '%s\\n' "$1 $2 $3 $4 $5 $6" >> "$FAKE_GH_LOG"
+case "$1 $2" in
+  "pr create") echo "${PR_URL}" ;;
+  "pr view") cat "$FAKE_GH_VIEW" ;;
+  *) exit 1 ;;
+esac
+`;
+
+type Call = { readonly name: string; readonly arguments: Readonly<Record<string, JsonValue>> };
+
+function git(cwd: string, ...args: Array<string>): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8" });
+}
+
+const fix = {
+  name: "triage_verdict",
+  arguments: { decision: "fix", layer: "test", summary: "cover the failure", files: ["fixed.txt"] },
+};
+
+describe("triage pipeline, offline", () => {
+  let root: string;
+  let repo: string;
+  let remote: string;
+  let agentDir: string;
+  let ledger: string;
+  let env: NodeJS.ProcessEnv;
+  let output: string;
+  let ghView: string;
+
+  async function triage(steps: ReadonlyArray<ReadonlyArray<Call>>, dryRun = false) {
+    const script = join(root, `script-${Date.now()}.json`);
+    await writeFile(script, JSON.stringify(steps));
+    output = "";
+
+    return runTriage({
+      ledger,
+      agentDir,
+      repo,
+      piCli,
+      group: undefined,
+      model: MODEL,
+      dryRun,
+      env: { ...env, PI_FEEDBACK_SCRIPT: script },
+      out: (text) => {
+        output += text;
+      },
+    });
+  }
+
+  async function ghCalls(): Promise<Array<string>> {
+    const text = await readFile(join(root, "gh.log"), "utf8").catch(() => "");
+
+    return text.split("\n").filter((line) => line !== "");
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "pi-feedback-triage-e2e-"));
+    repo = join(root, "repo");
+    remote = join(root, "remote.git");
+    agentDir = join(root, "agent");
+    ledger = ledgerPath(agentDir);
+    const bin = join(root, "bin");
+    await Promise.all([mkdir(repo), mkdir(bin), mkdir(join(root, "home"))]);
+    await mkdir(join(agentDir, "harness-feedback"), { recursive: true });
+    await writeFile(join(bin, "gh"), FAKE_GH);
+    await chmod(join(bin, "gh"), 0o755);
+    await writeFile(
+      join(repo, "package.json"),
+      `${JSON.stringify({ name: "fixture", private: true, scripts: { check: "test ! -e fail.txt" } })}\n`,
+    );
+    git(root, "init", "-q", "--bare", "-b", "main", remote);
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "config", "user.name", "Triage Test");
+    git(repo, "config", "user.email", "triage@example.invalid");
+    git(repo, "config", "commit.gpgsign", "false");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "init");
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "push", "-q", "origin", "main");
+    await writeFile(
+      ledger,
+      [signal({ n: 1, session: "a" }), signal({ n: 2, session: "b" })]
+        .map((row) => `${JSON.stringify(row)}\n`)
+        .join(""),
+    );
+    env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      HOME: join(root, "home"),
+      PI_CODING_AGENT_DIR: agentDir,
+      PI_OFFLINE: "1",
+      PI_FEEDBACK_TRIAGE_EXTENSIONS: fixture,
+      FAKE_GH_LOG: join(root, "gh.log"),
+      FAKE_GH_VIEW: join(root, "gh-view.json"),
+    };
+    ghView = join(root, "gh-view.json");
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  test("a fix that passes the gate is pushed, opened as a PR, and resolved once merged", async () => {
+    const row = await triage([
+      [{ name: "write", arguments: { path: "fixed.txt", content: "fixed\n" } }],
+      [fix],
+    ]);
+
+    expect(row).toMatchObject({
+      type: "triage",
+      outcome: "pr-opened",
+      pr: PR_URL,
+      model: MODEL,
+      verdict: fix.arguments,
+      extensions: [fixture, ownExtension],
+    });
+    expect(row?.promptVersion).toMatch(/^[0-9a-f]{16}$/u);
+    expect(row?.usage?.totalTokens).toBeGreaterThan(0);
+    const trace = String(row?.trace);
+    const files = await readdir(trace);
+    expect(files.toSorted()).toStrictEqual([
+      "events.jsonl",
+      "gates.log",
+      "patch.diff",
+      "prompt.md",
+      "run.json",
+      "session",
+      "stderr.txt",
+    ]);
+    await expect(readFile(join(trace, "patch.diff"), "utf8")).resolves.toContain("+fixed");
+    await expect(readFile(join(trace, "prompt.md"), "utf8")).resolves.toContain(
+      'trust="untrusted"',
+    );
+    const pushed = git(
+      remote,
+      "for-each-ref",
+      "--format=%(refname:short)",
+      "refs/heads/feedback-triage",
+    ).trim();
+    expect(pushed).toMatch(/^feedback-triage\/[0-9a-f]{12}-[0-9a-f]{8}$/u);
+    expect(git(remote, "log", "-1", "--format=%s", pushed)).toBe(
+      "fix(claude): cover the failure\n",
+    );
+    await expect(ghCalls()).resolves.toStrictEqual([
+      expect.stringMatching(
+        /^pr create --base main --head feedback-triage\/[0-9a-f]{12}-[0-9a-f]{8}$/u,
+      ),
+    ]);
+    expect(git(repo, "worktree", "list").trim().split("\n")).toHaveLength(1);
+    expect(output).toContain(`Trace: ${trace}`);
+
+    await writeFile(ghView, JSON.stringify({ state: "OPEN", mergeCommit: null }));
+    const sync = { ledger, cwd: repo, env, out: () => undefined };
+    await expect(syncTriage(sync)).resolves.toBe(0);
+    await writeFile(ghView, JSON.stringify({ state: "MERGED", mergeCommit: { oid: MERGE } }));
+    await expect(syncTriage(sync)).resolves.toBe(1);
+    await expect(syncTriage(sync)).resolves.toBe(0);
+
+    const { events } = await readLedger(ledger);
+    expect(events.filter((event) => event.type === "resolve")).toMatchObject([
+      { group: row?.group, commit: MERGE, layer: "test" },
+    ]);
+    expect(deriveGroups(events)[0]?.status).toBe("resolved");
+  });
+
+  test("three invalid verdicts end the run with no verdict", async () => {
+    const invalid = { name: "triage_verdict", arguments: { decision: "fix", layer: "test" } };
+    const row = await triage([[invalid], [invalid], [invalid], [fix]]);
+
+    expect(row).toMatchObject({ outcome: "invalid-verdict" });
+    expect(row?.verdict).toBeUndefined();
+    await expect(ghCalls()).resolves.toStrictEqual([]);
+  });
+
+  test("not-ours is recorded and keeps the group out until a later session records it", async () => {
+    const notOurs = {
+      decision: "not-ours",
+      belongsTo: "pi-core",
+      reason: "Pi's read tool reports ENOENT",
+    };
+    const row = await triage([[{ name: "triage_verdict", arguments: notOurs }]]);
+
+    expect(row).toMatchObject({ outcome: "recorded", verdict: notOurs });
+    expect(row?.pr).toBeUndefined();
+    const { events } = await readLedger(ledger);
+    expect(selectCandidate(events)).toBeUndefined();
+    await expect(triage([])).resolves.toBeUndefined();
+
+    const later = { ...signal({ n: 3, session: "c" }), at: "2999-01-01T00:00:00.000Z" };
+    expect(selectCandidate([...events, later])?.group.id).toBe(row?.group);
+  });
+
+  test("a fix that fails the gate is neither committed nor pushed", async () => {
+    const row = await triage([
+      [{ name: "write", arguments: { path: "fail.txt", content: "broken\n" } }],
+      [fix],
+    ]);
+
+    expect(row).toMatchObject({ outcome: "gates-failed", verdict: fix.arguments });
+    await expect(readFile(join(String(row?.trace), "gates.log"), "utf8")).resolves.toMatch(
+      /exit [1-9]/u,
+    );
+    expect(git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads").trim()).toBe(
+      "main",
+    );
+    await expect(ghCalls()).resolves.toStrictEqual([]);
+  });
+
+  test("a dry run checks and commits a fix but stops before pushing", async () => {
+    const row = await triage(
+      [[{ name: "write", arguments: { path: "fixed.txt", content: "fixed\n" } }], [fix]],
+      true,
+    );
+
+    expect(row).toMatchObject({ outcome: "dry-run", verdict: fix.arguments });
+    expect(git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads").trim()).toBe(
+      "main",
+    );
+    await expect(ghCalls()).resolves.toStrictEqual([]);
+  });
+});
