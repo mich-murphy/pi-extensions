@@ -3,7 +3,7 @@
     "nixSystem": "aarch64-darwin",
     "os": "darwin",
     "arch": "arm64",
-    "runner": "macos-15",
+    "runner": "macos-26",
     "abi": "macos",
     "testedBaseline": "15.0"
   },
