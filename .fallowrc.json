@@ -15,6 +15,18 @@
       "entryPointRole": "support"
     },
     {
+      "name": "router-evals",
+      "enablers": ["vitest"],
+      "entryPoints": ["packages/pi-router/evals/validate.ts", "packages/pi-router/evals/run.ts"],
+      "entryPointRole": "support"
+    },
+    {
+      "name": "router-eval-test-provider",
+      "enablers": ["vitest"],
+      "entryPoints": ["packages/pi-router/evals/test/scripted-provider.ts"],
+      "entryPointRole": "test"
+    },
+    {
       "name": "bombadil-terminal-specifications",
       "enablers": ["@antithesishq/bombadil"],
       "entryPoints": ["packages/*/test/bombadil/*.ts", "scripts/bombadil-pi.ts"],
@@ -54,6 +66,7 @@
   "ignoreExports": [
     { "file": "packages/*/index.ts", "exports": ["default"] },
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
+    { "file": "packages/pi-router/evals/test/scripted-provider.ts", "exports": ["default"] },
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
   ],
   "overrides": [{ "files": ["test-support/**"], "rules": { "test-only-exports": "off" } }],

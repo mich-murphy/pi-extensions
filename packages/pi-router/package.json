@@ -1,0 +1,15 @@
+{
+  "name": "pi-router",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Route each request to a model chosen by role, availability and evidence",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "effect": "4.2.1"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}

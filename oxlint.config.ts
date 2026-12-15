@@ -230,6 +230,7 @@ export default defineConfig({
         ".agents/skills/*/scripts/*-provider.ts",
         "packages/*/test/bombadil/*.ts",
         "packages/*/test/fixtures/*.ts",
+        "packages/pi-router/evals/test/scripted-provider.ts",
         "vitest*.config.ts",
         "oxlint.config.ts",
       ],
