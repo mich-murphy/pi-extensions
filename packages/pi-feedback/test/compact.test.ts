@@ -1,0 +1,265 @@
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { compactLedger } from "../compact.ts";
+import { registerFeedback } from "../feedback.ts";
+import { groupId } from "../fingerprint.ts";
+import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
+import type { LedgerEvent } from "../ledger.ts";
+import { deriveGroups } from "../queue.ts";
+import { fakeClock, report, resolveEvent, signal } from "./events.ts";
+import { fakePi } from "./fake-pi.ts";
+
+const LATER = new Date("2027-01-01T00:00:00.000Z");
+const OUTSIDE = { tool: "webfetch", error: "Request failed (404 Not Found)." } as const;
+
+function lines(rows: ReadonlyArray<unknown>): string {
+  return rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+}
+
+describe("ledger compaction", () => {
+  let root: string;
+  let file: string;
+
+  async function write(rows: ReadonlyArray<unknown>, raw = ""): Promise<void> {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, `${lines(rows)}${raw}`);
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "pi-feedback-compact-"));
+    file = ledgerPath(root);
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  test("removes retired classifier rows and repeats, and keeps rows it can't decode", async () => {
+    const kept = signal({ n: 1, session: "a" });
+    const future = { type: "later_kind", id: "future-1", detail: { nested: true } };
+    await write([
+      kept,
+      { type: "verdict", id: "v", fingerprint: "x", model: "m", harnessPath: 0 },
+      { type: "same_cause", id: "s", owner: "pi-claude", a: "x", b: "y", model: "m" },
+      { type: "owner", id: "o", fingerprint: "x", owner: "pi-claude", model: "m" },
+      kept,
+      future,
+    ]);
+
+    await expect(compactLedger(file, LATER, true)).resolves.toStrictEqual({
+      status: "compacted",
+      kept: 2,
+      removed: 4,
+      shortened: 0,
+    });
+    await expect(readFile(file, "utf8")).resolves.toBe(lines([kept, future]));
+  });
+
+  test("replaces unpaired surrogates so strict JSON readers accept every row", async () => {
+    await write(
+      [],
+      `${JSON.stringify(signal({ n: 1, session: "a" })).replace("no such file", String.raw`bad \ud800`)}\n`,
+    );
+
+    await compactLedger(file, LATER, true);
+
+    const raw = await readFile(file, "utf8");
+    expect(raw).not.toContain(String.raw`\ud800`);
+    await expect(readLedger(file)).resolves.toMatchObject({
+      events: [{ error: "ENOENT: bad �" }],
+      skipped: 0,
+    });
+  });
+
+  test("drops old excluded signals but keeps the newest one in each group", async () => {
+    const old = signal({ n: 1, session: "a", ...OUTSIDE });
+    const newest = signal({ n: 2, session: "b", ...OUTSIDE });
+    const counted = signal({ n: 3, session: "c" });
+    await write([old, newest, counted]);
+
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 2, removed: 1 });
+    await expect(readLedger(file)).resolves.toStrictEqual({
+      events: [newest, counted],
+      skipped: 0,
+    });
+  });
+
+  test("keeps excluded signals that are less than 30 days old", async () => {
+    const rows = [
+      signal({ n: 1, session: "a", ...OUTSIDE }),
+      signal({ n: 2, session: "b", ...OUTSIDE }),
+    ];
+    await write(rows);
+
+    await expect(
+      compactLedger(file, new Date("2026-12-20T00:00:00.000Z"), true),
+    ).resolves.toMatchObject({ kept: 2, removed: 0 });
+  });
+
+  test("shortens old error text without changing what the queue shows", async () => {
+    const long = `ENOENT ${"x".repeat(1900)}\n\nCommand exited with code 1`;
+    const rows = [
+      signal({ n: 1, session: "a", error: long }),
+      signal({ n: 2, session: "b", error: long }),
+    ];
+    await write(rows);
+    const before = deriveGroups(rows);
+
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ shortened: 2 });
+
+    const short = `${long.slice(0, 399)}…${long.slice(-200)}`;
+    const { events } = await readLedger(file);
+    expect(events).toMatchObject([{ error: short }, { error: short }]);
+    expect(short).toHaveLength(600);
+    expect(short.endsWith("Command exited with code 1")).toBe(true);
+    expect(deriveGroups(events)).toStrictEqual(before);
+  });
+
+  test("keeps every counted record, resolution and report, so the queue is unchanged", async () => {
+    const group = groupId("pi-claude", "read: ENOENT");
+    const rows: Array<LedgerEvent> = [
+      signal({ n: 1, session: "a" }),
+      signal({ n: 2, session: "b", ...OUTSIDE }),
+      resolveEvent(3, group),
+      signal({ n: 4, session: "c", ...OUTSIDE }),
+      signal({ n: 5, session: "d" }),
+      report({ n: 6, session: "e" }),
+      signal({ n: 7, session: "f", ...OUTSIDE }),
+    ];
+    await write(rows);
+    const before = deriveGroups(rows);
+
+    await compactLedger(file, LATER, true);
+
+    const { events } = await readLedger(file);
+    const after = deriveGroups(events);
+    const counted = (groups: typeof before) =>
+      groups.map(({ excluded: _excluded, ...rest }) => rest);
+    expect(counted(after)).toStrictEqual(counted(before));
+  });
+
+  test("compacts at most once a day unless forced", async () => {
+    await write([signal({ n: 1, session: "a" })]);
+
+    await expect(compactLedger(file, LATER)).resolves.toMatchObject({ status: "compacted" });
+    await expect(compactLedger(file, LATER)).resolves.toMatchObject({ status: "skipped" });
+    await expect(
+      compactLedger(file, new Date(LATER.getTime() + 86_400_001)),
+    ).resolves.toMatchObject({
+      status: "compacted",
+    });
+  });
+
+  test("keeps rows appended while the ledger is being compacted", async () => {
+    const existing = Array.from({ length: 400 }, (_, n) =>
+      signal({ n: n + 1, session: `s${n}`, error: `ENOENT ${"y".repeat(1900)}` }),
+    );
+    await write(existing);
+    const clock = fakeClock(1000);
+    const draft = {
+      type: "signal",
+      owner: "pi-claude",
+      fingerprint: "read: ENOENT",
+      tool: "read",
+      error: "ENOENT: no such file",
+    } as const;
+
+    const [, ...appended] = await Promise.all([
+      compactLedger(file, LATER, true),
+      ...Array.from({ length: 20 }, async (_, n) =>
+        appendEvent(file, { ...draft, session: `late-${n}` }, clock),
+      ),
+    ]);
+
+    const { events, skipped } = await readLedger(file);
+    expect(skipped).toBe(0);
+    expect(new Set(events.map((event) => event.id))).toStrictEqual(
+      new Set([...existing, ...appended].map((event) => event.id)),
+    );
+    const names = await readdir(dirname(file));
+    expect(names.toSorted()).toStrictEqual(["ledger.jsonl", "ledger.jsonl.compacted"]);
+  });
+
+  test("reads a row once when compaction has appended it back but not yet removed the staged file", async () => {
+    const row = signal({ n: 1, session: "a" });
+    await write([row]);
+    await appendFile(`${file}.compact-000000000000001-abcdef012345`, lines([row]));
+
+    await expect(readLedger(file)).resolves.toStrictEqual({ events: [row], skipped: 0 });
+  });
+
+  test("reads and later compacts a staged file left by an interrupted compaction", async () => {
+    const live = signal({ n: 2, session: "b" });
+    const stranded = signal({ n: 1, session: "a" });
+    await write([live]);
+    const staged = `${file}.compact-000000000000001-abcdef012345`;
+    await appendFile(staged, lines([stranded]));
+
+    await expect(readLedger(file)).resolves.toStrictEqual({ events: [stranded, live], skipped: 0 });
+
+    await compactLedger(file, LATER, true);
+
+    const names = await readdir(dirname(file));
+    expect(names.toSorted()).toStrictEqual(["ledger.jsonl", "ledger.jsonl.compacted"]);
+    await expect(readLedger(file)).resolves.toStrictEqual({ events: [live, stranded], skipped: 0 });
+  });
+
+  test("waits at shutdown for a compaction started at session start", async () => {
+    const pi = fakePi(root);
+    const gate = Promise.withResolvers<undefined>();
+    let finished = false;
+    registerFeedback(pi.pi, {
+      ledger: file,
+      packagesDir: root,
+      ownPackages: [],
+      agentDir: root,
+      home: root,
+      piVersion: "test",
+      clock: fakeClock(),
+      compact: async () => {
+        await gate.promise;
+        finished = true;
+      },
+    });
+
+    pi.start("startup");
+    const shutdown = pi.shutdown();
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(finished).toBe(false);
+    gate.resolve(undefined);
+    await shutdown;
+
+    expect(finished).toBe(true);
+  });
+
+  test("runs at session start and reports a failure in the /feedback note", async () => {
+    const pi = fakePi(root);
+    let calls = 0;
+    registerFeedback(pi.pi, {
+      ledger: file,
+      packagesDir: root,
+      ownPackages: [],
+      agentDir: root,
+      home: root,
+      piVersion: "test",
+      clock: fakeClock(),
+      compact: async () => {
+        calls += 1;
+        throw new Error("disk full");
+      },
+    });
+
+    pi.start("startup");
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    await pi.command("on");
+
+    expect(calls).toBe(1);
+    expect(pi.notifications.at(-1)?.message).toContain("Compacting it failed: disk full.");
+  });
+});

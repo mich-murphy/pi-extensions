@@ -1,0 +1,314 @@
+import { readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import type { JsonValue } from "@earendil-works/pi-ai";
+import { Option, Schema } from "effect";
+import { errnoCode } from "../shared/errno.ts";
+import { groupId } from "./fingerprint.ts";
+import {
+  appendRows,
+  decodeLedgerEvent,
+  keepEnds,
+  stagedAt,
+  stagedFiles,
+  stagedPath,
+} from "./ledger.ts";
+import type { LedgerEvent, RecordEvent } from "./ledger.ts";
+import { exampleOf } from "./queue.ts";
+import { isExcluded } from "./verdict.ts";
+
+const DAY = 86_400_000;
+const DROP_AFTER = 30 * DAY;
+const SHORTEN_AFTER = 7 * DAY;
+const SHORT_ERROR = 600;
+const SHORT_ERROR_TAIL = 200;
+const COMPACT_EVERY = DAY;
+const ORPHAN_AGE = 10 * 60_000;
+const RETIRED: ReadonlySet<string | undefined> = new Set(["verdict", "same_cause", "owner"]);
+
+type Signal = Extract<LedgerEvent, { readonly type: "signal" }>;
+
+const RowHead = Schema.Struct({
+  type: Schema.optional(Schema.String),
+  id: Schema.optional(Schema.String),
+});
+
+const decodeHead = Schema.decodeUnknownOption(RowHead);
+
+type Row = { readonly line: string; readonly event: LedgerEvent | undefined };
+
+type ReadRows = { readonly rows: ReadonlyArray<Row>; readonly removed: number };
+
+type Compacted = {
+  readonly rows: ReadonlyArray<string>;
+  readonly removed: number;
+  readonly shortened: number;
+};
+
+type Stamp = Pick<LedgerEvent, "at" | "id">;
+
+type GroupFacts = {
+  firstRecord?: Stamp;
+  firstResolve?: Stamp;
+  lastResolve?: Stamp;
+};
+
+export type CompactResult = {
+  readonly status: "skipped" | "compacted";
+  readonly kept: number;
+  readonly removed: number;
+  readonly shortened: number;
+};
+
+const earlier = (a: Stamp, b: Stamp): boolean => a.at < b.at || (a.at === b.at && a.id < b.id);
+
+function reviveWith(error: string | undefined) {
+  return (key: string, value: JsonValue): JsonValue => {
+    if (key === "error" && error !== undefined) {
+      return error;
+    }
+
+    return typeof value === "string" ? value.toWellFormed() : value;
+  };
+}
+
+function rewrite(line: string, error?: string): string {
+  return JSON.stringify(JSON.parse(line, reviveWith(error)));
+}
+
+type Parsed = {
+  readonly head: typeof RowHead.Type;
+  readonly event: LedgerEvent | undefined;
+};
+
+function parseRow(line: string): Parsed | undefined {
+  let value: unknown;
+
+  try {
+    value = JSON.parse(line, reviveWith(undefined));
+  } catch {
+    return undefined;
+  }
+
+  const head = Option.getOrUndefined(decodeHead(value));
+
+  return head === undefined ? undefined : { head, event: decodeLedgerEvent(value) };
+}
+
+function readRows(text: string): ReadRows {
+  const rows: Array<Row> = [];
+  const ids = new Set<string>();
+  let removed = 0;
+
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") {
+      continue;
+    }
+
+    const parsed = parseRow(line);
+    const id = parsed?.head.id;
+
+    if (
+      parsed === undefined ||
+      RETIRED.has(parsed.head.type) ||
+      (id !== undefined && ids.has(id))
+    ) {
+      removed += 1;
+      continue;
+    }
+
+    if (id !== undefined) {
+      ids.add(id);
+    }
+
+    rows.push({ line: rewrite(line), event: parsed.event });
+  }
+
+  return { rows, removed };
+}
+
+function isRecord(event: LedgerEvent | undefined): event is RecordEvent {
+  return event?.type === "report" || event?.type === "signal";
+}
+
+function newest<T extends Stamp>(current: T | undefined, next: T): T {
+  return current === undefined || earlier(current, next) ? next : current;
+}
+
+function oldest<T extends Stamp>(current: T | undefined, next: T): T {
+  return current === undefined || earlier(next, current) ? next : current;
+}
+
+function groupFacts(events: ReadonlyArray<LedgerEvent>): Map<string, GroupFacts> {
+  const facts = new Map<string, GroupFacts>();
+  const factsOf = (group: string): GroupFacts => {
+    const known = facts.get(group) ?? {};
+    facts.set(group, known);
+
+    return known;
+  };
+
+  for (const event of events) {
+    if (isRecord(event)) {
+      const known = factsOf(groupId(event.owner, event.fingerprint));
+      known.firstRecord = oldest(known.firstRecord, event);
+    }
+  }
+
+  for (const event of events) {
+    if (event.type === "resolve") {
+      const known = facts.get(event.group);
+
+      if (known?.firstRecord !== undefined && earlier(known.firstRecord, event)) {
+        known.firstResolve = oldest(known.firstResolve, event);
+        known.lastResolve = newest(known.lastResolve, event);
+      }
+    }
+  }
+
+  return facts;
+}
+
+function protectedIds(
+  records: ReadonlyArray<RecordEvent>,
+  facts: ReadonlyMap<string, GroupFacts>,
+): ReadonlySet<string> {
+  const chosen = new Map<string, RecordEvent>();
+  const keep = (key: string, record: RecordEvent): void => {
+    chosen.set(key, newest(chosen.get(key), record));
+  };
+
+  for (const record of records) {
+    const group = groupId(record.owner, record.fingerprint);
+    const { firstResolve, lastResolve } = facts.get(group) ?? {};
+    const excluded = isExcluded(record);
+
+    if (firstResolve !== undefined && earlier(record, firstResolve)) {
+      keep(`${group}\nbefore resolve`, record);
+    }
+
+    if (excluded && (lastResolve === undefined || earlier(lastResolve, record))) {
+      keep(`${group}\nexcluded`, record);
+    }
+  }
+
+  return new Set([...chosen.values()].map((record) => record.id));
+}
+
+function shortError(signal: Signal): string | undefined {
+  const error = keepEnds(signal.error, SHORT_ERROR, SHORT_ERROR_TAIL);
+
+  const short = { ...signal, error };
+  const same = isExcluded(short) === isExcluded(signal) && exampleOf(short) === exampleOf(signal);
+
+  return error.length < signal.error.length && same ? error : undefined;
+}
+
+type Decision = { readonly line: string | undefined; readonly shortened: boolean };
+
+function decide(row: Row, kept: ReadonlySet<string>, now: number): Decision {
+  const { line, event } = row;
+
+  if (event?.type !== "signal") {
+    return { line, shortened: false };
+  }
+
+  const age = now - Date.parse(event.at);
+
+  if (age > DROP_AFTER && isExcluded(event) && !kept.has(event.id)) {
+    return { line: undefined, shortened: false };
+  }
+
+  const error = age > SHORTEN_AFTER ? shortError(event) : undefined;
+
+  return error === undefined
+    ? { line, shortened: false }
+    : { line: rewrite(line, error), shortened: true };
+}
+
+function compactText(text: string, now: number): Compacted {
+  const { rows, removed: unreadable } = readRows(text);
+  const events = rows.flatMap((row) => row.event ?? []);
+  const facts = groupFacts(events);
+  const kept = protectedIds(
+    events.filter((event) => isRecord(event)),
+    facts,
+  );
+  const out: Array<string> = [];
+  let removed = unreadable;
+  let shortened = 0;
+
+  for (const row of rows) {
+    const decision = decide(row, kept, now);
+
+    if (decision.line === undefined) {
+      removed += 1;
+    } else {
+      out.push(decision.line);
+      shortened += Number(decision.shortened);
+    }
+  }
+
+  return { rows: out, removed, shortened };
+}
+
+async function recentlyCompacted(stamp: string, now: Date): Promise<boolean> {
+  try {
+    const compacted = await stat(stamp);
+
+    return now.getTime() - compacted.mtimeMs < COMPACT_EVERY;
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") {
+      return false;
+    }
+
+    throw error;
+  }
+}
+
+async function claim(file: string, path: string, now: Date): Promise<string | undefined> {
+  const staged = stagedPath(file, now.getTime());
+
+  try {
+    await rename(path, staged);
+
+    return staged;
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") {
+      return undefined;
+    }
+
+    throw error;
+  }
+}
+
+export async function compactLedger(
+  file: string,
+  now = new Date(),
+  force = false,
+): Promise<CompactResult> {
+  const stamp = `${file}.compacted`;
+
+  if (!force && (await recentlyCompacted(stamp, now))) {
+    return { status: "skipped", kept: 0, removed: 0, shortened: 0 };
+  }
+
+  const own = await claim(file, file, now);
+  const staged = await stagedFiles(file);
+  const orphans = staged.filter(
+    (path) => path !== own && stagedAt(path) < now.getTime() - ORPHAN_AGE,
+  );
+  const others = await Promise.all(orphans.map(async (path) => claim(file, path, now)));
+  const claimed = [own, ...others].flatMap((path) => path ?? []);
+
+  if (claimed.length === 0) {
+    return { status: "compacted", kept: 0, removed: 0, shortened: 0 };
+  }
+
+  const texts = await Promise.all(claimed.map(async (path) => readFile(path, "utf8")));
+  const { rows, removed, shortened } = compactText(texts.join("\n"), now.getTime());
+  await appendRows(file, rows, true);
+  await Promise.all(claimed.map(async (path) => unlink(path)));
+  await writeFile(stamp, "", { mode: 0o600 });
+  await utimes(stamp, now, now);
+
+  return { status: "compacted", kept: rows.length, removed, shortened };
+}

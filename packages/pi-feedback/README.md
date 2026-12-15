@@ -42,6 +42,15 @@ These records don't count toward a group:
 
 Records go to `~/.pi/agent/harness-feedback/ledger.jsonl`, or under `PI_CODING_AGENT_DIR`. Only you can read the directory, and nothing leaves the machine. Text fields that exceed 2,000 UTF-16 code units keep the start and end, separated by an ellipsis. This keeps details at the end, such as a Bash exit status. If a row is cut off partway, the reader skips it and the next row written.
 
+**Retention.** At session start, at most once a day, Pi compacts the ledger automatically. It moves the live file aside, rewrites its rows, and appends them back to a new live file, so rows written meanwhile aren't lost. Readers also read a moved-aside file, and the next compaction picks up one an interrupted compaction left behind. Compaction:
+
+- Removes repeated rows, unreadable rows, and the retired `verdict`, `same_cause`, and `owner` rows.
+- Replaces broken Unicode, so strict JSON readers such as `jq` accept every row.
+- Removes excluded failure records older than 30 days, except the newest excluded record in each group and any record before a group's first `resolve`.
+- Cuts the error text of failure records older than 7 days to 600 code units, keeping the start and end, unless that would change whether the record is excluded or the queue's example text.
+
+Counted records, reports, and `resolve` and `reopen` rows are always kept, so the queue's counts don't change. Rows of types this version doesn't know are kept as they are. A compaction failure shows in the `/feedback` message.
+
 Secrets become `<secret>`. This covers common token formats, URL passwords, `Authorization`, `Bearer`, and cookie values, and values of names that contain key, secret, password, token, credential, auth, session ID, or cookie. A bare `Bearer` value shorter than 12 characters is redacted only when `Bearer <value>` appears alone on a line. Placeholders such as `${API_KEY}` stay. A password in plain prose isn't found.
 
 ## Triage the ledger
@@ -58,6 +67,7 @@ node --experimental-strip-types packages/pi-feedback/cli.ts reports
 | `queue [--all] [--json] [ledger.jsonl ...]` | Lists open groups, ready ones first. `--all` adds resolved groups. |
 | `resolve <group> <commit> <architecture\|types\|lint\|test\|docs>` | Marks a group fixed by a commit at that layer. |
 | `reopen <group> <reason>` | Reopens a resolved group. |
+| `compact` | Compacts the ledger now instead of waiting for the next session start, as described in [Ledger](#ledger), and prints how many rows it kept, removed, and shortened. |
 
 Pass several ledgers, such as copies from other machines, to read them together without duplicates.
 

@@ -1,3 +1,4 @@
+import { compactLedger } from "./compact.ts";
 import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
 import { deriveGroups, listReports } from "./queue.ts";
@@ -16,6 +17,7 @@ const USAGE = `Usage:
   pi-feedback reports [--json] [ledger.jsonl ...]
   pi-feedback resolve <group> <commit> <${LAYERS.join("|")}>
   pi-feedback reopen <group> <reason>
+  pi-feedback compact
 `;
 
 const HEADER = [
@@ -207,12 +209,26 @@ async function reopen(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
   return 0;
 }
 
+async function compact(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
+  if (args.length > 0) {
+    io.err(USAGE);
+
+    return 2;
+  }
+
+  const { kept, removed, shortened } = await compactLedger(io.ledger, new Date(), true);
+  io.out(`Kept ${kept} rows, removed ${removed}, shortened ${shortened}.\n`);
+
+  return 0;
+}
+
 const COMMANDS = new Map(
   Object.entries({
     queue: readView.bind(undefined, "queue"),
     reports: readView.bind(undefined, "reports"),
     resolve,
     reopen,
+    compact,
   }),
 );
 

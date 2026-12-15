@@ -109,7 +109,7 @@ function apply(builders: Map<string, Builder>, event: LedgerEvent): void {
   }
 }
 
-function exampleOf(event: RecordEvent): string {
+export function exampleOf(event: RecordEvent): string {
   const text = (event.type === "report" ? event.summary : event.error)
     .replaceAll(/\s+/gu, " ")
     .trim()
