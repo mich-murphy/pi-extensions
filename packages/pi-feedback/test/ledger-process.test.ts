@@ -75,15 +75,18 @@ async function checkExit({ closed, stderr }: Writer): Promise<void> {
 }
 
 describe("concurrent POSIX ledger writers", () => {
-  test.skipIf(process.platform === "win32")(
-    "preserves whole rows from independent concurrent POSIX writers",
-    async () => {
+  test.skipIf(process.platform === "win32").each([
+    { tail: "", skipped: 0 },
+    { tail: '{"type":"signal","error":"', skipped: 1 },
+  ])(
+    "preserves whole rows from independent concurrent POSIX writers (torn rows: $skipped)",
+    async ({ tail, skipped: expectedSkipped }) => {
       const root = await mkdtemp(join(tmpdir(), "pi-feedback-process-"));
       const processes: Array<ReturnType<typeof launch>> = [];
       try {
         const file = join(root, "ledger.jsonl");
         const anchor = signal({ n: 1, session: "existing" });
-        const prefix = `${JSON.stringify(anchor)}\n`;
+        const prefix = `${JSON.stringify(anchor)}\n${tail}`;
         await writeFile(file, prefix);
         const deadline = AbortSignal.timeout(12_000);
         const starts = Array.from({ length: workers }, (_, i) => 10 + i * appends);
@@ -96,7 +99,9 @@ describe("concurrent POSIX ledger writers", () => {
         const raw = await readFile(file, "utf8");
         expect(raw.startsWith(prefix)).toBe(true);
         expect(raw.endsWith("\n")).toBe(true);
-        expect(raw.split("\n")).toHaveLength(2 + workers * appends);
+        const lines = raw.split("\n");
+        expect(lines.filter(Boolean)).toHaveLength(1 + expectedSkipped + workers * appends);
+        expect(lines.length).toBeLessThanOrEqual(2 + workers * (appends + expectedSkipped));
         const { events, skipped } = await readLedger(file);
         const expected = starts.flatMap((start) =>
           Array.from({ length: appends }, (_, i) => {
@@ -104,7 +109,7 @@ describe("concurrent POSIX ledger writers", () => {
             return signal({ n, session: `worker-${n}`, error: errorText });
           }),
         );
-        expect(skipped).toBe(0);
+        expect(skipped).toBe(expectedSkipped);
         expect(events.toSorted((a, b) => a.id.localeCompare(b.id))).toStrictEqual([
           anchor,
           ...expected,

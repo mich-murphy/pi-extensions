@@ -161,12 +161,12 @@ describe("feedback ledger properties", () => {
     propertyTimeout(5000),
   );
 
-  test("skips a torn row without a newline and the first append after it", async () => {
+  test("preserves existing bytes and both appends after a torn row without a newline", async () => {
     const tail = "{";
     const { raw, saved, expected } = await appendPastDamage(tail);
     const [original, first, second] = expected.events;
-    expect(saved).toStrictEqual({ events: [original, second], skipped: 1 });
-    expect(raw).toBe(`${lines([original])}${tail}${lines([first, second])}`);
+    expect(saved).toStrictEqual(expected);
+    expect(raw).toBe(`${lines([original])}${tail}\n${lines([first, second])}`);
   });
 
   test(

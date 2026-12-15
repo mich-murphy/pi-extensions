@@ -346,21 +346,42 @@ function chunks(rows: ReadonlyArray<string>): Array<string> {
   return current === "" ? out : [...out, current];
 }
 
-async function writeChunks(handle: FileHandle, pending: ReadonlyArray<string>): Promise<void> {
-  const [chunk, ...rest] = pending;
+async function needsSeparator(handle: FileHandle, last: Buffer): Promise<boolean> {
+  const { size } = await handle.stat();
+
+  if (size === 0) {
+    return false;
+  }
+
+  const { bytesRead } = await handle.read(last, 0, 1, size - 1);
+
+  if (bytesRead !== 1) {
+    throw new Error("Could not read the last byte of the feedback ledger.");
+  }
+
+  return last[0] !== 0x0a;
+}
+
+async function writeChunks(
+  handle: FileHandle,
+  pending: ReadonlyArray<string>,
+  last = Buffer.alloc(1),
+  index = 0,
+): Promise<void> {
+  const chunk = pending[index];
 
   if (chunk === undefined) {
     return;
   }
 
-  const bytes = Buffer.from(chunk);
+  const bytes = Buffer.from((await needsSeparator(handle, last)) ? `\n${chunk}` : chunk);
   const { bytesWritten } = await handle.write(bytes);
 
   if (bytesWritten !== bytes.length) {
     throw new Error("The feedback ledger took only part of a write.");
   }
 
-  await writeChunks(handle, rest);
+  await writeChunks(handle, pending, last, index + 1);
 }
 
 async function isLive(file: string, handle: FileHandle): Promise<boolean> {
@@ -383,7 +404,7 @@ async function appendOnce(
   pending: ReadonlyArray<string>,
   durable: boolean,
 ): Promise<boolean> {
-  const handle = await open(file, "a", 0o600);
+  const handle = await open(file, "a+", 0o600);
 
   try {
     await handle.chmod(0o600);

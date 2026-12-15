@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { stateful } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import { arrays, booleans, sampledFrom } from "@hegeldev/hegel/generators";
+import { arrays, booleans, characters, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { Value } from "typebox/value";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
-import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
+import {
+  assertHegel,
+  propertySettings,
+  propertyTimeout,
+} from "../../../test-support/hegel-settings.ts";
 import { readHistoryOutput, searchHistoryOutput } from "../history.ts";
 import type { ReadOutput, SearchHit, SearchOutput } from "../history.ts";
 import { READ_OUTPUT, SEARCH_OUTPUT } from "./fake-pi.ts";
@@ -277,7 +281,92 @@ const outputMachine: stateful.StateMachine<OutputDriver> = {
   },
 };
 
+function astralRun(tc: TestCase, length: number): string {
+  const character = tc.draw(characters({ minCodepoint: 0x1_00_00 }));
+  const prefix = tc.draw(booleans()) ? "a" : "";
+
+  return prefix + character.repeat(Math.ceil(length / 2));
+}
+
 describe("search structured output properties", () => {
+  test("search excerpts preserve Unicode at both edges of ranked windows", () => {
+    assertHegel(propertySettings(), (tc) => {
+      const session = newSession();
+      const count = tc.draw(integers({ minValue: 1, maxValue: 6 }));
+
+      for (let i = 0; i < count; i++) {
+        const offset = tc.draw(integers({ minValue: 0, maxValue: 1600 }));
+        user(session, `${astralRun(tc, offset)}needle${i}${astralRun(tc, 1600)}`);
+      }
+      const output = searchHistoryOutput(session.getBranch(), {
+        query: tc.draw(sampledFrom(["needle", "/needle/u"])),
+      });
+
+      assert.equal(output.data.hits.length, count);
+      for (const hit of output.data.hits) {
+        assert.ok(hit.excerpt.includes("needle"));
+        assert.ok(hit.excerpt.isWellFormed(), "split scalar in ranked excerpt");
+      }
+      assert.ok(output.text.isWellFormed());
+    });
+  });
+
+  test.each([
+    {
+      side: "call",
+      marker: "← call example:",
+      call: (body: string) => body,
+      result: () => "needle",
+    },
+    { side: "result", marker: "→ result:", call: () => "needle", result: (body: string) => body },
+  ])("linked $side preview preserves Unicode", ({ marker, call, result }) => {
+    assertHegel(propertySettings(), (tc) => {
+      const session = newSession();
+      const body = astralRun(tc, tc.draw(integers({ minValue: 0, maxValue: 480 })));
+      assistant(session, "", [{ id: "pair", name: "example", arguments: { value: call(body) } }]);
+      toolResult(session, "pair", "example", result(body));
+      const output = searchHistoryOutput(session.getBranch(), { query: "needle" });
+
+      assert.ok(output.text.includes(marker));
+      assert.ok(output.text.isWellFormed(), "split scalar in linked preview");
+    });
+  });
+
+  test("read parts preserve Unicode when clipped", () => {
+    assertHegel(propertySettings(), (tc) => {
+      const session = newSession();
+      const body = astralRun(tc, tc.draw(integers({ minValue: 0, maxValue: 6000 })));
+      const id = user(session, body);
+      const output = readHistoryOutput(session.getBranch(), { id });
+      const part = output.data.parts[0];
+
+      assert.ok(part);
+      assert.equal(part.id, id);
+      assert.ok(part.text.isWellFormed(), "split scalar in read part");
+      assert.ok(body.startsWith(part.text));
+      assert.equal(part.truncated, part.text.length < body.length);
+      assert.ok(output.text.isWellFormed());
+    });
+  });
+
+  test("a truncated read window preserves Unicode across intact parts", () => {
+    assertHegel(propertySettings(), (tc) => {
+      const session = newSession();
+      const id = user(session, "a".repeat(3000));
+      user(session, "b".repeat(3000));
+      user(session, astralRun(tc, 2998));
+      const output = readHistoryOutput(session.getBranch(), { id, after: 2 });
+
+      assert.equal(output.data.parts.length, 3);
+      for (const part of output.data.parts) {
+        assert.equal(part.truncated, false);
+        assert.ok(part.text.isWellFormed());
+      }
+      assert.ok(output.data.truncated);
+      assert.ok(output.text.isWellFormed(), "split scalar at total read budget");
+    });
+  });
+
   test(
     "searchHistoryOutput and readHistoryOutput match text, schemas, ordering, compaction flags, errors and chaining",
     async () => {

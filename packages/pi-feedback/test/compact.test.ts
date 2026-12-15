@@ -225,6 +225,34 @@ describe("ledger compaction", () => {
     expect(names.toSorted()).toStrictEqual(["ledger.jsonl", "ledger.jsonl.compacted"]);
   });
 
+  test("compacts a torn tail without losing the next append or a complete staged row", async () => {
+    const anchor = signal({ n: 1, session: "live" });
+    const staged = { type: "later_kind", id: "future-1", detail: { nested: true } };
+    const complete = signal({ n: 2, session: "staged" });
+    await write([anchor], '{"type":"signal","error":"');
+    await writeFile(
+      `${file}.compact-000000000000001-abcdef012345`,
+      `${lines([staged])}${JSON.stringify(complete)}`,
+    );
+    const appended = await appendEvent(
+      file,
+      { type: "reopen", group: groupId(anchor.owner, anchor.fingerprint), reason: "Still broken" },
+      fakeClock(3),
+    );
+
+    await expect(compactLedger(file, LATER, true)).resolves.toStrictEqual({
+      status: "compacted",
+      kept: 4,
+      removed: 1,
+      shortened: 0,
+    });
+    await expect(readFile(file, "utf8")).resolves.toBe(lines([anchor, appended, staged, complete]));
+    await expect(readLedger(file)).resolves.toStrictEqual({
+      events: [anchor, appended, complete],
+      skipped: 1,
+    });
+  });
+
   test("reads a row once when compaction has appended it back but not yet removed the staged file", async () => {
     const row = signal({ n: 1, session: "a" });
     await write([row]);

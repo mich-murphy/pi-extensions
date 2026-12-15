@@ -497,19 +497,11 @@ function byScore(a: Scored, b: Scored): number {
 }
 
 function regexCount(regex: RegExp, text: string): number {
-  regex.lastIndex = 0;
+  const matches = text.matchAll(regex);
   let count = 0;
 
-  for (
-    let match = regex.exec(text);
-    match !== null && count < REGEX_MATCH_CAP;
-    match = regex.exec(text)
-  ) {
+  while (count < REGEX_MATCH_CAP && matches.next().done !== true) {
     count += 1;
-
-    if (match[0].length === 0) {
-      regex.lastIndex += 1;
-    }
   }
 
   return count;
@@ -646,17 +638,12 @@ function marksIn(part: Part, query: Query): Array<Mark> {
   }
 
   const marks: Array<Mark> = [];
-  query.regex.lastIndex = 0;
 
-  for (
-    let match = query.regex.exec(part.text);
-    match !== null && marks.length < REGEX_MATCH_CAP;
-    match = query.regex.exec(part.text)
-  ) {
+  for (const match of part.text.matchAll(query.regex)) {
     marks.push({ at: match.index, key: match[0].toLowerCase(), weight: 1 });
 
-    if (match[0].length === 0) {
-      query.regex.lastIndex += 1;
+    if (marks.length === REGEX_MATCH_CAP) {
+      break;
     }
   }
 
@@ -685,6 +672,14 @@ function flatten(text: string): string {
   return text.replaceAll(WHITESPACE, " ");
 }
 
+function splitsPair(text: string, offset: number): boolean {
+  return (text.codePointAt(offset - 1) ?? 0) > 0xff_ff;
+}
+
+function sliceWithinCodePoints(text: string, start: number, end: number): string {
+  return text.slice(start + Number(splitsPair(text, start)), end - Number(splitsPair(text, end)));
+}
+
 function excerpt(part: Part, query: Query, budget: number): string {
   const flat = flatten(part.text);
 
@@ -709,7 +704,7 @@ function excerpt(part: Part, query: Query, budget: number): string {
 
   const end = Math.min(part.text.length, bestStart + budget);
 
-  return `${bestStart > 0 ? "…" : ""}${flatten(part.text.slice(bestStart, end))}${end < part.text.length ? "…" : ""}`;
+  return `${bestStart > 0 ? "…" : ""}${flatten(sliceWithinCodePoints(part.text, bestStart, end))}${end < part.text.length ? "…" : ""}`;
 }
 
 function keptFrom(index: HistoryIndex): number {
@@ -732,11 +727,11 @@ function linkFor(index: HistoryIndex, part: Part): string {
   const pair = part.callId === undefined ? undefined : index.calls.get(part.callId);
 
   if (part.source === "tool_call" && pair?.result !== undefined) {
-    return `\n  → result${pair.result.isError ? " (error)" : ""}: ${flatten(pair.result.text.slice(0, LINK_CHARS))}`;
+    return `\n  → result${pair.result.isError ? " (error)" : ""}: ${flatten(sliceWithinCodePoints(pair.result.text, 0, LINK_CHARS))}`;
   }
 
   if (part.source === "tool_result" && pair?.call !== undefined) {
-    return `\n  ← call ${pair.call.tool ?? ""}: ${flatten(pair.call.text.slice(0, Math.floor(LINK_CHARS * 0.6)))}`;
+    return `\n  ← call ${pair.call.tool ?? ""}: ${flatten(sliceWithinCodePoints(pair.call.text, 0, Math.floor(LINK_CHARS * 0.6)))}`;
   }
 
   return "";
@@ -895,22 +890,20 @@ export function readHistoryOutput(
   const rendered: Array<string> = [];
 
   for (const part of slice) {
-    const cut = part.text.length > READ_PART_CHARS;
-    const body = cut ? part.text.slice(0, READ_PART_CHARS) : part.text;
+    const body = sliceWithinCodePoints(part.text, 0, READ_PART_CHARS);
+    const cut = part.text.length - body.length;
     parts.push({
       ...partMeta(part, kept),
       text: body,
-      truncated: cut,
+      truncated: cut > 0,
     });
-    rendered.push(
-      `${header(part, kept)}\n${cut ? `${body} …[${part.text.length - READ_PART_CHARS} chars cut]` : body}`,
-    );
+    rendered.push(`${header(part, kept)}\n${cut > 0 ? `${body} …[${cut} chars cut]` : body}`);
   }
 
   const joined = rendered.join("\n\n");
   const truncated = joined.length > READ_TOTAL_CHARS;
   const text = truncated
-    ? `${joined.slice(0, READ_TOTAL_CHARS)}\n…[truncated at ${READ_TOTAL_CHARS} characters]`
+    ? `${sliceWithinCodePoints(joined, 0, READ_TOTAL_CHARS)}\n…[truncated at ${READ_TOTAL_CHARS} characters]`
     : joined;
 
   return { text, data: { found: true, parts, truncated } };

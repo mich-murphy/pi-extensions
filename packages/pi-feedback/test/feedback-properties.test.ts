@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rmdir } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rmdir } from "node:fs/promises";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { stateful } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
@@ -292,6 +292,60 @@ async function checkSharedReports(tc: TestCase, hit: SharedReportHit) {
   });
 }
 
+async function assertRecordedAfterTornRow(
+  terminated: boolean,
+  chooseCut: (rowBytes: number) => number,
+) {
+  await withFeedback(async ({ root, ledger, pi, settings }) => {
+    pi.useSession("prefix");
+    await expect(pi.call({ ...reportParams, summary: "Earlier report 🌱" })).resolves.toMatchObject(
+      {
+        structuredContent: { status: "recorded" },
+      },
+    );
+    const prefix = await readFile(ledger);
+    const cut = chooseCut(prefix.length - Buffer.byteLength("\n"));
+    await appendFile(ledger, prefix.subarray(0, cut));
+    if (terminated) {
+      await appendFile(ledger, "\n");
+    }
+
+    const session = "next";
+    pi.useSession(session);
+    const noteCount = pi.notes.length;
+    const first = await pi.call(reportParams);
+    const notesBeforeRetry = pi.notes
+      .slice(noteCount)
+      .filter((note) => note.customType === "feedback-report").length;
+    const { events } = await readLedger(ledger);
+    const readableReports = events.flatMap((event) =>
+      event.type === "report" && event.session === session
+        ? [{ kind: event.kind, component: event.component, summary: event.summary }]
+        : [],
+    );
+    const firstStatus = first.structuredContent.status;
+    if (!terminated && firstStatus === "failed" && notesBeforeRetry === 0) {
+      return;
+    }
+
+    const resumed = fakePi(root, settings.agentDir, pi.sessionManager);
+    registerFeedback(resumed.pi, settings);
+    const retry = await resumed.call(reportParams);
+    const { kind, component, summary } = reportParams;
+    expect({
+      firstStatus,
+      notesBeforeRetry,
+      readableReports,
+      retryStatus: retry.structuredContent.status,
+    }).toStrictEqual({
+      firstStatus: "recorded",
+      notesBeforeRetry: 1,
+      readableReports: [{ kind, component, summary }],
+      retryStatus: "duplicate",
+    });
+  });
+}
+
 const textFields = ["component", "summary", "expected", "actual", "workaround"] as const;
 const schemaFields = [...textFields, "kind", "impact"] as const;
 const choices = {
@@ -422,6 +476,22 @@ describe("feedback properties", () => {
     async () => reachRun(propertySettings(80), sharedReportReach, checkSharedReports),
     propertyTimeout(5000, 80),
   );
+
+  test.each([true, false])(
+    "feedback-recorded-means-readable after a torn row (final newline: %s)",
+    async (terminated) => {
+      await reachRun(propertySettings(80), [], async (tc) =>
+        assertRecordedAfterTornRow(terminated, (rowBytes) =>
+          tc.draw(integers({ minValue: 1, maxValue: rowBytes - 1 }), "torn row bytes"),
+        ),
+      );
+    },
+    propertyTimeout(5000, 80),
+  );
+
+  test("feedback-recorded-means-readable after a lone opening brace", async () => {
+    await assertRecordedAfterTornRow(false, () => 1);
+  });
 
   test(
     "stores only safe direct lineage from the current header in each record type",

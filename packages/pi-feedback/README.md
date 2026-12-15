@@ -68,7 +68,9 @@ These records don't count toward a group:
 
 ## Ledger
 
-Records go to `~/.pi/agent/harness-feedback/ledger.jsonl`, or under `PI_CODING_AGENT_DIR`. Only you can read the directory, and nothing leaves the machine. Text fields that exceed 2,000 UTF-16 code units keep the start and end, separated by an ellipsis. This keeps details at the end, such as a Bash exit status. If a row is cut off partway, the reader skips it and the next row written.
+Records go to `~/.pi/agent/harness-feedback/ledger.jsonl`, or under `PI_CODING_AGENT_DIR`. The ledger requires owner read and write access (normally mode `0600`). Nothing leaves the machine. Text fields that exceed 2,000 UTF-16 code units keep the start and end, separated by an ellipsis, to preserve details like a Bash exit status.
+
+If the ledger already ends without a newline, the next append adds one without rewriting existing bytes. Readers skip an incomplete row but keep a complete row missing only its final newline, and read the new rows separately. Concurrent recovery can add a blank line, which readers ignore. If another writer tears its write between the tail check and the append, it can still hide the next row. This is not a power-loss guarantee.
 
 **Retention.** At session start, at most once a day, Pi compacts the ledger automatically. It moves the live file aside, rewrites its rows, and appends them back to a new live file, so rows written meanwhile aren't lost. Readers also read a moved-aside file, and the next compaction picks up one an interrupted compaction left behind. Compaction:
 
