@@ -348,6 +348,16 @@ function chunks(rows: ReadonlyArray<string>): Array<string> {
 
 async function needsSeparator(handle: FileHandle, last: Buffer): Promise<boolean> {
   const { size } = await handle.stat();
+  return needsSeparatorAt(handle, last, size);
+}
+
+async function needsSeparatorAt(
+  handle: FileHandle,
+  last: Buffer,
+  size: number,
+  attempt = 1,
+): Promise<boolean> {
+  await handle.chmod(0o600);
 
   if (size === 0) {
     return false;
@@ -359,7 +369,16 @@ async function needsSeparator(handle: FileHandle, last: Buffer): Promise<boolean
     throw new Error("Could not read the last byte of the feedback ledger.");
   }
 
-  return last[0] !== 0x0a;
+  if (last[0] === 0x0a) {
+    return false;
+  }
+
+  if (attempt >= READ_ATTEMPTS) {
+    return true;
+  }
+
+  const { size: currentSize } = await handle.stat();
+  return currentSize === size || needsSeparatorAt(handle, last, currentSize, attempt + 1);
 }
 
 async function writeChunks(
@@ -407,7 +426,6 @@ async function appendOnce(
   const handle = await open(file, "a+", 0o600);
 
   try {
-    await handle.chmod(0o600);
     await writeChunks(handle, pending);
 
     if (durable) {
