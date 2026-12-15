@@ -69,11 +69,13 @@ describe("pi-feedback triage commands", () => {
       row(3, { decision: "not-ours", belongsTo: "pi-core", reason: "Pi's\nread" }),
       row(4, { decision: "duplicate", of: "0123456789ab" }),
       row(5, { decision: "needs-human", question: "Which owner?" }),
+      row(6, { decision: "cannot-reproduce", tried: "ran the tests", missing: "the restart time" }),
     ];
     await writeFile(ledger, rows.map((event) => `${JSON.stringify(event)}\n`).join(""));
 
     await expect(run("log")).resolves.toBe(0);
     expect(stdout.split("\n").map((line) => line.split("  ").at(-1))).toStrictEqual([
+      "cannot-reproduce: missing the restart time",
       "needs-human: Which owner?",
       "duplicate of 0123456789ab",
       "not-ours pi-core: Pi's read",
@@ -82,7 +84,7 @@ describe("pi-feedback triage commands", () => {
       "",
     ]);
     await expect(run("log", "--json")).resolves.toBe(0);
-    expect(JSON.parse(stdout)).toHaveLength(5);
+    expect(JSON.parse(stdout)).toHaveLength(6);
   });
 
   test("rejects unknown options and arguments with the usage", async () => {
