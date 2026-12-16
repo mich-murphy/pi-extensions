@@ -16,9 +16,18 @@
 
 **Next local test:** Hegel. The projection is a pure function of ledger bytes and the `now` argument, so it needs no failure injection. Antithesis only adds value when this oracle runs alongside `feedback-compaction-row-exactly-once`.
 
+## Local check (2026-12-16)
+
+- Test: `packages/pi-feedback/test/compact-properties.test.ts` › "ledger compaction properties" › "leaves every deriveGroups field except excluded unchanged, before or after later rows". It compares the complete `deriveGroups` output, `ownerDir` included, before and after compaction, with rows appended afterwards.
+- Failing before: Run against the `072dd237` source with the `c5a108b7` tests (seed 12345). Shrunk counterexample: a 31-day-old excluded signal (`webfetch`, 404) with `ownerDir: /X` in group `pi-skills`, two user reports and a newer excluded signal without `ownerDir`. `ownerDir` went from `/X` to `null`.
+- Decision: the user's brief asked for `ownerDir` to be kept ("Compaction must not change ownerDir"), so it is treated as in scope.
+- Fix (`aa845b16`): in compaction, not in `queue.ts`. Compaction keeps, in each group, the newest record after the last `resolve` that saved an `ownerDir`. Changing `ownerDirOf` to skip excluded records would have changed `ownerDir` for existing ledgers whose newest install directory is on an excluded record, so the queue would no longer match before and after the release. Keeping the row leaves the projection identical. Disabling the rule makes the property fail again (checked by mutation).
+- Test-bug note: the first run failed because rows appended after compaction reused call IDs of dropped signals. A report links only failures of its own run, which are written in that run, so appended rows now use their own call IDs.
+- Passing after: 500 cases, and 2000 with `HEGEL_TEST_CASES=2000`.
+
 ## Open Questions
 
-- Is `ownerDir` meant to be covered by "the queue's counts don't change"? `(needs human input)`
+- Is `ownerDir` meant to be covered by "the queue's counts don't change"? (answered: the 2026-12-16 brief says "Compaction must not change ownerDir"; fixed in `aa845b16`)
 
 ### Investigation Log
 

@@ -14,6 +14,13 @@
 
 **Next local test:** Hegel. Extend the generator with user reports, signals in several groups and reports carrying several `toolCallIds`. Low Antithesis value: the rule is a pure function.
 
+## Local check (2026-12-16)
+
+- Test: `packages/pi-feedback/test/links-properties.test.ts` › "linked report properties" › "linked model and user reports never add to any group's records, sessions or status, including a report that links two groups". Signals across two owners and two fingerprints, some excluded, resolves, and model and user reports linking up to three earlier calls of their session.
+- Oracle: `deriveGroups` with every linked report present equals `deriveGroups` with them removed, on every field except `linkedReports`, `userReports`, `blocked` and `rank` (the last two can legitimately change through a linked blocked report).
+- Result: passes at 1000 cases; reaches a report linking two groups and a report after a resolve.
+- Test-bug notes (two inputs Pi can't produce, recorded rather than treated as findings): a report linking a signal written after it, and one session reusing a tool call ID. In both, `deriveGroups` creates a builder for a group with no records, and a `resolve` then reopens it. The generator now links only earlier signals and gives each signal an unused call ID.
+
 ## Open Questions
 
 None.

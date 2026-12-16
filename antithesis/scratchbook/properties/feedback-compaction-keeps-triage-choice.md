@@ -16,6 +16,15 @@
 
 **Why P1:** Compaction runs automatically once a day at session start. A lifted suppression makes the footer show `●` and makes `/feedback triage` run the model again on a group already judged `cannot-reproduce`, `not-ours`, `duplicate` or `upstream`. If the lifted verdict was `pr-opened`, it can open a second pull request.
 
+## Local check (2026-12-16)
+
+- Test: `packages/pi-feedback/test/compact-properties.test.ts` › "ledger compaction properties" › "never changes which group triage picks, or whether a group is suppressed, before or after later rows". It compares `selectCandidate` for the whole ledger and for each group, before and after `compactLedger(file, 2027-01-01, true)`, with up to five rows appended after compaction.
+- Failing before: Run against the `072dd237` source with the `c5a108b7` tests (seed 12345). Shrunk counterexample: one group, an excluded signal from session `a` 31 days old, a newer excluded one, counted rows from `b` and `a` 32 days old, a `recorded` verdict 32 days old, then for a new session `e` a `calls` row and an excluded signal, both 31 days old. Before compaction triage picked the group (`{ id: '6633a7a59da2', why: 'ready' }`); after it, the group was suppressed (`null`). This is the opposite direction from the research probe: compaction dropped the only record that had lifted the suppression. Earlier drafts of the same property also reproduced the probe's direction (a dropped first row lifting the suppression).
+- Second mechanism, found by the property: an old excluded record can be the group's only record from a session that started after the verdict, while its session's first row is a `calls` row. Dropping it also lifts the suppression. A deterministic probe confirmed it.
+- Fix (`aa845b16`): compaction keeps each session's first row (record or `calls`) and, in each group, the excluded record from the session that started last, using `sessionStarts` from `triage-select.ts`. Both rules hold whichever meaning of "started" is chosen later, because they keep every row that `sessionStarts` reads. Disabling either rule makes the property fail again (checked by mutation).
+- Cost: an old excluded signal that is its session's only row is now kept. `compact.test.ts` › "drops old excluded signals but keeps the newest one in each group" was changed to give that session an earlier counted row, and "keeps an old excluded signal that is its session's first row" was added. The README retention list says so.
+- Passing after: 500 cases at the default seed and 2000 with `HEGEL_TEST_CASES=2000`.
+
 ## Open Questions
 
 - Should session start come from Pi's session identity rather than from the earliest ledger row? See `feedback-suppression-holds-until-later-session`. `(needs human input)`

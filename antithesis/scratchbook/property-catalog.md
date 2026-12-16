@@ -20,11 +20,12 @@ Scope answer for the 2026-12-16 pass, verbatim: "start, no other documents". So 
 Human decisions needed for pi-feedback (each is backed by an investigation log in its evidence file):
 
 - Does "a session that started after that verdict" mean Pi's session creation or the session's first ledger row? (`feedback-suppression-holds-until-later-session`, `feedback-compaction-keeps-triage-choice`)
-- Is `ownerDir` covered by compaction's "the queue's counts don't change"? (`feedback-compaction-preserves-queue`)
+- ~~Is `ownerDir` covered by compaction's "the queue's counts don't change"?~~ Answered by the 2026-12-16 brief: "Compaction must not change ownerDir"; fixed in `aa845b16`. (`feedback-compaction-preserves-queue`)
 - Should a later run sweep worktrees and branches left by a killed triage? (`feedback-triage-cleans-workspace`)
 - Are two concurrent triage runs supported? (`feedback-triage-one-run-per-group`)
 - Is double counting after a late write failure acceptable? (`feedback-call-counts-exactly-once`)
 - Should a user report link a failure whose signal write was still in flight? (`feedback-user-report-links-prior-failures`)
+- Should the redactor also match a token after a literal `\n` or `\t` escape in raw text, such as a JSON string pasted into an error? (`feedback-triage-evidence-fenced`)
 
 ## Persistence and coordination
 
@@ -282,8 +283,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Deterministic once a session's only pre-verdict rows are old excluded signals. Runs with the compaction cluster. |
 | Why it matters | The probe lifted a `cannot-reproduce` suppression: a dropped excluded row re-dated its session to after the verdict. |
 | [Evidence](properties/feedback-compaction-keeps-triage-choice.md) | new |
-| Local check | none reaches it. `compact.test.ts` › "keeps triage rows, so verdicts and their suppression survive compaction" has no excluded rows. |
-| Next test | Hegel |
+| Local check | `packages/pi-feedback/test/compact-properties.test.ts` › "ledger compaction properties" › "never changes which group triage picks, or whether a group is suppressed, before or after later rows" (Hegel, 500 cases). Failed on `072dd237`; the defect is fixed in `aa845b16`. |
+| Next test | Done locally (Hegel). Antithesis only with the compaction cluster. |
 
 **Open Questions:**
 
@@ -346,8 +347,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Concurrent syncs with `gh` latency; clock stepped back after the triage row. |
 | Why it matters | Probes: 2 concurrent syncs wrote 2 resolves; a future-stamped row was resolved on every sync and turned a reopened group back to resolved with 0 records. |
 | [Evidence](properties/feedback-sync-resolves-once.md) | new |
-| Local check | `triage-e2e.test.ts` › "a fix that passes the gate is pushed, opened as a PR, and resolved once merged" (sequential, real clock) |
-| Next test | Antithesis; the clock case also works as a local vitest. |
+| Local check | `packages/pi-feedback/test/triage-sync.test.ts` › "triage sync" › "resolves a future-dated pull request row once, so a later recurrence stays reopened", "two syncs run together write one resolve", "a resolve already naming the merge commit counts as resolved, whenever it was written". All three failed on `072dd237`; fixed in `aa845b16` for in-process syncs. |
+| Next test | Antithesis for syncs in separate processes, which stay open. |
 
 **Open Questions:** None.
 
@@ -361,8 +362,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Stop at an SDK-drawn time; `git` shim faults before the `try`. |
 | Why it matters | The probe confirmed Node runs no `finally` on SIGTERM, and `pi.exec` sends SIGTERM on timeout. `openWorkspace` also runs outside the `try`. |
 | [Evidence](properties/feedback-triage-cleans-workspace.md) | new |
-| Local check | `triage-e2e.test.ts` › "a fix that passes the gate is pushed, opened as a PR, and resolved once merged" (worktree count after success only) |
-| Next test | A local vitest for SIGTERM and the pre-`try` paths; Antithesis for arbitrary stop points. |
+| Local check | `packages/pi-feedback/test/triage-e2e.test.ts` › "triage pipeline, offline" › "a worktree that can't be added leaves no worktree, branch or temp dir", "a node_modules link that can't be made leaves no worktree, branch or temp dir", "a step that fails after the worktree opens still removes it, its branch and temp dir". The first two failed on `072dd237`; fixed in `aa845b16`. SIGTERM isn't covered. |
+| Next test | Antithesis for SIGTERM and arbitrary stop points, once the sweep question is answered. |
 
 **Open Questions:**
 
@@ -379,12 +380,12 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | None beyond input generation; pairs with the concurrent oracle. |
 | Why it matters | The probe changed `ownerDir` from `/Y` to `/X`, and triage evidence uses it as `installDir`. |
 | [Evidence](properties/feedback-compaction-preserves-queue.md) | new |
-| Local check | `compact.test.ts` › "keeps every counted record, resolution and report, so the queue is unchanged" (one fixed ledger, no `ownerDir`) |
-| Next test | Hegel |
+| Local check | `packages/pi-feedback/test/compact-properties.test.ts` › "ledger compaction properties" › "leaves every deriveGroups field except excluded unchanged, before or after later rows" (Hegel, 500 cases, compares the whole projection including `ownerDir`). Failed on `072dd237`; the `ownerDir` defect is fixed in `aa845b16`. |
+| Next test | Done locally (Hegel). |
 
 **Open Questions:**
 
-- Is `ownerDir` covered by "the queue's counts don't change"? `(needs human input)`
+- Is `ownerDir` covered by "the queue's counts don't change"? (answered: "Compaction must not change ownerDir"; fixed in `aa845b16`)
 
 ### feedback-triage-one-run-per-group
 
@@ -413,8 +414,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | A session whose first run spans the verdict; clocks from different processes. |
 | Why it matters | Code dates sessions by their first ledger row, so a long first run lifts the suppression early (code reading). |
 | [Evidence](properties/feedback-suppression-holds-until-later-session.md) | new |
-| Local check | `triage.test.ts` › "selectCandidate" › "a recorded verdict suppresses until a session that starts after it records the group", "never returns a group that isn't ready or has an active verdict" (its oracle shares the code's definition); `triage-e2e.test.ts` › "cannot-reproduce is recorded, keeps the group out until it recurs, and a question is invalid" |
-| Next test | Hegel, once "started" is defined |
+| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "under the current definition of started (a session's first ledger row), a suppressing verdict holds until a record of the group comes from a session that started after it" (Hegel, 2000 cases). Its oracle takes each session's start from the generator, not from `sessionStarts`, but it checks only the current definition. |
+| Next test | Hegel again once "started" is defined; Antithesis for cross-process clocks. |
 
 **Open Questions:**
 
@@ -447,8 +448,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Command delivered while a signal append is in flight, or while a `before_agent_start` waits behind the report queue. |
 | Why it matters | Commands run mid-stream; `runFailures` is filled only after the append and cleared when a run starts. |
 | [Evidence](properties/feedback-user-report-links-prior-failures.md) | new |
-| Local check | `user-report.test.ts` › "keeps the last run's failures after agent_end and drops them at the next before_agent_start"; `user-report-properties.test.ts` › "any reason other than on or off writes exactly one user row, linked to the run's failures, and never changes the setting" (all appends awaited) |
-| Next test | Hegel with delayed appends |
+| Local check | `packages/pi-feedback/test/user-report-properties.test.ts` › "`/feedback <reason>`" › "links every failure of the current run whose signal was written before the report, and none from an earlier run, even with appends in flight" (Hegel, 500 cases). It allows an in-flight failure to be linked or not, pending the open question. |
+| Next test | Done locally (Hegel); Antithesis for real scheduling. |
 
 **Open Questions:**
 
@@ -464,8 +465,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Reader latency and failure order across overlapping refresh triggers. |
 | Why it matters | Probe: a stale failed read left "Reading it for the footer failed: EACCES" after a newer read succeeded. |
 | [Evidence](properties/feedback-footer-latest-wins.md) | new |
-| Local check | `footer.test.ts` › "a stale evaluation doesn't overwrite a newer one", "makes no UI call after session_shutdown" |
-| Next test | Hegel |
+| Local check | `packages/pi-feedback/test/footer-properties.test.ts` › "footer status" › "and the /feedback note follow the last refresh started, whatever order its reads settle in, and nothing sets the status after shutdown" (Hegel, 1000 cases). Failed on `072dd237`; fixed in `aa845b16`. |
+| Next test | Done locally (Hegel). |
 
 **Open Questions:** None.
 
@@ -494,8 +495,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Only through unreadable linked signals, which the read and compaction properties cover. |
 | Why it matters | Inflated records would make groups ready early. |
 | [Evidence](properties/feedback-linked-report-not-record.md) | new |
-| Local check | `links-properties.test.ts` › "linking moves reports into their failure's group without changing signal occurrences" (model reports, one group) |
-| Next test | Hegel |
+| Local check | `packages/pi-feedback/test/links-properties.test.ts` › "linked report properties" › "linked model and user reports never add to any group's records, sessions or status, including a report that links two groups" (Hegel, 1000 cases). |
+| Next test | Done locally (Hegel). |
 
 **Open Questions:** None.
 
@@ -509,8 +510,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Low: the abort races a fourth call, whose effects are discarded with the worktree. |
 | Why it matters | A late verdict could open a PR from a confused run. |
 | [Evidence](properties/feedback-triage-gives-up-after-three.md) | new |
-| Local check | `triage.test.ts` › "stream fold" › "gives up after three invalid calls and ignores a later valid one"; `triage-e2e.test.ts` › "three invalid verdicts end the run with no verdict" |
-| Next test | Hegel |
+| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "the stream fold keeps the first valid verdict, sums usage, and accepts nothing after three invalid verdicts" (Hegel, 2000 cases, reference fold). |
+| Next test | Done locally (Hegel). |
 
 **Open Questions:** None.
 
@@ -524,8 +525,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Low; synchronous within Pi's event loop. |
 | Why it matters | The README cites the cache cost as the reason for the rule. |
 | [Evidence](properties/feedback-area-reregisters-on-change.md) | new |
-| Local check | `report-areas.test.ts` › "re-registers the tool only when the set of areas changes" (one fixed sequence) |
-| Next test | Hegel |
+| Local check | `packages/pi-feedback/test/report-areas.test.ts` › "report areas" › "re-registers the tool exactly when the computed areas change, always with the current enum and exposure" (Hegel, 1000 cases, additions and removals). |
+| Next test | Done locally (Hegel). |
 
 **Open Questions:** None.
 
@@ -539,10 +540,12 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | None. |
 | Why it matters | Ledger and session text is written by models and tools, and goes to a model that can push. |
 | [Evidence](properties/feedback-triage-evidence-fenced.md) | new (evaluation gap fill) |
-| Local check | `triage.test.ts` › "renderPrompt" › "matches the golden prompt and fences untrusted evidence" (one payload) |
-| Next test | Hegel |
+| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "the rendered prompt has one closing </data>, its JSON round-trips, and the template around it is unchanged" and "no secret the redactor recognises in a ledger row or session excerpt reaches the rendered prompt"; `packages/pi-feedback/test/triage-cli.test.ts` › "gatherEvidence" › "redacts a token in a tool argument that follows a newline or tab". The redaction tests failed on `072dd237` (tool arguments were redacted after JSON escaping); fixed in `aa845b16`. |
+| Next test | Done locally (Hegel). |
 
-**Open Questions:** None.
+**Open Questions:**
+
+- Should the redactor match a token after a literal `\n` or `\t` escape in raw text? `(needs human input)`
 
 ### feedback-triage-cycle-completes
 

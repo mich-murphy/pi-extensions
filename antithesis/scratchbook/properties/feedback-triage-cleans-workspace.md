@@ -28,6 +28,14 @@
 
 **Next local test:** A local vitest can cover SIGTERM and the two pre-`try` failures deterministically. Antithesis adds stops at arbitrary points.
 
+## Local check (2026-12-16)
+
+- Tests: `packages/pi-feedback/test/triage-e2e.test.ts` › "triage pipeline, offline" › "a worktree that can't be added leaves no worktree, branch or temp dir", "a node_modules link that can't be made leaves no worktree, branch or temp dir", "a step that fails after the worktree opens still removes it, its branch and temp dir". `TMPDIR` points into the test root so a leaked `pi-feedback-triage-*` dir is visible.
+- Failing before: on `072dd237` a failed `worktree add` left the temp dir, and a failed `node_modules` symlink left a second worktree, the `feedback-triage/...` branch and the temp dir.
+- Fix (`aa845b16`): `runTriage` makes the run ID, trace dir and temp dir first, then fetches, adds the worktree and links `node_modules` inside the `try`, so `closeWorkspace` always runs. `closeWorkspace` already tolerates a worktree or branch that doesn't exist.
+- Passing after: all three, and the rest of `triage-e2e.test.ts`.
+- Left open: SIGTERM and SIGKILL, and whether a later run should sweep leftovers (see Open Questions).
+
 ## Open Questions
 
 - Should a later run or `triage sync` sweep worktrees and branches left by a SIGKILLed run? `(needs human input)`

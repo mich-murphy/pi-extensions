@@ -16,6 +16,13 @@
 
 **Next local test:** Hegel with controlled promises: generate refresh sequences and resolution orders, and compare against a model in which the last refresh wins. This would catch the stale note at once.
 
+## Local check (2026-12-16)
+
+- Test: `packages/pi-feedback/test/footer-properties.test.ts` › "footer status" › "and the /feedback note follow the last refresh started, whatever order its reads settle in, and nothing sets the status after shutdown". Reads are controlled promises settled, resolved or rejected in a drawn order, interleaved with compaction, `/feedback triage`, `on`, `off` and shutdown. After each step the status is compared with a model where the last refresh started wins; at the end the exact `/feedback off` message is compared.
+- Failing before: Run against the `072dd237` source with the `c5a108b7` tests (seed 12345). Shrunk counterexample: one step, `off`, then the startup read fails with `EACCES: read 1`. The message ended with " Reading it for the footer failed: EACCES: read 1." although that read was stale.
+- Fix (`aa845b16`): the read's outcome is returned, and `unread` and the status are set together only when the refresh is still the latest.
+- Passing after: 1000 cases, and the existing `footer.test.ts`.
+
 ## Open Questions
 
 None.

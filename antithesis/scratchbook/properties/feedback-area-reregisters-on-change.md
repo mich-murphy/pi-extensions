@@ -16,6 +16,12 @@
 
 **Next local test:** Hegel. Generate sequences of tool, command and namespace additions and removals interleaved with `session_start`, `before_agent_start` and toggles, and count registrations against a reference.
 
+## Local check (2026-12-16)
+
+- Test: `packages/pi-feedback/test/report-areas.test.ts` › "report areas" › "re-registers the tool exactly when the computed areas change, always with the current enum and exposure". Steps add own-package and outside tools, connecting and connected MCP servers, remove any of them (a `forget` helper added to `fake-pi.ts`), and interleave `session_start`, `before_agent_start`, `on` and `off`.
+- Oracle: a reference area list and registration count; after every step the count, the tool's enum and its exposure must match.
+- Result: passes at 1000 cases; reaches removal of an area and a change while hidden.
+
 ## Open Questions
 
 None.

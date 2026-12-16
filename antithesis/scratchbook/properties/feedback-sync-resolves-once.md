@@ -28,6 +28,14 @@
 
 **Next local test:** Antithesis for concurrency and clock jitter. A local vitest with a future-stamped row and a fake `gh` reproduces the clock case deterministically (the probe did).
 
+## Local check (2026-12-16)
+
+- Tests: `packages/pi-feedback/test/triage-sync.test.ts` › "triage sync" › "resolves a future-dated pull request row once, so a later recurrence stays reopened", "two syncs run together write one resolve", "a resolve already naming the merge commit counts as resolved, whenever it was written". A fake `gh` on `PATH` reports `MERGED`.
+- Failing before: on `072dd237` the second sync of the future-dated row returned 1 (`expected 1 to be +0`), the two concurrent syncs returned `[1, 1]`, and a sync with a matching `resolve` already present returned 1.
+- Fix (`aa845b16`): a `pr-opened` row is skipped when a `resolve` for its group already names the merge commit `gh` reports, whatever the timestamps. Syncs of one ledger in one process run one at a time.
+- Passing after: all three pass, as do the existing `triage-cli.test.ts` and `triage-e2e.test.ts` sync checks.
+- Left open: two `triage sync` processes at once can still both read the ledger before either appends. No lock was added; Antithesis is the place to show it.
+
 ## Open Questions
 
 None.

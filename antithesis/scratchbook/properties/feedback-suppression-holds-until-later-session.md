@@ -18,6 +18,11 @@
 
 **Next local test:** Hegel once "started" is defined. Generate sessions with an independent start time and a delayed first row. Antithesis adds the cross-process timing and the clock.
 
+## Local check (2026-12-16)
+
+- Test: `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "under the current definition of started (a session's first ledger row), a suppressing verdict holds until a record of the group comes from a session that started after it". The generator places each session's first row (a `calls` row, a counted or excluded record, or a record of another group) at a drawn start time, and the oracle uses that time, not `sessionStarts`.
+- Result: passes at 2000 cases. It checks only the current definition; the test name says so. It will need rewriting once "started" is decided.
+
 ## Open Questions
 
 - Does "a session that started after that verdict" mean Pi's session creation time or the session's first ledger row? `(needs human input)`
