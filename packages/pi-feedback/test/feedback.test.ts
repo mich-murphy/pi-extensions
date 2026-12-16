@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from "vitest";
-import { errorText, FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams, FeedbackRegistration } from "../feedback.ts";
 import { groupId, reportFingerprint } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./names.ts";
 
 const PACKAGES = "/repo/packages";
 
@@ -215,7 +216,17 @@ describe("whether a named Pi path existed", () => {
   });
 });
 
-describe("errorText", () => {
+describe("tool result text", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "pi-feedback-text-"));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
   test.each([
     [
       { content: [{ type: "text", text: "a" }, { type: "image" }, { type: "text", text: "b" }] },
@@ -223,7 +234,28 @@ describe("errorText", () => {
     ],
     [{ content: [{ type: "text", text: 1 }, null, { type: "text", text: "valid" }] }, "valid"],
     [{ content: "not a list" }, ""],
-  ])("reads %j as %j", (input, expected) => {
-    expect(errorText(input)).toBe(expected);
+  ])("records a failed call whose result is %j with error %j", async (result, expected) => {
+    const ledger = ledgerPath(root);
+    const target = fakePi(PACKAGES);
+    registerFeedback(target.pi, {
+      ledger,
+      packagesDir: PACKAGES,
+      ownPackages: ["pi-claude", "pi-feedback", "pi-skills"],
+      agentDir: "/home/u/.pi/agent",
+      home: "/home/u",
+      piVersion: "1.6.0",
+      clock: fakeClock(),
+    });
+    await target.emitEnd({
+      type: "tool_execution_end",
+      toolCallId: "call-text",
+      toolName: "read",
+      result,
+      isError: true,
+    });
+
+    const events = await ledgerEvents(ledger);
+    const signals = events.filter((event) => event.type === "signal");
+    expect(signals.map((event) => event.error)).toStrictEqual([expected]);
   });
 });

@@ -11,7 +11,7 @@ import { propertySettings, propertyTimeout } from "../../../test-support/hegel-s
 import { registerFeedback } from "../feedback.ts";
 import { groupId } from "../fingerprint.ts";
 import { ledgerPath } from "../ledger.ts";
-import type { LedgerEvent } from "../ledger.ts";
+import type { LedgerEvent, LedgerRead } from "../ledger.ts";
 import { selectCandidate } from "../triage-select.ts";
 import { fakeClock, signal } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
@@ -134,10 +134,202 @@ async function check(tc: TestCase, hit: Hit<(typeof cases)[number]>): Promise<vo
   }
 }
 
+const READY: ReadonlyArray<LedgerEvent> = [
+  signal({ n: 1, session: "a" }),
+  signal({ n: 2, session: "b" }),
+];
+const READS = ["ready", "empty", "fail"] as const;
+const latestCases = [
+  "stale failure",
+  "stale success",
+  "after shutdown",
+  "failure noted",
+  "refresh while off",
+] as const;
+
+type Read = {
+  readonly refresh: number;
+  readonly resolve: (read: LedgerRead) => void;
+  readonly reject: (error: Error) => void;
+  settled: boolean;
+};
+
+type Model = {
+  started: number;
+  shut: boolean;
+  recording: boolean;
+  status: string | undefined;
+  note: string;
+};
+
+function settleRead(
+  tc: TestCase,
+  reads: ReadonlyArray<Read>,
+  model: Model,
+  hit: Hit<(typeof latestCases)[number]>,
+): void {
+  const pending = reads.filter((read) => !read.settled);
+  const read = pending[tc.draw(integers({ minValue: 0, maxValue: pending.length - 1 }), "read")];
+  assert.ok(read !== undefined);
+  const result = tc.draw(sampledFrom([...READS]), "outcome");
+  const reason = `EACCES: read ${String(read.refresh)}`;
+  read.settled = true;
+
+  if (result === "fail") {
+    read.reject(new Error(reason));
+  } else {
+    read.resolve({ events: result === "ready" ? READY : [], skipped: 0 });
+  }
+
+  if (model.shut || read.refresh !== model.started) {
+    hit(result === "fail" ? "stale failure" : "stale success");
+
+    return;
+  }
+
+  model.status = result === "ready" ? SHOWN : undefined;
+  model.note = result === "fail" ? ` Reading it for the footer failed: ${reason}.` : "";
+}
+
+type Refresh = "compact" | "triage" | "on" | "off";
+
+async function refreshLatest(
+  pi: ReturnType<typeof fakePi>,
+  step: Refresh,
+  model: Model,
+  hit: Hit<(typeof latestCases)[number]>,
+): Promise<void> {
+  if (!model.shut) {
+    model.started += 1;
+    model.recording = step === "on" || (step !== "off" && model.recording);
+    model.status = model.recording ? model.status : undefined;
+  }
+
+  if (!model.recording && (step === "compact" || step === "triage")) {
+    hit("refresh while off");
+  }
+
+  if (step === "compact") {
+    pi.compacted();
+  } else {
+    await pi.command(step);
+  }
+}
+
+async function stepLatest(
+  tc: TestCase,
+  pi: ReturnType<typeof fakePi>,
+  reads: ReadonlyArray<Read>,
+  model: Model,
+  hit: Hit<(typeof latestCases)[number]>,
+): Promise<void> {
+  const pending = reads.some((read) => !read.settled);
+  const choices = [
+    "compact",
+    "on",
+    "off",
+    ...(model.shut ? [] : (["triage", "shutdown"] as const)),
+    ...(pending ? (["settle"] as const) : []),
+  ] as const;
+  const step = tc.draw(sampledFrom([...choices]), "step");
+
+  if (step === "settle") {
+    settleRead(tc, reads, model, hit);
+  } else if (step === "shutdown") {
+    await pi.shutdown();
+    model.shut = true;
+  } else {
+    await refreshLatest(pi, step, model, hit);
+  }
+
+  await settle();
+}
+
+function registerLatest(root: string, reads: Array<Read>, model: Model) {
+  const pi = fakePi(root, root);
+  registerFeedback(pi.pi, {
+    ledger: ledgerPath(root),
+    packagesDir: root,
+    ownPackages: ["pi-claude", "pi-skills"],
+    agentDir: root,
+    home: root,
+    piVersion: "test",
+    clock: fakeClock(100),
+    read: async () =>
+      new Promise<LedgerRead>((resolve, reject) => {
+        reads.push({ refresh: model.started, resolve, reject, settled: false });
+      }),
+    triage: async () => ({ code: 0, text: "triaged" }),
+  });
+
+  return pi;
+}
+
+async function runLatest(
+  tc: TestCase,
+  pi: ReturnType<typeof fakePi>,
+  reads: ReadonlyArray<Read>,
+  model: Model,
+  hit: Hit<(typeof latestCases)[number]>,
+): Promise<void> {
+  const steps = tc.draw(integers({ minValue: 1, maxValue: 10 }), "steps");
+  let callsAtShutdown: number | undefined;
+
+  for (let index = 0; index < steps || reads.some((read) => !read.settled); index += 1) {
+    const shutBefore = model.shut;
+
+    if (index < steps) {
+      await stepLatest(tc, pi, reads, model, hit);
+    } else {
+      settleRead(tc, reads, model, hit);
+      await settle();
+    }
+
+    callsAtShutdown ??= model.shut ? pi.statusCalls.length : undefined;
+    assert.equal(pi.status("feedback"), model.status);
+
+    if (shutBefore) {
+      hit("after shutdown");
+    }
+  }
+
+  assert.equal(pi.statusCalls.length, callsAtShutdown ?? pi.statusCalls.length);
+}
+
+async function checkLatest(tc: TestCase, hit: Hit<(typeof latestCases)[number]>): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "feedback-footer-latest-"));
+
+  try {
+    const reads: Array<Read> = [];
+    const model: Model = { started: 1, shut: false, recording: true, status: undefined, note: "" };
+    const pi = registerLatest(root, reads, model);
+    pi.start("startup");
+    await settle();
+    await runLatest(tc, pi, reads, model, hit);
+    await pi.command("off");
+    assert.equal(
+      pi.notifications.at(-1)?.message,
+      `Harness feedback is off for this session. Ledger: ${ledgerPath(root)}.${model.note}`,
+    );
+
+    if (model.note !== "") {
+      hit("failure noted");
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 describe("footer status", () => {
   test(
     "is `feedback ●` exactly when recording is on and triage would pick a group",
     async () => reachRun(propertySettings(), cases, check),
     propertyTimeout(10_000),
+  );
+
+  test(
+    "and the /feedback note follow the last refresh started, whatever order its reads settle in, and nothing sets the status after shutdown",
+    async () => reachRun(propertySettings(1000), latestCases, checkLatest),
+    propertyTimeout(60_000, 1000),
   );
 });

@@ -7,13 +7,14 @@ import { arrays, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
-import { FEEDBACK_NOTE_TYPE, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import { groupId } from "../fingerprint.ts";
 import { appendEvent, parseLedger, readLedger } from "../ledger.ts";
 import type { EventDraft, LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { fakeClock, report, resolveEvent, signal } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_NOTE_TYPE } from "./names.ts";
 
 const currentGroup = groupId("pi-claude", "read: ENOENT");
 const anchor = signal({ n: 1, session: "anchor" });

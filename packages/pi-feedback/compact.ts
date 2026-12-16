@@ -14,6 +14,7 @@ import {
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import { linkedSignalIds } from "./links.ts";
 import { exampleOf } from "./queue.ts";
+import { sessionStarts } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
 const DAY = 86_400_000;
@@ -168,6 +169,12 @@ function groupFacts(events: ReadonlyArray<LedgerEvent>): Map<string, GroupFacts>
   return facts;
 }
 
+function liveKeys(record: RecordEvent): ReadonlyArray<string> {
+  const keys = isExcluded(record) ? ["excluded"] : [];
+
+  return record.type !== "user" && record.ownerDir !== undefined ? [...keys, "owner dir"] : keys;
+}
+
 function protectedIds(
   records: ReadonlyArray<RecordEvent>,
   facts: ReadonlyMap<string, GroupFacts>,
@@ -180,18 +187,55 @@ function protectedIds(
   for (const record of records) {
     const group = groupId(record.owner, record.fingerprint);
     const { firstResolve, lastResolve } = facts.get(group) ?? {};
-    const excluded = isExcluded(record);
 
     if (firstResolve !== undefined && earlier(record, firstResolve)) {
       keep(`${group}\nbefore resolve`, record);
     }
 
-    if (excluded && (lastResolve === undefined || earlier(lastResolve, record))) {
-      keep(`${group}\nexcluded`, record);
+    if (lastResolve === undefined || earlier(lastResolve, record)) {
+      for (const key of liveKeys(record)) {
+        keep(`${group}\n${key}`, record);
+      }
     }
   }
 
   return new Set([...chosen.values()].map((record) => record.id));
+}
+
+function sessionFirstIds(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<string> {
+  const first = new Map<string, Stamp>();
+
+  for (const event of events) {
+    if (isRecord(event) || event.type === "calls") {
+      first.set(event.session, oldest(first.get(event.session), event));
+    }
+  }
+
+  return [...first.values()].map((event) => event.id);
+}
+
+function latestStartIds(
+  events: ReadonlyArray<LedgerEvent>,
+  records: ReadonlyArray<RecordEvent>,
+): ReadonlyArray<string> {
+  const starts = sessionStarts(events);
+  const chosen = new Map<string, { readonly start: string; readonly record: RecordEvent }>();
+
+  for (const record of records.filter((event) => isExcluded(event))) {
+    const group = groupId(record.owner, record.fingerprint);
+    const start = starts.get(record.session) ?? record.at;
+    const known = chosen.get(group);
+
+    if (
+      known === undefined ||
+      known.start < start ||
+      (known.start === start && earlier(known.record, record))
+    ) {
+      chosen.set(group, { start, record });
+    }
+  }
+
+  return [...chosen.values()].map(({ record }) => record.id);
 }
 
 function shortError(signal: Signal): string | undefined {
@@ -205,6 +249,10 @@ function shortError(signal: Signal): string | undefined {
 
 type Decision = { readonly line: string | undefined; readonly shortened: boolean };
 
+function isOldExcluded(event: LedgerEvent, now: number): boolean {
+  return event.type === "signal" && now - Date.parse(event.at) > DROP_AFTER && isExcluded(event);
+}
+
 function decide(row: Row, kept: ReadonlySet<string>, now: number): Decision {
   const { line, event } = row;
 
@@ -212,13 +260,11 @@ function decide(row: Row, kept: ReadonlySet<string>, now: number): Decision {
     return { line, shortened: false };
   }
 
-  const age = now - Date.parse(event.at);
-
-  if (age > DROP_AFTER && isExcluded(event) && !kept.has(event.id)) {
+  if (isOldExcluded(event, now) && !kept.has(event.id)) {
     return { line: undefined, shortened: false };
   }
 
-  const error = age > SHORTEN_AFTER ? shortError(event) : undefined;
+  const error = now - Date.parse(event.at) > SHORTEN_AFTER ? shortError(event) : undefined;
 
   return error === undefined
     ? { line, shortened: false }
@@ -229,12 +275,12 @@ function compactText(text: string, now: number): Compacted {
   const { rows, removed: unreadable } = readRows(text);
   const events = rows.flatMap((row) => row.event ?? []);
   const facts = groupFacts(events);
+  const records = events.filter((event) => isRecord(event));
   const kept = new Set([
-    ...protectedIds(
-      events.filter((event) => isRecord(event)),
-      facts,
-    ),
+    ...protectedIds(records, facts),
     ...linkedSignalIds(events),
+    ...latestStartIds(events, records),
+    ...sessionFirstIds(events),
   ]);
   const out: Array<string> = [];
   let removed = unreadable;

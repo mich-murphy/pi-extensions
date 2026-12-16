@@ -76,7 +76,7 @@ If the ledger already ends without a newline, the next append adds one without r
 
 - Removes repeated rows, unreadable rows, and the retired `verdict`, `same_cause`, and `owner` rows.
 - Replaces broken Unicode, so strict JSON readers such as `jq` accept every row.
-- Removes excluded failure records older than 30 days, except the newest excluded record in each group and any record before a group's first `resolve`.
+- Removes excluded failure records older than 30 days, except the newest excluded record in each group, the one from the session that started last, the newest one that saved an install directory, each session's first row, and any record before a group's first `resolve`. These exceptions keep the queue, `ownerDir` and triage's choice of group unchanged.
 - Cuts the error text of failure records older than 7 days to 600 code units, keeping the start and end, unless that would change whether the record is excluded or the queue's example text.
 
 Counted records, reports, user reports, `calls` rows, signals a report links to, and `resolve` and `reopen` rows are always kept, so the queue's counts don't change. Rows of types this version doesn't know are kept as they are. A compaction failure shows in the `/feedback` message.

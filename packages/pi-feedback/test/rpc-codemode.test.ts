@@ -6,10 +6,10 @@ import { RpcClient } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
 import { Value } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { FEEDBACK_TOOL } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent } from "../ledger.ts";
 import { FEEDBACK_OUTPUT } from "../output.ts";
+import { FEEDBACK_TOOL } from "./names.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../..", import.meta.url));
 const PI_PACKAGE = join(REPOSITORY, "node_modules/@earendil-works/pi-coding-agent");

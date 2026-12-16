@@ -1,7 +1,7 @@
 ---
 sut_path: /Users/michael/dev/pi-extensions
-commit: a0f95ca6e401cf376877b7d3ad6d930682315618
-updated: 2026-12-15
+commit: 308812a05721ba8516d3e9a3148a857a549bfc4b
+updated: 2026-12-16
 external_references: null
 ---
 
@@ -15,7 +15,17 @@ Use synthetic inputs and the [local topology](deployment-topology.md). Source pa
 
 ## Open Questions
 
-No external project references supplied yet. The original torn-row question was resolved for pre-existing tails by the [append fix](../../faults/feedback-recorded-means-readable.md). No hosted run assumed.
+Scope answer for the 2026-12-16 pass, verbatim: "start, no other documents". So no external references were consulted. The original torn-row question was resolved for pre-existing tails by the [append fix](../../faults/feedback-recorded-means-readable.md). No hosted run assumed.
+
+Human decisions needed for pi-feedback (each is backed by an investigation log in its evidence file):
+
+- Does "a session that started after that verdict" mean Pi's session creation or the session's first ledger row? (`feedback-suppression-holds-until-later-session`, `feedback-compaction-keeps-triage-choice`)
+- ~~Is `ownerDir` covered by compaction's "the queue's counts don't change"?~~ Answered by the 2026-12-16 brief: "Compaction must not change ownerDir"; fixed in `aa845b16`. (`feedback-compaction-preserves-queue`)
+- Should a later run sweep worktrees and branches left by a killed triage? (`feedback-triage-cleans-workspace`)
+- Are two concurrent triage runs supported? (`feedback-triage-one-run-per-group`)
+- Is double counting after a late write failure acceptable? (`feedback-call-counts-exactly-once`)
+- Should a user report link a failure whose signal write was still in flight? (`feedback-user-report-links-prior-failures`)
+- Should the redactor also match a token after a literal `\n` or `\t` escape in raw text, such as a JSON string pasted into an error? (`feedback-triage-evidence-fenced`)
 
 ## Persistence and coordination
 
@@ -247,5 +257,307 @@ Check what the model and the terminal actually receive, not just internal state.
 | Antithesis angle | Resize between operator and motion or cancellation while the editor is active. |
 | Why it matters | A dropped operator can change or submit unintended text. |
 | [Evidence](properties/vim-pending-resize.md) | existing · `packages/pi-vim/test/bombadil/vim.bombadil.ts` |
+
+**Open Questions:** None.
+
+## Feedback ledger, triage and footer (2026-12-16)
+
+These properties cover pi-feedback code added since `a0f95ca6`: compaction (#564, #576), links and call counts (#565), `/feedback <reason>` (#569), report areas (#570), installed owners (#573), the triage pipeline (#571, #578) and the footer (#574). Each table adds two rows. **Local check** names the existing test that comes closest; each was confirmed by reading the test. **Next test** recommends Hegel, Bombadil or Antithesis only. All assertions are proposed workload assertions unless the evidence file names a SUT-side point. None exist yet (see [existing assertions](existing-assertions.md)). Probe results come from offline scripts that used temporary ledgers. They aren't committed tests.
+
+Candidates from the delegating agent that were merged or refined:
+
+- "Compaction never changes queue projection/counts, including with concurrent appends": split. The pure projection check is `feedback-compaction-preserves-queue`; the concurrent part is `feedback-compaction-row-exactly-once`.
+- "A reader never sees one row ID twice": merged into `feedback-compaction-row-exactly-once`. `readLedger` and `compact.ts` keep only the first row per ID, so it holds by construction. The disk does hold duplicate lines, as the probe showed.
+- "A row appended during compaction appears exactly once afterwards": refined to *once in `readLedger` output, after a final compaction*. On disk it can appear twice until then.
+- "`resolve` written only after the PR is merged": merged into `feedback-sync-resolves-once`. The merge check itself is correct; the defect is a second resolve.
+- "No UI call after shutdown": merged into `feedback-footer-latest-wins`, which uses the same sequence mechanism.
+- No candidate was dropped outright.
+
+### feedback-compaction-keeps-triage-choice
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P1 · Safety. Automatic daily compaction can re-run a model on a judged group or open a second PR. |
+| Property | Compaction never changes which group triage would pick, or whether a group is suppressed. |
+| Invariant | **Always**: compare `selectCandidate` for the whole ledger and for each group before and after a forced compaction. Always, because any change is wrong. |
+| Antithesis angle | Deterministic once a session's only pre-verdict rows are old excluded signals. Runs with the compaction cluster. |
+| Why it matters | The probe lifted a `cannot-reproduce` suppression: a dropped excluded row re-dated its session to after the verdict. |
+| [Evidence](properties/feedback-compaction-keeps-triage-choice.md) | new |
+| Local check | `packages/pi-feedback/test/compact-properties.test.ts` › "ledger compaction properties" › "never changes which group triage picks, or whether a group is suppressed, before or after later rows" (Hegel, 500 cases). Failed on `072dd237`; the defect is fixed in `aa845b16`. |
+| Next test | Done locally (Hegel). Antithesis only with the compaction cluster. |
+
+**Open Questions:**
+
+- Should session start come from Pi's session identity or from the first ledger row? `(needs human input)`
+
+### feedback-compaction-row-exactly-once
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P1 · Safety. This is the retention design's central claim, and losing a row loses a report. |
+| Property | Every acknowledged row survives any overlap of appenders and compactors, and appears once in reads after a final compaction, with no staged file left. |
+| Invariant | **Always** at quiescence, checked with ID sets and staged-file listing. **Sometimes** (`feedback-compaction-duplicate-copy-written`) shows the retry path wrote a second copy on disk. |
+| Antithesis angle | Pause between `rename` and `readFile`, and between `write` and `isLive`. Two compactors claim one after the other. |
+| Why it matters | 15 probe rounds with 2 compactors and 4 appenders: 0 lost, duplicate lines on disk every round. |
+| [Evidence](properties/feedback-compaction-row-exactly-once.md) | new |
+| Local check | `compact.test.ts` › "keeps rows appended while the ledger is being compacted" (one compactor, in-process); `ledger-process.test.ts` › "preserves whole rows from independent concurrent POSIX writers" (no compactor). |
+| Next test | Antithesis; a local multi-process smoke test first. |
+
+**Open Questions:** None.
+
+### feedback-read-during-compaction-complete
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P1 · Safety. Duplicate detection, triage selection and sync all trust one read. |
+| Property | A read overlapping compaction contains every row acknowledged before it began. |
+| Invariant | **Always** on each read. SUT **Sometimes** markers for a retried read and for exhausted retries, both missing. |
+| Antithesis angle | Five identity changes within one read, or inode reuse across a full move cycle on Linux. |
+| Why it matters | A miss writes duplicate reports or resolves. 573 overlapping reads on APFS missed nothing. |
+| [Evidence](properties/feedback-read-during-compaction-complete.md) | new |
+| Local check | none (the existing read tests use static staged states) |
+| Next test | Antithesis only |
+
+**Open Questions:**
+
+- Can the `dev:ino` snapshot repeat across a full move cycle on the target filesystem? `(partial: string comparison only; no miss on APFS; Linux untested)`
+
+### feedback-compaction-crash-recovers
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P1 · Safety. Compaction rewrites the only copy of the feedback history. |
+| Property | A compactor killed at any step loses no row, and a later compaction reclaims its staged file. |
+| Invariant | **Always**: complete reads after the kill and after reclaim. **Sometimes** (`feedback-compaction-orphan-reclaimed`) shows the reclaim branch ran. |
+| Antithesis angle | SIGKILL a child compactor at an SDK-drawn time; clock jitter moves `stagedAt` relative to `ORPHAN_AGE`. |
+| Why it matters | The README promises recovery. An unguarded ENOENT shows up as a compaction failure when a staged file is claimed twice. |
+| [Evidence](properties/feedback-compaction-crash-recovers.md) | new |
+| Local check | `compact.test.ts` › "reads and later compacts a staged file left by an interrupted compaction" (seeded, not killed) |
+| Next test | Antithesis only |
+
+**Open Questions:** None.
+
+### feedback-sync-resolves-once
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P1 · Safety. An extra resolve hides a regression and erases the before-fix rate. |
+| Property | Each merged triage PR yields exactly one `resolve`, naming its merge commit, and an unmerged one yields none. |
+| Invariant | **Always**: count `resolve` rows per `pr-opened` row against fake `gh` answers. Always, because a second or premature resolve is wrong whenever it appears. |
+| Antithesis angle | Concurrent syncs with `gh` latency; clock stepped back after the triage row. |
+| Why it matters | Probes: 2 concurrent syncs wrote 2 resolves; a future-stamped row was resolved on every sync and turned a reopened group back to resolved with 0 records. |
+| [Evidence](properties/feedback-sync-resolves-once.md) | new |
+| Local check | `packages/pi-feedback/test/triage-sync.test.ts` › "triage sync" › "resolves a future-dated pull request row once, so a later recurrence stays reopened", "two syncs run together in one process write one resolve", "a resolve already naming the merge commit counts as resolved, whenever it was written", "a recurrence fixed by a second pull request resolves again with the new merge commit", and "%s resolves nothing" for open, closed, commit-less, failed and truncated `gh` views. The first three failed on `072dd237`; fixed in `aa845b16` for in-process syncs. |
+| Next test | Antithesis for syncs in separate processes, which stay open. |
+
+**Open Questions:** None.
+
+### feedback-triage-cleans-workspace
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P1 · Safety. Leaked worktrees and branches accumulate in the user's repository. |
+| Property | A triage run that returns, throws, times out or gets SIGTERM leaves no worktree, local `feedback-triage/*` branch or temp dir. |
+| Invariant | **Always** after the run and its children exit. **Sometimes** (`feedback-triage-stopped-mid-run`) shows a stop fell between opening the workspace and writing the row. |
+| Antithesis angle | Stop at an SDK-drawn time; `git` shim faults before the `try`. |
+| Why it matters | The probe confirmed Node runs no `finally` on SIGTERM, and `pi.exec` sends SIGTERM on timeout. `openWorkspace` also runs outside the `try`. |
+| [Evidence](properties/feedback-triage-cleans-workspace.md) | new |
+| Local check | `packages/pi-feedback/test/triage-e2e.test.ts` › "triage pipeline, offline" › "a worktree that can't be added leaves no worktree, branch or temp dir", "a node_modules link that can't be made leaves no worktree, branch or temp dir", "a step that fails after the worktree opens still removes it, its branch and temp dir". The first two failed on `072dd237`; fixed in `aa845b16`. SIGTERM isn't covered. |
+| Next test | Antithesis for SIGTERM and arbitrary stop points, once the sweep question is answered. |
+
+**Open Questions:**
+
+- Should a later run sweep leftovers from a SIGKILLed run? `(needs human input)`
+- Does Pi kill a `pi.exec` child when the session ends? `(partial: timeout and abort documented; no signal passed; shutdown path not traced)`
+
+### feedback-compaction-preserves-queue
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. It narrows the README's own claim; counts are mostly protected already. |
+| Property | Every `deriveGroups` field except `excluded` is unchanged by compaction. |
+| Invariant | **Always**: compare the projection field by field before and after. |
+| Antithesis angle | None beyond input generation; pairs with the concurrent oracle. |
+| Why it matters | The probe changed `ownerDir` from `/Y` to `/X`, and triage evidence uses it as `installDir`. |
+| [Evidence](properties/feedback-compaction-preserves-queue.md) | new |
+| Local check | `packages/pi-feedback/test/compact-properties.test.ts` › "ledger compaction properties" › "leaves every deriveGroups field except excluded unchanged, before or after later rows" (Hegel, 500 cases, compares the whole projection including `ownerDir`). Failed on `072dd237`; the `ownerDir` defect is fixed in `aa845b16`. |
+| Next test | Done locally (Hegel). |
+
+**Open Questions:**
+
+- Is `ownerDir` covered by "the queue's counts don't change"? (answered: "Compaction must not change ownerDir"; fixed in `aa845b16`)
+
+### feedback-triage-one-run-per-group
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. Costs a duplicate model run and PR; needs two triggers at once. |
+| Property | At most one triage run per group is in progress at any time. |
+| Invariant | **Always**: no two traces or `pr create` calls for one group overlap. |
+| Antithesis angle | Two sessions start `/feedback triage` with arbitrary offsets inside a multi-minute window. |
+| Why it matters | No lock or "running" row exists; selection uses a ledger read taken at the start. |
+| [Evidence](properties/feedback-triage-one-run-per-group.md) | new |
+| Local check | none |
+| Next test | Antithesis; a local two-run vitest shows the overlap. |
+
+**Open Questions:**
+
+- Are concurrent triage runs supported? `(needs human input)`
+
+### feedback-suppression-holds-until-later-session
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. Re-triage wastes work but doesn't corrupt data. |
+| Property | A suppressing verdict keeps its group out until a record arrives from a session that started after the verdict. |
+| Invariant | **Always**: the workload knows true session start times and checks `selectCandidate`. |
+| Antithesis angle | A session whose first run spans the verdict; clocks from different processes. |
+| Why it matters | Code dates sessions by their first ledger row, so a long first run lifts the suppression early (code reading). |
+| [Evidence](properties/feedback-suppression-holds-until-later-session.md) | new |
+| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "under the current definition of started (a session's first ledger row), a suppressing verdict holds until a record of the group comes from a session that started after it" (Hegel, 2000 cases). Its oracle takes each session's start from the generator, not from `sessionStarts`, but it checks only the current definition. |
+| Next test | Hegel again once "started" is defined; Antithesis for cross-process clocks. |
+
+**Open Questions:**
+
+- Is "started" Pi's session creation or the first ledger row? `(needs human input)`
+
+### feedback-call-counts-exactly-once
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. Skews rates; needs a failure after the write. |
+| Property | Settled `calls` rows sum to exactly the counted calls and failures per session and tool. |
+| Invariant | **Always** at quiescence, excluding runs the workload killed before `agent_end`. |
+| Antithesis angle | Failure after the bytes land: compactors cycling past 10 attempts, or a `stat`/`close` error. The retry gets a new ID. |
+| Why it matters | The README promises counts are kept after a failed write, but doesn't promise they're written only once. |
+| [Evidence](properties/feedback-call-counts-exactly-once.md) | new |
+| Local check | `links.test.ts` › "writes each count once across agent_end and session_shutdown" (no failed write) |
+| Next test | Antithesis; Hegel covers only the failure before the write. |
+
+**Open Questions:**
+
+- Is double counting after a late failure acceptable? `(needs human input)`
+
+### feedback-user-report-links-prior-failures
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. A wrong link lands a user's complaint in the wrong group. |
+| Property | A user report links every failed call of its run delivered before the command, and none from another run. |
+| Invariant | **Always**: compare `toolCallIds` with the delivered event schedule. |
+| Antithesis angle | Command delivered while a signal append is in flight, or while a `before_agent_start` waits behind the report queue. |
+| Why it matters | Commands run mid-stream; `runFailures` is filled only after the append and cleared when a run starts. |
+| [Evidence](properties/feedback-user-report-links-prior-failures.md) | new |
+| Local check | `packages/pi-feedback/test/user-report-properties.test.ts` › "`/feedback <reason>`" › "links every failure of the current run whose signal was written before the report, and none from an earlier run or another session, even with appends in flight" (Hegel, 500 cases). It allows an in-flight failure to be linked or not, pending the open question. |
+| Next test | Done locally (Hegel); Antithesis for real scheduling. |
+
+**Open Questions:**
+
+- Should an in-flight signal be linked? `(needs human input)`
+
+### feedback-footer-latest-wins
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. A visible but cosmetic state. |
+| Property | The status and the `/feedback` note reflect the last refresh started, and no status call follows shutdown. |
+| Invariant | **Always** after reads settle. |
+| Antithesis angle | Reader latency and failure order across overlapping refresh triggers. |
+| Why it matters | Probe: a stale failed read left "Reading it for the footer failed: EACCES" after a newer read succeeded. |
+| [Evidence](properties/feedback-footer-latest-wins.md) | new |
+| Local check | `packages/pi-feedback/test/footer-properties.test.ts` › "footer status" › "and the /feedback note follow the last refresh started, whatever order its reads settle in, and nothing sets the status after shutdown" (Hegel, 1000 cases). Failed on `072dd237`; fixed in `aa845b16`. |
+| Next test | Done locally (Hegel). |
+
+**Open Questions:** None.
+
+### feedback-footer-matches-selection
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. The user relies on it to know when to triage. |
+| Property | After each documented trigger, the footer shows `feedback ●` exactly when recording is on, the UI is present and triage would pick a group. |
+| Invariant | **Always** against the ledger as of the trigger. |
+| Antithesis angle | Small; another process writing between triggers is allowed to leave it stale. |
+| Why it matters | The rendered footer has no check; the existing test stubs the reader. |
+| [Evidence](properties/feedback-footer-matches-selection.md) | new · `packages/pi-feedback/test/bombadil/feedback.bombadil.ts` |
+| Local check | `feedback.bombadil.ts` › `footerMatchesSelection`, `noDotWhileRecordingOff` (real TUI, real ledger, `npm run test:bombadil:feedback`); `footer-properties.test.ts` › "is `feedback ●` exactly when recording is on and triage would pick a group" |
+| Next test | Antithesis, for writers between triggers |
+
+**Open Questions:** None.
+
+### feedback-linked-report-not-record
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. Pure rule, already partly generated. |
+| Property | Linked model and user reports never add to `records`, including a report that links two groups. |
+| Invariant | **Always** on `deriveGroups` with and without links. |
+| Antithesis angle | Only through unreadable linked signals, which the read and compaction properties cover. |
+| Why it matters | Inflated records would make groups ready early. |
+| [Evidence](properties/feedback-linked-report-not-record.md) | new |
+| Local check | `packages/pi-feedback/test/links-properties.test.ts` › "linked report properties" › "linked model and user reports never add to any group's records, sessions or status, and are listed in every group they link to until it is resolved, including a report that links two groups" (Hegel, 1000 cases). |
+| Next test | Done locally (Hegel). |
+
+**Open Questions:** None.
+
+### feedback-triage-gives-up-after-three
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. Bounds the model's attempts; mostly deterministic. |
+| Property | No verdict is accepted after three invalid `triage_verdict` results. |
+| Invariant | **Always** on the folded state and the written `triage` row. |
+| Antithesis angle | Low: the abort races a fourth call, whose effects are discarded with the worktree. |
+| Why it matters | A late verdict could open a PR from a confused run. |
+| [Evidence](properties/feedback-triage-gives-up-after-three.md) | new |
+| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "the stream fold keeps the first valid verdict, sums usage, and accepts nothing after three invalid verdicts" (Hegel, 2000 cases, reference fold). |
+| Next test | Done locally (Hegel). |
+
+**Open Questions:** None.
+
+### feedback-area-reregisters-on-change
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. Costs prompt-cache misses, not correctness. |
+| Property | The feedback tool is re-registered for areas exactly when the computed list changes, and every registration carries the current enum. |
+| Invariant | **Always**: registration count against a reference over generated registry sequences. |
+| Antithesis angle | Low; synchronous within Pi's event loop. |
+| Why it matters | The README cites the cache cost as the reason for the rule. |
+| [Evidence](properties/feedback-area-reregisters-on-change.md) | new |
+| Local check | `packages/pi-feedback/test/report-areas.test.ts` › "report areas" › "re-registers the tool exactly when the computed areas change, always with the current enum and exposure" (Hegel, 1000 cases, additions and removals). |
+| Next test | Done locally (Hegel). |
+
+**Open Questions:** None.
+
+### feedback-triage-evidence-fenced
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Safety. Security boundary for a model with write access; the redactor is tested already. |
+| Property | The rendered triage prompt has exactly one closing `</data>`, its JSON round-trips, and no secret the redactor recognises appears. |
+| Invariant | **Always** on every rendered prompt. |
+| Antithesis angle | None. |
+| Why it matters | Ledger and session text is written by models and tools, and goes to a model that can push. |
+| [Evidence](properties/feedback-triage-evidence-fenced.md) | new (evaluation gap fill) |
+| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "the rendered prompt has one closing </data>, its JSON round-trips, and the template around it is unchanged" and "no secret the redactor recognises in a ledger row or session excerpt reaches the rendered prompt"; `packages/pi-feedback/test/triage-cli.test.ts` › "gatherEvidence" › "redacts a token in a tool argument that follows a newline or tab" and "redacts a token used as a tool argument's key, after a newline and when nested". The redaction tests failed on `072dd237` (tool arguments were redacted after JSON escaping); fixed in `aa845b16`. Secrets used as argument keys leaked too; fixed in `4f058025`. |
+| Next test | Done locally (Hegel). |
+
+**Open Questions:**
+
+- Should the redactor match a token after a literal `\n` or `\t` escape in raw text? `(needs human input)`
+
+### feedback-triage-cycle-completes
+
+| Field | Check |
+| --- | --- |
+| Priority / type | P2 · Liveness. A witness that keeps the triage safety checks from passing vacuously. |
+| Property | Some timeline takes one group from ready through a PR, one resolve and a later regression. |
+| Invariant | **Sometimes**: the full sequence is observed under faults. Sometimes, because it is a state to reach, not an invariant. |
+| Antithesis angle | Faults between steps; quiet period before sync. |
+| Why it matters | Every other triage property is safety-only. |
+| [Evidence](properties/feedback-triage-cycle-completes.md) | new (evaluation gap fill) |
+| Local check | `triage-e2e.test.ts` › "a fix that passes the gate is pushed, opened as a PR, and resolved once merged" (no regression step) |
+| Next test | Antithesis |
 
 **Open Questions:** None.

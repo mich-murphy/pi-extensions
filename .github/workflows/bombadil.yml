@@ -28,6 +28,8 @@ jobs:
             script: test:bombadil:scrollback
           - name: skills
             script: test:bombadil:skills
+          - name: feedback
+            script: test:bombadil:feedback
           - name: peers setup
             script: test:bombadil:peers:setup
           - name: peers success

@@ -24,7 +24,7 @@ const MERGE = "0123456789abcdef0123456789abcdef01234567";
 const FAKE_GH = `#!/bin/sh
 printf '%s\\n' "$1 $2 $3 $4 $5 $6" >> "$FAKE_GH_LOG"
 case "$1 $2" in
-  "pr create") echo "${PR_URL}" ;;
+  "pr create") [ -z "$FAKE_GH_CREATE_FAILS" ] || exit 1; echo "${PR_URL}" ;;
   "pr view") cat "$FAKE_GH_VIEW" ;;
   *) exit 1 ;;
 esac
@@ -50,6 +50,8 @@ describe("triage pipeline, offline", () => {
   let env: NodeJS.ProcessEnv;
   let output: string;
   let ghView: string;
+  let scratch: string;
+  const savedTmp = process.env.TMPDIR;
 
   async function triage(steps: ReadonlyArray<ReadonlyArray<Call>>, dryRun = false) {
     const script = join(root, `script-${Date.now()}.json`);
@@ -71,6 +73,21 @@ describe("triage pipeline, offline", () => {
     });
   }
 
+  async function leftovers() {
+    const temps = await readdir(scratch);
+
+    return {
+      worktrees: git(repo, "worktree", "list").trim().split("\n").length,
+      branches: git(
+        repo,
+        "for-each-ref",
+        "--format=%(refname:short)",
+        "refs/heads/feedback-triage",
+      ),
+      temps: temps.filter((name) => name.startsWith("pi-feedback-triage-")),
+    };
+  }
+
   async function ghCalls(): Promise<Array<string>> {
     const text = await readFile(join(root, "gh.log"), "utf8").catch(() => "");
 
@@ -84,7 +101,9 @@ describe("triage pipeline, offline", () => {
     agentDir = join(root, "agent");
     ledger = ledgerPath(agentDir);
     const bin = join(root, "bin");
-    await Promise.all([mkdir(repo), mkdir(bin), mkdir(join(root, "home"))]);
+    scratch = join(root, "tmp");
+    await Promise.all([mkdir(repo), mkdir(bin), mkdir(join(root, "home")), mkdir(scratch)]);
+    process.env.TMPDIR = scratch;
     await mkdir(join(agentDir, "harness-feedback"), { recursive: true });
     await writeFile(join(bin, "gh"), FAKE_GH);
     await chmod(join(bin, "gh"), 0o755);
@@ -121,7 +140,41 @@ describe("triage pipeline, offline", () => {
   });
 
   afterEach(async () => {
+    if (savedTmp === undefined) {
+      Reflect.deleteProperty(process.env, "TMPDIR");
+    } else {
+      process.env.TMPDIR = savedTmp;
+    }
+
     await rm(root, { recursive: true, force: true });
+  });
+
+  test("a worktree that can't be added leaves no worktree, branch or temp dir", async () => {
+    git(repo, "remote", "set-url", "origin", join(root, "missing.git"));
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main");
+
+    await expect(triage([[fix]])).rejects.toThrow(/git worktree add/u);
+    await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
+  });
+
+  test("a node_modules link that can't be made leaves no worktree, branch or temp dir", async () => {
+    await mkdir(join(repo, "node_modules"));
+    await writeFile(join(repo, "node_modules", ".keep"), "");
+    git(repo, "add", "-f", "node_modules/.keep");
+    git(repo, "commit", "-q", "-m", "tracked node_modules");
+    git(repo, "push", "-q", "origin", "main");
+
+    await expect(triage([[fix]])).rejects.toThrow(/EEXIST/u);
+    await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
+  });
+
+  test("a step that fails after the worktree opens still removes it, its branch and temp dir", async () => {
+    env = { ...env, FAKE_GH_CREATE_FAILS: "1" };
+
+    await expect(
+      triage([[{ name: "write", arguments: { path: "fixed.txt", content: "fixed\n" } }], [fix]]),
+    ).rejects.toThrow(/gh pr create failed/u);
+    await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
   });
 
   test("a fix that passes the gate is pushed, opened as a PR, and resolved once merged", async () => {

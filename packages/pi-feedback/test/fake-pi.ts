@@ -363,6 +363,14 @@ export function fakePi(
         namespace === undefined ? definition : { ...definition, namespace: { name: namespace } },
       );
     },
+    forget: (name: string) => {
+      registered.splice(0, registered.length, ...registered.filter((known) => known.name !== name));
+      pendingNamespaces.splice(
+        0,
+        pendingNamespaces.length,
+        ...pendingNamespaces.filter((namespace) => namespace !== name),
+      );
+    },
     registerLate: (name: string) => {
       register(name, "direct", false);
     },

@@ -30,30 +30,48 @@ function awaitingMerge(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<Opened
   return events.filter((event) => isOpened(event)).filter((row) => !resolvedAfter(row));
 }
 
-export async function syncTriage(options: {
+export type SyncOptions = {
   readonly ledger: string;
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
   readonly out: (text: string) => void;
-}): Promise<number> {
+};
+
+const resolvedKey = (group: string, commit: string): string => `${group}\n${commit}`;
+
+const syncing = new Map<string, Promise<unknown>>();
+
+async function mergeCommitOf(row: Opened, options: SyncOptions): Promise<string | undefined> {
+  const viewed = await run("gh", ["pr", "view", row.pr, "--json", "state,mergeCommit"], {
+    cwd: options.cwd,
+    env: options.env,
+  });
+  const pr = Option.getOrUndefined(decodePullRequest(viewed.stdout));
+  const commit = pr?.mergeCommit?.oid;
+
+  if (viewed.code !== 0 || pr?.state !== "MERGED" || commit === undefined) {
+    options.out(`${row.group}: ${row.pr} is ${pr?.state.toLowerCase() ?? "unknown"}.\n`);
+
+    return undefined;
+  }
+
+  return commit;
+}
+
+async function syncOnce(options: SyncOptions): Promise<number> {
   const { events } = await readLedger(options.ledger);
-  let resolved = 0;
+  const resolved = new Set(
+    events.flatMap((event) =>
+      event.type === "resolve" ? [resolvedKey(event.group, event.commit)] : [],
+    ),
+  );
+  let count = 0;
 
   for (const row of awaitingMerge(events)) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- one gh call at a time keeps within GitHub's rate limit
-    const viewed = await run("gh", ["pr", "view", row.pr, "--json", "state,mergeCommit"], {
-      cwd: options.cwd,
-      env: options.env,
-    });
-    const pr = Option.getOrUndefined(decodePullRequest(viewed.stdout));
-    const commit = pr?.mergeCommit?.oid;
+    const commit = await mergeCommitOf(row, options);
 
-    if (viewed.code !== 0 || pr?.state !== "MERGED" || commit === undefined) {
-      options.out(`${row.group}: ${row.pr} is ${pr?.state.toLowerCase() ?? "unknown"}.\n`);
-      continue;
-    }
-
-    if (row.verdict.decision === "fix") {
+    if (commit !== undefined && !resolved.has(resolvedKey(row.group, commit))) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- rows are appended in ledger order
       await appendEvent(options.ledger, {
         type: "resolve",
@@ -61,12 +79,30 @@ export async function syncTriage(options: {
         commit,
         layer: row.verdict.layer,
       });
+      resolved.add(resolvedKey(row.group, commit));
       options.out(`Resolved ${row.group} with ${commit} (${row.verdict.layer}).\n`);
-      resolved += 1;
+      count += 1;
     }
   }
 
-  options.out(`${resolved} merged.\n`);
+  options.out(`${count} merged.\n`);
 
-  return resolved;
+  return count;
+}
+
+export async function syncTriage(options: SyncOptions): Promise<number> {
+  const before = syncing.get(options.ledger) ?? Promise.resolve();
+  const next = before.then(
+    async () => syncOnce(options),
+    async () => syncOnce(options),
+  );
+  syncing.set(options.ledger, next);
+
+  try {
+    return await next;
+  } finally {
+    if (syncing.get(options.ledger) === next) {
+      syncing.delete(options.ledger);
+    }
+  }
 }

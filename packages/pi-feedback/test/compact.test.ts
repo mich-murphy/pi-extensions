@@ -74,16 +74,25 @@ describe("ledger compaction", () => {
   });
 
   test("drops old excluded signals but keeps the newest one in each group", async () => {
-    const old = signal({ n: 1, session: "a", ...OUTSIDE });
-    const newest = signal({ n: 2, session: "b", ...OUTSIDE });
-    const counted = signal({ n: 3, session: "c" });
-    await write([old, newest, counted]);
+    const first = signal({ n: 1, session: "a" });
+    const old = signal({ n: 2, session: "a", ...OUTSIDE });
+    const newest = signal({ n: 3, session: "a", ...OUTSIDE });
+    const counted = signal({ n: 4, session: "c" });
+    await write([first, old, newest, counted]);
 
-    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 2, removed: 1 });
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 3, removed: 1 });
     await expect(readLedger(file)).resolves.toStrictEqual({
-      events: [newest, counted],
+      events: [first, newest, counted],
       skipped: 0,
     });
+  });
+
+  test("keeps an old excluded signal that is its session's first row", async () => {
+    const old = signal({ n: 1, session: "a", ...OUTSIDE });
+    const newest = signal({ n: 2, session: "b", ...OUTSIDE });
+    await write([old, newest]);
+
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 2, removed: 0 });
   });
 
   test("keeps excluded signals that are less than 30 days old", async () => {
@@ -96,6 +105,23 @@ describe("ledger compaction", () => {
     await expect(
       compactLedger(file, new Date("2026-12-20T00:00:00.000Z"), true),
     ).resolves.toMatchObject({ kept: 2, removed: 0 });
+  });
+
+  test("drops an excluded signal only once it is more than 30 days old", async () => {
+    const first = signal({ n: 1, session: "a" });
+    const old = signal({ n: 2, session: "a", ...OUTSIDE });
+    const newest = signal({ n: 3, session: "b", ...OUTSIDE });
+    const thirtyDays = Date.parse(old.at) + 30 * 86_400_000;
+    await write([first, old, newest]);
+
+    await expect(compactLedger(file, new Date(thirtyDays), true)).resolves.toMatchObject({
+      kept: 3,
+      removed: 0,
+    });
+    await expect(compactLedger(file, new Date(thirtyDays + 1), true)).resolves.toMatchObject({
+      kept: 2,
+      removed: 1,
+    });
   });
 
   test("shortens old error text without changing what the queue shows", async () => {
@@ -146,18 +172,18 @@ describe("ledger compaction", () => {
     const linking = { ...report({ n: 3, session: "a" }), toolCallIds: ["call-1"] };
     const calls = {
       type: "calls",
-      id: "00000000-0000-4000-8000-000000000004",
-      at: "2026-11-25T00:00:00.004Z",
+      id: "00000000-0000-4000-8000-000000000000",
+      at: "2026-11-25T00:00:00.000Z",
       session: "a",
       piVersion: "test",
       tools: { webfetch: { calls: 3, failures: 1 } },
     } as const;
-    await write([linked, newest, linking, calls]);
-    const before = deriveGroups([linked, newest, linking, calls]);
+    await write([calls, linked, newest, linking]);
+    const before = deriveGroups([calls, linked, newest, linking]);
 
     await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 4, removed: 0 });
     const { events } = await readLedger(file);
-    expect(events).toStrictEqual([linked, newest, linking, calls]);
+    expect(events).toStrictEqual([calls, linked, newest, linking]);
     expect(deriveGroups(events)).toStrictEqual(before);
   });
 

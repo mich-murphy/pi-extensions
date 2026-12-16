@@ -2,8 +2,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import type { RpcClient } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
-import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "../feedback.ts";
 import { readLedger } from "../ledger.ts";
+import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./names.ts";
 import { reportParams } from "./property-fixture.ts";
 import { runPrompt, withRpc } from "./rpc-fixture.ts";
 

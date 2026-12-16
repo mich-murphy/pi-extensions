@@ -3,15 +3,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateToolArguments } from "@earendil-works/pi-ai";
-import { sampledFrom, text } from "@hegeldev/hegel/generators";
+import type { TestCase } from "@hegeldev/hegel";
+import { integers, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
-import { propertySettings } from "../../../test-support/hegel-settings.ts";
-import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import type { Hit } from "../../../test-support/hegel-reach.ts";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
+import { registerFeedback } from "../feedback.ts";
 import type { FeedbackTool } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_TOOL } from "./names.ts";
 import { reportParams } from "./property-fixture.ts";
 
 const PACKAGES = "/repo/packages";
@@ -34,6 +37,154 @@ function validate(tool: FeedbackTool, area: string) {
   });
 
   return checked;
+}
+
+const FIXED = ["pi", "instructions", "environment"];
+const BASE_EXTRA = ["extension:pi-claude", "pi-claude", "pi-feedback", "pi-skills"];
+const OTHER = ["alpha", "beta"] as const;
+const SERVERS = ["exa", "docs"] as const;
+const AREA_STEPS = [
+  "own tool",
+  "other tool",
+  "mcp connecting",
+  "mcp connected",
+  "forget",
+  "start",
+  "run",
+  "on",
+  "off",
+] as const;
+const areaCases = ["re-registered", "unchanged", "removed area", "hidden while changing"] as const;
+
+type Source = { readonly name: string; readonly area: string };
+
+type AreaModel = {
+  sources: Array<Source>;
+  current: ReadonlyArray<string>;
+  hidden: boolean;
+  registrations: number;
+};
+
+function expectedAreas(sources: ReadonlyArray<Source>): ReadonlyArray<string> {
+  const named = new Set([...BASE_EXTRA, ...sources.map((source) => source.area)]);
+
+  return [...FIXED, ...[...named].toSorted((a, b) => Number(a > b) - Number(a < b))];
+}
+
+function addSource(
+  tc: TestCase,
+  pi: ReturnType<typeof fakePi>,
+  step: (typeof AREA_STEPS)[number],
+  index: number,
+): Source {
+  if (step === "own tool") {
+    const name = `tool-${String(index)}`;
+    const own = tc.draw(sampledFrom(OWN), "own package");
+    pi.registerExtensionTool(name, `${PACKAGES}/${own}/tools.ts`);
+
+    return { name, area: own };
+  }
+
+  if (step === "other tool") {
+    const name = `tool-${String(index)}`;
+    const other = tc.draw(sampledFrom([...OTHER]), "other extension");
+    pi.registerExtensionTool(name, `/elsewhere/${other}/index.ts`);
+
+    return { name, area: `extension:${other}` };
+  }
+
+  const server = tc.draw(sampledFrom([...SERVERS]), "server");
+  pi.connectMcp(server, step === "mcp connecting");
+
+  return {
+    name: step === "mcp connecting" ? `mcp__${server}` : `mcp__${server}__search`,
+    area: `mcp:${server}`,
+  };
+}
+
+function refreshModel(model: AreaModel, hit: Hit<(typeof areaCases)[number]>): void {
+  const next = expectedAreas(model.sources);
+
+  if (next.join("\n") === model.current.join("\n")) {
+    hit("unchanged");
+
+    return;
+  }
+
+  hit(model.hidden ? "hidden while changing" : "re-registered");
+
+  if (model.current.some((area) => !next.includes(area))) {
+    hit("removed area");
+  }
+
+  model.current = next;
+  model.registrations += 1;
+}
+
+async function applyAreaStep(
+  tc: TestCase,
+  pi: ReturnType<typeof fakePi>,
+  model: AreaModel,
+  index: number,
+  hit: Hit<(typeof areaCases)[number]>,
+): Promise<void> {
+  const step = tc.draw(sampledFrom([...AREA_STEPS]), "step");
+
+  if (step === "forget") {
+    const known = model.sources.map((source) => source.name);
+    const name = tc.draw(sampledFrom(["nothing", ...known]), "forgotten");
+    pi.forget(name);
+    model.sources = model.sources.filter((source) => source.name !== name);
+  } else if (step === "start" || step === "run") {
+    if (step === "start") {
+      pi.start("reload");
+    } else {
+      pi.runStart();
+    }
+
+    refreshModel(model, hit);
+  } else if (step === "on" || step === "off") {
+    await pi.command(step);
+    model.registrations += Number(model.hidden !== (step === "off"));
+    model.hidden = step === "off";
+  } else {
+    model.sources.push(addSource(tc, pi, step, index));
+  }
+}
+
+async function checkAreas(tc: TestCase, hit: Hit<(typeof areaCases)[number]>): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "pi-feedback-areas-property-"));
+
+  try {
+    const pi = fakePi(PACKAGES);
+    registerFeedback(pi.pi, {
+      ledger: ledgerPath(root),
+      packagesDir: PACKAGES,
+      ownPackages: OWN,
+      agentDir: "/home/u/.pi/agent",
+      home: "/home/u",
+      piVersion: "1.10.0",
+      clock: fakeClock(),
+    });
+    pi.start("startup");
+    const model: AreaModel = {
+      sources: [],
+      current: expectedAreas([]),
+      hidden: false,
+      registrations: pi.registrations(),
+    };
+    assert.deepEqual(areasOf(pi.tools[0]), model.current);
+    const steps = tc.draw(integers({ minValue: 1, maxValue: 12 }), "steps");
+
+    for (let index = 0; index < steps; index += 1) {
+      await applyAreaStep(tc, pi, model, index, hit);
+      assert.equal(pi.registrations(), model.registrations);
+      assert.deepEqual(areasOf(pi.tools[0]), model.current);
+      assert.equal(pi.tools[0]?.exposure ?? "direct", model.hidden ? "hidden" : "direct");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 describe("report areas", () => {
@@ -95,6 +246,12 @@ describe("report areas", () => {
     pi.runStart();
     expect(pi.registrations()).toBe(afterStart + 1);
   });
+
+  test(
+    "re-registers the tool exactly when the computed areas change, always with the current enum and exposure",
+    async () => reachRun(propertySettings(1000), areaCases, checkAreas),
+    propertyTimeout(30_000, 1000),
+  );
 
   test("keeps the tool hidden when the areas change while recording is off", async () => {
     pi.start("startup");

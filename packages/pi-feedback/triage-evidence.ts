@@ -6,6 +6,7 @@ import { groupId } from "./fingerprint.ts";
 import { cleanLedgerText } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import type { Group } from "./queue.ts";
+import { redact } from "./redact.ts";
 import { run } from "./triage-exec.ts";
 import { isExcluded } from "./verdict.ts";
 
@@ -100,6 +101,18 @@ const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(SessionLine)
 const isToolCall = Schema.is(ToolCallBlock);
 const isText = Schema.is(TextBlock);
 
+function redactedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (typeof item === "string") {
+      return redact(item);
+    }
+
+    return typeof item === "object" && item !== null && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).map(([key, inner]) => [redact(key), inner]))
+      : item;
+  });
+}
+
 function excerptFrom(
   text: string,
   session: string,
@@ -127,7 +140,7 @@ function excerptFrom(
         session,
         toolCallId,
         tool: call.name,
-        arguments: cleanLedgerText(JSON.stringify(call.arguments)),
+        arguments: cleanLedgerText(redactedJson(call.arguments)),
         result: cleanLedgerText(result ?? ""),
       };
 }
