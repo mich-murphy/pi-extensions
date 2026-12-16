@@ -44,7 +44,7 @@ function offsettingErrors(id: string) {
   );
 }
 
-const sizes = { pilot: 2, development: 6, holdout: 6 };
+const sizes = { pilot: 2, development: 6, holdout: 6, release: 6, confirmation: 6 };
 
 describe("history benchmark", () => {
   test("every reference passes and near misses do not", () => {
@@ -72,7 +72,7 @@ describe("history benchmark", () => {
 
   test("each stage pairs identical inputs and does not reuse cases", () => {
     const seen = new Set<string>();
-    for (const stage of ["pilot", "development", "holdout"] as const) {
+    for (const stage of ["pilot", "development", "holdout", "release", "confirmation"] as const) {
       const assignments = schedule(stage);
       for (const item of stages[stage]) {
         expect(seen.has(item.id)).toBe(false);

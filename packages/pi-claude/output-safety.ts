@@ -207,8 +207,8 @@ function quarantineNotice(
 
   const advice =
     kind === "binary"
-      ? "Use file, otool, or strings instead of cat for executables."
-      : "Write encoded data to a file and check its type or size instead of printing it.";
+      ? "If the current Pi tools provide shell access, use available utilities such as file, otool, or strings instead of cat for executables."
+      : "If the current Pi tools can save encoded data, write it to a file instead of printing it. Check its type or size if a tool can do so.";
 
   const count = `${characters.toLocaleString("en-US")} characters`;
 
@@ -316,7 +316,7 @@ export function inspectBashCommand(command: string): string | undefined {
     return undefined;
   }
 
-  return 'Blocked, so the command did not run: it may print an executable, or its shell syntax cannot be checked. Use file "$(which COMMAND)", otool or strings; use the write tool for literal content.';
+  return 'Blocked, so the command did not run: it may print an executable, or its shell syntax cannot be checked. If the current Pi tools provide shell access, use an available utility such as file "$(which COMMAND)", otool, or strings. If a file-writing tool is available, use it for literal content.';
 }
 
 export type ContextMessage =

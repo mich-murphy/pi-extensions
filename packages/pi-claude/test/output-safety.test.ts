@@ -12,6 +12,8 @@ describe("bash output safety", () => {
     assert(notice?.type === "text", "missing quarantine notice");
     expect(notice.text).toContain("Binary-like bash output quarantined");
     expect(notice.text.length).toBeLessThan(1000);
-    expect(notice.text).toContain("Use file, otool, or strings");
+    expect(notice.text).toContain(
+      "If the current Pi tools provide shell access, use available utilities such as file, otool, or strings",
+    );
   });
 });

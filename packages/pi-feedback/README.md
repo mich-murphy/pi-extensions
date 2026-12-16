@@ -114,6 +114,20 @@ A user report (`type: "user"`) linked the same way joins those groups too, never
 
 `SESSIONS` counts distinct sessions. `PARENT/SELF` counts distinct parent IDs, or the session's own ID if it has no parent. `?` means no record has lineage, and `>=N` means some lack it.
 
+## Search outcomes
+
+Run `node --experimental-strip-types packages/pi-feedback/cli.ts outcomes [ledger.jsonl]` to see how often `search_history` returns its own tool-call entry. This measures what Pi returns after result hooks, not the search implementation in isolation. It counts self-hits per recorded direct search, including queries that cannot match their own arguments. Changes in query mix or other extensions can change that rate.
+
+- **Opportunity:** a completed direct execution with exactly one identifiable `search_history` call in the latest assistant entry on the current branch. Nested calls, calls that did not execute, ambiguous same-entry searches, and explicit query errors do not count.
+- **Failure:** the structured hits include that exact entry as a `search_history` tool call. Older search calls do not count as self-hits. **Success** means no self-hit; it does not require a match or prove relevance. `withOtherMaterial` counts classifiable calls that returned a hit outside search/read-history tool traffic, whether or not there was also a self-hit.
+- **Unknown:** the execution finished but failed or had no classifiable result. Unknowns remain in the opportunity count and make `failureRate` `null`. No cohort means unobserved, not zero failures. Feedback writes no empty rows.
+
+The report groups by Pi version and a SHA-256 fingerprint of the **installed** `pi-search/index.ts`, `search.ts`, `history.ts`, and `shared/on-off-command.ts`. Feedback takes the path from Pi's tool registry, checks the bytes when recording starts and before writing outcomes, and stops counting until recording restarts if the source no longer verifies. Turning recording off discards pending counts. The feedback status notes batches that failed verification or whose writes could not be confirmed. Writes are best effort and aren't retried to avoid counting a partial write twice. This verifies stable installed source bytes at two observations, **not** in-memory module identity, a Git revision, dependency versions other than the reported Pi version, or changes between those checks. Dirty or installed copies are not assigned a Git revision. A stable copy with different bytes belongs to a different cohort.
+
+To check a full revision, export its tree to a temporary directory from a trusted Git repository and run `outcomes --fingerprint /absolute/path/to/export/packages/pi-search/index.ts`. Compare that digest to the report; a match identifies the same four source files, not the status of the entire deployment. Investigate a nonzero self-hit count against that build. A cohort with no self-hits does not establish search quality or rule out a regression under different queries.
+
+The aggregate `search-outcome` rows use the existing ledger and survive compaction. They contain no session or tool-call IDs, queries, excerpts, model identifiers, source paths, or report text. Timestamps and nearby ledger rows can still link a batch to a session.
+
 ## Triage with a model
 
 `pi-feedback triage` hands one ready group to a model and turns its verdict into a pull request or a ledger row. Code does every step it can; the model only investigates, edits files, and ends with one `triage_verdict` call.

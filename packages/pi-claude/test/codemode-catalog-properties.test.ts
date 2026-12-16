@@ -11,6 +11,7 @@ import { propertySettings, propertyTimeout } from "../../../test-support/hegel-s
 import type { AgentRequest } from "../agent-request";
 import { createAgentSdkStream } from "../bridge";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
+import type { RunSdkQuery } from "../sdk/runner";
 import { compileToolCatalog, sdkToolName } from "../sdk/tool-catalog";
 import { VALIDATION_ERROR_TOOL } from "../validation-recovery";
 import {
@@ -37,7 +38,10 @@ type CodemodeReach =
   | "mode on keeps direct"
   | "no codemode keeps direct"
   | "hashed tool name"
-  | "hidden direct rejected";
+  | "hidden direct rejected"
+  | "nonempty catalog"
+  | "empty transcript catalog"
+  | "sentinel-only transcript catalog";
 
 const TOOL_PARAMETERS = Type.Object({ value: Type.Optional(Type.String()) });
 const SPECIAL_NAMES = [
@@ -146,21 +150,23 @@ async function runBridgeTurn(
   probeSdkCalls: ReadonlyArray<{ readonly id: string; readonly sdkName: string }>,
 ) {
   let capturedRequest: AgentRequest | undefined;
-  let registeredMcpNames: ReadonlyArray<string> = [];
-  let serverAlwaysLoad: boolean | undefined;
-  let allowedTools: ReadonlyArray<string> | undefined;
+  let queryOptions: Parameters<RunSdkQuery>[0]["options"];
+  const servers: Array<{
+    config: Parameters<typeof createSdkMcpServer>[0];
+    server: ReturnType<typeof createSdkMcpServer>;
+  }> = [];
 
   const runner = createClaudeAgentSdkRunner({
     claudeExecutable: "/usr/bin/claude",
     validationRecovery: "pi-tool-loop",
     createMcpServer: (config) => {
-      registeredMcpNames = (config.tools ?? []).map(({ name }) => name);
-      serverAlwaysLoad = config.alwaysLoad;
+      const server = createSdkMcpServer(config);
+      servers.push({ config, server });
 
-      return createSdkMcpServer(config);
+      return server;
     },
     async *runSdkQuery(params) {
-      allowedTools = params.options?.allowedTools;
+      queryOptions = params.options;
       yield streamEvent({
         type: "message_start",
         message: { id: "codemode-prop", usage: { input_tokens: 1 } },
@@ -189,7 +195,46 @@ async function runBridgeTurn(
 
   const finalMessage = await stream.result();
 
-  return { capturedRequest, registeredMcpNames, serverAlwaysLoad, allowedTools, finalMessage };
+  return { capturedRequest, queryOptions, servers, finalMessage };
+}
+
+function assertCatalogWiring(turn: Awaited<ReturnType<typeof runBridgeTurn>>, hasTools: boolean) {
+  const { queryOptions: options, servers } = turn;
+  assert.ok(options !== undefined, "SDK query did not open");
+  assert.deepEqual(options.tools, []);
+  assert.deepEqual(options.settingSources, []);
+  assert.deepEqual(options.skills, []);
+  assert.equal(options.strictMcpConfig, true);
+  assert.equal(options.permissionMode, "dontAsk");
+  assert.deepEqual(
+    options.hooks?.PreToolUse?.map((matcher) => matcher.onFailure),
+    ["block"],
+  );
+  assert.deepEqual(
+    options.hooks?.PostToolBatch?.map((matcher) => matcher.onFailure),
+    ["block"],
+  );
+
+  if (!hasTools) {
+    assert.equal(servers.length, 0, "empty catalog must not create an MCP server");
+    assert.ok(!Object.hasOwn(options, "mcpServers"));
+    assert.ok(!Object.hasOwn(options, "allowedTools"));
+
+    return [];
+  }
+
+  assert.equal(servers.length, 1);
+  const [created] = servers;
+  assert.ok(created !== undefined);
+  assert.equal(created.config.name, "pi");
+  assert.equal(created.config.alwaysLoad, true);
+  assert.ok(Object.hasOwn(options, "mcpServers"));
+  assert.deepEqual(Object.keys(options.mcpServers ?? {}), ["pi"]);
+  assert.equal(Object.values(options.mcpServers ?? {})[0], created.server);
+  assert.ok(Object.hasOwn(options, "allowedTools"));
+  assert.deepEqual(options.allowedTools, ["mcp__pi__*"]);
+
+  return (created.config.tools ?? []).map(({ name }) => name);
 }
 
 function assertCatalogMatchesRequest(
@@ -273,10 +318,8 @@ async function checkCodemodeCatalogCase(tc: TestCase, hit: Hit<CodemodeReach>): 
   const catalog = compileToolCatalog(declared.map((name) => toPiTool(name)));
 
   const probes = [
-    ...(catalog[0] === undefined ? [] : [{ id: "declared-0", sdkName: catalog[0].sdkName }]),
-    ...(hiddenDirect[0] === undefined
-      ? []
-      : [{ id: "hidden-0", sdkName: sdkToolName(hiddenDirect[0]) }]),
+    ...catalog.map(({ sdkName }, index) => ({ id: `declared-${index}`, sdkName })),
+    ...hiddenDirect.map((name, index) => ({ id: `hidden-${index}`, sdkName: sdkToolName(name) })),
   ];
 
   const turn = await runBridgeTurn(
@@ -285,28 +328,42 @@ async function checkCodemodeCatalogCase(tc: TestCase, hit: Hit<CodemodeReach>): 
   );
 
   assert.ok(turn.capturedRequest !== undefined);
-  assert.equal(turn.serverAlwaysLoad, true);
-  assert.deepEqual(turn.allowedTools, ["mcp__pi__*"]);
+  const registeredMcpNames = assertCatalogWiring(turn, declared.length > 0);
   assertCatalogMatchesRequest(
     turn.capturedRequest,
     declared,
     hiddenDirect,
     catalog,
-    turn.registeredMcpNames,
+    registeredMcpNames,
   );
 
   const toolCalls = turn.finalMessage.content.filter((block) => block.type === "toolCall");
+  assert.deepEqual(toolCalls, [
+    ...declared.map((name, index) => ({
+      type: "toolCall",
+      id: `declared-${index}`,
+      name,
+      arguments: {},
+    })),
+    ...hiddenDirect.map((_, index) => ({
+      type: "toolCall",
+      id: `hidden-${index}`,
+      name: VALIDATION_ERROR_TOOL,
+      arguments: { error: "unexpected_sdk_tool" },
+    })),
+  ]);
 
-  if (catalog[0] !== undefined) {
-    const declaredCall = toolCalls.find((call) => call.id === "declared-0");
-    assert.equal(declaredCall?.name, catalog[0].declaration.name);
+  if (hiddenDirect.length > 0) {
+    hit("hidden direct rejected");
   }
 
-  if (hiddenDirect[0] !== undefined) {
-    const hiddenCall = toolCalls.find((call) => call.id === "hidden-0");
-    assert.equal(hiddenCall?.name, VALIDATION_ERROR_TOOL);
-    assert.deepEqual(hiddenCall?.arguments, { error: "unexpected_sdk_tool" });
-    hit("hidden direct rejected");
+  if (declared.length > 0) {
+    hit("nonempty catalog");
+  } else {
+    assert.equal(turn.finalMessage.stopReason, "stop");
+    hit(
+      includeValidationErrorTool ? "sentinel-only transcript catalog" : "empty transcript catalog",
+    );
   }
 
   recordCodemodeReach(tools, codemodeActive, mode, hiddenDirect, catalog, hit);
@@ -328,16 +385,39 @@ describe("codemode catalog properties", () => {
           "no codemode keeps direct",
           "hashed tool name",
           "hidden direct rejected",
+          "nonempty catalog",
+          "empty transcript catalog",
+          "sentinel-only transcript catalog",
         ],
         checkCodemodeCatalogCase,
       );
     },
   );
 
+  test.each([false, true])(
+    "omits the server and wildcard when read is inactive and the recovery sentinel is present: %s",
+    async (includeValidationErrorTool) => {
+      const { declared } = modelExpectedDeclared(
+        [{ name: "read", exposure: "direct", active: false }],
+        false,
+        "on",
+      );
+      const turn = await runBridgeTurn(
+        makeTranscriptContext(declared, includeValidationErrorTool),
+        [],
+      );
+      assert.deepEqual(turn.capturedRequest?.tools, []);
+      assertCatalogWiring(turn, false);
+      assert.equal(turn.finalMessage.stopReason, "stop");
+      assert.ok(turn.finalMessage.content.every((block) => block.type !== "toolCall"));
+    },
+  );
+
   test("hashes Object.prototype tool names such as __proto__ so query startup succeeds", async () => {
     const context = makeTranscriptContext(["__proto__"], false);
-    const { allowedTools, registeredMcpNames } = await runBridgeTurn(context, []);
-    assert.deepEqual(allowedTools, ["mcp__pi__*"]);
-    assert.equal(registeredMcpNames.length, 1);
+    const turn = await runBridgeTurn(context, []);
+    assert.deepEqual(assertCatalogWiring(turn, true), [
+      sdkToolName("__proto__").slice("mcp__pi__".length),
+    ]);
   });
 });

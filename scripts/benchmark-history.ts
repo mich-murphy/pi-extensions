@@ -11,6 +11,7 @@ function fingerprint() {
   const files = [
     "package-lock.json",
     "packages/pi-search/docs/benchmark.md",
+    "packages/pi-search/docs/defaults.md",
     "packages/pi-search/index.ts",
     "packages/pi-search/history.ts",
     "packages/pi-search/search.ts",
@@ -32,13 +33,13 @@ function argumentsForStudy() {
   const args = argv.slice(2);
   const valid = Schema.is(
     Schema.Tuple([
-      Schema.Literals(["pilot", "development", "holdout"]),
+      Schema.Literals(["pilot", "development", "holdout", "release", "confirmation"]),
       Schema.Literals(["openai/gpt-6.2-sol", "claude/claude-5.5-opus"]),
     ]),
   );
   if (!valid(args)) {
     throw new Error(
-      "Expected: <pilot|development|holdout> <openai/gpt-6.2-sol|claude/claude-5.5-opus>",
+      "Expected: <pilot|development|holdout|release|confirmation> <openai/gpt-6.2-sol|claude/claude-5.5-opus>",
     );
   }
   const [stage, model] = args;

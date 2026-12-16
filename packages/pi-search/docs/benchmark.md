@@ -42,7 +42,7 @@ Register the extension only if both models improve on development and held-out o
 
 ## First comparison
 
-At `308812a0` on Pi 1.10.0, both models recovered previously unavailable details. **Keep search opt-in.** The strict control gate failed in development. All 180 scored trials completed, in addition to eight pilot trials. No attempts were dropped or retried.
+At `308812a0` on Pi 1.10.0, both models recovered previously unavailable details. The strict control gate failed in development, so this first comparison kept search opt-in. See the [follow-up study](defaults.md) for the subsequent default-on decision. All 180 scored trials completed, in addition to eight pilot trials. No attempts were dropped or retried.
 
 | Model | Split | Omitted facts A → B | Controls A → B |
 | --- | --- | --- | --- |

@@ -208,13 +208,6 @@ function queryParameters(
   const { request, model, options: streamOptions } = turn;
   const maxTokens = streamOptions?.maxTokens;
 
-  const server = createMcpServer({
-    name: "pi",
-    version: "0.1.0",
-    tools: createDeferredPiTools(catalog, onFallback),
-    alwaysLoad: true,
-  });
-
   const queryEnv: QueryEnvironment = {
     ...env,
     CLAUDE_CODE_MAX_RETRIES: String(claudeCodeRetries(streamOptions?.maxRetries)),
@@ -224,33 +217,45 @@ function queryParameters(
     queryEnv.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(Math.floor(maxTokens));
   }
 
+  const options: NonNullable<SdkQueryParameters["options"]> = {
+    abortController,
+    cwd,
+    pathToClaudeCodeExecutable: executable,
+    permissionMode: "dontAsk",
+    verbatimPrompts: true,
+    model: sdkModelSelectorFor(model.id),
+    ...reasoningOptions(turn),
+    includePartialMessages: true,
+    persistSession: false,
+    maxTurns: LAST_RESORT_SDK_TURNS_AGAINST_VALIDATION_RETRIES,
+    title: SESSION_TITLE,
+    systemPrompt: request.systemPrompt,
+    settingSources: [],
+    tools: [],
+    strictMcpConfig: true,
+    skills: [],
+    env: queryEnv,
+    hooks: {
+      PreToolUse: [{ hooks: [hook], onFailure: "block" }],
+      PostToolBatch: [{ hooks: [batchHook], onFailure: "block" }],
+    },
+  };
+
+  if (catalog.length > 0) {
+    options.mcpServers = {
+      pi: createMcpServer({
+        name: "pi",
+        version: "0.1.0",
+        tools: createDeferredPiTools(catalog, onFallback),
+        alwaysLoad: true,
+      }),
+    };
+    options.allowedTools = ["mcp__pi__*"];
+  }
+
   return {
     prompt: buildPromptStream(request.promptBlocks, request.cacheBreakpoints, ttl),
-    options: {
-      abortController,
-      cwd,
-      pathToClaudeCodeExecutable: executable,
-      permissionMode: "dontAsk",
-      allowedTools: ["mcp__pi__*"],
-      verbatimPrompts: true,
-      model: sdkModelSelectorFor(model.id),
-      ...reasoningOptions(turn),
-      includePartialMessages: true,
-      persistSession: false,
-      maxTurns: LAST_RESORT_SDK_TURNS_AGAINST_VALIDATION_RETRIES,
-      title: SESSION_TITLE,
-      systemPrompt: request.systemPrompt,
-      settingSources: [],
-      tools: [],
-      strictMcpConfig: true,
-      skills: [],
-      mcpServers: { pi: server },
-      env: queryEnv,
-      hooks: {
-        PreToolUse: [{ hooks: [hook], onFailure: "block" }],
-        PostToolBatch: [{ hooks: [batchHook], onFailure: "block" }],
-      },
-    },
+    options,
   };
 }
 

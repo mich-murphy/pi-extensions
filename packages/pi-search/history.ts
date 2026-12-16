@@ -817,9 +817,23 @@ function queryOrError(query: string): Query | string {
   }
 }
 
+function executingPart(index: HistoryIndex, toolCallId: string | undefined): Part | undefined {
+  let id = toolCallId;
+  while (id !== undefined) {
+    const pair = index.calls.get(id);
+    if (pair?.call && pair.call.entry > (pair.result?.entry ?? -1)) {
+      return pair.call;
+    }
+    const parent = id.replace(/\/\d+$/u, "");
+    id = parent === id ? undefined : parent;
+  }
+  return undefined;
+}
+
 export function searchHistoryOutput(
   branch: ReadonlyArray<SessionEntry>,
   params: { readonly query: string; readonly limit?: number | undefined },
+  currentCallId?: string,
 ): SearchOutput {
   const query = queryOrError(params.query);
 
@@ -832,11 +846,13 @@ export function searchHistoryOutput(
   }
 
   const index = indexFor(branch);
-  const ranked =
+  const matches =
     query.kind === "regex"
       ? regexRanking(index, query.regex)
       : textRanking(index, query.terms, query.phrases);
 
+  const current = executingPart(index, currentCallId);
+  const ranked = current ? matches.filter(({ part }) => part !== current) : matches;
   if (ranked.length === 0) {
     return {
       text: `No matches for ${JSON.stringify(params.query)}. Try other keywords or an exact string.`,

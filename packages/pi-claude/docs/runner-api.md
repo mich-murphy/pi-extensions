@@ -12,6 +12,8 @@ To run the SDK runner directly, call `createClaudeAgentSdkRunner(options?)` from
 | `allowExtraUsage` | Returns `true` to continue a turn billed to Extra Usage. |
 | `usageLimitObserver` | Receives `{ resetsAt }` in epoch milliseconds. |
 
+Pass only model-visible declarations in `AgentRequest.tools`. With none, the runner omits both the Pi MCP server and its wildcard allowance. Register the validation recovery tool in Pi, never in `AgentRequest.tools`. The direct runner takes the caller's declarations as supplied.
+
 ## Validation recovery
 
 Set `validationRecovery: "pi-tool-loop"` only if you register `validationRecoveryTool`, and install `blockValidationRecovery` as an unconditional `tool_call` guard before any executor. Without the guard, a synthetic call could run. Otherwise, invalid tool input fails the turn with `tool-contract`.

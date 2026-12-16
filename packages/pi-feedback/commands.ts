@@ -1,6 +1,7 @@
 import { compactLedger } from "./compact.ts";
 import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
+import { OUTCOMES_USAGE, outcomesCommand } from "./outcomes-command.ts";
 import { deriveGroups, listReports } from "./queue.ts";
 import type { Group } from "./queue.ts";
 import { TRIAGE_USAGE, triageCommand } from "./triage-cli.ts";
@@ -19,6 +20,7 @@ const USAGE = `Usage:
   pi-feedback resolve <group> <commit> <${LAYERS.join("|")}>
   pi-feedback reopen <group> <reason>
   pi-feedback compact
+${OUTCOMES_USAGE}
 ${TRIAGE_USAGE}`;
 
 const HEADER = [
@@ -235,6 +237,7 @@ const COMMANDS = new Map(
     resolve,
     reopen,
     compact,
+    outcomes: outcomesCommand,
     triage: triageCommand,
   }),
 );

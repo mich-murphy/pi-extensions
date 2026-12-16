@@ -204,7 +204,9 @@ describe("bash output safety hooks", () => {
     );
 
     expect(sections["claude-scratchpad"]).toContain("/tmp/claude-* scratchpads are ephemeral");
-    expect(sections["claude-scratchpad"]).toContain("verify recorded scratch paths still exist");
+    expect(sections["claude-scratchpad"]).toContain(
+      "Do not assume a recorded scratch path still exists",
+    );
   });
 
   test("adds only the bash output rule when no model is selected", () => {

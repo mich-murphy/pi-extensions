@@ -384,7 +384,44 @@ function regexRanking(tc: TestCase) {
   );
 }
 
+function searchInvocation(tc: TestCase) {
+  const session = newSession();
+  const query = tc.draw(sampledFrom(["needle", '"needle"', "/needle/i"]));
+  const depth = tc.draw(integers({ minValue: 0, maxValue: 3 }));
+  const id = tc.draw(unicodeText());
+  const nested = id + "/1".repeat(depth);
+  const name = depth === 0 ? "search_history" : "codemode";
+  const call = { name, arguments: { query } };
+  const earlier = tc.draw(booleans());
+  const expected = [];
+
+  if (earlier) {
+    const previous = tc.draw(sampledFrom([id, nested, `other-${id}`]));
+    expected.push(assistant(session, "", [{ id: previous, ...call }]));
+    toolResult(session, previous, name, "No matches.");
+  }
+  session.appendCompaction("Summary", null, 100);
+  if (tc.draw(booleans())) {
+    warmIndex(session.getBranch(), () => true);
+  }
+
+  const current = assistant(session, "", [{ id, ...call }]);
+  const branch = session.getBranch();
+  const { data, text } = searchHistoryOutput(branch, { query, limit: 1 }, nested);
+  assert.equal(data.total, expected.length);
+  assert.deepEqual(
+    data.hits.map((hit) => hit.id),
+    expected,
+  );
+  assert.ok(!text.includes(`[${current}]`));
+  assert.equal(searchHistoryOutput(branch, { query }).data.total, expected.length + 1);
+}
+
 describe("history index properties", () => {
+  test("direct and nested searches exclude their own call without hiding identical earlier searches", () => {
+    assertHegel(propertySettings(), searchInvocation);
+  });
+
   test("Unicode zero-width regex scores and ordering agree with matchAll", () => {
     assertHegel(propertySettings(), regexRanking);
   });

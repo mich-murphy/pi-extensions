@@ -143,6 +143,23 @@ const CallsEvent = Schema.Struct({
   tools: Schema.Record(ToolName, ToolCounts),
 });
 
+const SearchOutcomeEvent = Schema.Struct({
+  type: Schema.Literal("search-outcome"),
+  ...stamp,
+  build: matching(/^[a-f0-9]{64}$/u),
+  piVersion: matching(/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/u),
+  failures: Count,
+  successes: Count,
+  unknown: Count,
+  withOtherMaterial: Count,
+}).pipe(
+  Schema.check(
+    Schema.makeFilter((row) => row.withOtherMaterial <= row.failures + row.successes, {
+      description: "other material only in classifiable outcomes",
+    }),
+  ),
+);
+
 const ResolveEvent = Schema.Struct({
   type: Schema.Literal("resolve"),
   ...stamp,
@@ -253,6 +270,7 @@ const LedgerEvent = Schema.Union([
   UserEvent,
   SignalEvent,
   CallsEvent,
+  SearchOutcomeEvent,
   ResolveEvent,
   ReopenEvent,
   TriageEvent,
