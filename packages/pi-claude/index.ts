@@ -198,14 +198,14 @@ function registerClaudeCommand(
 function registerSafetyHooks(pi: ClaudeRegistration): void {
   pi.on("before_agent_start", (event, ctx) => {
     event.systemPromptOptions.sections["bash-output-safety"] =
-      "Bash output safety: never cat an executable or print raw binary/base64 data. Use file, otool, or strings for executables, and inspect encoded files via metadata instead of stdout.";
+      "Bash output safety: never cat an executable or print raw binary/base64 data. If the current Pi tools provide shell access, use available utilities such as file, otool, or strings for executables. When a tool can do so, inspect encoded files via metadata instead of stdout.";
 
     if (ctx.model === undefined || !isClaudeProvider(ctx.model.provider)) {
       return undefined;
     }
 
     event.systemPromptOptions.sections["claude-scratchpad"] =
-      "Claude SDK queries are stateless: native session IDs and suggested scratchpad directories change each turn. Pi owns conversation continuity. A changed native session ID does not make earlier scratch files foreign, so do not move or delete scratch directories just to match a new SDK session ID. However, /tmp/claude-* scratchpads are ephemeral and can be cleared between turns by the OS or Claude Code: verify recorded scratch paths still exist before reading them, and keep durable or hard-to-recreate files in a project-local git-ignored directory or user-chosen path instead.";
+      "Claude SDK queries are stateless: native session IDs and suggested scratchpad directories change each turn. Pi owns conversation continuity. A changed native session ID does not make earlier scratch files foreign, so do not move or delete scratch directories just to match a new SDK session ID. However, /tmp/claude-* scratchpads are ephemeral and can be cleared between turns by the OS or Claude Code. Do not assume a recorded scratch path still exists; check it with an available Pi tool before relying on it. When saving durable or hard-to-recreate files, use a project-local git-ignored directory or user-chosen path instead.";
 
     return undefined;
   });

@@ -2,6 +2,20 @@ import { describe, expect, test } from "vitest";
 import { readHistoryOutput, searchHistoryOutput } from "../history.ts";
 import { assistant, idAt, newSession, toolResult, user } from "./session.ts";
 
+function nestedSearch(earlier: boolean) {
+  const session = newSession();
+  const query = "needle";
+  const script = { name: "codemode", arguments: { code: query } };
+  if (earlier) {
+    assistant(session, "", [{ id: "/1", ...script }]);
+    toolResult(session, "/1", "codemode", "No matches.");
+  }
+  session.appendCompaction("Summary", null, 100);
+  const current = assistant(session, "", [{ id: "", ...script }]);
+  const { data } = searchHistoryOutput(session.getBranch(), { query }, "/1");
+  return { current, data };
+}
+
 function compactedSession() {
   const session = newSession();
   user(session, "Use the ledger at /var/lib/pi/ledger.jsonl for every write.");
@@ -18,6 +32,15 @@ function compactedSession() {
 }
 
 describe("searchHistory", () => {
+  test.each([false, true])(
+    "a nested search skips the executing script (earlier ID reused: %s)",
+    (earlier) => {
+      const { current, data } = nestedSearch(earlier);
+      expect(data.total).toBe(Number(earlier));
+      expect(data.hits.map(({ id }) => id)).not.toContain(current);
+    },
+  );
+
   test("finds a detail the summary dropped and marks it as before compaction", () => {
     const result = searchHistoryOutput(compactedSession().getBranch(), {
       query: '"/var/lib/pi/ledger.jsonl"',

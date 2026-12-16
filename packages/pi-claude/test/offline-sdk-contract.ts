@@ -607,7 +607,7 @@ async function runContract(): Promise<void> {
   } else if (plan.kind === "cache") {
     process.stdout.write(JSON.stringify(await runCachePlan(plan)));
   } else if (plan.kind === "isolation") {
-    process.stdout.write(JSON.stringify(await runWireContract(home)));
+    process.stdout.write(JSON.stringify(await runWireContract(home, plan)));
   } else if (plan.kind === "retry") {
     process.stdout.write(JSON.stringify(await runRetryContract(plan)));
   } else {

@@ -222,14 +222,14 @@ function registerTools(pi: SearchRegistration): void {
     name: SEARCH_TOOL,
     label: "Search history",
     description:
-      'Search this session\'s full record, including details the compaction summary left out. Results are ranked and the top hit shows a long excerpt: if they contain what you need, stop; do not search again or call read_history to confirm. Put alternative keywords in one query (ledger appendEvent TypeError), quote exact strings ("pi-retry/index.ts"), or pass /regex/flags.',
+      'Look up details missing after compaction. If the visible conversation or summary already answers the question, including that a decision is still pending, answer directly without searching. Results are ranked and the top hit shows a long excerpt: if they contain what you need, stop; do not search again or call read_history to confirm. Put alternative keywords in one query (ledger appendEvent TypeError), quote exact strings ("pi-retry/index.ts"), or pass /regex/flags.',
     parameters: SEARCH_PARAMETERS,
     outputSchema: SEARCH_OUTPUT,
     namespace: HISTORY_NAMESPACE,
     annotations: READ_ONLY,
     defaultActive: false,
-    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) =>
-      result(searchHistoryOutput(ctx.sessionManager.getBranch(), params)),
+    execute: async (toolCallId, params, _signal, _onUpdate, ctx) =>
+      result(searchHistoryOutput(ctx.sessionManager.getBranch(), params, toolCallId)),
   });
 
   pi.registerTool({

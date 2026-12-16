@@ -100,6 +100,37 @@ describe("registerSearch", () => {
     expect(Value.Check(READ_OUTPUT, read?.structuredContent)).toBe(true);
   });
 
+  test("the executing search cannot crowd out a match or count itself as evidence", async () => {
+    const session = compacted();
+    const original = user(session, "Use saffron for the toolbar.");
+    const past = assistant(session, "", [
+      { id: "old", name: SEARCH_TOOL, arguments: { query: "marigold" } },
+    ]);
+    toolResult(session, "old", SEARCH_TOOL, "No matches.");
+    const query = "/saffron|marigold|ochre|vermillion/i";
+    const current = assistant(session, "", [
+      { id: "other", name: "read", arguments: { path: "ochre" } },
+      { id: "active", name: SEARCH_TOOL, arguments: { query } },
+    ]);
+    const fake = fakePi(session);
+    registerSearch(fake.pi, manualScheduler().scheduler);
+    const tool = fake.tools.get(SEARCH_TOOL);
+    const result = await tool?.execute("active", { query, limit: 3 }, undefined, undefined, {
+      sessionManager: session,
+    });
+
+    expect(result?.structuredContent).toMatchObject({
+      total: 3,
+      hits: [
+        { id: current, tool: "read" },
+        { id: past, tool: SEARCH_TOOL },
+        { id: original, source: "user" },
+      ],
+    });
+    expect(result?.content[0]?.text).toContain("Use saffron");
+    expect(result?.content[0]?.text).not.toContain("vermillion");
+  });
+
   test("returns schema-valid structured content for search_history outcomes", async () => {
     const session = newSession();
     user(session, "Run the ledger check.");

@@ -51,7 +51,7 @@ Set these environment variables before you start Pi. Each one also reads its old
 - Pi owns retries. Claude Code retries a request only as often as Pi's `retry.provider.maxRetries` allows, and not at all when it's unset. See [Retry ownership](docs/architecture.md#retry-ownership).
 - Error text never includes raw SDK output. With stderr redirected, each failure writes one `[claude-error]` JSON record. To capture it, run `pi 2>claude-diagnostics.log`.
 - On a usage limit with a known reset time, the provider publishes `{ provider: "claude", resetsAt }` on Pi's `usage-limit` event channel; a turn stopped by the Extra Usage guard publishes no reset time, so `pi-retry` doesn't wait for that reset.
-- The extension quarantines binary or long base64 `bash` output across all providers while leaving ANSI-formatted text alone and keeping the exit status and structured result intact. This is a best-effort guard, not a sandbox.
+- The extension quarantines binary or long base64 `bash` output across all providers while leaving ANSI-formatted text alone and keeping the exit status and structured result intact. This is a best-effort guard, not a sandbox. The prohibition on dumping executables or raw binary/base64 stays in place even without a shell; safer shell utilities are suggested only if the current Pi tools provide shell access, including through codemode.
 
 ## Limitations
 
@@ -59,7 +59,7 @@ Set these environment variables before you start Pi. Each one also reads its old
 - Images must be JPEG, PNG, GIF, or WebP. Other images become text notes.
 - Pi records subscription cost as zero.
 - Thinking isn't replayed on later turns.
-- Each SDK query has a new session ID. A changed ID doesn't make earlier scratch files foreign, but `/tmp/claude-*` scratchpads are ephemeral and can be cleared between turns; store durable files outside `/tmp`.
+- Each SDK query has a new session ID. A changed ID doesn't make earlier scratch files foreign, but `/tmp/claude-*` scratchpads are ephemeral and can be cleared between turns. With an available Pi tool, check a recorded path before relying on it. When saving durable files, use a project-local git-ignored directory or a user-chosen path.
 
 ## Troubleshoot
 

@@ -30,7 +30,7 @@ type StartHandler = (event: ToolExecutionStartEvent) => void;
 type SessionStartHandler = (
   event: SessionStartEvent,
   ctx: { sessionManager: SessionManager } & FooterContext,
-) => void;
+) => void | Promise<void>;
 
 type SessionTreeHandler = (event: SessionTreeEvent) => void;
 
@@ -129,6 +129,7 @@ export function fakePi(
   const notifications: Array<{ message: string; level: string | undefined }> = [];
   const statusCalls: Array<{ key: string; text: string | undefined }> = [];
   let ui = true;
+  let starting: Array<Promise<void>> = [];
   const footerUi: FooterContext["ui"] = {
     theme: { fg: (color: string, text: string) => `<${color}>${text}</${color}>` },
     setStatus: (key, text) => {
@@ -356,8 +357,11 @@ export function fakePi(
         });
       }
     },
-    registerExtensionTool: (name: string, path: string) => {
-      registered.push({ name, sourceInfo: { path, source: "local" } });
+    registerExtensionTool: (name: string, path: string, namespace?: string) => {
+      const definition = { name, sourceInfo: { path, source: "local" } };
+      registered.push(
+        namespace === undefined ? definition : { ...definition, namespace: { name: namespace } },
+      );
     },
     registerLate: (name: string) => {
       register(name, "direct", false);
@@ -385,10 +389,11 @@ export function fakePi(
     start: (reason: SessionStartEvent["reason"], restoredTools?: ReadonlyArray<string>) => {
       restore(restoredTools);
 
-      for (const handler of sessionStartHandlers) {
-        handler({ type: "session_start", reason }, { sessionManager, hasUI: ui, ui: footerUi });
-      }
+      starting = sessionStartHandlers.map(async (handler) =>
+        handler({ type: "session_start", reason }, { sessionManager, hasUI: ui, ui: footerUi }),
+      );
     },
+    ready: async () => Promise.all(starting),
     tree: (newLeafId: string | null, restoredTools?: ReadonlyArray<string>) => {
       const oldLeafId = sessionManager.getLeafId();
 

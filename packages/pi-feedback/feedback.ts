@@ -39,6 +39,7 @@ import { createAttribution, UNATTRIBUTED } from "./owner.ts";
 import type { Attribution, ToolSource } from "./owner.ts";
 import { createAreas, FIXED_AREAS, PI_AREA, sameAreas } from "./report-area.ts";
 import type { AreaCommand } from "./report-area.ts";
+import { createSearchOutcomes } from "./search-outcomes.ts";
 import { registerFeedbackToggle } from "./toggle.ts";
 import type {
   FeedbackCommandContext,
@@ -95,7 +96,8 @@ export type FeedbackResult = {
 };
 
 export type FeedbackContext = {
-  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getHeader" | "getSessionId">;
+  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getHeader" | "getSessionId"> &
+    Partial<Pick<ExtensionContext["sessionManager"], "getBranch">>;
   readonly model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "id"> | undefined;
 };
 
@@ -141,7 +143,10 @@ export type FeedbackRegistration = {
   readonly registerCommand: ToggleRegistration["registerCommand"];
   readonly on: ((
     name: "session_start",
-    handler: (event: SessionStartEvent, ctx: ToggleSessionContext & FooterContext) => void,
+    handler: (
+      event: SessionStartEvent,
+      ctx: ToggleSessionContext & FooterContext,
+    ) => void | Promise<void>,
   ) => void) &
     ToggleRegistration["on"] & {
       (name: "tool_execution_start", handler: (event: ToolExecutionStartEvent) => void): void;
@@ -521,6 +526,7 @@ export function registerFeedback(
   let unnoted = 0;
   let runFailures: Array<RunFailure> = [];
   const counter = createCallCounter(ledger, piVersion, clock);
+  const outcomes = createSearchOutcomes(pi, ledger, piVersion, clock);
   let uncompacted: string | undefined;
   let exposure: FeedbackExposure | undefined;
   const footer = createFooter(ledger, dependencies.read ?? readLedger);
@@ -568,6 +574,7 @@ export function registerFeedback(
       }
     },
     changed: (recording) => {
+      void outcomes.start(recording);
       void footer.refresh(recording);
     },
     expose: (next) => {
@@ -575,7 +582,7 @@ export function registerFeedback(
       pi.registerTool({ ...feedbackTool, exposure: next });
     },
     note: () =>
-      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${footer.note()}`,
+      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${outcomes.note()}${footer.note()}`,
   });
 
   const { compact } = dependencies;
@@ -607,8 +614,9 @@ export function registerFeedback(
     }
   };
 
-  pi.on("session_start", () => {
+  pi.on("session_start", async () => {
     refreshAreas();
+    await outcomes.start(toggle.enabled());
   });
 
   pi.on("session_start", (_event, ctx) => {
@@ -625,11 +633,13 @@ export function registerFeedback(
 
   pi.on("agent_end", async () => {
     await counter.flush();
+    await outcomes.flush();
   });
 
   pi.on("session_shutdown", async () => {
     footer.detach();
     await counter.flush();
+    await outcomes.flush();
     await compacting;
   });
 
@@ -826,6 +836,7 @@ export function registerFeedback(
     const session = sessionFacts(ctx.sessionManager);
     const failed = event.isError && !ended.suppressed;
     counter.count({ ...session, ...modelOf(ctx) }, event.toolName, failed);
+    outcomes.observe(event, () => ctx.sessionManager.getBranch?.());
 
     if (failed) {
       await recordFailure(ctx, { event, error, session, calls: ended.batch ?? batch });

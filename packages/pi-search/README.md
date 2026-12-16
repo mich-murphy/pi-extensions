@@ -2,11 +2,9 @@
 
 Lets the agent search the current session's full history after compaction, including details the compaction summary left out.
 
-## Load search
+The root package enables search by default. You don't need to load it separately. Use `/search off` to disable it for the session, even before the first compaction.
 
-The root package doesn't load this extension. From a checkout with dependencies installed, run `pi -e ./packages/pi-search/index.ts`. Use `/search` to toggle it in that session.
-
-For the paired model comparison, see [History benchmark](docs/benchmark.md).
+See the [default-on comparison](docs/defaults.md) for measured benefits and costs.
 
 ## Commands
 
@@ -31,7 +29,7 @@ Both tools are read-only, belong to the `history` namespace, and return structur
 
 The tools are declared to the model only while search is on and the active branch has a compaction, so sessions that never compact pay nothing for them. The extension checks this at session start, after each compaction, and after `/tree` navigation, which can also withdraw the tools. While the tools are declared, the extension builds the search index in the background in 8 ms slices.
 
-The extension adds no prompt rules and doesn't change the compaction summary. The tool descriptions say how to use the tools; they don't tell the agent when to search.
+The extension doesn't change the compaction summary. The search tool tells the model to skip a lookup when the visible conversation already settles the question. The executing call (or the script making it) can't match its own query. Earlier searches and other calls in the same message remain searchable.
 
 ## Limitations
 

@@ -13,7 +13,7 @@ The SDK keeps no session, so each turn is stateless. A query stops after 8 SDK t
 
 ## Tool bridge
 
-An in-process MCP server advertises each tool that Pi declares, with its input schema. SDK tool names are `mcp__pi__<name>`, or `mcp__pi__pi_<hash>` for names the SDK can't carry. Names that match a built-in JavaScript object property, such as `constructor`, are also hashed, because the MCP server stores tools in a plain object. A schema with an unsupported keyword becomes permissive, and Pi still validates the arguments.
+When Pi declares at least one tool, an always-loaded in-process MCP server advertises exactly those tools and their input schemas. When the catalog is empty, the runner creates no MCP server. The reserved validation recovery tool never counts as a declaration. SDK tool names are `mcp__pi__<name>`, or `mcp__pi__pi_<hash>` for names the SDK can't carry. Names that match a built-in JavaScript object property, such as `constructor`, are also hashed, because the MCP server stores tools in a plain object. A schema with an unsupported keyword becomes permissive, and Pi still validates the arguments.
 
 - **`PreToolUse`**: validates input with Pi's validator and returns `permissionDecision: "defer"`. The provider hands deferred calls to Pi. If an MCP handler runs instead, the turn fails with `tool-contract`.
 - **`PostToolBatch`**: turns calls that resolved without deferral into corrections that don't run, and stops the query. A valid call to a declared Pi tool without the `mcp__pi__` prefix goes to Pi as that tool, unless the name is also a Claude Code built-in.
@@ -23,7 +23,7 @@ To investigate a rejection, find `pi-claude-rejected-tool` in the assistant diag
 
 ## Isolation from host configuration
 
-Each query sets `settingSources: []`, `tools: []`, `strictMcpConfig: true`, and `skills: []`. It runs with `permissionMode: "dontAsk"` and allows only `mcp__pi__*`. Hooks use `onFailure: "block"`, so a failing hook stops the turn. Memory, compaction, and tool search stay with Pi.
+Each query sets `settingSources: []`, `tools: []`, `strictMcpConfig: true`, and `skills: []`. It runs with `permissionMode: "dontAsk"` and auto-allows `mcp__pi__*` only when the `pi` server is present. Hooks use `onFailure: "block"`, so a failing hook stops the turn. Memory, compaction, and tool search stay with Pi.
 
 ## Replay format
 

@@ -15,9 +15,8 @@ const HISTORY_NAMESPACE = {
   description: "Search and read entries from the current session's branch history.",
 } as const;
 
-const REPOSITORY = fileURLToPath(new URL("../../..", import.meta.url));
+const REPOSITORY = realpathSync(fileURLToPath(new URL("../../..", import.meta.url)));
 const PI_PACKAGE = join(REPOSITORY, "node_modules/@earendil-works/pi-coding-agent");
-const EXTENSION = fileURLToPath(new URL("../index.ts", import.meta.url));
 const FIXTURE = fileURLToPath(new URL("fixtures/scripted-model.ts", import.meta.url));
 const TIMEOUT = 60_000;
 const DETAIL = "/var/lib/pi/ledger-4471.jsonl";
@@ -89,6 +88,7 @@ function requests(record: string) {
 }
 
 type TestSettings = {
+  packages: Array<string>;
   cacheWarming: string;
   compaction: { enabled: boolean; keepRecentTokens: number };
   codemode?: { mode: "on" | "only" };
@@ -111,6 +111,7 @@ async function withSession<T>(
   const record = join(root, "requests.jsonl");
   writeFileSync(record, "");
   const settings: TestSettings = {
+    packages: [REPOSITORY],
     cacheWarming: "off",
     compaction: { enabled: false, keepRecentTokens: 1 },
   };
@@ -135,9 +136,6 @@ async function withSession<T>(
       SEARCH_RPC_RECORD: record,
     },
     args: [
-      "--no-extensions",
-      "-e",
-      EXTENSION,
       "-e",
       FIXTURE,
       "--no-mcp",
@@ -155,9 +153,14 @@ async function withSession<T>(
     ],
   });
 
-  await client.start();
-
   try {
+    await client.start();
+    await client.prompt("/coffee off");
+    const commands = await client.getCommands();
+    expect(commands.find(({ name }) => name === "search")).toMatchObject({
+      source: "extension",
+      sourceInfo: { source: REPOSITORY, origin: "package", scope: "user" },
+    });
     return await run({ client, record });
   } finally {
     await client.stop();
@@ -186,6 +189,7 @@ function expectStructuredScriptResult(
   expect(Value.Check(SEARCH_OUTPUT, returned.found)).toBe(true);
   expect(Value.Check(READ_OUTPUT, returned.entry)).toBe(true);
   expect(codemodeEnd?.isError).toBe(false);
+  expect(returned.found.hits.map(({ source }) => source)).not.toContain("tool_call");
   expect(hit).toMatchObject({ source: "user", beforeCompaction: true });
   expect(hit?.excerpt).toContain(DETAIL);
   expect(returned.entry).toMatchObject({ found: true, truncated: false });
@@ -195,7 +199,7 @@ function expectStructuredScriptResult(
 
 describe("search_history in a real Pi session", () => {
   test(
-    "declares the tools only after a compaction and finds a summarised-away detail",
+    "the root package exposes history only after compaction and respects /search off",
     async () => {
       await withSession({}, async ({ client, record }) => {
         await client.promptAndWait(`Write every ledger row to ${DETAIL}.`, undefined, TIMEOUT);
@@ -204,8 +208,11 @@ describe("search_history in a real Pi session", () => {
 
         expect(beforeCompaction.length).toBeGreaterThan(0);
         expect(beforeCompaction.flatMap((req) => req.tools)).not.toContain(SEARCH_TOOL);
+        expect(beforeCompaction.flatMap((req) => req.tools)).not.toContain(READ_TOOL);
+        expect(JSON.stringify(await client.getMessages())).toContain(DETAIL);
 
         await client.compact();
+        expect(JSON.stringify(await client.getMessages())).not.toContain(DETAIL);
         const events = await client.promptAndWait(`SEARCH "ledger-4471"`, undefined, TIMEOUT);
         const ends = events.flatMap((event) => Option.toArray(decodeEnd(event)));
 
@@ -216,6 +223,13 @@ describe("search_history in a real Pi session", () => {
         expect(ends[0]?.result.content[0]?.text).toContain(DETAIL);
         expect(ends[0]?.result.content[0]?.text).toContain("· before compaction");
         expect(Value.Check(SEARCH_OUTPUT, ends[0]?.result.structuredContent)).toBe(true);
+
+        await expect(client.prompt("/search off")).resolves.toBe("handled");
+        await client.promptAndWait("Carry on.", undefined, TIMEOUT);
+        const disabled = requests(record).at(-1);
+        expect(disabled?.tools).toContain("read");
+        expect(disabled?.tools).not.toContain(SEARCH_TOOL);
+        expect(disabled?.tools).not.toContain(READ_TOOL);
       });
     },
     TIMEOUT,
