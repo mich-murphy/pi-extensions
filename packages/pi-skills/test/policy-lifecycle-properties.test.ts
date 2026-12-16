@@ -7,7 +7,7 @@ import { Result } from "effect";
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
-import type { SessionProjection } from "../prompt-epoch";
+import type { ModelRef, SessionProjection } from "../prompt-epoch";
 import { ToggleStateUnavailable } from "../state";
 import {
   fileChoices,
@@ -46,7 +46,6 @@ function lifecycle(root: string, suffix: number) {
     set: () => Result.succeed(current()),
   });
   const context = {
-    model: undefined,
     ui: { notify: () => undefined },
     sessionManager: {
       getSessionId: () => "property-recovery",
@@ -60,9 +59,23 @@ function lifecycle(root: string, suffix: number) {
       unavailable = fault;
       desired = selection;
     },
-    prompt() {
-      const options = { cwd: root, sections: {}, skills, contextFiles };
-      const result = hooks.prompt({ systemPrompt: "base", systemPromptOptions: options }, context);
+    prompt(
+      model?: ModelRef,
+      selectedTools: ReadonlyArray<string> = ["read"],
+      hiddenTools: ReadonlyArray<string> = [],
+    ) {
+      const options = {
+        cwd: root,
+        sections: {},
+        skills,
+        contextFiles,
+        selectedTools: [...selectedTools],
+        hiddenTools: [...hiddenTools],
+      };
+      const result = hooks.prompt(
+        { systemPrompt: "base", systemPromptOptions: options },
+        { ...context, model },
+      );
       return {
         result,
         listed: [
@@ -103,19 +116,32 @@ function checkFrozen(
   desired: Visibility,
 ): void {
   run.step(fault, desired);
-  const { listed, result } = run.prompt();
-  assert.deepEqual(
-    listed,
-    run.ids.filter((_, i) => frozen[i] === true),
-  );
-  const changed = desired.some((visible, i) => visible !== frozen[i]);
-  if (fault || !changed) {
-    assert.equal(result, undefined);
-  } else {
+  const compat = { supportsMidConvoSystemMessages: true };
+  const current = [frozen[0], desired[1], desired[2]];
+  const openai = { provider: "openai", id: "m", compat };
+  for (const [model, expected, tools, hiddenTools] of [
+    [undefined, frozen],
+    [{ provider: "claude", id: "m", compat }, frozen],
+    [{ provider: "openai", id: "m" }, frozen],
+    [{ provider: "openai", id: "m", compat: { supportsMidConvoSystemMessages: false } }, frozen],
+    [openai, fault ? frozen : current],
+    [openai, fault ? frozen : current, ["bash"], ["bash"]],
+    [openai, frozen, ["edit"]],
+  ] as const) {
+    const { listed, result } = run.prompt(model, tools, hiddenTools);
     assert.deepEqual(
-      result !== undefined && "message" in result ? result.message.details.visible : undefined,
-      run.ids.filter((_, i) => desired[i] === true).toSorted(),
+      listed,
+      run.ids.filter((_, i) => expected[i] === true),
     );
+    const changed = desired.some((visible, i) => visible !== expected[i]);
+    if (fault || !changed) {
+      assert.equal(result, undefined);
+    } else {
+      assert.deepEqual(
+        result !== undefined && "message" in result ? result.message.details.visible : undefined,
+        run.ids.filter((_, i) => desired[i] === true).toSorted(),
+      );
+    }
   }
   run.reads(fault, desired);
 }
@@ -138,6 +164,32 @@ const lifecycleLabels = [
 ] as const;
 
 describe("policy lifecycle properties", () => {
+  test("after a state fault OpenAI can restore both skills while instructions still use a note", async () => {
+    await withPolicyDirectory(async (root) => {
+      const run = lifecycle(root, 0);
+      try {
+        run.freeze([false, false, false]);
+        run.step(true, [true, true, true]);
+        const model = {
+          provider: "openai",
+          id: "m",
+          compat: { supportsMidConvoSystemMessages: true },
+        };
+        assert.deepEqual(run.prompt(model).listed, []);
+        run.step(false, [true, true, true]);
+        const { listed, result } = run.prompt(model);
+        assert.deepEqual(listed, run.ids.slice(1));
+        assert.deepEqual(run.prompt(model, ["edit"]).listed, []);
+        assert.ok(result);
+        assert.ok("message" in result);
+        assert.match(result.message.content, /Enabled instructions:/u);
+        assert.doesNotMatch(result.message.content, /Enabled skills:/u);
+      } finally {
+        run.close();
+      }
+    });
+  });
+
   test(
     "state faults preserve initial and frozen prompts while reads fail closed and recover",
     async () => {
