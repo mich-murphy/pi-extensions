@@ -276,6 +276,8 @@ async function runLatest(
   let callsAtShutdown: number | undefined;
 
   for (let index = 0; index < steps || reads.some((read) => !read.settled); index += 1) {
+    const shutBefore = model.shut;
+
     if (index < steps) {
       await stepLatest(tc, pi, reads, model, hit);
     } else {
@@ -285,6 +287,10 @@ async function runLatest(
 
     callsAtShutdown ??= model.shut ? pi.statusCalls.length : undefined;
     assert.equal(pi.status("feedback"), model.status);
+
+    if (shutBefore) {
+      hit("after shutdown");
+    }
   }
 
   assert.equal(pi.statusCalls.length, callsAtShutdown ?? pi.statusCalls.length);
@@ -305,8 +311,10 @@ async function checkLatest(tc: TestCase, hit: Hit<(typeof latestCases)[number]>)
       pi.notifications.at(-1)?.message,
       `Harness feedback is off for this session. Ledger: ${ledgerPath(root)}.${model.note}`,
     );
-    hit(model.note === "" ? "stale success" : "failure noted");
-    hit(model.shut ? "after shutdown" : "stale success");
+
+    if (model.note !== "") {
+      hit("failure noted");
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
