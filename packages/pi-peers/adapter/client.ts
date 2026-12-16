@@ -6,8 +6,8 @@ import type { Configuration } from "./config.js";
 import { LinkTable } from "./links.js";
 import type { LinkState } from "./links.js";
 import { validateBoundReply } from "./replies.js";
-import { remainingBudget, sendWithRetries } from "./send.js";
-import type { Delay, SendOutcome } from "./send.js";
+import { dispatchFailure, remainingBudget, SEND_BUDGET_MS, sendWithRetries } from "./send.js";
+import type { Delay, SendOutcome, SendRefusal } from "./send.js";
 import { connectTransport, ConnectionFailureError, freshId } from "./transport.js";
 import type { Connection, LinkFrame, Reply, Request } from "./transport.js";
 import { waitFor } from "./wait.js";
@@ -16,6 +16,11 @@ type Descriptor = Extract<
   Extract<Frame, { op: "result"; forOp: "discover" }>["outcome"],
   { tag: "ok" }
 >["value"]["peers"][number];
+
+const ACTIVE_OPERATIONS = 8;
+const WAITING_SENDS = ACTIVE_OPERATIONS * 2;
+
+type WaitingFailure = "cancelled" | "expired" | "overloaded";
 
 const validGatewaySnapshot = Schema.is(
   Schema.Struct({ gatewaySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)) }),
@@ -51,6 +56,8 @@ export class GatewayClient {
   private readonly lifetime = new AbortController();
   private generation = 0;
   private active = 0;
+  private recoveringSends = 0;
+  private readonly waitingSends = new Set<() => void>();
   private scopes = new Set<string>();
   private watch: { rid: string; scopes: ReadonlySet<string>; ready: boolean } | undefined;
   private readonly peers = new Map<string, Descriptor>();
@@ -59,10 +66,49 @@ export class GatewayClient {
   private registerRid: string | undefined;
   private readonly linkTable = new LinkTable();
   constructor(private readonly options: ClientOptions) {}
-  async recoverForTool(): Promise<void> {
-    if (this.options.ensureGateway !== undefined && this.connection === undefined) {
-      await this.reconnect(this.lifetime.signal);
+  async recoverForTool(timing?: {
+    deadline: number;
+    signal?: AbortSignal | undefined;
+  }): Promise<void> {
+    if (this.options.ensureGateway === undefined || this.connection !== undefined) {
+      return;
     }
+
+    if (timing === undefined) {
+      await this.reconnect(this.lifetime.signal);
+
+      return;
+    }
+
+    const signal = this.combinedSignal(timing.signal);
+
+    if (signal.aborted || remainingBudget(timing.deadline) === 0) {
+      throw new ConnectionFailureError(signal.aborted ? "cancelled" : "unavailable", false);
+    }
+
+    if (
+      this.active + this.waitingSends.size + this.recoveringSends >=
+      ACTIVE_OPERATIONS + WAITING_SENDS
+    ) {
+      throw new ConnectionFailureError("overloaded", false);
+    }
+
+    this.recoveringSends += 1;
+
+    try {
+      await waitFor(
+        this.episode?.promise ?? this.reconnect(this.lifetime.signal),
+        timing.deadline,
+        signal,
+      );
+    } finally {
+      this.recoveringSends -= 1;
+    }
+  }
+  private combinedSignal(signal?: AbortSignal): AbortSignal {
+    return signal === undefined
+      ? this.lifetime.signal
+      : AbortSignal.any([signal, this.lifetime.signal]);
   }
   links(): ReadonlyArray<LinkState> {
     return this.linkTable.list();
@@ -379,8 +425,8 @@ export class GatewayClient {
       }
     }
   }
-  async operation<A>(run: () => Promise<A>): Promise<A> {
-    if (this.closed || this.active >= 8) {
+  private async operation<A>(run: () => Promise<A>): Promise<A> {
+    if (this.closed || this.active >= ACTIVE_OPERATIONS) {
       throw new ConnectionFailureError(this.closed ? "cancelled" : "overloaded", false);
     }
 
@@ -389,8 +435,69 @@ export class GatewayClient {
     try {
       return await run();
     } finally {
-      this.active -= 1;
+      this.releaseOperation();
     }
+  }
+  private releaseOperation(): void {
+    this.active -= 1;
+
+    for (const dispatch of this.waitingSends) {
+      dispatch();
+
+      if (this.active >= ACTIVE_OPERATIONS) {
+        break;
+      }
+    }
+  }
+  private async acquireSendSlot(
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<WaitingFailure | undefined> {
+    const refused = dispatchFailure(deadline, signal);
+
+    if (refused !== undefined) {
+      return refused;
+    }
+
+    if (this.active < ACTIVE_OPERATIONS) {
+      this.active += 1;
+
+      return undefined;
+    }
+
+    if (this.waitingSends.size >= WAITING_SENDS) {
+      return "overloaded";
+    }
+
+    return new Promise((resolve) => {
+      const aborted = () => {
+        finish("cancelled");
+      };
+      const timer = setTimeout(
+        () => {
+          finish("expired");
+        },
+        Math.ceil(deadline - performance.now()),
+      );
+      const dispatch = () => {
+        const code = dispatchFailure(deadline, signal);
+
+        if (code === undefined) {
+          this.active += 1;
+        }
+
+        finish(code);
+      };
+      const finish = (code: WaitingFailure | undefined) => {
+        this.waitingSends.delete(dispatch);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", aborted);
+        resolve(code);
+      };
+
+      this.waitingSends.add(dispatch);
+      signal.addEventListener("abort", aborted, { once: true });
+    });
   }
   async request(
     request: Request,
@@ -488,40 +595,40 @@ export class GatewayClient {
     scopeId: string,
     message: Message,
     signal?: AbortSignal,
+    options?: { deadline: number; prepare: () => SendRefusal | undefined },
   ): Promise<SendOutcome> {
     const messageId = message.id;
+    const deadline = options?.deadline ?? performance.now() + SEND_BUDGET_MS;
+    const combined = this.combinedSignal(signal);
+    const waitingFailure = await this.acquireSendSlot(deadline, combined);
 
-    const combined =
-      signal === undefined ? this.lifetime.signal : AbortSignal.any([signal, this.lifetime.signal]);
+    if (waitingFailure !== undefined) {
+      return waitingFailure === "overloaded"
+        ? { tag: "not_admitted", messageId, code: "overloaded", resource: "operations" }
+        : { tag: "not_admitted", messageId, code: waitingFailure };
+    }
 
-    const run = async () =>
-      sendWithRetries({
+    try {
+      return await sendWithRetries({
         sender: this.options.peer,
         recipient: to,
         scopeId,
         message,
+        deadline,
+        prepare: options?.prepare,
         signal: combined,
-        request: async (rid, deadline) =>
-          this.request(
-            { v: 2, op: "send", rid, to, scopeId, budgetMs: remainingBudget(deadline), message },
+        request: async (rid, expires) => {
+          const connection = await this.connect(expires, combined);
+
+          return connection.request(
+            { v: 2, op: "send", rid, to, scopeId, budgetMs: remainingBudget(expires), message },
+            expires,
             combined,
-            deadline,
-          ),
+          );
+        },
       });
-
-    try {
-      return await this.operation(run);
-    } catch (error) {
-      if (error instanceof ConnectionFailureError && error.code === "overloaded") {
-        return {
-          tag: "not_admitted",
-          messageId,
-          code: "overloaded",
-          resource: "operations",
-        };
-      }
-
-      return { tag: "not_admitted", messageId, code: "cancelled" };
+    } finally {
+      this.releaseOperation();
     }
   }
   async discover(

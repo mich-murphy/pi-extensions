@@ -21,6 +21,8 @@ import { Handles } from "./handles.js";
 import { footerStatus } from "./presentation.js";
 import type { FooterTheme } from "./presentation.js";
 import { SentReceipts } from "./receipts.js";
+import { SEND_BUDGET_MS } from "./send.js";
+import type { SendRefusal } from "./send.js";
 import { freshId } from "./transport.js";
 import type { Reply, Request } from "./transport.js";
 
@@ -374,39 +376,57 @@ export class AdapterSession {
 
     return { messages };
   }
-  async send(to: PeerRef, scopeId: string, message: Message, signal?: AbortSignal) {
-    const messageId = message.id;
-
+  private sendPolicy(to: PeerRef, scopeId: string, messageId: string): SendRefusal | undefined {
     if (!this.client.effectiveScopes().has(scopeId)) {
-      return { tag: "not_admitted", messageId, code: "unavailable" } as const;
+      return { tag: "not_admitted", messageId, code: "unavailable" };
     }
 
     if (!permits(this.config, to.machineId, scopeId, "push")) {
-      return { tag: "not_admitted", messageId, code: "forbidden" } as const;
+      return { tag: "not_admitted", messageId, code: "forbidden" };
     }
 
-    if (message.kind === "request") {
-      const relation = this.state.rememberOutgoing({ to, scopeId, message });
+    return undefined;
+  }
+  private prepareSend(to: PeerRef, scopeId: string, message: Message): SendRefusal | undefined {
+    const messageId = message.id;
+    const policy = this.sendPolicy(to, scopeId, messageId);
 
-      if (relation.tag !== "ok") {
-        type RejectedRequest = {
-          tag: "not_admitted";
-          messageId: string;
-          code: typeof relation.code;
-          resource?: Extract<typeof relation, { code: "overloaded" }>["resource"];
+    if (policy !== undefined || message.kind !== "request") {
+      return policy;
+    }
+
+    const relation = this.state.rememberOutgoing({ to, scopeId, message });
+
+    if (relation.tag === "ok") {
+      return undefined;
+    }
+
+    return relation.code === "overloaded"
+      ? { tag: "not_admitted", messageId, code: "overloaded", resource: relation.resource }
+      : {
+          tag: "not_admitted",
+          messageId,
+          code: relation.code === "invalid_record" ? "protocol_error" : relation.code,
         };
+  }
+  async send(
+    to: PeerRef,
+    scopeId: string,
+    message: Message,
+    signal?: AbortSignal,
+    deadline = performance.now() + SEND_BUDGET_MS,
+  ) {
+    const messageId = message.id;
+    const policy = this.sendPolicy(to, scopeId, messageId);
 
-        const failure: RejectedRequest = { tag: "not_admitted", messageId, code: relation.code };
-
-        if (relation.code === "overloaded") {
-          failure.resource = relation.resource;
-        }
-
-        return failure;
-      }
+    if (policy !== undefined) {
+      return policy;
     }
 
-    const outcome = await this.client.send(to, scopeId, message, signal);
+    const outcome = await this.client.send(to, scopeId, message, signal, {
+      deadline,
+      prepare: () => this.prepareSend(to, scopeId, message),
+    });
 
     if (outcome.tag === "admitted") {
       this.receipts.record(messageId, outcome.durable);

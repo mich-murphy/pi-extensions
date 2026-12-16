@@ -222,7 +222,7 @@ function unrecovered(error: Error): Shown<never> {
 async function invoke<Value extends ToolSuccess>(
   getSession: () => ToolSession | undefined,
   run: (session: ToolSession) => Shown<Value> | Promise<Shown<Value>>,
-  local = false,
+  mode?: "local" | { deadline: number; signal?: AbortSignal | undefined },
 ): Promise<ToolResult<Value | ToolProblem>> {
   const session = getSession();
 
@@ -236,12 +236,12 @@ async function invoke<Value extends ToolSuccess>(
   }
 
   try {
-    if (local) {
+    if (mode === "local") {
       if (session.client.isClosed()) {
         throw new ConnectionFailureError("cancelled", false);
       }
     } else {
-      await session.client.recoverForTool();
+      await session.client.recoverForTool(mode);
     }
   } catch (error) {
     return output(unrecovered(error instanceof Error ? error : new Error(String(error))));
@@ -452,6 +452,7 @@ function outgoingMessage(args: SendArguments, replyTo: Message["replyTo"]): Mess
 async function send(
   session: ToolSession,
   args: ToolArguments,
+  deadline: number,
   signal?: AbortSignal,
 ): Promise<Shown> {
   if (!Value.Check(sendParameters, args)) {
@@ -493,7 +494,7 @@ async function send(
 
   const destination = sendTarget(session, frame);
   const toLabel = session.handles.labelFor(target.to.peer);
-  const outcome = await session.send(frame.to, frame.scopeId, frame.message, signal);
+  const outcome = await session.send(frame.to, frame.scopeId, frame.message, signal, deadline);
 
   return sent(
     session,
@@ -747,8 +748,14 @@ export function registerTools(pi: ToolHost, getSession: () => ToolSession | unde
     prepareLoadout: directOnly("peers_send", SEND_DESCRIPTION),
     parameters: sendParameters,
     annotations: { idempotentHint: false, openWorldHint: true },
-    execute: async (_id, args, signal) =>
-      invoke(getSession, async (session) => send(session, args, signal)),
+    execute: async (_id, args, signal) => {
+      const deadline = performance.now() + SEND_BUDGET_MS;
+
+      return invoke(getSession, async (session) => send(session, args, deadline, signal), {
+        deadline,
+        signal,
+      });
+    },
   });
   pi.registerTool({
     name: "peers_take",
@@ -777,7 +784,7 @@ export function registerTools(pi: ToolHost, getSession: () => ToolSession | unde
             ? take(session, args.limit ?? 4, undefined, signal)
             : waitThenTake(session, args.limit ?? 4, seconds, signal);
         },
-        true,
+        "local",
       ),
   });
 }

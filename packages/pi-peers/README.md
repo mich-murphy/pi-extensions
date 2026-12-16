@@ -97,6 +97,7 @@ Pi reads `pi-peers.json` from its agent directory, `~/.pi/agent` by default, and
 To try it, start two sessions on one machine and ask the model to call `peers_list`, then `peers_send`. Only sessions with `peers_take` active wake to read messages.
 
 - Codemode scripts can call only `peers_list`. Call `peers_send` and `peers_take` directly, because a failed script can't tell whether to resend, and would lose taken messages.
+- A burst of `peers_send` calls can wait for a free slot among the session's eight active peer operations. The send queue holds at most 16 calls. Waiting for a slot or for a managed gateway to reconnect counts toward the original 15-second send budget. Waiting does not add a delivery attempt or make `peers_take` wait for sends.
 - `format` is `text`, `markdown`, `git-diff`, or `git-format-patch`. Nothing is applied.
 - A handle such as `s-4f2a` names one session and is local to your session. A second runtime of a session shows as `s-4f2a/2`. A `restarted` mark means the old runtime's unread inbox is gone.
 - `replyTo` takes only the alias that `peers_take` shows after `id`, such as `m-3f2a`. A message with `replyTo` uses the original message's scope.

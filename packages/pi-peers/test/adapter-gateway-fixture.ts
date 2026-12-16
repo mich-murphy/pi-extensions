@@ -27,7 +27,7 @@ export async function gateway(
   handler: (request: Request, socket: Socket) => Reply | undefined,
   holdRegistration = false,
 ) {
-  const directory = await mkdtempSocket("psc-");
+  const directory = await mkdtempSocket("psc-", { suffixBytes: "gateway.sock".length });
   const sockets = new Set<Socket>();
   let connections = 0;
   const requests: Array<Request> = [];
