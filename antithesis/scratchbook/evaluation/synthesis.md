@@ -1,7 +1,7 @@
 ---
 sut_path: /Users/michael/dev/pi-extensions
-commit: a0f95ca6e401cf376877b7d3ad6d930682315618
-updated: 2026-12-15
+commit: 308812a05721ba8516d3e9a3148a857a549bfc4b
+updated: 2026-12-16
 external_references: null
 ---
 
@@ -46,6 +46,43 @@ The feedback property with a terminating newline passed; the unterminated proper
 - [Search excerpts](../../../faults/history-excerpt-splits-unicode.md): one failing test.
 - [Linked previews](../../../faults/history-link-splits-unicode.md): two failing directions in one formatter.
 - [Read parts](../../../faults/history-read-part-splits-unicode.md) and [joined windows](../../../faults/history-read-window-splits-unicode.md): one failure each, independently reproducible.
+
+## pi-feedback pass (2026-12-16)
+
+The four lenses ran in single-agent mode, because this harness has no subagent tool. Scope answer, verbatim: "start, no other documents". Findings in [antithesis fit](antithesis-fit.md), [coverage balance](coverage-balance.md), [implementability](implementability.md) and [wildcard](wildcard.md), each under its 2026-12-16 heading.
+
+| Finding | Category | Action |
+| --- | --- | --- |
+| No liveness witness for the triage pipeline | Gap | Added `feedback-triage-cycle-completes` (Sometimes). |
+| No security-boundary property for the triage prompt | Gap | Added `feedback-triage-evidence-fenced`. |
+| Crash property assumed node termination faults | Refinement | Child-process SIGKILL plus library `compactLedger` with a later `now`. Applied to `feedback-compaction-crash-recovers`. |
+| Clock skew in sync needs clock jitter | Refinement | Seed a future-stamped `pr-opened` row. Applied to `feedback-sync-resolves-once`. |
+| Read-retry exhaustion witness practically unreachable | Refinement | Custom fault looping forced compactions. Applied to `feedback-read-during-compaction-complete`; added to the topology. |
+| Triage needs git, a bare remote, the scripted provider and a fake `gh` | Refinement | Added to `deployment-topology.md`. |
+| Inode reuse needs Linux | Refinement | Linux filesystem added to the topology; the question stays `(partial)`. |
+| Six pure-function properties are Hegel territory | Refinement | Marked "Next test: Hegel"; two ride along in the compaction template. |
+| Portfolio now weighted toward pi-feedback (20 of 35) | Bias | Escalated. |
+| 8 of 18 new properties are owner-run triage tooling, not the every-session recording path | Bias | Escalated. |
+| Wall-clock ordering and no in-progress marker underlie several findings | Observation | Recorded in the wildcard lens; no new property. |
+| `packages.ts` may misjudge `fixedIn` when installed from npm | Unverified lead | Not a property; listed in the wildcard lens. |
+
+The two gap fills add no new category, so no second evaluation pass was run.
+
+### Probe summary
+
+Offline scripts against temporary ledgers in the session scratchpad; none of them are committed tests.
+
+| Probe | Result |
+| --- | --- |
+| Compaction with a session whose first row is an old excluded signal, then a `cannot-reproduce` verdict | Suppression lifted after compaction; `deriveGroups` unchanged apart from `excluded`. With a `calls` row for that session, it held. |
+| Compaction dropping the old excluded row carrying the newest `ownerDir` | `ownerDir` `/Y` → `/X`. |
+| Two concurrent `syncTriage` on one merged PR | Both returned 1; 2 `resolve` rows. |
+| `pr-opened` row stamped 2999 | Each of 3 syncs resolved again; a recurrence after the merge was hidden. |
+| Second `resolve` | `rateBeforeResolve` 0.25 → `null`. |
+| Footer: newer read succeeds, older fails | Status correct; `/feedback` note shows a stale EACCES. |
+| SIGTERM to Node inside `try … finally` | Exit 143; `finally` didn't run. |
+| 2 compactors + 4 appenders, 15 rounds | 0 lost, duplicate lines on disk every round, no staged leftovers. |
+| 573 reads overlapping 16 forced compactions per round (APFS) | No read missed an acknowledged row. |
 
 ## Assumptions
 

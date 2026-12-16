@@ -1,7 +1,7 @@
 ---
 sut_path: /Users/michael/dev/pi-extensions
-commit: a0f95ca6e401cf376877b7d3ad6d930682315618
-updated: 2026-12-15
+commit: 308812a05721ba8516d3e9a3148a857a549bfc4b
+updated: 2026-12-16
 external_references: null
 ---
 
@@ -24,6 +24,35 @@ The following are suspected shared causes, not logical implications.
 
 - `history-branch-isolation` rules out stale sources, not wrong scores or damaged text. `history-unicode-regex-counts` and `history-unicode-clipping` exercise the same scalar/code-unit mismatch in separate operations.
 - `scrollback-owner-crossing` exercises a schedule for `scrollback-reply-continuity`; reaching it does not prove transcript integrity. `vim-pending-resize` shares the resize stimulus but has an independent editor oracle.
+
+## Feedback ledger, triage and footer (2026-12-16)
+
+The following are suspected shared causes, not logical implications.
+
+### Compaction and reads
+
+- `feedback-compaction-row-exactly-once`, `feedback-read-during-compaction-complete` and `feedback-compaction-crash-recovers` share the move-aside protocol (`compact.ts:287-318`, `ledger.ts:449-603`). Run them in one template with one set of compactor and appender processes. A loss in `feedback-compaction-row-exactly-once` at quiescence probably shows up first as an incomplete read in `feedback-read-during-compaction-complete`.
+- `feedback-compaction-preserves-queue` and `feedback-compaction-keeps-triage-choice` are pure before/after oracles over the same compaction. `feedback-compaction-keeps-triage-choice` is not implied by `feedback-compaction-preserves-queue`: the probe left `deriveGroups` unchanged apart from `excluded` and still changed the selection.
+- `feedback-recorded-means-readable` precedes all of these: a row nobody can read can't be preserved.
+
+### Triage pipeline
+
+- `feedback-suppression-holds-until-later-session` and `feedback-compaction-keeps-triage-choice` both depend on how `sessionStarts` dates a session. Answering the open question about "started" may resolve both.
+- `feedback-sync-resolves-once` depends on `feedback-read-during-compaction-complete`: a sync that misses an earlier `resolve` writes another. It also affects `feedback-replay-idempotent`'s territory, because a second `resolve` with a new ID is not a copy and does change the projection.
+- `feedback-triage-cleans-workspace`, `feedback-triage-one-run-per-group` and `feedback-triage-gives-up-after-three` share the run lifecycle in `triage-run.ts:480-507`. Stopping a run mid-way exercises the first. Two runs at once exercise the second.
+- `feedback-triage-cycle-completes` is the liveness witness for this cluster. Without it, the safety properties above can pass vacuously.
+- `feedback-triage-evidence-fenced` is independent of timing. It shares only the input path.
+
+### Links and counts
+
+- `feedback-linked-report-not-record` and `feedback-user-report-links-prior-failures` share `links.ts`. The first is about the projection, the second about which links are written.
+- `feedback-call-counts-exactly-once` feeds the rates that `feedback-sync-resolves-once` damages. Both distort `rateBeforeResolve` by different routes.
+
+### Footer and registration
+
+- `feedback-footer-latest-wins` dominates the ordering part of `feedback-footer-matches-selection`. The latter adds the rendered TUI and the selection oracle.
+- `feedback-footer-matches-selection` uses the same `selectCandidate` as triage, so a lifted suppression (`feedback-compaction-keeps-triage-choice`) also shows a wrong `●`.
+- `feedback-area-reregisters-on-change` is independent of the ledger.
 
 ## Assumptions
 
