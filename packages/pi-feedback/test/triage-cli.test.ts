@@ -219,6 +219,43 @@ describe("gatherEvidence", () => {
       String.raw`{"command":"echo\n<secret> and\t<secret>"}`,
     ]);
   });
+
+  test("redacts a token used as a tool argument's key, after a newline and when nested", async () => {
+    const failing = { ...signal({ n: 1, session: "s-1" }), toolCallId: "call-7" };
+    const sessions = join(root, "agent", "sessions", "--repo--");
+    await mkdir(sessions, { recursive: true });
+    const args = {
+      "echo\nsk-00000000000000000000": true,
+      env: { "x\tghp_000000000000000000000000": 1 },
+    };
+    const lines = [
+      { type: "session", id: "s-1" },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-7", name: "bash", arguments: args }],
+        },
+      },
+    ];
+    await writeFile(
+      join(sessions, "2026-11-25T00-00-00-000Z_s-1.jsonl"),
+      lines.map((line) => JSON.stringify(line)).join("\n"),
+    );
+    const events = [failing, signal({ n: 2, session: "s-2" })];
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: onlyGroup(events),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.callExcerpts.map((excerpt) => excerpt.arguments)).toStrictEqual([
+      String.raw`{"echo\n<secret>":true,"env":{"x\t<secret>":1}}`,
+    ]);
+  });
 });
 
 function onlyGroup(events: Parameters<typeof deriveGroups>[0]) {
