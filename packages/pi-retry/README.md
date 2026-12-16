@@ -27,6 +27,8 @@ Set `piRetry.transient` in `~/.pi/agent/settings.json` or a project's `.pi/setti
 
 After a failed run, the extension hides the failed attempt from model context and shows a widget. When the wait ends and Pi is idle, it starts a new turn with a marker message.
 
+The extension won't schedule another retry for a failure it already removed from model context, for example when you cancel its built-in retry. A usage limit while summarising the conversation after the turn can still be reported in print or JSON mode, but it won't trigger a retry of the original request.
+
 - **Usage limit**: waits when the provider publishes a reset time on the `usage-limit` event channel, at most 5 hours away. Only `pi-claude` publishes one.
 - **Transient failure**: applies after Pi's own retries fail. Aborts, authentication errors, invalid requests, and context overflow aren't retried. If a check finds a transient wait strictly past the `windowMinutes` deadline, the extension warns and gives up instead of retrying.
 

@@ -35,6 +35,54 @@ const marker: AgentMessage = {
 };
 
 describe("waiting for a usage limit to reset", () => {
+  test.each(["tui", "rpc"] as const)(
+    "does not attach a compaction reset to an overflow Pi already omitted in %s mode",
+    (mode) => {
+      const pi = harness(mode);
+      pi.startRun();
+      const overflow = assistantEntry("overflow", "error", "prompt is too long");
+      pi.endTurn();
+      pi.publish(USAGE_LIMIT_CHANNEL, NOTICE);
+      const result = pi.settle("error", [
+        assistantEntry("earlier", "error", "Connection error."),
+        { ...overflow, messages: [] },
+      ]);
+
+      expect(result).toBeUndefined();
+      expect(pi.timerCount()).toBe(0);
+      expect(pi.notifications).toStrictEqual([]);
+      expect(pi.appended).toStrictEqual([]);
+      expect(pi.stderr).toStrictEqual([]);
+    },
+  );
+
+  test("does not rearm a connection failure Pi omitted during retry cancellation", () => {
+    const pi = harness();
+    pi.startRun();
+    const failure = assistantEntry("failure", "error", "Connection error.");
+    expect(pi.settle("error", [{ ...failure, messages: [] }])).toBeUndefined();
+    expect(pi.timerCount()).toBe(0);
+  });
+
+  test("a late reset cannot replace the foreground retry delay", () => {
+    const pi = harness();
+    pi.startRun();
+    pi.endTurn();
+    pi.publish(USAGE_LIMIT_CHANNEL, NOTICE);
+    pi.settle("error", [assistantEntry("a", "error", "Connection error.")]);
+    pi.advanceTo(MINUTE);
+    expect(pi.sent).toHaveLength(1);
+  });
+
+  test("a summary reset cannot turn an authentication error into a retry", () => {
+    const pi = harness();
+    pi.startRun();
+    pi.endTurn();
+    pi.publish(USAGE_LIMIT_CHANNEL, NOTICE);
+    expect(pi.settle("error", [assistantEntry("a", "error", "Invalid API key")])).toBeUndefined();
+    expect(pi.timerCount()).toBe(0);
+  });
+
   test("omits the failed attempt and shows when Pi will continue", () => {
     const pi = harness();
 
@@ -135,6 +183,32 @@ describe("the resume marker", () => {
 });
 
 describe("print and JSON modes", () => {
+  test.each([
+    {
+      mode: "print",
+      stderr: [`Usage limit resets at ${new Date(RESETS_AT).toISOString()}`],
+      entries: [],
+    },
+    {
+      mode: "json",
+      stderr: [],
+      entries: [{ customType: RETRY_TYPE, data: { resetsAt: RESETS_AT } }],
+    },
+  ] as const)(
+    "still reports the provider reset after a failed summary in $mode mode",
+    ({ mode, stderr, entries }) => {
+      const pi = harness(mode);
+      pi.startRun();
+      pi.endTurn();
+      pi.publish(USAGE_LIMIT_CHANNEL, NOTICE);
+      const overflow = assistantEntry("overflow", "error", "prompt is too long");
+      expect(pi.settle("error", [{ ...overflow, messages: [] }])).toBeUndefined();
+      expect(pi.timerCount()).toBe(0);
+      expect(pi.stderr).toStrictEqual(stderr);
+      expect(pi.appended).toStrictEqual(entries);
+    },
+  );
+
   test("JSON mode records the reset as a session entry", () => {
     const pi = harness("json");
 

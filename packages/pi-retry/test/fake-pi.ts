@@ -216,6 +216,9 @@ export function fakePi(
     startTurn: () => {
       handler("turn_start")({ type: "turn_start" });
     },
+    endTurn: () => {
+      handler("turn_end")({ type: "turn_end" }, ctx);
+    },
     navigateTree: () => {
       handler("session_tree")({ type: "session_tree" });
     },
