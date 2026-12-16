@@ -22,6 +22,12 @@
 - Fix (`aa845b16`, approved by the user: "fix it in triage-evidence.ts by redacting each string before JSON.stringify"): each string in the arguments is redacted before stringifying. `redact.ts` is unchanged.
 - Passing after: both properties at 1000 cases and the plain test.
 
+## Review round 2 (2026-12-16)
+
+- The fence property now asserts the evidence slice contains no `<` at all, the `renderPrompt` contract; review mutation T10 (escape only `</data>`) is caught.
+- The redaction property now draws arguments as a string, nested in objects and arrays, as an object key and as a nested key, and secrets from `password=`, `token=` and `Authorization: Bearer` value rules as well as token kinds. Reach labels name the trigger: an escape before the argument secret, before a key secret, and a nested argument.
+- New defect, found while widening it: a secret used as an argument key reached the prompt, because the `JSON.stringify` replacer redacts only values. Failing first: `packages/pi-feedback/test/triage-cli.test.ts` › "gatherEvidence" › "redacts a token used as a tool argument's key, after a newline and when nested" received `{"echo\\nsk-00000000000000000000":true,"env":{"x\\tghp_000000000000000000000000":1}}`. Fixed in `4f058025`: the replacer also redacts each object's keys. Removing key redaction fails both the example and the property.
+
 ## Open Questions
 
 - Should the redactor match a token that follows a literal `\n` or `\t` escape in raw text, such as a JSON string pasted into an error? `redact.ts` was left unchanged by request. `(needs human input)`

@@ -21,6 +21,10 @@
 - Test: `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "the stream fold keeps the first valid verdict, sums usage, and accepts nothing after three invalid verdicts". Lines are assistant and user `message_end`, valid verdicts, error results, schema-invalid verdicts, other tools' ends, junk and lines cut at a drawn offset. After every line `foldEvent`'s state equals a reference fold.
 - Result: passes at 2000 cases; reaches a late valid verdict ignored after three invalid ones and usage ignored after the stop.
 
+## Review round 2 (2026-12-16)
+
+- Each usage field is now drawn on its own (review mutation T11, a constant `cacheRead`, is caught), and an error result carrying a valid-looking verdict must count as invalid (T9, ignoring `isError`, is caught).
+
 ## Open Questions
 
 None.

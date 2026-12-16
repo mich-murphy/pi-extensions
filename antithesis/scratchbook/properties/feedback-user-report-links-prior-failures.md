@@ -18,10 +18,14 @@
 
 ## Local check (2026-12-16)
 
-- Test: `packages/pi-feedback/test/user-report-properties.test.ts` › "`/feedback <reason>`" › "links every failure of the current run whose signal was written before the report, and none from an earlier run, even with appends in flight". Failing tool ends may be left in flight while the command runs; Pi itself awaits each `tool_execution_end` handler before the next agent event, so the command is the only realistic overlap.
+- Test: `packages/pi-feedback/test/user-report-properties.test.ts` › "`/feedback <reason>`" › "links every failure of the current run whose signal was written before the report, and none from an earlier run or another session, even with appends in flight". Failing tool ends may be left in flight while the command runs; Pi itself awaits each `tool_execution_end` handler before the next agent event, so the command is the only realistic overlap.
 - Oracle: every failure of the current run whose append had settled before the command is linked; nothing outside the current run is linked; no ID repeats. An in-flight failure may be linked or not, pending the open question. At the end every failure has exactly one signal row.
 - Result: passes at 500 cases, and the "in flight at the report" case is reached.
 - Test-bug note: an earlier draft compared signal order with the order the failures started. Appends in flight can finish out of order and nothing promises an order, so the check compares sets.
+
+## Review round 2 (2026-12-16)
+
+- One extension instance can hold several sessions in turn, so the property now switches session (`/new`) between steps and asserts no linked ID belongs to another session (review mutation U4 is now caught), and that the user-row count equals the reports so far after each report. Mutation U3 (duplicate IDs) is equivalent: `withRecordableLinks` in `ledger.ts` removes repeats before writing.
 
 ## Open Questions
 

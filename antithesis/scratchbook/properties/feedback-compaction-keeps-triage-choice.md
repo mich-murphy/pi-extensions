@@ -25,6 +25,11 @@
 - Cost: an old excluded signal that is its session's only row is now kept. `compact.test.ts` › "drops old excluded signals but keeps the newest one in each group" was changed to give that session an earlier counted row, and "keeps an old excluded signal that is its session's first row" was added. The README retention list says so.
 - Passing after: 500 cases at the default seed and 2000 with `HEGEL_TEST_CASES=2000`.
 
+## Review round 2 (2026-12-16)
+
+- A fresh-context review found three compaction rules a 500-case run didn't reach: the keep before the first resolve (C4), shortening only when meaning is unchanged (C5), and keeping linked signals (C6). The generator now plants a resolve that follows only an old excluded row and a report linking an old excluded signal whose session starts with a `calls` row, draws report links from earlier signals, and adds long errors whose exclusion or example sits in the part shortening cuts (a webfetch `Request failed (404 Not Found)` mid-text, an unattributed bash exit line mid-text, and over 600 leading spaces). All six compaction mutations, C1 to C6, now fail this test or the queue test at the shipped settings (seed 12345, 500 cases).
+- `packages/pi-feedback/test/compact.test.ts` › "keeps calls rows, linked reports and the old excluded signals they link to" no longer tested the linked rule once session-first rows were kept, because the linked signal was its session's first row. Its session now starts with the `calls` row. "drops an excluded signal only once it is more than 30 days old" pins the boundary (mutation C7).
+
 ## Open Questions
 
 - Should session start come from Pi's session identity rather than from the earliest ledger row? See `feedback-suppression-holds-until-later-session`. `(needs human input)`

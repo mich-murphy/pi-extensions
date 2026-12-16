@@ -347,7 +347,7 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Concurrent syncs with `gh` latency; clock stepped back after the triage row. |
 | Why it matters | Probes: 2 concurrent syncs wrote 2 resolves; a future-stamped row was resolved on every sync and turned a reopened group back to resolved with 0 records. |
 | [Evidence](properties/feedback-sync-resolves-once.md) | new |
-| Local check | `packages/pi-feedback/test/triage-sync.test.ts` › "triage sync" › "resolves a future-dated pull request row once, so a later recurrence stays reopened", "two syncs run together write one resolve", "a resolve already naming the merge commit counts as resolved, whenever it was written". All three failed on `072dd237`; fixed in `aa845b16` for in-process syncs. |
+| Local check | `packages/pi-feedback/test/triage-sync.test.ts` › "triage sync" › "resolves a future-dated pull request row once, so a later recurrence stays reopened", "two syncs run together in one process write one resolve", "a resolve already naming the merge commit counts as resolved, whenever it was written", "a recurrence fixed by a second pull request resolves again with the new merge commit", and "%s resolves nothing" for open, closed, commit-less, failed and truncated `gh` views. The first three failed on `072dd237`; fixed in `aa845b16` for in-process syncs. |
 | Next test | Antithesis for syncs in separate processes, which stay open. |
 
 **Open Questions:** None.
@@ -448,7 +448,7 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Command delivered while a signal append is in flight, or while a `before_agent_start` waits behind the report queue. |
 | Why it matters | Commands run mid-stream; `runFailures` is filled only after the append and cleared when a run starts. |
 | [Evidence](properties/feedback-user-report-links-prior-failures.md) | new |
-| Local check | `packages/pi-feedback/test/user-report-properties.test.ts` › "`/feedback <reason>`" › "links every failure of the current run whose signal was written before the report, and none from an earlier run, even with appends in flight" (Hegel, 500 cases). It allows an in-flight failure to be linked or not, pending the open question. |
+| Local check | `packages/pi-feedback/test/user-report-properties.test.ts` › "`/feedback <reason>`" › "links every failure of the current run whose signal was written before the report, and none from an earlier run or another session, even with appends in flight" (Hegel, 500 cases). It allows an in-flight failure to be linked or not, pending the open question. |
 | Next test | Done locally (Hegel); Antithesis for real scheduling. |
 
 **Open Questions:**
@@ -495,7 +495,7 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Only through unreadable linked signals, which the read and compaction properties cover. |
 | Why it matters | Inflated records would make groups ready early. |
 | [Evidence](properties/feedback-linked-report-not-record.md) | new |
-| Local check | `packages/pi-feedback/test/links-properties.test.ts` › "linked report properties" › "linked model and user reports never add to any group's records, sessions or status, including a report that links two groups" (Hegel, 1000 cases). |
+| Local check | `packages/pi-feedback/test/links-properties.test.ts` › "linked report properties" › "linked model and user reports never add to any group's records, sessions or status, and are listed in every group they link to until it is resolved, including a report that links two groups" (Hegel, 1000 cases). |
 | Next test | Done locally (Hegel). |
 
 **Open Questions:** None.
@@ -540,7 +540,7 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | None. |
 | Why it matters | Ledger and session text is written by models and tools, and goes to a model that can push. |
 | [Evidence](properties/feedback-triage-evidence-fenced.md) | new (evaluation gap fill) |
-| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "the rendered prompt has one closing </data>, its JSON round-trips, and the template around it is unchanged" and "no secret the redactor recognises in a ledger row or session excerpt reaches the rendered prompt"; `packages/pi-feedback/test/triage-cli.test.ts` › "gatherEvidence" › "redacts a token in a tool argument that follows a newline or tab". The redaction tests failed on `072dd237` (tool arguments were redacted after JSON escaping); fixed in `aa845b16`. |
+| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "the rendered prompt has one closing </data>, its JSON round-trips, and the template around it is unchanged" and "no secret the redactor recognises in a ledger row or session excerpt reaches the rendered prompt"; `packages/pi-feedback/test/triage-cli.test.ts` › "gatherEvidence" › "redacts a token in a tool argument that follows a newline or tab" and "redacts a token used as a tool argument's key, after a newline and when nested". The redaction tests failed on `072dd237` (tool arguments were redacted after JSON escaping); fixed in `aa845b16`. Secrets used as argument keys leaked too; fixed in `4f058025`. |
 | Next test | Done locally (Hegel). |
 
 **Open Questions:**

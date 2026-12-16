@@ -23,6 +23,10 @@
 - Fix (`aa845b16`): the read's outcome is returned, and `unread` and the status are set together only when the refresh is still the latest.
 - Passing after: 1000 cases, and the existing `footer.test.ts`.
 
+## Review round 2 (2026-12-16)
+
+- Reach labels now require the case they name: "stale success" only when a stale read succeeds, "after shutdown" only when a step or read settles after shutdown, "failure noted" only when the note is set. All footer mutations, F1 to F5, are caught.
+
 ## Open Questions
 
 None.

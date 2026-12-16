@@ -25,6 +25,10 @@
 - Test-bug note: the first run failed because rows appended after compaction reused call IDs of dropped signals. A report links only failures of its own run, which are written in that run, so appended rows now use their own call IDs.
 - Passing after: 500 cases, and 2000 with `HEGEL_TEST_CASES=2000`.
 
+## Review round 2 (2026-12-16)
+
+- The queue test gains reach labels that need the rule to matter: "guard keeps a long row", "resolve follows only old excluded rows" and "report links an old excluded signal". It now catches C4, C5 and C6 at 500 cases.
+
 ## Open Questions
 
 - Is `ownerDir` meant to be covered by "the queue's counts don't change"? (answered: the 2026-12-16 brief says "Compaction must not change ownerDir"; fixed in `aa845b16`)
