@@ -36,9 +36,20 @@
 - Passing after: all three, and the rest of `triage-e2e.test.ts`.
 - Left open: SIGTERM and SIGKILL, and whether a later run should sweep leftovers (see Open Questions).
 
+## Sweep after a killed run (2026-12-16)
+
+- Decision, quoted from the user's annotation on "Should a later triage run clean up after a killed one?": "yes".
+- Fix (`a36aca39`): `planWorkspace` (`triage-run.ts:175`) writes `workspace.json` (repo, worktree, branch) into the run's trace dir before the worktree exists. `closeWorkspace` (`triage-run.ts:222`) deletes the file only once the worktree, branch and temp dir are all gone. `runTriage` (`triage-run.ts:542`) takes the triage lock (see `feedback-triage-one-run-per-group`). Then `sweepKilledRuns` (`triage-sweep.ts:146`) reads every `workspace.json` left under this ledger's `harness-feedback/triage/`. For each, it removes the worktree, runs `git worktree prune`, deletes the branch and the temp dir, prints what it removed, and deletes the record. A record that doesn't name a `pi-feedback-triage-*/triage-*` worktree on a `feedback-triage/*` branch is left in place with a message. A failed git step keeps the record for the next run.
+- Why the sweep is narrower than "every `feedback-triage/*` worktree and branch, and every `pi-feedback-triage-*` temp dir": every checkout of the repository shares its branches and worktree list, and `/tmp` is shared too. A run under another agent dir has its own ledger, so it has its own lock. That includes a test suite, the real-Pi proof, or another `PI_CODING_AGENT_DIR`. A broad sweep would force-remove that live run's worktree. The parent agreed: "sweep only this ledger's runs using the workspace.json records, plus `git worktree prune`". Leftovers from runs before `a36aca39` have no record and aren't swept.
+- Failing before, passing after (`packages/pi-feedback/test/triage-e2e.test.ts` › "triage pipeline, offline"):
+  - "a run killed with SIGTERM leaves its workspace, and the next run removes it and proceeds". A child process runs `runTriage` (`test/fixtures/run-triage.ts`). The scripted model waits when `PI_FEEDBACK_WAIT` is set, and the test sends SIGTERM. After that, one extra worktree, one `feedback-triage/*` branch and one temp dir remain. The next run takes over the lock, prints `removed worktree …` and `branch …`, records its verdict and leaves none. Before the change it failed (`expected 'Group: fc0ed2e59d4b …' to match /Took over the triage lock …/`).
+  - "a workspace record whose worktree or branch is already gone is removed without error". One record names nothing that exists. Another names a branch whose worktree dir was deleted. Both records are removed, the branch is deleted, and the stale worktree entry is pruned. Before the change it failed: no `Swept run gone-run` line.
+- Other-ledger guard, the parent's condition: "a sweep leaves a live run recorded under another ledger alone". A waiting run under a second agent dir keeps its worktree, branch and temp dir while a run on this ledger sweeps and finishes. The test passed before the sweep existed, as it should. It fails against a mutated sweep that also reads sibling agent dirs (`expected 'Swept run 22d85e64-…' not to contain 'Swept'`), so it does guard the narrower design.
+- Still out of scope: a SIGKILL during the sweep itself leaves the record, and the next run retries it.
+
 ## Open Questions
 
-- Should a later run or `triage sync` sweep worktrees and branches left by a SIGKILLed run? `(needs human input)`
+- ~~Should a later run or `triage sync` sweep worktrees and branches left by a SIGKILLed run?~~ Answered: "yes" (a later triage run). Done in `a36aca39`. `triage sync` takes the lock but doesn't sweep, because it opens no worktree.
 - Does Pi kill a `pi.exec` child when the session shuts down during `/feedback triage`? `(partial: pi.exec docs cover timeout and abort, and index.ts passes no signal; the shutdown path wasn't traced)`
 
 ### Investigation Log
@@ -48,7 +59,7 @@
 - Examined: `triage-run.ts`, `triage-cli.ts`, `triage-sync.ts`, `README.md:117-134`.
 - Found: no code runs `git worktree prune` or deletes `feedback-triage/*` branches outside `closeWorkspace`.
 - Not found: any statement on recovery after a hard kill.
-- Conclusion: `(needs human input)`. The answer decides whether SIGKILL belongs in the invariant.
+- Conclusion: answered, "yes". The invariant can now include SIGKILL: after the next run, nothing recorded by this ledger remains.
 
 #### Pi exec children at shutdown
 

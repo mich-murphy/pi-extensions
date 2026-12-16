@@ -19,13 +19,13 @@ Scope answer for the 2026-12-16 pass, verbatim: "start, no other documents". So 
 
 Human decisions needed for pi-feedback (each is backed by an investigation log in its evidence file):
 
-- Does "a session that started after that verdict" mean Pi's session creation or the session's first ledger row? (`feedback-suppression-holds-until-later-session`, `feedback-compaction-keeps-triage-choice`)
+- ~~Does "a session that started after that verdict" mean Pi's session creation or the session's first ledger row?~~ Answered: "session creation"; fixed in `872655ff`. (`feedback-suppression-holds-until-later-session`, `feedback-compaction-keeps-triage-choice`)
 - ~~Is `ownerDir` covered by compaction's "the queue's counts don't change"?~~ Answered by the 2026-12-16 brief: "Compaction must not change ownerDir"; fixed in `aa845b16`. (`feedback-compaction-preserves-queue`)
-- Should a later run sweep worktrees and branches left by a killed triage? (`feedback-triage-cleans-workspace`)
-- Are two concurrent triage runs supported? (`feedback-triage-one-run-per-group`)
+- ~~Should a later run sweep worktrees and branches left by a killed triage?~~ Answered: "yes"; fixed in `a36aca39`. (`feedback-triage-cleans-workspace`)
+- ~~Are two concurrent triage runs supported?~~ Answered: "no" (runs and syncs); refused by a lock in `a36aca39`. (`feedback-triage-one-run-per-group`, `feedback-sync-resolves-once`)
 - Is double counting after a late write failure acceptable? (`feedback-call-counts-exactly-once`)
 - Should a user report link a failure whose signal write was still in flight? (`feedback-user-report-links-prior-failures`)
-- Should the redactor also match a token after a literal `\n` or `\t` escape in raw text, such as a JSON string pasted into an error? (`feedback-triage-evidence-fenced`)
+- ~~Should the redactor also match a token after a literal `\n` or `\t` escape in raw text, such as a JSON string pasted into an error?~~ Answered: "yes"; fixed in `464dde83`. (`feedback-triage-evidence-fenced`)
 
 ## Persistence and coordination
 
@@ -283,7 +283,7 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Deterministic once a session's only pre-verdict rows are old excluded signals. Runs with the compaction cluster. |
 | Why it matters | The probe lifted a `cannot-reproduce` suppression: a dropped excluded row re-dated its session to after the verdict. |
 | [Evidence](properties/feedback-compaction-keeps-triage-choice.md) | new |
-| Local check | `packages/pi-feedback/test/compact-properties.test.ts` › "ledger compaction properties" › "never changes which group triage picks, or whether a group is suppressed, before or after later rows" (Hegel, 500 cases). Failed on `072dd237`; the defect is fixed in `aa845b16`. |
+| Local check | `packages/pi-feedback/test/compact-properties.test.ts` › "ledger compaction properties" › "never changes which group triage picks, or whether a group is suppressed, before or after later rows" (Hegel, 500 cases). Failed on `072dd237`; the defect is fixed in `aa845b16`. Since `872655ff` it also draws UUIDv7 sessions, whose first row compaction may now drop (reach label "dropped old excluded row started a UUIDv7 session"). |
 | Next test | Done locally (Hegel). Antithesis only with the compaction cluster. |
 
 **Open Questions:**
@@ -347,8 +347,8 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Concurrent syncs with `gh` latency; clock stepped back after the triage row. |
 | Why it matters | Probes: 2 concurrent syncs wrote 2 resolves; a future-stamped row was resolved on every sync and turned a reopened group back to resolved with 0 records. |
 | [Evidence](properties/feedback-sync-resolves-once.md) | new |
-| Local check | `packages/pi-feedback/test/triage-sync.test.ts` › "triage sync" › "resolves a future-dated pull request row once, so a later recurrence stays reopened", "two syncs run together in one process write one resolve", "a resolve already naming the merge commit counts as resolved, whenever it was written", "a recurrence fixed by a second pull request resolves again with the new merge commit", and "%s resolves nothing" for open, closed, commit-less, failed and truncated `gh` views. The first three failed on `072dd237`; fixed in `aa845b16` for in-process syncs. |
-| Next test | Antithesis for syncs in separate processes, which stay open. |
+| Local check | `packages/pi-feedback/test/triage-sync.test.ts` › "triage sync" › "resolves a future-dated pull request row once, so a later recurrence stays reopened", "a second sync while one runs in the same process is refused, and one resolve is written", "a resolve already naming the merge commit counts as resolved, whenever it was written", "a recurrence fixed by a second pull request resolves again with the new merge commit", and "%s resolves nothing" for open, closed, commit-less, failed and truncated `gh` views. The first three failed on `072dd237`; fixed in `aa845b16` for in-process syncs. Syncs in separate processes are refused by the triage lock since `a36aca39` (user: "no"); `packages/pi-feedback/test/triage-e2e.test.ts` › "a second run or sync while one holds the lock is refused and changes nothing". |
+| Next test | Antithesis for clock skew and lock races between processes. |
 
 **Open Questions:** None.
 
@@ -362,12 +362,12 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | Stop at an SDK-drawn time; `git` shim faults before the `try`. |
 | Why it matters | The probe confirmed Node runs no `finally` on SIGTERM, and `pi.exec` sends SIGTERM on timeout. `openWorkspace` also runs outside the `try`. |
 | [Evidence](properties/feedback-triage-cleans-workspace.md) | new |
-| Local check | `packages/pi-feedback/test/triage-e2e.test.ts` › "triage pipeline, offline" › "a worktree that can't be added leaves no worktree, branch or temp dir", "a node_modules link that can't be made leaves no worktree, branch or temp dir", "a step that fails after the worktree opens still removes it, its branch and temp dir". The first two failed on `072dd237`; fixed in `aa845b16`. SIGTERM isn't covered. |
-| Next test | Antithesis for SIGTERM and arbitrary stop points, once the sweep question is answered. |
+| Local check | `packages/pi-feedback/test/triage-e2e.test.ts` › "triage pipeline, offline" › "a worktree that can't be added leaves no worktree, branch or temp dir", "a node_modules link that can't be made leaves no worktree, branch or temp dir", "a step that fails after the worktree opens still removes it, its branch and temp dir". The first two failed on `072dd237`; fixed in `aa845b16`. Since `a36aca39` (user: "yes"): "a run killed with SIGTERM leaves its workspace, and the next run removes it and proceeds", "a workspace record whose worktree or branch is already gone is removed without error", and "a sweep leaves a live run recorded under another ledger alone". The sweep covers only this ledger's `workspace.json` records, because branches and `/tmp` are shared with runs under other agent dirs. |
+| Next test | Antithesis for arbitrary stop points, including SIGKILL, followed by the next run's sweep. |
 
 **Open Questions:**
 
-- Should a later run sweep leftovers from a SIGKILLed run? `(needs human input)`
+- ~~Should a later run sweep leftovers from a SIGKILLed run?~~ Answered: "yes"; done in `a36aca39`.
 - Does Pi kill a `pi.exec` child when the session ends? `(partial: timeout and abort documented; no signal passed; shutdown path not traced)`
 
 ### feedback-compaction-preserves-queue
@@ -392,17 +392,17 @@ Candidates from the delegating agent that were merged or refined:
 | Field | Check |
 | --- | --- |
 | Priority / type | P2 · Safety. Costs a duplicate model run and PR; needs two triggers at once. |
-| Property | At most one triage run per group is in progress at any time. |
-| Invariant | **Always**: no two traces or `pr create` calls for one group overlap. |
+| Property | At most one triage command (run or sync) is in progress per ledger; a second concurrent one is refused and changes nothing. |
+| Invariant | **Always**: no two traces or `pr create` calls for one group overlap, and a refused command leaves the ledger, git state and `gh` log unchanged. |
 | Antithesis angle | Two sessions start `/feedback triage` with arbitrary offsets inside a multi-minute window. |
-| Why it matters | No lock or "running" row exists; selection uses a ledger read taken at the start. |
+| Why it matters | Before `a36aca39` no lock or "running" row existed; selection used a ledger read taken at the start. |
 | [Evidence](properties/feedback-triage-one-run-per-group.md) | new |
-| Local check | none |
-| Next test | Antithesis; a local two-run vitest shows the overlap. |
+| Local check | `packages/pi-feedback/test/triage-e2e.test.ts` › "triage pipeline, offline" › "a second run or sync while one holds the lock is refused and changes nothing" and "a lock left by a dead process is taken over and released" (both failed before `a36aca39`); `packages/pi-feedback/test/triage-cli.test.ts` › "refuses a run or sync while another live triage command holds the lock"; `packages/pi-feedback/test/triage-lock.test.ts` › "triage lock" (four tests, including two takers of a dead lock). |
+| Next test | Antithesis for arbitrary start offsets and takeover races between processes. |
 
 **Open Questions:**
 
-- Are concurrent triage runs supported? `(needs human input)`
+- ~~Are concurrent triage runs supported?~~ Answered: "no"; refused by the lock in `a36aca39`.
 
 ### feedback-suppression-holds-until-later-session
 
@@ -412,10 +412,10 @@ Candidates from the delegating agent that were merged or refined:
 | Property | A suppressing verdict keeps its group out until a record arrives from a session that started after the verdict. |
 | Invariant | **Always**: the workload knows true session start times and checks `selectCandidate`. |
 | Antithesis angle | A session whose first run spans the verdict; clocks from different processes. |
-| Why it matters | Code dates sessions by their first ledger row, so a long first run lifts the suppression early (code reading). |
+| Why it matters | Before `872655ff` code dated sessions by their first ledger row, so a long first run lifted the suppression early (code reading). |
 | [Evidence](properties/feedback-suppression-holds-until-later-session.md) | new |
-| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "under the current definition of started (a session's first ledger row), a suppressing verdict holds until a record of the group comes from a session that started after it" (Hegel, 2000 cases). Its oracle takes each session's start from the generator, not from `sessionStarts`, but it checks only the current definition. |
-| Next test | Hegel again once "started" is defined; Antithesis for cross-process clocks. |
+| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "a suppressing verdict holds until a record of the group comes from a session created after it: a UUIDv7 ID's time, or else the session's first ledger row" (Hegel, 2000 cases; UUIDv7 IDs created before a delayed first row). `packages/pi-feedback/test/triage.test.ts` › "selectCandidate" › "a session dates from the time in its UUIDv7 ID, not its first ledger row" and "an ID that isn't a UUIDv7 dates its session from its first ledger row". The first two failed before `872655ff` (user: "session creation"). |
+| Next test | Antithesis for cross-process clocks. |
 
 **Open Questions:**
 
@@ -540,7 +540,7 @@ Candidates from the delegating agent that were merged or refined:
 | Antithesis angle | None. |
 | Why it matters | Ledger and session text is written by models and tools, and goes to a model that can push. |
 | [Evidence](properties/feedback-triage-evidence-fenced.md) | new (evaluation gap fill) |
-| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "the rendered prompt has one closing </data>, its JSON round-trips, and the template around it is unchanged" and "no secret the redactor recognises in a ledger row or session excerpt reaches the rendered prompt"; `packages/pi-feedback/test/triage-cli.test.ts` › "gatherEvidence" › "redacts a token in a tool argument that follows a newline or tab" and "redacts a token used as a tool argument's key, after a newline and when nested". The redaction tests failed on `072dd237` (tool arguments were redacted after JSON escaping); fixed in `aa845b16`. Secrets used as argument keys leaked too; fixed in `4f058025`. |
+| Local check | `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "the rendered prompt has one closing </data>, its JSON round-trips, and the template around it is unchanged" and "no secret the redactor recognises in a ledger row or session excerpt reaches the rendered prompt"; `packages/pi-feedback/test/triage-cli.test.ts` › "gatherEvidence" › "redacts a token in a tool argument that follows a newline or tab" and "redacts a token used as a tool argument's key, after a newline and when nested". The redaction tests failed on `072dd237` (tool arguments were redacted after JSON escaping); fixed in `aa845b16`. Secrets used as argument keys leaked too; fixed in `4f058025`. Tokens after a literal `\n`, `\r` or `\t` in raw text: `packages/pi-feedback/test/redact.test.ts` › "removes a token after a literal \n in raw text" (and `\r`, `\t`) and `packages/pi-feedback/test/redact-properties.test.ts` › "redact tokens after an escape" › "a token after a literal \n, \r or \t, or after a real newline or tab, is redacted"; failed before `464dde83` (user: "yes"). |
 | Next test | Done locally (Hegel). |
 
 **Open Questions:**

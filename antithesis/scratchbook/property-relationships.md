@@ -37,9 +37,9 @@ The following are suspected shared causes, not logical implications.
 
 ### Triage pipeline
 
-- `feedback-suppression-holds-until-later-session` and `feedback-compaction-keeps-triage-choice` both depend on how `sessionStarts` dates a session. Answering the open question about "started" may resolve both.
+- `feedback-suppression-holds-until-later-session` and `feedback-compaction-keeps-triage-choice` both depend on how `sessionStarts` dates a session. The user answered "session creation" (`872655ff`): a UUIDv7 ID's time, else the first ledger row, so compaction now needs to keep the first row only of non-UUIDv7 sessions.
 - `feedback-sync-resolves-once` depends on `feedback-read-during-compaction-complete`: a sync that misses an earlier `resolve` writes another. It also affects `feedback-replay-idempotent`'s territory, because a second `resolve` with a new ID is not a copy and does change the projection.
-- `feedback-triage-cleans-workspace`, `feedback-triage-one-run-per-group` and `feedback-triage-gives-up-after-three` share the run lifecycle in `triage-run.ts:480-507`. Stopping a run mid-way exercises the first. Two runs at once exercise the second.
+- `feedback-triage-cleans-workspace`, `feedback-triage-one-run-per-group` and `feedback-triage-gives-up-after-three` share the run lifecycle in `triage-run.ts:511-544` (`triageLocked` and `runTriage`, since `a36aca39`). Stopping a run mid-way exercises the first. Two runs at once exercise the second. Since `a36aca39` the triage lock links them: the next run sweeps a killed run's workspace only while holding the lock, and the same lock refuses a concurrent run or sync (`feedback-sync-resolves-once`).
 - `feedback-triage-cycle-completes` is the liveness witness for this cluster. Without it, the safety properties above can pass vacuously.
 - `feedback-triage-evidence-fenced` is independent of timing. It shares only the input path.
 
