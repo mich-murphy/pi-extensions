@@ -3,8 +3,16 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { JsonValue } from "@earendil-works/pi-ai";
 import type { TestCase } from "@hegeldev/hegel";
-import { arrays, fromRegex, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
+import {
+  arrays,
+  booleans,
+  fromRegex,
+  integers,
+  sampledFrom,
+  text,
+} from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
@@ -122,21 +130,60 @@ const SECRETS = [
   ["hf_", "[A-Za-z0-9]{30,40}"],
 ] as const;
 const SEPARATORS = [" ", "\n", "(", ": ", "=", "\t", '"'] as const;
-const secretCases = ["error", "reason", "arguments", "result"] as const;
+const ESCAPED: ReadonlySet<string> = new Set(["\n", "\t"]);
+const VALUE_LABELS = ["password=", "Authorization: Bearer ", "token="] as const;
+const SECRET_FIELDS = ["error", "reason", "arguments", "result"] as const;
 const SECRET_TAGS = { error: "ERRO", reason: "REAS", arguments: "ARGS", result: "RESU" } as const;
+const ARG_SHAPES = ["string", "nested", "key", "nested key"] as const;
+const secretCases = [
+  "escape before the argument secret",
+  "argument secret as a key",
+  "escape before a key secret",
+  "nested argument",
+  "value-rule secret",
+  "token secret",
+] as const;
 
-type Secret = { readonly secret: string; readonly text: string };
+type Field = (typeof SECRET_FIELDS)[number];
+type ArgShape = (typeof ARG_SHAPES)[number];
+type Secret = {
+  readonly secret: string;
+  readonly text: string;
+  readonly escaped: boolean;
+  readonly valueRule: boolean;
+};
 
-function drawSecret(tc: TestCase, label: (typeof secretCases)[number]): Secret {
-  const [prefix, body] = tc.draw(sampledFrom([...SECRETS]), `${label} secret kind`);
-  const secret = `${prefix}${SECRET_TAGS[label]}${tc.draw(fromRegex(body), `${label} secret`)}`;
-  const left = tc.draw(sampledFrom([...SEPARATORS]), `${label} left`);
-  const right = tc.draw(sampledFrom([...SEPARATORS]), `${label} right`);
+function drawSecret(tc: TestCase, field: Field): Secret {
+  const valueRule = tc.draw(booleans(), `${field} value rule`);
+  const [prefix, body] = valueRule
+    ? [tc.draw(sampledFrom([...VALUE_LABELS]), `${field} value label`), "[A-Za-z0-9]{12,20}"]
+    : tc.draw(sampledFrom([...SECRETS]), `${field} secret kind`);
+  const value = `${SECRET_TAGS[field]}${tc.draw(fromRegex(body), `${field} secret`)}`;
+  const secret = valueRule ? value : `${prefix}${value}`;
+  const left = tc.draw(sampledFrom([...SEPARATORS]), `${field} left`);
+  const right = tc.draw(sampledFrom([...SEPARATORS]), `${field} right`);
 
-  return { secret, text: `before${left}${secret}${right}after` };
+  return {
+    secret,
+    text: `before${left}${valueRule ? prefix : ""}${secret}${right}after`,
+    escaped: ESCAPED.has(left),
+    valueRule,
+  };
 }
 
-async function writeSession(agentDir: string, args: string, result: string): Promise<void> {
+function argumentsFor(shape: ArgShape, raw: string): JsonValue {
+  if (shape === "nested") {
+    return { opts: [{ value: raw }, 3], flag: true };
+  }
+
+  if (shape === "key") {
+    return { [raw]: true };
+  }
+
+  return shape === "nested key" ? { env: { [raw]: 1 } } : { command: raw };
+}
+
+async function writeSession(agentDir: string, args: JsonValue, result: string): Promise<void> {
   const sessions = join(agentDir, "sessions", "--repo--");
   await mkdir(sessions, { recursive: true });
   const lines = [
@@ -145,7 +192,7 @@ async function writeSession(agentDir: string, args: string, result: string): Pro
       type: "message",
       message: {
         role: "assistant",
-        content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { command: args } }],
+        content: [{ type: "toolCall", id: "call-1", name: "read", arguments: args }],
       },
     },
     {
@@ -163,69 +210,98 @@ async function writeSession(agentDir: string, args: string, result: string): Pro
   );
 }
 
+function hitRedaction(
+  hit: Hit<(typeof secretCases)[number]>,
+  drawn: Record<Field, Secret>,
+  shape: ArgShape,
+): void {
+  const keyed = shape === "key" || shape === "nested key";
+
+  if (drawn.arguments.escaped) {
+    hit(keyed ? "escape before a key secret" : "escape before the argument secret");
+  }
+
+  if (keyed) {
+    hit("argument secret as a key");
+  }
+
+  if (shape === "nested" || shape === "nested key") {
+    hit("nested argument");
+  }
+
+  for (const field of SECRET_FIELDS) {
+    hit(drawn[field].valueRule ? "value-rule secret" : "token secret");
+  }
+}
+
+async function renderedFor(
+  root: string,
+  drawn: Record<Field, Secret>,
+  args: JsonValue,
+): Promise<string> {
+  const agentDir = join(root, "agent");
+  const ledger = ledgerPath(agentDir);
+  const clock = fakeClock();
+  const failure = {
+    type: "signal",
+    owner: "pi-claude",
+    fingerprint: "read: ENOENT",
+    tool: "read",
+    error: drawn.error.text,
+    toolCallId: "call-1",
+  } as const;
+  await appendEvent(ledger, { ...failure, session: "s-1" }, clock);
+  await appendEvent(ledger, { ...failure, session: "s-2", toolCallId: "call-2" }, clock);
+  await appendEvent(
+    ledger,
+    {
+      type: "user",
+      session: "s-1",
+      owner: "unattributed",
+      fingerprint: "user/it broke",
+      reason: drawn.reason.text,
+      toolCallIds: ["call-1"],
+    },
+    clock,
+  );
+  await writeSession(agentDir, args, drawn.result.text);
+  const { events } = await readLedger(ledger);
+  const group = deriveGroups(events).find(
+    (known) => known.id === groupId("pi-claude", "read: ENOENT"),
+  );
+  assert.ok(group !== undefined);
+  const bundle = await gatherEvidence({
+    events,
+    ledgerDigest: "b".repeat(64),
+    group,
+    agentDir,
+    repo: root,
+  });
+  assert.equal(bundle.callExcerpts.length, 1);
+  assert.equal(bundle.reports.length, 1);
+
+  return renderPrompt(await readFile(TEMPLATE, "utf8"), bundle);
+}
+
 async function checkRedacted(tc: TestCase, hit: Hit<(typeof secretCases)[number]>): Promise<void> {
   const drawn = {
     error: drawSecret(tc, "error"),
     reason: drawSecret(tc, "reason"),
     arguments: drawSecret(tc, "arguments"),
     result: drawSecret(tc, "result"),
-  } satisfies Record<(typeof secretCases)[number], Secret>;
+  } satisfies Record<Field, Secret>;
+  const shape = tc.draw(sampledFrom([...ARG_SHAPES]), "argument shape");
   const root = await mkdtemp(join(tmpdir(), "feedback-triage-redact-"));
 
   try {
-    const agentDir = join(root, "agent");
-    const ledger = ledgerPath(agentDir);
-    const clock = fakeClock();
-    const failure = {
-      type: "signal",
-      owner: "pi-claude",
-      fingerprint: "read: ENOENT",
-      tool: "read",
-      error: drawn.error.text,
-      toolCallId: "call-1",
-    } as const;
-    await appendEvent(ledger, { ...failure, session: "s-1" }, clock);
-    await appendEvent(ledger, { ...failure, session: "s-2", toolCallId: "call-2" }, clock);
-    await appendEvent(
-      ledger,
-      {
-        type: "user",
-        session: "s-1",
-        owner: "unattributed",
-        fingerprint: "user/it broke",
-        reason: drawn.reason.text,
-        toolCallIds: ["call-1"],
-      },
-      clock,
-    );
-    await writeSession(agentDir, drawn.arguments.text, drawn.result.text);
-    const { events } = await readLedger(ledger);
-    const group = deriveGroups(events).find(
-      (known) => known.id === groupId("pi-claude", "read: ENOENT"),
-    );
-    assert.ok(group !== undefined);
-    const bundle = await gatherEvidence({
-      events,
-      ledgerDigest: "b".repeat(64),
-      group,
-      agentDir,
-      repo: root,
-    });
-    const rendered = renderPrompt(await readFile(TEMPLATE, "utf8"), bundle);
-
-    assert.equal(bundle.callExcerpts.length, 1);
-    assert.equal(bundle.reports.length, 1);
+    const rendered = await renderedFor(root, drawn, argumentsFor(shape, drawn.arguments.text));
 
     assert.deepEqual(
-      secretCases.filter((field) => rendered.includes(drawn[field].secret)),
+      SECRET_FIELDS.filter((field) => rendered.includes(drawn[field].secret)),
       [],
     );
-
-    for (const field of secretCases) {
-      hit(field);
-    }
-
     assert.ok(rendered.includes(String.raw`\u003csecret>`));
+    hitRedaction(hit, drawn, shape);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
