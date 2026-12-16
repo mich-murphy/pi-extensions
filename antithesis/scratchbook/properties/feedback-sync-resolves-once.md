@@ -34,12 +34,19 @@
 - Failing before: on `072dd237` the second sync of the future-dated row returned 1 (`expected 1 to be +0`), the two concurrent syncs returned `[1, 1]`, and a sync with a matching `resolve` already present returned 1.
 - Fix (`aa845b16`): a `pr-opened` row is skipped when a `resolve` for its group already names the merge commit `gh` reports, whatever the timestamps. Syncs of one ledger in one process run one at a time.
 - Passing after: all three pass, as do the existing `triage-cli.test.ts` and `triage-e2e.test.ts` sync checks.
-- Left open: two `triage sync` processes at once can still both read the ledger before either appends. No lock was added; Antithesis is the place to show it.
+- Left open at the time: two `triage sync` processes at once could still both read the ledger before either appends. Closed by the lock (see below).
 
 ## Review round 2 (2026-12-16)
 
 - Review mutation S3 (dedupe by group, ignoring the commit) survived every test. "a recurrence fixed by a second pull request resolves again with the new merge commit" now catches it. S4 (resolve any PR that isn't closed) is caught by "%s resolves nothing" for an open or closed PR with a merge commit, a merged PR without one, `gh` exiting 1 with merged JSON, and truncated JSON. The concurrent test's name now says it covers one process.
 
+## Cross-process syncs refused (2026-12-16)
+
+- Decision, quoted from the user's annotation on "Should two triage runs or two `sync` processes at once be supported?": "no".
+- Fix (`a36aca39`): `syncTriage` (`triage-sync.ts:92`) runs under the triage lock shared with `triage` runs (see `feedback-triage-one-run-per-group`). A second sync, in another process or the same one, is refused instead of queued, and `pi-feedback triage sync` exits 1 with the holder's pid and start time.
+- The in-process `syncing` map was removed. It queued a second sync behind the first in one process, but the lock already refuses that second sync, so the map would never queue anything.
+- Tests: `packages/pi-feedback/test/triage-sync.test.ts` › "triage sync" › "a second sync while one runs in the same process is refused, and one resolve is written". It replaces "two syncs run together in one process write one resolve". `packages/pi-feedback/test/triage-e2e.test.ts` › "a second run or sync while one holds the lock is refused and changes nothing" covers a sync refused while a run in another process holds the lock. `packages/pi-feedback/test/triage-cli.test.ts` › "refuses a run or sync while another live triage command holds the lock".
+
 ## Open Questions
 
-None.
+None. Two `triage sync` processes at once aren't supported ("no"), and the lock refuses the second.

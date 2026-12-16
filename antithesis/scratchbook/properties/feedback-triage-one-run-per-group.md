@@ -10,13 +10,23 @@
 
 **Instrumentation:** None exists. Workload-observable from the fake `gh` log (two `pr create` calls naming the same group) and trace `run.json` files.
 
-**Existing local check:** none.
+**Existing local check:** none before `a36aca39`; see "Decision and fix" below.
 
 **Next local test:** A local vitest that starts two `runTriage` calls against one ledger can show the overlap deterministically. Antithesis explores the offsets.
 
+## Decision and fix (2026-12-16)
+
+- Decision, quoted from the user's annotation on "Should two triage runs or two `sync` processes at once be supported?": "no". The property is now: a second concurrent run is refused, and it changes nothing.
+- Fix (`a36aca39`): `withTriageLock` (`triage-lock.ts:161`) wraps `runTriage` and `syncTriage`, and through the CLI also `/feedback triage`. The lock file is `harness-feedback/triage.lock` next to the ledger, and it holds pid, host, start time and command (`run` or `sync`). It is written whole to a draft file opened with `wx`, then published with `link()`, so no reader sees it half-written. A live holder on this host is refused: `Another triage command is running: pi-feedback triage, pid N, started T…`. The CLI prints this on stderr and exits 1 (`triage-cli.ts:107`), and `/feedback triage` shows a non-zero exit as a warning. A holder whose pid has ended is taken over through an exclusive claim file named after that holder, so only one taker removes it. A holder on another host, or a lock that can't be read, is refused and left in place. The lock is released in `finally` only if it still holds this process's text.
+- Failing before, passing after:
+  - `packages/pi-feedback/test/triage-e2e.test.ts` › "triage pipeline, offline" › "a second run or sync while one holds the lock is refused and changes nothing". A waiting child run holds the lock. A second `runTriage` and a `syncTriage` both reject with the holder's pid and start time, and the ledger bytes, worktrees, branches, temp dirs and `gh` log are unchanged. Before the change the second run resolved and recorded a verdict.
+  - Same file › "a lock left by a dead process is taken over and released". Before the change there was no takeover message.
+  - `packages/pi-feedback/test/triage-cli.test.ts` › "refuses a run or sync while another live triage command holds the lock" (exit 1, message on stderr, lock untouched). Before the CLI caught the refusal, it rejected instead of returning 1.
+- Lock unit tests: `packages/pi-feedback/test/triage-lock.test.ts` › "triage lock" › "two takers of a dead process's lock: one wins, the other is refused", "a lock held on another host is refused and left in place", "a lock that can't be read is refused and left in place", "the lock is released when the body throws".
+
 ## Open Questions
 
-- Is running two triages at once supported, or is it a documented user error? `(needs human input)`
+- ~~Is running two triages at once supported, or is it a documented user error?~~ Answered: "no". Concurrent runs are refused (`a36aca39`).
 
 ### Investigation Log
 
@@ -25,4 +35,4 @@
 - Examined: `README.md:117-134`, `triage-run.ts`, `triage-cli.ts`, `toggle.ts:120-154`.
 - Found: no lock, and no statement either way. The README describes one run at a time.
 - Not found: any guard or warning.
-- Conclusion: `(needs human input)`. If it isn't supported, drop this property or turn it into a request for a guard.
+- Conclusion: answered, "no". The guard now exists, and the property checks that a concurrent run is refused.

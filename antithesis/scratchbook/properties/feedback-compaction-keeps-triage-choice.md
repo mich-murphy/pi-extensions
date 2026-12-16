@@ -30,9 +30,15 @@
 - A fresh-context review found three compaction rules a 500-case run didn't reach: the keep before the first resolve (C4), shortening only when meaning is unchanged (C5), and keeping linked signals (C6). The generator now plants a resolve that follows only an old excluded row and a report linking an old excluded signal whose session starts with a `calls` row, draws report links from earlier signals, and adds long errors whose exclusion or example sits in the part shortening cuts (a webfetch `Request failed (404 Not Found)` mid-text, an unattributed bash exit line mid-text, and over 600 leading spaces). All six compaction mutations, C1 to C6, now fail this test or the queue test at the shipped settings (seed 12345, 500 cases).
 - `packages/pi-feedback/test/compact.test.ts` › "keeps calls rows, linked reports and the old excluded signals they link to" no longer tested the linked rule once session-first rows were kept, because the linked signal was its session's first row. Its session now starts with the `calls` row. "drops an excluded signal only once it is more than 30 days old" pins the boundary (mutation C7).
 
+## Session start from creation (2026-12-16)
+
+- Decision, quoted from the user's annotation: "session creation". See `feedback-suppression-holds-until-later-session`.
+- Change (`872655ff`): a UUIDv7 session's start comes from its ID, so no ledger row decides it, and compaction can't move it. `sessionFirstIds` (`compact.ts:205`) now keeps the first row only of sessions whose ID isn't a UUIDv7, because the fallback still dates those from their first row. `latestStartIds` (`compact.ts:220`) is unchanged. It still keeps each group's excluded record from the session that started last, now ordered by creation for UUIDv7 IDs. Without it, dropping that record could still lift a suppression. The README retention list says "the first row of each session whose ID isn't a UUIDv7".
+- Property change: `packages/pi-feedback/test/compact-properties.test.ts` draws one of its four sessions with a UUIDv7 ID, and can give the planted new later session a UUIDv7 ID created at its first row. New reach label in "never changes which group triage picks, or whether a group is suppressed, before or after later rows": "dropped old excluded row started a UUIDv7 session". That label shows compaction now drops such a row, and the choice is still unchanged. Both compaction properties pass at the default 500 cases.
+
 ## Open Questions
 
-- Should session start come from Pi's session identity rather than from the earliest ledger row? See `feedback-suppression-holds-until-later-session`. `(needs human input)`
+- ~~Should session start come from Pi's session identity rather than from the earliest ledger row?~~ Answered: "session creation". Done in `872655ff`.
 
 ### Investigation Log
 
@@ -41,4 +47,4 @@
 - Examined: `triage-select.ts:14-28`, `README.md:121` ("A record from a session that started after that verdict"), and the Pi 1.10.0 bundle, where `createSessionId` uses `uuidv7()`.
 - Found: the code infers start time from ledger rows only. Pi session IDs are time-ordered UUIDv7, but the ledger `session` field accepts any `Line`.
 - Not found: the intended definition of "started".
-- Conclusion: `(needs human input)`. This property only requires that compaction doesn't change the answer, whichever definition is chosen.
+- Conclusion: answered, "session creation". The property is unchanged; only the rows compaction must keep changed.

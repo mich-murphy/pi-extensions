@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readLedger } from "./ledger.ts";
 import type { LedgerEvent, Triage } from "./ledger.ts";
+import { isTriageBusy } from "./triage-lock.ts";
 import { runTriage } from "./triage-run.ts";
 import { syncTriage } from "./triage-sync.ts";
 
@@ -103,33 +104,21 @@ async function log(args: ReadonlyArray<string>, io: TriageIo): Promise<number> {
   return 0;
 }
 
-export async function triageCommand(args: ReadonlyArray<string>, io: TriageIo): Promise<number> {
-  const [first, ...rest] = args;
+async function locked(io: TriageIo, body: () => Promise<number>): Promise<number> {
+  try {
+    return await body();
+  } catch (error) {
+    if (isTriageBusy(error)) {
+      io.err(`${error.message}\n`);
 
-  if (first === "log") {
-    return log(rest, io);
-  }
-
-  if (first === "sync") {
-    if (rest.length > 0) {
-      io.err(TRIAGE_USAGE);
-
-      return 2;
+      return 1;
     }
 
-    await syncTriage({ ledger: io.ledger, cwd: REPO, env: process.env, out: io.out });
-
-    return 0;
+    throw error;
   }
+}
 
-  const flags = parseFlags(args);
-
-  if (flags === undefined) {
-    io.err(TRIAGE_USAGE);
-
-    return 2;
-  }
-
+async function runCommand(flags: RunFlags, io: TriageIo): Promise<number> {
   const row = await runTriage({
     ledger: io.ledger,
     agentDir: dirname(dirname(io.ledger)),
@@ -148,4 +137,36 @@ export async function triageCommand(args: ReadonlyArray<string>, io: TriageIo): 
     row.outcome === "dry-run"
     ? 0
     : 1;
+}
+
+export async function triageCommand(args: ReadonlyArray<string>, io: TriageIo): Promise<number> {
+  const [first, ...rest] = args;
+
+  if (first === "log") {
+    return log(rest, io);
+  }
+
+  if (first === "sync") {
+    if (rest.length > 0) {
+      io.err(TRIAGE_USAGE);
+
+      return 2;
+    }
+
+    return locked(io, async () => {
+      await syncTriage({ ledger: io.ledger, cwd: REPO, env: process.env, out: io.out });
+
+      return 0;
+    });
+  }
+
+  const flags = parseFlags(args);
+
+  if (flags === undefined) {
+    io.err(TRIAGE_USAGE);
+
+    return 2;
+  }
+
+  return locked(io, async () => runCommand(flags, io));
 }

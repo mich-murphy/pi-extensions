@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import type { EventDraft, Triage, TriageVerdict } from "./ledger.ts";
 import { digest, gatherEvidence, promptVersion, renderPrompt } from "./triage-evidence.ts";
 import type { EvidenceBundle } from "./triage-evidence.ts";
 import { git, run } from "./triage-exec.ts";
+import { withTriageLock } from "./triage-lock.ts";
 import {
   DEFAULT_PROVIDER,
   DEFAULT_SEARCH,
@@ -24,6 +25,15 @@ import { selectCandidate } from "./triage-select.ts";
 import type { Candidate } from "./triage-select.ts";
 import { EMPTY_STREAM, foldEvent, gaveUp } from "./triage-stream.ts";
 import type { StreamState } from "./triage-stream.ts";
+import {
+  BRANCH_PREFIX,
+  exists,
+  forgetWorkspace,
+  recordWorkspace,
+  removeWorkspace,
+  sweepKilledRuns,
+  TEMP_PREFIX,
+} from "./triage-sweep.ts";
 import { decodeVerdict, TRIAGE_ENV, TRIAGE_OWNER_ENV, TRIAGE_TOOL } from "./triage-verdict.ts";
 
 const TEMPLATE = fileURLToPath(new URL("prompts/triage.md", import.meta.url));
@@ -74,13 +84,6 @@ async function readText(file: string): Promise<string> {
 
     throw error;
   }
-}
-
-async function exists(path: string): Promise<boolean> {
-  return stat(path).then(
-    () => true,
-    () => false,
-  );
 }
 
 async function readSources(
@@ -173,14 +176,20 @@ async function planWorkspace(options: TriageOptions, group: string): Promise<Wor
   const runId = randomUUID();
   const trace = join(dirname(options.ledger), "triage", runId);
   await mkdir(trace, { recursive: true, mode: 0o700 });
-  const scratch = await mkdtemp(join(tmpdir(), "pi-feedback-triage-"));
-
-  return {
+  const scratch = await mkdtemp(join(tmpdir(), TEMP_PREFIX));
+  const workspace = {
     runId,
     trace,
     worktree: join(scratch, `triage-${group}`),
-    branch: `feedback-triage/${group}-${runId.slice(0, 8)}`,
+    branch: `${BRANCH_PREFIX}${group}-${runId.slice(0, 8)}`,
   };
+  await recordWorkspace(trace, {
+    repo: options.repo,
+    worktree: workspace.worktree,
+    branch: workspace.branch,
+  });
+
+  return workspace;
 }
 
 async function openWorkspace(options: TriageOptions, workspace: Workspace): Promise<void> {
@@ -210,10 +219,18 @@ async function openWorkspace(options: TriageOptions, workspace: Workspace): Prom
   }
 }
 
-async function closeWorkspace(repo: string, workspace: Workspace): Promise<void> {
-  await run("git", ["worktree", "remove", "--force", workspace.worktree], { cwd: repo });
-  await run("git", ["branch", "-D", workspace.branch], { cwd: repo });
-  await rm(dirname(workspace.worktree), { recursive: true, force: true });
+async function closeWorkspace(options: TriageOptions, workspace: Workspace): Promise<void> {
+  const { failed } = await removeWorkspace({
+    repo: options.repo,
+    worktree: workspace.worktree,
+    branch: workspace.branch,
+  });
+
+  if (failed.length === 0) {
+    await forgetWorkspace(workspace.trace);
+  } else {
+    options.out(`Couldn't remove the workspace, so the next run sweeps it: ${failed.join("; ")}\n`);
+  }
 }
 
 function piArgs(prepared: Prepared, workspace: Workspace, prompt: string): Array<string> {
@@ -491,7 +508,8 @@ async function prepare(options: TriageOptions): Promise<Prepared | undefined> {
   };
 }
 
-export async function runTriage(options: TriageOptions): Promise<Triage | undefined> {
+async function triageLocked(options: TriageOptions): Promise<Triage | undefined> {
+  await sweepKilledRuns(options.ledger, options.out);
   const prepared = await prepare(options);
 
   if (prepared === undefined) {
@@ -517,6 +535,10 @@ export async function runTriage(options: TriageOptions): Promise<Triage | undefi
 
     return row;
   } finally {
-    await closeWorkspace(options.repo, workspace);
+    await closeWorkspace(options, workspace);
   }
+}
+
+export async function runTriage(options: TriageOptions): Promise<Triage | undefined> {
+  return withTriageLock(options.ledger, "run", options.out, async () => triageLocked(options));
 }

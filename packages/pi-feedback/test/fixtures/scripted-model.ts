@@ -1,6 +1,6 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { env } from "node:process";
-import { getCurrentTools } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentTools } from "@earendil-works/pi-ai";
 import type { ToolCall, TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
@@ -46,6 +46,15 @@ function recordSnapshot(context: TranscriptContext): void {
   }
 }
 
+function waitToBeKilled(marker: string) {
+  writeFileSync(marker, String(process.pid));
+  setTimeout(() => {
+    process.kill(process.pid, "SIGKILL");
+  }, 120_000);
+
+  return createAssistantMessageEventStream();
+}
+
 export default function scriptedModel(pi: ExtensionAPI): void {
   if (env.PI_FEEDBACK_FAILING_TOOL === "1") {
     pi.registerTool({
@@ -80,6 +89,11 @@ export default function scriptedModel(pi: ExtensionAPI): void {
     streamSimple: (model, context) => {
       recordSnapshot(context);
       const index = context.messages.filter(({ role }) => role === "assistant").length;
+      const marker = env.PI_FEEDBACK_WAIT;
+
+      if (marker !== undefined && marker !== "") {
+        return waitToBeKilled(marker);
+      }
 
       return scriptedTurn(model, stepCalls(index), `Step ${index} done.`);
     },

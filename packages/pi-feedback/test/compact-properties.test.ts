@@ -16,15 +16,15 @@ import { ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent, RecordEvent, Report, Signal, Triage, UserReport } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import type { Group } from "../queue.ts";
-import { selectCandidate } from "../triage-select.ts";
+import { selectCandidate, sessionCreatedAt } from "../triage-select.ts";
 import type { Candidate } from "../triage-select.ts";
 import { isExcluded } from "../verdict.ts";
-import { report, signal } from "./events.ts";
+import { report, signal, v7Session } from "./events.ts";
 
 const LATER = new Date("2027-01-01T00:00:00.000Z");
 const DAY = 86_400_000;
 const DROP_AFTER_DAYS = 30;
-const SESSIONS = ["a", "b", "c", "d"] as const;
+const SESSIONS = ["a", "b", "c", v7Session(LATER.getTime() - 60 * DAY, 4)] as const;
 const OWNERS = ["pi-claude", "pi-skills", "unattributed", "outside-pkg"] as const;
 const CALL_IDS = ["call-1", "call-2"] as const;
 const LATE_CALL_IDS = ["late-1", "late-2"] as const;
@@ -65,7 +65,12 @@ const OUTCOMES = ["recorded", "pr-opened", "gates-failed"] as const satisfies Re
   Triage["outcome"]
 >;
 
-const choiceCases = ["suppressed", "selected", "old excluded row starts a session"] as const;
+const choiceCases = [
+  "suppressed",
+  "selected",
+  "old excluded row starts a session",
+  "dropped old excluded row started a UUIDv7 session",
+] as const;
 const queueCases = [
   "rows removed",
   "rows shortened",
@@ -316,30 +321,39 @@ function plantedVerdict(tc: TestCase, group: string, age: number): LedgerEvent {
   };
 }
 
+function createdWith(later: string, v7: boolean, firstAt: string): string {
+  return v7 ? v7Session(Date.parse(firstAt), 5) : later;
+}
+
 function plantedLater(
   tc: TestCase,
   ages: PlantedAges,
-  later: string,
+  later: { readonly session: string; readonly v7: boolean },
   rows: { readonly excluded: PlantedRow; readonly counted: PlantedRow },
 ): Array<LedgerEvent> {
   if (!ages.lateExcluded) {
-    return [rows.counted(95, later, ages.after)];
+    const session = createdWith(later.session, later.v7, dayAt(ages.after, 95));
+
+    return [rows.counted(95, session, ages.after)];
   }
 
   const callsAge = tc.draw(
     integers({ minValue: ages.after, maxValue: ages.verdict - 1 }),
     "calls age",
   );
+  const callsAt = dayAt(callsAge, 96);
+  const excludedAt = dayAt(ages.after, 95);
+  const session = createdWith(later.session, later.v7, callsAt < excludedAt ? callsAt : excludedAt);
 
   return [
     {
       type: "calls",
       id: idOf(96),
-      at: dayAt(callsAge, 96),
-      session: later,
+      at: callsAt,
+      session,
       tools: { read: { calls: 1, failures: 1 } },
     },
-    rows.excluded(95, later, ages.after),
+    rows.excluded(95, session, ages.after),
   ];
 }
 
@@ -487,7 +501,11 @@ function plantedSuppression(tc: TestCase, spread: number): Array<LedgerEvent> {
     at: dayAt(age, n),
   });
   const verdict = plantedVerdict(tc, groupId(owner, fields.fingerprint), ages.verdict);
-  const later = tc.draw(booleans(), "later session is new") ? "e" : laterSession;
+  const isNew = tc.draw(booleans(), "later session is new");
+  const later = {
+    session: isNew ? "e" : laterSession,
+    v7: isNew && tc.draw(booleans(), "new later session has a UUIDv7 ID"),
+  };
 
   return [
     excluded(90, first, ages.first),
@@ -525,7 +543,7 @@ function isRecord(event: LedgerEvent): event is RecordEvent {
   return event.type === "signal" || event.type === "report" || event.type === "user";
 }
 
-function startsWithOldExcluded(events: ReadonlyArray<LedgerEvent>): boolean {
+function oldExcludedStarts(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<Signal> {
   const first = new Map<string, LedgerEvent>();
 
   for (const event of events) {
@@ -537,11 +555,12 @@ function startsWithOldExcluded(events: ReadonlyArray<LedgerEvent>): boolean {
     }
   }
 
-  return [...first.values()].some(
-    (event) =>
-      event.type === "signal" &&
-      isExcluded(event) &&
-      LATER.getTime() - Date.parse(event.at) > DROP_AFTER_DAYS * DAY,
+  return [...first.values()].flatMap((event) =>
+    event.type === "signal" &&
+    isExcluded(event) &&
+    LATER.getTime() - Date.parse(event.at) > DROP_AFTER_DAYS * DAY
+      ? [event]
+      : [],
   );
 }
 
@@ -666,8 +685,18 @@ async function checkChoice(tc: TestCase, hit: Hit<(typeof choiceCases)[number]>)
     hit("suppressed");
   }
 
-  if (startsWithOldExcluded(before)) {
+  const starts = oldExcludedStarts(before);
+
+  if (starts.some((event) => sessionCreatedAt(event.session) === undefined)) {
     hit("old excluded row starts a session");
+  }
+
+  const kept = new Set(after.map((event) => event.id));
+
+  if (
+    starts.some((event) => sessionCreatedAt(event.session) !== undefined && !kept.has(event.id))
+  ) {
+    hit("dropped old excluded row started a UUIDv7 session");
   }
 }
 

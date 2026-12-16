@@ -333,3 +333,68 @@ describe("composed credential redaction", () => {
     assert.equal(redact('password="FAKE Z"'), 'password="<secret>"');
   });
 });
+
+const ESCAPE_TOKENS = [
+  ["sk-", "[a-z0-9]{20,30}", "[a-z0-9]{0,19}"],
+  ["ghp_", "[a-z0-9]{20,30}", "[a-z0-9]{0,19}"],
+  ["github_pat_", "[a-z0-9]{20,30}", "[a-z0-9]{0,19}"],
+  ["xoxb-", "[a-z0-9]{10,20}", "[a-z0-9]{0,9}"],
+  ["AKIA", "[0-9A-Z]{16}", "[0-9A-Z]{0,15}"],
+  ["AIza", "[a-z0-9]{35}", "[a-z0-9]{0,34}"],
+  ["npm_", "[a-z0-9]{36}", "[a-z0-9]{0,35}"],
+  ["sk_live_", "[a-z0-9]{10,30}", "[a-z0-9]{0,9}"],
+  ["glpat-", "[a-z0-9]{20,30}", "[a-z0-9]{0,19}"],
+  ["hf_", "[a-z0-9]{34,40}", "[a-z0-9]{0,33}"],
+] as const;
+const ESCAPES = [String.raw`\n`, String.raw`\r`, String.raw`\t`, "\n", "\t"] as const;
+const ESCAPE_LABELS = [
+  String.raw`literal \n`,
+  String.raw`literal \r`,
+  String.raw`literal \t`,
+  "newline",
+  "tab",
+] as const;
+const ESCAPE_HEADS = ["", "echo", "x", "error:", "(", "$ "] as const;
+const ESCAPE_TAILS = ["", " done", "\n", String.raw`\n`, '"'] as const;
+
+type EscapeLabel = (typeof ESCAPE_LABELS)[number];
+
+function drawEscaped(tc: TestCase, long: boolean) {
+  const [prefix, body, short] = tc.draw(sampledFrom([...ESCAPE_TOKENS]), "token shape");
+  const index = tc.draw(integers({ minValue: 0, maxValue: ESCAPES.length - 1 }), "escape");
+  const head = tc.draw(sampledFrom([...ESCAPE_HEADS]), "head");
+  const tail = tc.draw(sampledFrom([...ESCAPE_TAILS]), "tail");
+  const value = `${prefix}${tc.draw(fromRegex(long ? body : short), "token body")}`;
+  const escape = ESCAPES[index] ?? "";
+  tc.note(`input=${JSON.stringify(`${head}${escape}${value}${tail}`)}`);
+
+  return { head, escape, value, tail, label: ESCAPE_LABELS[index] ?? "newline" };
+}
+
+describe("redact tokens after an escape", () => {
+  test(
+    String.raw`a token after a literal \n, \r or \t, or after a real newline or tab, is redacted`,
+    async () =>
+      reachRun<EscapeLabel>(settings, ESCAPE_LABELS, (tc, hit) => {
+        const { head, escape, value, tail, label } = drawEscaped(tc, true);
+        assert.equal(
+          redact(`${head}${escape}${value}${tail}`),
+          `${head}${escape}${REDACTED}${tail}`,
+        );
+        hit(label);
+      }),
+    propertyTimeout(5000),
+  );
+
+  test(
+    "a token prefix after an escape with a body under the token's minimum length is unchanged",
+    async () =>
+      reachRun<EscapeLabel>(settings, ESCAPE_LABELS, (tc, hit) => {
+        const { head, escape, value, tail, label } = drawEscaped(tc, false);
+        const input = `${head}${escape}${value}${tail}`;
+        assert.equal(redact(input), input);
+        hit(label);
+      }),
+    propertyTimeout(5000),
+  );
+});

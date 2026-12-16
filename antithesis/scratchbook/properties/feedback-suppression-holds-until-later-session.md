@@ -23,9 +23,18 @@
 - Test: `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "under the current definition of started (a session's first ledger row), a suppressing verdict holds until a record of the group comes from a session that started after it". The generator places each session's first row (a `calls` row, a counted or excluded record, or a record of another group) at a drawn start time, and the oracle uses that time, not `sessionStarts`.
 - Result: passes at 2000 cases. It checks only the current definition; the test name says so. It will need rewriting once "started" is decided.
 
+## Decision and fix (2026-12-16)
+
+- Decision, quoted from the user's annotation on when a session "started": "session creation".
+- Fix (`872655ff`): `sessionStarts` (`triage-select.ts:31`) takes the Unix-ms time in a UUIDv7 session ID (`sessionCreatedAt`, `triage-select.ts:19`: version nibble 7, RFC variant, a date before year 10000). Any other ID falls back to the session's earliest record or `calls` row, as before, because `ledger.ts` accepts any non-empty `session` and `--session-id` allows custom IDs. Pi creates IDs with `uuidv7()` (`@earendil-works/pi-coding-agent/dist/core/session-manager.js:12-13`, used at `:717`, `:1279`, `:1432`). All 1,098 session IDs in the real ledger are UUIDv7. The README's triage step 1 now says what "started" means.
+- Failing before: `packages/pi-feedback/test/triage.test.ts` › "selectCandidate" › "a session dates from the time in its UUIDv7 ID, not its first ledger row" (`expected { group: …, why: 'ready' } to be undefined`), and the renamed Hegel property below. Both were run against the pre-change `triage-select.ts`.
+- Passing after: both, plus "an ID that isn't a UUIDv7 dates its session from its first ledger row" (a v4 ID and a v7-shaped ID with the wrong variant).
+- Hegel property: `packages/pi-feedback/test/triage-properties.test.ts` › "triage properties" › "a suppressing verdict holds until a record of the group comes from a session created after it: a UUIDv7 ID's time, or else the session's first ledger row" (2000 cases). It replaces "under the current definition of started…". Each session gets a drawn creation time and a first-row delay of 0 to 10 ms. Some sessions get a UUIDv7 ID encoding the creation time, and the oracle dates them from it. Others get a plain ID, and the oracle dates them from the first row. New reach labels: "held while a UUIDv7 session created before the verdict first records after it" and "lifted by a UUIDv7 session created after the verdict".
+- Real ledger (a copy, 5,638 rows, 1,099 sessions, 1 ready group): all 1,099 session starts move earlier, by up to 721,256,253 ms (about 8.3 days). No group's selectability changes, and the top group stays `b1a2bbace2f0`.
+
 ## Open Questions
 
-- Does "a session that started after that verdict" mean Pi's session creation time or the session's first ledger row? `(needs human input)`
+- ~~Does "a session that started after that verdict" mean Pi's session creation time or the session's first ledger row?~~ Answered: "session creation". Fixed in `872655ff`.
 
 ### Investigation Log
 
@@ -34,4 +43,4 @@
 - Examined: `triage-select.ts:14-62`, `README.md:121`, `test/triage.test.ts:81-110` (the Hegel oracle uses the first signal), `calls.ts:65-70`, the Pi 1.10.0 bundle (`createSessionId` returns `uuidv7()`), and `ledger.ts:68` (the `session` field accepts any non-empty line, so IDs from older ledgers or other hosts can't be relied on to be UUIDv7).
 - Found: the code and the test oracle agree on "first ledger row". The README wording suggests the session's real start.
 - Not found: a statement of intent.
-- Conclusion: `(needs human input)`. If "first ledger row" is intended, the property holds by construction and only the compaction interaction remains (`feedback-compaction-keeps-triage-choice`).
+- Conclusion: answered by the user, "session creation". A UUIDv7 ID's time is used, and the first ledger row only for other IDs.

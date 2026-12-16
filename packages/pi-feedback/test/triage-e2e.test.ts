@@ -1,10 +1,13 @@
-import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { errnoCode } from "../../shared/errno.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { runTriage } from "../triage-run.ts";
@@ -13,6 +16,7 @@ import { syncTriage } from "../triage-sync.ts";
 import { signal } from "./events.ts";
 
 const fixture = fileURLToPath(new URL("fixtures/scripted-model.ts", import.meta.url));
+const runner = fileURLToPath(new URL("fixtures/run-triage.ts", import.meta.url));
 const ownExtension = fileURLToPath(new URL("../index.ts", import.meta.url));
 const piCli = fileURLToPath(
   new URL("bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")),
@@ -36,6 +40,47 @@ function git(cwd: string, ...args: Array<string>): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
 }
 
+async function waitForFile(file: string, tries = 600): Promise<string> {
+  const text = await readFile(file, "utf8").catch(() => "");
+
+  if (text !== "") {
+    return text;
+  }
+
+  if (tries === 0) {
+    throw new Error(`${file} never appeared`);
+  }
+
+  await new Promise((resolve) => {
+    setTimeout(resolve, 100);
+  });
+
+  return waitForFile(file, tries - 1);
+}
+
+function killPid(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if (errnoCode(error) !== "ESRCH") {
+      throw error;
+    }
+  }
+}
+
+async function present(path: string): Promise<boolean> {
+  return stat(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+const notOursCall = {
+  name: "triage_verdict",
+  arguments: { decision: "not-ours", belongsTo: "pi-core", reason: "Pi's read tool" },
+};
+const LONG = 60_000;
+
 const fix = {
   name: "triage_verdict",
   arguments: { decision: "fix", layer: "test", summary: "cover the failure", files: ["fixed.txt"] },
@@ -52,6 +97,39 @@ describe("triage pipeline, offline", () => {
   let ghView: string;
   let scratch: string;
   const savedTmp = process.env.TMPDIR;
+  const children: Array<ChildProcess> = [];
+  const orphans: Array<number> = [];
+
+  async function startWaitingRun(runLedger: string, runAgentDir: string) {
+    const marker = join(root, `wait-${String(children.length)}.pid`);
+    const script = join(root, `script-wait-${String(children.length)}.json`);
+    await writeFile(script, "[]");
+    const child = spawn(
+      process.execPath,
+      ["--experimental-strip-types", runner, runLedger, runAgentDir, repo, piCli, MODEL],
+      {
+        env: { ...env, TMPDIR: scratch, PI_FEEDBACK_SCRIPT: script, PI_FEEDBACK_WAIT: marker },
+        stdio: "ignore",
+      },
+    );
+    children.push(child);
+    const piPid = Number(await waitForFile(marker));
+    orphans.push(piPid);
+
+    return child;
+  }
+
+  async function terminate(child: ChildProcess): Promise<void> {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      await exited;
+    }
+
+    for (const pid of orphans) {
+      killPid(pid);
+    }
+  }
 
   async function triage(steps: ReadonlyArray<ReadonlyArray<Call>>, dryRun = false) {
     const script = join(root, `script-${Date.now()}.json`);
@@ -140,6 +218,12 @@ describe("triage pipeline, offline", () => {
   });
 
   afterEach(async () => {
+    await Promise.all(children.splice(0).map(async (child) => terminate(child)));
+
+    for (const pid of orphans.splice(0)) {
+      killPid(pid);
+    }
+
     if (savedTmp === undefined) {
       Reflect.deleteProperty(process.env, "TMPDIR");
     } else {
@@ -367,4 +451,131 @@ describe("triage pipeline, offline", () => {
     expect(row?.verdict).toBeUndefined();
     await expect(readdir(String(row?.trace))).resolves.not.toContain("upstream.md");
   });
+  test(
+    "a run killed with SIGTERM leaves its workspace, and the next run removes it and proceeds",
+    async () => {
+      await terminate(await startWaitingRun(ledger, agentDir));
+      const left = await leftovers();
+      expect(left.worktrees).toBe(2);
+      expect(left.branches).toMatch(/^feedback-triage\/[0-9a-f]{12}-[0-9a-f]{8}\n$/u);
+      expect(left.temps).toHaveLength(1);
+
+      const row = await triage([[notOursCall]]);
+
+      expect(row).toMatchObject({ outcome: "recorded" });
+      expect(output).toMatch(/Took over the triage lock from pi-feedback triage, pid \d+/u);
+      expect(output).toContain(`removed worktree ${join(scratch, String(left.temps[0]))}`);
+      expect(output).toContain(`branch ${left.branches.trim()}`);
+      await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
+      await expect(present(join(dirname(ledger), "triage.lock"))).resolves.toBe(false);
+    },
+    LONG,
+  );
+
+  test(
+    "a second run or sync while one holds the lock is refused and changes nothing",
+    async () => {
+      const child = await startWaitingRun(ledger, agentDir);
+      const before = { ledger: await readFile(ledger, "utf8"), left: await leftovers() };
+      const busy = new RegExp(
+        `Another triage command is running: pi-feedback triage, pid ${String(child.pid)}, started \\d{4}-`,
+        "u",
+      );
+
+      await expect(triage([[fix]])).rejects.toThrow(busy);
+      await expect(syncTriage({ ledger, cwd: repo, env, out: () => undefined })).rejects.toThrow(
+        busy,
+      );
+      await expect(readFile(ledger, "utf8")).resolves.toBe(before.ledger);
+      await expect(leftovers()).resolves.toStrictEqual(before.left);
+      await expect(ghCalls()).resolves.toStrictEqual([]);
+    },
+    LONG,
+  );
+
+  test(
+    "a lock left by a dead process is taken over and released",
+    async () => {
+      const dead = spawnSync("true").pid;
+      const lock = join(dirname(ledger), "triage.lock");
+      const startedAt = "2026-11-25T00:00:00.000Z";
+      await writeFile(
+        lock,
+        `${JSON.stringify({ pid: dead, host: hostname(), startedAt, command: "sync" })}\n`,
+      );
+
+      await expect(triage([[notOursCall]])).resolves.toMatchObject({ outcome: "recorded" });
+      expect(output).toContain(
+        `Took over the triage lock from pi-feedback triage sync, pid ${String(dead)}, started ${startedAt}, which has ended.`,
+      );
+      await expect(present(lock)).resolves.toBe(false);
+    },
+    LONG,
+  );
+
+  test(
+    "a sweep leaves a live run recorded under another ledger alone",
+    async () => {
+      const otherAgent = join(root, "other-agent");
+      const otherLedger = ledgerPath(otherAgent);
+      await mkdir(dirname(otherLedger), { recursive: true });
+      await writeFile(otherLedger, await readFile(ledger, "utf8"));
+      await startWaitingRun(otherLedger, otherAgent);
+      const before = await leftovers();
+      expect(before.worktrees).toBe(2);
+
+      await expect(triage([[notOursCall]])).resolves.toMatchObject({ outcome: "recorded" });
+      expect(output).not.toContain("Swept");
+      await expect(leftovers()).resolves.toStrictEqual(before);
+    },
+    LONG,
+  );
+
+  test(
+    "a workspace record whose worktree or branch is already gone is removed without error",
+    async () => {
+      const gone = join(dirname(ledger), "triage", "gone-run");
+      const cleared = join(dirname(ledger), "triage", "cleared-run");
+      const clearedTemp = join(scratch, "pi-feedback-triage-cleared");
+      await mkdir(gone, { recursive: true });
+      await mkdir(cleared, { recursive: true });
+      await writeFile(
+        join(gone, "workspace.json"),
+        JSON.stringify({
+          repo,
+          worktree: join(scratch, "pi-feedback-triage-gone", "triage-x"),
+          branch: "feedback-triage/x-gone0000",
+        }),
+      );
+      git(
+        repo,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feedback-triage/y-cleared0",
+        join(clearedTemp, "triage-y"),
+      );
+      await rm(clearedTemp, { recursive: true, force: true });
+      await writeFile(
+        join(cleared, "workspace.json"),
+        JSON.stringify({
+          repo,
+          worktree: join(clearedTemp, "triage-y"),
+          branch: "feedback-triage/y-cleared0",
+        }),
+      );
+
+      await expect(triage([[notOursCall]])).resolves.toMatchObject({ outcome: "recorded" });
+      expect(output).toContain(
+        "Swept run gone-run: its worktree, branch and temp dir were already gone.",
+      );
+      expect(output).toContain("branch feedback-triage/y-cleared0");
+      await expect(present(join(gone, "workspace.json"))).resolves.toBe(false);
+      await expect(present(join(cleared, "workspace.json"))).resolves.toBe(false);
+      await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
+      expect(git(repo, "worktree", "list", "--porcelain")).not.toContain("cleared");
+    },
+    LONG,
+  );
 });
