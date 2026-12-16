@@ -1,4 +1,5 @@
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { Option, Schema } from "effect";
 import { isInPrompt, RESOURCE_SECTIONS } from "./prompt-view";
 import type { PromptResource, SkillReader } from "./prompt-view";
@@ -10,7 +11,7 @@ export type Epoch = "initial" | "model-change" | "frozen";
 
 export type TranscriptMessage = { readonly role: string };
 
-export type ModelRef = { readonly provider: string; readonly id: string };
+export type ModelRef = Pick<Model<Api>, "provider" | "id" | "compat">;
 
 export type PromptSections = Readonly<Record<string, string | null>>;
 
@@ -122,6 +123,7 @@ function lastSetting(messages: ReadonlyArray<TranscriptMessage>, section: string
 }
 
 export type PromptPlanInput = PromptSnapshot & {
+  readonly refreshSkills?: boolean;
   readonly resources: ReadonlyArray<PromptResource>;
   readonly desiredHidden: ReadonlySet<ResourcePath> | undefined;
   readonly reader: SkillReader;
@@ -146,31 +148,24 @@ export function planPrompt(input: PromptPlanInput): PromptPlan {
     return { hidden: notInPrompt(input), changes: NO_CHANGES, note: undefined };
   }
 
-  const desiredVisible = new Set(
-    resources.filter(({ id }) => !desiredHidden.has(id)).map(({ id }) => id),
-  );
-
-  const frozen = epoch === "frozen";
-  const listed = frozen ? inPrompt(input) : desiredVisible;
+  const visible = (hidden: ReadonlySet<ResourcePath>) =>
+    new Set(resources.filter(({ id }) => !hidden.has(id)).map(({ id }) => id));
+  const desiredVisible = visible(desiredHidden);
+  const hidden = epoch === "frozen" ? frozenHidden(input, desiredHidden) : desiredHidden;
+  const listed = visible(hidden);
   const changes = toggleChanges(resources, listed, desiredVisible);
 
   return {
-    hidden: frozen ? frozenHidden(input, desiredHidden) : desiredHidden,
+    hidden,
     changes,
     note: toggleNote({
       resources,
-      view: frozen ? input.view : viewAfterPatch(input, desiredVisible),
+      ...viewAfterPatch(input, listed),
       desired: desiredVisible,
       changes,
       reader: input.reader,
     }),
   };
-}
-
-function inPrompt(input: PromptPlanInput): ReadonlySet<ResourcePath> {
-  return new Set(
-    input.resources.filter((resource) => isInPrompt(input.sections, resource)).map(({ id }) => id),
-  );
 }
 
 function notInPrompt(input: PromptPlanInput): Set<ResourcePath> {
@@ -183,26 +178,40 @@ function frozenHidden(
   input: PromptPlanInput,
   desiredHidden: ReadonlySet<ResourcePath>,
 ): ReadonlySet<ResourcePath> {
-  const editable = new Set(input.resources.map(({ id }) => id));
-
-  return new Set([...notInPrompt(input), ...[...desiredHidden].filter((id) => !editable.has(id))]);
+  const hidden = new Set(desiredHidden);
+  for (const resource of input.resources) {
+    if (input.refreshSkills === true && resource.kind === "skill") {
+      continue;
+    }
+    if (isInPrompt(input.sections, resource)) {
+      hidden.delete(resource.id);
+    } else {
+      hidden.add(resource.id);
+    }
+  }
+  return hidden;
 }
 
-function viewAfterPatch(
-  input: PromptPlanInput,
-  desiredVisible: ReadonlySet<ResourcePath>,
-): ReadonlySet<ResourcePath> {
+function viewAfterPatch(input: PromptPlanInput, listed: ReadonlySet<ResourcePath>) {
   const patched = new Set(
     input.resources
-      .filter(
-        (resource) => isInPrompt(input.sections, resource) !== desiredVisible.has(resource.id),
-      )
+      .filter((resource) => isInPrompt(input.sections, resource) !== listed.has(resource.id))
       .map(({ kind }) => kind),
   );
 
-  return new Set(
+  const resetSkillOverride =
+    input.refreshSkills === true &&
+    patched.has("skill") &&
+    input.resources.some(
+      (resource) =>
+        resource.kind === "skill" &&
+        input.view.has(resource.id) !== isInPrompt(input.sections, resource),
+    );
+
+  const view = new Set(
     input.resources
-      .filter(({ id, kind }) => (patched.has(kind) ? desiredVisible : input.view).has(id))
+      .filter(({ id, kind }) => (patched.has(kind) ? listed : input.view).has(id))
       .map(({ id }) => id),
   );
+  return { view, resetSkillOverride };
 }

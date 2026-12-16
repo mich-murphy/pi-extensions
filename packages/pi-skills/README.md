@@ -28,7 +28,9 @@ A choice for a file in a Git repository applies to every worktree of that reposi
 
 The extension leaves a turned-off resource out of the system prompt. It also blocks `read` calls to it in every session, and `bash` reads of it in subagents. A blocked call names the resource. The model must continue without it. It must not retry through another tool. `/skill:name` keeps that skill readable for the session. Your `@file` attachments and `!` commands aren't checked.
 
-Subagents follow the parent session. After the first request, a toggle reaches the model as an appended note, so the prompt cache stays valid.
+Subagents follow the parent session. After the first request, `openai` models that support mid-conversation system messages receive skill changes as an updated `skills` section when Pi has a reader (`read` or `bash`, including through Codemode). Pi appends the update without rewriting the original prompt. Instruction changes, sessions without a reader and corrections to conflicting older notes still use a note.
+
+Claude and other models keep the original catalog and receive an appended note describing the changes. This keeps the start of the prompt stable. Switching models can refresh both sections.
 
 ## Limitations
 

@@ -1,3 +1,4 @@
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { BuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 import { resourcePathId } from "./resource-path";
 import type { ResourcePath } from "./resource-path";
@@ -15,6 +16,20 @@ export type SkillReader = "read" | "bash" | "indirect";
 
 const READERS = ["read", "bash"] as const;
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
+
+export function canRefreshSkills(
+  model: Pick<Model<Api>, "provider" | "compat"> | undefined,
+  options: BuildSystemPromptOptions,
+): boolean {
+  const selected = options.selectedTools ?? DEFAULT_TOOLS;
+  return (
+    model?.provider === "openai" &&
+    model.compat !== undefined &&
+    "supportsMidConvoSystemMessages" in model.compat &&
+    model.compat.supportsMidConvoSystemMessages === true &&
+    READERS.some((tool) => selected.includes(tool))
+  );
+}
 
 export function skillReader(
   options: Pick<BuildSystemPromptOptions, "selectedTools" | "hiddenTools">,

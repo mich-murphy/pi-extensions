@@ -307,7 +307,7 @@ function applySelection(set: Set<ResourcePath>, id: ResourcePath, show: boolean)
   }
 }
 
-function checkBranch(world: ReplayWorld, hidden: ReadonlySet<ResourcePath>) {
+function checkBranch(world: ReplayWorld, hidden: ReadonlySet<ResourcePath>, refreshSkills = false) {
   const branch = world[world.branch];
   const snapshot = promptSnapshot({ entries: [], messages: branch.items }, world.resources);
   assert.equal(snapshot.epoch, "frozen");
@@ -321,14 +321,16 @@ function checkBranch(world: ReplayWorld, hidden: ReadonlySet<ResourcePath>) {
     resources: world.resources,
     desiredHidden: hidden,
     reader: "read",
+    refreshSkills,
   });
+  const reset = refreshSkills && refreshBranchCatalog(world.resources, branch, hidden);
   const desired = world.resources.filter(({ id }) => !hidden.has(id));
   const changed = world.resources.some(({ id }) => branch.view.has(id) === hidden.has(id));
   assert.deepEqual(
     [...plan.hidden].toSorted(),
     ids(world.resources.filter(({ id }) => !branch.listed.has(id))),
   );
-  assert.equal(plan.note !== undefined, changed, "note only when the branch view differs");
+  assert.equal(plan.note !== undefined, changed || reset, "changed view or retired override");
   if (plan.note !== undefined) {
     assert.deepEqual(
       plan.note.details.visible,
@@ -338,6 +340,24 @@ function checkBranch(world: ReplayWorld, hidden: ReadonlySet<ResourcePath>) {
     branch.items.push({ ...plan.note, role: "custom" } satisfies Extract<Item, { role: "custom" }>);
     branch.view = new Set(desired.map(({ id }) => id));
   }
+}
+
+function refreshBranchCatalog(
+  resources: ReadonlyArray<PromptResource>,
+  branch: Branch,
+  hidden: ReadonlySet<ResourcePath>,
+): boolean {
+  const skill = resources.find(({ kind }) => kind === "skill");
+  assert.ok(skill);
+  const visible = !hidden.has(skill.id);
+  if (branch.listed.has(skill.id) === visible) {
+    return false;
+  }
+  const hadOverride = branch.view.has(skill.id) === visible;
+  applySelection(branch.listed, skill.id, visible);
+  applySelection(branch.view, skill.id, visible);
+  branch.items.push(systemMessage(resources, branch.listed, new Set(["skill"])));
+  return hadOverride;
 }
 
 function compactBranch(branch: Branch) {
@@ -361,7 +381,7 @@ const replayMachine: stateful.StateMachine<ReplayWorld> = {
       const hidden = new Set(
         world.resources.flatMap(({ id }) => (tc.draw(booleans()) ? [id] : [])),
       );
-      checkBranch(world, hidden);
+      checkBranch(world, hidden, tc.draw(booleans(), "refresh skill catalog"));
     },
   },
 };

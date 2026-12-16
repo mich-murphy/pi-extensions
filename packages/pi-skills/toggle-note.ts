@@ -28,6 +28,7 @@ export type ToggleChanges = {
 export type ToggleNoteInput = {
   readonly resources: ReadonlyArray<PromptResource>;
   readonly view: ReadonlySet<ResourcePath>;
+  readonly resetSkillOverride?: boolean;
   readonly desired: ReadonlySet<ResourcePath>;
   readonly changes: ToggleChanges;
   readonly reader: SkillReader;
@@ -73,7 +74,10 @@ export function toggleChanges(
 export function toggleNote(input: ToggleNoteInput): ToggleNote | undefined {
   const { resources, view, desired } = input;
 
-  if (resources.every(({ id }) => view.has(id) === desired.has(id))) {
+  if (
+    input.resetSkillOverride !== true &&
+    resources.every(({ id }) => view.has(id) === desired.has(id))
+  ) {
     return undefined;
   }
 

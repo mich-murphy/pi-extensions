@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
-import { describe, expect, test, vi } from "vitest";
+import { assert, describe, expect, test, vi } from "vitest";
 import { cacheDebugSink, runRecord, usageRecord } from "../cache-debug";
 import { planPrompt, promptSnapshot } from "../prompt-epoch";
 import { isInPrompt, promptResources, skillReader } from "../prompt-view";
@@ -236,6 +236,39 @@ describe("planPrompt", () => {
 
     expect([...plan.hidden]).toStrictEqual([skillA.id]);
     expect(plan.note?.details.visible).toStrictEqual([skillB.id, rules.id].toSorted());
+    expect(plan.note?.content).toBe(REVERT_NOTE);
+  });
+
+  test("a catalog update supersedes conflicting legacy notes before a switch to Claude", () => {
+    const prior = [head([skillA, skillB]), legacyNote([skillB.id, rules.id]), assistant];
+    const plan = planPrompt({
+      ...snap(prior),
+      resources,
+      reader: "read",
+      desiredHidden: new Set([skillB.id]),
+      refreshSkills: true,
+    });
+    assert(plan.note);
+    expect(plan.note.content).toBe(REVERT_NOTE);
+    expect(plan.note.details.visible).toStrictEqual([skillA.id, rules.id].toSorted());
+    const updated = [
+      ...prior,
+      head([skillA], false),
+      { role: "custom", ...plan.note },
+      assistant,
+      switchTo("claude", "m"),
+    ];
+    expect(frozen(updated, [skillB.id]).note).toBeUndefined();
+  });
+
+  test("switching to OpenAI retires a matching override before the next catalog change", () => {
+    const plan = planPrompt({
+      ...snap([head([skillA]), note([skillB.id, rules.id]), assistant, switchTo("openai", "m")]),
+      resources,
+      reader: "read",
+      desiredHidden: new Set([skillA.id]),
+      refreshSkills: true,
+    });
     expect(plan.note?.content).toBe(REVERT_NOTE);
   });
 
