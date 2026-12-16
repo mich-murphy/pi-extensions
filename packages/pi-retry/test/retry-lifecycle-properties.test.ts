@@ -232,9 +232,13 @@ function omission(id: string) {
   return { entries: [{ type: "context_edit", targetId: id, replacement: null }] };
 }
 
-function checkNoticeTrace(pi: Host, trace: NoticeTrace): void {
+function checkNoticeTrace(pi: Host, trace: NoticeTrace, lateReset: boolean): void {
   pi.advanceTo(trace.now);
   publishTrace(pi, trace);
+  pi.endTurn();
+  if (lateReset) {
+    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: trace.now + 2 });
+  }
   const { tail, outcome, pairing } = trace;
   const entry =
     tail === "user"
@@ -293,7 +297,9 @@ async function assertNotice() {
   await reachRun(propertySettings(150), noticeLabels, (tc, hit) => {
     const trace = drawNoticeTrace(tc);
     tc.note(JSON.stringify(trace));
-    checkNoticeTrace(host(tc.draw(sampledFrom(["tui", "rpc"]))), trace);
+    const mode = tc.draw(sampledFrom(["tui", "rpc"] as const));
+    checkNoticeTrace(host(mode), trace, false);
+    checkNoticeTrace(host(mode), trace, true);
     const { tail, outcome, pairing, source, delta } = trace;
     if (tail !== "error") {
       return;
@@ -335,22 +341,24 @@ const contextLabels = [
   "non-conversational-suffix",
   "marker-adjacent-to-custom",
   "newer-user-prevents-omission",
+  "already-omitted-failure",
 ] as const;
 
 async function assertContext() {
   await reachRun(propertySettings(65), contextLabels, (tc, hit) => {
     const id = String(tc.draw(integers({ minValue: 0, maxValue: 10_000_000 })));
     const newerUser = tc.draw(booleans());
+    const omitted = tc.draw(booleans());
     const decorations = tc.draw(
       arrays(sampledFrom([RETRY_TYPE, LEGACY_RETRY_TYPE, "other"]), { maxSize: 6 }),
     );
     tc.note(
-      `history ${id}; newer user=${String(newerUser)}; custom types=${decorations.join(",")}`,
+      `history ${id}; newer user=${String(newerUser)}; omitted=${String(omitted)}; custom types=${decorations.join(",")}`,
     );
     const pi = host("rpc");
     const old = assistantEntry(`old-${id}`, "error", CONNECTION_ERROR);
     const latest = assistantEntry(`latest-${id}`, "error", CONNECTION_ERROR);
-    const history = [old, userEntry(`user-${id}`), latest];
+    const history = [old, userEntry(`user-${id}`), omitted ? { ...latest, messages: [] } : latest];
     if (newerUser) {
       history.push(userEntry(`newer-${id}`));
     }
@@ -358,9 +366,14 @@ async function assertContext() {
     pi.startRun();
     assert.deepStrictEqual(
       pi.settle("error", history),
-      newerUser ? undefined : omission(latest.sourceEntry.id),
+      newerUser || omitted ? undefined : omission(latest.sourceEntry.id),
     );
-    hit(newerUser ? "newer-user-prevents-omission" : "non-conversational-suffix");
+    checkWait(pi, !newerUser && !omitted, []);
+    if (newerUser) {
+      hit("newer-user-prevents-omission");
+    } else {
+      hit(omitted ? "already-omitted-failure" : "non-conversational-suffix");
+    }
     const custom = customMessage("other", "keep this adjacent custom message");
     const adjacent = [
       customMessage(RETRY_TYPE, "current marker"),

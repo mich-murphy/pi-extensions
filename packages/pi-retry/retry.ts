@@ -92,6 +92,7 @@ export type RetryHandlers = {
   session_start: (event: Pick<SessionStartEvent, "type" | "reason">, ctx: RetryContext) => void;
   agent_start: (event: { readonly type: "agent_start" }) => void;
   turn_start: (event: { readonly type: "turn_start" }) => void;
+  turn_end: (event: { readonly type: "turn_end" }, ctx: RetryContext) => void;
   session_tree: (event: { readonly type: "session_tree" }) => void;
   agent_before_settle: (
     event: Pick<AgentBeforeSettleEvent, "type" | "outcome" | "context">,
@@ -117,6 +118,7 @@ export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"
     (name: "session_start", handler: RetryHandlers["session_start"]): void;
     (name: "agent_start", handler: RetryHandlers["agent_start"]): void;
     (name: "turn_start", handler: RetryHandlers["turn_start"]): void;
+    (name: "turn_end", handler: RetryHandlers["turn_end"]): void;
     (name: "session_tree", handler: RetryHandlers["session_tree"]): void;
     (name: "agent_before_settle", handler: RetryHandlers["agent_before_settle"]): void;
     (name: "agent_settled", handler: RetryHandlers["agent_settled"]): void;
@@ -245,14 +247,23 @@ function sameProvider(notice: string, failed: string): boolean {
   return notice === failed || (CLAUDE_PROVIDER_IDS.has(notice) && CLAUDE_PROVIDER_IDS.has(failed));
 }
 
+function reportOnly(ctx: RetryContext): boolean {
+  return ctx.mode === "print" || ctx.mode === "json";
+}
+
 function failedAttempt(
   event: Pick<AgentBeforeSettleEvent, "context">,
+  ctx: RetryContext,
 ): { readonly id: string; readonly message: AssistantMessage } | undefined {
-  const last = event.context.contextEntries.findLast(
+  const tail = event.context.contextEntries.findLast(
     ({ sourceEntry }) => sourceEntry.type === "message" || sourceEntry.type === "custom_message",
-  )?.sourceEntry;
+  );
+  if (tail === undefined || (tail.messages.length === 0 && !reportOnly(ctx))) {
+    return undefined;
+  }
 
-  return last?.type === "message" &&
+  const last = tail.sourceEntry;
+  return last.type === "message" &&
     last.message.role === "assistant" &&
     last.message.stopReason === "error"
     ? { id: last.id, message: last.message }
@@ -291,6 +302,7 @@ const renderMarker: MarkerRenderer = (message, _options, theme) =>
 export function registerRetry(pi: RetryRegistration, dependencies: RetryDependencies): void {
   const { now, every, formatTime, writeStderr } = dependencies;
   let enabled = true;
+  let acceptingNotice = false;
   let publishedThisTurn: UsageLimitNotice | undefined;
   let wait: Wait | undefined;
   let streak: Streak | undefined;
@@ -401,7 +413,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     targetId: string,
     ctx: RetryContext,
   ): BoundaryResult | undefined => {
-    if (ctx.mode === "print" || ctx.mode === "json") {
+    if (reportOnly(ctx)) {
       report(resetsAt, ctx);
 
       return undefined;
@@ -451,7 +463,9 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   };
 
   pi.events.on(USAGE_LIMIT_CHANNEL, (data) => {
-    publishedThisTurn = readUsageLimitNotice(data);
+    if (acceptingNotice) {
+      publishedThisTurn = readUsageLimitNotice(data);
+    }
   });
 
   for (const type of MARKER_TYPES) {
@@ -468,7 +482,12 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   });
 
   pi.on("turn_start", () => {
+    acceptingNotice = true;
     publishedThisTurn = undefined;
+  });
+
+  pi.on("turn_end", (_event, ctx) => {
+    acceptingNotice = reportOnly(ctx);
   });
 
   pi.on("session_tree", () => {
@@ -487,7 +506,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
-    const failed = event.outcome === "error" ? failedAttempt(event) : undefined;
+    const failed = event.outcome === "error" ? failedAttempt(event, ctx) : undefined;
 
     if (failed === undefined) {
       return undefined;
