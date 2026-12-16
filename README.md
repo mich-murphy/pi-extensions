@@ -24,7 +24,7 @@ Then restart Pi or run `/reload`. To turn individual extensions on or off, run `
 | [pi-scrollback](packages/pi-scrollback) | Keeps your prompt visible while scrolling back | Fullscreen mode |
 | [pi-peers](packages/pi-peers) | Lets live Pi sessions message each other | Tailscale for remote links |
 | [pi-feedback](packages/pi-feedback) | Records reported harness friction and failed tool calls in a local ledger | |
-| [pi-search](packages/pi-search) | Lets the agent search the session's history after compaction | |
+| [pi-search](packages/pi-search) | Lets the agent search the session's history after compaction | [Load separately](packages/pi-search#load-search) |
 
 ## Add web search and fetch
 

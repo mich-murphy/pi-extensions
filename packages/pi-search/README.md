@@ -2,6 +2,12 @@
 
 Lets the agent search the current session's full history after compaction, including details the compaction summary left out.
 
+## Load search
+
+The root package doesn't load this extension. From a checkout with dependencies installed, run `pi -e ./packages/pi-search/index.ts`. Use `/search` to toggle it in that session.
+
+For the paired model comparison, see [History benchmark](docs/benchmark.md).
+
 ## Commands
 
 | Command | Effect |
