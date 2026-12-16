@@ -11,6 +11,23 @@ function isRecord(event: LedgerEvent): event is RecordEvent {
   return event.type === "signal" || event.type === "report" || event.type === "user";
 }
 
+const UUID_V7 =
+  /^(?<high>[0-9a-f]{8})-(?<low>[0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+const LAST_FOUR_DIGIT_YEAR = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
+export function sessionCreatedAt(session: string): string | undefined {
+  const groups = UUID_V7.exec(session)?.groups;
+
+  if (groups?.high === undefined || groups.low === undefined) {
+    return undefined;
+  }
+
+  const ms = Number.parseInt(`${groups.high}${groups.low}`, 16);
+
+  return ms <= LAST_FOUR_DIGIT_YEAR ? new Date(ms).toISOString() : undefined;
+}
+
 export function sessionStarts(events: ReadonlyArray<LedgerEvent>): ReadonlyMap<string, string> {
   const starts = new Map<string, string>();
 
@@ -18,7 +35,9 @@ export function sessionStarts(events: ReadonlyArray<LedgerEvent>): ReadonlyMap<s
     if (isRecord(event) || event.type === "calls") {
       const known = starts.get(event.session);
 
-      if (known === undefined || event.at < known) {
+      if (known === undefined) {
+        starts.set(event.session, sessionCreatedAt(event.session) ?? event.at);
+      } else if (event.at < known && sessionCreatedAt(event.session) === undefined) {
         starts.set(event.session, event.at);
       }
     }

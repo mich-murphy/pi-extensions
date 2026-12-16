@@ -17,7 +17,7 @@ import type { ListedModel } from "../triage-model.ts";
 import { selectCandidate } from "../triage-select.ts";
 import { EMPTY_STREAM, foldEvent, gaveUp } from "../triage-stream.ts";
 import { decodeVerdict } from "../triage-verdict.ts";
-import { resolveEvent, signal } from "./events.ts";
+import { resolveEvent, signal, v7Session } from "./events.ts";
 
 const template = fileURLToPath(new URL("../prompts/triage.md", import.meta.url));
 const golden = fileURLToPath(new URL("fixtures/triage-prompt.golden.txt", import.meta.url));
@@ -160,6 +160,29 @@ describe("selectCandidate", () => {
     expect(selectCandidate([...ready, verdict, signal({ n: 5, session: "z" })])?.group.id).toBe(
       GROUP,
     );
+  });
+
+  test("a session dates from the time in its UUIDv7 ID, not its first ledger row", () => {
+    const verdict = triageRow(3, "recorded");
+    const verdictMs = Date.parse(verdict.at);
+    const before = v7Session(verdictMs - 1, 1);
+    const after = v7Session(verdictMs + 1, 2);
+
+    expect(selectCandidate([...ready, verdict, signal({ n: 4, session: before })])).toBeUndefined();
+    expect(selectCandidate([...ready, verdict, signal({ n: 4, session: after })])?.group.id).toBe(
+      GROUP,
+    );
+  });
+
+  test("an ID that isn't a UUIDv7 dates its session from its first ledger row", () => {
+    const verdict = triageRow(3, "recorded");
+    const early = Date.parse(verdict.at) - 1;
+    const wrongVariant = v7Session(early, 1).replace("-8000-", "-c000-");
+    const v4 = v7Session(early, 2).replace("-7000-", "-4000-");
+
+    for (const session of [wrongVariant, v4]) {
+      expect(selectCandidate([...ready, verdict, signal({ n: 4, session })])?.group.id).toBe(GROUP);
+    }
   });
 
   test("a failed or invalid run doesn't suppress the group", () => {

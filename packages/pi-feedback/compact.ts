@@ -14,7 +14,7 @@ import {
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import { linkedSignalIds } from "./links.ts";
 import { exampleOf } from "./queue.ts";
-import { sessionStarts } from "./triage-select.ts";
+import { sessionCreatedAt, sessionStarts } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
 const DAY = 86_400_000;
@@ -206,7 +206,10 @@ function sessionFirstIds(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<stri
   const first = new Map<string, Stamp>();
 
   for (const event of events) {
-    if (isRecord(event) || event.type === "calls") {
+    if (
+      (isRecord(event) || event.type === "calls") &&
+      sessionCreatedAt(event.session) === undefined
+    ) {
       first.set(event.session, oldest(first.get(event.session), event));
     }
   }

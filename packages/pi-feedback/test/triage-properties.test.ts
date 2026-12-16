@@ -26,7 +26,7 @@ import type { EvidenceBundle } from "../triage-evidence.ts";
 import { selectCandidate } from "../triage-select.ts";
 import { EMPTY_STREAM, foldEvent } from "../triage-stream.ts";
 import type { StreamState } from "../triage-stream.ts";
-import { fakeClock, signal } from "./events.ts";
+import { fakeClock, signal, v7Session } from "./events.ts";
 
 const TEMPLATE = fileURLToPath(new URL("../prompts/triage.md", import.meta.url));
 const HOSTILE = [
@@ -486,7 +486,9 @@ const LATER_ROWS = ["counted", "excluded", "other group"] as const;
 const suppressCases = [
   "held",
   "held despite a record after the verdict",
+  "held while a UUIDv7 session created before the verdict first records after it",
   "lifted by a later session",
+  "lifted by a UUIDv7 session created after the verdict",
   "not suppressing",
 ] as const;
 
@@ -515,30 +517,55 @@ function placedRow({ session, t, kind }: Placed, n: number): LedgerEvent {
     : { ...signal({ n, session }), at };
 }
 
-type Drawn = { readonly rows: Array<Placed>; readonly starts: Map<string, number> };
+type Drawn = {
+  readonly rows: Array<Placed>;
+  readonly starts: Map<string, number>;
+  readonly v7: ReadonlySet<string>;
+};
+
+function drawSession(
+  tc: TestCase,
+  index: number,
+): { session: string; start: number; first: number } {
+  const created = tc.draw(integers({ minValue: 0, maxValue: 30 }), "session created");
+  const delay = tc.draw(integers({ minValue: 0, maxValue: 10 }), "first row delay");
+
+  return tc.draw(booleans(), "UUIDv7 session ID")
+    ? {
+        session: v7Session(Date.UTC(2026, 10, 25) + created, index),
+        start: created,
+        first: created + delay,
+      }
+    : { session: `s${String(index)}`, start: created + delay, first: created + delay };
+}
 
 function drawPlaced(tc: TestCase): Drawn {
   const rows: Array<Placed> = [];
   const starts = new Map<string, number>();
+  const v7 = new Set<string>();
   const sessions = tc.draw(integers({ minValue: 1, maxValue: 4 }), "sessions");
 
   for (let index = 0; index < sessions; index += 1) {
-    const session = `s${String(index)}`;
-    const start = tc.draw(integers({ minValue: 0, maxValue: 30 }), "session start");
+    const { session, start, first } = drawSession(tc, index);
     starts.set(session, start);
-    rows.push({ session, t: start, kind: tc.draw(sampledFrom([...FIRST_ROWS]), "first row") });
+
+    if (!session.startsWith("s")) {
+      v7.add(session);
+    }
+
+    rows.push({ session, t: first, kind: tc.draw(sampledFrom([...FIRST_ROWS]), "first row") });
     const more = tc.draw(integers({ minValue: 0, maxValue: 3 }), "later rows");
 
     for (let row = 0; row < more; row += 1) {
       rows.push({
         session,
-        t: tc.draw(integers({ minValue: start, maxValue: 40 }), "row time"),
+        t: tc.draw(integers({ minValue: first, maxValue: 45 }), "row time"),
         kind: tc.draw(sampledFrom([...LATER_ROWS]), "row kind"),
       });
     }
   }
 
-  return { rows, starts };
+  return { rows, starts, v7 };
 }
 
 function verdictRow(n: number, t: number, outcome: Triage["outcome"]): Triage {
@@ -557,18 +584,36 @@ function verdictRow(n: number, t: number, outcome: Triage["outcome"]): Triage {
   };
 }
 
-function suppressionCase(
-  verdicts: ReadonlyArray<Triage>,
-  verdictT: number | undefined,
-  lifted: boolean,
-  inGroup: ReadonlyArray<Placed>,
-): (typeof suppressCases)[number] {
+type Suppression = {
+  readonly verdicts: ReadonlyArray<Triage>;
+  readonly verdictT: number | undefined;
+  readonly inGroup: ReadonlyArray<Placed>;
+  readonly drawn: Drawn;
+};
+
+function liftedBy({ verdictT, inGroup, drawn }: Suppression): ReadonlyArray<Placed> {
+  return inGroup.filter(
+    (row) => verdictT !== undefined && (drawn.starts.get(row.session) ?? 0) > verdictT,
+  );
+}
+
+function suppressionCase(suppression: Suppression): (typeof suppressCases)[number] {
+  const { verdicts, verdictT, inGroup, drawn } = suppression;
+
   if (verdictT === undefined) {
     return verdicts.length > 0 ? "not suppressing" : "lifted by a later session";
   }
 
-  if (lifted) {
-    return "lifted by a later session";
+  const lifting = liftedBy(suppression);
+
+  if (lifting.length > 0) {
+    return lifting.some((row) => drawn.v7.has(row.session))
+      ? "lifted by a UUIDv7 session created after the verdict"
+      : "lifted by a later session";
+  }
+
+  if (inGroup.some((row) => drawn.v7.has(row.session) && row.t > verdictT)) {
+    return "held while a UUIDv7 session created before the verdict first records after it";
   }
 
   return inGroup.some((row) => row.t > verdictT)
@@ -597,19 +642,19 @@ function lastSuppressingT(verdicts: ReadonlyArray<Triage>): number | undefined {
 }
 
 function checkSuppression(tc: TestCase, hit: Hit<(typeof suppressCases)[number]>): void {
-  const { rows, starts } = drawPlaced(tc);
+  const drawn = drawPlaced(tc);
   const verdicts = drawVerdicts(tc);
-  const events = [...rows.map((row, index) => placedRow(row, index + 1)), ...verdicts];
+  const events = [...drawn.rows.map((row, index) => placedRow(row, index + 1)), ...verdicts];
   const verdictT = lastSuppressingT(verdicts);
   const ready = deriveGroups(events).find((group) => group.id === SUPPRESSED_GROUP)?.ready ?? false;
-  const inGroup = rows.filter((row) => row.kind === "counted" || row.kind === "excluded");
-  const lifted =
-    verdictT === undefined || inGroup.some((row) => (starts.get(row.session) ?? 0) > verdictT);
+  const inGroup = drawn.rows.filter((row) => row.kind === "counted" || row.kind === "excluded");
+  const suppression = { verdicts, verdictT, inGroup, drawn };
+  const lifted = verdictT === undefined || liftedBy(suppression).length > 0;
 
   assert.equal(selectCandidate(events, SUPPRESSED_GROUP) !== undefined, ready && lifted);
 
   if (ready) {
-    hit(suppressionCase(verdicts, verdictT, lifted, inGroup));
+    hit(suppressionCase(suppression));
   }
 }
 
@@ -626,7 +671,7 @@ describe("triage properties", () => {
     propertyTimeout(60_000, 300),
   );
 
-  test("under the current definition of started (a session's first ledger row), a suppressing verdict holds until a record of the group comes from a session that started after it", async () =>
+  test("a suppressing verdict holds until a record of the group comes from a session created after it: a UUIDv7 ID's time, or else the session's first ledger row", async () =>
     reachRun(propertySettings(2000), suppressCases, checkSuppression));
 
   test("the stream fold keeps the first valid verdict, sums usage, and accepts nothing after three invalid verdicts", async () =>

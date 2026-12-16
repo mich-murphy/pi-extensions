@@ -9,6 +9,12 @@ function eventAt(n: number): string {
   return new Date(Date.UTC(2026, 10, 25, 0, 0, 0, n)).toISOString();
 }
 
+export function v7Session(ms: number, n = 0): string {
+  const time = ms.toString(16).padStart(12, "0");
+
+  return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${String(n).padStart(12, "0")}`;
+}
+
 export function fakeClock(start = 1): Clock {
   let next = start;
   let tick = start;
