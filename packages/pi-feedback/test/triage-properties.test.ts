@@ -99,6 +99,7 @@ async function checkFence(tc: TestCase, hit: Hit<(typeof fenceCases)[number]>): 
   assert.ok(rendered.startsWith(`${before}${open}`));
   assert.ok(rendered.endsWith(`\n</data>${after}`));
   const json = rendered.slice(before.length + open.length, rendered.length - after.length - 8);
+  assert.ok(!json.includes("<"), "the evidence contains a raw <");
   assert.deepEqual(JSON.parse(json), structuredClone(bundle));
 
   const raw = JSON.stringify(bundle);
@@ -239,13 +240,20 @@ const LINES = [
   "usage",
   "valid",
   "error result",
+  "error with a valid verdict",
   "invalid verdict",
   "other tool",
   "user message",
   "junk",
   "cut line",
 ] as const;
-const foldCases = ["gave up", "verdict", "late valid ignored", "usage after stop ignored"] as const;
+const foldCases = [
+  "gave up",
+  "verdict",
+  "late valid ignored",
+  "usage after stop ignored",
+  "error with a valid verdict counted invalid",
+] as const;
 
 type Line = (typeof LINES)[number];
 
@@ -258,25 +266,25 @@ function toolEnd(isError: boolean, details: unknown, toolName = "triage_verdict"
   });
 }
 
-type UsageLine = { readonly line: string; readonly tokens: number };
+type Usage = NonNullable<StreamState["usage"]>;
+type UsageLine = { readonly line: string; readonly usage: Usage };
+
+const USAGE_FIELDS = ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "cost"] as const;
 
 function usageLine(tc: TestCase, role: "assistant" | "user"): UsageLine {
-  const tokens = tc.draw(integers({ minValue: 0, maxValue: 1000 }), "tokens");
+  const drawn = USAGE_FIELDS.map((field) =>
+    tc.draw(integers({ minValue: 0, maxValue: 1000 }), field),
+  );
+  const [input = 0, output = 0, cacheRead = 0, cacheWrite = 0, totalTokens = 0, cost = 0] = drawn;
+  const usage: Usage = { input, output, cacheRead, cacheWrite, totalTokens, cost };
 
   return {
-    tokens,
+    usage,
     line: JSON.stringify({
       type: "message_end",
       message: {
         role,
-        usage: {
-          input: tokens,
-          output: 1,
-          cacheRead: 2,
-          cacheWrite: 3,
-          totalTokens: tokens + 6,
-          cost: { total: tokens },
-        },
+        usage: { input, output, cacheRead, cacheWrite, totalTokens, cost: { total: cost } },
       },
     }),
   };
@@ -284,8 +292,8 @@ function usageLine(tc: TestCase, role: "assistant" | "user"): UsageLine {
 
 type Expected = { verdict: unknown; invalid: number; usage: StreamState["usage"] };
 
-function addTokens(usage: StreamState["usage"], tokens: number): StreamState["usage"] {
-  const base = usage ?? {
+function addUsage(total: StreamState["usage"], usage: Usage): Usage {
+  const base = total ?? {
     input: 0,
     output: 0,
     cacheRead: 0,
@@ -295,20 +303,20 @@ function addTokens(usage: StreamState["usage"], tokens: number): StreamState["us
   };
 
   return {
-    input: base.input + tokens,
-    output: base.output + 1,
-    cacheRead: base.cacheRead + 2,
-    cacheWrite: base.cacheWrite + 3,
-    totalTokens: base.totalTokens + tokens + 6,
-    cost: base.cost + tokens,
+    input: base.input + usage.input,
+    output: base.output + usage.output,
+    cacheRead: base.cacheRead + usage.cacheRead,
+    cacheWrite: base.cacheWrite + usage.cacheWrite,
+    totalTokens: base.totalTokens + usage.totalTokens,
+    cost: base.cost + usage.cost,
   };
 }
 
 function usageStep(tc: TestCase, kind: Line, expected: Expected, stopped: boolean): string {
-  const { line, tokens } = usageLine(tc, kind === "usage" ? "assistant" : "user");
+  const { line, usage } = usageLine(tc, kind === "usage" ? "assistant" : "user");
 
   if (kind === "usage" && !stopped) {
-    expected.usage = addTokens(expected.usage, tokens);
+    expected.usage = addUsage(expected.usage, usage);
   }
 
   return line;
@@ -323,6 +331,10 @@ function verdictStep(tc: TestCase, kind: Line, expected: Expected, stopped: bool
   }
 
   expected.invalid += Number(!stopped);
+
+  if (kind === "error with a valid verdict") {
+    return toolEnd(true, { valid: true, verdict: tc.draw(sampledFrom([...VALID]), "verdict") });
+  }
 
   return kind === "error result"
     ? toolEnd(true, { valid: false })
@@ -346,9 +358,31 @@ function stepLine(tc: TestCase, kind: Line, expected: Expected, stopped: boolean
     return usageStep(tc, kind, expected, stopped);
   }
 
-  return kind === "valid" || kind === "error result" || kind === "invalid verdict"
+  return kind === "valid" ||
+    kind === "error result" ||
+    kind === "error with a valid verdict" ||
+    kind === "invalid verdict"
     ? verdictStep(tc, kind, expected, stopped)
     : noiseStep(tc, kind);
+}
+
+function hitFoldStep(
+  hit: Hit<(typeof foldCases)[number]>,
+  kind: Line,
+  gaveUpBefore: boolean,
+  stopped: boolean,
+): void {
+  if (gaveUpBefore && kind === "valid") {
+    hit("late valid ignored");
+  }
+
+  if (stopped && kind === "usage") {
+    hit("usage after stop ignored");
+  }
+
+  if (!stopped && kind === "error with a valid verdict") {
+    hit("error with a valid verdict counted invalid");
+  }
 }
 
 function checkFold(tc: TestCase, hit: Hit<(typeof foldCases)[number]>): void {
@@ -362,13 +396,7 @@ function checkFold(tc: TestCase, hit: Hit<(typeof foldCases)[number]>): void {
     state = foldEvent(state, stepLine(tc, kind, expected, stopped));
     assert.deepEqual(state, expected);
 
-    if (stopped && expected.verdict === undefined && kind === "valid") {
-      hit("late valid ignored");
-    }
-
-    if (stopped && kind === "usage") {
-      hit("usage after stop ignored");
-    }
+    hitFoldStep(hit, kind, stopped && expected.verdict === undefined, stopped);
   }
 
   hit(expected.verdict === undefined ? "gave up" : "verdict");
