@@ -36,7 +36,7 @@ The downloader checks the manifest digest before it reads artifact claims. Then 
 
 | Target | Staging runner | Baseline |
 | --- | --- | --- |
-| `aarch64-apple-darwin` | `macos-15` | macOS 15 |
+| `aarch64-apple-darwin` | `macos-26` | macOS 15 |
 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | glibc 2.39 |
 | `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | glibc 2.39 |
 
