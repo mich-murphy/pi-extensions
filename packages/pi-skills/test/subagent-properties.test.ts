@@ -44,6 +44,7 @@ function isolatedRegistry(run: () => void) {
 
 function actor(cwd: string, id: string, parent: string | undefined, skills: ReadonlyArray<Skill>) {
   const handlers: Partial<ToggleHandlers> = {};
+  let sessionId = id;
   let enabled = new Set<string>();
   let failing = false;
   let writes = 0;
@@ -74,12 +75,16 @@ function actor(cwd: string, id: string, parent: string | undefined, skills: Read
     model: undefined,
     ui: { notify: () => undefined },
     sessionManager: {
-      getSessionId: () => id,
+      getSessionId: () => sessionId,
       getHeader: () => (parent === undefined ? null : { parentSession: parent }),
       buildSessionProjection: () => ({ messages: [], entries: [] }),
     },
   };
   return {
+    start(nextId: string) {
+      sessionId = nextId;
+      handlers.session_start?.({ type: "session_start", reason: "new" }, ctx);
+    },
     set(names: ReadonlyArray<string>, fault = false) {
       enabled = new Set(names);
       failing = fault;
@@ -172,6 +177,15 @@ function manualHistory(
     world,
     { stepCount: 4 },
   );
+  main.set([]);
+  main.start(rootId);
+  for (const skill of skills) {
+    assert.equal(main.read(reference(skill)) === undefined, world.invoked.has(skill.name));
+  }
+  main.start(middleId);
+  for (const skill of skills) {
+    assert.equal(main.read(reference(skill))?.block, true, "changed session has no waiver");
+  }
   main.close();
   const replacement = actor(root, middleId, undefined, skills);
   replacement.prompt();
@@ -287,10 +301,11 @@ function familyHistory(
   world.top = { active: true, failing: true, enabled: true };
   updateParent(world.ancestor, world.top, true);
   for (const skill of world.ancestorSkills) {
+    const refusal = world.leaf.read(reference(skill));
+    assert.equal(refusal?.block, true, "known ancestor path fails closed");
     assert.equal(
-      world.leaf.read(reference(skill))?.block,
-      true,
-      "known ancestor path fails closed",
+      refusal.reason,
+      `/skills blocked access to skill "${skill.name}". Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.`,
     );
   }
   hit("parent-fault");

@@ -26,7 +26,7 @@ A choice for a file in a Git repository applies to every worktree of that reposi
 
 ## Behaviour
 
-The extension leaves a turned-off resource out of the system prompt. It also blocks `read` calls to it in every session, and `bash` reads of it in subagents. A blocked call names the resource. The model must continue without it. It must not retry through another tool. `/skill:name` keeps that skill readable for the session. Your `@file` attachments and `!` commands aren't checked.
+The extension leaves a turned-off resource out of the system prompt. It also blocks `read` calls to it in every session, and `bash` reads of it in subagents. A blocked call names the resource without assuming you turned it off yourself. The model must continue without it and must not retry through another tool. `/skill:name` keeps that skill readable for the current session only, even when a host reuses the extension for a new session. Your `@file` attachments and `!` commands aren't checked.
 
 Subagents follow the parent session. After the first request, `openai` models that support mid-conversation system messages receive skill changes as an updated `skills` section when Pi has a reader (`read` or `bash`, including through Codemode). Pi appends the update without rewriting the original prompt. Instruction changes, sessions without a reader and corrections to conflicting older notes still use a note.
 

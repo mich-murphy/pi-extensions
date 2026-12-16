@@ -289,7 +289,9 @@ function drawRoute(tc: TestCase, root: string, f: ReturnType<typeof routingFixtu
   const [withBlocks, firstTarget] = tc.draw(
     tuples(booleans(), integers({ minValue: 0, maxValue: 1 })),
   );
-  const selected = withBlocks ? [0, 1 + firstTarget, 2 - firstTarget, 3, ...slots] : [0, 4];
+  const selected = withBlocks
+    ? [0, 1 + firstTarget, 2 - firstTarget, 3, ...slots]
+    : [0, 4, ...slots];
   const reader = tc.draw(sampledFrom(["cat", "head -n 2", "sort"]));
   const command = `${reader} ${selected.map((slot) => relative(root, paths[slot] ?? paths[0] ?? root)).join(" ")}`;
   const labels: ReadonlyArray<string | undefined> = [
@@ -306,6 +308,7 @@ const routeLabels = [
   "main-bash-real-reader",
   "fork-is-main",
   "child-multiple-targets",
+  "child-single-target",
   "guarded-read",
   "unrelated-command",
 ] as const;
@@ -319,10 +322,13 @@ function checkShellRoute(
     assert.equal(response, undefined);
     return;
   }
-  assert.ok(
-    response?.reason.includes(`reads ${blocked.join(", ")}, which the user disabled`) === true,
+  assert.equal(response?.block, true);
+  const subject = blocked.length === 1 ? "it" : "them";
+  assert.equal(
+    response.reason,
+    `/skills blocked access to ${blocked.join(", ")}. This command did not run. Continue without ${subject}, do not retry ${subject} with any path or tool, and ask the user for access only if you need ${subject}.`,
   );
-  hit("child-multiple-targets");
+  hit(blocked.length === 1 ? "child-single-target" : "child-multiple-targets");
   hit("main-bash-real-reader");
   hit("fork-is-main");
 }

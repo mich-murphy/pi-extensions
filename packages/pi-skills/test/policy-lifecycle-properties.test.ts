@@ -98,8 +98,13 @@ function lifecycle(root: string, suffix: number) {
       for (const [i, id] of ids.entries()) {
         const result = call({ toolName: "read", input: { path: id } }, null);
         assert.equal(result?.block ?? false, fault || visibility[i] !== true, id);
-        if (fault) {
-          assert.match(result?.reason ?? "", /could not read its settings/u);
+        if (result) {
+          assert.equal(result.reason.includes("could not read its settings"), fault);
+          assert.match(result.reason, /do not retry it with any path or tool/u);
+          assert.doesNotMatch(
+            result.reason,
+            /on purpose|the user has been told|command did not run/u,
+          );
         }
       }
       assert.equal(call({ toolName: "read", input: { path: "unrelated.md" } }, null), undefined);
