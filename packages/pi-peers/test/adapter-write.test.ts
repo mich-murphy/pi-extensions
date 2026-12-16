@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Socket } from "node:net";
 import { Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { sendWithRetries } from "../adapter/send.js";
+import { SEND_BUDGET_MS, sendWithRetries } from "../adapter/send.js";
 import { connectTransport } from "../adapter/transport.js";
 import type { Reply, Request } from "../adapter/transport.js";
 import type { Frame } from "../protocol/schema.js";
@@ -132,6 +132,7 @@ describe("bounded transport write completion and absolute progress deadlines", (
       recipient: other,
       scopeId: "team",
       message: { id: "3".repeat(32), kind: "update", content: "authored", format: "text" },
+      deadline: performance.now() + SEND_BUDGET_MS,
       request: async (rid, deadline) => connection.request(sending(rid), deadline),
       delay: fakeDelay,
     });

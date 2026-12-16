@@ -5,11 +5,23 @@ import { ConnectionFailureError, freshId } from "./transport.js";
 import type { Reply } from "./transport.js";
 
 export type SendOutcome = Extract<Frame, { op: "result"; forOp: "send" }>["outcome"];
+export type SendRefusal = Extract<SendOutcome, { tag: "not_admitted" }>;
 
 export const SEND_BUDGET_MS = 15_000;
 
 export function remainingBudget(deadline: number): number {
   return Math.min(SEND_BUDGET_MS, Math.max(0, Math.floor(deadline - performance.now())));
+}
+
+export function dispatchFailure(
+  deadline: number,
+  signal?: AbortSignal,
+): "cancelled" | "expired" | undefined {
+  if (signal?.aborted === true) {
+    return "cancelled";
+  }
+
+  return remainingBudget(deadline) === 0 ? "expired" : undefined;
 }
 
 function failure(
@@ -83,15 +95,19 @@ async function backoff(
   }
 }
 
-export async function sendWithRetries(options: {
+export type SendOptions = {
   sender: PeerRef;
   recipient: PeerRef;
   scopeId: string;
   message: Message;
   signal?: AbortSignal;
+  deadline: number;
+  prepare?: (() => SendRefusal | undefined) | undefined;
   request: (rid: string, deadline: number) => Promise<Reply>;
   delay?: Delay;
-}): Promise<SendOutcome> {
+};
+
+function prepareSend(options: SendOptions): SendRefusal | undefined {
   const messageId = options.message.id;
 
   try {
@@ -112,7 +128,22 @@ export async function sendWithRetries(options: {
     return { tag: "not_admitted", messageId, code: "delivery_too_large" };
   }
 
-  const deadline = performance.now() + SEND_BUDGET_MS;
+  const code = dispatchFailure(options.deadline, options.signal);
+
+  return code === undefined ? options.prepare?.() : { tag: "not_admitted", messageId, code };
+}
+
+export async function sendWithRetries(options: SendOptions): Promise<SendOutcome> {
+  const {
+    deadline,
+    message: { id: messageId },
+  } = options;
+  const refusal = prepareSend(options);
+
+  if (refusal !== undefined) {
+    return refusal;
+  }
+
   let possible = false;
 
   for (let count = 0; count < 3; count += 1) {

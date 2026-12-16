@@ -36,6 +36,7 @@ type Step = (typeof scenarios)[Scenario]["steps"][number];
 function drawSend(tc: TestCase) {
   const scenario = tc.draw(generators.sampledFrom(scenarioNames));
   const elapsed = tc.draw(generators.integers({ minValue: 1, maxValue: 90 }));
+  const preDispatch = tc.draw(generators.integers({ minValue: 0, maxValue: 14_000 }));
   const payload = tc.draw(generators.integers({ minValue: 1, maxValue: 99_999 }));
   const format = tc.draw(generators.sampledFrom(["text", "markdown"] as const));
   const scope = tc.draw(generators.sampledFrom(["team", "other"]));
@@ -48,8 +49,8 @@ function drawSend(tc: TestCase) {
     replyTo: { sender: route.from, messageId: wireDelivery(payload + 1).message.id },
   };
   const to = { ...route.from, sessionId: `sender-${payload}` };
-  tc.note(JSON.stringify({ scenario, elapsed, scope, to, message }));
-  return { scenario, elapsed, scope, to, message };
+  tc.note(JSON.stringify({ scenario, elapsed, preDispatch, scope, to, message }));
+  return { scenario, elapsed, preDispatch, scope, to, message };
 }
 
 function sendReply(rid: string, outcome: SendOutcome): Reply {
@@ -72,7 +73,7 @@ function respond(rid: string, messageId: string, step: Step, abort: AbortControl
 
 function script(input: ReturnType<typeof drawSend>, abort: AbortController) {
   const calls: Array<{ rid: string; deadline: number; at: number }> = [];
-  let now = 1000;
+  let now = 1000 + input.preDispatch;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
   const jitter = vi.spyOn(Math, "random").mockReturnValue(0);
   const run = async () =>
@@ -81,6 +82,7 @@ function script(input: ReturnType<typeof drawSend>, abort: AbortController) {
       recipient: input.to,
       scopeId: input.scope,
       message: input.message,
+      deadline: 16_000,
       signal: abort.signal,
       delay: async (milliseconds) => {
         now += milliseconds;
@@ -89,7 +91,7 @@ function script(input: ReturnType<typeof drawSend>, abort: AbortController) {
         const step = scenarios[input.scenario].steps[calls.length];
         calls.push({ rid, deadline, at: now });
         assert.ok(step !== undefined, "unexpected extra send attempt");
-        now += input.scenario === "backoff cannot fit" ? 14_950 : input.elapsed;
+        now += input.scenario === "backoff cannot fit" ? 14_950 - input.preDispatch : input.elapsed;
         return respond(rid, input.message.id, step, abort);
       },
     });
@@ -123,13 +125,45 @@ function checkAttempts(
   expect(calls).toHaveLength(scenarios[input.scenario].steps.length);
   expect(new Set(calls.map(({ rid }) => rid)).size).toBe(calls.length);
   for (const [index, { rid, deadline, at }] of calls.entries()) {
-    expect(at).toBe(1000 + index * input.elapsed + ([0, 100, 600][index] ?? 0));
+    expect(at).toBe(1000 + input.preDispatch + index * input.elapsed + ([0, 100, 600][index] ?? 0));
     expect(deadline).toBe(16_000);
     expect(rid).toMatch(/^[0-9a-f]{32}$/u);
   }
 }
 
 describe("adapter send", () => {
+  test(
+    "a send that expires or is cancelled before dispatch never reserves a relation or goes on wire",
+    async () =>
+      reachRun(propertySettings(), ["cancelled", "expired"], async (tc, hit) => {
+        const { to, scope, message } = drawSend(tc);
+        const elapsed = tc.draw(generators.integers({ minValue: 0, maxValue: 60_000 }));
+        const { code, remaining, signal } = tc.draw(
+          generators.sampledFrom([
+            { code: "cancelled", remaining: 15_000, signal: AbortSignal.abort() },
+            { code: "expired", remaining: -elapsed, signal: new AbortController().signal },
+          ] as const),
+        );
+        const prepare = vi.fn<() => undefined>();
+        const request = vi.fn<() => Promise<Reply>>();
+        const outcome = await sendWithRetries({
+          sender: wireDelivery(0).to,
+          recipient: to,
+          scopeId: scope,
+          message,
+          deadline: performance.now() + remaining,
+          signal,
+          prepare,
+          request,
+        });
+        expect(outcome).toStrictEqual({ tag: "not_admitted", code, messageId: message.id });
+        expect(prepare).not.toHaveBeenCalled();
+        expect(request).not.toHaveBeenCalled();
+        hit(code);
+      }),
+    propertyTimeout(5000),
+  );
+
   test(
     "send attempts have fresh ids and one deadline without erasing possible admission",
     async () =>

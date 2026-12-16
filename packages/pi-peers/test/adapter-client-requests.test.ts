@@ -3,6 +3,7 @@ import type { Socket } from "node:net";
 import { Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { GatewayClient } from "../adapter/client.js";
+import type { EnsureGateway } from "../adapter/client.js";
 import type { Configuration } from "../adapter/config.js";
 import { connectTransport } from "../adapter/transport.js";
 import type { Reply, Request } from "../adapter/transport.js";
@@ -138,6 +139,42 @@ describe("public adapter transport and notice accounting", () => {
       forOp: "discover",
       outcome: { tag: "ok" },
     });
+  });
+  test("managed send preflight bounds waiters and caller cancellation and expiry leave one shared recovery", async () => {
+    const fixture = await gateway(discoveryReply, true);
+    const ensureGateway = vi.fn<EnsureGateway>(async () => ({ gatewaySha256: "a".repeat(64) }));
+    const client = new GatewayClient({
+      config: fixture.config,
+      peer,
+      ensureGateway,
+      incoming: () => {
+        throw new Error("Unexpected inbound");
+      },
+      statusChanged: () => undefined,
+    });
+    cleanups.push(async () => {
+      client.close();
+    });
+    const controller = new AbortController();
+    const deadline = performance.now() + 15_000;
+    const stopped = resultOf(client.recoverForTool({ deadline, signal: controller.signal }));
+    const remaining = Array.from({ length: 22 }, async () =>
+      resultOf(client.recoverForTool({ deadline })),
+    );
+    await expect(resultOf(client.recoverForTool({ deadline }))).resolves.toContain("overloaded");
+    controller.abort();
+    await expect(stopped).resolves.toContain("cancelled");
+    await expect.poll(() => fixture.requests.filter(({ op }) => op === "register").length).toBe(1);
+    await expect(
+      resultOf(client.recoverForTool({ deadline: performance.now() + 20 })),
+    ).resolves.toContain("unavailable");
+    const replacement = resultOf(client.recoverForTool({ deadline }));
+    expect(ensureGateway).toHaveBeenCalledTimes(1);
+    releaseRegistration(fixture);
+    await expect(Promise.all([...remaining, replacement])).resolves.toStrictEqual(
+      Array.from({ length: 23 }, () => undefined),
+    );
+    expect(client.status()).toMatchObject({ connected: true, operations: 0 });
   });
   test("each connection waiter honors its own deadline without cancelling registration", async () => {
     const fixture = await gateway(discoveryReply, true);

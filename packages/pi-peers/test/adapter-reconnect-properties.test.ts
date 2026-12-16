@@ -51,7 +51,7 @@ function collect(socket: Socket, receive: (frame: Frame) => void) {
 type Admission = { request: Extract<Frame, { op: "register" }>; socket: Socket };
 
 async function loopback() {
-  const root = await mkdtempSocket("pa-");
+  const root = await mkdtempSocket("pa-", { suffixBytes: "s".length });
   const path = join(root, "s");
   const sockets = new Set<Socket>();
   const frames: Array<Frame> = [];

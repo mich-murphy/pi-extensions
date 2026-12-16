@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { decodeConfiguration, loadConfiguration } from "../adapter/config.js";
-import { sendWithRetries } from "../adapter/send.js";
+import { SEND_BUDGET_MS, sendWithRetries } from "../adapter/send.js";
 import { ConnectionFailureError } from "../adapter/transport.js";
 import { waitFor } from "../adapter/wait.js";
 import { decodeGateway } from "../onboarding/schema.js";
@@ -105,6 +105,7 @@ describe("adapter configuration and retry boundaries", () => {
       recipient,
       scopeId: "team",
       message: { id: "3".repeat(32), kind: "update", content: "content", format: "text" },
+      deadline: performance.now() + SEND_BUDGET_MS,
       request,
     };
 
