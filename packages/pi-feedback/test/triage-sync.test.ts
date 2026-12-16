@@ -38,6 +38,14 @@ function opened(at: string, n = 3): Triage {
   };
 }
 
+function settled(result: PromiseSettledResult<number>): string {
+  if (result.status === "fulfilled") {
+    return String(result.value);
+  }
+
+  return result.reason instanceof Error ? result.reason.message : String(result.reason);
+}
+
 describe("triage sync", () => {
   let root: string;
   let ledger: string;
@@ -104,16 +112,22 @@ describe("triage sync", () => {
     expect(deriveGroups(events)[0]).toMatchObject({ status: "reopened", records: 1 });
   });
 
-  test("two syncs run together in one process write one resolve", async () => {
+  test("a second sync while one runs in the same process is refused, and one resolve is written", async () => {
     await write([
       signal({ n: 1, session: "a" }),
       signal({ n: 2, session: "b" }),
       opened("2026-11-25T00:00:00.003Z"),
     ]);
 
-    const counts = await Promise.all([sync(), sync()]);
+    const results = await Promise.allSettled([sync(), sync()]);
+    const outcomes = results.map((result) => settled(result));
+    const busy = new RegExp(
+      `^Another triage command is running: pi-feedback triage sync, pid ${String(process.pid)}, started `,
+      "u",
+    );
 
-    expect(counts.toSorted((a, b) => a - b)).toStrictEqual([0, 1]);
+    expect(outcomes).toContain("1");
+    expect(outcomes.filter((outcome) => busy.test(outcome))).toHaveLength(1);
     await expect(resolves()).resolves.toMatchObject([
       { group: GROUP, commit: MERGE, layer: "test" },
     ]);

@@ -2,6 +2,7 @@ import { Option, Schema } from "effect";
 import { appendEvent, readLedger } from "./ledger.ts";
 import type { LedgerEvent, Triage } from "./ledger.ts";
 import { run } from "./triage-exec.ts";
+import { withTriageLock } from "./triage-lock.ts";
 
 const PullRequest = Schema.Struct({
   state: Schema.String,
@@ -38,8 +39,6 @@ export type SyncOptions = {
 };
 
 const resolvedKey = (group: string, commit: string): string => `${group}\n${commit}`;
-
-const syncing = new Map<string, Promise<unknown>>();
 
 async function mergeCommitOf(row: Opened, options: SyncOptions): Promise<string | undefined> {
   const viewed = await run("gh", ["pr", "view", row.pr, "--json", "state,mergeCommit"], {
@@ -91,18 +90,5 @@ async function syncOnce(options: SyncOptions): Promise<number> {
 }
 
 export async function syncTriage(options: SyncOptions): Promise<number> {
-  const before = syncing.get(options.ledger) ?? Promise.resolve();
-  const next = before.then(
-    async () => syncOnce(options),
-    async () => syncOnce(options),
-  );
-  syncing.set(options.ledger, next);
-
-  try {
-    return await next;
-  } finally {
-    if (syncing.get(options.ledger) === next) {
-      syncing.delete(options.ledger);
-    }
-  }
+  return withTriageLock(options.ledger, "sync", options.out, async () => syncOnce(options));
 }

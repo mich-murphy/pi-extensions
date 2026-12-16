@@ -1,5 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
@@ -107,6 +107,22 @@ describe("pi-feedback triage commands", () => {
     expect(stdout).toBe("No ready group without an active verdict.\n");
     await expect(run("--group", GROUP)).resolves.toBe(0);
     expect(stdout).toBe(`Group ${GROUP} isn't ready, or has an active verdict.\n`);
+  });
+
+  test("refuses a run or sync while another live triage command holds the lock", async () => {
+    await writeFile(ledger, `${JSON.stringify(signal({ n: 1, session: "a" }))}\n`);
+    const lock = join(root, "agent", "harness-feedback", "triage.lock");
+    const startedAt = "2026-11-25T00:00:00.000Z";
+    const holder = { pid: process.pid, host: hostname(), startedAt, command: "run" };
+    await writeFile(lock, `${JSON.stringify(holder)}\n`);
+    const refusal = `Another triage command is running: pi-feedback triage, pid ${String(process.pid)}, started ${startedAt}.`;
+
+    await expect(run("--dry-run", "--model", "feedback-e2e/scripted")).resolves.toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toContain(refusal);
+    await expect(run("sync")).resolves.toBe(1);
+    expect(stderr).toContain(refusal);
+    await expect(readFile(lock, "utf8")).resolves.toBe(`${JSON.stringify(holder)}\n`);
   });
 
   test("sync with no opened pull requests resolves nothing", async () => {
