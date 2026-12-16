@@ -479,9 +479,9 @@ Candidates from the delegating agent that were merged or refined:
 | Invariant | **Always** against the ledger as of the trigger. |
 | Antithesis angle | Small; another process writing between triggers is allowed to leave it stale. |
 | Why it matters | The rendered footer has no check; the existing test stubs the reader. |
-| [Evidence](properties/feedback-footer-matches-selection.md) | new |
-| Local check | `footer-properties.test.ts` › "is `feedback ●` exactly when recording is on and triage would pick a group" |
-| Next test | Bombadil |
+| [Evidence](properties/feedback-footer-matches-selection.md) | new · `packages/pi-feedback/test/bombadil/feedback.bombadil.ts` |
+| Local check | `feedback.bombadil.ts` › `footerMatchesSelection`, `noDotWhileRecordingOff` (real TUI, real ledger, `npm run test:bombadil:feedback`); `footer-properties.test.ts` › "is `feedback ●` exactly when recording is on and triage would pick a group" |
+| Next test | Antithesis, for writers between triggers |
 
 **Open Questions:** None.
 

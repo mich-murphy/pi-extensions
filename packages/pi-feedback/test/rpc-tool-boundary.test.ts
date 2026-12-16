@@ -1,7 +1,7 @@
 import type { RpcClient } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
-import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "../feedback.ts";
 import { readLedger } from "../ledger.ts";
+import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./names.ts";
 import { reportParams, withBlockedAppend } from "./property-fixture.ts";
 import { runPrompt, withRpc } from "./rpc-fixture.ts";
 

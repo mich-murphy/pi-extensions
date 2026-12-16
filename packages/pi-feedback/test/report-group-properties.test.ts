@@ -6,11 +6,12 @@ import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
 import { runCli } from "../commands.ts";
-import { FEEDBACK_NOTE_TYPE, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { deriveGroups, listReports } from "../queue.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_NOTE_TYPE } from "./names.ts";
 
 async function recordedLink(component: string, summary: string, resolve = false) {
   const root = await mkdtemp(join(tmpdir(), "pi-feedback-report-link-"));

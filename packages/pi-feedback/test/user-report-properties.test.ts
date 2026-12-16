@@ -5,9 +5,9 @@ import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
-import { FEEDBACK_TOOL } from "../feedback.ts";
 import { cleanLedgerText, readLedger } from "../ledger.ts";
 import type { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_TOOL } from "./names.ts";
 import { withFeedback } from "./property-fixture.ts";
 
 const cases = ["recording on", "recording off", "redacted"] as const;

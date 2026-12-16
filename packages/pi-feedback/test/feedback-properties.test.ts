@@ -9,9 +9,10 @@ import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
-import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import { readLedger } from "../ledger.ts";
 import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_TOOL } from "./names.ts";
 import { reportParams, withBlockedAppend, withFeedback } from "./property-fixture.ts";
 
 type Fixture = Parameters<Parameters<typeof withFeedback>[0]>[0];

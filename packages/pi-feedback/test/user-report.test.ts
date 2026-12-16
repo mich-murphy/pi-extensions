@@ -5,12 +5,13 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
 import { compactLedger } from "../compact.ts";
-import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import { groupId, signalFingerprint } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { deriveGroups, listReports } from "../queue.ts";
 import { fakeClock, signal } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./names.ts";
 
 const PACKAGES = "/repo/packages";
 const MISSING = "ENOENT: no such file or directory, open 'missing.txt'";

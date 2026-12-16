@@ -9,11 +9,12 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
-import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import type { FeedbackTool } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_TOOL } from "./names.ts";
 import { reportParams } from "./property-fixture.ts";
 
 const PACKAGES = "/repo/packages";

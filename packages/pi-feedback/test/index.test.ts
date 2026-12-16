@@ -5,11 +5,11 @@ import { fileURLToPath } from "node:url";
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { Result, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { FEEDBACK_TOOL } from "../feedback.ts";
 import piFeedback from "../index.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { decodeVerdict } from "../triage-verdict.ts";
 import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_TOOL } from "./names.ts";
 
 const PACKAGES_DIR = fileURLToPath(new URL("../..", import.meta.url));
 

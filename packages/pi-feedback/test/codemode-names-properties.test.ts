@@ -8,11 +8,12 @@ import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
-import { FEEDBACK_TOOL, registerFeedback } from "../feedback.ts";
+import { registerFeedback } from "../feedback.ts";
 import { signalFingerprint } from "../fingerprint.ts";
 import { readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
+import { FEEDBACK_TOOL } from "./names.ts";
 
 type ToolSpec = {
   readonly real: string;

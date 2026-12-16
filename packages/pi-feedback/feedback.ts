@@ -47,8 +47,8 @@ import type {
   ToggleSessionContext,
 } from "./toggle.ts";
 
-export const FEEDBACK_TOOL = "harness_feedback";
-export const FEEDBACK_NOTE_TYPE = "feedback-report";
+const FEEDBACK_TOOL = "harness_feedback";
+const FEEDBACK_NOTE_TYPE = "feedback-report";
 
 const SHORT_TEXT = 200;
 const LONG_TEXT = 1000;
@@ -205,7 +205,7 @@ const decodeToolResult = Schema.decodeUnknownOption(
   Schema.Struct({ content: Schema.Array(Schema.Unknown) }),
 );
 
-export function errorText(toolResult: unknown): string {
+function errorText(toolResult: unknown): string {
   const decoded = decodeToolResult(toolResult);
 
   return Option.isSome(decoded)
