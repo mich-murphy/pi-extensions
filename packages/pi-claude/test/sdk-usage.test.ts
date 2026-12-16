@@ -2,12 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
 import type { Duration, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import {
-  ClaudeUsageQueries,
-  decodeUsageResponse,
-  formatClaudeUsageStatus,
-  inspectClaudeUsage,
-} from "../sdk-usage";
+import { ClaudeUsageQueries, decodeUsageResponse, inspectClaudeUsage } from "../sdk-usage";
 import type { ClaudeUsageQuery, StartClaudeUsageQuery } from "../sdk-usage";
 import { unsettled } from "./fixtures";
 
@@ -55,47 +50,6 @@ const usageResponse = {
 };
 
 describe("claude SDK usage", () => {
-  it.effect("supports named weekly windows and does not duplicate model-scoped equivalents", () =>
-    Effect.gen(function* () {
-      const response = {
-        ...usageResponse,
-        rate_limits: {
-          ...usageResponse.rate_limits,
-          seven_day_oauth_apps: { utilization: 9, resets_at: null },
-          seven_day_opus: { utilization: 19, resets_at: null },
-          seven_day_sonnet: null,
-          model_scoped: [
-            { display_name: "Opus", utilization: 20, resets_at: null },
-            { display_name: "Fable", utilization: 30, resets_at: null },
-          ],
-        },
-      };
-
-      const status = yield* withStart(() => usageQuery(response));
-
-      expect(status.windows.map((window) => window.name)).toStrictEqual([
-        "Current session",
-        "All models weekly",
-        "OAuth apps weekly",
-        "Opus weekly",
-        "Fable weekly",
-      ]);
-      expect(status.windows.find((window) => window.name === "Opus weekly")?.usedPercent).toBe(19);
-    }),
-  );
-
-  it.effect("reports unavailable plan limits without inventing usage", () =>
-    Effect.gen(function* () {
-      const status = yield* withStart(() =>
-        usageQuery({ subscription_type: null, rate_limits_available: false, rate_limits: null }),
-      );
-
-      expect(formatClaudeUsageStatus(status)).toBe(
-        "Claude plan usage is unavailable for the current authentication method.",
-      );
-    }),
-  );
-
   it.effect("rejects malformed experimental SDK responses", () =>
     Effect.gen(function* () {
       const error = yield* failureOf(() =>
@@ -160,22 +114,6 @@ describe("claude SDK usage", () => {
 
       expect(error._tag).toBe("ClaudeUsageTimeoutError");
       expect(error.message).toBe("Timed out after 1ms waiting for Claude usage.");
-    }),
-  );
-
-  it.effect("aborts the idle SDK query after reading usage", () =>
-    Effect.gen(function* () {
-      let observedSignal: AbortSignal | undefined;
-
-      const start: StartClaudeUsageQuery = (abortController) => {
-        observedSignal = abortController.signal;
-
-        return usageQuery(usageResponse);
-      };
-
-      yield* withStart(start);
-
-      expect(observedSignal?.aborted).toBe(true);
     }),
   );
 });

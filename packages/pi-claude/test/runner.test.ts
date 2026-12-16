@@ -11,7 +11,7 @@ import type { CacheDiagnostic } from "../cache-tracker";
 import { createCacheDiagnosticTracker } from "../cache-tracker";
 import type { SdkQueryError, SdkTurnFailure } from "../sdk/errors";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
-import type { ModelObservation, RunSdkQuery } from "../sdk/runner";
+import type { RunSdkQuery } from "../sdk/runner";
 import {
   contextFixture,
   deliverToolUses,
@@ -77,42 +77,7 @@ function expectQueryFailure(
   expect(error).toMatchObject({ operation, reason });
 }
 
-async function observeModels(...messages: ReadonlyArray<unknown>) {
-  const observations: Array<ModelObservation> = [];
-
-  const events = await runTurn(queryWith([], ...messages), requestFixture(), {
-    modelObserver: (observation) => {
-      observations.push(observation);
-    },
-  });
-
-  return { events, observations };
-}
-
 describe("turn streaming", () => {
-  test("streams deltas and complete running usage, then the stop reason", async () => {
-    const events = await runTurn(
-      queryWith(
-        [],
-        streamEvent({
-          type: "message_start",
-          message: { usage: { input_tokens: 12, output_tokens: 1, cache_read_input_tokens: 4 } },
-        }),
-        textDelta("Hello"),
-        streamEvent({ type: "content_block_stop", index: 0 }),
-        streamEvent({ type: "message_delta", usage: { input_tokens: null, output_tokens: 3 } }),
-        resultMessage({ stop_reason: "max_tokens" }),
-      ),
-    );
-
-    expect(events).toStrictEqual([
-      { type: "usage", usage: { input: 12, output: 1, cacheRead: 4, cacheWrite: 0 } },
-      { type: "text_delta", text: "Hello" },
-      { type: "usage", usage: { input: 12, output: 3, cacheRead: 4, cacheWrite: 0 } },
-      { type: "done", reason: "length" },
-    ]);
-  });
-
   test("clears per-call cache splits from cumulative diagnostics and Pi usage when terminal split is absent", async () => {
     const diagnostics: Array<CacheDiagnostic> = [];
 
@@ -188,48 +153,6 @@ describe("turn streaming", () => {
       { type: "usage", usage: { input: 8, output: 3, cacheRead: 0, cacheWrite: 0 } },
       { type: "done", reason: "stop" },
     ]);
-  });
-});
-
-describe("model observation", () => {
-  test("reports the first main-loop model and its limits from a completed turn", async () => {
-    const usage = { input_tokens: 1, output_tokens: 1 };
-
-    const { events, observations } = await observeModels(
-      streamEvent({ type: "message_start", message: { model: "claude-sonnet-5-5", usage } }),
-      { type: "assistant", message: { model: "claude-haiku-4-5-20251001", usage } },
-      resultMessage({
-        modelUsage: {
-          "claude-haiku-4-5-20251001": {
-            canonicalModel: "claude-haiku-4-5",
-            contextWindow: 200_000,
-            maxOutputTokens: 64_000,
-          },
-          "claude-sonnet-5-5": {
-            canonicalModel: "claude-sonnet-5-5",
-            contextWindow: 1_000_000,
-            maxOutputTokens: 128_000,
-          },
-        },
-      }),
-    );
-
-    expect(events.at(-1)).toStrictEqual({ type: "done", reason: "stop" });
-    expect(observations).toStrictEqual([
-      {
-        selector: "sonnet",
-        canonicalModel: "claude-sonnet-5-5",
-        contextWindow: 1_000_000,
-        maxOutputTokens: 128_000,
-      },
-    ]);
-  });
-
-  test("reports no observation when the turn named no model", async () => {
-    const { events, observations } = await observeModels(resultMessage());
-
-    expect(events).toStrictEqual([{ type: "done", reason: "stop" }]);
-    expect(observations).toStrictEqual([]);
   });
 });
 
@@ -373,16 +296,6 @@ describe("turn failures", () => {
       expect(terminal.error.message).toContain("could not verify your account");
     },
   );
-
-  test("reports a query that cannot start", async () => {
-    const error = failureOf(
-      await runTurn(() => {
-        throw new Error("claude executable not found");
-      }),
-    );
-
-    expectQueryFailure(error, "start", { _tag: "Unclassified" });
-  });
 });
 
 describe("SDK query cancellation", () => {

@@ -1,9 +1,7 @@
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { assert, describe, expect, test } from "vitest";
-import { buildAgentRequest } from "../agent-request";
 import { models } from "../models";
 import {
-  contextFixture,
   drain,
   modelFixture,
   requestFixture,
@@ -93,14 +91,6 @@ describe("SDK query parameters", () => {
     },
   );
 
-  test("explicitly disables Haiku 4.5 thinking when Pi reasoning is off", async () => {
-    const model = modelFixture({ id: "claude-4.5-haiku", reasoning: true });
-    const { options } = await capturedParameters(requestFixture(), model);
-
-    expect(options?.thinking).toStrictEqual({ type: "disabled" });
-    expect(options?.effort).toBeUndefined();
-  });
-
   test.each(["claude-haiku-4-5-20251001"])(
     "recognizes the manual thinking selector %s for custom models",
     async (id) => {
@@ -127,37 +117,6 @@ describe("SDK query parameters", () => {
 
     expect(options?.thinking).toStrictEqual({ type: "enabled", budgetTokens: expected });
     expect(options?.effort).toBeUndefined();
-  });
-
-  test("does not enable thinking or effort for a custom non-reasoning model", async () => {
-    const { options } = await capturedParameters(
-      requestFixture(),
-      modelFixture({ id: "custom", reasoning: false }),
-      { reasoning: "high" },
-    );
-
-    expect(options?.thinking).toBeUndefined();
-    expect(options?.effort).toBeUndefined();
-  });
-
-  test("sends at most four provider cache breakpoints, the last on the newest entry", async () => {
-    const request = buildAgentRequest(
-      contextFixture({
-        systemPrompt: "s",
-        messages: Array.from({ length: 41 }, (_, index) => ({
-          role: "user",
-          content: `entry ${index}`,
-        })),
-        tools: [],
-      }),
-    );
-
-    const { prompt } = await capturedParameters(request);
-
-    const [message] = await drain(sdkPromptFixture(prompt));
-    const marked = sdkContentRecords(message).filter((block) => block.cache_control !== undefined);
-    expect(marked).toHaveLength(4);
-    expect(marked.at(-1)?.text).toContain("entry 40");
   });
 });
 

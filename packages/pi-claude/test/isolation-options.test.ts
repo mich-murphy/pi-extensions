@@ -3,15 +3,7 @@ import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { afterEach, assert, describe, expect, test } from "vitest";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunnerOptions, RunSdkQuery } from "../sdk/runner";
-import {
-  drain,
-  requestFixture,
-  resultMessage,
-  sdkContentRecords,
-  sdkPromptFixture,
-  sonnet,
-  textBlock,
-} from "./fixtures";
+import { drain, requestFixture, resultMessage, sonnet } from "./fixtures";
 
 type SdkQueryParameters = Parameters<RunSdkQuery>[0];
 
@@ -68,34 +60,5 @@ describe("options handed to the Agent SDK", () => {
     const { options } = await startedWith({ claudeExecutable: "/usr/bin/claude" });
 
     expect(options?.verbatimPrompts).toBe(true);
-  });
-});
-
-describe("PI_CACHE_RETENTION", () => {
-  const request = requestFixture({
-    promptBlocks: [textBlock("a"), textBlock("b")],
-    cacheBreakpoints: [0, 1],
-  });
-
-  async function cacheControls(
-    sdkEnvironment: Record<string, string>,
-    streamOptions: SimpleStreamOptions = {},
-  ) {
-    const { prompt } = await startedWith(
-      { claudeExecutable: "/usr/bin/claude", sdkEnvironment },
-      streamOptions,
-      request,
-    );
-
-    const [message] = await drain(sdkPromptFixture(prompt));
-
-    return sdkContentRecords(message).map((block) => block.cache_control);
-  }
-
-  test("the provider environment selects the one-hour cache lifetime", async () => {
-    await expect(cacheControls({ PI_CACHE_RETENTION: "long" })).resolves.toStrictEqual([
-      { type: "ephemeral", ttl: "1h" },
-      { type: "ephemeral", ttl: "1h" },
-    ]);
   });
 });

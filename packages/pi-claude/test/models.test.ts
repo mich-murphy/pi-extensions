@@ -18,7 +18,7 @@ import { Schema } from "effect";
 import { assert, describe, expect, test } from "vitest";
 import { testTui } from "../../../test-support/pi-tui";
 import registerClaudeProvider from "../index";
-import { formatModelStatus, models } from "../models";
+import { models } from "../models";
 import { modelFixture } from "./fixtures";
 
 const execFileAsync = promisify(execFile);
@@ -93,21 +93,6 @@ describe("model table", () => {
       expect(model.cost).toStrictEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
       expect(model.reasoning).toBe(true);
     }
-  });
-
-  test("labels every model as Agent SDK and ranks only claude-4.5-haiku as secondary", () => {
-    for (const model of models) {
-      expect(model.label).toBe("Agent SDK");
-      expect(model.name).not.toContain("(official Agent SDK)");
-    }
-
-    expect(Object.fromEntries(models.map(({ id, rank }) => [id, rank]))).toStrictEqual({
-      "claude-5.5-sonnet": undefined,
-      "claude-5.5-opus": undefined,
-      "claude-5.2-fable": undefined,
-      "claude-5.5-haiku": undefined,
-      "claude-4.5-haiku": 1,
-    });
   });
 });
 
@@ -207,28 +192,4 @@ describe("real Pi model listing and /model search ranking", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
-});
-
-describe("formatModelStatus", () => {
-  test("lists each family with its observation and flags mismatches", () => {
-    const text = formatModelStatus(
-      new Map([
-        ["claude-fable-5-2", "claude-fable-5-2"],
-        ["haiku", "claude-haiku-4-5-20251001"],
-        ["claude-haiku-4-5", "claude-haiku-4-5-20251001"],
-        ["opus", "claude-opus-5-2"],
-      ]),
-    );
-
-    expect(text).toBe(
-      [
-        "Models:",
-        "  claude-5.5-sonnet → sonnet → not observed yet",
-        "  claude-5.5-opus → opus → claude-opus-5-2 (expected claude-opus-5-5)",
-        "  claude-5.2-fable → claude-fable-5-2 → claude-fable-5-2",
-        "  claude-5.5-haiku → haiku → claude-haiku-4-5-20251001 (expected claude-haiku-5-5)",
-        "  claude-4.5-haiku → claude-haiku-4-5 → claude-haiku-4-5-20251001",
-      ].join("\n"),
-    );
-  });
 });

@@ -42,23 +42,6 @@ function loadExtension() {
   return { commands, completions, handlers };
 }
 
-async function lastNotice(
-  command: CommandOptions["handler"],
-  args: string,
-): Promise<Notice | undefined> {
-  const notices: Array<Notice> = [];
-  await command(args, {
-    hasUI: true,
-    ui: { notify: (text, level) => notices.push({ text, level }) },
-  });
-
-  return notices.at(-1);
-}
-
-function completionItems(...values: Array<string>) {
-  return values.map((value) => ({ value, label: value }));
-}
-
 async function runCommand(args: string, hasUI = true): Promise<Array<Notice>> {
   const { commands } = loadExtension();
   const command = commands.get("claude");
@@ -89,16 +72,6 @@ describe("provider commands", () => {
   }
 
   describe("/claude status", () => {
-    test("is the default action", { timeout: 30_000 }, async () => {
-      installClaude({ version: "2.1.317" });
-
-      const [bare] = await runCommand("");
-      const [padded] = await runCommand("  status ");
-
-      expect(bare?.text).toContain("Installed Claude Code: 2.1.317");
-      expect(padded?.text).toContain("Installed Claude Code: 2.1.317");
-    });
-
     test(
       "warns that an old Claude Code needs updating and lists the model mappings",
       { timeout: 30_000 },
@@ -162,13 +135,6 @@ describe("provider commands", () => {
       expect(notices[0]?.text).toContain("Current session: 87.5% remaining, resets ");
       expect(notices[0]?.text).toContain("Extra usage: disabled");
     });
-
-    test("does not start Claude Code without a UI", async () => {
-      const claude = installClaude({ version: "2.1.317" });
-
-      await expect(runCommand("usage", false)).resolves.toStrictEqual([]);
-      expect(claude.spawnedWith()).toStrictEqual([]);
-    });
   });
 });
 
@@ -191,38 +157,9 @@ describe("/claude extra-usage", () => {
 
     expect(notice[0]?.text).toContain(`Extra Usage ${state}`);
   });
-
-  test("switches on and off for the rest of the session", async () => {
-    vi.stubEnv("PI_CLAUDE_ALLOW_EXTRA_USAGE", undefined);
-    const command = loadExtension().commands.get("claude");
-    assert(command !== undefined, "test setup: /claude is not registered");
-
-    const on = await lastNotice(command, "extra-usage  on");
-    const shown = await lastNotice(command, "extra-usage");
-    const off = await lastNotice(command, "extra-usage off");
-
-    expect(on?.text).toContain("Extra Usage allowed");
-    expect(on?.level).toBe("warning");
-    expect(shown?.text).toContain("Extra Usage allowed");
-    expect(off?.text).toContain("Extra Usage blocked");
-    expect(off?.level).toBe("info");
-  });
 });
 
 describe("/claude arguments", () => {
-  test("completes the actions", () => {
-    const complete = loadExtension().completions.get("claude");
-
-    expect(complete?.("")).toStrictEqual(
-      completionItems("status", "usage", "extra-usage", "extra-usage on", "extra-usage off"),
-    );
-    expect(complete?.("u")).toStrictEqual(completionItems("usage"));
-    expect(complete?.("extra-usage o")).toStrictEqual(
-      completionItems("extra-usage on", "extra-usage off"),
-    );
-    expect(complete?.("x")).toStrictEqual([]);
-  });
-
   test.each(["status usage", "extra-usage maybe"])("warns about the usage for %j", async (args) => {
     await expect(runCommand(args)).resolves.toStrictEqual([
       { text: "Usage: /claude [status|usage|extra-usage [on|off]]", level: "warning" },

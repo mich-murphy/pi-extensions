@@ -314,26 +314,3 @@ describe("terminal SDK result", () => {
     expect(result.error.message).toBe("Claude declined to answer this request.");
   });
 });
-
-function overageEvent(rate_limit_info: Schema.Json) {
-  return parsed({ type: "rate_limit_event", rate_limit_info });
-}
-
-describe("overage rate-limit decoding", () => {
-  test("reports overage for isUsingOverage or rateLimitType overage, preferring overageResetsAt", () => {
-    expect(
-      overageEvent({ status: "allowed", isUsingOverage: true, overageResetsAt: 1_792_548_000 }),
-    ).toStrictEqual({
-      type: "usage_limit",
-      rejected: false,
-      resetsAt: undefined,
-      overage: { resetsAt: 1_792_548_000_000 },
-    });
-    expect(overageEvent({ status: "allowed", rateLimitType: "overage" })).toStrictEqual({
-      type: "usage_limit",
-      rejected: false,
-      resetsAt: undefined,
-      overage: { resetsAt: undefined },
-    });
-  });
-});

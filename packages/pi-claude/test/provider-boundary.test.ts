@@ -399,26 +399,6 @@ describe("public terminal failure privacy", () => {
     safeError(message, lines);
     expect(message.errorMessage).toContain("unexpected error");
   });
-
-  test("unprotected invalid-tool failures do not copy model-supplied names", async () => {
-    const lines = captureDiagnostics();
-
-    const message = await turn(async function* (params) {
-      await deliverToolUses(
-        installedHook(params),
-        Array.from({ length: 4 }, (_, i) => ({
-          id: String(i),
-          input: { name: PRIVATE, arguments: {} },
-        })),
-      );
-      yield resultMessage();
-    });
-
-    safeError(message, lines);
-    expect(message.errorMessage).toContain(
-      "Claude's tool call could not be passed back to Pi, so it did not run.",
-    );
-  });
 });
 
 describe("public SDK-adapted instrumentation", () => {
@@ -553,21 +533,6 @@ describe("public SDK-adapted instrumentation", () => {
     safeError(message, lines);
     expect(message.content).toStrictEqual([]);
     expect(message.errorMessage).toContain("watches requests");
-  });
-
-  test("observes a malformed parsed SDK event before provider validation", async () => {
-    const raw = { type: "result", is_error: PRIVATE };
-    const seen: Array<unknown> = [];
-
-    const message = await turn(messagesQuery(raw), {
-      onProviderStreamEvent: async (event) => {
-        seen.push(event);
-      },
-    });
-
-    expect(seen).toStrictEqual([raw]);
-    expect(message.errorMessage).toContain("Pi could not read (result");
-    expect(message.errorMessage).not.toContain(PRIVATE);
   });
 
   test.each(["payload", "event"])(

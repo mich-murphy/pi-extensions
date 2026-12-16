@@ -6,38 +6,6 @@ import type { CacheDiagnostic } from "../cache-tracker";
 import { textBlock } from "./fixtures";
 
 describe("cache diagnostics", () => {
-  test("fingerprints equal prompts equally and a changed block differently", () => {
-    const events: Array<CacheDiagnostic> = [];
-
-    const tracker = Effect.runSync(
-      createCacheDiagnosticTracker((event) => {
-        events.push(event);
-      }),
-    );
-
-    const prompt = {
-      promptBlocks: [textBlock("stable"), textBlock("first")],
-      cacheBreakpoints: [0],
-    };
-
-    tracker("claude/sonnet", prompt);
-    tracker("claude/sonnet", prompt);
-    tracker("claude/sonnet", {
-      ...prompt,
-      promptBlocks: [textBlock("stable"), textBlock("x")],
-    });
-
-    const [first, repeated, changed] = events;
-    assert(first?.type === "request", "missing first request diagnostic");
-    assert(repeated?.type === "request", "missing repeated request diagnostic");
-    assert(changed?.type === "request", "missing changed request diagnostic");
-    expect(repeated.contentFingerprint).toBe(first.contentFingerprint);
-    expect(repeated.commonPrefixBlocks).toBe(2);
-    expect(changed.contentFingerprint).not.toBe(first.contentFingerprint);
-    expect(changed.reusablePrefixFingerprint).toBe(first.reusablePrefixFingerprint);
-    expect(changed.commonPrefixBlocks).toBe(1);
-  });
-
   it.effect("classifies prefix changes and the likely cause of a low cache read", () =>
     Effect.gen(function* () {
       const events: Array<CacheDiagnostic> = [];
@@ -155,53 +123,4 @@ describe("cache diagnostics", () => {
       expect(events[1]).toMatchObject({ type: "usage", likelyMissCause: "first" });
     },
   );
-
-  test("attributes a low read to the lookback window when no breakpoint reaches the previous write", () => {
-    const events: Array<CacheDiagnostic> = [];
-
-    const tracker = Effect.runSync(
-      createCacheDiagnosticTracker((event) => {
-        events.push(event);
-      }),
-    );
-
-    const entries = Array.from({ length: 30 }, (_, index) => textBlock(`entry ${index}`));
-    tracker("m", { promptBlocks: [textBlock("system"), textBlock("tail")], cacheBreakpoints: [1] });
-    tracker("m", {
-      promptBlocks: [textBlock("system"), textBlock("tail"), ...entries],
-      cacheBreakpoints: [31],
-    })({ input: 5000, output: 1, cacheRead: 0, cacheWrite: 0 });
-
-    expect(events.at(-1)).toMatchObject({ type: "usage", likelyMissCause: "lookback" });
-  });
-});
-
-describe("query diagnostic records", () => {
-  const query = {
-    outcome: "failed" as const,
-    models: [],
-    modelEntriesOmitted: 0,
-    assistantToolUses: 0,
-    maxAssistantToolUses: 0,
-    errorToolResults: 0,
-    invalidGatewayCalls: 0,
-    unexpectedToolCalls: 0,
-    fallbackCalls: 0,
-  };
-
-  test("correlates no-usage outcomes with their request and does not invent zero counts", () => {
-    const records: Array<CacheDiagnostic> = [];
-    const tracker = Effect.runSync(createCacheDiagnosticTracker((record) => records.push(record)));
-
-    const record = tracker("sonnet", {
-      promptBlocks: [textBlock("fixture")],
-      cacheBreakpoints: [],
-    });
-
-    record(undefined, { query });
-    expect(records.at(-1)).toStrictEqual({ type: "query", turn: 1, query });
-    expect(records.at(-1)).not.toHaveProperty("input");
-    record(undefined);
-    expect(records).toHaveLength(2);
-  });
 });

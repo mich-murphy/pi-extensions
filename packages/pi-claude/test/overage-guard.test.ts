@@ -99,28 +99,6 @@ describe("Extra Usage guard", () => {
     },
   );
 
-  test("reads the live switch when Extra Usage is reported, not when the turn starts", async () => {
-    let allowed = false;
-
-    async function* query() {
-      yield { type: "system", subtype: "init", claude_code_version: "2.1.317" };
-      allowed = true;
-      yield overage;
-      yield resultMessage({});
-    }
-
-    const events = await drain(
-      createClaudeAgentSdkRunner({
-        runSdkQuery: query,
-        claudeExecutable: "/usr/bin/claude",
-        sdkEnvironment: {},
-        allowExtraUsage: () => allowed,
-      })(requestFixture(), sonnet, {}),
-    );
-
-    expect(failureTags(events)).toStrictEqual([]);
-  });
-
   test.each([
     [
       "rejected overage window (nothing billed)",

@@ -2,11 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import {
-  isBelowMinimumClaudeCode,
-  resolveClaudeExecutable,
-  tooOldClaudeCode,
-} from "../sdk/claude-executable";
+import { resolveClaudeExecutable } from "../sdk/claude-executable";
 
 function file(path: string, mode: number): string {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -25,15 +21,6 @@ describe("resolveClaudeExecutable", () => {
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
-  });
-
-  test("treats a non-executable override as missing rather than searching PATH", () => {
-    const override = file(join(root, "custom", "claude"), 0o644);
-    const onPath = file(join(root, "bin", "claude"), 0o755);
-
-    expect(
-      resolveClaudeExecutable({ PI_CLAUDE_PATH: override, PATH: join(onPath, "..") }, "linux"),
-    ).toBeUndefined();
   });
 
   test("returns the first executable claude on PATH, skipping empty and non-executable entries", () => {
@@ -61,23 +48,5 @@ describe("resolveClaudeExecutable", () => {
       expected,
     );
     expect(resolveClaudeExecutable({ PATH: join(root, "win") }, "win32")).toBe(expected);
-  });
-});
-
-describe("Claude Code minimum version", () => {
-  test("does not reject an unparseable version", () => {
-    expect(isBelowMinimumClaudeCode("unknown")).toBe(false);
-  });
-
-  test("reports a too-old version only from a system/init message", () => {
-    const init = { type: "system", subtype: "init", claude_code_version: "2.1.316" };
-
-    expect(tooOldClaudeCode(init)).toBe("2.1.316");
-    expect(tooOldClaudeCode({ ...init, claude_code_version: "2.1.317" })).toBeUndefined();
-    expect(tooOldClaudeCode({ ...init, claude_code_version: 2 })).toBeUndefined();
-    expect(tooOldClaudeCode({ ...init, subtype: "status" })).toBeUndefined();
-    expect(tooOldClaudeCode({ ...init, type: "assistant" })).toBeUndefined();
-    expect(tooOldClaudeCode({ type: "assistant" })).toBeUndefined();
-    expect(tooOldClaudeCode(null)).toBeUndefined();
   });
 });

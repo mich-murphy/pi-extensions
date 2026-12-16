@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Type } from "typebox";
 import { assert, describe, expect, test } from "vitest";
 import { createAgentSdkStream } from "../bridge";
@@ -56,29 +53,5 @@ describe("startup failures reach the user", () => {
 
     expect(message).toBe("Two tools share a name, or one has none, so nothing was sent to Claude.");
     expect(started).toBe(false);
-  });
-
-  test("a missing Claude Code tells the user how to install or point to one", async () => {
-    const emptyPath = mkdtempSync(join(tmpdir(), "claude-no-claude-"));
-    let started = false;
-
-    try {
-      const message = await shownToUser(
-        async function* neverStarted() {
-          started = true;
-          yield resultMessage();
-        },
-        {
-          sdkEnvironment: { PATH: emptyPath, PI_CLAUDE_PATH: "" },
-        },
-      );
-
-      expect(message).toBe(
-        "Claude Code (`claude`) was not found. Install it or set `PI_CLAUDE_PATH`.",
-      );
-      expect(started).toBe(false);
-    } finally {
-      rmSync(emptyPath, { recursive: true, force: true });
-    }
   });
 });

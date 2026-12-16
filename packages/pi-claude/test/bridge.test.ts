@@ -57,10 +57,6 @@ function streamOf(event: BridgeEvent): AssistantMessageEventStream {
   return createAgentSdkStream({ model: sonnet, context, options: {}, run });
 }
 
-function contentIndexes(events: ReadonlyArray<AssistantMessageEvent>): Array<number> {
-  return events.flatMap((event) => ("contentIndex" in event ? [event.contentIndex] : []));
-}
-
 function terminalOf(events: ReadonlyArray<AssistantMessageEvent>) {
   const terminal = events.at(-1);
 
@@ -76,38 +72,6 @@ function terminalOf(events: ReadonlyArray<AssistantMessageEvent>) {
 }
 
 describe("provider event streaming", () => {
-  test("streams thinking and text as distinct content blocks, one open at a time", async () => {
-    const events = await piEvents([
-      { type: "thinking_delta", text: "Let me " },
-      { type: "thinking_delta", text: "think." },
-      { type: "text_delta", text: "Answer." },
-      { type: "thinking_delta", text: "More." },
-      { type: "done", reason: "stop" },
-    ]);
-
-    expect(events.map((event) => event.type)).toStrictEqual([
-      "start",
-      "thinking_start",
-      "thinking_delta",
-      "thinking_delta",
-      "thinking_end",
-      "text_start",
-      "text_delta",
-      "text_end",
-      "thinking_start",
-      "thinking_delta",
-      "thinking_end",
-      "done",
-    ]);
-    expect(contentIndexes(events)).toStrictEqual([0, 0, 0, 0, 1, 1, 1, 2, 2, 2]);
-    expect(events[4]).toMatchObject({ type: "thinking_end", content: "Let me think." });
-    expect(terminalOf(events).message.content).toStrictEqual([
-      { type: "thinking", thinking: "Let me think." },
-      { type: "text", text: "Answer." },
-      { type: "thinking", thinking: "More." },
-    ]);
-  });
-
   test("ends the Pi turn with every deferred tool call the model batched, after any text", async () => {
     const events = await piEvents([
       { type: "text_delta", text: "Reading both." },

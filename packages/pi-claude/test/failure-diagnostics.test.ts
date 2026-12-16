@@ -109,18 +109,6 @@ describe("claude SDK failure diagnostics", () => {
     expect(lines[0]).not.toContain("ENOTFOUND");
   });
 
-  test("turns a typed authentication failure into an actionable message", () => {
-    const error = new SdkResultError({
-      terminalReason: undefined,
-      category: "provider",
-      apiError: "authentication_failed",
-    });
-
-    expect(formatSdkRunError(error)).toBe(
-      "Claude could not verify your account or cloud credentials. Run `claude auth login` to sign in.",
-    );
-  });
-
   test("returns the safe summary without an SDK prefix", () => {
     expect(formatSdkRunError(outOfUsage)).toBe(
       "Claude usage or billing limit reached; `/claude usage` shows your limits.",

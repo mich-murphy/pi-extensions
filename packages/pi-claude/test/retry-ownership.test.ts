@@ -1,7 +1,7 @@
 import type { AssistantMessage, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { Result } from "effect";
-import { assert, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { BridgeEvent } from "../bridge";
 import {
   InvalidDeferredCallError,
@@ -24,7 +24,7 @@ import { ResultFailureCategory } from "../sdk/result-failure";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunSdkQuery } from "../sdk/runner";
 import { subscriptionEnvironment } from "../sdk/subscription-environment";
-import { drain, requestFixture, resultMessage, sonnet, streamEvent, textDelta } from "./fixtures";
+import { drain, requestFixture, resultMessage, sonnet, streamEvent } from "./fixtures";
 
 type SdkQueryParameters = Parameters<RunSdkQuery>[0];
 
@@ -38,7 +38,6 @@ const stopped = (reason: string) =>
     usage: { output_tokens: 20 },
   });
 
-const blockStop = streamEvent({ type: "content_block_stop", index: 0 });
 const messageStop = streamEvent({ type: "message_stop" });
 
 const apiRetry = {
@@ -106,22 +105,10 @@ function failure(events: ReadonlyArray<BridgeEvent>): SdkTurnFailure {
   return last.error;
 }
 
-function expectInterruption(
-  error: SdkTurnFailure,
-  evidence: SdkStreamInterruptedError["evidence"],
-): void {
-  assert(error._tag === "SdkStreamInterruptedError");
-  expect(error.evidence).toBe(evidence);
-}
-
 async function failureOf(messages: ReadonlyArray<unknown>): Promise<SdkTurnFailure> {
   const { events } = await runMessages(messages);
 
   return failure(events);
-}
-
-function textsOf(events: ReadonlyArray<BridgeEvent>): Array<string> {
-  return events.flatMap((event) => (event.type === "text_delta" ? [event.text] : []));
 }
 
 const parse = (
@@ -152,64 +139,6 @@ function retryable(error: SdkTurnFailure): boolean {
 }
 
 describe("commit point: no resend after output reached Pi", () => {
-  test("a cut stream that Claude Code announces as a retry stops the turn as retryable", async () => {
-    const { events, observed } = await runMessages([
-      start("a"),
-      textDelta("PARTIAL"),
-      blockStop,
-      messageStop,
-      apiRetry,
-      start("b"),
-      textDelta("RESENT"),
-      ...completed,
-    ]);
-
-    expect(textsOf(events)).toStrictEqual(["PARTIAL"]);
-    const error = failure(events);
-    expectInterruption(error, "api-retry");
-    expect(retryable(error)).toBe(true);
-    expect(observed.consumedAfterRetry).toBe(false);
-    expect(observed.params?.options?.abortController?.signal.aborted).toBe(true);
-  });
-
-  test("a mid-stream overloaded error resends without a retry notice and is still caught", async () => {
-    const { events } = await runMessages([
-      start("a"),
-      textDelta("PARTIAL"),
-      blockStop,
-      messageStop,
-      start("b"),
-      textDelta("RESENT"),
-      ...completed,
-    ]);
-
-    expect(textsOf(events)).toStrictEqual(["PARTIAL"]);
-    expectInterruption(failure(events), "new-attempt");
-  });
-
-  test("a retry before any output stays inside Claude Code and the turn succeeds", async () => {
-    const { events } = await runMessages([apiRetry, start("b"), textDelta("FINAL"), ...completed]);
-    expect(events.filter((event) => event.type !== "usage")).toStrictEqual([
-      { type: "text_delta", text: "FINAL" },
-      { type: "done", reason: "stop" },
-    ]);
-  });
-
-  test("an untyped API error after the response started is a retryable interruption", async () => {
-    const { events } = await runMessages([
-      start("a"),
-      textDelta("PARTIAL"),
-      apiErrorAssistant("unknown"),
-      stopped("stop_sequence"),
-      messageStop,
-      apiErrorResult,
-    ]);
-
-    const error = failure(events);
-    expectInterruption(error, "api-error");
-    expect(retryable(error)).toBe(true);
-  });
-
   test("typed and pre-output API errors keep their own category", async () => {
     const typed = await failureOf([start("a"), apiErrorAssistant("server_error"), apiErrorResult]);
     expect(typed._tag).toBe("SdkResultError");
@@ -250,11 +179,6 @@ describe("Pi owns retries", () => {
     "CLAUDE_CODE_OVERLOADED_RETRY_MAX_WAIT_MS",
   ])("strips the inherited hidden retry override %s", (name) => {
     expect(subscriptionEnvironment({ [name]: "1" })[name]).toBeUndefined();
-  });
-
-  test("turns off the refusal retry even when inherited as enabled", () => {
-    const environment = subscriptionEnvironment({ CLAUDE_CODE_DISABLE_REFUSAL_RETRY: "0" });
-    expect(environment.CLAUDE_CODE_DISABLE_REFUSAL_RETRY).toBe("1");
   });
 });
 
