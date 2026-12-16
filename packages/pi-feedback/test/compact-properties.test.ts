@@ -1,0 +1,479 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { TestCase } from "@hegeldev/hegel";
+import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import type { Types } from "effect";
+import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach.ts";
+import type { Hit } from "../../../test-support/hegel-reach.ts";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
+import { compactLedger } from "../compact.ts";
+import type { CompactResult } from "../compact.ts";
+import { groupId, signalFingerprint } from "../fingerprint.ts";
+import { ledgerPath, readLedger } from "../ledger.ts";
+import type { LedgerEvent, RecordEvent, Report, Signal, Triage, UserReport } from "../ledger.ts";
+import { deriveGroups } from "../queue.ts";
+import type { Group } from "../queue.ts";
+import { selectCandidate } from "../triage-select.ts";
+import type { Candidate } from "../triage-select.ts";
+import { isExcluded } from "../verdict.ts";
+import { report, signal } from "./events.ts";
+
+const LATER = new Date("2027-01-01T00:00:00.000Z");
+const DAY = 86_400_000;
+const DROP_AFTER_DAYS = 30;
+const SESSIONS = ["a", "b", "c", "d"] as const;
+const OWNERS = ["pi-claude", "pi-skills", "unattributed", "outside-pkg"] as const;
+const CALL_IDS = ["call-1", "call-2"] as const;
+const LATE_CALL_IDS = ["late-1", "late-2"] as const;
+const OWNER_DIRS = [undefined, "/X", "/Y"] as const;
+const FAILURES = [
+  { tool: "read", error: "ENOENT: no such file" },
+  { tool: "webfetch", error: "Request failed (404 Not Found)." },
+  { tool: "bash", error: "Command exited with code 1" },
+  { tool: "read", error: `ENOENT ${"x".repeat(1900)}\n\nCommand exited with code 1` },
+] as const;
+const REPORT_FINGERPRINT = "pi-claude/workaround";
+const USER_FINGERPRINT = "user/it broke";
+const GROUPS = [
+  ...OWNERS.flatMap((owner) =>
+    FAILURES.map((failure) => groupId(owner, signalFingerprint(failure.tool, failure.error))),
+  ),
+  ...OWNERS.map((owner) => groupId(owner, REPORT_FINGERPRINT)),
+  groupId("unattributed", USER_FINGERPRINT),
+];
+const KINDS = [
+  "signal",
+  "signal",
+  "signal",
+  "report",
+  "user",
+  "calls",
+  "resolve",
+  "reopen",
+  "triage",
+] as const;
+const OUTCOMES = ["recorded", "pr-opened", "gates-failed"] as const satisfies ReadonlyArray<
+  Triage["outcome"]
+>;
+
+const choiceCases = ["suppressed", "selected", "old excluded row starts a session"] as const;
+const queueCases = ["rows removed", "rows shortened", "owner dir", "resolved"] as const;
+
+type Row = {
+  readonly tc: TestCase;
+  readonly n: number;
+  readonly at: string;
+  readonly callIds: ReadonlyArray<string>;
+  readonly seen: ReadonlyArray<string>;
+  readonly spread: number;
+};
+
+function idOf(n: number): string {
+  return signal({ n, session: "a" }).id;
+}
+
+function drawSignal({ tc, n, at, callIds, spread }: Row): Signal {
+  const owner = tc.draw(sampledFrom(OWNERS.slice(0, spread)), "owner");
+  const failure = tc.draw(sampledFrom(FAILURES.slice(0, spread)), "failure");
+  const session = tc.draw(sampledFrom([...SESSIONS]), "session");
+  const batch = tc.draw(booleans(), "parallel batch");
+  const piPath = owner === "unattributed" && tc.draw(booleans(), "pi path");
+  const ownerDir = tc.draw(sampledFrom([...OWNER_DIRS]), "owner dir");
+  const toolCallId = tc.draw(sampledFrom([undefined, ...callIds]), "tool call id");
+  const event: Types.Mutable<Signal> = {
+    ...signal({
+      n,
+      session,
+      owner,
+      tool: failure.tool,
+      error: failure.error,
+      fingerprint: signalFingerprint(failure.tool, failure.error),
+    }),
+    at,
+  };
+
+  if (batch) {
+    event.cause = "parallel-batch";
+  }
+
+  if (piPath) {
+    event.evidence = "pi-path";
+    event.pathExisted = true;
+  }
+
+  if (ownerDir !== undefined) {
+    event.ownerDir = ownerDir;
+  }
+
+  if (toolCallId !== undefined) {
+    event.toolCallId = toolCallId;
+  }
+
+  return event;
+}
+
+function withLinks<T extends Report | UserReport>({ tc, callIds }: Row, event: T): T {
+  const link = tc.draw(sampledFrom([undefined, ...callIds]), "linked call");
+
+  return link === undefined ? event : { ...event, toolCallIds: [link] };
+}
+
+function drawRecordLike(row: Row, kind: "report" | "user" | "calls"): LedgerEvent {
+  const { tc, n, at } = row;
+  const session = tc.draw(sampledFrom([...SESSIONS]), "session");
+
+  if (kind === "report") {
+    const owner = tc.draw(sampledFrom(OWNERS.slice(0, row.spread)), "owner");
+    const ownerDir = tc.draw(sampledFrom([...OWNER_DIRS]), "owner dir");
+
+    const event: Types.Mutable<Report> = {
+      ...report({ n, session, owner, fingerprint: REPORT_FINGERPRINT }),
+      at,
+    };
+
+    if (ownerDir !== undefined) {
+      event.ownerDir = ownerDir;
+    }
+
+    return withLinks(row, event);
+  }
+
+  if (kind === "user") {
+    return withLinks(row, {
+      type: "user",
+      id: idOf(n),
+      at,
+      session,
+      owner: "unattributed",
+      fingerprint: USER_FINGERPRINT,
+      reason: "it broke",
+    });
+  }
+
+  const calls = tc.draw(integers({ minValue: 0, maxValue: 4 }), "calls");
+  const failures = tc.draw(integers({ minValue: 0, maxValue: calls }), "failures");
+
+  return { type: "calls", id: idOf(n), at, session, tools: { read: { calls, failures } } };
+}
+
+function drawGroupRow(
+  { tc, n, at, seen }: Row,
+  kind: "resolve" | "reopen" | "triage",
+): LedgerEvent {
+  const group = tc.draw(
+    sampledFrom(seen.length > 0 && tc.draw(booleans(), "recorded group") ? [...seen] : GROUPS),
+    "group",
+  );
+
+  if (kind === "resolve") {
+    return { type: "resolve", id: idOf(n), at, group, commit: "abc1234", layer: "test" };
+  }
+
+  if (kind === "reopen") {
+    return { type: "reopen", id: idOf(n), at, group, reason: "Seen again" };
+  }
+
+  return {
+    type: "triage",
+    id: idOf(n),
+    at,
+    group,
+    verdict: { decision: "cannot-reproduce", tried: "ran the tests", missing: "the restart" },
+    promptVersion: "0123456789abcdef",
+    ledgerDigest: "a".repeat(64),
+    model: "claude/claude-5.5-opus",
+    outcome: tc.draw(sampledFrom([...OUTCOMES]), "outcome"),
+    extensions: [],
+    trace: "/trace",
+  };
+}
+
+function drawRow(row: Row): LedgerEvent {
+  const kind = row.tc.draw(sampledFrom([...KINDS]), "kind");
+
+  if (kind === "signal") {
+    return drawSignal(row);
+  }
+
+  if (kind === "report" || kind === "user" || kind === "calls") {
+    return drawRecordLike(row, kind);
+  }
+
+  return drawGroupRow(row, kind);
+}
+
+function drawRows(
+  tc: TestCase,
+  prior: ReadonlyArray<LedgerEvent>,
+  after: Date | undefined,
+  spread: number,
+): Array<LedgerEvent> {
+  const count = tc.draw(integers({ minValue: 0, maxValue: after === undefined ? 14 : 5 }), "rows");
+  const rows: Array<LedgerEvent> = [];
+  const callIds = after === undefined ? CALL_IDS : LATE_CALL_IDS;
+
+  for (let index = 0; index < count; index += 1) {
+    const n = (after === undefined ? 1 : 100) + index;
+    const age =
+      after === undefined ? tc.draw(integers({ minValue: 0, maxValue: 45 }), "age in days") : 0;
+    const start = after?.getTime() ?? LATER.getTime() - age * DAY;
+    const seen = [
+      ...new Set(
+        [...prior, ...rows].flatMap((event) =>
+          isRecord(event) ? [groupId(event.owner, event.fingerprint)] : [],
+        ),
+      ),
+    ];
+    rows.push(drawRow({ tc, n, at: new Date(start + n).toISOString(), callIds, seen, spread }));
+  }
+
+  return rows;
+}
+
+function dayAt(age: number, n: number): string {
+  return new Date(LATER.getTime() - age * DAY + n).toISOString();
+}
+
+type PlantedAges = {
+  readonly lateExcluded: boolean;
+  readonly first: number;
+  readonly newer: number;
+  readonly verdict: number;
+  readonly before: number;
+  readonly after: number;
+};
+
+function drawPlantedAges(tc: TestCase): PlantedAges {
+  const lateExcluded = tc.draw(booleans(), "later row is an old excluded one after a calls row");
+  const first = tc.draw(integers({ minValue: DROP_AFTER_DAYS + 1, maxValue: 45 }), "first age");
+  const newer = tc.draw(integers({ minValue: 0, maxValue: first - 1 }), "newer excluded age");
+  const verdict = tc.draw(
+    integers({ minValue: lateExcluded ? DROP_AFTER_DAYS + 2 : 1, maxValue: 44 }),
+    "verdict age",
+  );
+  const before = tc.draw(integers({ minValue: verdict, maxValue: 45 }), "counted age");
+  const after = tc.draw(
+    integers({ minValue: lateExcluded ? DROP_AFTER_DAYS + 1 : 0, maxValue: verdict - 1 }),
+    "later age",
+  );
+
+  return { lateExcluded, first, newer, verdict, before, after };
+}
+
+type PlantedRow = (n: number, session: string, age: number) => LedgerEvent;
+
+function plantedVerdict(tc: TestCase, group: string, age: number): LedgerEvent {
+  return {
+    type: "triage",
+    id: idOf(94),
+    at: dayAt(age, 94),
+    group,
+    verdict: { decision: "cannot-reproduce", tried: "ran the tests", missing: "the restart" },
+    promptVersion: "0123456789abcdef",
+    ledgerDigest: "a".repeat(64),
+    model: "claude/claude-5.5-opus",
+    outcome: tc.draw(sampledFrom(["recorded", "pr-opened"] as const), "planted outcome"),
+    extensions: [],
+    trace: "/trace",
+  };
+}
+
+function plantedLater(
+  tc: TestCase,
+  ages: PlantedAges,
+  later: string,
+  rows: { readonly excluded: PlantedRow; readonly counted: PlantedRow },
+): Array<LedgerEvent> {
+  if (!ages.lateExcluded) {
+    return [rows.counted(95, later, ages.after)];
+  }
+
+  const callsAge = tc.draw(
+    integers({ minValue: ages.after, maxValue: ages.verdict - 1 }),
+    "calls age",
+  );
+
+  return [
+    {
+      type: "calls",
+      id: idOf(96),
+      at: dayAt(callsAge, 96),
+      session: later,
+      tools: { read: { calls: 1, failures: 1 } },
+    },
+    rows.excluded(95, later, ages.after),
+  ];
+}
+
+function drawPlanted(tc: TestCase, spread: number): Array<LedgerEvent> {
+  if (!tc.draw(booleans(), "plant an old excluded first row")) {
+    return [];
+  }
+
+  const owner = tc.draw(sampledFrom(OWNERS.slice(0, spread)), "planted owner");
+  const failure = tc.draw(sampledFrom(FAILURES.slice(0, spread)), "planted failure");
+  const [first = "a", other = "a", verdictSession = "a", laterSession = "a"] = [1, 2, 3, 4].map(
+    (index) => tc.draw(sampledFrom([...SESSIONS]), `planted session ${String(index)}`),
+  );
+  const ages = drawPlantedAges(tc);
+  const fields = {
+    owner,
+    tool: failure.tool,
+    error: failure.error,
+    fingerprint: signalFingerprint(failure.tool, failure.error),
+  };
+  const excluded: PlantedRow = (n, session, age) => ({
+    ...signal({ n, session, ...fields, cause: "parallel-batch" }),
+    at: dayAt(age, n),
+  });
+  const counted: PlantedRow = (n, session, age) => ({
+    ...signal({ n, session, ...fields }),
+    at: dayAt(age, n),
+  });
+  const verdict = plantedVerdict(tc, groupId(owner, fields.fingerprint), ages.verdict);
+  const later = tc.draw(booleans(), "later session is new") ? "e" : laterSession;
+
+  return [
+    excluded(90, first, ages.first),
+    excluded(91, other, ages.newer),
+    counted(92, verdictSession, ages.before),
+    counted(93, other, ages.before),
+    verdict,
+    ...plantedLater(tc, ages, later, { excluded, counted }),
+  ];
+}
+
+type Compacted = {
+  readonly before: ReadonlyArray<LedgerEvent>;
+  readonly after: ReadonlyArray<LedgerEvent>;
+  readonly suffix: ReadonlyArray<LedgerEvent>;
+  readonly result: CompactResult;
+};
+
+async function compactDrawn(tc: TestCase, file: string): Promise<Compacted> {
+  const spread = tc.draw(integers({ minValue: 1, maxValue: OWNERS.length }), "spread");
+  const rows = [...drawPlanted(tc, spread), ...drawRows(tc, [], undefined, spread)];
+  const suffix = drawRows(tc, rows, new Date(LATER.getTime() + DAY), spread);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  const before = await readLedger(file);
+  const result = await compactLedger(file, LATER, true);
+  const after = await readLedger(file);
+  assert.equal(after.skipped, 0);
+  tc.note(`compacted: ${JSON.stringify(result)}`);
+
+  return { before: before.events, after: after.events, suffix, result };
+}
+
+function isRecord(event: LedgerEvent): event is RecordEvent {
+  return event.type === "signal" || event.type === "report" || event.type === "user";
+}
+
+function startsWithOldExcluded(events: ReadonlyArray<LedgerEvent>): boolean {
+  const first = new Map<string, LedgerEvent>();
+
+  for (const event of events) {
+    if (
+      (isRecord(event) || event.type === "calls") &&
+      event.at < (first.get(event.session)?.at ?? "~")
+    ) {
+      first.set(event.session, event);
+    }
+  }
+
+  return [...first.values()].some(
+    (event) =>
+      event.type === "signal" &&
+      isExcluded(event) &&
+      LATER.getTime() - Date.parse(event.at) > DROP_AFTER_DAYS * DAY,
+  );
+}
+
+function pick(candidate: Candidate | undefined) {
+  return candidate === undefined ? null : { id: candidate.group.id, why: candidate.why };
+}
+
+function choices(events: ReadonlyArray<LedgerEvent>, ids: ReadonlyArray<string>) {
+  return {
+    top: pick(selectCandidate(events)),
+    each: ids.map((id) => [id, pick(selectCandidate(events, id))] as const),
+  };
+}
+
+function withoutExcluded(groups: ReadonlyArray<Group>) {
+  return groups.map(({ excluded: _excluded, ...rest }) => rest);
+}
+
+async function withLedger<T>(check: (file: string) => Promise<T>): Promise<T> {
+  const root = await mkdtemp(join(tmpdir(), "feedback-compact-property-"));
+
+  try {
+    return await check(ledgerPath(root));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function checkChoice(tc: TestCase, hit: Hit<(typeof choiceCases)[number]>): Promise<void> {
+  const { before, after, suffix } = await withLedger(async (file) => compactDrawn(tc, file));
+  const ids = deriveGroups([...before, ...suffix]).map((group) => group.id);
+  const expected = choices([...before, ...suffix], ids);
+  assert.deepEqual(choices([...after, ...suffix], ids), expected);
+
+  if (expected.top !== null) {
+    hit("selected");
+  }
+
+  const ready = new Set(
+    deriveGroups([...before, ...suffix]).flatMap((group) => (group.ready ? [group.id] : [])),
+  );
+
+  if (expected.each.some(([id, chosen]) => ready.has(id) && chosen === null)) {
+    hit("suppressed");
+  }
+
+  if (startsWithOldExcluded(before)) {
+    hit("old excluded row starts a session");
+  }
+}
+
+async function checkQueue(tc: TestCase, hit: Hit<(typeof queueCases)[number]>): Promise<void> {
+  const { before, after, suffix, result } = await withLedger(async (file) =>
+    compactDrawn(tc, file),
+  );
+  const expected = withoutExcluded(deriveGroups([...before, ...suffix]));
+  assert.deepEqual(withoutExcluded(deriveGroups([...after, ...suffix])), expected);
+
+  if (result.removed > 0) {
+    hit("rows removed");
+  }
+
+  if (result.shortened > 0) {
+    hit("rows shortened");
+  }
+
+  if (expected.some((group) => group.ownerDir !== null)) {
+    hit("owner dir");
+  }
+
+  if (expected.some((group) => group.status !== "open")) {
+    hit("resolved");
+  }
+}
+
+describe("ledger compaction properties", () => {
+  test(
+    "never changes which group triage picks, or whether a group is suppressed, before or after later rows",
+    async () => reachRun(propertySettings(500), choiceCases, checkChoice),
+    propertyTimeout(60_000, 500),
+  );
+
+  test(
+    "leaves every deriveGroups field except excluded unchanged, before or after later rows",
+    async () => reachRun(propertySettings(500), queueCases, checkQueue),
+    propertyTimeout(60_000, 500),
+  );
+});

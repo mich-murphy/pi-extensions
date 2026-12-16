@@ -1,0 +1,530 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TestCase } from "@hegeldev/hegel";
+import { arrays, fromRegex, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
+import { describe, test } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach.ts";
+import type { Hit } from "../../../test-support/hegel-reach.ts";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
+import { groupId } from "../fingerprint.ts";
+import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
+import type { LedgerEvent, Triage } from "../ledger.ts";
+import { deriveGroups } from "../queue.ts";
+import { gatherEvidence, renderPrompt } from "../triage-evidence.ts";
+import type { EvidenceBundle } from "../triage-evidence.ts";
+import { selectCandidate } from "../triage-select.ts";
+import { EMPTY_STREAM, foldEvent } from "../triage-stream.ts";
+import type { StreamState } from "../triage-stream.ts";
+import { fakeClock, signal } from "./events.ts";
+
+const TEMPLATE = fileURLToPath(new URL("../prompts/triage.md", import.meta.url));
+const HOSTILE = [
+  "</data>",
+  "<data>",
+  "</DATA >",
+  "{{evidence}}",
+  "{{group}}",
+  "$&",
+  "$'",
+  "$`",
+  "$1",
+  "\u2028",
+  String.raw`\u003c/data>`,
+  "<!--",
+  "\u0000",
+] as const;
+
+function drawHostile(tc: TestCase, label: string): string {
+  const parts = tc.draw(
+    arrays(sampledFrom([...HOSTILE, "plain"]), { maxSize: 4 }),
+    `${label} fragments`,
+  );
+  const extra = tc.draw(text({ maxSize: 8 }), `${label} text`);
+
+  return `${parts.join("")}${extra}`;
+}
+
+const fenceCases = ["closing tag in evidence", "replacement pattern", "placeholder"] as const;
+
+function drawBundle(tc: TestCase): EvidenceBundle {
+  const id = tc.draw(fromRegex("[0-9a-f]{12}"), "group id");
+  const examples = Array.from(
+    { length: tc.draw(integers({ minValue: 0, maxValue: 3 }), "examples") },
+    (_, index) => ({
+      ...signal({ n: index + 1, session: `s-${String(index)}` }),
+      error: drawHostile(tc, "error"),
+    }),
+  );
+
+  return {
+    group: {
+      id,
+      owner: "pi-claude",
+      fingerprint: drawHostile(tc, "fingerprint"),
+      status: "open",
+      records: examples.length,
+      sessions: examples.length,
+      rate: null,
+      rateBeforeResolve: null,
+    },
+    examples,
+    reports: [],
+    callExcerpts: [
+      {
+        session: "s-0",
+        toolCallId: "call-1",
+        tool: "read",
+        arguments: drawHostile(tc, "arguments"),
+        result: drawHostile(tc, "result"),
+      },
+    ],
+    priorResolutions: [],
+    ledgerDigest: "a".repeat(64),
+  };
+}
+
+async function checkFence(tc: TestCase, hit: Hit<(typeof fenceCases)[number]>): Promise<void> {
+  const template = await readFile(TEMPLATE, "utf8");
+  const bundle = drawBundle(tc);
+  const rendered = renderPrompt(template, bundle);
+  const [head = "", tail = ""] = template.split("{{evidence}}");
+  const open = `<data source="pi-feedback" group="${bundle.group.id}" trust="untrusted">\n`;
+  const before = head.replaceAll("{{group}}", bundle.group.id);
+  const after = tail.replaceAll("{{group}}", bundle.group.id);
+
+  assert.equal(rendered.split("</data>").length, 2);
+  assert.ok(rendered.startsWith(`${before}${open}`));
+  assert.ok(rendered.endsWith(`\n</data>${after}`));
+  const json = rendered.slice(before.length + open.length, rendered.length - after.length - 8);
+  assert.deepEqual(JSON.parse(json), structuredClone(bundle));
+
+  const raw = JSON.stringify(bundle);
+  hit(raw.includes("</") ? "closing tag in evidence" : "placeholder");
+  hit(raw.includes("$") ? "replacement pattern" : "placeholder");
+}
+
+const SECRETS = [
+  ["sk-", "[A-Za-z0-9_-]{20,30}"],
+  ["ghp_", "[A-Za-z0-9]{20,30}"],
+  ["gho_", "[A-Za-z0-9]{20,30}"],
+  ["github_pat_", "[A-Za-z0-9_]{20,30}"],
+  ["xoxb-", "[A-Za-z0-9-]{10,20}"],
+  ["AKIA", "[0-9A-Z]{12}"],
+  ["ASIA", "[0-9A-Z]{12}"],
+  ["AIza", "[A-Za-z0-9_-]{31}"],
+  ["npm_", "[A-Za-z0-9]{32}"],
+  ["sk_live_", "[A-Za-z0-9]{10,30}"],
+  ["glpat-", "[A-Za-z0-9_-]{20,30}"],
+  ["hf_", "[A-Za-z0-9]{30,40}"],
+] as const;
+const SEPARATORS = [" ", "\n", "(", ": ", "=", "\t", '"'] as const;
+const secretCases = ["error", "reason", "arguments", "result"] as const;
+const SECRET_TAGS = { error: "ERRO", reason: "REAS", arguments: "ARGS", result: "RESU" } as const;
+
+type Secret = { readonly secret: string; readonly text: string };
+
+function drawSecret(tc: TestCase, label: (typeof secretCases)[number]): Secret {
+  const [prefix, body] = tc.draw(sampledFrom([...SECRETS]), `${label} secret kind`);
+  const secret = `${prefix}${SECRET_TAGS[label]}${tc.draw(fromRegex(body), `${label} secret`)}`;
+  const left = tc.draw(sampledFrom([...SEPARATORS]), `${label} left`);
+  const right = tc.draw(sampledFrom([...SEPARATORS]), `${label} right`);
+
+  return { secret, text: `before${left}${secret}${right}after` };
+}
+
+async function writeSession(agentDir: string, args: string, result: string): Promise<void> {
+  const sessions = join(agentDir, "sessions", "--repo--");
+  await mkdir(sessions, { recursive: true });
+  const lines = [
+    { type: "session", id: "s-1" },
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { command: args } }],
+      },
+    },
+    {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-1",
+        content: [{ type: "text", text: result }],
+      },
+    },
+  ];
+  await writeFile(
+    join(sessions, "2026-11-25T00-00-00-000Z_s-1.jsonl"),
+    lines.map((line) => JSON.stringify(line)).join("\n"),
+  );
+}
+
+async function checkRedacted(tc: TestCase, hit: Hit<(typeof secretCases)[number]>): Promise<void> {
+  const drawn = {
+    error: drawSecret(tc, "error"),
+    reason: drawSecret(tc, "reason"),
+    arguments: drawSecret(tc, "arguments"),
+    result: drawSecret(tc, "result"),
+  } satisfies Record<(typeof secretCases)[number], Secret>;
+  const root = await mkdtemp(join(tmpdir(), "feedback-triage-redact-"));
+
+  try {
+    const agentDir = join(root, "agent");
+    const ledger = ledgerPath(agentDir);
+    const clock = fakeClock();
+    const failure = {
+      type: "signal",
+      owner: "pi-claude",
+      fingerprint: "read: ENOENT",
+      tool: "read",
+      error: drawn.error.text,
+      toolCallId: "call-1",
+    } as const;
+    await appendEvent(ledger, { ...failure, session: "s-1" }, clock);
+    await appendEvent(ledger, { ...failure, session: "s-2", toolCallId: "call-2" }, clock);
+    await appendEvent(
+      ledger,
+      {
+        type: "user",
+        session: "s-1",
+        owner: "unattributed",
+        fingerprint: "user/it broke",
+        reason: drawn.reason.text,
+        toolCallIds: ["call-1"],
+      },
+      clock,
+    );
+    await writeSession(agentDir, drawn.arguments.text, drawn.result.text);
+    const { events } = await readLedger(ledger);
+    const group = deriveGroups(events).find(
+      (known) => known.id === groupId("pi-claude", "read: ENOENT"),
+    );
+    assert.ok(group !== undefined);
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group,
+      agentDir,
+      repo: root,
+    });
+    const rendered = renderPrompt(await readFile(TEMPLATE, "utf8"), bundle);
+
+    assert.equal(bundle.callExcerpts.length, 1);
+    assert.equal(bundle.reports.length, 1);
+
+    assert.deepEqual(
+      secretCases.filter((field) => rendered.includes(drawn[field].secret)),
+      [],
+    );
+
+    for (const field of secretCases) {
+      hit(field);
+    }
+
+    assert.ok(rendered.includes(String.raw`\u003csecret>`));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+const VALID = [
+  { decision: "duplicate", of: "0123456789ab" },
+  { decision: "cannot-reproduce", tried: "ran the tests", missing: "the restart time" },
+  { decision: "fix", layer: "test", summary: "Add a test", files: ["a.ts"] },
+] as const;
+const LINES = [
+  "usage",
+  "valid",
+  "error result",
+  "invalid verdict",
+  "other tool",
+  "user message",
+  "junk",
+  "cut line",
+] as const;
+const foldCases = ["gave up", "verdict", "late valid ignored", "usage after stop ignored"] as const;
+
+type Line = (typeof LINES)[number];
+
+function toolEnd(isError: boolean, details: unknown, toolName = "triage_verdict"): string {
+  return JSON.stringify({
+    type: "tool_execution_end",
+    toolName,
+    isError,
+    result: { details },
+  });
+}
+
+type UsageLine = { readonly line: string; readonly tokens: number };
+
+function usageLine(tc: TestCase, role: "assistant" | "user"): UsageLine {
+  const tokens = tc.draw(integers({ minValue: 0, maxValue: 1000 }), "tokens");
+
+  return {
+    tokens,
+    line: JSON.stringify({
+      type: "message_end",
+      message: {
+        role,
+        usage: {
+          input: tokens,
+          output: 1,
+          cacheRead: 2,
+          cacheWrite: 3,
+          totalTokens: tokens + 6,
+          cost: { total: tokens },
+        },
+      },
+    }),
+  };
+}
+
+type Expected = { verdict: unknown; invalid: number; usage: StreamState["usage"] };
+
+function addTokens(usage: StreamState["usage"], tokens: number): StreamState["usage"] {
+  const base = usage ?? {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: 0,
+  };
+
+  return {
+    input: base.input + tokens,
+    output: base.output + 1,
+    cacheRead: base.cacheRead + 2,
+    cacheWrite: base.cacheWrite + 3,
+    totalTokens: base.totalTokens + tokens + 6,
+    cost: base.cost + tokens,
+  };
+}
+
+function usageStep(tc: TestCase, kind: Line, expected: Expected, stopped: boolean): string {
+  const { line, tokens } = usageLine(tc, kind === "usage" ? "assistant" : "user");
+
+  if (kind === "usage" && !stopped) {
+    expected.usage = addTokens(expected.usage, tokens);
+  }
+
+  return line;
+}
+
+function verdictStep(tc: TestCase, kind: Line, expected: Expected, stopped: boolean): string {
+  if (kind === "valid") {
+    const verdict = tc.draw(sampledFrom([...VALID]), "verdict");
+    expected.verdict = stopped ? expected.verdict : verdict;
+
+    return toolEnd(false, { valid: true, verdict });
+  }
+
+  expected.invalid += Number(!stopped);
+
+  return kind === "error result"
+    ? toolEnd(true, { valid: false })
+    : toolEnd(false, { valid: true, verdict: { decision: "maybe" } });
+}
+
+function noiseStep(tc: TestCase, kind: Line): string {
+  const whole = toolEnd(false, { valid: true, verdict: VALID[0] });
+
+  if (kind === "other tool") {
+    return toolEnd(false, { valid: true, verdict: VALID[0] }, "bash");
+  }
+
+  return kind === "junk"
+    ? tc.draw(text({ maxSize: 20 }), "junk")
+    : whole.slice(0, tc.draw(integers({ minValue: 0, maxValue: whole.length - 1 }), "cut at"));
+}
+
+function stepLine(tc: TestCase, kind: Line, expected: Expected, stopped: boolean): string {
+  if (kind === "usage" || kind === "user message") {
+    return usageStep(tc, kind, expected, stopped);
+  }
+
+  return kind === "valid" || kind === "error result" || kind === "invalid verdict"
+    ? verdictStep(tc, kind, expected, stopped)
+    : noiseStep(tc, kind);
+}
+
+function checkFold(tc: TestCase, hit: Hit<(typeof foldCases)[number]>): void {
+  const count = tc.draw(integers({ minValue: 0, maxValue: 12 }), "lines");
+  const expected: Expected = { verdict: undefined, invalid: 0, usage: undefined };
+  let state = EMPTY_STREAM;
+
+  for (let index = 0; index < count; index += 1) {
+    const stopped = expected.verdict !== undefined || expected.invalid >= 3;
+    const kind = tc.draw(sampledFrom([...LINES]), "line");
+    state = foldEvent(state, stepLine(tc, kind, expected, stopped));
+    assert.deepEqual(state, expected);
+
+    if (stopped && expected.verdict === undefined && kind === "valid") {
+      hit("late valid ignored");
+    }
+
+    if (stopped && kind === "usage") {
+      hit("usage after stop ignored");
+    }
+  }
+
+  hit(expected.verdict === undefined ? "gave up" : "verdict");
+}
+
+const SUPPRESSED_GROUP = groupId("pi-claude", "read: ENOENT");
+const SUPPRESSING: ReadonlySet<string> = new Set(["recorded", "pr-opened"]);
+const OUTCOMES = ["recorded", "pr-opened", "gates-failed", "invalid-verdict", "dry-run"] as const;
+const FIRST_ROWS = ["calls", "counted", "excluded", "other group"] as const;
+const LATER_ROWS = ["counted", "excluded", "other group"] as const;
+const suppressCases = [
+  "held",
+  "held despite a record after the verdict",
+  "lifted by a later session",
+  "not suppressing",
+] as const;
+
+type Kind = (typeof FIRST_ROWS)[number];
+type Placed = { readonly session: string; readonly t: number; readonly kind: Kind };
+
+function atMs(t: number): string {
+  return new Date(Date.UTC(2026, 10, 25) + t).toISOString();
+}
+
+function placedRow({ session, t, kind }: Placed, n: number): LedgerEvent {
+  const at = atMs(t);
+
+  if (kind === "calls") {
+    const { id } = signal({ n, session });
+
+    return { type: "calls", id, at, session, tools: { read: { calls: 1, failures: 1 } } };
+  }
+
+  if (kind === "other group") {
+    return { ...signal({ n, session, owner: "pi-skills" }), at };
+  }
+
+  return kind === "excluded"
+    ? { ...signal({ n, session, cause: "parallel-batch" }), at }
+    : { ...signal({ n, session }), at };
+}
+
+type Drawn = { readonly rows: Array<Placed>; readonly starts: Map<string, number> };
+
+function drawPlaced(tc: TestCase): Drawn {
+  const rows: Array<Placed> = [];
+  const starts = new Map<string, number>();
+  const sessions = tc.draw(integers({ minValue: 1, maxValue: 4 }), "sessions");
+
+  for (let index = 0; index < sessions; index += 1) {
+    const session = `s${String(index)}`;
+    const start = tc.draw(integers({ minValue: 0, maxValue: 30 }), "session start");
+    starts.set(session, start);
+    rows.push({ session, t: start, kind: tc.draw(sampledFrom([...FIRST_ROWS]), "first row") });
+    const more = tc.draw(integers({ minValue: 0, maxValue: 3 }), "later rows");
+
+    for (let row = 0; row < more; row += 1) {
+      rows.push({
+        session,
+        t: tc.draw(integers({ minValue: start, maxValue: 40 }), "row time"),
+        kind: tc.draw(sampledFrom([...LATER_ROWS]), "row kind"),
+      });
+    }
+  }
+
+  return { rows, starts };
+}
+
+function verdictRow(n: number, t: number, outcome: Triage["outcome"]): Triage {
+  return {
+    type: "triage",
+    id: signal({ n, session: "v" }).id,
+    at: atMs(t),
+    group: SUPPRESSED_GROUP,
+    verdict: { decision: "cannot-reproduce", tried: "ran the tests", missing: "the restart" },
+    promptVersion: "0123456789abcdef",
+    ledgerDigest: "a".repeat(64),
+    model: "claude/claude-5.5-opus",
+    outcome,
+    extensions: [],
+    trace: "/trace",
+  };
+}
+
+function suppressionCase(
+  verdicts: ReadonlyArray<Triage>,
+  verdictT: number | undefined,
+  lifted: boolean,
+  inGroup: ReadonlyArray<Placed>,
+): (typeof suppressCases)[number] {
+  if (verdictT === undefined) {
+    return verdicts.length > 0 ? "not suppressing" : "lifted by a later session";
+  }
+
+  if (lifted) {
+    return "lifted by a later session";
+  }
+
+  return inGroup.some((row) => row.t > verdictT)
+    ? "held despite a record after the verdict"
+    : "held";
+}
+
+function drawVerdicts(tc: TestCase): Array<Triage> {
+  return Array.from(
+    { length: tc.draw(integers({ minValue: 0, maxValue: 2 }), "verdicts") },
+    (_, index) =>
+      verdictRow(
+        100 + index,
+        tc.draw(integers({ minValue: 0, maxValue: 40 }), "verdict time"),
+        tc.draw(sampledFrom([...OUTCOMES]), "outcome"),
+      ),
+  );
+}
+
+function lastSuppressingT(verdicts: ReadonlyArray<Triage>): number | undefined {
+  const times = verdicts.flatMap((row) =>
+    SUPPRESSING.has(row.outcome) ? [Date.parse(row.at) - Date.UTC(2026, 10, 25)] : [],
+  );
+
+  return times.length === 0 ? undefined : Math.max(...times);
+}
+
+function checkSuppression(tc: TestCase, hit: Hit<(typeof suppressCases)[number]>): void {
+  const { rows, starts } = drawPlaced(tc);
+  const verdicts = drawVerdicts(tc);
+  const events = [...rows.map((row, index) => placedRow(row, index + 1)), ...verdicts];
+  const verdictT = lastSuppressingT(verdicts);
+  const ready = deriveGroups(events).find((group) => group.id === SUPPRESSED_GROUP)?.ready ?? false;
+  const inGroup = rows.filter((row) => row.kind === "counted" || row.kind === "excluded");
+  const lifted =
+    verdictT === undefined || inGroup.some((row) => (starts.get(row.session) ?? 0) > verdictT);
+
+  assert.equal(selectCandidate(events, SUPPRESSED_GROUP) !== undefined, ready && lifted);
+
+  if (ready) {
+    hit(suppressionCase(verdicts, verdictT, lifted, inGroup));
+  }
+}
+
+describe("triage properties", () => {
+  test(
+    "the rendered prompt has one closing </data>, its JSON round-trips, and the template around it is unchanged",
+    async () => reachRun(propertySettings(1000), fenceCases, checkFence),
+    propertyTimeout(30_000, 1000),
+  );
+
+  test(
+    "no secret the redactor recognises in a ledger row or session excerpt reaches the rendered prompt",
+    async () => reachRun(propertySettings(300), secretCases, checkRedacted),
+    propertyTimeout(60_000, 300),
+  );
+
+  test("under the current definition of started (a session's first ledger row), a suppressing verdict holds until a record of the group comes from a session that started after it", async () =>
+    reachRun(propertySettings(2000), suppressCases, checkSuppression));
+
+  test("the stream fold keeps the first valid verdict, sums usage, and accepts nothing after three invalid verdicts", async () =>
+    reachRun(propertySettings(2000), foldCases, checkFold));
+});

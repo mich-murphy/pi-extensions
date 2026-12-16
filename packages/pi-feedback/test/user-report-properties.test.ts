@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import type { TestCase } from "@hegeldev/hegel";
-import { booleans, sampledFrom, text } from "@hegeldev/hegel/generators";
+import { booleans, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
 import { FEEDBACK_TOOL } from "../feedback.ts";
 import { cleanLedgerText, readLedger } from "../ledger.ts";
+import type { fakePi } from "./fake-pi.ts";
 import { withFeedback } from "./property-fixture.ts";
 
 const cases = ["recording on", "recording off", "redacted"] as const;
@@ -44,10 +45,159 @@ async function check(tc: TestCase, hit: Hit<(typeof cases)[number]>): Promise<vo
   });
 }
 
+const RUN_STEPS = ["fail", "fail in flight", "succeed", "run start", "run end", "report"] as const;
+const linkCases = [
+  "in flight at the report",
+  "after agent_end",
+  "dropped at the next run",
+  "linked",
+] as const;
+
+type Failure = { readonly id: string; readonly run: number; settled: boolean };
+
+type RunState = {
+  run: number;
+  ended: boolean;
+  next: number;
+  readonly failures: Array<Failure>;
+  readonly inFlight: Array<Promise<void>>;
+  reports: number;
+};
+
+async function drain(state: RunState): Promise<void> {
+  await Promise.all(state.inFlight.splice(0));
+}
+
+async function reportLinks(
+  pi: ReturnType<typeof fakePi>,
+  ledger: string,
+  state: RunState,
+  hit: Hit<(typeof linkCases)[number]>,
+): Promise<void> {
+  const current = state.failures.filter((failure) => failure.run === state.run);
+  const settled = current.filter((failure) => failure.settled).map((failure) => failure.id);
+  const pendingAtReport = current.some((failure) => !failure.settled);
+  await pi.command(`report ${String(state.reports)}`);
+  state.reports += 1;
+  const { events } = await readLedger(ledger);
+  const linked = events.findLast((event) => event.type === "user")?.toolCallIds ?? [];
+  const allowed = new Set(current.map((failure) => failure.id));
+
+  assert.ok(
+    settled.every((id) => linked.includes(id)),
+    JSON.stringify({ settled, linked }),
+  );
+  assert.ok(
+    linked.every((id) => allowed.has(id)),
+    JSON.stringify({ current, linked }),
+  );
+  assert.equal(new Set(linked).size, linked.length);
+
+  if (pendingAtReport) {
+    hit("in flight at the report");
+  }
+
+  if (state.ended && linked.length > 0) {
+    hit("after agent_end");
+  }
+
+  if (state.failures.some((failure) => failure.run < state.run)) {
+    hit("dropped at the next run");
+  }
+
+  if (linked.length > 0) {
+    hit("linked");
+  }
+}
+
+async function runStep(
+  tc: TestCase,
+  pi: ReturnType<typeof fakePi>,
+  ledger: string,
+  state: RunState,
+  hit: Hit<(typeof linkCases)[number]>,
+): Promise<void> {
+  const step = tc.draw(sampledFrom([...RUN_STEPS]), "step");
+
+  if (step === "report") {
+    await reportLinks(pi, ledger, state, hit);
+  } else if (step === "run start" || step === "run end") {
+    await drain(state);
+
+    if (step === "run start") {
+      pi.runStart();
+      state.run += 1;
+      state.ended = false;
+    } else {
+      await pi.runEnd();
+      state.ended = true;
+    }
+  } else {
+    const id = `call-${String(state.next)}`;
+    state.next += 1;
+    const tool = tc.draw(sampledFrom(["read", "bash"]), "tool");
+    const ended = pi.end(tool, step !== "succeed", "ENOENT: no such file", id);
+
+    if (step === "succeed") {
+      await ended;
+
+      return;
+    }
+
+    const failure: Failure = { id, run: state.run, settled: false };
+    state.failures.push(failure);
+    const settling = (async () => {
+      await ended;
+      failure.settled = true;
+    })();
+
+    if (step === "fail") {
+      await settling;
+    } else {
+      state.inFlight.push(settling);
+    }
+  }
+}
+
+async function checkLinks(tc: TestCase, hit: Hit<(typeof linkCases)[number]>): Promise<void> {
+  await withFeedback(async ({ pi, ledger }) => {
+    const state: RunState = {
+      run: 0,
+      ended: false,
+      next: 1,
+      failures: [],
+      inFlight: [],
+      reports: 0,
+    };
+    pi.runStart();
+    const steps = tc.draw(integers({ minValue: 1, maxValue: 12 }), "steps");
+
+    for (let index = 0; index < steps; index += 1) {
+      await runStep(tc, pi, ledger, state, hit);
+    }
+
+    await reportLinks(pi, ledger, state, hit);
+    await drain(state);
+    const { events } = await readLedger(ledger);
+    assert.deepEqual(
+      events
+        .flatMap((event) => (event.type === "signal" ? [event.toolCallId ?? ""] : []))
+        .toSorted(),
+      state.failures.map((failure) => failure.id).toSorted(),
+    );
+  });
+}
+
 describe("/feedback <reason>", () => {
   test(
     "any reason other than on or off writes exactly one user row, linked to the run's failures, and never changes the setting",
     async () => reachRun(propertySettings(), cases, check),
     propertyTimeout(5000),
+  );
+
+  test(
+    "links every failure of the current run whose signal was written before the report, and none from an earlier run, even with appends in flight",
+    async () => reachRun(propertySettings(500), linkCases, checkLinks),
+    propertyTimeout(60_000, 500),
   );
 });

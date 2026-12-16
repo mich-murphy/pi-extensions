@@ -359,6 +359,14 @@ export function fakePi(
     registerExtensionTool: (name: string, path: string) => {
       registered.push({ name, sourceInfo: { path, source: "local" } });
     },
+    forget: (name: string) => {
+      registered.splice(0, registered.length, ...registered.filter((known) => known.name !== name));
+      pendingNamespaces.splice(
+        0,
+        pendingNamespaces.length,
+        ...pendingNamespaces.filter((namespace) => namespace !== name),
+      );
+    },
     registerLate: (name: string) => {
       register(name, "direct", false);
     },
