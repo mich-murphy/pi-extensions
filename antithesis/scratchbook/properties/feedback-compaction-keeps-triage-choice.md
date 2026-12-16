@@ -14,7 +14,7 @@
 
 **Next local test:** Hegel. The failure is deterministic once the rows exist.
 
-**Why P1:** Compaction runs automatically once a day at session start. A lifted suppression makes the footer show `●` and makes `/feedback triage` run the model again on a group already judged `cannot-reproduce`, `not-ours`, `duplicate` or `upstream`. If the lifted verdict was `pr-opened`, it can open a second pull request.
+**Why P2 (P1 until 2026-12-17):** The harm needs a group that owner-run triage has already judged, so it was lowered with the other triage-only properties; the user said "yes follow your recommendations". Compaction runs automatically once a day at session start. A lifted suppression makes the footer show `●` and makes `/feedback triage` run the model again on a group already judged `cannot-reproduce`, `not-ours`, `duplicate` or `upstream`. If the lifted verdict was `pr-opened`, it can open a second pull request.
 
 ## Local check (2026-12-16)
 

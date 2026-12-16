@@ -277,7 +277,7 @@ Candidates from the delegating agent that were merged or refined:
 
 | Field | Check |
 | --- | --- |
-| Priority / type | P1 · Safety. Automatic daily compaction can re-run a model on a judged group or open a second PR. |
+| Priority / type | P2 · Safety. Automatic daily compaction can re-run a model on a judged group or open a second PR, but only once owner-run triage has judged it. Lowered from P1 on 2026-12-17 ([coverage balance](evaluation/coverage-balance.md#pi-feedback-pass-2026-12-16)). |
 | Property | Compaction never changes which group triage would pick, or whether a group is suppressed. |
 | Invariant | **Always**: compare `selectCandidate` for the whole ledger and for each group before and after a forced compaction. Always, because any change is wrong. |
 | Antithesis angle | Deterministic once a session's only pre-verdict rows are old excluded signals. Runs with the compaction cluster. |
@@ -341,7 +341,7 @@ Candidates from the delegating agent that were merged or refined:
 
 | Field | Check |
 | --- | --- |
-| Priority / type | P1 · Safety. An extra resolve hides a regression and erases the before-fix rate. |
+| Priority / type | P2 · Safety. An extra resolve hides a regression and erases the before-fix rate; only `triage sync`, which the owner runs, writes it. Lowered from P1 on 2026-12-17 ([coverage balance](evaluation/coverage-balance.md#pi-feedback-pass-2026-12-16)). |
 | Property | Each merged triage PR yields exactly one `resolve`, naming its merge commit, and an unmerged one yields none. |
 | Invariant | **Always**: count `resolve` rows per `pr-opened` row against fake `gh` answers. Always, because a second or premature resolve is wrong whenever it appears. |
 | Antithesis angle | Concurrent syncs with `gh` latency; clock stepped back after the triage row. |
@@ -356,7 +356,7 @@ Candidates from the delegating agent that were merged or refined:
 
 | Field | Check |
 | --- | --- |
-| Priority / type | P1 · Safety. Leaked worktrees and branches accumulate in the user's repository. |
+| Priority / type | P2 · Safety. Leaked worktrees and branches accumulate in the user's repository; only owner-run triage creates them, and the next run sweeps them. Lowered from P1 on 2026-12-17 ([coverage balance](evaluation/coverage-balance.md#pi-feedback-pass-2026-12-16)). |
 | Property | A triage run that returns, throws, times out or gets SIGTERM leaves no worktree, local `feedback-triage/*` branch or temp dir. |
 | Invariant | **Always** after the run and its children exit. **Sometimes** (`feedback-triage-stopped-mid-run`) shows a stop fell between opening the workspace and writing the row. |
 | Antithesis angle | Stop at an SDK-drawn time; `git` shim faults before the `try`. |
