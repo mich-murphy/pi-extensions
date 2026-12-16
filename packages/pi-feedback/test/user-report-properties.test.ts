@@ -45,18 +45,34 @@ async function check(tc: TestCase, hit: Hit<(typeof cases)[number]>): Promise<vo
   });
 }
 
-const RUN_STEPS = ["fail", "fail in flight", "succeed", "run start", "run end", "report"] as const;
+const RUN_STEPS = [
+  "fail",
+  "fail in flight",
+  "succeed",
+  "run start",
+  "run end",
+  "report",
+  "switch session",
+] as const;
 const linkCases = [
   "in flight at the report",
   "after agent_end",
   "dropped at the next run",
   "linked",
+  "report after a session switch",
 ] as const;
 
-type Failure = { readonly id: string; readonly run: number; settled: boolean };
+type Failure = {
+  readonly id: string;
+  readonly run: number;
+  readonly session: string;
+  settled: boolean;
+};
 
 type RunState = {
   run: number;
+  session: string;
+  sessions: number;
   ended: boolean;
   next: number;
   readonly failures: Array<Failure>;
@@ -74,14 +90,24 @@ async function reportLinks(
   state: RunState,
   hit: Hit<(typeof linkCases)[number]>,
 ): Promise<void> {
-  const current = state.failures.filter((failure) => failure.run === state.run);
+  const current = state.failures.filter(
+    (failure) => failure.run === state.run && failure.session === state.session,
+  );
   const settled = current.filter((failure) => failure.settled).map((failure) => failure.id);
   const pendingAtReport = current.some((failure) => !failure.settled);
   await pi.command(`report ${String(state.reports)}`);
   state.reports += 1;
   const { events } = await readLedger(ledger);
-  const linked = events.findLast((event) => event.type === "user")?.toolCallIds ?? [];
+  const users = events.filter((event) => event.type === "user");
+  assert.equal(users.length, state.reports);
+  const linked = users.at(-1)?.toolCallIds ?? [];
   const allowed = new Set(current.map((failure) => failure.id));
+  const elsewhere = state.failures.filter((failure) => failure.session !== state.session);
+
+  assert.deepEqual(
+    elsewhere.filter((failure) => linked.includes(failure.id)).map((failure) => failure.id),
+    [],
+  );
 
   assert.ok(
     settled.every((id) => linked.includes(id)),
@@ -108,6 +134,18 @@ async function reportLinks(
   if (linked.length > 0) {
     hit("linked");
   }
+
+  if (elsewhere.some((failure) => failure.run === state.run)) {
+    hit("report after a session switch");
+  }
+}
+
+async function switchSession(pi: ReturnType<typeof fakePi>, state: RunState): Promise<void> {
+  await drain(state);
+  state.sessions += 1;
+  state.session = `session-${String(state.sessions)}`;
+  pi.useSession(state.session);
+  pi.start("new");
 }
 
 async function runStep(
@@ -121,6 +159,8 @@ async function runStep(
 
   if (step === "report") {
     await reportLinks(pi, ledger, state, hit);
+  } else if (step === "switch session") {
+    await switchSession(pi, state);
   } else if (step === "run start" || step === "run end") {
     await drain(state);
 
@@ -144,7 +184,7 @@ async function runStep(
       return;
     }
 
-    const failure: Failure = { id, run: state.run, settled: false };
+    const failure: Failure = { id, run: state.run, session: state.session, settled: false };
     state.failures.push(failure);
     const settling = (async () => {
       await ended;
@@ -163,6 +203,8 @@ async function checkLinks(tc: TestCase, hit: Hit<(typeof linkCases)[number]>): P
   await withFeedback(async ({ pi, ledger }) => {
     const state: RunState = {
       run: 0,
+      session: pi.sessionManager.getSessionId(),
+      sessions: 0,
       ended: false,
       next: 1,
       failures: [],
@@ -196,7 +238,7 @@ describe("/feedback <reason>", () => {
   );
 
   test(
-    "links every failure of the current run whose signal was written before the report, and none from an earlier run, even with appends in flight",
+    "links every failure of the current run whose signal was written before the report, and none from an earlier run or another session, even with appends in flight",
     async () => reachRun(propertySettings(500), linkCases, checkLinks),
     propertyTimeout(60_000, 500),
   );
