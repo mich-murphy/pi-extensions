@@ -107,6 +107,23 @@ describe("ledger compaction", () => {
     ).resolves.toMatchObject({ kept: 2, removed: 0 });
   });
 
+  test("drops an excluded signal only once it is more than 30 days old", async () => {
+    const first = signal({ n: 1, session: "a" });
+    const old = signal({ n: 2, session: "a", ...OUTSIDE });
+    const newest = signal({ n: 3, session: "b", ...OUTSIDE });
+    const thirtyDays = Date.parse(old.at) + 30 * 86_400_000;
+    await write([first, old, newest]);
+
+    await expect(compactLedger(file, new Date(thirtyDays), true)).resolves.toMatchObject({
+      kept: 3,
+      removed: 0,
+    });
+    await expect(compactLedger(file, new Date(thirtyDays + 1), true)).resolves.toMatchObject({
+      kept: 2,
+      removed: 1,
+    });
+  });
+
   test("shortens old error text without changing what the queue shows", async () => {
     const long = `ENOENT ${"x".repeat(1900)}\n\nCommand exited with code 1`;
     const rows = [
@@ -155,18 +172,18 @@ describe("ledger compaction", () => {
     const linking = { ...report({ n: 3, session: "a" }), toolCallIds: ["call-1"] };
     const calls = {
       type: "calls",
-      id: "00000000-0000-4000-8000-000000000004",
-      at: "2026-11-25T00:00:00.004Z",
+      id: "00000000-0000-4000-8000-000000000000",
+      at: "2026-11-25T00:00:00.000Z",
       session: "a",
       piVersion: "test",
       tools: { webfetch: { calls: 3, failures: 1 } },
     } as const;
-    await write([linked, newest, linking, calls]);
-    const before = deriveGroups([linked, newest, linking, calls]);
+    await write([calls, linked, newest, linking]);
+    const before = deriveGroups([calls, linked, newest, linking]);
 
     await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 4, removed: 0 });
     const { events } = await readLedger(file);
-    expect(events).toStrictEqual([linked, newest, linking, calls]);
+    expect(events).toStrictEqual([calls, linked, newest, linking]);
     expect(deriveGroups(events)).toStrictEqual(before);
   });
 
