@@ -125,6 +125,7 @@ const linkCases = [
   "user report linked",
   "model report linked",
   "after resolve",
+  "group resolved after the link",
 ] as const;
 
 function drawLinkIds(
@@ -240,6 +241,42 @@ function counts(events: ReadonlyArray<LedgerEvent>) {
     .toSorted((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
 }
 
+function resolvedAfter(
+  group: string,
+  event: Report | UserReport,
+  events: ReadonlyArray<LedgerEvent>,
+): boolean {
+  return events.some(
+    (other) =>
+      other.type === "resolve" &&
+      other.group === group &&
+      (other.at > event.at || (other.at === event.at && other.id > event.id)),
+  );
+}
+
+function checkMembership(
+  event: Report | UserReport,
+  events: ReadonlyArray<LedgerEvent>,
+  hit: (label: (typeof linkCases)[number]) => void,
+): void {
+  const groups = new Map(deriveGroups(events).map((group) => [group.id, group]));
+
+  for (const id of linkedGroupsOf(event, events)) {
+    const group = groups.get(id);
+    assert.ok(group !== undefined, id);
+    const own = event.type === "user" ? group.userReports : group.linkedReports;
+    const other = event.type === "user" ? group.linkedReports : group.userReports;
+    const cleared = resolvedAfter(id, event, events);
+
+    assert.equal(own.includes(event.id), !cleared, `${event.id} in ${id}`);
+    assert.ok(!other.includes(event.id), `${event.id} in the other list of ${id}`);
+
+    if (cleared) {
+      hit("group resolved after the link");
+    }
+  }
+}
+
 function checkNotRecord(tc: TestCase, hit: (label: (typeof linkCases)[number]) => void): void {
   const events = drawLinkEvents(tc);
   const linked = events.filter(
@@ -251,6 +288,7 @@ function checkNotRecord(tc: TestCase, hit: (label: (typeof linkCases)[number]) =
   assert.deepEqual(counts(events), counts(events.filter((event) => !unlinked.has(event.id))));
 
   for (const event of linked) {
+    checkMembership(event, events, hit);
     hit(event.type === "user" ? "user report linked" : "model report linked");
 
     if (linkedGroupsOf(event, events).size > 1) {
@@ -267,7 +305,7 @@ describe("linked report properties", () => {
   test("linking moves reports into their failure's group without changing signal occurrences", async () =>
     reachRun(propertySettings(), scenarios.slice(0, 2), checkLinking));
 
-  test("linked model and user reports never add to any group's records, sessions or status, including a report that links two groups", async () =>
+  test("linked model and user reports never add to any group's records, sessions or status, and are listed in every group they link to until it is resolved, including a report that links two groups", async () =>
     reachRun(propertySettings(1000), linkCases, checkNotRecord));
 
   test("rates are null without call counts and otherwise between 0 and 1", async () =>
