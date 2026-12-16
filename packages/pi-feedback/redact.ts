@@ -1,18 +1,24 @@
 export const REDACTED = "<secret>";
 
+const TOKEN_START = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrt])`;
+
+function token(body: string): RegExp {
+  return new RegExp(`${TOKEN_START}${body}`, "gu");
+}
+
 const TOKENS: ReadonlyArray<RegExp> = [
-  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}/gu,
-  /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/gu,
-  /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/gu,
-  /(?<![A-Za-z0-9])xox[abeprs]-[A-Za-z0-9-]{10,}/gu,
-  /(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/gu,
-  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu,
+  token(String.raw`sk-[A-Za-z0-9_-]{20,}`),
+  token(String.raw`gh[pousr]_[A-Za-z0-9]{20,}`),
+  token(String.raw`github_pat_[A-Za-z0-9_]{20,}`),
+  token(String.raw`xox[abeprs]-[A-Za-z0-9-]{10,}`),
+  token(String.raw`(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])`),
+  token(String.raw`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu,
-  /(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{35}/gu,
-  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}/gu,
-  /(?<![A-Za-z0-9])[rs]k_(?:test|live|prod)_[A-Za-z0-9]{10,99}/gu,
-  /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/gu,
-  /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{34,}/gu,
+  token(String.raw`AIza[A-Za-z0-9_-]{35}`),
+  token(String.raw`npm_[A-Za-z0-9]{36}`),
+  token(String.raw`[rs]k_(?:test|live|prod)_[A-Za-z0-9]{10,99}`),
+  token(String.raw`glpat-[A-Za-z0-9_-]{20,}`),
+  token(String.raw`hf_[A-Za-z0-9]{34,}`),
   /(?:https?:\/\/)?hooks\.slack\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9+/_-]{10,}/gu,
 ];
 

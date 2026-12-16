@@ -26,6 +26,26 @@ describe("redact", () => {
     expect(redact(input)).toBe(expected);
   });
 
+  test.each([
+    [String.raw`a literal \n`, String.raw`\n`],
+    [String.raw`a literal \r`, String.raw`\r`],
+    [String.raw`a literal \t`, String.raw`\t`],
+  ])("removes a token after %s in raw text", (_name, escape) => {
+    expect(redact(`echo${escape}sk-${"a".repeat(24)} done`)).toBe(`echo${escape}${REDACTED} done`);
+    expect(redact(`${escape}ghp_${"b".repeat(36)}`)).toBe(`${escape}${REDACTED}`);
+    expect(redact(`x${escape}AKIAABCDEFGHIJKLMNOP`)).toBe(`x${escape}${REDACTED}`);
+  });
+
+  test.each([
+    String.raw`\nsk-short`,
+    String.raw`\thf_word`,
+    String.raw`\rnpm_install`,
+    String.raw`a\nb\tc`,
+    String.raw`C:\new\task-runner-config-file`,
+  ])("keeps %s, which is shorter than any token after an escape", (input) => {
+    expect(redact(input)).toBe(input);
+  });
+
   test("removes a private key block", () => {
     const key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\ndef\n-----END OPENSSH PRIVATE KEY-----";
     expect(redact(`before ${key} after`)).toBe(`before ${REDACTED} after`);
