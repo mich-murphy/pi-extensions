@@ -323,7 +323,7 @@ describe("extension lifecycle", () => {
 
     expect(opened).toBe(false);
     expect(testHarness.notifications).toStrictEqual([
-      "Could not load pi-skills state at /state.json: permission denied. Check the file and folder permissions.\nUntil the file is fixed, the prompt is unchanged and all skill and instruction reads are blocked.",
+      "Could not load pi-skills state at /state.json: permission denied. Check the file and folder permissions.\nUntil the file is fixed, saved choices may not apply and reads of managed files may be blocked.",
     ]);
   });
 
@@ -407,7 +407,7 @@ describe("extension lifecycle", () => {
     await testHarness.emit("before_agent_start", event);
     expect(testHarness.notifications).toHaveLength(2);
     expect(testHarness.notifications[1]).toContain(
-      "Until the file is fixed, the prompt is unchanged and all skill and instruction reads are blocked.",
+      "Until the file is fixed, saved choices may not apply and reads of managed files may be blocked.",
     );
   });
 

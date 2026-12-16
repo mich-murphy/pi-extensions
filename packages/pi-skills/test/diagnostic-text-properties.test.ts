@@ -80,14 +80,13 @@ function assertComposedDiagnostics(root: string, draw: ReturnType<typeof drawDia
     );
     assert.equal(refused?.block, true);
     const reason = refused?.reason ?? "";
-    const [name, consequence] = reason.split(", which the user disabled");
-    assertSafe(
-      name ?? "",
-      'This command reads skill "alpha", skill "beta',
-      characters,
-      512 + "This command reads ".length,
+    const [name, consequence] = reason.split(". This command did not run.");
+    const prefix = "/skills blocked access to ";
+    assertSafe(name ?? "", `${prefix}skill "alpha", skill "beta`, characters, 512 + prefix.length);
+    assert.match(
+      consequence ?? "",
+      /Continue without them, do not retry them with any path or tool/u,
     );
-    assert.match(consequence ?? "", /did not run.*Continue without them/u);
     assertStateDiagnostics(payload, characters);
   } finally {
     hooks.close();

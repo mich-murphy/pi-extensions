@@ -175,7 +175,7 @@ function parentSessionId(sessionManager: SessionIdentity): string | undefined {
 }
 
 const STATE_FAILURE_CONSEQUENCE = {
-  load: "Until the file is fixed, the prompt is unchanged and all skill and instruction reads are blocked.",
+  load: "Until the file is fixed, saved choices may not apply and reads of managed files may be blocked.",
   update: "The toggle was not saved.",
 } as const;
 
@@ -284,6 +284,7 @@ class PiSkills {
   }
 
   forgetSession(): void {
+    this.manualSkills.clear();
     if (this.sessionId !== undefined) {
       unregisterSession(this.sessionId, this.policy);
       this.sessionId = undefined;
@@ -403,18 +404,12 @@ class PiSkills {
     const names = diagnosticText(blocked.join(", "));
     const it = blocked.length === 1 ? "it" : "them";
 
-    if (this.stateUnavailable) {
-      const is = blocked.length === 1 ? "is" : "are";
-
-      return {
-        block: true,
-        reason: `pi-skills could not read its settings, so ${names} ${is} blocked for now.${shell ? " This command did not run." : ""} Continue without ${it}; the user has been told.`,
-      };
-    }
+    const failure = this.stateUnavailable ? "pi-skills could not read its settings. " : "";
+    const command = shell ? " This command did not run." : "";
 
     return {
       block: true,
-      reason: `${shell ? `This command reads ${names}, which the user disabled in /skills on purpose; it did not run.` : `The user disabled ${names} in /skills on purpose.`} Continue without ${it}, do not retry ${it} with any path or tool, and ask the user to re-enable ${it} only if you need ${it}.`,
+      reason: `${failure}/skills blocked access to ${names}.${command} Continue without ${it}, do not retry ${it} with any path or tool, and ask the user for access only if you need ${it}.`,
     };
   }
 
