@@ -6,6 +6,7 @@ import { groupId } from "./fingerprint.ts";
 import { cleanLedgerText } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import type { Group } from "./queue.ts";
+import { redact } from "./redact.ts";
 import { run } from "./triage-exec.ts";
 import { isExcluded } from "./verdict.ts";
 
@@ -127,7 +128,11 @@ function excerptFrom(
         session,
         toolCallId,
         tool: call.name,
-        arguments: cleanLedgerText(JSON.stringify(call.arguments)),
+        arguments: cleanLedgerText(
+          JSON.stringify(call.arguments, (_key, value: unknown) =>
+            typeof value === "string" ? redact(value) : value,
+          ),
+        ),
         result: cleanLedgerText(result ?? ""),
       };
 }

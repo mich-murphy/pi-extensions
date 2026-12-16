@@ -29,16 +29,13 @@ export function createFooter(ledger: string, read: LedgerReader) {
     }
   };
 
-  const available = async (): Promise<boolean> => {
+  const evaluate = async (): Promise<{ visible: boolean; failure: string | undefined }> => {
     try {
       const { events } = await read(ledger);
-      unread = undefined;
 
-      return awaitsReview(events);
+      return { visible: awaitsReview(events), failure: undefined };
     } catch (error) {
-      unread = error instanceof Error ? error.message : String(error);
-
-      return false;
+      return { visible: false, failure: error instanceof Error ? error.message : String(error) };
     }
   };
 
@@ -61,9 +58,15 @@ export function createFooter(ledger: string, read: LedgerReader) {
       }
 
       await after;
-      const visible = evaluation === latest && (await available());
+
+      if (evaluation !== latest) {
+        return;
+      }
+
+      const { visible, failure } = await evaluate();
 
       if (evaluation === latest) {
+        unread = failure;
         show(visible);
       }
     },

@@ -169,13 +169,21 @@ async function extensionsFor(
   return [...found.success, OWN_EXTENSION];
 }
 
-async function openWorkspace(options: TriageOptions, group: string): Promise<Workspace> {
+async function planWorkspace(options: TriageOptions, group: string): Promise<Workspace> {
   const runId = randomUUID();
   const trace = join(dirname(options.ledger), "triage", runId);
   await mkdir(trace, { recursive: true, mode: 0o700 });
   const scratch = await mkdtemp(join(tmpdir(), "pi-feedback-triage-"));
-  const worktree = join(scratch, `triage-${group}`);
-  const branch = `feedback-triage/${group}-${runId.slice(0, 8)}`;
+
+  return {
+    runId,
+    trace,
+    worktree: join(scratch, `triage-${group}`),
+    branch: `feedback-triage/${group}-${runId.slice(0, 8)}`,
+  };
+}
+
+async function openWorkspace(options: TriageOptions, workspace: Workspace): Promise<void> {
   const fetched = await run("git", ["fetch", "-q", "origin", "main"], {
     cwd: options.repo,
     env: { ...options.env, GIT_TERMINAL_PROMPT: "0" },
@@ -185,15 +193,21 @@ async function openWorkspace(options: TriageOptions, group: string): Promise<Wor
     options.out(`Could not fetch origin main, so the run uses the local ${BASE}.\n`);
   }
 
-  await git(options.repo, ["worktree", "add", "-q", "-b", branch, worktree, BASE]);
+  await git(options.repo, [
+    "worktree",
+    "add",
+    "-q",
+    "-b",
+    workspace.branch,
+    workspace.worktree,
+    BASE,
+  ]);
 
   const modules = join(options.repo, "node_modules");
 
   if (await exists(modules)) {
-    await symlink(modules, join(worktree, "node_modules"));
+    await symlink(modules, join(workspace.worktree, "node_modules"));
   }
-
-  return { runId, trace, worktree, branch };
 }
 
 async function closeWorkspace(repo: string, workspace: Workspace): Promise<void> {
@@ -492,10 +506,11 @@ export async function runTriage(options: TriageOptions): Promise<Triage | undefi
 
   const { group, why } = prepared.candidate;
   options.out(`Group: ${group.id} (${why}, ${group.owner}) with ${prepared.model}\n`);
-  const workspace = await openWorkspace(options, group.id);
+  const workspace = await planWorkspace(options, group.id);
   options.out(`Trace: ${workspace.trace}\n`);
 
   try {
+    await openWorkspace(options, workspace);
     const row = await triageIn(options, prepared, workspace, await readFile(TEMPLATE, "utf8"));
     options.out(`Verdict: ${JSON.stringify(row.verdict ?? null)}\n`);
     options.out(`Triage ${row.group}: ${row.outcome}${row.pr === undefined ? "" : ` ${row.pr}`}\n`);

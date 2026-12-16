@@ -11,7 +11,7 @@ function isRecord(event: LedgerEvent): event is RecordEvent {
   return event.type === "signal" || event.type === "report" || event.type === "user";
 }
 
-function sessionStarts(events: ReadonlyArray<LedgerEvent>): ReadonlyMap<string, string> {
+export function sessionStarts(events: ReadonlyArray<LedgerEvent>): ReadonlyMap<string, string> {
   const starts = new Map<string, string>();
 
   for (const event of events) {

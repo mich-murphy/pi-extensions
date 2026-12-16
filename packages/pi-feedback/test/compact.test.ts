@@ -74,16 +74,25 @@ describe("ledger compaction", () => {
   });
 
   test("drops old excluded signals but keeps the newest one in each group", async () => {
-    const old = signal({ n: 1, session: "a", ...OUTSIDE });
-    const newest = signal({ n: 2, session: "b", ...OUTSIDE });
-    const counted = signal({ n: 3, session: "c" });
-    await write([old, newest, counted]);
+    const first = signal({ n: 1, session: "a" });
+    const old = signal({ n: 2, session: "a", ...OUTSIDE });
+    const newest = signal({ n: 3, session: "a", ...OUTSIDE });
+    const counted = signal({ n: 4, session: "c" });
+    await write([first, old, newest, counted]);
 
-    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 2, removed: 1 });
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 3, removed: 1 });
     await expect(readLedger(file)).resolves.toStrictEqual({
-      events: [newest, counted],
+      events: [first, newest, counted],
       skipped: 0,
     });
+  });
+
+  test("keeps an old excluded signal that is its session's first row", async () => {
+    const old = signal({ n: 1, session: "a", ...OUTSIDE });
+    const newest = signal({ n: 2, session: "b", ...OUTSIDE });
+    await write([old, newest]);
+
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 2, removed: 0 });
   });
 
   test("keeps excluded signals that are less than 30 days old", async () => {
