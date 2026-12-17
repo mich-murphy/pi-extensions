@@ -10,7 +10,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
+import { sanitizeBashToolResult } from "../../pi-claude/output-safety.ts";
 import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams, FeedbackRegistration } from "../feedback.ts";
 import { groupId, reportFingerprint } from "../fingerprint.ts";
@@ -21,6 +22,11 @@ import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./names.ts";
 import { faultNextWrites, withFeedback } from "./property-fixture.ts";
 
 const PACKAGES = "/repo/packages";
+const SOL = { provider: "openai", id: "gpt-6.2-sol" };
+
+function bashOutput(output: string, exitCode: number) {
+  return { output, exit_code: exitCode, truncated: false, wall_time_seconds: 0.2 };
+}
 
 async function ledgerEvents(file: string) {
   const read = await readLedger(file);
@@ -184,6 +190,121 @@ describe("harness feedback extension", () => {
   ])("attributes %s", async (_name, area, owner) => {
     const result = await pi.call({ ...params, area });
     expect(result.details).toMatchObject({ status: "recorded", owner });
+  });
+
+  test.each([
+    [
+      "a grep source line quoting the safety instructions",
+      'src.ts:42: "Bash output safety: use metadata."\ngrep: missing.ts: No such file or directory',
+      2,
+      "unattributed",
+    ],
+    [
+      "an assertion quoting quarantine wording",
+      'AssertionError: expected "binary-like bash output quarantined by pi-claude"',
+      1,
+      "unattributed",
+    ],
+    [
+      "a genuine Claude scratch path error",
+      "ls: cannot access '/tmp/claude-1/project/scratchpad/missing': No such file or directory",
+      2,
+      "pi-claude",
+    ],
+  ])("records Bash failure evidence on Sol: %s", async (_label, output, exitCode, owner) => {
+    const error = `${output}\n\nCommand exited with code ${exitCode}`;
+    await pi.emitEnd(
+      {
+        type: "tool_execution_end",
+        toolCallId: "codemode/1",
+        toolName: "bash",
+        parentToolCallId: "codemode",
+        result: {
+          content: [{ type: "text", text: error }],
+          structuredContent: bashOutput(output, exitCode),
+        },
+        isError: true,
+      },
+      SOL,
+    );
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      {
+        type: "signal",
+        tool: "bash",
+        error,
+        model: "openai/gpt-6.2-sol",
+        owner,
+      },
+    ]);
+  });
+
+  test("records a full quarantine notice printed by a failing Bash command as unattributed", async () => {
+    const { content } = sanitizeBashToolResult([{ type: "text", text: "\u0000".repeat(4096) }]);
+    const [notice] = content;
+    assert(notice?.type === "text", "Expected a text quarantine notice");
+    const error = `${notice.text}\n\nCommand exited with code 1`;
+    await pi.emitEnd(
+      {
+        type: "tool_execution_end",
+        toolCallId: "printed-notice",
+        toolName: "bash",
+        result: {
+          content: [{ type: "text", text: error }],
+          structuredContent: bashOutput(notice.text, 1),
+        },
+        isError: true,
+      },
+      SOL,
+    );
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { type: "signal", tool: "bash", error, owner: "unattributed" },
+    ]);
+  });
+
+  test.each([
+    [
+      "binary output with structured status",
+      `${"\u0000".repeat(4096)}\n\nCommand exited with code 1`,
+      bashOutput("\u0000".repeat(4096), 1),
+    ],
+    [
+      "base64 output with a trailing timeout status",
+      `${"A".repeat(9000)}\n\nCommand timed out after 1 seconds`,
+      undefined,
+    ],
+  ])("attributes a current pi-claude notice on Sol: %s", async (_label, text, structured) => {
+    const { content, structuredContent } = sanitizeBashToolResult(
+      [{ type: "text", text }],
+      structured,
+    );
+    const [notice] = content;
+    assert(notice?.type === "text", "Expected a text quarantine notice");
+    expect(notice.text).toContain("quarantined by pi-claude");
+    await pi.emitEnd(
+      {
+        type: "tool_execution_end",
+        toolCallId: "quarantine",
+        toolName: "bash",
+        result: { content, structuredContent },
+        isError: true,
+      },
+      SOL,
+    );
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { type: "signal", tool: "bash", owner: "pi-claude", model: "openai/gpt-6.2-sol" },
+    ]);
+  });
+
+  test("attributes a report describing a quarantine without a full notice", async () => {
+    const actual = "Bash output quarantine hid the diagnostics needed to fix the test.";
+    await expect(
+      pi.call({ ...params, area: "pi", component: "bash", actual }),
+    ).resolves.toMatchObject({
+      details: { status: "recorded", owner: "pi-claude" },
+    });
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { type: "report", owner: "pi-claude", actual },
+    ]);
   });
 
   test("keeps the batch while its tool results arrive", async () => {

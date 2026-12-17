@@ -324,9 +324,9 @@ export function fakePi(
     return first;
   };
 
-  const emitEnd = async (event: ToolExecutionEndEvent): Promise<void> => {
+  const emitEnd = async (event: ToolExecutionEndEvent, model = ctx().model): Promise<void> => {
     for (const handler of endHandlers) {
-      await handler(event, ctx());
+      await handler(event, { sessionManager, model });
     }
   };
 
