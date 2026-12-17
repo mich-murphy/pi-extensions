@@ -54,6 +54,70 @@ describe("extension factory", () => {
     expect(pi.sent).toHaveLength(0);
   });
 
+  test("resumes at the reset time inside the last check interval", () => {
+    vi.useFakeTimers({ now: 0 });
+    const pi = fakePi();
+    piRetry(pi.pi);
+    pi.startRun();
+    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 1.5 * CHECK_INTERVAL_MS });
+    pi.settle("error", [assistantEntry("a1", "error")]);
+
+    vi.advanceTimersByTime(1.5 * CHECK_INTERVAL_MS - 1);
+    expect(pi.sent).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(pi.sent).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test.each<readonly [string, (pi: ReturnType<typeof fakePi>) => Promise<void>]>([
+    [
+      "shutdown",
+      async (pi) => {
+        pi.shutdown();
+      },
+    ],
+    [
+      "a new run",
+      async (pi) => {
+        pi.startRun();
+      },
+    ],
+    [
+      "a new prompt",
+      async (pi) => {
+        pi.input("interactive");
+      },
+    ],
+    [
+      "tree navigation",
+      async (pi) => {
+        pi.navigateTree();
+      },
+    ],
+    [
+      "/retry off",
+      async (pi) => {
+        await pi.command("off");
+      },
+    ],
+  ])("clears the due-time timer on %s", async (_case, stop) => {
+    vi.useFakeTimers({ now: 0 });
+    const pi = fakePi();
+    piRetry(pi.pi);
+    pi.startRun();
+    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 2.5 * CHECK_INTERVAL_MS });
+    pi.settle("error", [assistantEntry("a1", "error")]);
+    vi.advanceTimersByTime(2 * CHECK_INTERVAL_MS);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await stop(pi);
+
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(10 * CHECK_INTERVAL_MS);
+    expect(pi.sent).toHaveLength(0);
+  });
+
   test("prints the reset time on stderr in print mode", () => {
     const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const pi = fakePi("print");

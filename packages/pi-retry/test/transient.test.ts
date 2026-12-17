@@ -74,6 +74,24 @@ describe("retrying a transient failure", () => {
     expect(pi.widgetText(RETRY_TYPE)).toBeUndefined();
   });
 
+  test("submits a retry announced inside the window at the announced time", () => {
+    const pi = fakePi("tui", {
+      piRetry: { transient: { delaysMinutes: [1.5], windowMinutes: 1.75 } },
+    });
+    registerRetry(pi.pi, pi.deps);
+
+    expect(fail(pi)).toBeDefined();
+    expect(pi.notifications.at(-1)?.message).toBe(
+      "Provider error. Pi will retry at t+1.5m (attempt 1); `/retry off` cancels.",
+    );
+    pi.advanceTo(MINUTE);
+    pi.advanceTo(2 * MINUTE);
+
+    expect(pi.sentTimes).toStrictEqual([1.5 * MINUTE]);
+    expect(pi.notifications.some(({ message }) => message.includes("persists"))).toBe(false);
+    expect(pi.timerCount()).toBe(0);
+  });
+
   test("backs off 1, 2, 5, 10, 15, 15 minutes and stops at the two-hour window", () => {
     const pi = harness();
     const clock = { now: 0 };

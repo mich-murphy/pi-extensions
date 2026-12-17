@@ -14,6 +14,13 @@ export default function retry(pi: RetryRegistration): void {
         clearInterval(timer);
       };
     },
+    after: (delayMs, fire) => {
+      const timer = setTimeout(fire, delayMs);
+
+      return () => {
+        clearTimeout(timer);
+      };
+    },
     formatTime: (epochMs) => clockTime.format(epochMs),
     writeStderr: (line) => {
       process.stderr.write(`${line}\n`);
