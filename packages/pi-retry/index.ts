@@ -7,6 +7,7 @@ const clockTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: 
 export default function retry(pi: RetryRegistration): void {
   registerRetry(pi, {
     now: Date.now,
+    monotonicNow: () => performance.now(),
     every: (intervalMs, tick) => {
       const timer = setInterval(tick, intervalMs);
 
@@ -15,7 +16,7 @@ export default function retry(pi: RetryRegistration): void {
       };
     },
     after: (delayMs, fire) => {
-      const timer = setTimeout(fire, delayMs);
+      const timer = setTimeout(fire, Math.ceil(delayMs));
 
       return () => {
         clearTimeout(timer);
