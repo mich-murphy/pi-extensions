@@ -71,4 +71,4 @@ A second `message_start` after the first request completed fails with `internal-
 
 The provider never replays this category, because it can't prove that replay is safe. The user reviews completed work and sends `continue`. Pi then replays its own transcript in a new query.
 
-The SDK scratchpad ID changes with every query, so the bridge prompt tells the model not to treat earlier recorded paths as foreign while warning that `/tmp/claude-*` scratchpads are ephemeral and unsuitable for durable files.
+The bridge prompt directs the model to a short, private scratch directory keyed by the Pi session ID, rather than any per-query SDK scratchpad.

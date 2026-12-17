@@ -1,6 +1,12 @@
-import { rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmdirSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ProviderConfig, ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import { sampledFrom, text } from "@hegeldev/hegel/generators";
 import { assert, describe, expect, test, vi } from "vitest";
+import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import type { ClaudeHandlers, ClaudeEvents } from "../index";
 import registerClaudeProvider from "../index";
@@ -53,6 +59,41 @@ const binaryOutput: Pick<ToolResultEvent, "content">["content"] = [
 ];
 
 const quarantineNotice: unknown = expect.stringContaining("Binary-like bash output");
+const noModel = { hasUI: false, ui: { notify: () => undefined } };
+
+function scratchPath(section: string | undefined): string {
+  const path = /^Pi session scratch directory: `(?<path>[^`]+)`\./u.exec(section ?? "")?.groups
+    ?.path;
+  assert(path !== undefined, `missing Pi session scratch directory in: ${section}`);
+
+  return path;
+}
+
+function removeScratchSection(sections: Record<string, string>): void {
+  const scratch = sections["claude-scratchpad"];
+  if (scratch !== undefined) {
+    rmdirSync(scratchPath(scratch));
+  }
+}
+
+function scratchSection(
+  emit: ReturnType<typeof loadExtension>["emit"],
+  sessionManager: SessionManager,
+  provider: string,
+): string | undefined {
+  const sections: Record<string, string> = {};
+  void emit(
+    "before_agent_start",
+    { systemPromptOptions: { sections } },
+    {
+      ...noModel,
+      model: { provider },
+      sessionManager,
+    },
+  );
+
+  return sections["claude-scratchpad"];
+}
 
 describe("extension entry point", () => {
   test("registers every model without the routing fields Pi does not know about", () => {
@@ -80,9 +121,9 @@ describe("recovery hook overhead", () => {
     let reads = 0;
 
     const ctx = {
-      hasUI: false,
-      ui: { notify: () => undefined },
+      ...noModel,
       sessionManager: {
+        getSessionId: () => "session",
         getBranch: () => {
           reads++;
 
@@ -167,23 +208,33 @@ describe("usage limit notices", () => {
 });
 
 describe("bash output safety hooks", () => {
-  const noModel = { hasUI: false, ui: { notify: () => undefined } };
-
   test.each([
-    { provider: "claude", expected: ["bash-output-safety", "claude-scratchpad", "mm-mode"] },
-    { provider: "claude-sdk", expected: ["bash-output-safety", "claude-scratchpad", "mm-mode"] },
-    { provider: "openai", expected: ["bash-output-safety", "mm-mode"] },
+    {
+      provider: "claude",
+      expected: ["bash-output-safety", "claude-scratchpad", "mm-mode"],
+      idReads: 1,
+    },
+    {
+      provider: "claude-sdk",
+      expected: ["bash-output-safety", "claude-scratchpad", "mm-mode"],
+      idReads: 1,
+    },
+    { provider: "openai", expected: ["bash-output-safety", "mm-mode"], idReads: 0 },
   ])(
     "adds scratchpad guidance for provider $provider only when it is Claude, and keeps other sections",
-    ({ provider, expected }) => {
-      const sections = { "mm-mode": "Router." };
-
+    ({ provider, expected, idReads }) => {
+      const sections: Record<string, string> = {};
+      sections["mm-mode"] = "Router.";
+      const sessionManager = SessionManager.inMemory();
+      const getSessionId = vi.spyOn(sessionManager, "getSessionId");
       const result = loadExtension().emit(
         "before_agent_start",
         { systemPromptOptions: { sections } },
-        { ...noModel, model: { provider } },
+        { ...noModel, model: { provider }, sessionManager },
       );
 
+      removeScratchSection(sections);
+      expect(getSessionId).toHaveBeenCalledTimes(idReads);
       expect(result).toBeUndefined();
       expect(Object.keys(sections).toSorted()).toStrictEqual(expected);
       expect(sections["mm-mode"]).toBe("Router.");
@@ -194,19 +245,52 @@ describe("bash output safety hooks", () => {
     },
   );
 
-  test("warns in claude-scratchpad guidance that /tmp/claude-* scratchpads are ephemeral", () => {
-    const sections: Record<string, string> = {};
+  test("scratch directory identity follows the Pi session ID, not cwd or extension instance", () => {
+    const extensions = [loadExtension(), loadExtension()] as const;
+    const namespace = randomUUID();
 
-    void loadExtension().emit(
-      "before_agent_start",
-      { systemPromptOptions: { sections } },
-      { ...noModel, model: { provider: "claude" } },
-    );
+    assertHegel(propertySettings(), (tc) => {
+      const suffix = tc.draw(text({ alphabet: "aAzZ019._-", maxSize: 512 }), "session suffix");
+      const ending = tc.draw(sampledFrom(["a", "A"]), "end of second session ID");
+      const cwd = "/Users/michael/.herdr/worktrees/pi-extensions/fix-claude-stable-scratchpad";
+      const subdir = tc.draw(
+        text({ alphabet: "az09é界_-. ", minSize: 1, maxSize: 128 }),
+        "worktree subdir",
+      );
+      const otherCwd = tc.draw(sampledFrom([cwd, `${cwd}/${subdir}`]), "second cwd");
+      const provider = tc.draw(sampledFrom(["claude", "claude-sdk"]), "Claude provider");
+      const extension = extensions[tc.draw(sampledFrom([0, 1] as const), "extension instance")];
+      const a = SessionManager.inMemory(cwd, { id: `${namespace}-${suffix}a` });
+      const b = SessionManager.inMemory(otherCwd, { id: `${namespace}-${suffix}${ending}` });
+      const firstPath = scratchPath(scratchSection(extensions[0].emit, a, "claude"));
+      const paths = new Set([firstPath]);
 
-    expect(sections["claude-scratchpad"]).toContain("/tmp/claude-* scratchpads are ephemeral");
-    expect(sections["claude-scratchpad"]).toContain(
-      "Do not assume a recorded scratch path still exists",
-    );
+      try {
+        const secondPath = scratchPath(scratchSection(extension.emit, b, provider));
+        paths.add(secondPath);
+        expect(secondPath === firstPath).toBe(ending === "a");
+      } finally {
+        for (const path of paths) {
+          rmdirSync(path);
+        }
+      }
+    });
+  });
+
+  test("refuses a symlink in place of the private scratch directory", () => {
+    const { emit } = loadExtension();
+    const manager = SessionManager.inMemory();
+    const path = scratchPath(scratchSection(emit, manager, "claude"));
+    const target = mkdtempSync(join(tmpdir(), "pi-claude-scratch-target-"));
+    rmdirSync(path);
+
+    try {
+      symlinkSync(target, path, "junction");
+      expect(() => scratchSection(emit, manager, "claude")).toThrow(/not a private directory/u);
+    } finally {
+      rmSync(path, { force: true });
+      rmdirSync(target);
+    }
   });
 
   test("adds only the bash output rule when no model is selected", () => {
