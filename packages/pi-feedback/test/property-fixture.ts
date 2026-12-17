@@ -36,7 +36,7 @@ function hasWrite(prototype: unknown): prototype is { write: BufferWrite } {
   );
 }
 
-export async function faultNextWrites(fault: WriteFault, times: number): Promise<() => number> {
+async function fileWrites(write: (this: FileHandle, buffer: Uint8Array) => Promise<void>) {
   const probe = await open(import.meta.filename, "r");
   const prototype = Reflect.getPrototypeOf(probe);
   await probe.close();
@@ -45,28 +45,64 @@ export async function faultNextWrites(fault: WriteFault, times: number): Promise
     throw new Error("Expected FileHandle.write on the handle prototype.");
   }
 
-  const { write } = prototype;
-  let left = times;
+  const original = prototype.write;
   const spy = vi.spyOn(prototype, "write").mockImplementation(async function (
     this: FileHandle,
     buffer: Uint8Array,
   ) {
+    await write.call(this, buffer);
+    return original.call(this, buffer);
+  });
+  return {
+    original,
+    restore: () => {
+      spy.mockRestore();
+    },
+  };
+}
+
+export async function faultNextWrites(fault: WriteFault, times: number): Promise<() => number> {
+  let left = times;
+  const { original, restore } = await fileWrites(async function (buffer) {
     if (left <= 0) {
-      return write.call(this, buffer);
+      return;
     }
-
     left -= 1;
-
     if (fault === "landed") {
-      await write.call(this, buffer);
+      await original.call(this, buffer);
     }
-
     throw new Error(`synthetic ${fault} write fault`);
   });
-
   return () => {
-    spy.mockRestore();
+    restore();
     return times - left;
+  };
+}
+
+export async function holdNextCallWrite(fault?: WriteFault) {
+  const entered = Promise.withResolvers<undefined>();
+  const held = Promise.withResolvers<undefined>();
+  let holding = true;
+  const { original, restore } = await fileWrites(async function (buffer) {
+    if (!holding || !Buffer.from(buffer).includes('"type":"calls"')) {
+      return;
+    }
+    holding = false;
+    entered.resolve(undefined);
+    await held.promise;
+    if (fault === "landed") {
+      await original.call(this, buffer);
+    }
+    if (fault !== undefined) {
+      throw new Error(`synthetic ${fault} write fault`);
+    }
+  });
+  return {
+    entered: entered.promise,
+    release: () => {
+      held.resolve(undefined);
+    },
+    restore,
   };
 }
 
@@ -108,6 +144,7 @@ export async function withFeedback<T>(
     readonly pi: ReturnType<typeof fakePi>;
     readonly settings: Parameters<typeof registerFeedback>[1];
   }) => Promise<T>,
+  options?: Pick<Parameters<typeof registerFeedback>[1], "writeWarning">,
 ): Promise<T> {
   const root = await mkdtemp(join(tmpdir(), "feedback-property-"));
   try {
@@ -122,6 +159,7 @@ export async function withFeedback<T>(
       home: root,
       piVersion: "test",
       clock: fakeClock(),
+      ...options,
     };
     registerFeedback(pi.pi, settings);
     return await check({ root, ledger, pi, settings });

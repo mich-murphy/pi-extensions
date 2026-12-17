@@ -18,7 +18,7 @@ import { ledgerPath, parseLedger, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./names.ts";
-import { faultNextWrites } from "./property-fixture.ts";
+import { faultNextWrites, withFeedback } from "./property-fixture.ts";
 
 const PACKAGES = "/repo/packages";
 
@@ -104,21 +104,25 @@ describe("harness feedback extension", () => {
   });
 
   test("reports unwritten calls after two shutdown attempts", async () => {
-    await pi.end("read", false, "OK");
-    const restore = await faultNextWrites("lost", 2);
-    const warn = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    let injected: number;
-    try {
-      await pi.shutdown();
-      expect(warn.mock.calls.map(([text]) => text)).toStrictEqual([
-        expect.stringContaining("1 tool-call count batch could not be confirmed"),
-      ]);
-      await expect(ledgerEvents(ledger)).resolves.toStrictEqual([]);
-    } finally {
-      warn.mockRestore();
-      injected = restore();
-    }
-    expect(injected).toBe(2);
+    const warn = vi.fn<(text: string) => void>();
+    await withFeedback(
+      async ({ pi: target, ledger: file }) => {
+        await target.end("read", false, "OK");
+        const restore = await faultNextWrites("lost", 2);
+        let injected: number;
+        try {
+          await target.shutdown();
+          expect(warn.mock.calls.map(([text]) => text)).toStrictEqual([
+            expect.stringContaining("1 tool-call count batch could not be confirmed"),
+          ]);
+          await expect(ledgerEvents(file)).resolves.toStrictEqual([]);
+        } finally {
+          injected = restore();
+        }
+        expect(injected).toBe(2);
+      },
+      { writeWarning: warn },
+    );
   });
 
   test("registers an active tool that names itself in its guidelines", () => {

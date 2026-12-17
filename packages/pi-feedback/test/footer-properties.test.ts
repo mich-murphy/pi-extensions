@@ -155,6 +155,7 @@ type Read = {
 };
 
 type Model = {
+  readonly ledger: string;
   started: number;
   shut: boolean;
   recording: boolean;
@@ -193,6 +194,28 @@ function settleRead(
 
 type Refresh = "compact" | "triage" | "on" | "off";
 
+function assertLatestNotice(
+  pi: ReturnType<typeof fakePi>,
+  model: Model,
+  step: Exclude<Refresh, "compact">,
+  notices: number,
+  hit: Hit<(typeof latestCases)[number]>,
+): void {
+  if (model.shut) {
+    assert.equal(pi.notifications.length, notices);
+    return;
+  }
+  if (step !== "triage") {
+    assert.equal(
+      pi.notifications.at(-1)?.message,
+      `Harness feedback is ${step} for this session. Ledger: ${model.ledger}.${model.note}`,
+    );
+    if (model.note !== "") {
+      hit("failure noted");
+    }
+  }
+}
+
 async function refreshLatest(
   pi: ReturnType<typeof fakePi>,
   step: Refresh,
@@ -212,7 +235,9 @@ async function refreshLatest(
   if (step === "compact") {
     pi.compacted();
   } else {
+    const notices = pi.notifications.length;
     await pi.command(step);
+    assertLatestNotice(pi, model, step, notices, hit);
   }
 }
 
@@ -301,20 +326,21 @@ async function checkLatest(tc: TestCase, hit: Hit<(typeof latestCases)[number]>)
 
   try {
     const reads: Array<Read> = [];
-    const model: Model = { started: 1, shut: false, recording: true, status: undefined, note: "" };
+    const model: Model = {
+      ledger: ledgerPath(root),
+      started: 1,
+      shut: false,
+      recording: true,
+      status: undefined,
+      note: "",
+    };
     const pi = registerLatest(root, reads, model);
     pi.start("startup");
     await settle();
     await runLatest(tc, pi, reads, model, hit);
-    await pi.command("off");
-    assert.equal(
-      pi.notifications.at(-1)?.message,
-      `Harness feedback is off for this session. Ledger: ${ledgerPath(root)}.${model.note}`,
-    );
-
-    if (model.note !== "") {
-      hit("failure noted");
-    }
+    const notices = pi.notifications.length;
+    await refreshLatest(pi, "off", model, hit);
+    assert.equal(pi.notifications.length, notices + Number(!model.shut));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

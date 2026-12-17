@@ -32,6 +32,7 @@ function register(root: string, session: SessionManager) {
   const reasons: Array<string> = [];
   const toggle = registerFeedbackToggle(pi.pi, {
     tool: TOOL,
+    active: () => true,
     report: async (reason) => {
       reasons.push(reason);
     },

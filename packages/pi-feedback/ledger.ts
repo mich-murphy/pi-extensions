@@ -140,7 +140,7 @@ const CallsEvent = Schema.Struct({
   parentOrSelf: Schema.optionalKey(SessionId),
   model: Schema.optionalKey(Line),
   piVersion: Schema.optionalKey(Line),
-  tools: Schema.Record(ToolName, ToolCounts),
+  tools: Schema.Record(Schema.String, ToolCounts),
 });
 
 const SearchOutcomeEvent = Schema.Struct({

@@ -15,6 +15,7 @@ import { fakePi } from "./fake-pi.ts";
 import { FEEDBACK_TOOL } from "./names.ts";
 import {
   faultNextWrites,
+  holdNextCallWrite,
   reportParams,
   summedCalls,
   withBlockedAppend,
@@ -472,6 +473,8 @@ const countCases = [
   "failure",
   "shutdown landed fault",
   "shutdown lost fault",
+  "late completion",
+  "overlap with late completion",
 ] as const;
 const FLUSH_FAULTS = ["none", "landed", "lost"] as const;
 
@@ -490,9 +493,76 @@ async function flushWith(flush: () => Promise<void>, fault: (typeof FLUSH_FAULTS
   return injected > 0 ? fault : undefined;
 }
 
+type CountModel = Map<string, { calls: number; failures: number }>;
+
+function updateCounts(expected: CountModel, session: string, tool: string, failed: boolean) {
+  const key = `${session} ${tool}`;
+  const known = expected.get(key) ?? { calls: 0, failures: 0 };
+  expected.set(key, { calls: known.calls + 1, failures: known.failures + Number(failed) });
+}
+
+async function finishDuringShutdown(
+  pi: Fixture["pi"],
+  late: ReadonlyArray<readonly [string, boolean]>,
+  overlap: boolean,
+  fault: (typeof FLUSH_FAULTS)[number],
+) {
+  const hold = await holdNextCallWrite(fault === "none" ? undefined : fault);
+  for (const [index, [tool]] of late.entries()) {
+    pi.nestedStart("parent", `late-${index}`, tool, {});
+  }
+  const first = pi.shutdown();
+  const joined = overlap ? pi.shutdown() : first;
+  try {
+    await hold.entered;
+    for (const [index, [tool, failed]] of late.entries()) {
+      await pi.nestedEnd("parent", `late-${index}`, tool, failed, "late tool result");
+    }
+  } finally {
+    hold.release();
+    await Promise.all([first, joined]);
+    hold.restore();
+  }
+}
+
+async function finishCountRun(
+  tc: TestCase,
+  hit: Hit<(typeof countCases)[number]>,
+  pi: Fixture["pi"],
+  expected: CountModel,
+  session: string,
+) {
+  const fault = tc.draw(sampledFrom(FLUSH_FAULTS), "shutdown flush fault");
+  const overlap = tc.draw(booleans(), "overlapping shutdown");
+  const late = tc.draw(
+    arrays(tuples(sampledFrom(["read", "bash"]), booleans()), { maxSize: 4 }),
+    "late results",
+  );
+  if (late.length === 0) {
+    const injected = await flushWith(async () => {
+      const first = pi.shutdown();
+      await Promise.all([first, overlap ? pi.shutdown() : first]);
+    }, fault);
+    if (injected !== undefined) {
+      hit(`shutdown ${injected} fault`);
+    }
+    return;
+  }
+  await pi.end("read", false, "gate the shutdown write", "gated");
+  updateCounts(expected, session, "read", false);
+  await finishDuringShutdown(pi, late, overlap, fault);
+  for (const [tool, failed] of late) {
+    updateCounts(expected, session, tool, failed);
+  }
+  hit(overlap ? "overlap with late completion" : "late completion");
+  if (fault !== "none") {
+    hit(`shutdown ${fault} fault`);
+  }
+}
+
 async function checkCallCounts(tc: TestCase, hit: Hit<(typeof countCases)[number]>) {
   await withFeedback(async ({ pi, ledger }) => {
-    const expected = new Map<string, { calls: number; failures: number }>();
+    const expected: CountModel = new Map();
     let session = pi.sessionManager.getSessionId();
     const steps = tc.draw(
       arrays(sampledFrom(["call", "flush", "switch"] as const), { maxSize: 14 }),
@@ -504,9 +574,7 @@ async function checkCallCounts(tc: TestCase, hit: Hit<(typeof countCases)[number
         const tool = tc.draw(sampledFrom(["read", "bash"]), "tool");
         const failed = tc.draw(booleans(), "failed");
         await pi.end(tool, failed, "ENOENT: no such file", `call-${String(index)}`);
-        const key = `${session} ${tool}`;
-        const known = expected.get(key) ?? { calls: 0, failures: 0 };
-        expected.set(key, { calls: known.calls + 1, failures: known.failures + Number(failed) });
+        updateCounts(expected, session, tool, failed);
         if (failed) {
           hit("failure");
         }
@@ -522,12 +590,8 @@ async function checkCallCounts(tc: TestCase, hit: Hit<(typeof countCases)[number
         hit("session switch");
       }
     }
-    const fault = tc.draw(sampledFrom(FLUSH_FAULTS), "shutdown flush fault");
-    const injected = await flushWith(pi.shutdown, fault);
+    await finishCountRun(tc, hit, pi, expected, session);
     const { events } = await readLedger(ledger);
-    if (injected !== undefined) {
-      hit(`shutdown ${injected} fault`);
-    }
     assert.deepEqual(
       summedCalls(events),
       new Map([...expected].toSorted(([a], [b]) => a.localeCompare(b))),

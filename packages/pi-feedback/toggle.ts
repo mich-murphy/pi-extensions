@@ -64,6 +64,7 @@ export function registerFeedbackToggle(
   pi: ToggleRegistration,
   options: {
     readonly tool: string;
+    readonly active: () => boolean;
     readonly expose: (exposure: FeedbackExposure) => void;
     readonly note: () => string;
     readonly report: (reason: string, ctx: FeedbackCommandContext) => Promise<void>;
@@ -122,6 +123,9 @@ export function registerFeedbackToggle(
     getArgumentCompletions: (prefix) =>
       RESERVED.flatMap((value) => (value.startsWith(prefix) ? [{ value, label: value }] : [])),
     handler: async (args, ctx) => {
+      if (!options.active()) {
+        return;
+      }
       const reason = args.trim();
 
       if (reason === TRIAGE) {

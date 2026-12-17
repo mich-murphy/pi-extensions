@@ -187,7 +187,7 @@ describe("/feedback triage", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const withTriage = (calls: Array<string | undefined>, code: number) => {
+  const withTriage = (calls: Array<string | undefined>, code: number, run?: Promise<void>) => {
     const pi = fakePi(PACKAGES, root);
     registerFeedback(pi.pi, {
       ledger: ledgerPath(root),
@@ -199,6 +199,7 @@ describe("/feedback triage", () => {
       clock: fakeClock(),
       triage: async (model) => {
         calls.push(model);
+        await run;
 
         return { code, text: `Triage fc0ed2e59d4b: ${code === 0 ? "recorded" : "gates-failed"}` };
       },
@@ -239,6 +240,17 @@ describe("/feedback triage", () => {
     });
     const { events } = await readLedger(ledgerPath(root));
     expect(events).toMatchObject([{ type: "user", reason: "triage is broken" }]);
+  });
+
+  test("a triage result cannot notify after shutdown starts", async () => {
+    const child = Promise.withResolvers<undefined>();
+    const pi = withTriage([], 1, child.promise);
+    const running = pi.command("triage");
+    expect(pi.notifications).toHaveLength(1);
+    const shutdown = pi.shutdown();
+    child.resolve(undefined);
+    await Promise.all([running, shutdown]);
+    expect(pi.notifications).toHaveLength(1);
   });
 
   test("completes triage alongside on and off", () => {
