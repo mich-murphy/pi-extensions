@@ -240,7 +240,7 @@ impl Daemon {
         &self.config.machine_id
     }
 
-    /// Runs one routing owner, at most 30 local tasks and one leased remote stream.
+    /// Runs one routing owner, at most 30 local connections and one leased remote stream.
     ///
     /// Queues use nonblocking bounded offers. Idle streams have no periodic timer;
     /// only actual assembly/write/forward deadlines schedule time wakeups.
@@ -301,7 +301,7 @@ impl Daemon {
                 () = transport::next_deadline(self.restart.map(|(_, deadline)| deadline)) => return Ok(()),
                 accepted = self.listener.accept() => {
                     let (stream, _) = accepted?;
-                    if tasks.len() < MAX_CONNECTIONS + usize::from(self.remote_id().is_some()) && self.clients.values().filter(|client| client.remote.is_none()).count() < MAX_CONNECTIONS { self.accept(stream, &events, &mut tasks)?; }
+                    self.accept(stream, &events, &mut tasks)?;
                 }
                 step = remote_progress(self.link.as_mut()) => self.link_step(step?, &events, &mut tasks)?,
                 Some(event) = receive.recv() => self.event(event),
@@ -339,9 +339,15 @@ impl Daemon {
         events: &mpsc::Sender<Event>,
         tasks: &mut JoinSet<ConnectionId>,
     ) -> io::Result<()> {
-        if !stream
-            .peer_cred()
-            .is_ok_and(|credentials| credentials.uid() == current_uid())
+        if self
+            .clients
+            .values()
+            .filter(|client| client.remote.is_none())
+            .count()
+            >= MAX_CONNECTIONS
+            || !stream
+                .peer_cred()
+                .is_ok_and(|credentials| credentials.uid() == current_uid())
         {
             return Ok(());
         }

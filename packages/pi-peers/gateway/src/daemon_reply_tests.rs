@@ -79,7 +79,7 @@ impl Linked {
 }
 
 /// Pairs a real stream with the trusted identity normally returned by listener setup.
-async fn accepted_stream(peer: Peer) -> (Authenticated, TcpStream) {
+pub(super) async fn accepted_stream(peer: Peer) -> (Authenticated, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("TCP fixture");
     let dialler = TcpStream::connect(listener.local_addr().expect("fixture address"))
         .await

@@ -468,6 +468,66 @@ async fn fast_reconnect_at_local_capacity_settles_the_old_link() {
     std::fs::remove_dir_all(directory).expect("cleanup");
 }
 
+#[tokio::test]
+async fn first_local_connection_after_fast_reconnect_uses_the_free_slot() {
+    let (mut daemon, directory, _fake) = remote_daemon("reconnect-admit");
+    let (events, _receive) = mpsc::channel(68);
+    let mut tasks = JoinSet::new();
+    let peer = crate::tailscale::tests_support::peer("beta", &json!([]));
+    let (original, _original_peer) = reply_tests::accepted_stream(peer.clone()).await;
+    let (replacement, _replacement_peer) = reply_tests::accepted_stream(peer).await;
+    daemon
+        .link_step(Step::Linked(Box::new(original)), &events, &mut tasks)
+        .expect("activate original remote");
+    let old = daemon.remote_id().expect("active original remote");
+    let old_task = daemon.clients[&old].abort.clone();
+    let mut locals: Vec<_> = (0..MAX_CONNECTIONS)
+        .map(|_| {
+            let (stream, peer) = UnixStream::pair().expect("local socketpair");
+            daemon
+                .accept(stream, &events, &mut tasks)
+                .expect("local admission");
+            peer
+        })
+        .collect();
+    assert_eq!(daemon.clients.len(), MAX_CONNECTIONS + 1, "at capacity");
+    drop(locals.pop().expect("one local client leaves"));
+    let joined = tokio::time::timeout(Duration::from_secs(2), tasks.join_next())
+        .await
+        .expect("departing local task terminates")
+        .expect("connection task")
+        .expect("clean termination");
+    assert!(!daemon.is_remote(joined));
+    daemon.disconnect(joined);
+
+    let _newcomer = UnixStream::connect(daemon.socket_path())
+        .await
+        .expect("connect to the gateway Unix socket");
+    let (incoming, _) = daemon.listener.accept().await.expect("pending Unix accept");
+    let new_remote = ConnectionId(daemon.next_generation);
+    daemon.fail(old);
+    daemon
+        .link_step(Step::Linked(Box::new(replacement)), &events, &mut tasks)
+        .expect("replace the old remote");
+    assert_eq!(daemon.remote_id(), Some(new_remote));
+    assert!(
+        !old_task.is_finished(),
+        "old remote cancellation is pending"
+    );
+    let new_local = ConnectionId(daemon.next_generation);
+    daemon
+        .accept(incoming, &events, &mut tasks)
+        .expect("handle the next Unix accept");
+    let admitted = daemon.clients.contains_key(&new_local);
+    drop(daemon);
+    drop(tasks);
+    std::fs::remove_dir_all(directory).expect("cleanup");
+    assert!(
+        admitted,
+        "a stale remote task must not consume the free local slot after reconnect"
+    );
+}
+
 /// Records a local send on the linked fixture.
 pub(super) fn record_reply_window(daemon: &mut Daemon, id: ConnectionId) {
     let local = json!({"machineId":"alpha","sessionId":"me","runtimeNonce":"00000000000000000000000000000001"});
