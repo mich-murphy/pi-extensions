@@ -15,7 +15,7 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
-    "@hegeldev/hegel": "0.6.5"
+    "@hegeldev/hegel": "0.6.6"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
