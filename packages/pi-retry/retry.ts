@@ -130,6 +130,7 @@ export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"
 
 export type RetryDependencies = {
   readonly now: () => number;
+  readonly monotonicNow: () => number;
   readonly every: (intervalMs: number, tick: () => void) => () => void;
   readonly after: (delayMs: number, fire: () => void) => () => void;
   readonly formatTime: (epochMs: number) => string;
@@ -141,14 +142,17 @@ type WaitPlan = { readonly resetsAt: number } & (
   | { readonly reason: "transient"; readonly attempt: number; readonly expiresAt: number }
 );
 
+type ClockSample = { readonly wall: number; readonly monotonic: number };
+
 type Wait = WaitPlan & {
   readonly ctx: RetryContext;
+  readonly startedAt: ClockSample;
   stop: () => void;
   timer: "every" | "once";
   settled: boolean;
 };
 
-type Streak = { readonly attempts: number; readonly firstFailureAt: number };
+type Streak = { readonly attempts: number; readonly startedAt: ClockSample };
 
 export type RetrySettingsInput =
   | {
@@ -276,15 +280,22 @@ function omit(targetId: string): BoundaryResult {
   return { entries: [{ type: "context_edit", targetId, replacement: null }] };
 }
 
-function transientWaitPlan(settings: TransientSettings, current: number, streak?: Streak) {
-  const attempt = (streak?.attempts ?? 0) + 1;
-  const firstFailureAt = streak?.firstFailureAt ?? current;
+function wallTimeWithElapsedFloor(sample: ClockSample, anchor: ClockSample): number {
+  return Math.max(sample.wall, anchor.wall + (sample.monotonic - anchor.monotonic));
+}
+
+function transientWaitPlan(
+  settings: TransientSettings,
+  current: number,
+  firstFailureAt: number,
+  attempts: number,
+) {
+  const attempt = attempts + 1;
   const { delaysMinutes, windowMinutes } = settings;
   const delayMinutes = delaysMinutes[Math.min(attempt, delaysMinutes.length) - 1] ?? 0;
   return {
     reason: "transient",
     attempt,
-    firstFailureAt,
     resetsAt: current + delayMinutes * MINUTE_MS,
     expiresAt: firstFailureAt + windowMinutes * MINUTE_MS,
   } as const;
@@ -302,7 +313,8 @@ const renderMarker: MarkerRenderer = (message, _options, theme) =>
   );
 
 export function registerRetry(pi: RetryRegistration, dependencies: RetryDependencies): void {
-  const { now, every, after, formatTime, writeStderr } = dependencies;
+  const { now, monotonicNow, every, after, formatTime, writeStderr } = dependencies;
+  const readClock = (): ClockSample => ({ monotonic: monotonicNow(), wall: now() });
   let enabled = true;
   let acceptingNotice = false;
   let publishedThisTurn: UsageLimitNotice | undefined;
@@ -330,16 +342,15 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     );
   };
 
-  const resume = (): void => {
-    if (wait === undefined || !wait.settled) {
+  const resume = (pending: Wait, current: number): void => {
+    if (!pending.settled) {
       return;
     }
 
-    const current = now();
-    const { ctx, resetsAt } = wait;
+    const { ctx, resetsAt } = pending;
 
-    if (wait.reason === "transient" && current > wait.expiresAt) {
-      const { attempt } = wait;
+    if (pending.reason === "transient" && current > pending.expiresAt) {
+      const { attempt } = pending;
       cancel();
       giveUp(ctx, attempt - 1);
 
@@ -351,16 +362,16 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     }
 
     const content =
-      wait.reason === "usage-limit"
+      pending.reason === "usage-limit"
         ? `Retried after the usage limit reset at ${formatTime(resetsAt)}`
-        : `Retried after a transient provider error (attempt ${String(wait.attempt)})`;
+        : `Retried after a transient provider error (attempt ${String(pending.attempt)})`;
 
     cancel();
     pi.sendMessage({ customType: RETRY_TYPE, content, display: true }, { triggerTurn: true });
   };
 
-  const arm = (pending: Wait): void => {
-    const remaining = pending.resetsAt - now();
+  const arm = (pending: Wait, current: number): void => {
+    const remaining = pending.resetsAt - current;
     const once = pending.settled && remaining > 0 && remaining <= CHECK_INTERVAL_MS;
 
     if (!once && pending.timer === "every") {
@@ -373,14 +384,20 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   };
 
   const check = (): void => {
-    resume();
+    const pending = wait;
+    if (pending === undefined) {
+      return;
+    }
 
-    if (wait !== undefined) {
-      arm(wait);
+    const current = wallTimeWithElapsedFloor(readClock(), pending.startedAt);
+    resume(pending, current);
+
+    if (wait === pending) {
+      arm(pending, current);
     }
   };
 
-  const startWait = (plan: WaitPlan, ctx: RetryContext): void => {
+  const startWait = (plan: WaitPlan, ctx: RetryContext, startedAt: ClockSample): void => {
     cancel();
     const time = formatTime(plan.resetsAt);
 
@@ -405,7 +422,14 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
         0,
       );
     });
-    wait = { ...plan, ctx, stop: every(CHECK_INTERVAL_MS, check), timer: "every", settled: false };
+    wait = {
+      ...plan,
+      ctx,
+      startedAt,
+      stop: every(CHECK_INTERVAL_MS, check),
+      timer: "every",
+      settled: false,
+    };
   };
 
   const report = (resetsAt: number, ctx: RetryContext): void => {
@@ -442,14 +466,15 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
-    const delay = resetsAt - now();
+    const startedAt = readClock();
+    const delay = resetsAt - startedAt.wall;
 
     if (!enabled || delay <= 0 || delay > MAX_WAIT_MS) {
       return undefined;
     }
 
     streak = undefined;
-    startWait({ resetsAt, reason: "usage-limit" }, ctx);
+    startWait({ resetsAt, reason: "usage-limit" }, ctx, startedAt);
 
     return omit(targetId);
   };
@@ -472,7 +497,10 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
-    const { firstFailureAt, ...plan } = transientWaitPlan(settings, now(), streak);
+    const sample = readClock();
+    const startedAt = streak?.startedAt ?? sample;
+    const current = wallTimeWithElapsedFloor(sample, startedAt);
+    const plan = transientWaitPlan(settings, current, startedAt.wall, streak?.attempts ?? 0);
 
     if (plan.attempt > settings.maxAttempts || !canScheduleAt(plan.resetsAt, plan.expiresAt)) {
       giveUp(ctx, plan.attempt - 1);
@@ -480,8 +508,8 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
-    streak = { attempts: plan.attempt, firstFailureAt };
-    startWait(plan, ctx);
+    streak = { attempts: plan.attempt, startedAt };
+    startWait(plan, ctx, { ...sample, wall: current });
 
     return omit(failed.id);
   };
@@ -551,7 +579,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       streak = undefined;
     } else if (wait !== undefined) {
       wait.settled = true;
-      arm(wait);
+      arm(wait, wallTimeWithElapsedFloor(readClock(), wait.startedAt));
     }
   });
 

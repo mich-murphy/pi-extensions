@@ -40,13 +40,17 @@ const plainTheme = { fg: (_color: string, text: string) => text };
 
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
-function dueOneShot<Timer extends { readonly at: number }>(
-  oneShots: ReadonlySet<Timer>,
-  time: number,
-): Timer | undefined {
+type Timer = { at: number; readonly fire: () => void; readonly intervalMs?: number };
+type Cadence = "scheduled" | "forced-check";
+
+function nextTimer(timers: ReadonlySet<Timer>, time: number, cadence: Cadence): Timer | undefined {
   let earliest: Timer | undefined;
-  for (const timer of oneShots) {
-    if (timer.at <= time && (earliest === undefined || timer.at < earliest.at)) {
+  for (const timer of timers) {
+    if (
+      (timer.intervalMs === undefined || cadence === "scheduled") &&
+      timer.at <= time &&
+      (earliest === undefined || timer.at < earliest.at)
+    ) {
       earliest = timer;
     }
   }
@@ -119,9 +123,16 @@ export function fakePi(
   const appended: Array<{ customType: string; data: unknown }> = [];
   const stderr: Array<string> = [];
   const widgets = new Map<string, WidgetFactory>();
-  const timers = new Set<() => void>();
-  const oneShots = new Set<{ readonly at: number; readonly fire: () => void }>();
+  const timers = new Set<Timer>();
   let clock = 0;
+  let wallOffset = 0;
+  const wallNow = () => clock + wallOffset;
+  const registerTimer = (timer: Timer) => {
+    timers.add(timer);
+    return () => {
+      timers.delete(timer);
+    };
+  };
   let idle = true;
 
   let currentSettings: RetrySettingsInput = settings;
@@ -159,7 +170,7 @@ export function fakePi(
     getSettings: () => currentSettings,
     sendMessage: (message, options) => {
       sent.push({ message, options });
-      sentTimes.push(clock);
+      sentTimes.push(wallNow());
     },
     appendEntry: (customType, data) => {
       sessionManager.appendCustomEntry(customType, data);
@@ -208,24 +219,15 @@ export function fakePi(
   return {
     pi,
     deps: {
-      now: () => clock,
-      every: (_intervalMs: number, tick: () => void) => {
-        timers.add(tick);
-
-        return () => {
-          timers.delete(tick);
-        };
-      },
+      now: wallNow,
+      monotonicNow: () => clock,
+      every: (intervalMs: number, fire: () => void) =>
+        registerTimer({ at: clock + intervalMs, fire, intervalMs }),
       after: (delayMs: number, fire: () => void) => {
         if (!(delayMs >= 0 && delayMs <= MAX_TIMER_DELAY_MS)) {
           throw new RangeError(`timer delay out of range: ${String(delayMs)}`);
         }
-        const timer = { at: clock + delayMs, fire };
-        oneShots.add(timer);
-
-        return () => {
-          oneShots.delete(timer);
-        };
+        return registerTimer({ at: clock + delayMs, fire });
       },
       formatTime: (epochMs: number) => `t+${String(epochMs / 60_000)}m`,
       writeStderr: (line: string) => {
@@ -275,19 +277,30 @@ export function fakePi(
 
       return command;
     },
-    advanceTo: (time: number) => {
-      for (let next = dueOneShot(oneShots, time); next !== undefined;) {
-        oneShots.delete(next);
+    advanceTo: (time: number, cadence: "scheduled" | "forced-check" = "forced-check") => {
+      for (let next = nextTimer(timers, time, cadence); next !== undefined;) {
         clock = next.at;
+        if (next.intervalMs === undefined) {
+          timers.delete(next);
+        } else {
+          next.at += next.intervalMs;
+        }
         next.fire();
-        next = dueOneShot(oneShots, time);
+        next = nextTimer(timers, time, cadence);
       }
 
       clock = time;
-
-      for (const tick of timers) {
-        tick();
+      if (cadence === "forced-check") {
+        for (const timer of timers) {
+          if (timer.intervalMs !== undefined) {
+            timer.at = clock + timer.intervalMs;
+            timer.fire();
+          }
+        }
       }
+    },
+    jumpWallBy: (delta: number) => {
+      wallOffset += delta;
     },
     setIdle: (value: boolean) => {
       idle = value;
@@ -307,7 +320,7 @@ export function fakePi(
         ? undefined
         : renderText(renderer({ content }, renderOptions, plainTheme));
     },
-    timerCount: () => timers.size + oneShots.size,
+    timerCount: () => timers.size,
     notifications,
     sent,
     sentTimes,

@@ -17,7 +17,7 @@ import {
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import type { Hit } from "../../../test-support/hegel-reach";
-import { propertySettings } from "../../../test-support/hegel-settings";
+import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import { registerRetry } from "../retry";
 import type { RetrySettingsInput, TransientSettings } from "../retry";
@@ -909,7 +909,36 @@ function checkOnTime(tc: TestCase, hit: OnTimeHit): void {
   pi.shutdown();
 }
 
+function assertGaveUpWithoutSending(pi: Host, plan: Plan): void {
+  assert.deepEqual(pi.sent, []);
+  assert.equal(pi.timerCount(), 0);
+  assert.equal(pi.widgetText(RETRY_TYPE), undefined);
+  assertScheduleNotice(pi.notifications.at(-1)?.message ?? "", {
+    ...expectedOutcome(plan, 0),
+    gaveUp: true,
+  });
+}
+
 describe("transient backoff properties", () => {
+  test("RT04 a long transient wait expires at its first check after wall time jumps past the window", () => {
+    assertHegel(settings, (tc) => {
+      const delay = tc.draw(integers({ minValue: 2, maxValue: 120 }));
+      const window = delay + tc.draw(integers({ minValue: 0, maxValue: 120 }));
+      const jumpAt = tc.draw(integers({ minValue: 0, maxValue: MINUTE - 1 }));
+      const overrun = tc.draw(integers({ minValue: 1, maxValue: MINUTE }));
+      const mode = tc.draw(sampledFrom(["tui", "rpc"] as const));
+      const plan = { delaysMinutes: [delay], windowMinutes: window, maxAttempts: 8 };
+      const pi = setup(plan, mode);
+      assertScheduleNotice(failOnce(pi, 0, TRANSIENT_MESSAGES[0]), expectedOutcome(plan, 0));
+      pi.advanceTo(jumpAt, "scheduled");
+      pi.jumpWallBy((window - 1) * MINUTE + overrun);
+      pi.advanceTo(MINUTE - 1, "scheduled");
+      assert.equal(pi.timerCount(), 1);
+      pi.advanceTo(MINUTE, "scheduled");
+      assertGaveUpWithoutSending(pi, plan);
+    });
+  });
+
   test("schedule matches the independent model in every mode", async () => {
     await reachRun(settings, scheduleLabels, checkScheduleTrace);
   });

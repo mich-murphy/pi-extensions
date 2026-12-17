@@ -71,6 +71,7 @@ function controlledRetry(pi: ExtensionAPI) {
   let now = 0;
   registerRetry(pi, {
     now: () => now,
+    monotonicNow: () => now,
     every: (_interval, tick) => {
       timers.add(tick);
       return () => {
