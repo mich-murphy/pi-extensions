@@ -431,20 +431,107 @@ describe("retry lifecycle properties", () => {
     });
   });
 
-  test.each(reasons)("a backwards wall jump cannot postpone an idle %s retry", (reason) => {
+  test("clock steps never cause a usage retry before the provider wall deadline", () => {
+    assertHegel(propertySettings(65), (tc) => {
+      const due = tc.draw(integers({ minValue: 1, maxValue: MAX_WAIT_MS }));
+      const correctAt = tc.draw(integers({ minValue: 0, maxValue: due - 1 }));
+      const rollback = tc.draw(integers({ minValue: 1, maxValue: MAX_WAIT_MS }));
+      const steps = tc.draw(
+        arrays(integers({ minValue: -2 * MINUTE, maxValue: 2 * MINUTE }), { maxSize: 6 }),
+      );
+      const pi = host(tc.draw(sampledFrom(["tui", "rpc"])));
+      assert.ok(fail(pi, "usage", due));
+      assert.deepEqual(pi.notifications[0], {
+        level: "warning",
+        message: `Usage limit reached. Pi will continue at ${pi.deps.formatTime(due)}; \`/retry off\` cancels.`,
+      });
+      pi.advanceTo(correctAt, "scheduled");
+      pi.jumpWallBy(-rollback);
+      pi.advanceTo(due, "scheduled");
+      assert.deepEqual(pi.sentTimes, [], "the original elapsed delay is not the reset");
+      checkWait(pi, true, []);
+
+      let elapsed = due;
+      for (const step of steps) {
+        pi.jumpWallBy(step);
+        elapsed += duration(tc);
+        pi.advanceTo(elapsed, "scheduled");
+      }
+      pi.advanceTo(elapsed + Math.max(0, due - pi.deps.now()) + MINUTE, "scheduled");
+      checkWait(pi, false, [marker("usage", due, 1)]);
+      assert.ok(
+        pi.sentTimes.every((at) => at >= due),
+        "no submission before wall-clock reset",
+      );
+    });
+  });
+
+  test("a backwards wall jump cannot postpone an idle transient retry", () => {
     assertHegel(propertySettings(65), (tc) => {
       const eighths = tc.draw(integers({ minValue: 1, maxValue: MAX_WAIT_MS / (MINUTE / 8) }));
       const due = eighths * (MINUTE / 8);
       const jumpAt = tc.draw(integers({ minValue: 0, maxValue: due - 1 }));
       const rollback = tc.draw(integers({ minValue: 1, maxValue: MAX_WAIT_MS }));
       const pi = host(tc.draw(sampledFrom(["tui", "rpc"])), due / MINUTE, due / MINUTE);
-      assert.ok(fail(pi, reason, due));
+      assert.ok(fail(pi, "transient", due));
       pi.advanceTo(jumpAt, "scheduled");
       pi.jumpWallBy(-rollback);
       pi.advanceTo(due - 1, "scheduled");
       checkWait(pi, true, []);
       pi.advanceTo(due, "scheduled");
-      checkWait(pi, false, [marker(reason, due, 1)]);
+      checkWait(pi, false, [marker("transient", due, 1)]);
+    });
+  });
+
+  test("RT04 a corrected forward wall step does not shorten the transient window", () => {
+    assertHegel(propertySettings(65), (tc) => {
+      const eighths = tc.draw(integers({ minValue: 1, maxValue: 240 }));
+      const spare = tc.draw(integers({ minValue: 0, maxValue: 7 }));
+      const due = eighths * (MINUTE / 8);
+      const jump = tc.draw(integers({ minValue: spare * (MINUTE / 8) + 1, maxValue: MINUTE }));
+      const window = (2 * eighths + 8 + spare) / 8;
+      const pi = host(tc.draw(sampledFrom(["tui", "rpc"])), window, eighths / 8);
+      assert.ok(fail(pi, "transient", due));
+      pi.advanceTo(due, "scheduled");
+      const first = marker("transient", due, 1);
+      checkWait(pi, false, [first]);
+      pi.jumpWallBy(jump);
+      assert.ok(fail(pi, "transient", 2 * due));
+      pi.jumpWallBy(-jump);
+      pi.setIdle(false);
+      pi.advanceTo(2 * due, "scheduled");
+      checkWait(pi, true, [first]);
+      pi.setIdle(true);
+      pi.advanceTo(2 * due + MINUTE, "scheduled");
+      checkWait(pi, false, [first, marker("transient", 2 * due, 2)]);
+      assert.deepEqual(pi.sentTimes, [due, 2 * due + MINUTE]);
+    });
+  });
+
+  test("the next transient announcement uses the wall time after a clock correction", () => {
+    assertHegel(propertySettings(65), (tc) => {
+      const eighths = tc.draw(integers({ minValue: 1, maxValue: MAX_WAIT_MS / (MINUTE / 8) }));
+      const due = eighths * (MINUTE / 8);
+      const correction = tc.draw(integers({ minValue: 1, maxValue: MAX_WAIT_MS }));
+      const mode = tc.draw(sampledFrom(["tui", "rpc"] as const));
+      for (const step of [-correction, correction]) {
+        const window = (2 * due + MAX_WAIT_MS) / MINUTE;
+        const pi = host(mode, window, eighths / 8);
+        assert.ok(fail(pi, "transient", due));
+        pi.advanceTo(due, "scheduled");
+        checkWait(pi, false, [marker("transient", due, 1)]);
+        pi.jumpWallBy(step);
+        assert.ok(fail(pi, "transient", 2 * due));
+        const announcedAt = pi.deps.now() + due;
+        const time = pi.deps.formatTime(announcedAt);
+        assert.deepEqual(pi.notifications.at(-1), {
+          level: "warning",
+          message: `Provider error. Pi will retry at ${time} (attempt 2); \`/retry off\` cancels.`,
+        });
+        assert.equal(pi.widgetText(RETRY_TYPE)?.includes(`retry at ${time} ·`), true);
+        pi.advanceTo(2 * due, "scheduled");
+        assert.deepEqual(pi.sentTimes, [due, announcedAt]);
+      }
     });
   });
 

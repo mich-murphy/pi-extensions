@@ -909,18 +909,8 @@ function checkOnTime(tc: TestCase, hit: OnTimeHit): void {
   pi.shutdown();
 }
 
-function assertGaveUpWithoutSending(pi: Host, plan: Plan): void {
-  assert.deepEqual(pi.sent, []);
-  assert.equal(pi.timerCount(), 0);
-  assert.equal(pi.widgetText(RETRY_TYPE), undefined);
-  assertScheduleNotice(pi.notifications.at(-1)?.message ?? "", {
-    ...expectedOutcome(plan, 0),
-    gaveUp: true,
-  });
-}
-
 describe("transient backoff properties", () => {
-  test("RT04 a long transient wait expires at its first check after wall time jumps past the window", () => {
+  test("a forward clock step neither skips a long transient delay nor expires its elapsed window", () => {
     assertHegel(settings, (tc) => {
       const delay = tc.draw(integers({ minValue: 2, maxValue: 120 }));
       const window = delay + tc.draw(integers({ minValue: 0, maxValue: 120 }));
@@ -932,10 +922,12 @@ describe("transient backoff properties", () => {
       assertScheduleNotice(failOnce(pi, 0, TRANSIENT_MESSAGES[0]), expectedOutcome(plan, 0));
       pi.advanceTo(jumpAt, "scheduled");
       pi.jumpWallBy((window - 1) * MINUTE + overrun);
-      pi.advanceTo(MINUTE - 1, "scheduled");
+      pi.advanceTo(delay * MINUTE - 1, "scheduled");
+      assert.deepEqual(pi.sentTimes, []);
       assert.equal(pi.timerCount(), 1);
-      pi.advanceTo(MINUTE, "scheduled");
-      assertGaveUpWithoutSending(pi, plan);
+      pi.advanceTo(delay * MINUTE, "scheduled");
+      assert.deepEqual(pi.sentTimes, [(delay + window - 1) * MINUTE + overrun]);
+      assert.equal(pi.timerCount(), 0);
     });
   });
 
