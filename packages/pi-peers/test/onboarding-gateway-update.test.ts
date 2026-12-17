@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { copyFile, chmod, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { GatewayClient } from "../adapter/client.js";
@@ -63,11 +63,94 @@ async function builtVersion(): Promise<string> {
   return version;
 }
 
+function runningGateway(live: GatewayClient, machineId: string) {
+  return live.status().connected
+    ? { machineId, gatewaySha256: live.registeredConfigSha256() }
+    : undefined;
+}
+
 function pinning(version: string): GatewayCatalog {
   return {
     nix: null,
     native: { sourceRevision: "a".repeat(40), version, manifestSha256: "b".repeat(64) },
   };
+}
+
+async function workingGateway(root: string, executable: string, machineId: string) {
+  const agent = join(root, machineId);
+  await mkdir(agent, { mode: 0o700 });
+  const old = await oldGateway(agent, executable);
+  const selected = localPlan({ ...defaultChoices(machineId), machineId }, setupPaths(agent).socket);
+  const setup = await applyLocal(
+    agent,
+    selected,
+    { acquire: async () => old.executable },
+    () => undefined,
+  );
+  const peer = { machineId, sessionId: freshId(), runtimeNonce: freshId() };
+  const live = new GatewayClient({
+    config: selected.adapter,
+    peer,
+    incoming: () => {
+      throw new Error("Unexpected authored request");
+    },
+    statusChanged: () => undefined,
+    ensureGateway: reloadManagedLauncher(agent, selected.adapter, setup),
+  });
+
+  return { agent, old, selected, setup, peer, live };
+}
+
+type WorkingGateway = Awaited<ReturnType<typeof workingGateway>>;
+
+async function assertUpdate(
+  { agent, old, selected, setup, peer, live }: WorkingGateway,
+  replacement: string,
+  pinned: string,
+): Promise<void> {
+  const catalog = pinning(pinned);
+  const acquire = vi.fn<SetupBackend["acquire"]>(async () => replacement);
+  const supplied = { backend: { acquire }, description: "TEST pinned gateway" };
+  const activate = vi.fn<ActivatePlan>();
+  const reconnect = vi.fn<(fresh?: boolean) => Promise<void>>(async (fresh) =>
+    live.reconnect(undefined, fresh),
+  );
+  await expect(
+    prepareSetup(agent, activate, supplied, reconnect, { catalog }),
+  ).resolves.toMatchObject({
+    value: "Update available",
+  });
+  await expect(prepareSetup(agent, activate, supplied, reconnect, noPins)).resolves.toMatchObject({
+    value: "Manage",
+  });
+  expect(acquire).not.toHaveBeenCalled();
+
+  const oldSocket = await nativeIncarnation(setup.socketPath);
+  const ctx = dialog(["Update gateway", "APPLY"]);
+  await setupCommand(agent, ctx, activate, supplied, reconnect, {
+    catalog,
+    running: () => runningGateway(live, peer.machineId),
+  });
+  expect(ctx.ui.notify).toHaveBeenCalledWith(
+    expect.stringContaining(`Gateway updated to ${pinned}`),
+    "info",
+  );
+  expect(acquire).toHaveBeenCalledOnce();
+  expect(reconnect).toHaveBeenCalledExactlyOnceWith(true);
+  expect(activate).not.toHaveBeenCalled();
+  await expect(readManaged(agent, selected.adapter)).resolves.toMatchObject({
+    executable: replacement,
+  });
+  await expect(live.discover(["local"], false)).resolves.toMatchObject({
+    outcome: { tag: "ok", value: { peers: [{ peer }] } },
+  });
+  const calls = await readFile(old.calls, "utf8");
+  expect(calls.split("\n").filter((line) => line === "--managed")).toHaveLength(1);
+  expect(calls.split("\n").filter((line) => line === "--request-restart")).toHaveLength(1);
+  await expect(nativeIncarnation(setup.socketPath)).resolves.not.toBe(oldSocket);
+  await expect(
+    prepareSetup(agent, activate, supplied, reconnect, { catalog }),
+  ).resolves.toMatchObject({ value: "Manage" });
 }
 
 describe("updating a working older gateway to the pinned version", () => {
@@ -83,102 +166,26 @@ describe("updating a working older gateway to the pinned version", () => {
     vi.unstubAllEnvs();
     await rm(fixture.root, { recursive: true, force: true });
   });
-  test("Update records the new program without interrupting the old gateway and uses it next start", async () => {
+  test("one reviewed Update per machine restarts and reconnects only that machine's gateway", async () => {
     const pinned = await builtVersion();
-    const catalog = pinning(pinned);
-    const old = await oldGateway(fixture.root, fixture.executable);
-    const selected = localPlan(defaultChoices("Update"), setupPaths(agent).socket);
-
-    const setup = await applyLocal(
-      agent,
-      selected,
-      { acquire: async () => old.executable },
-      () => undefined,
-    );
-
-    const peer = {
-      machineId: selected.adapter.machineId,
-      sessionId: freshId(),
-      runtimeNonce: freshId(),
-    };
-
-    const live = new GatewayClient({
-      config: selected.adapter,
-      peer,
-      incoming: () => {
-        throw new Error("Unexpected authored request");
-      },
-      statusChanged: () => undefined,
-      ensureGateway: reloadManagedLauncher(agent, selected.adapter, setup),
-    });
-
     const replacement = join(fixture.root, "pi-gateway-new");
     await copyFile(builtGateway, replacement);
     await chmod(replacement, 0o500);
-    const acquire = vi.fn<SetupBackend["acquire"]>(async () => replacement);
-    const supplied = { backend: { acquire }, description: "TEST pinned gateway" };
-    const activate = vi.fn<ActivatePlan>();
-
-    const reconnect = vi.fn<(fresh?: boolean) => Promise<void>>(async (fresh) =>
-      live.reconnect(undefined, fresh),
-    );
-
+    const desk = await workingGateway(fixture.root, fixture.executable, "desk");
+    const laptop = await workingGateway(fixture.root, fixture.executable, "laptop");
     try {
-      await live.reconnect();
-      await expect(
-        prepareSetup(agent, activate, supplied, reconnect, { catalog }),
-      ).resolves.toMatchObject({ value: "Update available" });
-      await expect(
-        prepareSetup(agent, activate, supplied, reconnect, noPins),
-      ).resolves.toMatchObject({ value: "Manage" });
-      expect(acquire).not.toHaveBeenCalled();
-
-      const oldSocket = await nativeIncarnation(setup.socketPath);
-      const ctx = dialog(["Update gateway", "APPLY"]);
-      await setupCommand(agent, ctx, activate, supplied, reconnect, { catalog });
-      expect(ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining(`Gateway ${pinned} installed`),
-        "info",
-      );
-      expect(acquire).toHaveBeenCalledOnce();
-      expect(reconnect).not.toHaveBeenCalled();
-      expect(activate).not.toHaveBeenCalled();
-      await expect(readManaged(agent, selected.adapter)).resolves.toMatchObject({
-        executable: replacement,
-      });
-      await expect(live.discover(["local"], false)).resolves.toMatchObject({
-        outcome: { tag: "ok", value: { peers: [{ peer }] } },
-      });
-      const calls = await readFile(old.calls, "utf8");
-      expect(calls.split("\n").filter((line) => line === "--managed")).toHaveLength(1);
-      expect(calls.split("\n").filter((line) => line === "--request-restart")).toHaveLength(0);
-      await expect(nativeIncarnation(setup.socketPath)).resolves.toBe(oldSocket);
-      live.close();
-      await nativeUntil(async () => !existsSync(setup.socketPath));
-      const next = new GatewayClient({
-        config: selected.adapter,
-        peer,
-        incoming: () => {
-          throw new Error("Unexpected authored request");
-        },
-        statusChanged: () => undefined,
-        ensureGateway: reloadManagedLauncher(agent, selected.adapter, setup),
-      });
-      try {
-        await next.reconnect();
-        await expect(nativeIncarnation(setup.socketPath)).resolves.not.toBe(oldSocket);
-        await expect(next.discover(["local"], false)).resolves.toMatchObject({
-          outcome: { tag: "ok", value: { peers: [{ peer }] } },
-        });
-        await expect(readFile(old.calls, "utf8")).resolves.toBe(calls);
-      } finally {
-        next.close();
-      }
-      await expect(
-        prepareSetup(agent, activate, supplied, reconnect, { catalog }),
-      ).resolves.toMatchObject({ value: "Manage" });
+      await Promise.all([desk.live.reconnect(), laptop.live.reconnect()]);
+      const laptopSocket = await nativeIncarnation(laptop.setup.socketPath);
+      await assertUpdate(desk, replacement, pinned);
+      await expect(nativeIncarnation(laptop.setup.socketPath)).resolves.toBe(laptopSocket);
+      await assertUpdate(laptop, replacement, pinned);
     } finally {
-      live.close();
+      desk.live.close();
+      laptop.live.close();
+      await Promise.all([
+        nativeUntil(async () => !existsSync(desk.setup.socketPath)),
+        nativeUntil(async () => !existsSync(laptop.setup.socketPath)),
+      ]);
     }
   }, 75_000);
   test("a gateway at or above the pin is not offered an update", async () => {

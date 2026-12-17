@@ -54,7 +54,7 @@ export const SAVED_NEXT =
   "Choose Reconnect. If that fails, choose Setup › Activate saved configuration.";
 
 export const WAIT_FOR_GATEWAY =
-  "Close all Pi sessions using this socket, including this one, then reopen Pi. If you started the gateway by hand, stop it in its terminal first.";
+  "Close all Pi sessions using this socket, including this one, then reopen Pi, or choose Activate saved configuration once the new gateway is running. If you started the gateway by hand, stop it in its terminal first.";
 
 export function activationIds(saved: string, running: string | undefined): string {
   return `Running machine ID: ${visibleText(running ?? "unknown")}; saved machine ID: ${visibleText(saved)}`;

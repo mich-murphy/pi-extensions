@@ -63,6 +63,7 @@ export class GatewayClient {
   private readonly peers = new Map<string, Descriptor>();
   private diagnostic = "disconnected";
   private generationPending = false;
+  private registeredHash: string | undefined;
   private registerRid: string | undefined;
   private readonly linkTable = new LinkTable();
   constructor(private readonly options: ClientOptions) {}
@@ -135,6 +136,9 @@ export class GatewayClient {
   }
   isClosed(): boolean {
     return this.closed;
+  }
+  registeredConfigSha256(): string | undefined {
+    return this.connection === undefined ? undefined : this.registeredHash;
   }
   status() {
     return {
@@ -324,7 +328,7 @@ export class GatewayClient {
         throw new ConnectionFailureError("cancelled", false);
       }
 
-      return this.registered(connection, reply);
+      return this.registered(connection, reply, expected);
     } catch (error) {
       connection.close();
       this.registrationFailed(
@@ -336,7 +340,7 @@ export class GatewayClient {
       signal.removeEventListener("abort", abort);
     }
   }
-  private registered(connection: Connection, reply: Reply): Connection {
+  private registered(connection: Connection, reply: Reply, expected?: string): Connection {
     if (reply.outcome.tag === "error" && reply.outcome.code === "config_mismatch") {
       this.generationPending = true;
       throw new ConnectionFailureError("unavailable", false);
@@ -348,6 +352,7 @@ export class GatewayClient {
 
     this.scopes = new Set(reply.outcome.value.scopeIds);
     this.connection = connection;
+    this.registeredHash = expected;
     this.generationPending = false;
     this.diagnostic = "connected";
     this.options.statusChanged();

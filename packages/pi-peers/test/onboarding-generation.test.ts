@@ -223,8 +223,8 @@ describe("managed generation admission with actual native helper", () => {
       await setupCommand(agent, ctx, activate, undefined, reconnect);
       expect(reconnect).toHaveBeenCalledExactlyOnceWith(true);
       expect(ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("Activation pending"),
-        "error",
+        expect.stringContaining("Running machine ID: unknown"),
+        "warning",
       );
       expect(ctx.ui.notify).not.toHaveBeenCalledWith(
         expect.stringContaining("Saved configuration activated"),

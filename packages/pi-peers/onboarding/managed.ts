@@ -7,6 +7,7 @@ import { isAbsolute, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { Schema } from "effect";
 import type { Types } from "effect";
+import { errnoCode } from "../../shared/errno.js";
 import type { EnsureGateway } from "../adapter/client.js";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
@@ -333,5 +334,46 @@ export async function pruneStartupLogs(directory: string, now = Date.now()): Pro
 function startupDemand(deadline: number, signal: AbortSignal): void {
   if (signal.aborted || performance.now() >= deadline) {
     throw new Error("The gateway start was cancelled or timed out");
+  }
+}
+export async function gatewayStopped(path: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection(path);
+
+    const finish = (value: boolean) => {
+      socket.destroy();
+      resolve(value);
+    };
+
+    socket.setTimeout(1000, () => {
+      finish(false);
+    });
+    socket.once("error", (error) => {
+      finish(["ENOENT", "ECONNREFUSED"].includes(errnoCode(error) ?? ""));
+    });
+    socket.once("connect", () => {
+      finish(false);
+    });
+  });
+}
+
+export async function requestManagedRestart(
+  setup: ManagedSetup,
+  executable = setup.executable,
+): Promise<"acknowledged" | "uncertain"> {
+  try {
+    const { stdout } = await execute(executable, ["--request-restart", setup.gatewayPath], {
+      timeout: 5000,
+      maxBuffer: 16_384,
+      env: gatewayEnvironment(),
+    });
+
+    const reply = decodeRecord(parseJson(stdout));
+
+    return reply.version === 1 && reply.state === "restart-requested"
+      ? "acknowledged"
+      : "uncertain";
+  } catch {
+    return "uncertain";
   }
 }

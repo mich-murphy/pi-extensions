@@ -18,6 +18,15 @@ import {
   withRootAndBack,
 } from "./setup-keys.ts";
 import type { Screen } from "./setup-keys.ts";
+import { renameKeys, renameWalkDone } from "./setup-rename.ts";
+
+export {
+  renameActionsReached,
+  renameActivateDoesNotRepeatFailure,
+  renameApplyHasOutcome,
+  renameNamesBothIds,
+  renameNeverShowsUnconfirmed,
+} from "./setup-rename.ts";
 
 export { noReplacementChars } from "@antithesishq/bombadil/terminal/defaults/properties";
 
@@ -139,11 +148,17 @@ const afterSuccess = actions((): Array<ActionTemplate> => {
 
 export const successKeys = withRootAndBack(
   weighted([
-    [6, commands({ bare: 3, setup: 3, status: 2, reset: 1, doctor: 1 })],
-    [30, menuKeys(4)],
+    [
+      6,
+      commands({ bare: 3, setup: 3, status: 2, reset: 1, doctor: 1 }).when(
+        () => facts()?.succeeded !== true || renameWalkDone(),
+      ),
+    ],
+    [30, menuKeys(4).when(() => facts()?.succeeded !== true || renameWalkDone())],
     [25, towardApply.when(() => facts()?.succeeded !== true)],
-    [25, afterSuccess],
-    [1, resize],
+    [25, renameKeys.when(() => facts()?.succeeded === true && !renameWalkDone())],
+    [25, afterSuccess.when(renameWalkDone)],
+    [1, resize.when(renameWalkDone)],
   ]),
 );
 

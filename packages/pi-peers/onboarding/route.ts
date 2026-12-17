@@ -12,6 +12,38 @@ export type ActivatePlan = (
 
 export type Reconnect = (fresh?: boolean) => Promise<void>;
 
+export type LiveGateway = {
+  readonly machineId: string;
+  readonly gatewaySha256: string | undefined;
+};
+
+export type RunningGateway = (socketPath: string) => LiveGateway | undefined;
+
+export type Restart = (
+  setup: ManagedSetup,
+  executable?: string,
+) => Promise<"acknowledged" | "uncertain">;
+
+export type GatewayControl = {
+  readonly running: RunningGateway | undefined;
+  readonly restart: Restart;
+};
+
+export type ReviewedRestart = {
+  readonly setup: ManagedSetup;
+  readonly machineId: string;
+  readonly control: GatewayControl;
+  readonly activation?: boolean;
+  readonly restartExecutable?: string;
+};
+
+export type ActivationOptions = {
+  readonly agentDir: string;
+  readonly setup: ManagedSetup;
+  readonly reconnect: Reconnect | undefined;
+  readonly control: GatewayControl;
+};
+
 export type UpdateOffer = {
   readonly installed: string;
   readonly pinned: string;

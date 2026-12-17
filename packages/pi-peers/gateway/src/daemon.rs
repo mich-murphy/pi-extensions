@@ -695,6 +695,9 @@ fn current_uid() -> u32 {
 }
 
 #[cfg(test)]
+#[path = "daemon_restart_properties.rs"]
+mod restart_properties;
+#[cfg(test)]
 #[path = "daemon_tests.rs"]
 mod tests;
 

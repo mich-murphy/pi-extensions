@@ -1,14 +1,23 @@
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { TestCase } from "@hegeldev/hegel";
-import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
-import { describe, expect, test } from "vitest";
+import { booleans, fromRegex, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
-import { propertySettings } from "../../../test-support/hegel-settings";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import type { Permission } from "../adapter/config.js";
+import { applyLocal, setupPaths } from "../onboarding/backend.js";
+import { doctorReport } from "../onboarding/doctor.js";
+import { managedSnapshot } from "../onboarding/managed.js";
+import type { ManagedSetup } from "../onboarding/managed.js";
 import { remoteDraft, remoteGate } from "../onboarding/menu/remote-form.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import type { LocalPlan } from "../onboarding/plan.js";
 import { joinAddress, linkedPlan, unlinkedPlan } from "../onboarding/remote.js";
+import type { ActivatePlan } from "../onboarding/route.js";
 import { decodeGateway, parseJson } from "../onboarding/schema.js";
+import { builtGateway, dialog, noPins, setupCommand } from "./onboarding-fixtures.js";
 
 const families = ["IPv4", "IPv6"] as const;
 const modes = ["connect", "listen"] as const;
@@ -135,4 +144,173 @@ describe("saved remote link plans", () => {
       markLink(input, hit);
     });
   });
+});
+
+function notices(ctx: ReturnType<typeof dialog>): string {
+  return vi
+    .mocked(ctx.ui.notify)
+    .mock.calls.map(([message]) => message)
+    .join("\n");
+}
+
+const bindings = [
+  "equal",
+  "different",
+  "uppercase",
+  "trailing dot",
+  "punycode mismatch",
+  "too long",
+] as const;
+type Binding = (typeof bindings)[number];
+
+function bindingCase(tc: TestCase, forms: ReadonlyArray<Binding>) {
+  const form = tc.draw(sampledFrom(forms));
+  const identifiers = fromRegex("[a-z][a-z0-9-]{0,31}");
+  const machine = tc.draw(identifiers);
+  const peer = tc.draw(identifiers);
+  const alternate = peer === "a" ? "b" : "a";
+  const different = peer === machine ? alternate : peer;
+  const encoded = `xn--${different.slice(0, 28)}`;
+  const choices = {
+    equal: machine,
+    different,
+    uppercase: machine.toUpperCase(),
+    "trailing dot": `${machine}.`,
+    "punycode mismatch": encoded === machine ? "xn--bcher-kva" : encoded,
+    "too long": machine.padEnd(33, "z"),
+  };
+  const tailnet = choices[form];
+  tc.note(JSON.stringify({ form, machine, tailnet }));
+
+  return { form, machine, tailnet };
+}
+
+type Names = ReturnType<typeof bindingCase>;
+type NameFixture = { agent: string; tailscale: string };
+
+const bindingBackend = { acquire: async () => builtGateway };
+const bindingEndpoint = { mode: "listen", address: "100.64.0.1:7443" } as const;
+
+async function exerciseNames(
+  names: Names,
+  check: (fixture: NameFixture, names: Names) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtempSocket("pn-");
+  vi.stubEnv("HOME", root);
+  const agent = join(root, "agent");
+  const tailscale = join(root, "tailscale");
+  try {
+    const status = JSON.stringify({
+      BackendState: "Running",
+      MagicDNSSuffix: "test.ts.net",
+      Self: { ID: "nSelf", DNSName: `${names.tailnet}.test.ts.net.`, TailscaleIPs: ["100.64.0.1"] },
+    });
+    await writeFile(tailscale, `#!/bin/sh\nprintf '%s\\n' '${status}'\n`, { mode: 0o700 });
+    await check({ agent, tailscale }, names);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+function bindingPlan(agent: string, machine: string): LocalPlan {
+  return localPlan({ ...defaultChoices(machine), machineId: machine }, setupPaths(agent).socket);
+}
+
+async function assertSetupBinds(
+  { agent, tailscale }: NameFixture,
+  { machine, tailnet, form }: Names,
+): Promise<void> {
+  const plan = bindingPlan(agent, machine);
+  await applyLocal(agent, plan, bindingBackend, () => undefined);
+  const ctx = dialog(["Link a remote computer", "APPLY"]);
+  const activate = vi.fn<ActivatePlan>();
+  await setupCommand(
+    agent,
+    ctx,
+    activate,
+    { backend: bindingBackend, description: "Generated own-name fixture", tailscale },
+    undefined,
+    noPins,
+  );
+  const gateway = decodeGateway(parseJson(await readFile(setupPaths(agent).gateway)));
+
+  if (machine === tailnet) {
+    expect(gateway.remote).toStrictEqual({ endpoint: bindingEndpoint, tailscale });
+    expect(notices(ctx)).toContain("Linked over Tailscale");
+  } else {
+    expect(gateway).toStrictEqual(plan.gateway);
+    expect(activate).not.toHaveBeenCalled();
+    expect(notices(ctx)).toContain(
+      form === "trailing dot"
+        ? "Tailscale failed or gave an unexpected answer"
+        : `tailnet name is ${tailnet} but its machine name is ${machine}`,
+    );
+  }
+}
+
+async function diagnoseBinding(
+  { agent, tailscale }: NameFixture,
+  machine: string,
+): Promise<ManagedSetup> {
+  return applyLocal(
+    agent,
+    linkedPlan(bindingPlan(agent, machine), bindingEndpoint, tailscale),
+    bindingBackend,
+    () => undefined,
+  );
+}
+
+async function assertNativeBinds(
+  fixture: NameFixture,
+  { machine, tailnet, form }: Names,
+): Promise<void> {
+  const setup = await diagnoseBinding(fixture, machine);
+  const report = await managedSnapshot(setup);
+  expect(report.machineId).toBe(machine);
+  const invalid = form === "trailing dot";
+  const validReason = machine === tailnet ? undefined : "own-name";
+  expect(report.self).toBe(invalid ? undefined : tailnet);
+  expect(report.state).toBe(machine === tailnet ? "configured" : "degraded");
+  expect(report.reason).toBe(invalid ? "tailscale-error" : validReason);
+}
+
+async function assertDoctorBinds(
+  fixture: NameFixture,
+  { machine, tailnet, form }: Names,
+): Promise<void> {
+  await diagnoseBinding(fixture, machine);
+  const report = await doctorReport(fixture.agent);
+  const row = report.rows.find((entry) => entry.label === "Remote link");
+  expect(row?.level).toBe(machine === tailnet ? "ok" : "error");
+  const message =
+    form === "trailing dot"
+      ? "Tailscale failed or gave an unexpected answer"
+      : `tailnet name is ${tailnet} but its machine name is ${machine}`;
+  expect(row?.value).toContain(machine === tailnet ? `this computer is ${machine}` : message);
+}
+
+const bindingProperties = [
+  ["Setup only saves a link for the exact tailnet label", bindings, assertSetupBinds],
+  [
+    "native diagnose only configures a link for the exact tailnet label",
+    bindings,
+    assertNativeBinds,
+  ],
+  ["Doctor clears equal names and names both mismatched identities", bindings, assertDoctorBinds],
+] as const;
+
+describe("generated Tailscale name binding", () => {
+  test.each(bindingProperties)(
+    "%s",
+    { timeout: propertyTimeout(75_000, 60) },
+    async (_name, forms, check) => {
+      const reached = await reachRun(propertySettings(60), forms, async (tc, hit) => {
+        const names = bindingCase(tc, forms);
+        await exerciseNames(names, check);
+        hit(names.form);
+      });
+      expect(reached.size).toBe(forms.length);
+    },
+  );
 });

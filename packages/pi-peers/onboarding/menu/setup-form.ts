@@ -238,7 +238,7 @@ function applyRows(options: Readonly<SetupFormOptions>): Array<Row> {
       action: "Apply",
       gate: state,
       description: draft.shared
-        ? "Saves the settings without stopping a running gateway."
+        ? "Saves the settings and restarts a running gateway only if its machine name can be verified and matches."
         : "Performs the reviewed changes and turns peers on.",
       blockedHelp: BLOCKED_HELP,
       run: (choice) => {
@@ -369,7 +369,7 @@ export function manageForm(options: Readonly<ManageFormOptions>): Screen {
           action: "Apply",
           gate: state,
           description: options.shared()
-            ? "Saves the changes without stopping a running gateway."
+            ? "Saves the changes. Restarts the shared gateway once only if its machine name is unchanged and verified."
             : "Saves the changes and reconnects this Pi with them.",
           run: (plan) => {
             options.apply(plan);

@@ -4,7 +4,11 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { TestCase } from "@hegeldev/hegel";
+import { booleans, fromRegex, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { reachRun } from "../../../test-support/hegel-reach.js";
+import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
 import { loadConfiguration } from "../adapter/config.js";
 import type { ToolArguments } from "../adapter/tools.js";
 import { connectTransport, freshId } from "../adapter/transport.js";
@@ -13,14 +17,17 @@ import type { PeersContext } from "../index.js";
 import { applyLocal, readManaged, setupPaths } from "../onboarding/backend.js";
 import type { SetupBackend } from "../onboarding/backend.js";
 import { digest } from "../onboarding/files.js";
+import { requestManagedRestart } from "../onboarding/managed.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
+import type { Restart } from "../onboarding/route.js";
 import { decodeGateway, parseJson } from "../onboarding/schema.js";
 import { saveOwnedPlan } from "../onboarding/update.js";
 import type { Frame } from "../protocol/schema.js";
 import { extensionFixture } from "./extension-fixture.js";
 import {
   dialog,
+  nativeFixture,
   nativeIncarnation,
   nativeUntil,
   TAILNET,
@@ -31,6 +38,7 @@ type TestBackend = {
   backend: SetupBackend;
   description: string;
   tailscale?: string;
+  restart?: Restart;
 };
 
 function extensionHost(testBackend?: TestBackend) {
@@ -275,7 +283,7 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
     await expect(readFile(controls, "utf8")).resolves.not.toContain(".restart-");
   });
 
-  test("another agent with byte-identical config cannot restart the socket owner", async () => {
+  test("Activate without a known running identity can join but cannot restart", async () => {
     const { peer } = await localSetup(host);
     const A = setupPaths(agent);
     const before = await nativeIncarnation(A.socket);
@@ -472,28 +480,34 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
     expect(messages.join("\n")).toContain("is busy and was not replaced");
     await expect(connected(host)).resolves.toStrictEqual(before.peer);
   });
-  test("linking saves the Tailscale endpoint and keeps this runtime while the old gateway is still live", async () => {
-    const linking = extensionHost({
+  test("link and unlink save their Tailscale settings and reconnect under the same machine name", async () => {
+    host = extensionHost({
       backend: { acquire: async () => fixture.executable },
       description: "Explicit immutable native TEST fixture",
       tailscale: fixture.tailscale,
     });
-    await linking.command("setup", ["Local only — no remote connections (recommended)", "APPLY"]);
-    const before = await connected(linking);
-    const messages = await linking.command("setup", [
+    await host.command("setup", ["Local only — no remote connections (recommended)", "APPLY"]);
+    const before = await connected(host);
+    const messages = await host.command("setup", [
       "Link a remote computer",
       "Connection=Connect to another computer",
       `Other computer=${TAILNET.other}`,
       "APPLY",
     ]);
-    expect(messages.join("\n")).toContain("Settings saved but not active yet");
+    expect(messages.join("\n")).toContain("Linked over Tailscale");
     const gateway = decodeGateway(parseJson(await readFile(setupPaths(agent).gateway)));
     expect(gateway.remote).toStrictEqual({
       endpoint: { mode: "connect", address: `${TAILNET.otherAddress}:7443` },
       tailscale: fixture.tailscale,
     });
-    await expect(connected(linking)).resolves.toStrictEqual(before);
-    await linking.event("session_shutdown");
+    const linked = await connected(host);
+    expect(linked.machineId).toBe(before.machineId);
+    expect(linked.runtimeNonce).not.toBe(before.runtimeNonce);
+    const unlinked = await host.command("setup", ["Remove the remote link", "APPLY"]);
+    expect(unlinked.join("\n")).toContain("Remote link removed");
+    const after = await connected(host);
+    expect(after.machineId).toBe(before.machineId);
+    expect(after.runtimeNonce).not.toBe(linked.runtimeNonce);
   });
   test("reset with nothing configured says so without asking for Apply or writing", async () => {
     const messages = await host.command("reset", ["APPLY"]);
@@ -570,4 +584,147 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
     const status = await host.command("status");
     expect(status.join("\n")).toContain("participation disabled");
   });
+});
+
+const nativeEdits = ["same", "rename", "maximum"] as const;
+
+function nativeInputs(tc: TestCase) {
+  const machine = fromRegex("[a-z][a-z0-9-]{0,31}");
+  const original = tc.draw(machine);
+  const suffix = tc.draw(machine);
+  const edit = tc.draw(sampledFrom(nativeEdits));
+  const changed = edit === "maximum" ? suffix.padEnd(32, "z") : suffix;
+  const leading = original.startsWith("a") ? "b" : "a";
+  const different = changed === original ? `${leading}${changed.slice(1)}` : changed;
+  const saved = edit === "same" ? original : different;
+  const otherSession = tc.draw(booleans());
+  const activate = tc.draw(integers({ minValue: 1, maxValue: 2 }));
+  tc.note(JSON.stringify({ original, saved, edit, otherSession, activate }));
+
+  return { original, saved, edit, otherSession, activate };
+}
+
+type NativeWalk = {
+  original: string;
+  saved: string;
+  sends: Array<{ expected: string; path: string }>;
+  results: Array<Array<string>>;
+  reopened: string;
+  gatewayPath: string;
+};
+
+async function activateTimes(
+  host: ReturnType<typeof extensionHost>,
+  count: number,
+): Promise<Array<Array<string>>> {
+  if (count === 0) {
+    return [];
+  }
+  const outcome = await host.command("setup", ["Activate saved configuration", "APPLY"]);
+
+  return [outcome, ...(await activateTimes(host, count - 1))];
+}
+
+async function nativeSetupWalk(input: ReturnType<typeof nativeInputs>): Promise<NativeWalk> {
+  const fixture = await nativeFixture();
+  const agent = join(fixture.root, "agent");
+  vi.stubEnv("HOME", fixture.root);
+  vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+  const paths = setupPaths(agent);
+  const sends: NativeWalk["sends"] = [];
+  const description = "Generated real gateway fixture";
+  const backend = { acquire: async () => fixture.executable };
+  const host = extensionHost({
+    backend,
+    description,
+    restart: async (record) => {
+      const config = decodeGateway(parseJson(await readFile(record.gatewayPath)));
+      sends.push({ expected: config.machineId, path: record.gatewayPath });
+
+      return requestManagedRestart(record);
+    },
+  });
+  const other = extensionHost({ backend, description });
+
+  try {
+    await host.command("setup", [`Machine=${input.original}`, "APPLY"]);
+    await connected(host);
+    if (input.otherSession) {
+      await other.event("session_start");
+      await connected(other);
+    }
+    const apply = await host.command("setup", [
+      `Machine=${input.saved}`,
+      "Label=Reviewed",
+      "APPLY",
+    ]);
+    const activations = await activateTimes(host, input.activate);
+    await Promise.all([host.event("session_shutdown"), other.event("session_shutdown")]);
+    await nativeUntil(async () => !existsSync(paths.socket));
+    await host.event("session_start");
+    const reopened = await connected(host);
+
+    return {
+      ...input,
+      sends,
+      results: [apply, ...activations],
+      reopened: reopened.machineId,
+      gatewayPath: paths.gateway,
+    };
+  } finally {
+    await Promise.all([host.event("session_shutdown"), other.event("session_shutdown")]);
+    await nativeUntil(async () => !existsSync(paths.socket));
+    vi.unstubAllEnvs();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+}
+
+function assertNativeBinding(walk: NativeWalk): void {
+  const expected =
+    walk.saved === walk.original ? [{ expected: walk.original, path: walk.gatewayPath }] : [];
+  expect(walk.sends).toStrictEqual(expected);
+}
+
+function assertNativeOutcome(walk: NativeWalk): void {
+  const [applied, ...activated] = walk.results.map((messages) => messages.join("\n"));
+  if (walk.saved === walk.original) {
+    expect(applied).toContain(`Settings changed — connected as ${walk.saved}`);
+    for (const outcome of activated) {
+      expect(outcome).toContain("Saved configuration activated");
+    }
+  } else {
+    for (const result of [applied, ...activated]) {
+      expect(result).toContain(
+        `Running machine ID: ${walk.original}; saved machine ID: ${walk.saved}`,
+      );
+      expect(result).toContain("Close all Pi sessions using this socket");
+      expect(result).toContain("reopen Pi");
+      expect(result).not.toContain("did not confirm the restart");
+    }
+  }
+}
+
+function assertNativeReopen(walk: NativeWalk): void {
+  expect(walk.reopened).toBe(walk.saved);
+}
+
+const nativeProperties = [
+  ["native restart dispatch is machine-bound and a rename does not dispatch", assertNativeBinding],
+  ["native Apply and Activate finish with actionable rename outcomes", assertNativeOutcome],
+  ["native close and reopen converges to the generated saved machine", assertNativeReopen],
+] as const;
+
+describe("native managed setup properties", () => {
+  test.each(nativeProperties)(
+    "%s",
+    { timeout: propertyTimeout(190_000, 18) },
+    async (_name, check) => {
+      const reached = await reachRun(propertySettings(18), nativeEdits, async (tc, hit) => {
+        const input = nativeInputs(tc);
+        check(await nativeSetupWalk(input));
+        hit(input.edit);
+      });
+      expect(reached.size).toBe(nativeEdits.length);
+    },
+  );
 });

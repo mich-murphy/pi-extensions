@@ -141,3 +141,139 @@ async fn wrong_reply_or_extra_byte_leaves_restart_uncertain() {
 async fn connection_closed_before_reply_leaves_restart_uncertain() {
     assert_uncertain(Reply::Closed, &run_restart(Reply::Closed).await);
 }
+
+mod support;
+
+fn draw_name(tc: &hegel::TestCase) -> String {
+    use hegel::generators as gs;
+    let lower = "abcdefghijklmnopqrstuvwxyz";
+    let mut name = tc.draw(gs::text().alphabet(lower).min_size(1).max_size(1));
+    name.push_str(
+        &tc.draw(
+            gs::text()
+                .alphabet("abcdefghijklmnopqrstuvwxyz0123456789-")
+                .max_size(31),
+        ),
+    );
+    name
+}
+
+fn restart_frame(expected: &str, rid: &str) -> Value {
+    json!({"v":1,"op":"gateway.restart","rid":rid,"expectedMachineId":expected})
+}
+
+async fn exchange(stream: &mut UnixStream, frame: &Value) -> Option<Value> {
+    let body = serde_json::to_vec(frame).expect("fixture JSON");
+    stream
+        .write_u32(u32::try_from(body.len()).expect("bounded frame"))
+        .await
+        .expect("request header");
+    stream.write_all(&body).await.expect("request body");
+    let length = match stream.read_u32().await {
+        Ok(length) => length,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            return None;
+        }
+        Err(error) => panic!("unexpected restart socket error: {error}"),
+    };
+    let mut bytes =
+        vec![0; pi_gateway::wire::body_length(length.to_be_bytes()).expect("valid frame")];
+    stream.read_exact(&mut bytes).await.expect("reply body");
+    Some(serde_json::from_slice(&bytes).expect("valid reply JSON"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lifetime {
+    Managed,
+    Manual,
+}
+
+async fn assert_acceptance(lifetime: Lifetime, machine: &str, expected: &str) {
+    use pi_gateway::{config::Config, daemon::Daemon};
+    let directory = Directory::new();
+    let socket = directory.0.join("s");
+    let config = Config::parse(
+        &serde_json::to_vec(
+            &json!({"machineId":machine,"socketPath":socket,"scopeIds":["team"],"policies":[]}),
+        )
+        .expect("configuration JSON"),
+    )
+    .expect("valid daemon config");
+    let daemon = Daemon::bind(config).expect("isolated socket");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let shutdown = async {
+        let _result = stopped.await;
+    };
+    let running = tokio::spawn(async move {
+        match lifetime {
+            Lifetime::Managed => daemon.run_managed(shutdown).await,
+            Lifetime::Manual => daemon.run(shutdown).await,
+        }
+    });
+    let mut requester = UnixStream::connect(&socket).await.expect("restart socket");
+    let rid = "1".repeat(32);
+    let reply = exchange(&mut requester, &restart_frame(expected, &rid)).await;
+
+    if lifetime == Lifetime::Managed && machine == expected {
+        assert_eq!(
+            reply,
+            Some(
+                json!({"v":1,"op":"result","rid":rid,"forOp":"gateway.restart","outcome":{"tag":"ok","value":{}}})
+            )
+        );
+        running
+            .await
+            .expect("daemon task")
+            .expect("acknowledged restart exits cleanly");
+    } else {
+        assert_eq!(reply, None, "a refused restart has no acknowledgement");
+        let mut participant = UnixStream::connect(&socket)
+            .await
+            .expect("daemon still listens");
+        let nonce = "3".repeat(32);
+        let registered = exchange(&mut participant, &json!({"v":2,"op":"register","rid":"2".repeat(32),"sessionId":"after-refusal","runtimeNonce":nonce,"scopeIds":["team"],"label":"participant"})).await;
+        assert_eq!(
+            registered.expect("daemon still serves")["outcome"]["value"]["peer"],
+            json!({"machineId":machine,"sessionId":"after-refusal","runtimeNonce":nonce})
+        );
+        stop.send(()).expect("daemon still running after refusal");
+        running
+            .await
+            .expect("daemon task")
+            .expect("clean fixture shutdown");
+    }
+}
+
+#[hegel::test(support::property_settings(200, 72_681))]
+fn restart_requires_a_managed_daemon_and_exact_machine_id(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+    let machine = draw_name(&tc);
+    let expected = match tc.draw(gs::integers::<u8>().max_value(4)) {
+        0 => machine.clone(),
+        1 => draw_name(&tc),
+        2 => machine.to_ascii_uppercase(),
+        3 => format!("{machine}."),
+        _ => tc.draw(gs::text()),
+    };
+    let lifetime = tc.draw(gs::sampled_from(vec![Lifetime::Managed, Lifetime::Manual]));
+    tc.note(&format!(
+        "lifetime={lifetime:?}, machine={machine:?}, expected={expected:?}"
+    ));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("fixture runtime")
+        .block_on(async {
+            timeout(
+                Duration::from_secs(3),
+                assert_acceptance(lifetime, &machine, &expected),
+            )
+            .await
+            .expect("bounded restart exchange");
+        });
+}

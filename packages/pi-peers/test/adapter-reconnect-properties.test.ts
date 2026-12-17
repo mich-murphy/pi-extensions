@@ -221,7 +221,14 @@ async function assertQueuedAckFenced(client: GatewayClient, scope: string, hash:
   expect(client.status()).toMatchObject({ connected: true, scopes: [scope] });
 }
 
-const activationCases = ["cancelled", "stopped", "live", "live and refused", "changed"] as const;
+const activationCases = [
+  "cancelled",
+  "stopped",
+  "live",
+  "live and refused",
+  "changed",
+  "unconfirmed",
+] as const;
 type Activation = (typeof activationCases)[number];
 
 async function savedSetup(server: Awaited<ReturnType<typeof loopback>>, padding: number) {
@@ -273,7 +280,22 @@ async function reviewActivation(
 ) {
   const work = Promise.withResolvers<Outcome>();
   const screen = activationScreen(
-    { agentDir, setup, reconnect, runningMachineId: peer.machineId },
+    {
+      agentDir,
+      setup,
+      reconnect,
+      control: {
+        running: () => ({
+          machineId: peer.machineId,
+          gatewaySha256: kind === "unconfirmed" ? undefined : setup.gatewaySha256,
+        }),
+        restart: async () => {
+          ledger.push("control");
+
+          return "uncertain";
+        },
+      },
+    },
     (_title, _planned, run) => {
       void run((step) => {
         ledger.push(step);
@@ -313,7 +335,7 @@ async function checkActivation(tc: TestCase, hit: (label: Activation) => void) {
   const hash = fixture.setup.gatewaySha256;
   const ledger: Array<string> = [];
   const client = managedClient(server.path, async () => ({ gatewaySha256: hash }));
-  const live = kind === "live" || kind === "live and refused";
+  const live = kind === "live" || kind === "live and refused" || kind === "unconfirmed";
   try {
     if (live) {
       await server.listen();
@@ -350,7 +372,8 @@ function activationFrames(kind: Activation): Array<string> {
     case "stopped": {
       return ["register"];
     }
-    case "live": {
+    case "live":
+    case "unconfirmed": {
       return ["register", "send", "register"];
     }
     case "live and refused": {
@@ -393,8 +416,9 @@ function assertActivation(
   }
   expect(outcome?.ok).toBe(kind === "stopped" || kind === "live");
   expect(ledger).toStrictEqual([
-    "Connecting to the saved configuration",
-    ...(kind === "changed" ? [] : ["reconnect:true"]),
+    ...(kind === "changed" ? [] : ["Checking whether to restart the gateway"]),
+    ...(kind === "unconfirmed" ? ["control"] : []),
+    ...(kind === "changed" ? [] : ["Connecting to the saved configuration", "reconnect:true"]),
   ]);
 }
 
@@ -412,7 +436,7 @@ describe("managed adapter recovery", () => {
     },
   );
   test(
-    "reviewed activation only joins the saved generation and never sends restart or replays messages",
+    "reviewed activation never replays messages or unconfirmed control",
     { timeout: propertyTimeout(60_000) },
     async () => {
       const reached = await reachRun(propertySettings(), activationCases, checkActivation);

@@ -23,7 +23,8 @@ const CONNECTED = "peers ✓";
 
 const CONSENT_ROWS = new Set([
   "Apply",
-  "Restart and activate",
+  "Connect and activate",
+  "Update gateway",
   "Repair installation",
   "Link",
   "Remove link",
@@ -167,7 +168,7 @@ function towardConsent(
 const MODE = "Mode";
 const REMOTE_MODE = "One remote peer";
 
-function stepToward(
+export function stepToward(
   rows: ReadonlyArray<ListRow>,
   selected: string | null,
   target: string,

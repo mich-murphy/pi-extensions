@@ -37,7 +37,13 @@ import { runMenu } from "./onboarding/menu/run.js";
 import type { MenuContext } from "./onboarding/menu/run.js";
 import { NotActiveError, refusalText } from "./onboarding/outcome.js";
 import { NO_CHANGES, NOTHING_TO_RESET } from "./onboarding/route.js";
-import type { ActivatePlan, Reconnect, SetupRoute } from "./onboarding/route.js";
+import type {
+  ActivatePlan,
+  Reconnect,
+  Restart,
+  RunningGateway,
+  SetupRoute,
+} from "./onboarding/route.js";
 import { prepareSetup, resetOutcome } from "./onboarding/setup.js";
 
 type MenuHolder = { model?: MenuModel };
@@ -168,6 +174,7 @@ export default function registerCommunication(
     backend: SetupBackend;
     description: string;
     tailscale?: string;
+    restart?: Restart;
     observe?: { consented: (action: string) => void };
     runtime?: typeof createAdapterRuntime;
   },
@@ -493,15 +500,20 @@ export default function registerCommunication(
       }
     };
 
+  const runningGateway: RunningGateway = (socketPath) => {
+    const session = owned?.session;
+
+    return session?.config.socketPath === socketPath && session.status().connected
+      ? { machineId: session.peer.machineId, gatewaySha256: session.registeredConfigSha256() }
+      : undefined;
+  };
+
   const load = async (ctx: PeersContext): Promise<RootState> => {
     const agentDir = getAgentDir();
 
-    const session = owned?.session;
-    const runningMachineId =
-      session?.status().connected === true ? session.peer.machineId : undefined;
     const [setup, checks, resettable] = await Promise.all([
       prepareSetup(agentDir, activatePlan(ctx), testBackend, reconnectGuarded(ctx), {
-        runningMachineId,
+        running: runningGateway,
       }),
       doctorReport(agentDir, { inMenu: true, liveLinks: liveLinks() }).then(doctorLines, () => [
         "✗ Doctor could not read the setup files.",

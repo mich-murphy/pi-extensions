@@ -29,7 +29,14 @@ import { replaceOwned } from "./owned-file.js";
 import { defaultChoices } from "./plan.js";
 import type { LocalPlan } from "./plan.js";
 import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
-import { decodeManaged, decodeCached, decodeOwnership, decodeReset, parseJson } from "./schema.js";
+import {
+  decodeManaged,
+  decodeCached,
+  decodeGateway,
+  decodeOwnership,
+  decodeReset,
+  parseJson,
+} from "./schema.js";
 
 export type SetupBackend = {
   acquire: (directory: string, progress: (message: string) => void) => Promise<string>;
@@ -150,6 +157,11 @@ export async function withReviewedSetup<T>(
       gateway === undefined ||
       digest(gateway) !== setup.gatewaySha256
     ) {
+      throw SETTINGS_CHANGED();
+    }
+
+    const saved = decodeGateway(parseJson(gateway));
+    if (saved.machineId !== config.machineId || saved.socketPath !== setup.socketPath) {
       throw SETTINGS_CHANGED();
     }
 
