@@ -465,25 +465,41 @@ async function checkLineage(tc: TestCase, hit: Hit<(typeof headers)[number]>) {
   hit(kind);
 }
 
-const countCases = ["landed fault", "lost fault", "session switch", "failure"] as const;
+const countCases = [
+  "landed fault",
+  "lost fault",
+  "session switch",
+  "failure",
+  "shutdown landed fault",
+  "shutdown lost fault",
+] as const;
 const FLUSH_FAULTS = ["none", "landed", "lost"] as const;
 
-async function flushWith(pi: Fixture["pi"], fault: (typeof FLUSH_FAULTS)[number]) {
-  const restore = fault === "none" ? () => undefined : await faultNextWrites(fault, 1);
-  try {
-    await pi.runEnd();
-  } finally {
-    restore();
+async function flushWith(flush: () => Promise<void>, fault: (typeof FLUSH_FAULTS)[number]) {
+  if (fault === "none") {
+    await flush();
+    return undefined;
   }
+  const restore = await faultNextWrites(fault, 1);
+  let injected: number;
+  try {
+    await flush();
+  } finally {
+    injected = restore();
+  }
+  return injected > 0 ? fault : undefined;
 }
 
 async function checkCallCounts(tc: TestCase, hit: Hit<(typeof countCases)[number]>) {
   await withFeedback(async ({ pi, ledger }) => {
     const expected = new Map<string, { calls: number; failures: number }>();
     let session = pi.sessionManager.getSessionId();
-    const steps = tc.draw(integers({ minValue: 1, maxValue: 14 }), "steps");
-    for (let index = 0; index < steps; index += 1) {
-      const step = tc.draw(sampledFrom(["call", "flush", "switch"] as const), "step");
+    const steps = tc.draw(
+      arrays(sampledFrom(["call", "flush", "switch"] as const), { maxSize: 14 }),
+      "steps",
+    );
+    const shutdownAt = tc.draw(integers({ minValue: 0, maxValue: steps.length }), "shutdown point");
+    for (const [index, step] of steps.slice(0, shutdownAt).entries()) {
       if (step === "call") {
         const tool = tc.draw(sampledFrom(["read", "bash"]), "tool");
         const failed = tc.draw(booleans(), "failed");
@@ -496,9 +512,9 @@ async function checkCallCounts(tc: TestCase, hit: Hit<(typeof countCases)[number
         }
       } else if (step === "flush") {
         const fault = tc.draw(sampledFrom(FLUSH_FAULTS), "flush fault");
-        await flushWith(pi, fault);
-        if (fault !== "none") {
-          hit(`${fault} fault`);
+        const injected = await flushWith(pi.runEnd, fault);
+        if (injected !== undefined) {
+          hit(`${injected} fault`);
         }
       } else {
         session = `session-${String(index)}`;
@@ -506,8 +522,12 @@ async function checkCallCounts(tc: TestCase, hit: Hit<(typeof countCases)[number
         hit("session switch");
       }
     }
-    await pi.shutdown();
+    const fault = tc.draw(sampledFrom(FLUSH_FAULTS), "shutdown flush fault");
+    const injected = await flushWith(pi.shutdown, fault);
     const { events } = await readLedger(ledger);
+    if (injected !== undefined) {
+      hit(`shutdown ${injected} fault`);
+    }
     assert.deepEqual(
       summedCalls(events),
       new Map([...expected].toSorted(([a], [b]) => a.localeCompare(b))),
@@ -529,7 +549,7 @@ describe("feedback properties", () => {
   );
 
   test(
-    "sums of calls rows per session and tool equal the calls made, even when a write lands and then reports failure",
+    "after shutdown, calls rows sum to all calls and failures made despite transient write faults",
     async () => reachRun(propertySettings(80), countCases, checkCallCounts),
     propertyTimeout(5000, 80),
   );

@@ -36,7 +36,7 @@ function hasWrite(prototype: unknown): prototype is { write: BufferWrite } {
   );
 }
 
-export async function faultNextWrites(fault: WriteFault, times: number): Promise<() => void> {
+export async function faultNextWrites(fault: WriteFault, times: number): Promise<() => number> {
   const probe = await open(import.meta.filename, "r");
   const prototype = Reflect.getPrototypeOf(probe);
   await probe.close();
@@ -66,6 +66,7 @@ export async function faultNextWrites(fault: WriteFault, times: number): Promise
 
   return () => {
     spy.mockRestore();
+    return times - left;
   };
 }
 

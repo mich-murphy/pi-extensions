@@ -23,7 +23,7 @@ function draftOf(entry: Pending, piVersion: string): CallsDraft {
 
 export function createCallCounter(ledger: string, piVersion: string, clock: Clock | undefined) {
   let pending = new Map<string, Pending>();
-  let flushing = Promise.resolve();
+  let flushing = Promise.resolve(0);
 
   const add = (origin: CallOrigin, tool: string, counts: Counts): void => {
     const key = JSON.stringify([origin.session, origin.parentOrSelf ?? "", origin.model ?? ""]);
@@ -73,11 +73,17 @@ export function createCallCounter(ledger: string, piVersion: string, clock: Cloc
     add(origin, tool, { calls: 1, failures: Number(failed) });
   };
 
-  const flush = async (): Promise<void> => {
+  const flush = async (mode: "run" | "shutdown" = "run"): Promise<number> => {
     const batch = [...pending.values()];
     pending = new Map();
-    flushing = flushing.then(async () => write(batch));
-    await flushing;
+    flushing = flushing.then(async () => {
+      await write(batch);
+      if (mode === "shutdown" && unsent.length > 0) {
+        await write([]);
+      }
+      return unsent.length;
+    });
+    return flushing;
   };
 
   return { count, flush };

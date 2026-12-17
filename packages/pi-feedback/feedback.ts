@@ -502,6 +502,10 @@ function reportFailure(error: unknown): FeedbackResult {
   return result(`Could not record the feedback: ${reason}`, { status: "failed" }, true);
 }
 
+function unconfirmedCallBatches(batches: number): string {
+  return `${batches} tool-call count ${batches === 1 ? "batch" : "batches"} could not be confirmed`;
+}
+
 export function registerFeedback(
   pi: FeedbackRegistration,
   dependencies: FeedbackDependencies,
@@ -516,6 +520,7 @@ export function registerFeedback(
   const nested = createNestedTracker();
   let reportQueue = Promise.resolve();
   let unwritten = 0;
+  let unconfirmedCalls = 0;
   let unnoted = 0;
   const thisRun = createRunFailures();
   const counter = createCallCounter(ledger, piVersion, clock);
@@ -576,7 +581,7 @@ export function registerFeedback(
       pi.registerTool({ ...feedbackTool, exposure: next });
     },
     note: () =>
-      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${outcomes.note()}${footer.note()}`,
+      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unconfirmedCalls > 0 ? ` ${unconfirmedCallBatches(unconfirmedCalls)}.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${outcomes.note()}${footer.note()}`,
   });
 
   const { compact } = dependencies;
@@ -626,13 +631,18 @@ export function registerFeedback(
   });
 
   pi.on("agent_end", async () => {
-    await counter.flush();
+    unconfirmedCalls = await counter.flush();
     await outcomes.flush();
   });
 
   pi.on("session_shutdown", async () => {
     footer.detach();
-    await counter.flush();
+    unconfirmedCalls = await counter.flush("shutdown");
+    if (unconfirmedCalls > 0) {
+      process.stderr.write(
+        `pi-feedback: ${unconfirmedCallBatches(unconfirmedCalls)} in ${ledger}.\n`,
+      );
+    }
     await outcomes.flush();
     await compacting;
   });
