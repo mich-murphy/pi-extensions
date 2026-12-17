@@ -86,6 +86,41 @@ async function drain(state: RunState): Promise<void> {
   await Promise.all(state.inFlight.splice(0));
 }
 
+function startRun(pi: ReturnType<typeof fakePi>, state: RunState): void {
+  pi.runStart();
+  state.run += 1;
+  state.ended = false;
+}
+
+function hitLinks(
+  state: RunState,
+  linked: ReadonlyArray<string>,
+  pendingAtReport: boolean,
+  hit: Hit<(typeof linkCases)[number]>,
+): void {
+  const elsewhere = state.failures.filter((failure) => failure.session !== state.session);
+
+  if (pendingAtReport) {
+    hit("in flight at the report");
+  }
+
+  if (state.ended && linked.length > 0) {
+    hit("after agent_end");
+  }
+
+  if (state.failures.some((failure) => failure.run < state.run)) {
+    hit("dropped at the next run");
+  }
+
+  if (linked.length > 0) {
+    hit("linked");
+  }
+
+  if (elsewhere.some((failure) => failure.run === state.run)) {
+    hit("report after a session switch");
+  }
+}
+
 async function reportLinks(
   pi: ReturnType<typeof fakePi>,
   ledger: string,
@@ -101,9 +136,7 @@ async function reportLinks(
   const reporting = pi.command(`report ${String(state.reports)}`);
 
   if (nextRun) {
-    pi.runStart();
-    state.run += 1;
-    state.ended = false;
+    startRun(pi, state);
     hit("next run while the report waits");
   }
 
@@ -131,25 +164,7 @@ async function reportLinks(
   );
   assert.equal(new Set(linked).size, linked.length);
 
-  if (pendingAtReport) {
-    hit("in flight at the report");
-  }
-
-  if (state.ended && linked.length > 0) {
-    hit("after agent_end");
-  }
-
-  if (state.failures.some((failure) => failure.run < state.run)) {
-    hit("dropped at the next run");
-  }
-
-  if (linked.length > 0) {
-    hit("linked");
-  }
-
-  if (elsewhere.some((failure) => failure.run === state.run)) {
-    hit("report after a session switch");
-  }
+  hitLinks(state, linked, pendingAtReport, hit);
 }
 
 async function switchSession(pi: ReturnType<typeof fakePi>, state: RunState): Promise<void> {
@@ -177,9 +192,7 @@ async function runStep(
     await drain(state);
 
     if (step === "run start") {
-      pi.runStart();
-      state.run += 1;
-      state.ended = false;
+      startRun(pi, state);
     } else {
       await pi.runEnd();
       state.ended = true;
