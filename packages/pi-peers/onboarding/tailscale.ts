@@ -4,6 +4,7 @@ import { BlockList, isIP } from "node:net";
 import { dirname, isAbsolute } from "node:path";
 import { promisify } from "node:util";
 import { Schema } from "effect";
+import { visibleText } from "../adapter/config.js";
 import { gatewayEnvironment } from "./managed.js";
 import { RefusalError } from "./refusal.js";
 import { parseJson } from "./schema.js";
@@ -57,6 +58,13 @@ export function degradedText(reason: string): string | undefined {
   return isDegraded(reason)
     ? `${DEGRADED[reason].problem.replace(/^./u, (first) => first.toUpperCase())}. ${DEGRADED[reason].next}`
     : undefined;
+}
+
+export function tailnetNameMismatch(name: string, machine: string): RefusalError {
+  return new RefusalError(
+    `this computer's tailnet name is ${visibleText(name)} but its machine name is ${visibleText(machine)}`,
+    `Change Machine to ${visibleText(name)} in Setup, or rename this computer in Tailscale, then link again`,
+  );
 }
 
 class TailscaleRefusal extends RefusalError {

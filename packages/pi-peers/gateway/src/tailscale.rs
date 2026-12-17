@@ -50,7 +50,7 @@ pub(crate) enum Failure {
     NotFound,
     /// A timeout, oversized or malformed output, or any other non-zero exit.
     Error,
-    /// whois answered, but this node may not link: the detail says why.
+    /// The link failed a check: the detail says why.
     Refused(&'static str),
 }
 impl Failure {
@@ -59,6 +59,7 @@ impl Failure {
         match self {
             Self::Missing => "tailscale-missing",
             Self::NotRunning => "tailscale-not-running",
+            Self::Refused("own-name") => "own-name",
             Self::NotFound | Self::Refused(_) => "not-tailnet-address",
             Self::Error => "tailscale-error",
         }

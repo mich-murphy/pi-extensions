@@ -143,6 +143,9 @@ impl Settings {
             Ok(own) => own,
             Err(failure) => return degraded(failure),
         };
+        if let Err(failure) = prepared.check_own_name(&own) {
+            return json!({"state":"degraded","reason":failure.reason(),"self":{"name":own.name}});
+        }
         let mut report = json!({"state":"configured","trust":"tailscale","endpoint":self.endpoint.report(),"self":{"name":own.name,"stableId":own.stable_id,"addresses":own.addresses}});
         match self.endpoint {
             Endpoint::Listen { address } => {
@@ -179,6 +182,21 @@ impl Prepared {
         self.cli.whois(ip, &own, &self.machine_id).await
     }
 
+    fn check_own_name(&self, own: &SelfNode) -> Result<(), Failure> {
+        if own.name == self.machine_id {
+            Ok(())
+        } else {
+            Err(Failure::Refused("own-name"))
+        }
+    }
+
+    async fn setup_own(&self, address: Option<IpAddr>) -> Result<SelfNode, Refusal> {
+        let refuse = |failure| Refusal::new(failure, address);
+        let own = self.cli.status().await.map_err(refuse)?;
+        self.check_own_name(&own).map_err(refuse)?;
+        Ok(own)
+    }
+
     /// Identifies the target, dials it and checks the socket, all before any byte is sent.
     ///
     /// No retry loop is hidden here; the link breaker paces attempts.
@@ -188,11 +206,7 @@ impl Prepared {
         };
         let target = Some(address.ip().to_canonical());
         tokio::time::timeout(SETUP, async {
-            let own = self
-                .cli
-                .status()
-                .await
-                .map_err(|failure| Refusal::new(failure, target))?;
+            let own = self.setup_own(target).await?;
             let peer = self
                 .cli
                 .whois(address.ip(), &own, &self.machine_id)
@@ -235,11 +249,7 @@ impl Prepared {
         };
         let address = Some(remote.ip().to_canonical());
         tokio::time::timeout(SETUP, async {
-            let own = self
-                .cli
-                .status()
-                .await
-                .map_err(|failure| Refusal::new(failure, address))?;
+            let own = self.setup_own(address).await?;
             if !own_address(&own, local) {
                 return Err(Refusal::new(Failure::Refused("local-address"), address));
             }

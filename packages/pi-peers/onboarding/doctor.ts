@@ -17,7 +17,7 @@ import { regularBytes } from "./files.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
 import { decodeGateway, isRetiredRemote, parseJson } from "./schema.js";
-import { degradedText } from "./tailscale.js";
+import { degradedText, tailnetNameMismatch } from "./tailscale.js";
 
 type Inspection =
   | {
@@ -503,6 +503,16 @@ function configuredText(snapshot: ManagedSnapshot, options: DoctorOptions): stri
   ].join(". ");
 }
 
+function snapshotDegradedText(reason: string, snapshot: ManagedSnapshot): string | undefined {
+  if (reason === "own-name" && snapshot.self !== undefined && snapshot.machineId !== undefined) {
+    const { reason: problem, fix } = tailnetNameMismatch(snapshot.self, snapshot.machineId);
+
+    return `${problem}. ${fix}`;
+  }
+
+  return degradedText(reason);
+}
+
 function snapshotCheck(snapshot: ManagedSnapshot, options: DoctorOptions): Check {
   const SETUP = setupStep(options);
   const detail = snapshot.text;
@@ -539,7 +549,7 @@ function snapshotCheck(snapshot: ManagedSnapshot, options: DoctorOptions): Check
   }
 
   const reason = snapshot.reason ?? snapshot.state;
-  const known = degradedText(reason);
+  const known = snapshotDegradedText(reason, snapshot);
 
   return {
     row: line(

@@ -401,11 +401,15 @@ describe("doctor and status from the gateway's diagnosis", () => {
   let fixture: Awaited<ReturnType<typeof tailscaleFixture>>;
   let agent: string;
   beforeEach(async () => {
-    fixture = await tailscaleFixture("laptop");
+    fixture = await tailscaleFixture("mut1ny");
     vi.stubEnv("HOME", fixture.root);
     agent = join(fixture.root, "agent");
     const plan = localPlan(defaultChoices("laptop"), setupPaths(agent).socket);
-    const linked = linkedPlan(plan, { mode: "connect", address: "100.64.0.2:7443" });
+    const linked = linkedPlan(
+      plan,
+      { mode: "connect", address: "100.64.0.2:7443" },
+      fixture.tailscale,
+    );
     await applyLocal(agent, linked, { acquire: async () => fixture.executable }, () => undefined);
   });
   afterEach(async () => {
@@ -507,6 +511,30 @@ describe("doctor and status from the gateway's diagnosis", () => {
     expect(row?.value).toContain(text);
     expect(row?.value).toContain("This machine still works locally.");
   });
+  test.each([
+    ["native", async () => remoteRow(await doctorReport(agent))],
+    [
+      "fixture",
+      async () =>
+        diagnosed({
+          state: "degraded",
+          reason: "own-name",
+          self: { ...configured.self, name: "mut1ny" },
+        }),
+    ],
+  ] as const)(
+    "a renamed tailnet node shows both names and the existing fix in doctor and setup (%s)",
+    async (_source, report) => {
+      const value =
+        "this computer's tailnet name is mut1ny but its machine name is laptop. Change Machine to mut1ny in Setup, or rename this computer in Tailscale, then link again. This machine still works locally.";
+      await expect(report()).resolves.toStrictEqual({
+        label: "Remote link",
+        value,
+        level: "error",
+      });
+      await expect(remoteStatus(agent)).resolves.toBe(`✗ Remote link: ${value}`);
+    },
+  );
   test("an unknown degraded reason is shown, not hidden", async () => {
     const row = await diagnosed({ state: "degraded", reason: "future-reason" });
     expect(row?.value).toContain("Needs attention (future-reason)");

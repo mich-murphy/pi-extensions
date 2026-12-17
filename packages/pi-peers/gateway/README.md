@@ -73,7 +73,7 @@ Only the last linked peer's reply windows survive a disconnect. To recover them,
 
 The destination decides. The gateway rereads `whois` every 15 seconds by default. A changed or expired node, or two failed refreshes, closes the link. Only one remote link is active at a time.
 
-`--diagnose` reports `{"state":"configured","trust":"tailscale",…}`, and in connect mode the peer and its grants. Otherwise it reports `{"state":"degraded","reason":…}` with `tailscale-missing`, `tailscale-not-running`, `tailscale-error`, or `not-tailnet-address`. A remote failure, including `remote-listen-unavailable`, leaves the local gateway running.
+`--diagnose` reports `{"state":"configured","trust":"tailscale",…}`, and in connect mode the peer and its grants. Otherwise it reports `{"state":"degraded","reason":…}` with `tailscale-missing`, `tailscale-not-running`, `tailscale-error`, `not-tailnet-address`, or `own-name`. The `own-name` report includes the configured `machineId` and the current MagicDNS label in `remote.self.name`. A remote failure, including `remote-listen-unavailable`, leaves the local gateway running.
 
 ## Timers and limits
 

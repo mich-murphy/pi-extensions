@@ -1,11 +1,15 @@
-use super::{Failure, identify, parse_status};
-use hegel::generators as gs;
+use super::{Failure, fake, identify, parse_status};
+use hegel::{TestCase, generators as gs};
 use serde_json::{Value, json};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use tokio::net::{TcpListener, TcpStream};
 
+use crate::remote::{Prepared, Settings};
 use crate::transport::transport_properties::{reach, support};
 
 const FORMS: [&str; 3] = ["ipv4", "mapped-ipv6", "ipv6"];
+const NAME_FORMS: [&str; 5] = ["match", "independent", "prefix", "case", "long"];
 const FAULTS: [&str; 9] = [
     "valid",
     "wrong-address",
@@ -82,8 +86,91 @@ fn whois_answer(fault: &str, n: u8, form: &str) -> (Value, Result<(), Failure>) 
     (json!({"Node":node}), Err(Failure::Refused(reason)))
 }
 
+fn setup_names(tc: &TestCase, form: &str) -> (String, String) {
+    let lower = "abcdefghijklmnopqrstuvwxyz";
+    let alnum = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let label = "abcdefghijklmnopqrstuvwxyz0123456789-";
+    let mut machine = tc.draw(gs::text().alphabet(lower).min_size(1).max_size(1));
+    machine.push_str(&tc.draw(gs::text().alphabet(label).max_size(31)));
+    let name = match form {
+        "match" => machine.clone(),
+        "prefix" => format!("{machine}a"),
+        "case" => machine.to_ascii_uppercase(),
+        "long" => format!("{machine}{}", "1".repeat(63 - machine.len())),
+        _ => {
+            let mut name = tc.draw(gs::text().alphabet(alnum).min_size(1).max_size(1));
+            name.push_str(&tc.draw(gs::text().alphabet(label).max_size(62)));
+            name
+        }
+    };
+    tc.note(&format!("own tailnet name={name}, machineId={machine}"));
+    (name, machine)
+}
+
+fn prepared(fake: &fake::Fake, mode: &str, address: SocketAddr, machine: &str) -> Prepared {
+    serde_json::from_value::<Settings>(
+        json!({"endpoint":{"mode":mode,"address":address.to_string()},"tailscale":fake.program()}),
+    )
+    .expect("settings")
+    .prepare(machine)
+    .expect("prepared setup")
+}
+
+async fn check_setup_name(fake: &fake::Fake, name: &str, machine: &str) {
+    let target = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback target");
+    target.set_nonblocking(true).expect("nonblocking");
+    let expected = |other| Failure::Refused(if name == machine { other } else { "own-name" });
+    fake.write("status.json", &fake::status(name, "nOwn", "100.64.0.1"));
+    let peer = if machine == "peer" { "other" } else { "peer" };
+    fake.write(
+        "whois-127.0.0.1.json",
+        &fake::whois(peer, "nPeer", "127.0.0.1", &json!([])),
+    );
+    let connect = prepared(
+        fake,
+        "connect",
+        target.local_addr().expect("bound"),
+        machine,
+    );
+    let failure = connect
+        .connect()
+        .await
+        .expect_err("non-tailnet local address")
+        .failure;
+    assert_eq!(failure, expected("local-address"), "connector");
+    let dialed = target.accept();
+    if name == machine {
+        assert!(dialed.is_ok(), "matching name attempted TCP");
+    } else {
+        assert_eq!(
+            dialed.expect_err("must not dial").kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener");
+    let address = listener.local_addr().expect("bound");
+    fake.write("status.json", &fake::status(name, "nOwn", "127.0.0.1"));
+    let accept = prepared(fake, "listen", address, machine);
+    let _client = TcpStream::connect(address).await.expect("dial");
+    let (stream, _) = listener.accept().await.expect("accept");
+    let failure = accept
+        .accept(stream)
+        .await
+        .expect_err("self connection")
+        .failure;
+    assert_eq!(failure, expected("self"), "listener");
+}
+
 #[test]
 fn whois_checks_the_attested_identity_across_address_and_status_forms() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("setup runtime");
+    let fake = fake::Fake::new(fake::SCRIPT);
     reach::reach_run(
         support::property_settings(150, 12345),
         &[
@@ -94,6 +181,11 @@ fn whois_checks_the_attested_identity_across_address_and_status_forms() {
             "self-id",
             "expired",
             "suffix-lookalike",
+            "match",
+            "independent",
+            "prefix",
+            "case",
+            "long",
         ],
         |tc, hit| {
             let n = tc.draw(gs::integers::<u8>());
@@ -135,6 +227,10 @@ fn whois_checks_the_attested_identity_across_address_and_status_forms() {
                 ("ipv6", "valid") => hit("ipv6-valid"),
                 _ => {}
             }
+            let form = tc.draw(gs::sampled_from(NAME_FORMS.to_vec()));
+            let (name, machine) = setup_names(tc, form);
+            runtime.block_on(check_setup_name(&fake, &name, &machine));
+            hit(form);
         },
     );
 }

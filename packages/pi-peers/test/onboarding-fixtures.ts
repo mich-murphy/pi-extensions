@@ -75,7 +75,8 @@ function gatewayWrapper(real: string, diagnose: string): string {
 function fakeTailscale(machine: string, backend: string): string {
   const status = JSON.stringify({
     BackendState: backend,
-    Self: { DNSName: `${machine}.tail0000.ts.net.`, TailscaleIPs: TAILNET.self },
+    MagicDNSSuffix: "tail0000.ts.net",
+    Self: { ID: "nSelf", DNSName: `${machine}.tail0000.ts.net.`, TailscaleIPs: TAILNET.self },
   });
 
   return [

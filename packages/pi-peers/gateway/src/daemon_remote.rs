@@ -396,6 +396,25 @@ impl Daemon {
             .as_ref()
             .map(|remote| remote.peer.machine_id.as_str())
     }
+    fn check_link_machine(&mut self, id: ConnectionId, claimed: &Value, reason: &str) -> bool {
+        if let Some(peer) = self
+            .clients
+            .get(&id)
+            .and_then(|client| client.remote.as_ref())
+            .map(|remote| &remote.peer)
+        {
+            let claimed = claimed.as_str();
+            if claimed == Some(peer.machine_id.as_str()) {
+                return true;
+            }
+            self.events.emit(
+                &format!("link_failed:{reason}"),
+                json!({"event":"link_failed","reason":reason,"stableId":peer.stable_id,"name":peer.machine_id,"claimedMachineId":claimed}),
+            );
+        }
+        self.fail(id);
+        false
+    }
     /// Whether the active remote link has received the peer's roster snapshot.
     ///
     /// Our checks passing does not mean the peer's did: it may still refuse and close. Only the
@@ -692,9 +711,9 @@ impl Daemon {
                     self.fail(id);
                     return;
                 }
-                let valid_source = self
-                    .linked_machine(id)
-                    .is_some_and(|machine| request["from"]["machineId"] == machine);
+                if !self.check_link_machine(id, &request["from"]["machineId"], "foreign-source") {
+                    return;
+                }
                 let duplicate = self.forwards.values().any(|forward| {
                     forward.origin == id && forward.request["rid"] == request["rid"]
                 }) || self
@@ -702,9 +721,8 @@ impl Daemon {
                     .get(&id)
                     .and_then(|client| client.watch.as_ref())
                     .is_some_and(|watch| request["rid"] == watch.rid);
-                if !valid_source || duplicate {
-                    let reason = if valid_source { "duplicate" } else { "source" };
-                    self.audit_refusal(id, &request, reason);
+                if duplicate {
+                    self.audit_refusal(id, &request, "duplicate");
                     self.fail(id);
                 } else {
                     self.forward(id, request);
@@ -779,21 +797,18 @@ impl Daemon {
         }
     }
     fn valid_descriptor(&self, id: ConnectionId, descriptor: &Value) -> bool {
-        self.linked_machine(id)
-            .is_some_and(|machine| descriptor["peer"]["machineId"] == machine)
-            && self
-                .clients
-                .get(&id)
-                .and_then(|client| client.remote.as_ref())
-                .is_some_and(|remote| {
-                    descriptor["scopeIds"].as_array().is_some_and(|scopes| {
-                        scopes.iter().all(|scope| {
-                            scope.as_str().is_some_and(|scope| {
-                                remote.scopes.iter().any(|allowed| allowed == scope)
-                            })
+        self.clients
+            .get(&id)
+            .and_then(|client| client.remote.as_ref())
+            .is_some_and(|remote| {
+                descriptor["scopeIds"].as_array().is_some_and(|scopes| {
+                    scopes.iter().all(|scope| {
+                        scope.as_str().is_some_and(|scope| {
+                            remote.scopes.iter().any(|allowed| allowed == scope)
                         })
                     })
                 })
+            })
             && encoded_length(descriptor).is_some_and(|length| length <= 512)
     }
     fn roster_entry(
@@ -832,6 +847,9 @@ impl Daemon {
         };
         let mut roster = Vec::with_capacity(peers.len());
         for descriptor in peers {
+            if !self.check_link_machine(id, &descriptor["peer"]["machineId"], "foreign-roster") {
+                return;
+            }
             if roster
                 .iter()
                 .any(|(prior, _, _): &(Value, Charge, SourceEpoch)| {
@@ -888,11 +906,7 @@ impl Daemon {
         } else {
             &event["peer"]
         };
-        if !self
-            .linked_machine(id)
-            .is_some_and(|machine| peer["machineId"] == machine)
-        {
-            self.fail(id);
+        if !self.check_link_machine(id, &peer["machineId"], "foreign-roster") {
             return;
         }
         let entry = if upsert {

@@ -171,6 +171,18 @@ impl Fixture {
         self.daemon.clients[&LINK].failed
     }
 
+    fn audited(&mut self, reason: &str) -> bool {
+        self.daemon
+            .events
+            .record(
+                &format!("link_failed:{reason}"),
+                json!({}),
+                Instant::now(),
+                std::time::UNIX_EPOCH,
+            )
+            .is_none()
+    }
+
     fn discover(&mut self, id: ConnectionId, call: u64, scopes: &[&str]) -> Vec<Value> {
         self.input(
             id,
@@ -227,12 +239,19 @@ fn machine_binding_case(tc: &TestCase, hit: &dyn Fn(&'static str)) {
     let impostor = descriptor(foreign, n, "beta");
     tc.note(&format!("mode={mode}, foreign={foreign}, session={n}"));
     if mode == "foreign-snapshot" {
-        fixture.input(LINK, &snapshot(IMPORT, &[impostor]));
+        fixture.input(
+            LINK,
+            &snapshot(IMPORT, &[descriptor("beta", n, "valid"), impostor]),
+        );
         assert!(
             fixture.failed(),
             "foreign roster snapshot must close the link"
         );
         assert!(fixture.remote().roster.is_empty());
+        assert!(
+            fixture.audited("foreign-roster"),
+            "foreign snapshot must be audited"
+        );
     } else {
         let initial = if mode == "full" {
             vec![]
@@ -270,6 +289,15 @@ fn check_wrong_machine(fixture: &mut Fixture, mode: &str, impostor: &Value, to: 
     };
     fixture.input(LINK, &frame);
     assert!(fixture.failed(), "{mode} must close the link");
+    let reason = if mode == "foreign-send" {
+        "foreign-source"
+    } else {
+        "foreign-roster"
+    };
+    assert!(
+        fixture.audited(reason),
+        "{mode} must be audited as {reason}"
+    );
     assert!(
         fixture.pop(LOCAL).is_none(),
         "must not reach local recipient"
