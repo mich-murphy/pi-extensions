@@ -1,4 +1,5 @@
 import { isAbsolute, join, relative, sep } from "node:path";
+import { Schema } from "effect";
 import { isOwnerName } from "./ledger.ts";
 
 export const UNATTRIBUTED = "unattributed";
@@ -6,13 +7,26 @@ export const PI_CORE = "pi-core";
 
 const CLAUDE = "pi-claude";
 const CLAUDE_REJECTED_CALL = "pi_claude_sdk_validation_error";
-const CLAUDE_SCRATCH = /\/(?:private\/)?tmp\/claude-\d+\//u;
+const CLAUDE_SCRATCH = /\/tmp\/(?:claude-\d+\/|pi-claude-\d+\/[\da-f]{32}(?:\/|$))/u;
 
 const CLAUDE_PATH_ERROR =
   /\b(?:ENOENT|EACCES|EPERM|ENAMETOOLONG|ENOTDIR|EISDIR|EROFS)\b|no such file|file name too long|permission denied|cannot (?:access|open|stat|remove|create)|does not exist|no longer exist|was deleted|unknown predicate|unrecognized option|invalid option/iu;
 
-const CLAUDE_QUARANTINE =
+const CLAUDE_QUARANTINE_REPORT =
   /\b(?:binary|base64)-like bash output quarantined\b|\bbash output (?:quarantine|safety)\b|\bquarantined by pi-claude\b/iu;
+
+const CLAUDE_QUARANTINE_NOTICE =
+  /^\[(?:Binary|Base64)-like bash output quarantined(?: by pi-claude)? and kept out of context \([^\]\r\n]+\)\.[^\]\r\n]*\](?:\n\nCommand (?:exited|timed out|aborted|terminated)\b[^\r\n]*)?$/u;
+
+const hasBashOutput = Schema.is(Schema.Struct({ output: Schema.String }));
+
+function isQuarantineNotice(text: string, structuredContent: unknown): boolean {
+  return (
+    CLAUDE_QUARANTINE_NOTICE.test(text) &&
+    (structuredContent === undefined ||
+      (hasBashOutput(structuredContent) && structuredContent.output === text))
+  );
+}
 
 const PATH_END = /[\s'"`(),;]/u;
 const TRAILING_PUNCTUATION = /[.:]+$/u;
@@ -86,16 +100,14 @@ export function createAttribution(
     return inside.startsWith("..") || isAbsolute(inside) || !own.has(name) ? undefined : name;
   };
 
-  const claudeEvidence = (text: string): boolean =>
-    own.has(CLAUDE) &&
-    (CLAUDE_QUARANTINE.test(text) ||
-      text
-        .split(/[\r\n\u2028\u2029]/u)
-        .some(
-          (line) =>
-            (CLAUDE_SCRATCH.test(line) || claudeProjectName.test(line)) &&
-            CLAUDE_PATH_ERROR.test(line),
-        ));
+  const claudePathEvidence = (text: string): boolean =>
+    text
+      .split(/[\r\n\u2028\u2029]/u)
+      .some(
+        (line) =>
+          (CLAUDE_SCRATCH.test(line) || claudeProjectName.test(line)) &&
+          CLAUDE_PATH_ERROR.test(line),
+      );
 
   const piPathsIn = (text: string): ReadonlyArray<string> => {
     const underSessions = sessionsDirs.flatMap((dir) =>
@@ -136,26 +148,30 @@ export function createAttribution(
       : { owner: registeredBy };
   };
 
-  const attribute = (tool: ToolSource | undefined, text: string): Attribution => {
+  const forSignal = (toolName: string, error: string, structuredContent?: unknown): Attribution => {
+    if (toolName === CLAUDE_REJECTED_CALL && own.has(CLAUDE)) {
+      return { owner: CLAUDE };
+    }
+
+    const tool = toolNamed(toolName);
     const registered = toolOwner(tool);
 
     if (registered !== undefined) {
       return registered;
     }
 
-    if (claudeEvidence(text)) {
+    if (
+      own.has(CLAUDE) &&
+      ((toolName === "bash" && isQuarantineNotice(error, structuredContent)) ||
+        claudePathEvidence(error))
+    ) {
       return { owner: CLAUDE };
     }
 
-    return tool?.sourceInfo.source === "builtin" && piPathsIn(text).length > 0
+    return tool?.sourceInfo.source === "builtin" && piPathsIn(error).length > 0
       ? { owner: UNATTRIBUTED, evidence: "pi-path" }
       : { owner: UNATTRIBUTED };
   };
-
-  const forSignal = (toolName: string, error: string): Attribution =>
-    toolName === CLAUDE_REJECTED_CALL && own.has(CLAUDE)
-      ? { owner: CLAUDE }
-      : attribute(toolNamed(toolName), error);
 
   const forReport = (area: string, actual: string, builtIn: boolean): Attribution => {
     if (own.has(area)) {
@@ -168,7 +184,7 @@ export function createAttribution(
       return installedAs;
     }
 
-    if (claudeEvidence(actual)) {
+    if (own.has(CLAUDE) && (CLAUDE_QUARANTINE_REPORT.test(actual) || claudePathEvidence(actual))) {
       return { owner: CLAUDE };
     }
 

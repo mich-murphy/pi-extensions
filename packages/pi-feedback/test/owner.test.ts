@@ -42,6 +42,24 @@ describe("signal owner", () => {
       { owner: "pi-claude" },
     ],
     [
+      "a Pi transcript scratch file",
+      "bash",
+      "cat: /tmp/pi-claude-1000/0123456789abcdef0123456789abcdef/out: No such file or directory",
+      { owner: "pi-claude" },
+    ],
+    [
+      "a socket in the macOS fallback scratch directory",
+      "bash",
+      "EACCES: /private/var/tmp/pi-claude-501/abcdef0123456789abcdef0123456789/tmux.sock",
+      { owner: "pi-claude" },
+    ],
+    [
+      "an unrelated directory under a similar name",
+      "bash",
+      "ENOENT: /tmp/pi-claude-501/not-a-transcript/missing",
+      { owner: "unattributed" },
+    ],
+    [
       "a path error on a different line from the Claude scratch path",
       "bash",
       "ENOENT: no such file or directory\n'/tmp/claude-1/-fixture-dev/scratchpad/f.txt'",

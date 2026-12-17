@@ -52,9 +52,11 @@ Each record has the session ID, the model, and Pi's version. A failed call insid
 Code assigns each record to one owner:
 
 1. The extension in this repository that registered the failing tool, or else the installed extension package that registered it, such as `@gotgenes/pi-subagents`. The package is the nearest `package.json` above the tool's `sourceInfo.path`, the same lookup that builds the report areas. Pi's docs call `sourceInfo` "the canonical provenance field".
-2. `pi-claude`, for `pi_claude_sdk_validation_error`, a `pi-claude` bash output quarantine notice or report, or a path, access, or option error that names a Claude scratch or project directory on the same line.
+2. `pi-claude`, for `pi_claude_sdk_validation_error`, a failed `bash` result replaced by a quarantine notice, or a path, access, or option error that names a Claude scratch or project directory on the same line.
 3. For a report, the report's area when it is an extension in this repository or an installed extension package. Otherwise the `pi-claude` evidence above, found in the report's `actual` text.
 4. Otherwise `unattributed`, including Pi's built-in tools, MCP servers, `pi`, `instructions` and `environment`.
+
+Pi sends the finished tool result after the quarantine hook, without identifying which extension changed it. For automatic failure signals, feedback checks the whole Bash quarantine notice and, when there is structured output, requires it to carry the same notice. Shell output that merely quotes the safety instructions or quarantine wording is not evidence. Explicit reports can still describe quarantine in their own words.
 
 A record owned by an installed package also saves `ownerDir`, the package's install directory, so triage can point the model at its code. Rows keep the owner they were written with: an older `unattributed` row from an installed package's tool stays in its own group.
 

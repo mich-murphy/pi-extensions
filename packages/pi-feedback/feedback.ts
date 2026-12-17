@@ -211,15 +211,23 @@ function result(text: string, details: FeedbackDetails, isError = false): Feedba
 const isTextPart = Schema.is(Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }));
 
 const decodeToolResult = Schema.decodeUnknownOption(
-  Schema.Struct({ content: Schema.Array(Schema.Unknown) }),
+  Schema.Struct({
+    content: Schema.Array(Schema.Unknown),
+    structuredContent: Schema.optionalKey(Schema.Unknown),
+  }),
 );
 
-function errorText(toolResult: unknown): string {
+function readToolResult(toolResult: unknown) {
   const decoded = decodeToolResult(toolResult);
 
-  return Option.isSome(decoded)
-    ? decoded.value.content.flatMap((part) => (isTextPart(part) ? [part.text] : [])).join("\n")
-    : "";
+  if (Option.isNone(decoded)) {
+    return { error: "", structuredContent: undefined };
+  }
+
+  const { content, structuredContent } = decoded.value;
+  const error = content.flatMap((part) => (isTextPart(part) ? [part.text] : [])).join("\n");
+
+  return { error, structuredContent };
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -818,15 +826,16 @@ export function registerFeedback(
     failure: {
       readonly event: ToolExecutionEndEvent;
       readonly error: string;
+      readonly structuredContent: unknown;
       readonly session: SessionFacts;
       readonly calls: ReadonlyArray<BatchCall>;
     },
   ): Promise<RunFailure | undefined> => {
-    const { event, error, session, calls } = failure;
+    const { event, error, structuredContent, session, calls } = failure;
     const { toolCallId, toolName: tool } = event;
     const failing = calls.find((call) => call.id === toolCallId);
     const ordered = failing !== undefined && isParallelBatch(failing, error, calls, readOnly);
-    const named = owners.forSignal(tool, error);
+    const named = owners.forSignal(tool, error, structuredContent);
     const knownTool = owners.toolNamed(tool);
     const attribution = await withPathFact(named, owners.piPathsIn(error));
     const draft = signalDraft(ctx, piVersion, attribution, {
@@ -860,7 +869,7 @@ export function registerFeedback(
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
-    const error = errorText(event.result);
+    const { error, structuredContent } = readToolResult(event.result);
 
     const ended = nested.end(
       { ...event, isError: event.isError && event.toolName !== FEEDBACK_TOOL },
@@ -878,7 +887,13 @@ export function registerFeedback(
 
     if (failed) {
       await thisRun.track(
-        recordFailure(ctx, { event, error, session, calls: ended.batch ?? batch }),
+        recordFailure(ctx, {
+          event,
+          error,
+          structuredContent,
+          session,
+          calls: ended.batch ?? batch,
+        }),
       );
     }
   });
