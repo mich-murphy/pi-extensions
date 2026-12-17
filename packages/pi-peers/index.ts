@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type {
   AgentBeforeSettleEvent,
@@ -82,7 +83,9 @@ function reconnectNext(connected: boolean, after: StatusSummary): string {
     : "Run /peers doctor to check the gateway.";
 }
 
-type Runtime = Awaited<ReturnType<typeof createAdapterRuntime>>;
+type Runtime = Awaited<ReturnType<typeof createAdapterRuntime>> & {
+  readonly reviewedConfig: Configuration;
+};
 
 function checkIdleReplacement(ctx: PeersContext, previous: Runtime | undefined): void {
   if (previous !== undefined && !ctx.isIdle()) {
@@ -196,7 +199,10 @@ export default function registerCommunication(
     }
   };
 
-  const ensureCurrent = async (started: number, fresh?: Runtime): Promise<void> => {
+  const ensureCurrent = async (
+    started: number,
+    fresh?: Pick<Runtime, "dispose">,
+  ): Promise<void> => {
     if (generation !== started) {
       await fresh?.dispose();
       throw new NotActiveError(STALE);
@@ -226,7 +232,7 @@ export default function registerCommunication(
     );
 
     await ensureCurrent(started, runtime);
-    return runtime;
+    return { ...runtime, reviewedConfig: config };
   };
 
   const restore = async (ctx: PeersContext, started: number): Promise<void> => {
@@ -316,6 +322,9 @@ export default function registerCommunication(
 
     try {
       await registered(runtime, started);
+      if (runtime.session.client.registeredConfigSha256() !== setup.gatewaySha256) {
+        throw new NotActiveError(STALE);
+      }
       checkIdleReplacement(ctx, previous);
 
       if (generation !== started || owned !== previous) {
@@ -456,40 +465,12 @@ export default function registerCommunication(
     }
   };
 
-  const replaceAfterRename = async (ctx: PeersContext): Promise<boolean> => {
-    const started = generation;
-    const session = owned?.session;
-
-    if (session === undefined) {
-      return false;
-    }
-
-    const agentDir = getAgentDir();
-    const config = await loadConfiguration(agentDir);
-
-    if (
-      config === undefined ||
-      config.machineId === session.peer.machineId ||
-      config.socketPath !== session.config.socketPath
-    ) {
-      return false;
-    }
-
-    const setup = await readManaged(agentDir, config);
-
-    if (setup === undefined || owned?.session !== session) {
-      return false;
-    }
-
-    await replaceRuntime(ctx, config, setup, started);
-
-    return true;
-  };
-
   const reconnectGuarded =
     (ctx: PeersContext): Reconnect =>
-    async (fresh) => {
-      if (fresh === true && (await replaceAfterRename(ctx))) {
+    async (fresh, reviewed) => {
+      if (reviewed !== undefined && !isDeepStrictEqual(owned?.reviewedConfig, reviewed.config)) {
+        await replaceRuntime(ctx, reviewed.config, reviewed.setup, generation);
+
         return;
       }
 
@@ -498,13 +479,22 @@ export default function registerCommunication(
       if (!result.connected) {
         throw new Error(NOT_ACCEPTED);
       }
+      if (
+        reviewed !== undefined &&
+        owned?.session.client.registeredConfigSha256() !== reviewed.setup.gatewaySha256
+      ) {
+        throw new NotActiveError(STALE);
+      }
     };
 
   const runningGateway: RunningGateway = (socketPath) => {
     const session = owned?.session;
 
     return session?.config.socketPath === socketPath && session.status().connected
-      ? { machineId: session.peer.machineId, gatewaySha256: session.registeredConfigSha256() }
+      ? {
+          machineId: session.peer.machineId,
+          gatewaySha256: session.client.registeredConfigSha256(),
+        }
       : undefined;
   };
 

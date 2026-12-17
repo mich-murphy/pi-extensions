@@ -54,3 +54,6 @@ export const SETTINGS_CHANGED = (): RefusalError =>
 
 export const SETUP_BUSY = (): RefusalError =>
   new RefusalError("another Pi is changing the setup", "Wait for it to finish, then try again");
+
+export const SETUP_LOCK_LOST = (): RefusalError =>
+  new RefusalError("the setup lock was lost", "Open /peers again to review the saved settings");

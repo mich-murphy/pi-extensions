@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { setImmediate as socketTurn } from "node:timers/promises";
 import type { TestCase } from "@hegeldev/hegel";
-import { integers, sampledFrom } from "@hegeldev/hegel/generators";
-import { describe, expect, test } from "vitest";
+import { fromRegex, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.js";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
@@ -19,9 +20,11 @@ import { setupPaths } from "../onboarding/backend.js";
 import { digest } from "../onboarding/files.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 import type { Outcome } from "../onboarding/menu/progress.js";
+import type { GatewayControl } from "../onboarding/route.js";
 import type { Frame } from "../protocol/schema.js";
 import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.js";
 import { wireDelivery } from "./inbox-session-fixture.js";
+import { nativeUntil } from "./onboarding-fixtures.js";
 
 const peer = wireDelivery(0).to;
 
@@ -91,7 +94,7 @@ async function loopback() {
     updates.set(index, waiting);
     return waitFor(waiting.promise, performance.now() + 2000, new AbortController().signal);
   };
-  const close = async () => {
+  const stop = async () => {
     for (const socket of sockets) {
       socket.destroy();
     }
@@ -102,9 +105,12 @@ async function loopback() {
         });
       });
     }
+  };
+  const close = async () => {
+    await stop();
     await rm(root, { recursive: true, force: true });
   };
-  return { root, path, listen, close, frames, admission, application: application.promise };
+  return { root, path, listen, stop, close, frames, admission, application: application.promise };
 }
 
 function managedClient(socketPath: string, ensureGateway: EnsureGateway) {
@@ -231,7 +237,11 @@ const activationCases = [
 ] as const;
 type Activation = (typeof activationCases)[number];
 
-async function savedSetup(server: Awaited<ReturnType<typeof loopback>>, padding: number) {
+async function savedSetup(
+  server: Awaited<ReturnType<typeof loopback>>,
+  padding: number,
+  hold = true,
+) {
   const agentDir = join(server.root, "agent");
   const paths = setupPaths(agentDir);
   const executable = join(server.root, "gateway");
@@ -241,7 +251,7 @@ async function savedSetup(server: Awaited<ReturnType<typeof loopback>>, padding:
     `printf '%s\\n' "$1" >> ${JSON.stringify(calls)}`,
     `if [ "$1" != --setup-lock ]; then exit 1; fi`,
     `echo '{"version":1,"state":"locked"}'`,
-    "while IFS= read -r line; do :; done",
+    hold ? "while IFS= read -r line; do :; done" : "exit 0",
     "",
   ].join("\n");
   const gateway = {
@@ -277,6 +287,7 @@ async function reviewActivation(
   kind: Activation,
   ledger: Array<string>,
   reconnect: (fresh?: boolean) => Promise<void>,
+  override?: GatewayControl,
 ) {
   const work = Promise.withResolvers<Outcome>();
   const screen = activationScreen(
@@ -284,7 +295,7 @@ async function reviewActivation(
       agentDir,
       setup,
       reconnect,
-      control: {
+      control: override ?? {
         running: () => ({
           machineId: peer.machineId,
           gatewaySha256: kind === "unconfirmed" ? undefined : setup.gatewaySha256,
@@ -356,6 +367,12 @@ async function checkActivation(tc: TestCase, hit: (label: Activation) => void) {
       await recoverWithoutReplay(server, client, Number(live), hash, fresh === true);
     });
     assertActivation(kind, outcome, ledger);
+    if (kind === "unconfirmed") {
+      const connected = await server.admission(1);
+      connected.socket.destroy();
+      await nativeUntil(async () => !client.status().connected);
+      await recoverWithoutReplay(server, client, 2, hash, false);
+    }
     await expect(readFile(fixture.calls, "utf8")).resolves.toBe(
       kind === "cancelled" ? "" : "--setup-lock\n",
     );
@@ -372,9 +389,11 @@ function activationFrames(kind: Activation): Array<string> {
     case "stopped": {
       return ["register"];
     }
-    case "live":
-    case "unconfirmed": {
+    case "live": {
       return ["register", "send", "register"];
+    }
+    case "unconfirmed": {
+      return ["register", "send", "register", "register"];
     }
     case "live and refused": {
       return ["register", "send"];
@@ -414,9 +433,15 @@ function assertActivation(
     expect(ledger).toStrictEqual([]);
     return;
   }
-  expect(outcome?.ok).toBe(kind === "stopped" || kind === "live");
+  const connected: ReadonlyArray<Activation> = ["stopped", "live", "unconfirmed"];
+  expect(outcome?.ok).toBe(connected.includes(kind));
+  if (kind === "unconfirmed") {
+    expect([outcome?.next, ...(outcome?.technical ?? [])].join(" ")).toContain(
+      "Connected to the saved settings; restart acknowledgement was lost. No second request was sent.",
+    );
+  }
   expect(ledger).toStrictEqual([
-    ...(kind === "changed" ? [] : ["Checking whether to restart the gateway"]),
+    "Checking whether to restart the gateway",
     ...(kind === "unconfirmed" ? ["control"] : []),
     ...(kind === "changed" ? [] : ["Connecting to the saved configuration", "reconnect:true"]),
   ]);
@@ -443,4 +468,202 @@ describe("managed adapter recovery", () => {
       expect(reached.size).toBe(activationCases.length);
     },
   );
+});
+
+const boundaryIds = ["one character", "32 characters"] as const;
+type BoundaryId = (typeof boundaryIds)[number];
+
+function differentMachine(tc: TestCase, boundary: BoundaryId): string {
+  return boundary === "one character"
+    ? tc.draw(fromRegex("[a-z]"))
+    : tc.draw(fromRegex("r[a-z0-9-]{31}"));
+}
+
+async function refusalAfterRebind(tc: TestCase, hit: (label: BoundaryId) => void) {
+  const boundary = tc.draw(sampledFrom(boundaryIds));
+  const other = differentMachine(tc, boundary);
+  const padding = tc.draw(integers({ minValue: 1, maxValue: 32 }));
+  const server = await loopback();
+  try {
+    await server.listen();
+    const fixture = await savedSetup(server, padding);
+    let running = peer.machineId;
+    const requests: Array<string> = [];
+    const outcome = await reviewActivation(
+      fixture,
+      "unconfirmed",
+      [],
+      async () => {
+        throw new Error("Admitted generation changed");
+      },
+      {
+        running: () => ({ machineId: running, gatewaySha256: undefined }),
+        restart: async () => {
+          await server.stop();
+          await server.listen();
+          running = other;
+          requests.push(peer.machineId);
+
+          return "uncertain";
+        },
+      },
+    );
+    expect(requests).toStrictEqual([peer.machineId]);
+    expect(outcome?.next).toContain(
+      `Running machine ID: ${other}; saved machine ID: ${peer.machineId}`,
+    );
+    expect(outcome?.next).toContain("Close all Pi sessions using this socket");
+    expect(outcome?.next).not.toContain("No restart was sent");
+    const client = managedClient(server.path, async () => ({
+      gatewaySha256: fixture.setup.gatewaySha256,
+    }));
+    try {
+      await recoverWithoutReplay(server, client, 0, fixture.setup.gatewaySha256, false);
+    } finally {
+      client.close();
+    }
+    expect(server.frames.map((frame) => frame.op)).toStrictEqual(["register"]);
+    hit(boundary);
+  } finally {
+    await server.close();
+  }
+}
+
+const missingWitnesses = ["different", "unknown"] as const;
+const witnessCoverage = missingWitnesses.flatMap((witness) =>
+  boundaryIds.map((length) => `${witness}/${length}`),
+);
+
+async function noUnsafeDispatch(tc: TestCase, hit: (label: string) => void) {
+  const boundary = tc.draw(sampledFrom(boundaryIds));
+  const witness = tc.draw(sampledFrom(missingWitnesses));
+  const other = differentMachine(tc, boundary);
+  const server = await loopback();
+  try {
+    await server.listen();
+    const fixture = await savedSetup(server, 1);
+    const restart = vi.fn<GatewayControl["restart"]>(async () => "acknowledged");
+    const reconnect = vi.fn<() => Promise<void>>(async () => {
+      const client = managedClient(server.path, async () => ({
+        gatewaySha256: fixture.setup.gatewaySha256,
+      }));
+      const pending = client.reconnect();
+      try {
+        await server.admission(0);
+        await waitFor(pending, performance.now() + 15, new AbortController().signal);
+      } finally {
+        client.close();
+        await pending.catch(() => undefined);
+      }
+    });
+    const running =
+      witness === "different" ? { machineId: other, gatewaySha256: undefined } : undefined;
+    const outcome = await reviewActivation(fixture, "unconfirmed", [], reconnect, {
+      running: () => running,
+      restart,
+    });
+    expect(restart).not.toHaveBeenCalled();
+    expect(reconnect).toHaveBeenCalledTimes(Number(witness === "unknown"));
+    expect(server.frames.map((frame) => frame.op)).toStrictEqual(
+      witness === "unknown" ? ["register"] : [],
+    );
+    expect(outcome?.next).toContain(
+      `Running machine ID: ${running?.machineId ?? "unknown"}; saved machine ID: ${peer.machineId}`,
+    );
+    hit(`${witness}/${boundary}`);
+  } finally {
+    await server.close();
+  }
+}
+
+describe("reviewed control outcomes", () => {
+  test(
+    "an uncertain control after a rebind names both machines without replay",
+    { timeout: propertyTimeout(30_000, 50) },
+    async () => {
+      await reachRun(propertySettings(50), boundaryIds, refusalAfterRebind);
+    },
+  );
+
+  test(
+    "a different or unknown witness sends zero restart frames",
+    { timeout: propertyTimeout(45_000, 50) },
+    async () => {
+      await reachRun(propertySettings(50), witnessCoverage, noUnsafeDispatch);
+    },
+  );
+
+  test("a refused socket probe does not claim the gateway was absent", async () => {
+    const server = await loopback();
+    try {
+      await server.listen();
+      const stale = join(server.root, "stale");
+      await rename(server.path, stale);
+      await server.stop();
+      await rename(stale, server.path);
+      const fixture = await savedSetup(server, 1);
+      const ledger: Array<string> = [];
+      const outcome = await reviewActivation(
+        fixture,
+        "unconfirmed",
+        ledger,
+        async () => {
+          throw new Error("No guarded registration");
+        },
+        {
+          running: () => undefined,
+          restart: async () => {
+            ledger.push("control");
+            return "uncertain";
+          },
+        },
+      );
+      expect(ledger).not.toContain("control");
+      expect(outcome?.next).toContain(
+        `Running machine ID: unknown; saved machine ID: ${peer.machineId}`,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("the restart checks the committed bytes just before sending control", async () => {
+    const server = await loopback();
+    try {
+      await server.listen();
+      const fixture = await savedSetup(server, 1);
+      const restart = vi.fn<GatewayControl["restart"]>(async () => "acknowledged");
+      const reconnect = vi.fn<() => Promise<void>>(async () => undefined);
+      const outcome = await reviewActivation(fixture, "unconfirmed", [], reconnect, {
+        running: () => {
+          writeFileSync(fixture.setup.gatewayPath, `${fixture.bytes} `);
+
+          return { machineId: peer.machineId, gatewaySha256: undefined };
+        },
+        restart,
+      });
+      expect(restart).not.toHaveBeenCalled();
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(outcome?.headline).toContain("the saved settings changed");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("the reviewed restart is refused if the setup lock holder exits after ready", async () => {
+    const server = await loopback();
+    try {
+      await server.listen();
+      const fixture = await savedSetup(server, 1, false);
+      const ledger: Array<string> = [];
+      const outcome = await reviewActivation(fixture, "unconfirmed", ledger, async () => {
+        ledger.push("registered");
+      });
+      expect(ledger).not.toContain("control");
+      expect(ledger).not.toContain("registered");
+      expect([outcome?.headline, outcome?.next].join(" ")).toContain("setup lock was lost");
+    } finally {
+      await server.close();
+    }
+  });
 });

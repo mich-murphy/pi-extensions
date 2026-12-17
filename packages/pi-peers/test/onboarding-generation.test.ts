@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { GatewayClient } from "../adapter/client.js";
 import type { EnsureGateway } from "../adapter/client.js";
+import { loadConfiguration } from "../adapter/config.js";
 import { AdapterSession } from "../adapter/session.js";
 import { freshId } from "../adapter/transport.js";
 import {
@@ -221,7 +223,14 @@ describe("managed generation admission with actual native helper", () => {
 
       const ctx = dialog(["Activate saved configuration", "APPLY"]);
       await setupCommand(agent, ctx, activate, undefined, reconnect);
-      expect(reconnect).toHaveBeenCalledExactlyOnceWith(true);
+      const reviewed = await loadConfiguration(agent);
+      assert.ok(reviewed);
+      const committed = requiredSetup(await readManaged(agent, reviewed));
+      expect(committed.gatewaySha256).not.toBe(setup.gatewaySha256);
+      expect(reconnect).toHaveBeenCalledExactlyOnceWith(true, {
+        config: reviewed,
+        setup: committed,
+      });
       expect(ctx.ui.notify).toHaveBeenCalledWith(
         expect.stringContaining("Running machine ID: unknown"),
         "warning",

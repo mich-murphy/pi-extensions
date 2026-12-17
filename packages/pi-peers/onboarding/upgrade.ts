@@ -3,7 +3,7 @@ import { loadConfiguration, visibleText } from "../adapter/config.js";
 import type { Configuration } from "../adapter/config.js";
 import { stableValue } from "../protocol/identity.js";
 import { activationScreen, restartAndConnect } from "./activation.js";
-import { inspectSetup, readManaged, setupPaths, withReviewedSetup } from "./backend.js";
+import { inspectSetup, readManaged, setupPaths } from "./backend.js";
 import { regularBytes } from "./files.js";
 import type { ManagedSetup } from "./managed.js";
 import { actionForm, gateText, opener, withTechnical } from "./menu/forms.js";
@@ -164,17 +164,17 @@ async function changeWork(manage: Manage, change: Change, step: Step): Promise<O
   const updated = await saveOwnedPlan(agentDir, setup, plan, true);
   try {
     step(EDIT_STEPS[1]);
-    const restart = await withReviewedSetup(agentDir, updated, async (adapter) =>
-      restartAndConnect(
-        { setup: updated, machineId: adapter.machineId, control: manage.control },
-        async () => activate({ ...plan, adapter }, updated, true),
-      ),
+    const restart = await restartAndConnect(
+      { agentDir, setup: updated, control: manage.control },
+      async (adapter) => activate({ ...plan, adapter }, updated, true),
     );
 
-    return {
+    const done = {
       ...change.done,
-      technical: [restart, "This Pi runtime explicitly replaced while idle."],
+      technical: [restart.detail, "This Pi runtime explicitly replaced while idle."],
     };
+
+    return restart.notice === undefined ? done : { ...done, next: restart.notice };
   } catch (error) {
     return afterSave(error instanceof Error ? error : undefined, ["Settings saved."]);
   }

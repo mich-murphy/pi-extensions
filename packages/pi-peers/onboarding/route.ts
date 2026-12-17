@@ -1,3 +1,4 @@
+import type { Configuration } from "../adapter/config.js";
 import type { SetupBackend } from "./backend.js";
 import type { ManagedSetup } from "./managed.js";
 import type { Progress } from "./menu/forms.js";
@@ -10,7 +11,9 @@ export type ActivatePlan = (
   replace?: boolean,
 ) => Promise<void>;
 
-export type Reconnect = (fresh?: boolean) => Promise<void>;
+export type ReviewedAdapter = { readonly config: Configuration; readonly setup: ManagedSetup };
+
+export type Reconnect = (fresh?: boolean, reviewed?: ReviewedAdapter) => Promise<void>;
 
 export type LiveGateway = {
   readonly machineId: string;
@@ -21,7 +24,7 @@ export type RunningGateway = (socketPath: string) => LiveGateway | undefined;
 
 export type Restart = (
   setup: ManagedSetup,
-  executable?: string,
+  locked: { readonly fd: number; readonly signal: AbortSignal },
 ) => Promise<"acknowledged" | "uncertain">;
 
 export type GatewayControl = {
@@ -31,10 +34,9 @@ export type GatewayControl = {
 
 export type ReviewedRestart = {
   readonly setup: ManagedSetup;
-  readonly machineId: string;
+  readonly agentDir: string;
   readonly control: GatewayControl;
   readonly activation?: boolean;
-  readonly restartExecutable?: string;
 };
 
 export type ActivationOptions = {

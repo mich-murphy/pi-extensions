@@ -128,9 +128,6 @@ export class AdapterSession {
   async reconnect(fresh = false): Promise<void> {
     return this.client.reconnect(this.abort.signal, fresh);
   }
-  registeredConfigSha256(): string | undefined {
-    return this.client.registeredConfigSha256();
-  }
   linkStates(): ReadonlyArray<LinkState> {
     return this.client.links();
   }

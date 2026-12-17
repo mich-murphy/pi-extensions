@@ -3,8 +3,8 @@ import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { decodeConfiguration } from "../adapter/config.js";
-import { restartAndConnect } from "./activation.js";
-import { executableDigest, setupPaths, withReviewedSetup } from "./backend.js";
+import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
+import { executableDigest, setupPaths } from "./backend.js";
 import type { SetupBackend } from "./backend.js";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
@@ -282,30 +282,25 @@ async function updateWork(update: Update, backend: SetupBackend, step: Step): Pr
 }
 
 async function finishUpdate(update: Update, setup: Owned["record"], step: Step): Promise<Outcome> {
-  const { agentDir, owned, pinned, control, reconnect } = update;
+  const { agentDir, pinned, control, reconnect } = update;
 
   try {
     step(UPDATE_STEPS[2]);
-    const restart = await withReviewedSetup(agentDir, setup, async (config) => {
-      if ((await executableDigest(owned.record.executable)) !== owned.record.executableSha256) {
-        throw SETTINGS_CHANGED();
+    const restart = await restartAndConnect({ agentDir, setup, control }, async (config) => {
+      step(UPDATE_STEPS[3]);
+      if (reconnect === undefined) {
+        throw new NotActiveError("Open a new Pi session to connect with the saved settings.");
       }
 
-      return restartAndConnect(
-        { setup, machineId: config.machineId, control, restartExecutable: owned.record.executable },
-        async () => {
-          step(UPDATE_STEPS[3]);
-          await reconnect?.(true);
-        },
-      );
+      await reconnect(true, { config, setup });
     });
 
     return {
       ok: true,
-      headline: `✓ Gateway updated to ${pinned}`,
+      headline: `✓ Gateway ${pinned} installed`,
       facts: [],
-      next: "Your settings and this session were kept. Other open Pi sessions reconnect on their own.",
-      technical: [restart, "No settings or keys changed; nothing was resent."],
+      next: `${restart.notice ?? "This Pi is connected."} ${LIVE_VERSION_UNKNOWN}`,
+      technical: [restart.detail, "No settings or keys changed; nothing was resent."],
     };
   } catch (error) {
     const next =

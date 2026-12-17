@@ -17,6 +17,7 @@ import {
 import { digest, regularBytes, privateDirectory } from "./files.js";
 import { pruneSupersededInstalls } from "./installs.js";
 import { RefusalError } from "./refusal.js";
+import type { Restart } from "./route.js";
 import { decodeRecord, parseJson } from "./schema.js";
 
 const execute = promisify(execFile);
@@ -336,44 +337,52 @@ function startupDemand(deadline: number, signal: AbortSignal): void {
     throw new Error("The gateway start was cancelled or timed out");
   }
 }
-export async function gatewayStopped(path: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = createConnection(path);
+export async function socketAbsent(path: string): Promise<boolean> {
+  return lstat(path).then(
+    () => false,
+    (error: unknown) => errnoCode(error) === "ENOENT",
+  );
+}
 
-    const finish = (value: boolean) => {
-      socket.destroy();
-      resolve(value);
-    };
+async function restartReply(setup: ManagedSetup, fd: number, lock: AbortSignal): Promise<string> {
+  lock.throwIfAborted();
+  const child = spawn(setup.executable, ["--request-restart", "/dev/fd/3"], {
+    timeout: 5000,
+    stdio: ["ignore", "pipe", "ignore", fd],
+    env: gatewayEnvironment(),
+    signal: lock,
+  });
 
-    socket.setTimeout(1000, () => {
-      finish(false);
+  return new Promise((resolve, reject) => {
+    let reply = "";
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      reply += chunk;
+      if (reply.length > 16_384) {
+        child.kill("SIGKILL");
+        reject(new Error("The gateway sent an oversized restart reply"));
+      }
     });
-    socket.once("error", (error) => {
-      finish(["ENOENT", "ECONNREFUSED"].includes(errnoCode(error) ?? ""));
-    });
-    socket.once("connect", () => {
-      finish(false);
+    child.once("error", reject);
+    child.once("close", (code) => {
+      if (code === 0) {
+        resolve(reply);
+      } else {
+        reject(new Error("The gateway did not acknowledge the restart"));
+      }
     });
   });
 }
 
-export async function requestManagedRestart(
-  setup: ManagedSetup,
-  executable = setup.executable,
-): Promise<"acknowledged" | "uncertain"> {
+export const requestManagedRestart: Restart = async (setup, { fd, signal }) => {
   try {
-    const { stdout } = await execute(executable, ["--request-restart", setup.gatewayPath], {
-      timeout: 5000,
-      maxBuffer: 16_384,
-      env: gatewayEnvironment(),
-    });
-
-    const reply = decodeRecord(parseJson(stdout));
+    const reply = decodeRecord(parseJson(await restartReply(setup, fd, signal)));
 
     return reply.version === 1 && reply.state === "restart-requested"
       ? "acknowledged"
       : "uncertain";
   } catch {
+    signal.throwIfAborted();
+
     return "uncertain";
   }
-}
+};

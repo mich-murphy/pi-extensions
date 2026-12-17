@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestCase } from "@hegeldev/hegel";
@@ -17,6 +18,7 @@ import type { LocalPlan } from "../onboarding/plan.js";
 import { joinAddress, linkedPlan, unlinkedPlan } from "../onboarding/remote.js";
 import type { ActivatePlan } from "../onboarding/route.js";
 import { decodeGateway, parseJson } from "../onboarding/schema.js";
+import { tailscaleSelf } from "../onboarding/tailscale.js";
 import { builtGateway, dialog, noPins, setupCommand } from "./onboarding-fixtures.js";
 
 const families = ["IPv4", "IPv6"] as const;
@@ -311,6 +313,166 @@ describe("generated Tailscale name binding", () => {
         hit(names.form);
       });
       expect(reached.size).toBe(forms.length);
+    },
+  );
+});
+
+const shapes = ["present", "missing", "null", "empty", "stale"] as const;
+const labelForms = ["lowercase", "uppercase", "long", "trailing dot"] as const;
+const nodeForms = [
+  "valid",
+  "missing ID",
+  "null ID",
+  "empty ID",
+  "missing addresses",
+  "null addresses",
+  "empty addresses",
+  "mixed addresses",
+] as const;
+
+function projected<T>(shape: (typeof shapes)[number], value: T, empty: T, stale: T) {
+  const choices = { present: value, missing: undefined, null: null, empty, stale };
+
+  return choices[shape];
+}
+
+const statusMode = ["general", "valid null fallback", "valid nested override"] as const;
+
+function statusCase(tc: TestCase) {
+  const machine = tc.draw(fromRegex("[a-z][a-z0-9-]{0,31}"));
+  const suffix = tc.draw(fromRegex(String.raw`[a-z][a-z0-9-]{0,8}\.ts\.net`));
+  const mode = tc.draw(sampledFrom(["general", "general", "general", ...statusMode] as const));
+  const drawn = {
+    form: tc.draw(sampledFrom(labelForms)),
+    self: tc.draw(sampledFrom(nodeForms)),
+    primary: tc.draw(sampledFrom(shapes)),
+    nested: tc.draw(sampledFrom(shapes)),
+    inner: tc.draw(sampledFrom(shapes)),
+  };
+  const valid = { form: "lowercase", self: "valid", inner: "present" } as const;
+  const cases: Record<(typeof statusMode)[number], typeof drawn> = {
+    general: drawn,
+    "valid null fallback": { ...valid, primary: "present", nested: "null" },
+    "valid nested override": { ...valid, primary: "stale", nested: "present" },
+  };
+  const { form, self, primary, nested, inner } = cases[mode];
+  const label = {
+    lowercase: machine,
+    uppercase: machine.toUpperCase(),
+    long: machine.padEnd(64, "z"),
+    "trailing dot": `${machine}.`,
+  }[form];
+  type NodeEdit = {
+    ID?: string | null | undefined;
+    TailscaleIPs?: Array<string> | null | undefined;
+  };
+  const nodeEdits: Record<(typeof nodeForms)[number], NodeEdit> = {
+    valid: {},
+    "missing ID": { ID: undefined },
+    "null ID": { ID: null },
+    "empty ID": { ID: "" },
+    "missing addresses": { TailscaleIPs: undefined },
+    "null addresses": { TailscaleIPs: null },
+    "empty addresses": { TailscaleIPs: [] },
+    "mixed addresses": { TailscaleIPs: ["100.64.0.1", "invalid"] },
+  };
+  const node = {
+    DNSName: `${label}.${suffix}.`,
+    ID: "nSelf",
+    TailscaleIPs: ["100.64.0.1"],
+    ...nodeEdits[self],
+  };
+  const doc = {
+    BackendState: "Running",
+    MagicDNSSuffix: projected(primary, `.${suffix}.`, "", "stale.ts.net"),
+    CurrentTailnet: projected(
+      nested,
+      { MagicDNSSuffix: projected(inner, suffix, "", "stale.ts.net") },
+      {},
+      { MagicDNSSuffix: "stale.ts.net" },
+    ),
+    Self: node,
+  };
+  tc.note(JSON.stringify(doc));
+
+  return {
+    doc,
+    machine,
+    mode,
+    labels: [
+      form,
+      self,
+      `primary ${primary}`,
+      `nested ${nested}`,
+      ...(nested === "present" ? [`inner ${inner}`] : []),
+    ],
+  };
+}
+
+async function assertStatusAgreement(input: ReturnType<typeof statusCase>): Promise<void> {
+  const root = await mkdtempSocket("pt-");
+  const fixture = { agent: join(root, "agent"), tailscale: join(root, "tailscale") };
+  vi.stubEnv("HOME", root);
+  try {
+    await writeFile(
+      fixture.tailscale,
+      `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(input.doc)}'\n`,
+      { mode: 0o700 },
+    );
+    const setup = await diagnoseBinding(fixture, input.machine);
+    const parsed = await tailscaleSelf(fixture.tailscale).then(
+      ({ name }) => name,
+      () => undefined,
+    );
+    const native = await managedSnapshot(setup);
+    expect(parsed).toBe(native.self);
+    assertKnownValid(input.mode, parsed, input.machine);
+    expect(native.reason).toBe(expectedDiagnosis(parsed, input.machine));
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+function assertKnownValid(
+  mode: (typeof statusMode)[number],
+  parsed: string | undefined,
+  machine: string,
+): void {
+  if (mode !== "general") {
+    assert.equal(parsed, machine);
+  }
+}
+
+function expectedDiagnosis(label: string | undefined, machine: string): string | undefined {
+  if (label === undefined) {
+    return "tailscale-error";
+  }
+
+  return label === machine ? undefined : "own-name";
+}
+
+describe("Tailscale status parser agreement", () => {
+  test(
+    "Setup and native diagnose agree on the label parsed from a Tailscale status document",
+    { timeout: propertyTimeout(75_000, 100) },
+    async () => {
+      const required = [
+        ...statusMode,
+        ...labelForms,
+        ...nodeForms,
+        ...["primary", "nested", "inner"].flatMap((field) =>
+          shapes.map((shape) => `${field} ${shape}`),
+        ),
+      ];
+      await reachRun(propertySettings(100), required, async (tc, hit) => {
+        const input = statusCase(tc);
+        await assertStatusAgreement(input);
+        hit(input.mode);
+        for (const label of input.labels) {
+          hit(label);
+        }
+      });
     },
   );
 });

@@ -84,10 +84,14 @@ const decodeState = Schema.decodeUnknownSync(Schema.Struct({ BackendState: Schem
 
 const decodeSelf = Schema.decodeUnknownSync(
   Schema.Struct({
-    Self: Schema.Struct({ DNSName: Schema.String, TailscaleIPs: Schema.Array(Schema.String) }),
+    Self: Schema.Struct({
+      ID: Schema.String,
+      DNSName: Schema.String,
+      TailscaleIPs: Schema.Array(Schema.String),
+    }),
     MagicDNSSuffix: Schema.optionalKey(Schema.String),
     CurrentTailnet: Schema.optionalKey(
-      Schema.Struct({ MagicDNSSuffix: Schema.optionalKey(Schema.String) }),
+      Schema.NullOr(Schema.Struct({ MagicDNSSuffix: Schema.optionalKey(Schema.String) })),
     ),
   }),
 );
@@ -280,9 +284,13 @@ export async function tailscaleSelf(command: string): Promise<TailscaleSelf> {
   try {
     const status = decodeSelf(value);
     const name = ownLabel(status);
-    const addresses = status.Self.TailscaleIPs.filter((address) => isIP(address) !== 0);
+    const addresses = status.Self.TailscaleIPs;
 
-    if (addresses.length === 0) {
+    if (
+      status.Self.ID === "" ||
+      addresses.length === 0 ||
+      addresses.some((address) => isIP(address) === 0 || address.includes("%"))
+    ) {
       throw new Error("Tailscale status has no name or address");
     }
 

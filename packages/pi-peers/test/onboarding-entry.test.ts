@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import type { Socket } from "node:net";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +12,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.js";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
 import { loadConfiguration } from "../adapter/config.js";
+import type { createAdapterRuntime } from "../adapter/runtime.js";
+import { AdapterSession } from "../adapter/session.js";
 import type { ToolArguments } from "../adapter/tools.js";
 import { connectTransport, freshId } from "../adapter/transport.js";
 import communication from "../index.js";
@@ -24,7 +28,9 @@ import type { Restart } from "../onboarding/route.js";
 import { decodeGateway, parseJson } from "../onboarding/schema.js";
 import { saveOwnedPlan } from "../onboarding/update.js";
 import type { Frame } from "../protocol/schema.js";
+import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.js";
 import { extensionFixture } from "./extension-fixture.js";
+import { wireDelivery } from "./inbox-session-fixture.js";
 import {
   dialog,
   nativeFixture,
@@ -39,6 +45,7 @@ type TestBackend = {
   description: string;
   tailscale?: string;
   restart?: Restart;
+  runtime?: typeof createAdapterRuntime;
 };
 
 function extensionHost(testBackend?: TestBackend) {
@@ -166,6 +173,12 @@ async function localSetup(host: ReturnType<typeof extensionHost>) {
 
 async function relabel(host: ReturnType<typeof extensionHost>) {
   return host.command("setup", ["Label=Relabelled", "APPLY"]);
+}
+
+function reviewedEdit(edit: "label" | "scope", machineId: string) {
+  return edit === "scope"
+    ? { scope: "new-scope", label: machineId }
+    : { scope: "local", label: "Reviewed label" };
 }
 
 describe("default extension factory native setup/upgrade/reset wiring", () => {
@@ -309,7 +322,7 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
     await expect(connected(host)).resolves.toStrictEqual(peer);
   });
 
-  async function saveFromAnotherPi(machineId: string, label: string) {
+  async function saveFromAnotherPi(machineId: string, label: string, scopeId = "local") {
     const config = await loadConfiguration(agent);
     if (config === undefined) {
       throw new Error("No fixture adapter config");
@@ -321,7 +334,7 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
     await saveOwnedPlan(
       agent,
       setup,
-      localPlan({ ...defaultChoices(machineId), label }, config.socketPath),
+      localPlan({ ...defaultChoices(machineId), label, scopeId }, config.socketPath),
       true,
     );
   }
@@ -429,6 +442,55 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
       await other.event("session_shutdown");
     }
   }, 30_000);
+
+  test("Activate reuses the runtime that already has the reviewed settings", async () => {
+    const { peer } = await localSetup(host);
+    const before = await nativeIncarnation(setupPaths(agent).socket);
+    const result = await host.command("setup", ["Activate saved configuration", "APPLY"]);
+    expect(result.join(" ")).toContain("Saved configuration activated");
+    await expect(connected(host)).resolves.toStrictEqual(peer);
+    await expect(nativeIncarnation(setupPaths(agent).socket)).resolves.toBe(before);
+  });
+
+  test.each(["label", "scope"] as const)(
+    "Activate joins an already-live same-name %s change",
+    async (edit) => {
+      const { peer } = await localSetup(host);
+      const paths = setupPaths(agent);
+      const { scope, label } = reviewedEdit(edit, peer.machineId);
+      await saveFromAnotherPi(peer.machineId, label, scope);
+      const other = extensionHost();
+      try {
+        await prepareLiveSettings(paths, other, edit);
+        const live = await nativeIncarnation(paths.socket);
+        const messages = await host.command("setup", ["Activate saved configuration", "APPLY"]);
+        expect(messages.join("\n")).toContain("Saved configuration activated");
+        await expect(nativeIncarnation(paths.socket)).resolves.toBe(live);
+        const activated = await connected(host);
+        expect(activated.runtimeNonce).not.toBe(peer.runtimeNonce);
+        expect(activated).toMatchObject({ machineId: peer.machineId, sessionId: peer.sessionId });
+        const status = await host.command("status");
+        expect(status.join("\n")).toContain(scope);
+        expect(JSON.stringify(await host.tool("peers_list", {}))).toContain(label);
+      } finally {
+        await other.event("session_shutdown");
+      }
+    },
+    30_000,
+  );
+
+  async function prepareLiveSettings(
+    paths: ReturnType<typeof setupPaths>,
+    other: ReturnType<typeof extensionHost>,
+    edit: "label" | "scope",
+  ) {
+    if (edit === "scope") {
+      await promisify(execFile)(fixture.executable, ["--request-restart", paths.gateway]);
+      await nativeUntil(async () => !existsSync(paths.socket));
+      await other.event("session_start");
+      await connected(other);
+    }
+  }
 
   test("setup verification publishes no synthetic collaboration peer", async () => {
     await localSetup(host);
@@ -637,11 +699,11 @@ async function nativeSetupWalk(input: ReturnType<typeof nativeInputs>): Promise<
   const host = extensionHost({
     backend,
     description,
-    restart: async (record) => {
+    restart: async (record, locked) => {
       const config = decodeGateway(parseJson(await readFile(record.gatewayPath)));
       sends.push({ expected: config.machineId, path: record.gatewayPath });
 
-      return requestManagedRestart(record);
+      return requestManagedRestart(record, locked);
     },
   });
   const other = extensionHost({ backend, description });
@@ -725,6 +787,203 @@ describe("native managed setup properties", () => {
         hit(input.edit);
       });
       expect(reached.size).toBe(nativeEdits.length);
+    },
+  );
+});
+
+const admissionFailures = ["closed during register", "full"] as const;
+type AdmissionFailure = (typeof admissionFailures)[number];
+
+function admissionInput(socket: Socket, receive: (frame: Frame) => void): void {
+  let bytes = Buffer.alloc(0);
+  socket.on("data", (chunk: Buffer) => {
+    bytes = Buffer.concat([bytes, chunk]);
+    while (bytes.length >= 4) {
+      const end = 4 + frameBodyLength(bytes.subarray(0, 4));
+      if (bytes.length < end) {
+        return;
+      }
+
+      receive(decodeFrame(bytes.subarray(0, end), "local-client"));
+      bytes = Buffer.from(bytes.subarray(end));
+    }
+  });
+}
+
+function failedRegistration(socket: Socket, rid: string, failure: AdmissionFailure): void {
+  if (failure === "closed during register") {
+    socket.destroy();
+  } else {
+    socket.write(
+      encodeFrame(
+        {
+          v: 2,
+          op: "result",
+          rid,
+          forOp: "register",
+          outcome: { tag: "error", code: "overloaded", resource: "registrations" },
+        },
+        "adapter-delivery",
+      ),
+    );
+  }
+}
+
+function admissionFixture(machineId: string, failure: AdmissionFailure) {
+  const sockets = new Set<Socket>();
+  const witnessed = Promise.withResolvers<{
+    socket: Socket;
+    frame: Extract<Frame, { op: "register" }>;
+  }>();
+  const rejected: Array<string> = [];
+  let first = true;
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    admissionInput(socket, (frame) => {
+      if (frame.op !== "register") {
+        return;
+      }
+      if (!first) {
+        rejected.push(frame.runtimeNonce);
+        failedRegistration(socket, frame.rid, failure);
+
+        return;
+      }
+
+      first = false;
+      const peer = { machineId, sessionId: frame.sessionId, runtimeNonce: frame.runtimeNonce };
+      socket.write(
+        encodeFrame(
+          {
+            v: 2,
+            op: "result",
+            rid: frame.rid,
+            forOp: "register",
+            outcome: { tag: "ok", value: { peer, scopeIds: frame.scopeIds } },
+          },
+          "adapter-delivery",
+        ),
+      );
+      witnessed.resolve({ socket, frame });
+    });
+  });
+  return { server, sockets, witnessed: witnessed.promise, rejected };
+}
+
+async function seedUnread(
+  host: ReturnType<typeof extensionHost>,
+  gateway: ReturnType<typeof admissionFixture>,
+  serial: number,
+) {
+  const old = await connected(host);
+  const { socket } = await gateway.witnessed;
+  const from = { machineId: old.machineId, sessionId: "sender", runtimeNonce: freshId() };
+  const delivery = {
+    ...wireDelivery(serial, { kind: "request" }),
+    to: old,
+    from,
+    scopeId: "local",
+  };
+  socket.write(encodeFrame(delivery, "adapter-delivery"));
+  await nativeUntil(async () => {
+    const status = await host.command("status");
+
+    return status.join("\n").includes("Inbox: 1 messages");
+  });
+
+  return old;
+}
+
+const quickAdmissionRuntime: typeof createAdapterRuntime = async (
+  config,
+  peer,
+  pi,
+  context,
+  ensure,
+) => {
+  const session = new AdapterSession(
+    config,
+    peer,
+    pi,
+    context,
+    () => undefined,
+    ensure,
+    async () => undefined,
+  );
+  void session.start();
+
+  return {
+    session,
+    dispose: async () => {
+      session.close();
+    },
+  };
+};
+
+async function failedAdmissionKeepsInbox(tc: TestCase, hit: (label: AdmissionFailure) => void) {
+  const failure = tc.draw(sampledFrom(admissionFailures));
+  const machineId = tc.draw(fromRegex("[a-z][a-z0-9-]{0,31}"));
+  const serial = tc.draw(integers({ minValue: 1, maxValue: 10_000 }));
+  const fixture = await nativeFixture();
+  const agent = join(fixture.root, "agent");
+  vi.stubEnv("HOME", fixture.root);
+  vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+  const host = extensionHost({
+    backend: { acquire: async () => fixture.executable },
+    description: "Rejected admission fixture",
+    runtime: quickAdmissionRuntime,
+  });
+  const gateway = admissionFixture(machineId, failure);
+  try {
+    const paths = setupPaths(agent);
+    const current = localPlan({ ...defaultChoices(machineId), machineId }, paths.socket);
+    const setup = await applyLocal(
+      agent,
+      current,
+      { acquire: async () => fixture.executable },
+      () => undefined,
+    );
+    await new Promise<void>((resolve) => {
+      gateway.server.listen(paths.socket, resolve);
+    });
+    await host.event("session_start");
+    const previous = await seedUnread(host, gateway, serial);
+    await saveOwnedPlan(
+      agent,
+      setup,
+      localPlan({ ...current.choices, label: `New ${String(serial)}` }, paths.socket),
+      true,
+    );
+    const outcome = await host.command("setup", ["Activate saved configuration", "APPLY"]);
+    expect(outcome.join(" ")).not.toContain("Saved configuration activated");
+    expect(gateway.rejected).not.toHaveLength(0);
+    expect(gateway.rejected).not.toContain(previous.runtimeNonce);
+    const status = await host.command("status");
+    expect(identity(status)).toStrictEqual(previous);
+    expect(status.join("\n")).toContain("Inbox: 1 messages");
+    hit(failure);
+  } finally {
+    await host.event("session_shutdown");
+    for (const socket of gateway.sockets) {
+      socket.destroy();
+    }
+    await new Promise<void>((resolve) => {
+      gateway.server.close(() => {
+        resolve();
+      });
+    });
+    vi.unstubAllEnvs();
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+}
+
+describe("guarded admission failure", () => {
+  test(
+    "Activate preserves the old identity and inbox on a closed or full registration",
+    { timeout: propertyTimeout(60_000, 50) },
+    async () => {
+      await reachRun(propertySettings(50), admissionFailures, failedAdmissionKeepsInbox);
     },
   );
 });

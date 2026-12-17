@@ -8,7 +8,6 @@ import {
   resetLocal,
   ResetFailureError,
   reusableExecutable,
-  withReviewedSetup,
 } from "./backend.js";
 import type { SetupBackend } from "./backend.js";
 import type { GatewayCatalog, GatewayNixPin, GatewayReleasePin } from "./catalog.js";
@@ -531,13 +530,12 @@ async function applyReviewed(reviewed: ReviewedSetup, step: Step): Promise<Outco
     saved = true;
     step(SETUP_STEPS[2]);
 
-    await withReviewedSetup(agentDir, setup, async (adapter) =>
-      restartAndConnect({ setup, machineId: adapter.machineId, control }, async () =>
-        activate({ ...plan, adapter }, setup),
-      ),
+    const restart = await restartAndConnect({ agentDir, setup, control }, async (adapter) =>
+      activate({ ...plan, adapter }, setup),
     );
+    const done = success(plan, state);
 
-    return success(plan, state);
+    return restart.notice === undefined ? done : { ...done, next: restart.notice };
   } catch (error) {
     const failure = error instanceof Error ? error : undefined;
 

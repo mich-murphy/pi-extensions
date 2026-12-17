@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, parse, resolve as absolutePath, join } from "node:path";
 import { errnoCode } from "../../shared/errno.js";
-import { foreignFolder, linkedFolder, openFolder, SETUP_BUSY } from "./refusal.js";
+import { foreignFolder, linkedFolder, openFolder, SETUP_BUSY, SETUP_LOCK_LOST } from "./refusal.js";
 import { decodeRecord, parseJson } from "./schema.js";
 
 export function digest(bytes: string | Buffer): string {
@@ -12,6 +12,33 @@ export function digest(bytes: string | Buffer): string {
 }
 
 export async function regularBytes(path: string, follow = false): Promise<Buffer | undefined> {
+  return withRegularFile(path, (bytes) => bytes, follow);
+}
+
+export async function withRegularFile<A>(
+  path: string,
+  run: (bytes: Buffer, fd: number) => A | Promise<A>,
+  follow = false,
+): Promise<A | undefined> {
+  const file = await openRegularFile(path, follow);
+  if (file === undefined) {
+    return undefined;
+  }
+
+  try {
+    const bytes = Buffer.alloc(32_769);
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+    if (bytesRead > 32_768) {
+      throw new Error("A setup file is too large");
+    }
+
+    return await run(bytes.subarray(0, bytesRead), file.fd);
+  } finally {
+    await file.close();
+  }
+}
+
+async function openRegularFile(path: string, follow: boolean) {
   try {
     const target = follow ? await realpath(path) : path;
     const entry = await lstat(target);
@@ -32,16 +59,10 @@ export async function regularBytes(path: string, follow = false): Promise<Buffer
         throw new Error("A setup file is not a regular file or is too large");
       }
 
-      const bytes = Buffer.alloc(32_769);
-      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-
-      if (bytesRead > 32_768) {
-        throw new Error("A setup file is too large");
-      }
-
-      return bytes.subarray(0, bytesRead);
-    } finally {
+      return file;
+    } catch (error) {
       await file.close();
+      throw error;
     }
   } catch (error) {
     if (errnoCode(error) === "ENOENT") {
@@ -146,7 +167,7 @@ export async function durableUnlink(path: string): Promise<void> {
 export async function withSetupLock<A>(
   path: string,
   executable: string,
-  run: () => Promise<A>,
+  run: (lock: AbortSignal) => Promise<A>,
 ): Promise<A> {
   await privateDirectory(dirname(path));
 
@@ -158,13 +179,14 @@ export async function withSetupLock<A>(
 
   child.stdin.on("error", () => undefined);
 
+  const lock = new AbortController();
   const exited = new Promise<void>((resolve) => {
-    child.once("exit", () => {
+    const loseLock = () => {
+      lock.abort(SETUP_LOCK_LOST());
       resolve();
-    });
-    child.once("error", () => {
-      resolve();
-    });
+    };
+    child.once("exit", loseLock);
+    child.once("error", loseLock);
   });
 
   try {
@@ -215,7 +237,11 @@ export async function withSetupLock<A>(
       child.stderr.resume();
     });
 
-    return await run();
+    lock.signal.throwIfAborted();
+    const result = await run(lock.signal);
+    lock.signal.throwIfAborted();
+
+    return result;
   } finally {
     child.stdin.end();
 

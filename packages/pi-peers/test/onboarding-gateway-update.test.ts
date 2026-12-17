@@ -132,11 +132,12 @@ async function assertUpdate(
     running: () => runningGateway(live, peer.machineId),
   });
   expect(ctx.ui.notify).toHaveBeenCalledWith(
-    expect.stringContaining(`Gateway updated to ${pinned}`),
+    expect.stringContaining(`Gateway ${pinned} installed`),
     "info",
   );
   expect(acquire).toHaveBeenCalledOnce();
-  expect(reconnect).toHaveBeenCalledExactlyOnceWith(true);
+  expect(reconnect.mock.calls).toHaveLength(1);
+  expect(reconnect.mock.calls[0]?.[0]).toBe(true);
   expect(activate).not.toHaveBeenCalled();
   await expect(readManaged(agent, selected.adapter)).resolves.toMatchObject({
     executable: replacement,
@@ -146,7 +147,7 @@ async function assertUpdate(
   });
   const calls = await readFile(old.calls, "utf8");
   expect(calls.split("\n").filter((line) => line === "--managed")).toHaveLength(1);
-  expect(calls.split("\n").filter((line) => line === "--request-restart")).toHaveLength(1);
+  expect(calls.split("\n").filter((line) => line === "--request-restart")).toHaveLength(0);
   await expect(nativeIncarnation(setup.socketPath)).resolves.not.toBe(oldSocket);
   await expect(
     prepareSetup(agent, activate, supplied, reconnect, { catalog }),
@@ -188,6 +189,84 @@ describe("updating a working older gateway to the pinned version", () => {
       ]);
     }
   }, 75_000);
+  test("Update reconnects after the superseded helper is pruned and separates installation from live version", async () => {
+    const pinned = await builtVersion();
+    const catalog = pinning(pinned);
+    const desk = await workingGateway(fixture.root, fixture.executable, "desk");
+    const activation = vi.fn<ActivatePlan>();
+    const reconnect = vi.fn<() => Promise<void>>(async () => desk.live.reconnect(undefined, true));
+    try {
+      await desk.live.reconnect();
+      const before = await nativeIncarnation(desk.setup.socketPath);
+      const ctx = dialog(["Update gateway", "APPLY"]);
+      const supplied = {
+        description: "Pruned superseded fixture",
+        backend: {
+          acquire: async () => {
+            await rm(desk.old.executable);
+            return fixture.executable;
+          },
+        },
+      };
+      const running = () => runningGateway(desk.live, desk.peer.machineId);
+      await setupCommand(desk.agent, ctx, activation, supplied, reconnect, { catalog, running });
+      expect(reconnect).toHaveBeenCalledOnce();
+      await expect(nativeIncarnation(desk.setup.socketPath)).resolves.not.toBe(before);
+      expect(ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining(`Gateway ${pinned} installed`),
+        "info",
+      );
+      const activate = dialog(["Activate saved configuration", "APPLY"]);
+      await setupCommand(desk.agent, activate, activation, undefined, reconnect, {
+        catalog,
+        running,
+      });
+      expect(activate.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining("running gateway version could not be verified"),
+        "info",
+      );
+    } finally {
+      desk.live.close();
+      await nativeUntil(async () => !existsSync(desk.setup.socketPath));
+    }
+  }, 30_000);
+
+  test("a lost Update request never reports the still-running binary as upgraded", async () => {
+    const pinned = await builtVersion();
+    const catalog = pinning(pinned);
+    const desk = await workingGateway(fixture.root, fixture.executable, "desk");
+    const activate = vi.fn<ActivatePlan>();
+    const restart = vi.fn<() => Promise<"uncertain">>(async () => "uncertain");
+    const reconnect = vi.fn<() => Promise<void>>(async () => desk.live.reconnect(undefined, true));
+    try {
+      await desk.live.reconnect();
+      const before = await nativeIncarnation(desk.setup.socketPath);
+      const supplied = {
+        description: "Unacknowledged restart fixture",
+        backend: { acquire: async () => fixture.executable },
+        restart,
+      };
+      const running = () => runningGateway(desk.live, desk.peer.machineId);
+      const update = dialog(["Update gateway", "APPLY"]);
+      await setupCommand(desk.agent, update, activate, supplied, reconnect, { catalog, running });
+      expect(update.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining("restart acknowledgement was lost"),
+        "info",
+      );
+      const joining = dialog(["Activate saved configuration", "APPLY"]);
+      await setupCommand(desk.agent, joining, activate, supplied, reconnect, { catalog, running });
+      expect(joining.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining("running gateway version could not be verified"),
+        "info",
+      );
+      expect(restart).toHaveBeenCalledOnce();
+      await expect(nativeIncarnation(desk.setup.socketPath)).resolves.toBe(before);
+    } finally {
+      desk.live.close();
+      await nativeUntil(async () => !existsSync(desk.setup.socketPath));
+    }
+  }, 30_000);
+
   test("a gateway at or above the pin is not offered an update", async () => {
     const pinned = await builtVersion();
     const selected = localPlan(defaultChoices("Update"), setupPaths(agent).socket);

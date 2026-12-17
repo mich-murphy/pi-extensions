@@ -138,7 +138,7 @@ export async function readManaged(
 export async function withReviewedSetup<T>(
   agentDir: string,
   setup: ManagedSetup,
-  run: (config: Configuration) => Promise<T>,
+  run: (config: Configuration, lock: AbortSignal) => Promise<T>,
 ): Promise<T> {
   if ((await executableDigest(setup.executable)) !== setup.executableSha256) {
     throw SETTINGS_CHANGED();
@@ -146,7 +146,7 @@ export async function withReviewedSetup<T>(
 
   const paths = setupPaths(agentDir);
 
-  return withSetupLock(paths.lock, setup.executable, async () => {
+  return withSetupLock(paths.lock, setup.executable, async (lock) => {
     const config = await loadConfiguration(agentDir);
     const current = config === undefined ? undefined : await readManaged(agentDir, config);
     const gateway = await regularBytes(paths.gateway);
@@ -165,7 +165,9 @@ export async function withReviewedSetup<T>(
       throw SETTINGS_CHANGED();
     }
 
-    return run(config);
+    lock.throwIfAborted();
+
+    return run(config, lock);
   });
 }
 

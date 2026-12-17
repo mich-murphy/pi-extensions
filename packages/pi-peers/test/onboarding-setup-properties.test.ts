@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { constants, existsSync } from "node:fs";
+import { constants, existsSync, readSync } from "node:fs";
 import { open, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Server } from "node:net";
@@ -30,6 +30,7 @@ import type { GatewayCatalog } from "../onboarding/catalog.js";
 import { digest } from "../onboarding/files.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
+import type { Restart } from "../onboarding/route.js";
 import { decodeGateway, decodeManaged, parseJson } from "../onboarding/schema.js";
 import { saveOwnedPlan } from "../onboarding/update.js";
 import { builtGateway, dialog, nativeUntil, setupCommand } from "./onboarding-fixtures.js";
@@ -65,6 +66,7 @@ type Control = {
   record: ManagedSetup;
   dispatched: ManagedSetup;
   adapterLabel: string;
+  gatewayHash: string;
 };
 type HostAction = Exclude<Operation, "exit" | "concurrent save">;
 
@@ -176,8 +178,10 @@ class FakeGateway {
     }
   };
 
-  restart = async (setup: ManagedSetup): Promise<"acknowledged" | "uncertain"> => {
-    const expected = decodeGateway(parseJson(await readFile(setup.gatewayPath))).machineId;
+  restart: Restart = async (setup, { fd }) => {
+    const buffer = Buffer.alloc(32_769);
+    const bytes = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0));
+    const expected = decodeGateway(parseJson(bytes)).machineId;
     const record = decodeManaged(parseJson(await readFile(this.paths.metadata)));
     const adapter = decodeConfiguration(parseJson(await readFile(this.paths.adapter)));
     const live = this.loaded?.machineId;
@@ -188,6 +192,7 @@ class FakeGateway {
       record,
       dispatched: setup,
       adapterLabel: adapter.label,
+      gatewayHash: digest(bytes),
     });
     if (this.delivery !== "uncertain still live" && live === expected) {
       await this.stop();
@@ -235,7 +240,7 @@ async function fakeTools(root: string, name: string) {
   const status = JSON.stringify({
     BackendState: "Running",
     MagicDNSSuffix: "example.ts.net",
-    Self: { DNSName: `${name}.example.ts.net.`, TailscaleIPs: ["100.64.0.1"] },
+    Self: { ID: "nSelf", DNSName: `${name}.example.ts.net.`, TailscaleIPs: ["100.64.0.1"] },
   });
   await Promise.all([
     writeFile(old, fakeProgram("0.4.7", pause), { mode: 0o500 }),
@@ -639,6 +644,7 @@ function assertReview(action: Observation): void {
   for (const sent of action.requests) {
     expect(sent.locked).toBe(true);
     expect(sent.dispatched).toStrictEqual(sent.record);
+    expect(sent.gatewayHash).toBe(sent.record.gatewaySha256);
     expect(sent.adapterLabel).toBe(action.reviewed.label);
     expect(sent.record.executable.endsWith("/new")).toBe(action.reviewed.updated);
   }
@@ -712,5 +718,138 @@ describe("managed setup state machine", () => {
       await runScenario(tc, check, hit);
     });
     expect(reached.size).toBe(reach.length);
+  });
+});
+
+const sameNameEdits = ["label", "scope", "grant", "link"] as const;
+const registration = ["registered", "unregistered"] as const;
+const editCoverage = sameNameEdits.flatMap((edit) =>
+  registration.map((status) => `${edit}/${status}`),
+);
+
+async function sameNameChange(tc: TestCase, hit: (label: string) => void): Promise<void> {
+  const machine = tc.draw(fromRegex("[a-z][a-z0-9-]{0,31}"));
+  const value = tc.draw(fromRegex("[a-z][a-z0-9]{0,15}"));
+  const edit = tc.draw(sampledFrom(sameNameEdits));
+  const status = tc.draw(sampledFrom(registration));
+  const root = await mkdtempSocket("ps-");
+  const agent = join(root, "agent");
+  const gateway = new FakeGateway(setupPaths(agent));
+  vi.stubEnv("HOME", root);
+  try {
+    const tools = await fakeTools(root, machine);
+    const initial = localPlan(
+      { ...defaultChoices(machine), machineId: machine },
+      gateway.paths.socket,
+    );
+    const backend = { acquire: async () => tools.old };
+    await applyLocal(agent, initial, backend, () => undefined);
+    await gateway.start(status === "registered");
+    const ctx = dialog(
+      {
+        label: [`Label=Edited ${value}`, "APPLY"],
+        scope: [`Scope=work-${value}`, "APPLY"],
+        grant: ["Permissions", "Allow", "Deny", "APPLY"],
+        link: ["Link a remote computer", "APPLY"],
+      }[edit],
+    );
+    const connected = vi.fn<() => Promise<void>>(async () => {
+      await expect(lockIsHeld(gateway.paths.lock)).resolves.toBe(false);
+      await gateway.connect();
+    });
+    await setupCommand(
+      agent,
+      ctx,
+      connected,
+      {
+        backend,
+        tailscale: tools.tailscale,
+        description: "Same-name setup fixture",
+        restart: gateway.restart,
+      },
+      connected,
+      { running: gateway.running, catalog },
+    );
+    const next = decodeConfiguration(parseJson(await readFile(gateway.paths.adapter)));
+    const nextGateway = decodeGateway(parseJson(await readFile(gateway.paths.gateway)));
+    assertOnlyEdited(edit, initial, next, nextGateway);
+    expect(gateway.writes.map(({ expected }) => expected)).toStrictEqual(
+      status === "registered" ? [machine] : [],
+    );
+    const notified = vi.mocked(ctx.ui.notify).mock.calls.flat().join(" ");
+    const unknown = `Running machine ID: unknown; saved machine ID: ${machine}`;
+    expect(connected).toHaveBeenCalledTimes(Number(status === "registered"));
+    expect(notified.includes(unknown)).toBe(status === "unregistered");
+    hit(`${edit}/${status}`);
+  } finally {
+    await gateway.stop();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+function assertOnlyEdited(
+  edit: (typeof sameNameEdits)[number],
+  initial: ReturnType<typeof localPlan>,
+  adapter: ReturnType<typeof decodeConfiguration>,
+  gateway: ReturnType<typeof decodeGateway>,
+): void {
+  expect(adapter.machineId).toBe(initial.adapter.machineId);
+  expect(adapter.label !== initial.adapter.label).toBe(edit === "label");
+  expect(adapter.scopeIds[0] !== initial.adapter.scopeIds[0]).toBe(edit === "scope");
+  expect(
+    adapter.policies[0]?.permissions.length !== initial.adapter.policies[0]?.permissions.length,
+  ).toBe(edit === "grant");
+  expect(gateway.remote !== undefined).toBe(edit === "link");
+}
+
+describe("same-name settings changes", () => {
+  test(
+    "only a registered same-name witness authorizes one restart then a reconnect",
+    { timeout: propertyTimeout(100_000, 60) },
+    async () => {
+      await reachRun(propertySettings(60), editCoverage, sameNameChange);
+    },
+  );
+});
+
+describe("dispatch with a competing save", () => {
+  test("a competing save is refused while dispatch holds its reviewed generation", async () => {
+    const root = await mkdtempSocket("ps-");
+    const agent = join(root, "agent");
+    const gateway = new FakeGateway(setupPaths(agent));
+    vi.stubEnv("HOME", root);
+    try {
+      const machineId = "reviewed";
+      const tools = await fakeTools(root, machineId);
+      const backend = { acquire: async () => tools.old };
+      const initial = localPlan({ ...defaultChoices(machineId), machineId }, gateway.paths.socket);
+      await applyLocal(agent, initial, backend, () => undefined);
+      await gateway.start(true);
+      const send: Restart = async (setup, locked) => {
+        await expect(concurrentSave(agent, "rival", "Concurrent")).rejects.toMatchObject({
+          reason: "another Pi is changing the setup",
+        });
+
+        return gateway.restart(setup, locked);
+      };
+      const ctx = dialog(["Label=Reviewed commit", "APPLY"]);
+      await setupCommand(
+        agent,
+        ctx,
+        gateway.connect,
+        { backend, description: "Held restart dispatch", restart: send },
+        gateway.connect,
+        { running: gateway.running, catalog },
+      );
+      expect(
+        gateway.writes.map(({ expected, adapterLabel }) => [expected, adapterLabel]),
+      ).toStrictEqual([[machineId, "Reviewed commit"]]);
+      await expect(concurrentSave(agent, "rival", "Concurrent")).resolves.toBeUndefined();
+    } finally {
+      await gateway.stop();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
