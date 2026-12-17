@@ -1,15 +1,24 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams, FeedbackRegistration } from "../feedback.ts";
 import { groupId, reportFingerprint } from "../fingerprint.ts";
-import { ledgerPath, readLedger } from "../ledger.ts";
+import { ledgerPath, parseLedger, readLedger } from "../ledger.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./names.ts";
+import { faultNextWrites, withFeedback } from "./property-fixture.ts";
 
 const PACKAGES = "/repo/packages";
 
@@ -60,6 +69,60 @@ describe("harness feedback extension", () => {
 
   test("fits Pi's extension API", () => {
     expectTypeOf<ExtensionAPI>().toExtend<FeedbackRegistration>();
+  });
+
+  test("flushes counts once on shutdown without agent_end", async () => {
+    await pi.end("read", false, "OK");
+    await pi.shutdown();
+
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { type: "calls", session: "session-a", tools: { read: { calls: 1, failures: 0 } } },
+    ]);
+  });
+
+  test.each([1, 2])("retries calls on shutdown after %i landed write faults", async (faults) => {
+    await pi.end("read", false, "OK");
+    const restore = await faultNextWrites("landed", faults);
+    try {
+      await pi.runEnd();
+      await pi.command("on");
+      await pi.shutdown();
+    } finally {
+      restore();
+    }
+
+    const { events } = parseLedger(readFileSync(ledger, "utf8"));
+    const [first] = events;
+    expect(events).toHaveLength(faults + 1);
+    expect(events).toStrictEqual(Array.from({ length: faults + 1 }, () => first));
+    await expect(ledgerEvents(ledger)).resolves.toMatchObject([
+      { type: "calls", session: "session-a", tools: { read: { calls: 1, failures: 0 } } },
+    ]);
+    expect(pi.notifications.at(-1)?.message).toContain(
+      "1 tool-call count batch could not be confirmed",
+    );
+  });
+
+  test("reports unwritten calls after two shutdown attempts", async () => {
+    const warn = vi.fn<(text: string) => void>();
+    await withFeedback(
+      async ({ pi: target, ledger: file }) => {
+        await target.end("read", false, "OK");
+        const restore = await faultNextWrites("lost", 2);
+        let injected: number;
+        try {
+          await target.shutdown();
+          expect(warn.mock.calls.map(([text]) => text)).toStrictEqual([
+            expect.stringContaining("1 tool-call count batch could not be confirmed"),
+          ]);
+          await expect(ledgerEvents(file)).resolves.toStrictEqual([]);
+        } finally {
+          injected = restore();
+        }
+        expect(injected).toBe(2);
+      },
+      { writeWarning: warn },
+    );
   });
 
   test("registers an active tool that names itself in its guidelines", () => {

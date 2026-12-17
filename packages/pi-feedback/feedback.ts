@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type {
@@ -183,6 +184,7 @@ export type FeedbackDependencies = {
   readonly clock?: Clock;
   readonly compact?: () => Promise<void>;
   readonly read?: LedgerReader;
+  readonly writeWarning?: (text: string) => void;
   readonly triage?: (
     model: string | undefined,
   ) => Promise<{ readonly code: number; readonly text: string }>;
@@ -502,6 +504,23 @@ function reportFailure(error: unknown): FeedbackResult {
   return result(`Could not record the feedback: ${reason}`, { status: "failed" }, true);
 }
 
+function unconfirmedCallBatches(batches: number): string {
+  return `${batches} tool-call count ${batches === 1 ? "batch" : "batches"} could not be confirmed`;
+}
+
+function writeStderr(text: string): void {
+  writeSync(2, text);
+}
+
+function warnUnconfirmed(write: (text: string) => void, batches: number, ledger: string): boolean {
+  try {
+    write(`pi-feedback: ${unconfirmedCallBatches(batches)} in ${ledger}.\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function registerFeedback(
   pi: FeedbackRegistration,
   dependencies: FeedbackDependencies,
@@ -516,6 +535,8 @@ export function registerFeedback(
   const nested = createNestedTracker();
   let reportQueue = Promise.resolve();
   let unwritten = 0;
+  let unconfirmedCalls = 0;
+  let closing = false;
   let unnoted = 0;
   const thisRun = createRunFailures();
   const counter = createCallCounter(ledger, piVersion, clock);
@@ -523,6 +544,11 @@ export function registerFeedback(
   let uncompacted: string | undefined;
   let exposure: FeedbackExposure | undefined;
   const footer = createFooter(ledger, dependencies.read ?? readLedger);
+  const notify = (ctx: FeedbackCommandContext, text: string, level: "info" | "warning"): void => {
+    if (!closing) {
+      ctx.ui.notify(text, level);
+    }
+  };
   const refreshFooter = (): void => {
     void footer.refresh(toggle.enabled());
   };
@@ -537,6 +563,7 @@ export function registerFeedback(
 
   const toggle = registerFeedbackToggle(pi, {
     tool: FEEDBACK_TOOL,
+    active: () => !closing,
     report: async (reason, ctx) => {
       const facts = sessionFacts(ctx.sessionManager);
       const failures = thisRun.snapshot();
@@ -551,18 +578,19 @@ export function registerFeedback(
       const { triage } = dependencies;
 
       if (triage === undefined) {
-        ctx.ui.notify("Triage isn't available in this Pi.", "warning");
+        notify(ctx, "Triage isn't available in this Pi.", "warning");
 
         return;
       }
 
-      ctx.ui.notify(
+      notify(
+        ctx,
         `Triaging the top ready group with ${modelName(ctx) ?? "the latest openai gpt-*-sol model"}.`,
         "info",
       );
       try {
         const ran = await triage(modelName(ctx));
-        ctx.ui.notify(ran.text, ran.code === 0 ? "info" : "warning");
+        notify(ctx, ran.text, ran.code === 0 ? "info" : "warning");
       } finally {
         refreshFooter();
       }
@@ -576,7 +604,7 @@ export function registerFeedback(
       pi.registerTool({ ...feedbackTool, exposure: next });
     },
     note: () =>
-      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${outcomes.note()}${footer.note()}`,
+      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unconfirmedCalls > 0 ? ` ${unconfirmedCallBatches(unconfirmedCalls)}.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${outcomes.note()}${footer.note()}`,
   });
 
   const { compact } = dependencies;
@@ -614,8 +642,10 @@ export function registerFeedback(
   });
 
   pi.on("session_start", (_event, ctx) => {
-    footer.attach(ctx);
-    void footer.refresh(toggle.enabled(), compacting);
+    if (!closing) {
+      footer.attach(ctx);
+      void footer.refresh(toggle.enabled(), compacting);
+    }
   });
 
   pi.on("session_compact", refreshFooter);
@@ -626,15 +656,24 @@ export function registerFeedback(
   });
 
   pi.on("agent_end", async () => {
-    await counter.flush();
-    await outcomes.flush();
+    unconfirmedCalls = await counter.flush(outcomes.flush);
   });
 
   pi.on("session_shutdown", async () => {
+    closing = true;
     footer.detach();
-    await counter.flush();
-    await outcomes.flush();
-    await compacting;
+    await counter.finish(
+      async () => {
+        await outcomes.flush();
+        await compacting;
+      },
+      (batches) => {
+        unconfirmedCalls = batches;
+        if (batches > 0) {
+          warnUnconfirmed(dependencies.writeWarning ?? writeStderr, batches, ledger);
+        }
+      },
+    );
   });
 
   const record = async (
@@ -757,10 +796,10 @@ export function registerFeedback(
       const groups = groupsOf(failures, event);
       refreshFooter();
       notePersisted({ group: groups[0] ?? own, owner: event.owner, summary: event.reason });
-      ctx.ui.notify(userNotice(groups, own, toggle.enabled()), "info");
+      notify(ctx, userNotice(groups, own, toggle.enabled()), "info");
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
-      ctx.ui.notify(`Could not record the feedback: ${why}`, "warning");
+      notify(ctx, `Could not record the feedback: ${why}`, "warning");
     }
   };
 

@@ -15,6 +15,7 @@ import { fakePi } from "./fake-pi.ts";
 import { FEEDBACK_TOOL } from "./names.ts";
 import {
   faultNextWrites,
+  holdNextCallWrite,
   reportParams,
   summedCalls,
   withBlockedAppend,
@@ -465,40 +466,123 @@ async function checkLineage(tc: TestCase, hit: Hit<(typeof headers)[number]>) {
   hit(kind);
 }
 
-const countCases = ["landed fault", "lost fault", "session switch", "failure"] as const;
+const countCases = [
+  "landed fault",
+  "lost fault",
+  "session switch",
+  "failure",
+  "shutdown landed fault",
+  "shutdown lost fault",
+  "late completion",
+  "overlap with late completion",
+] as const;
 const FLUSH_FAULTS = ["none", "landed", "lost"] as const;
 
-async function flushWith(pi: Fixture["pi"], fault: (typeof FLUSH_FAULTS)[number]) {
-  const restore = fault === "none" ? () => undefined : await faultNextWrites(fault, 1);
+async function flushWith(flush: () => Promise<void>, fault: (typeof FLUSH_FAULTS)[number]) {
+  if (fault === "none") {
+    await flush();
+    return undefined;
+  }
+  const restore = await faultNextWrites(fault, 1);
+  let injected: number;
   try {
-    await pi.runEnd();
+    await flush();
   } finally {
-    restore();
+    injected = restore();
+  }
+  return injected > 0 ? fault : undefined;
+}
+
+type CountModel = Map<string, { calls: number; failures: number }>;
+
+function updateCounts(expected: CountModel, session: string, tool: string, failed: boolean) {
+  const key = `${session} ${tool}`;
+  const known = expected.get(key) ?? { calls: 0, failures: 0 };
+  expected.set(key, { calls: known.calls + 1, failures: known.failures + Number(failed) });
+}
+
+async function finishDuringShutdown(
+  pi: Fixture["pi"],
+  late: ReadonlyArray<readonly [string, boolean]>,
+  overlap: boolean,
+  fault: (typeof FLUSH_FAULTS)[number],
+) {
+  const hold = await holdNextCallWrite(fault === "none" ? undefined : fault);
+  for (const [index, [tool]] of late.entries()) {
+    pi.nestedStart("parent", `late-${index}`, tool, {});
+  }
+  const first = pi.shutdown();
+  const joined = overlap ? pi.shutdown() : first;
+  try {
+    await hold.entered;
+    for (const [index, [tool, failed]] of late.entries()) {
+      await pi.nestedEnd("parent", `late-${index}`, tool, failed, "late tool result");
+    }
+  } finally {
+    hold.release();
+    await Promise.all([first, joined]);
+    hold.restore();
+  }
+}
+
+async function finishCountRun(
+  tc: TestCase,
+  hit: Hit<(typeof countCases)[number]>,
+  pi: Fixture["pi"],
+  expected: CountModel,
+  session: string,
+) {
+  const fault = tc.draw(sampledFrom(FLUSH_FAULTS), "shutdown flush fault");
+  const overlap = tc.draw(booleans(), "overlapping shutdown");
+  const late = tc.draw(
+    arrays(tuples(sampledFrom(["read", "bash"]), booleans()), { maxSize: 4 }),
+    "late results",
+  );
+  if (late.length === 0) {
+    const injected = await flushWith(async () => {
+      const first = pi.shutdown();
+      await Promise.all([first, overlap ? pi.shutdown() : first]);
+    }, fault);
+    if (injected !== undefined) {
+      hit(`shutdown ${injected} fault`);
+    }
+    return;
+  }
+  await pi.end("read", false, "gate the shutdown write", "gated");
+  updateCounts(expected, session, "read", false);
+  await finishDuringShutdown(pi, late, overlap, fault);
+  for (const [tool, failed] of late) {
+    updateCounts(expected, session, tool, failed);
+  }
+  hit(overlap ? "overlap with late completion" : "late completion");
+  if (fault !== "none") {
+    hit(`shutdown ${fault} fault`);
   }
 }
 
 async function checkCallCounts(tc: TestCase, hit: Hit<(typeof countCases)[number]>) {
   await withFeedback(async ({ pi, ledger }) => {
-    const expected = new Map<string, { calls: number; failures: number }>();
+    const expected: CountModel = new Map();
     let session = pi.sessionManager.getSessionId();
-    const steps = tc.draw(integers({ minValue: 1, maxValue: 14 }), "steps");
-    for (let index = 0; index < steps; index += 1) {
-      const step = tc.draw(sampledFrom(["call", "flush", "switch"] as const), "step");
+    const steps = tc.draw(
+      arrays(sampledFrom(["call", "flush", "switch"] as const), { maxSize: 14 }),
+      "steps",
+    );
+    const shutdownAt = tc.draw(integers({ minValue: 0, maxValue: steps.length }), "shutdown point");
+    for (const [index, step] of steps.slice(0, shutdownAt).entries()) {
       if (step === "call") {
         const tool = tc.draw(sampledFrom(["read", "bash"]), "tool");
         const failed = tc.draw(booleans(), "failed");
         await pi.end(tool, failed, "ENOENT: no such file", `call-${String(index)}`);
-        const key = `${session} ${tool}`;
-        const known = expected.get(key) ?? { calls: 0, failures: 0 };
-        expected.set(key, { calls: known.calls + 1, failures: known.failures + Number(failed) });
+        updateCounts(expected, session, tool, failed);
         if (failed) {
           hit("failure");
         }
       } else if (step === "flush") {
         const fault = tc.draw(sampledFrom(FLUSH_FAULTS), "flush fault");
-        await flushWith(pi, fault);
-        if (fault !== "none") {
-          hit(`${fault} fault`);
+        const injected = await flushWith(pi.runEnd, fault);
+        if (injected !== undefined) {
+          hit(`${injected} fault`);
         }
       } else {
         session = `session-${String(index)}`;
@@ -506,7 +590,7 @@ async function checkCallCounts(tc: TestCase, hit: Hit<(typeof countCases)[number
         hit("session switch");
       }
     }
-    await pi.shutdown();
+    await finishCountRun(tc, hit, pi, expected, session);
     const { events } = await readLedger(ledger);
     assert.deepEqual(
       summedCalls(events),
@@ -529,7 +613,7 @@ describe("feedback properties", () => {
   );
 
   test(
-    "sums of calls rows per session and tool equal the calls made, even when a write lands and then reports failure",
+    "after shutdown, calls rows sum to all calls and failures made despite transient write faults",
     async () => reachRun(propertySettings(80), countCases, checkCallCounts),
     propertyTimeout(5000, 80),
   );
