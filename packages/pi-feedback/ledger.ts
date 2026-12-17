@@ -353,11 +353,7 @@ function withRecordableLinks(draft: EventDraft): EventDraft {
   return draft;
 }
 
-export async function appendEvent(
-  file: string,
-  draft: EventDraft,
-  clock: Clock = systemClock,
-): Promise<LedgerEvent> {
+export function stampEvent(draft: EventDraft, clock: Clock = systemClock): LedgerEvent {
   const stamped = { ...withRecordableLinks(draft), id: clock.id(), at: clock.now().toISOString() };
 
   const cleaned = Object.fromEntries(
@@ -370,8 +366,21 @@ export async function appendEvent(
     throw new TypeError(`Not a valid ${draft.type} event for the feedback ledger.`);
   }
 
+  return event;
+}
+
+export async function writeEvent(file: string, event: LedgerEvent): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await appendRows(file, [JSON.stringify(event)]);
+}
+
+export async function appendEvent(
+  file: string,
+  draft: EventDraft,
+  clock: Clock = systemClock,
+): Promise<LedgerEvent> {
+  const event = stampEvent(draft, clock);
+  await writeEvent(file, event);
 
   return event;
 }
