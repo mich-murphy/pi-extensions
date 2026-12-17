@@ -25,6 +25,7 @@ Then restart Pi or run `/reload`. To turn individual extensions on or off, run `
 | [pi-peers](packages/pi-peers) | Lets live Pi sessions message each other | Tailscale for remote links |
 | [pi-feedback](packages/pi-feedback) | Records reported harness friction and failed tool calls in a local ledger | |
 | [pi-search](packages/pi-search) | Lets the agent search the session's history after compaction | After compaction; `/search off` disables it |
+| [pi-herdr](packages/pi-herdr) | Controls Herdr workspaces, tabs, panes, and coding agents via `codemode` | Inside Herdr (`HERDR_ENV=1`) |
 
 ## Add web search and fetch
 
