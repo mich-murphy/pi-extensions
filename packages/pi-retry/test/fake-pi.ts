@@ -38,6 +38,21 @@ const renderOptions = {
 const tui = new TuiAltScreen(new ProcessTerminal());
 const plainTheme = { fg: (_color: string, text: string) => text };
 
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+function dueOneShot<Timer extends { readonly at: number }>(
+  oneShots: ReadonlySet<Timer>,
+  time: number,
+): Timer | undefined {
+  let earliest: Timer | undefined;
+  for (const timer of oneShots) {
+    if (timer.at <= time && (earliest === undefined || timer.at < earliest.at)) {
+      earliest = timer;
+    }
+  }
+  return earliest;
+}
+
 function renderText(component: Component): string {
   return component
     .render(120)
@@ -100,10 +115,12 @@ export function fakePi(
   const renderers = new Map<string, MarkerRenderer>();
   const notifications: Array<{ message: string; level: string | undefined }> = [];
   const sent: Array<Sent> = [];
+  const sentTimes: Array<number> = [];
   const appended: Array<{ customType: string; data: unknown }> = [];
   const stderr: Array<string> = [];
   const widgets = new Map<string, WidgetFactory>();
   const timers = new Set<() => void>();
+  const oneShots = new Set<{ readonly at: number; readonly fire: () => void }>();
   let clock = 0;
   let idle = true;
 
@@ -142,6 +159,7 @@ export function fakePi(
     getSettings: () => currentSettings,
     sendMessage: (message, options) => {
       sent.push({ message, options });
+      sentTimes.push(clock);
     },
     appendEntry: (customType, data) => {
       sessionManager.appendCustomEntry(customType, data);
@@ -198,6 +216,17 @@ export function fakePi(
           timers.delete(tick);
         };
       },
+      after: (delayMs: number, fire: () => void) => {
+        if (!(delayMs >= 0 && delayMs <= MAX_TIMER_DELAY_MS)) {
+          throw new RangeError(`timer delay out of range: ${String(delayMs)}`);
+        }
+        const timer = { at: clock + delayMs, fire };
+        oneShots.add(timer);
+
+        return () => {
+          oneShots.delete(timer);
+        };
+      },
       formatTime: (epochMs: number) => `t+${String(epochMs / 60_000)}m`,
       writeStderr: (line: string) => {
         stderr.push(line);
@@ -247,6 +276,13 @@ export function fakePi(
       return command;
     },
     advanceTo: (time: number) => {
+      for (let next = dueOneShot(oneShots, time); next !== undefined;) {
+        oneShots.delete(next);
+        clock = next.at;
+        next.fire();
+        next = dueOneShot(oneShots, time);
+      }
+
       clock = time;
 
       for (const tick of timers) {
@@ -271,9 +307,10 @@ export function fakePi(
         ? undefined
         : renderText(renderer({ content }, renderOptions, plainTheme));
     },
-    timerCount: () => timers.size,
+    timerCount: () => timers.size + oneShots.size,
     notifications,
     sent,
+    sentTimes,
     appended,
     stderr,
   };

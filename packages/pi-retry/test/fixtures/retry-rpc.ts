@@ -77,6 +77,16 @@ function controlledRetry(pi: ExtensionAPI) {
         timers.delete(tick);
       };
     },
+    after: (_delay, fire) => {
+      const once = () => {
+        timers.delete(once);
+        fire();
+      };
+      timers.add(once);
+      return () => {
+        timers.delete(once);
+      };
+    },
     formatTime: String,
     writeStderr: (line) => {
       process.stderr.write(line);

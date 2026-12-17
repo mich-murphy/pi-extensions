@@ -170,15 +170,14 @@ def main():
             assert len(rows) == expected_count, f"{name}: expected {expected_count} requests, got {len(rows)}"
             assert "/retry off to cancel" not in text, name
             if name == "resume":
-                assert rows[1]["at"] >= rows[0]["resetsAt"]
-                assert rows[1]["at"] - rows[0]["at"] >= 59000
+                assert rows[0]["resetsAt"] <= rows[1]["at"] < rows[0]["resetsAt"] + 15000
                 serialized = json.dumps(rows[1]["messages"])
                 assert "FAILED_ATTEMPT_SENTINEL" not in serialized
                 assert "Retried" not in serialized and '"customType": "retry"' not in serialized
                 assert "fixture task" in serialized
                 assert "Retried after the usage limit reset" in text and "FIXTURE_OK_2" in text
             if name == "transient":
-                assert rows[1]["at"] - rows[0]["at"] >= 59000
+                assert 3000 <= rows[1]["at"] - rows[0]["at"] < 18000
                 serialized = json.dumps(rows[1]["messages"])
                 assert "FAILED_ATTEMPT_SENTINEL" not in serialized and "Retried" not in serialized
                 assert "fixture task" in serialized

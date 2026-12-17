@@ -43,8 +43,12 @@ const TRANSIENT_MESSAGES = [
   "Claude Code failed to start with an unexpected error.",
 ] as const;
 
-const TICKS = ["due", "busy-until-expiry", "busy-past-expiry"] as const;
-const KNOWN_IDLE_EXPIRY_CASE = "idle-past-expiry";
+const TICKS = [
+  "due",
+  "busy-until-expiry",
+  "busy-past-expiry",
+  "busy-then-idle-past-expiry",
+] as const;
 const EVENTS = [
   "none",
   "none",
@@ -60,7 +64,7 @@ type Step = {
   jump: number;
   event: (typeof EVENTS)[number];
   error: string;
-  tick: (typeof TICKS)[number] | typeof KNOWN_IDLE_EXPIRY_CASE;
+  tick: (typeof TICKS)[number];
 };
 
 type Plan = { delaysMinutes: ReadonlyArray<number>; maxAttempts: number; windowMinutes: number };
@@ -300,7 +304,7 @@ function assertSchedule(
     now = checkSubmission(pi, want, tick, hit);
     streak =
       now <= want.expiresAt ? { startedAt: want.startedAt, attempts: want.attempt } : undefined;
-    if (tick === "busy-past-expiry") {
+    if (tick.endsWith("past-expiry")) {
       checkBusyExpiry(pi, want, hit);
     }
   }
@@ -842,12 +846,75 @@ function assertGaveUpOnDateOverflow(pi: Host, result: unknown): void {
   );
 }
 
+const onTimeLabels = [
+  "fractional-due",
+  "due-at-window-end",
+  "later-attempt",
+  "sub-minute-checks",
+] as const;
+type OnTimeHit = Hit<(typeof onTimeLabels)[number]>;
+
+function drawOnTimePlan(tc: TestCase): Plan {
+  const first = tc.draw(fractional);
+  const delaysMinutes = [first, ...tc.draw(arrays(fractional, { maxSize: 3 }))];
+  return {
+    delaysMinutes,
+    maxAttempts: tc.draw(integers({ minValue: 1, maxValue: 6 })),
+    windowMinutes: tc.draw(oneOf(just(first), integers({ minValue: 1, maxValue: 240 }))),
+  };
+}
+
+function markOnTime(hit: OnTimeHit, want: Due, step: number): void {
+  if (want.resetsAt % MINUTE !== 0) {
+    hit("fractional-due");
+  }
+  if (want.resetsAt === want.expiresAt) {
+    hit("due-at-window-end");
+  }
+  if (want.attempt > 1) {
+    hit("later-attempt");
+  }
+  if (step < MINUTE) {
+    hit("sub-minute-checks");
+  }
+}
+
+function checkUntilSent(pi: Host, from: number, step: number, due: number): number {
+  const before = pi.sent.length;
+  let at = from;
+  while (at < due && pi.sent.length === before) {
+    at += step;
+    pi.advanceTo(at);
+  }
+  return at;
+}
+
+function checkOnTime(tc: TestCase, hit: OnTimeHit): void {
+  const plan = drawOnTimePlan(tc);
+  const step = tc.draw(integers({ minValue: MINUTE / 8, maxValue: MINUTE }));
+  const mode = tc.draw(sampledFrom(["tui", "rpc"] as const));
+  tc.note(JSON.stringify({ plan, step, mode }));
+  const pi = setup(plan, mode);
+  let now = 0;
+  let streak: StreakModel | undefined;
+  for (let want = expectedOutcome(plan, now); !want.gaveUp;) {
+    assertScheduleNotice(failOnce(pi, now, TRANSIENT_MESSAGES[0]), want);
+    markOnTime(hit, want, step);
+    now = checkUntilSent(pi, now, step, want.resetsAt);
+    assert.deepEqual(pi.sentTimes.slice(want.attempt - 1), [want.resetsAt], "on time");
+    assert.equal(pi.timerCount(), 0, "no timer after submission");
+    streak = { startedAt: want.startedAt, attempts: want.attempt };
+    want = expectedOutcome(plan, now, streak);
+  }
+  pi.shutdown();
+}
+
 describe("transient backoff properties", () => {
   test("schedule matches the independent model in every mode", async () => {
     await reachRun(settings, scheduleLabels, checkScheduleTrace);
   });
 
-  test("RT04 does not submit at the first idle check after the window", () => {
+  test("RT04 does not submit at the first idle check after the window when Pi was busy at the due time", () => {
     assertSchedule(
       { delaysMinutes: [0.125], maxAttempts: 2, windowMinutes: 0.5 },
       "tui",
@@ -856,11 +923,15 @@ describe("transient backoff properties", () => {
           jump: 0,
           event: "none",
           error: TRANSIENT_MESSAGES[0],
-          tick: KNOWN_IDLE_EXPIRY_CASE,
+          tick: "busy-then-idle-past-expiry",
         },
       ],
       () => undefined,
     );
+  });
+
+  test("submits an idle retry announced inside the window at the announced time", async () => {
+    await reachRun(settings, onTimeLabels, checkOnTime);
   });
 
   test("accepted settings never throw when scheduling and formatting a retry", async () => {

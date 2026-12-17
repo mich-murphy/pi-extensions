@@ -62,9 +62,7 @@ function lifecycle(pi: Host, start: number) {
   return {
     acquire(reason: Reason, delay: number) {
       const due = now + delay;
-      if (reason === "transient") {
-        attempt++;
-      }
+      attempt = reason === "transient" ? attempt + 1 : 0;
       assert.ok(fail(pi, reason, due), "retry wait acquired");
       pending = { due, marker: marker(reason, due, attempt) };
       checkWait(pi, true, sent);
@@ -91,6 +89,14 @@ function duration(tc: TestCase): number {
   return tc.draw(integers({ minValue: 1, maxValue: MINUTE }));
 }
 
+const WINDOW_MS = 120 * MINUTE;
+
+function usageDelay(tc: TestCase, long: boolean): number {
+  return long
+    ? tc.draw(integers({ minValue: WINDOW_MS + 1, maxValue: MAX_WAIT_MS }))
+    : duration(tc);
+}
+
 const resumeLabels = [
   "busy-at-due",
   "first-idle-tick",
@@ -98,6 +104,7 @@ const resumeLabels = [
   "usage-transient",
   "transient-usage",
   "transient-transient",
+  "transient-after-long-usage",
 ] as const;
 
 async function assertLifecycle() {
@@ -106,8 +113,13 @@ async function assertLifecycle() {
     const run = lifecycle(host(tc.draw(sampledFrom(["tui", "rpc"]))), duration(tc));
     tc.note(`successive run failures: ${sequence.join(", ")}`);
     let previous: Reason | undefined;
+    let longUsage = false;
     for (const reason of sequence) {
-      const due = run.acquire(reason, reason === "usage" ? duration(tc) : MINUTE);
+      if (reason === "transient" && longUsage) {
+        hit("transient-after-long-usage");
+      }
+      longUsage = reason === "usage" && tc.draw(booleans());
+      const due = run.acquire(reason, reason === "usage" ? usageDelay(tc, longUsage) : MINUTE);
       const busy = tc.draw(booleans());
       run.tick(due - 1, true);
       run.tick(due, !busy);

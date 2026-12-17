@@ -131,6 +131,7 @@ export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"
 export type RetryDependencies = {
   readonly now: () => number;
   readonly every: (intervalMs: number, tick: () => void) => () => void;
+  readonly after: (delayMs: number, fire: () => void) => () => void;
   readonly formatTime: (epochMs: number) => string;
   readonly writeStderr: (line: string) => void;
 };
@@ -142,7 +143,8 @@ type WaitPlan = { readonly resetsAt: number } & (
 
 type Wait = WaitPlan & {
   readonly ctx: RetryContext;
-  readonly stop: () => void;
+  stop: () => void;
+  timer: "every" | "once";
   settled: boolean;
 };
 
@@ -300,7 +302,7 @@ const renderMarker: MarkerRenderer = (message, _options, theme) =>
   );
 
 export function registerRetry(pi: RetryRegistration, dependencies: RetryDependencies): void {
-  const { now, every, formatTime, writeStderr } = dependencies;
+  const { now, every, after, formatTime, writeStderr } = dependencies;
   let enabled = true;
   let acceptingNotice = false;
   let publishedThisTurn: UsageLimitNotice | undefined;
@@ -357,6 +359,27 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     pi.sendMessage({ customType: RETRY_TYPE, content, display: true }, { triggerTurn: true });
   };
 
+  const arm = (pending: Wait): void => {
+    const remaining = pending.resetsAt - now();
+    const once = pending.settled && remaining > 0 && remaining <= CHECK_INTERVAL_MS;
+
+    if (!once && pending.timer === "every") {
+      return;
+    }
+
+    pending.stop();
+    pending.timer = once ? "once" : "every";
+    pending.stop = once ? after(remaining, check) : every(CHECK_INTERVAL_MS, check);
+  };
+
+  const check = (): void => {
+    resume();
+
+    if (wait !== undefined) {
+      arm(wait);
+    }
+  };
+
   const startWait = (plan: WaitPlan, ctx: RetryContext): void => {
     cancel();
     const time = formatTime(plan.resetsAt);
@@ -382,7 +405,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
         0,
       );
     });
-    wait = { ...plan, ctx, stop: every(CHECK_INTERVAL_MS, resume), settled: false };
+    wait = { ...plan, ctx, stop: every(CHECK_INTERVAL_MS, check), timer: "every", settled: false };
   };
 
   const report = (resetsAt: number, ctx: RetryContext): void => {
@@ -425,6 +448,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
+    streak = undefined;
     startWait({ resetsAt, reason: "usage-limit" }, ctx);
 
     return omit(targetId);
@@ -527,6 +551,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       streak = undefined;
     } else if (wait !== undefined) {
       wait.settled = true;
+      arm(wait);
     }
   });
 
