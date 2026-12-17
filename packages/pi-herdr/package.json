@@ -1,0 +1,30 @@
+{
+  "name": "pi-herdr",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Control Herdr workspaces, tabs, panes, and coding agents from Pi codemode",
+  "keywords": [
+    "codemode",
+    "herdr",
+    "pi-extension",
+    "pi-package"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@hegeldev/hegel": "0.6.5"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

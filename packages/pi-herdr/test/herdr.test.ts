@@ -1,0 +1,402 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Schema } from "effect";
+import { Value } from "typebox/value";
+import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, test } from "vitest";
+import { createSocketTransport, resolveHerdrEnvironment } from "../client.ts";
+import { registerHerdr } from "../herdr.ts";
+import type { HerdrRegistration } from "../herdr.ts";
+import piHerdr from "../index.ts";
+import { SAMPLE_READ, startFakeHerdrServer } from "./fake-herdr.ts";
+import type { FakeHerdrServer } from "./fake-herdr.ts";
+import { createFakeHost, requireTool } from "./property-helpers.ts";
+
+const CODEMODE_MAX_READ_BYTES = 512 * 1024;
+
+const ReadEnvelope = Schema.Struct({
+  read: Schema.Struct({
+    text: Schema.String,
+    truncated: Schema.Boolean,
+  }),
+});
+
+const decodeReadEnvelope = Schema.decodeUnknownSync(ReadEnvelope);
+
+function registerWithSocket(
+  host: ReturnType<typeof createFakeHost>,
+  socketPath: string,
+  envOverrides: Readonly<Record<string, string | undefined>> = {},
+): void {
+  const environment = resolveHerdrEnvironment({
+    HERDR_ENV: "1",
+    HERDR_SOCKET_PATH: socketPath,
+    HERDR_WORKSPACE_ID: "w1",
+    HERDR_TAB_ID: "w1:t1",
+    HERDR_PANE_ID: "w1:p1",
+    ...envOverrides,
+  });
+
+  registerHerdr(host.pi, {
+    environment,
+    createTransport: createSocketTransport,
+  });
+}
+
+describe("pi-herdr", () => {
+  let server: FakeHerdrServer;
+
+  beforeAll(async () => {
+    server = await startFakeHerdrServer();
+  });
+
+  beforeEach(() => {
+    server.requests.length = 0;
+    server.setHandler(undefined);
+  });
+
+  afterAll(async () => {
+    await server.close();
+  });
+
+  test("matches Pi's ExtensionAPI registration surface", () => {
+    expectTypeOf<ExtensionAPI>().toExtend<HerdrRegistration>();
+  });
+
+  test("default entrypoint loads cleanly when invoked", () => {
+    const host = createFakeHost();
+    piHerdr(host.pi);
+    expect(host.tools.size).toBeGreaterThanOrEqual(0);
+  });
+
+  test("resolves inactive outside Herdr and formats Windows named pipes", () => {
+    expect(resolveHerdrEnvironment({})).toStrictEqual({
+      active: false,
+      reason: "not running inside a Herdr pane",
+    });
+    expect(resolveHerdrEnvironment({ HERDR_ENV: "1", HERDR_SOCKET_PATH: "   " })).toStrictEqual({
+      active: false,
+      reason: "HERDR_SOCKET_PATH is unset",
+    });
+    expect(
+      resolveHerdrEnvironment({ HERDR_ENV: "1", HERDR_SOCKET_PATH: "herdr-pipe" }, "win32"),
+    ).toStrictEqual({
+      active: true,
+      endpoint: String.raw`\\.\pipe\herdr-pipe`,
+      caller: { workspace_id: null, tab_id: null, pane_id: null },
+    });
+  });
+
+  test("registers zero tools and zero hooks outside Herdr", () => {
+    const host = createFakeHost();
+    registerHerdr(host.pi, {
+      environment: resolveHerdrEnvironment({}),
+      createTransport: createSocketTransport,
+    });
+
+    expect(host.tools.size).toBe(0);
+    expect(host.handlers.size).toBe(0);
+  });
+
+  test("registers 24 herdr__* codemode tools with accurate annotations and close guidelines", () => {
+    const host = createFakeHost();
+    registerWithSocket(host, server.socketPath);
+
+    expect(host.tools.size).toBe(24);
+
+    for (const tool of host.tools.values()) {
+      expect(tool.name.startsWith("herdr__")).toBe(true);
+      expect(tool.exposure).toBe("codemode");
+      expect(tool.namespace.name).toBe("herdr");
+    }
+
+    expect(host.tools.get("herdr__snapshot")?.annotations.readOnlyHint).toBe(true);
+    expect(host.tools.get("herdr__pane_close")?.annotations.destructiveHint).toBe(true);
+    expect(host.tools.get("herdr__tab_close")?.annotations.destructiveHint).toBe(true);
+    expect(host.tools.get("herdr__workspace_close")?.annotations.destructiveHint).toBe(true);
+    expect(host.tools.get("herdr__pane_close")?.promptGuidelines).toHaveLength(1);
+    expect(host.tools.get("herdr__tab_close")?.promptGuidelines).toHaveLength(1);
+    expect(host.tools.get("herdr__workspace_close")?.promptGuidelines).toHaveLength(1);
+    expect(host.tools.get("herdr__pane_run")?.annotations.destructiveHint).toBe(true);
+    expect(host.tools.get("herdr__pane_run")?.annotations.openWorldHint).toBe(true);
+    expect(host.tools.get("herdr__pane_focus")?.annotations.idempotentHint).toBe(true);
+
+    host.emit("session_start");
+    expect(host.active()).toStrictEqual(["read", "bash", "codemode"]);
+  });
+
+  test("activates codemode under --no-builtin-tools, skips when absent or in codemode-only mode", () => {
+    const noBuiltins = createFakeHost({ active: [] });
+    registerWithSocket(noBuiltins, server.socketPath);
+    noBuiltins.emit("session_start");
+    expect(noBuiltins.active()).toStrictEqual(["codemode"]);
+
+    const noCodemode = createFakeHost({ active: [], all: [] });
+    registerWithSocket(noCodemode, server.socketPath);
+    noCodemode.emit("session_start");
+    expect(noCodemode.active()).toStrictEqual([]);
+
+    const onlyMode = createFakeHost({ codemodeMode: "only" });
+    registerWithSocket(onlyMode, server.socketPath);
+    onlyMode.emit("session_start");
+    expect(onlyMode.active()).toStrictEqual(["read", "bash"]);
+  });
+
+  test("executes all 24 tools over the Unix socket with valid structuredContent and safe defaults", async () => {
+    const host = createFakeHost();
+    registerWithSocket(host, server.socketPath);
+    const execCtx = { cwd: "/work/repo" };
+
+    const calls: ReadonlyArray<readonly [string, Readonly<Record<string, Schema.Json>>, string]> = [
+      ["herdr__snapshot", {}, "session.snapshot"],
+      ["herdr__workspace_create", { label: "feature" }, "workspace.create"],
+      ["herdr__workspace_close", { workspace_id: "w2" }, "workspace.close"],
+      ["herdr__tab_create", { label: "tests" }, "tab.create"],
+      ["herdr__tab_close", { tab_id: "w1:t2" }, "tab.close"],
+      ["herdr__pane_list", {}, "pane.list"],
+      ["herdr__pane_layout", {}, "pane.layout"],
+      ["herdr__pane_split", { direction: "right" }, "pane.split"],
+      ["herdr__pane_run", { pane_id: "w1:p2", command: "npm test" }, "pane.send_input"],
+      ["herdr__pane_send_text", { pane_id: "w1:p2", text: "echo hi" }, "pane.send_text"],
+      ["herdr__pane_send_keys", { pane_id: "w1:p2", keys: ["ctrl+c"] }, "pane.send_keys"],
+      ["herdr__pane_read", { pane_id: "w1:p2", lines: 50 }, "pane.read"],
+      [
+        "herdr__pane_wait_output",
+        { pane_id: "w1:p2", match: "all tests passed", timeout_ms: 5000 },
+        "pane.wait_for_output",
+      ],
+      [
+        "herdr__pane_wait_output",
+        { pane_id: "w1:p2", regex: "passed$", timeout_ms: 5000 },
+        "pane.wait_for_output",
+      ],
+      ["herdr__pane_focus", { pane_id: "w1:p2" }, "pane.focus"],
+      ["herdr__pane_rename", { pane_id: "w1:p2", label: "build" }, "pane.rename"],
+      ["herdr__pane_close", { pane_id: "w1:p2" }, "pane.close"],
+      ["herdr__agent_list", {}, "agent.list"],
+      ["herdr__agent_get", { target: "reviewer" }, "agent.get"],
+      [
+        "herdr__agent_start",
+        { name: "reviewer", kind: "codex", pane_id: "w1:p2", args: ["--full-auto"] },
+        "agent.start",
+      ],
+      [
+        "herdr__agent_prompt",
+        { target: "reviewer", text: "Review diff", wait: true, timeout_ms: 10_000 },
+        "agent.prompt",
+      ],
+      [
+        "herdr__agent_prompt",
+        { target: "reviewer", text: "Ping", until: ["idle"] },
+        "agent.prompt",
+      ],
+      ["herdr__agent_prompt", { target: "reviewer", text: "Fire and forget" }, "agent.prompt"],
+      ["herdr__agent_wait", { target: "reviewer", timeout_ms: 5000 }, "agent.wait"],
+      ["herdr__agent_wait", { target: "reviewer", until: ["blocked"] }, "agent.wait"],
+      ["herdr__agent_read", { target: "reviewer", format: "ansi" }, "agent.read"],
+      ["herdr__agent_send_keys", { target: "reviewer", keys: ["esc"] }, "agent.send_keys"],
+      ["herdr__agent_focus", { target: "reviewer" }, "agent.focus"],
+    ];
+
+    for (const [toolName, params, expectedMethod] of calls) {
+      const tool = requireTool(host.tools, toolName);
+      const result = await tool.execute("tc", params, undefined, undefined, execCtx);
+      expect(result.content[0]?.text.length).toBeGreaterThan(0);
+      expect(Value.Check(tool.outputSchema, result.structuredContent)).toBe(true);
+      expect(server.requests.at(-1)?.method).toBe(expectedMethod);
+    }
+
+    const splitRequest = server.requests.find((request) => request.method === "pane.split");
+    expect(splitRequest?.params).toStrictEqual({
+      direction: "right",
+      target_pane_id: "w1:p1",
+      workspace_id: null,
+      cwd: "/work/repo",
+      focus: false,
+      ratio: null,
+    });
+
+    const runRequest = server.requests.find((request) => request.method === "pane.send_input");
+    expect(runRequest?.params).toStrictEqual({
+      pane_id: "w1:p2",
+      text: "npm test",
+      keys: ["enter"],
+    });
+
+    const ansiReadRequest = server.requests.find((request) => request.method === "agent.read");
+    expect(ansiReadRequest?.params).toStrictEqual({
+      target: "reviewer",
+      source: "recent_unwrapped",
+      lines: null,
+      format: "ansi",
+      strip_ansi: false,
+    });
+  });
+
+  test("truncates pane text at 50 KiB while keeping structuredContent up to 512 KiB and capping larger reads", async () => {
+    const host = createFakeHost();
+    registerWithSocket(host, server.socketPath);
+    const mediumText = Array.from(
+      { length: 4000 },
+      (_, index) => `line ${index} padding-bytes`,
+    ).join("\n");
+
+    server.setHandler(
+      (request) =>
+        `${JSON.stringify({
+          id: request.id,
+          result: { type: "pane_read", read: { ...SAMPLE_READ, text: mediumText } },
+        })}\n`,
+    );
+
+    const mediumResult = await requireTool(host.tools, "herdr__pane_read").execute(
+      "tc",
+      { pane_id: "w1:p2" },
+      undefined,
+      undefined,
+      { cwd: "/repo" },
+    );
+    const mediumStructured = decodeReadEnvelope(mediumResult.structuredContent);
+
+    expect(mediumResult.content[0]?.text).toContain("Output truncated to last");
+    expect(mediumStructured.read.text).toBe(mediumText);
+    expect(mediumStructured.read.truncated).toBe(false);
+
+    const oversizedText = Array.from(
+      { length: 20_000 },
+      (_, index) => `oversized-line-${String(index).padStart(5, "0")}-payload-text`,
+    ).join("\n");
+
+    server.setHandler(
+      (request) =>
+        `${JSON.stringify({
+          id: request.id,
+          result: { type: "pane_read", read: { ...SAMPLE_READ, text: oversizedText } },
+        })}\n`,
+    );
+
+    const cappedResult = await requireTool(host.tools, "herdr__pane_read").execute(
+      "tc",
+      { pane_id: "w1:p2" },
+      undefined,
+      undefined,
+      { cwd: "/repo" },
+    );
+    const cappedStructured = decodeReadEnvelope(cappedResult.structuredContent);
+
+    expect(Buffer.byteLength(cappedStructured.read.text, "utf8")).toBeLessThanOrEqual(
+      CODEMODE_MAX_READ_BYTES,
+    );
+    expect(cappedStructured.read.truncated).toBe(true);
+  });
+
+  test("rejects invalid wait_output arguments and surfaces RPC and protocol errors cleanly", async () => {
+    const host = createFakeHost();
+    registerWithSocket(host, server.socketPath);
+    const waitTool = requireTool(host.tools, "herdr__pane_wait_output");
+
+    await expect(
+      waitTool.execute("tc", { pane_id: "w1:p2" }, undefined, undefined, { cwd: "/repo" }),
+    ).rejects.toThrow("Provide exactly one of match or regex");
+
+    await expect(
+      waitTool.execute("tc", { pane_id: "w1:p2", match: "a", regex: "b" }, undefined, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("Provide exactly one of match or regex");
+
+    server.setHandler(
+      (request) =>
+        `${JSON.stringify({
+          id: request.id,
+          error: { code: "agent_blocked", message: "Waiting on approval" },
+        })}\n`,
+    );
+
+    await expect(
+      requireTool(host.tools, "herdr__agent_prompt").execute(
+        "tc",
+        { target: "reviewer", text: "hi" },
+        undefined,
+        undefined,
+        { cwd: "/repo" },
+      ),
+    ).rejects.toThrow("Herdr agent.prompt failed [agent_blocked]: Waiting on approval");
+
+    server.setHandler(() => "not-json\n");
+    await expect(
+      requireTool(host.tools, "herdr__pane_list").execute("tc", {}, undefined, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("invalid JSON response envelope");
+
+    server.setHandler(() => `${JSON.stringify({ id: "wrong-id", result: { type: "ok" } })}\n`);
+    await expect(
+      requireTool(host.tools, "herdr__pane_list").execute("tc", {}, undefined, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("mismatched response id");
+
+    server.setHandler((_request, socket) => {
+      socket.end();
+
+      return undefined;
+    });
+    await expect(
+      requireTool(host.tools, "herdr__pane_list").execute("tc", {}, undefined, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("connection closed before a response line arrived");
+
+    server.setHandler(
+      (request) => `${JSON.stringify({ id: request.id, result: { type: "ok" } })}\n`,
+    );
+    await expect(
+      requireTool(host.tools, "herdr__pane_list").execute("tc", {}, undefined, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("unexpected result");
+  });
+
+  test("handles abort signals, session_shutdown aborts, and unreachable sockets cleanly", async () => {
+    const host = createFakeHost();
+    registerWithSocket(host, server.socketPath);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(
+      requireTool(host.tools, "herdr__pane_list").execute("tc", {}, aborted.signal, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("was cancelled");
+
+    const midFlight = new AbortController();
+    server.setHandler(() => {
+      midFlight.abort();
+
+      return undefined;
+    });
+    await expect(
+      requireTool(host.tools, "herdr__pane_list").execute("tc", {}, midFlight.signal, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("was cancelled");
+
+    server.setHandler(() => {
+      host.emit("session_shutdown");
+
+      return undefined;
+    });
+    await expect(
+      requireTool(host.tools, "herdr__pane_list").execute("tc", {}, undefined, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("was cancelled");
+
+    const missingHost = createFakeHost();
+    registerWithSocket(missingHost, `${server.socketPath}.missing`);
+    await expect(
+      requireTool(missingHost.tools, "herdr__pane_list").execute("tc", {}, undefined, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("Herdr socket error");
+  });
+});
