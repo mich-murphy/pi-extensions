@@ -22,13 +22,13 @@ It needs checkout dependencies, Node, Python 3, and tmux. It runs the pinned `bi
 
 ## Acceptance
 
-Print and JSON journeys run first, then tmux sessions with real one-minute timers. Nothing is mocked or accelerated.
+Print and JSON journeys run first, then tmux sessions with real timers. Nothing is mocked or accelerated.
 
 Require all of the following:
 
 - Exit status 0, and `result.json` status `passed` with every cleanup boolean `true`.
 - The expected request counts.
-- For a resume: the waiting widget, the resumed transcript, and a second request at or after reset, at least 59 seconds after the first. That request keeps the original task and excludes the failed attempt and marker.
+- For a resume: the waiting widget, the resumed transcript, and a second request at or after reset and within 15 seconds of it; a transient retry within 15 seconds of its delay. That request keeps the original task and excludes the failed attempt and marker.
 
 A limit event or a wait alone isn't a pass.
 
