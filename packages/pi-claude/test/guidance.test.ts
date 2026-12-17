@@ -1,6 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import {
   createAgentSession,
@@ -34,12 +35,30 @@ type SdkTurn = {
 
 const stockTools = ["read", "bash", "edit", "write"];
 
+function scratchDirectory(turn: SdkTurn | undefined): string | undefined {
+  return /<claude-scratchpad>\nPi session scratch directory: `(?<path>[^`]+)`\./u.exec(
+    turn?.wire ?? "",
+  )?.groups?.path;
+}
+
+async function expectPrivateDirectory(path: string): Promise<void> {
+  const stat = await lstat(path);
+  expect(stat.isDirectory()).toBe(true);
+  const uid = process.getuid?.();
+  if (uid !== undefined) {
+    assert.equal(stat.uid, uid);
+    assert.equal(stat.mode & 0o777, 0o700);
+  }
+}
+
 async function withSession(
   tools: Array<string>,
-  check: (session: Session, turns: Array<SdkTurn>) => Promise<void>,
+  check: (session: Session, turns: Array<SdkTurn>, resume: () => Promise<Session>) => Promise<void>,
   { codemode = false, blockBash = false } = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pi-claude-guidance-"));
+  const cwd = join(dir, ".herdr", "worktrees", "pi-extensions", "fix-claude-stable-scratchpad");
+  await mkdir(cwd, { recursive: true });
   const settingsManager = SettingsManager.inMemory({
     codemode: { mode: codemode ? "only" : "on" },
     retry: { enabled: false },
@@ -77,7 +96,7 @@ async function withSession(
     },
   });
   const resourceLoader = new DefaultResourceLoader({
-    cwd: dir,
+    cwd,
     agentDir: dir,
     settingsManager,
     noExtensions: true,
@@ -99,22 +118,40 @@ async function withSession(
       },
     ],
   });
+  const manager = SessionManager.create(cwd, dir);
   let session: Session | undefined;
 
-  try {
+  async function startSession(sessionManager: SessionManager): Promise<Session> {
     await resourceLoader.reload();
     ({ session } = await createAgentSession({
-      cwd: dir,
+      cwd,
       agentDir: dir,
       model: sonnet,
       resourceLoader,
       settingsManager,
-      sessionManager: SessionManager.inMemory(),
+      sessionManager,
       tools,
     }));
-    await check(session, turns);
+
+    return session;
+  }
+
+  try {
+    const first = await startSession(manager);
+    await check(first, turns, async () => {
+      const file = manager.getSessionFile();
+      assert(file !== undefined);
+      session?.dispose();
+
+      return startSession(SessionManager.open(file));
+    });
   } finally {
     session?.dispose();
+    for (const path of new Set(turns.map((turn) => scratchDirectory(turn)))) {
+      if (path !== undefined) {
+        await rmdir(path);
+      }
+    }
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -129,11 +166,8 @@ function expectGuidance(turn: SdkTurn | undefined, tools: ReadonlyArray<string>)
       "If the current Pi tools provide shell access, use available utilities such as file, otool, or strings",
     );
   expect.soft(turn.wire).toContain("inspect encoded files via metadata instead of stdout");
-  expect
-    .soft(turn.wire)
-    .toContain("do not move or delete scratch directories just to match a new SDK session ID");
-  expect.soft(turn.wire).toContain("/tmp/claude-* scratchpads are ephemeral");
-  expect.soft(turn.wire).toContain("check it with an available Pi tool before relying on it");
+  expect(scratchDirectory(turn), "scratch directory delivered to the SDK").toBeDefined();
+  expect.soft(turn.wire).toContain("not any scratchpad suggested by Claude Code");
   expect.soft(turn.wire).toContain("When saving durable or hard-to-recreate files");
   expect(turn.systemPrompt).not.toContain("Use the declared tool");
   expect(turn.systemPrompt).toContain("If no tool is available");
@@ -146,7 +180,34 @@ function expectGuidance(turn: SdkTurn | undefined, tools: ReadonlyArray<string>)
     );
 }
 
-describe("restricted-loadout SDK guidance", () => {
+describe("Pi instructions in SDK requests", () => {
+  test("a short private scratch directory survives turns, Pi reload and session resume", async () => {
+    await withSession([], async (session, turns, resume) => {
+      await session.prompt("First turn.");
+      const path = scratchDirectory(turns[0]);
+      assert(path !== undefined, "first SDK query did not receive a Pi session scratch directory");
+      const canonicalPath = await realpath(path);
+      expect(Buffer.byteLength(join(canonicalPath, "tmux.sock"))).toBeLessThanOrEqual(94);
+
+      await expectPrivateDirectory(path);
+
+      const marker = join(path, "retained.txt");
+      await writeFile(marker, "first turn");
+      try {
+        await session.prompt("Second turn.");
+        await session.reload();
+        await session.prompt("After reload.");
+        const resumed = await resume();
+        expect(resumed.sessionId).toBe(session.sessionId);
+        await resumed.prompt("After resume.");
+        expect(turns.map((turn) => scratchDirectory(turn))).toStrictEqual([path, path, path, path]);
+        await expect(readFile(marker, "utf8")).resolves.toBe("first turn");
+      } finally {
+        await rm(marker, { force: true });
+      }
+    });
+  });
+
   test("SDK guidance stays applicable as Bash and then all tools are removed", async () => {
     await withSession(
       stockTools,
