@@ -30,7 +30,7 @@ After a failed run, the extension hides the failed attempt from model context an
 The extension won't schedule another retry for a failure it already removed from model context, for example when you cancel its built-in retry. A usage limit while summarising the conversation after the turn can still be reported in print or JSON mode, but it won't trigger a retry of the original request.
 
 - **Usage limit**: waits when the provider publishes a reset time on the `usage-limit` event channel, at most 5 hours away. Only `pi-claude` publishes one.
-- **Transient failure**: applies after Pi's own retries fail. Aborts, authentication errors, invalid requests, and context overflow aren't retried. If a check finds a transient wait strictly past the `windowMinutes` deadline, the extension warns and gives up instead of retrying.
+- **Transient failure**: applies after Pi's own retries fail. Aborts, authentication errors, invalid requests, and context overflow aren't retried. A usage-limit wait restarts the window and attempt count. If a check finds a transient wait strictly past the `windowMinutes` deadline, the extension warns and gives up instead of retrying.
 
 A new prompt, `/tree`, `/retry off`, or shutdown cancels the wait. If you stop the run during settlement, the extension cancels the pending retry, but the failed attempt stays hidden from model context. In print mode, the extension writes `Usage limit resets at <ISO time>` to stderr and exits. In JSON mode, it records a `retry` entry with `resetsAt` and exits.
 

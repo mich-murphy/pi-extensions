@@ -425,6 +425,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
+    streak = undefined;
     startWait({ resetsAt, reason: "usage-limit" }, ctx);
 
     return omit(targetId);

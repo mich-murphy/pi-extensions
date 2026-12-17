@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import { registerRetry } from "../retry";
 import type { RetrySettingsInput } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
@@ -86,6 +87,50 @@ describe("retrying a transient failure", () => {
       level: "warning",
     });
     expect(pi.timerCount()).toBe(0);
+  });
+});
+
+function failOnUsageLimit(pi: ReturnType<typeof harness>, resetsAt: number) {
+  pi.startRun();
+  pi.publish(USAGE_LIMIT_CHANNEL, { provider: "claude", resetsAt });
+
+  return pi.settle("error", [userEntry("u1"), assistantEntry("a1", "error")]);
+}
+
+describe("a transient failure after a usage-limit wait", () => {
+  test("starts a fresh window and attempt count once the wait resumes", () => {
+    const pi = harness();
+    expect(fail(pi)).toBeDefined();
+    pi.advanceTo(MINUTE);
+    expect(pi.sent).toHaveLength(1);
+    expect(failOnUsageLimit(pi, 241 * MINUTE)).toBeDefined();
+    pi.advanceTo(241 * MINUTE);
+    expect(pi.sent).toHaveLength(2);
+
+    expect(fail(pi)).toStrictEqual({
+      entries: [{ type: "context_edit", targetId: "a1", replacement: null }],
+    });
+    expect(pi.notifications.at(-1)).toStrictEqual({
+      message: "Provider error. Pi will retry at t+242m (attempt 1); `/retry off` cancels.",
+      level: "warning",
+    });
+    expect(pi.timerCount()).toBe(1);
+  });
+
+  test("starts a fresh window when another run replaces the pending wait", () => {
+    const pi = harness();
+    expect(fail(pi)).toBeDefined();
+    pi.advanceTo(MINUTE);
+    expect(failOnUsageLimit(pi, 241 * MINUTE)).toBeDefined();
+    pi.advanceTo(125 * MINUTE);
+    pi.input("extension");
+
+    expect(fail(pi)).toBeDefined();
+    expect(pi.notifications.at(-1)).toStrictEqual({
+      message: "Provider error. Pi will retry at t+126m (attempt 1); `/retry off` cancels.",
+      level: "warning",
+    });
+    expect(pi.timerCount()).toBe(1);
   });
 });
 
