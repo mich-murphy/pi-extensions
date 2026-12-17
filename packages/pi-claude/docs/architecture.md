@@ -71,4 +71,4 @@ A second `message_start` after the first request completed fails with `internal-
 
 The provider never replays this category, because it can't prove that replay is safe. The user reviews completed work and sends `continue`. Pi then replays its own transcript in a new query.
 
-The bridge prompt directs the model to a short, private scratch directory keyed by the Pi session ID, rather than any per-query SDK scratchpad.
+The bridge prompt directs the model to a short, private scratch directory keyed by the Pi transcript, rather than any per-query SDK scratchpad.

@@ -31,6 +31,7 @@ import {
 } from "./output-safety";
 import { isClaudeProvider } from "./provider-id";
 import { prepareScratchDirectory } from "./scratch-directory";
+import type { ScratchSession } from "./scratch-directory";
 import { ClaudeUsageQueries, formatClaudeUsageStatus, inspectClaudeUsage } from "./sdk-usage";
 import {
   ClaudeSdkVersionSources,
@@ -67,10 +68,8 @@ export type ClaudeHandlers = {
   [K in keyof ClaudeEvents]: (
     event: ClaudeEvents[K],
     ctx: ClaudeContext & {
-      readonly sessionManager?: Pick<
-        ExtensionContext["sessionManager"],
-        "getBranch" | "getSessionId"
-      >;
+      readonly sessionManager?: ScratchSession &
+        Pick<ExtensionContext["sessionManager"], "getBranch">;
       readonly model?: Pick<NonNullable<ExtensionContext["model"]>, "provider"> | undefined;
     },
   ) => {
@@ -208,9 +207,17 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
       return undefined;
     }
 
-    const path = prepareScratchDirectory(ctx.sessionManager.getSessionId());
+    const path = prepareScratchDirectory(ctx.sessionManager, (message) => {
+      if (ctx.hasUI) {
+        ctx.ui.notify(message, "warning");
+      } else {
+        process.stderr.write(`${message}\n`);
+      }
+    });
     event.systemPromptOptions.sections["claude-scratchpad"] =
-      `Pi session scratch directory: \`${path}\`. Use it for temporary files and sockets, not any scratchpad suggested by Claude Code. It stays the same across turns but its contents are temporary; check that a file still exists before relying on it. When saving durable or hard-to-recreate files, use a project-local git-ignored directory or user-chosen path instead.`;
+      path === undefined
+        ? "Pi session scratch directory unavailable. Do not rely on a Claude Code scratchpad for sockets or files needed across turns."
+        : `Pi session scratch directory: \`${path}\`. Use it for temporary files and sockets, not any scratchpad suggested by Claude Code. It stays the same across turns but its contents are temporary; check that a file still exists before relying on it. When saving durable or hard-to-recreate files, use a project-local git-ignored directory or user-chosen path instead.`;
 
     return undefined;
   });
