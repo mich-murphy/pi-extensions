@@ -45,6 +45,7 @@ import {
   listenAddress,
   resolveHost,
   TAILSCALE_PATHS,
+  tailnetNameMismatch,
   tailscaleSelf,
   whoisName,
 } from "./tailscale.js";
@@ -231,15 +232,6 @@ const CHANGE_LINES = [
 const CHANGE_TECHNICAL =
   "Owned config/metadata replaced only by CAS under the setup lock; .previous-* snapshots kept. No blanket /reload, process/PID killing or uncertain-send replay.";
 
-function tailnetName(self: TailscaleSelf, machine: string): void {
-  if (self.name !== machine) {
-    throw new RefusalError(
-      `this computer's tailnet name is ${visibleText(self.name)} but its machine name is ${visibleText(machine)}`,
-      `Change Machine to ${visibleText(self.name)} in Setup, or rename this computer in Tailscale, then link again`,
-    );
-  }
-}
-
 async function otherAddress(command: string, self: TailscaleSelf, host: string): Promise<string> {
   const address = await resolveHost(command, host);
 
@@ -295,7 +287,9 @@ async function linkWork(manage: Manage, intent: RemoteIntent, step: Step): Promi
   const configured = manage.tailscale ?? savedTailscale(manage.saved);
   const command = await findTailscale(configured === undefined ? TAILSCALE_PATHS : [configured]);
   const self = await tailscaleSelf(command);
-  tailnetName(self, manage.config.machineId);
+  if (self.name !== manage.config.machineId) {
+    throw tailnetNameMismatch(self.name, manage.config.machineId);
+  }
   const { endpoint, other } = await linkEndpoint(command, self, intent);
   const plan = linkedPlan(await freshPlan(manage), endpoint, configured);
 

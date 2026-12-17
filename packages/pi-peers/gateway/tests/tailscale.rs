@@ -258,6 +258,26 @@ fn diagnose_reports_the_tailscale_self_peer_and_caps_without_linking() {
 }
 
 #[test]
+fn diagnose_reports_both_names_when_own_name_has_changed() {
+    let laptop = Gateway::new("laptop", "127.0.0.1");
+    laptop.file(
+        "status.json",
+        &json!({"BackendState":"Running","MagicDNSSuffix":"example.ts.net","Self":{"ID":"n-laptop","DNSName":"mut1ny.example.ts.net.","TailscaleIPs":["127.0.0.1"]}}).to_string(),
+    );
+    for (mode, address) in [("connect", "127.0.0.2:7443"), ("listen", "127.0.0.1:7443")] {
+        laptop.config(Some(laptop.remote(mode, address)));
+        let output = laptop.run(&["--diagnose"]);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("diagnose JSON");
+        assert_eq!(
+            report,
+            json!({"version":1,"machineId":"laptop","remote":{"state":"degraded","reason":"own-name","self":{"name":"mut1ny"}}}),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
 fn an_untrusted_or_missing_cli_degrades_the_remote_but_local_sessions_still_work() {
     for case in ["missing", "writable"] {
         let mut alpha = Gateway::new("alpha", "127.0.0.1");

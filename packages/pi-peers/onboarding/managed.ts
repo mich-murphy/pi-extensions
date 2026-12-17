@@ -35,6 +35,7 @@ export type ManagedSetup = {
 export type RemoteGrant = { readonly scope: string; readonly actions: ReadonlyArray<string> };
 
 export type ManagedSnapshot = {
+  readonly machineId?: string;
   readonly state: string;
   readonly reason?: string;
   readonly endpoint?: { readonly mode: string; readonly address: string };
@@ -56,6 +57,7 @@ const tag = Schema.String.check(Schema.isPattern(/^tag:[A-Za-z0-9-]{1,64}$/u));
 const isNativeSnapshot = Schema.is(
   Schema.Struct({
     version: Schema.Literal(1),
+    machineId: Schema.optionalKey(name),
     remote: Schema.Struct({
       state: word,
       reason: Schema.optionalKey(word),
@@ -96,6 +98,10 @@ export async function managedSnapshot(setup: ManagedSetup): Promise<ManagedSnaps
     state,
     text: `Remote config snapshot: ${state}${extra.length === 0 ? "" : ` (${extra.join(", ")})`}. Checked from the saved configuration, not the live link.`,
   };
+
+  if (value.machineId !== undefined) {
+    snapshot.machineId = value.machineId;
+  }
 
   if (reason !== undefined) {
     snapshot.reason = reason;

@@ -17,7 +17,7 @@ import { regularBytes } from "./files.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
 import { decodeGateway, isRetiredRemote, parseJson } from "./schema.js";
-import { degradedText } from "./tailscale.js";
+import { degradedText, tailnetNameMismatch } from "./tailscale.js";
 
 type Inspection =
   | {
@@ -503,6 +503,16 @@ function configuredText(snapshot: ManagedSnapshot, options: DoctorOptions): stri
   ].join(". ");
 }
 
+function snapshotNameMismatch({ self, machineId }: ManagedSnapshot): string | undefined {
+  if (self === undefined || machineId === undefined || self === machineId) {
+    return undefined;
+  }
+
+  const { reason, fix } = tailnetNameMismatch(self, machineId);
+
+  return `${reason}. ${fix}`;
+}
+
 function snapshotCheck(snapshot: ManagedSnapshot, options: DoctorOptions): Check {
   const SETUP = setupStep(options);
   const detail = snapshot.text;
@@ -511,7 +521,9 @@ function snapshotCheck(snapshot: ManagedSnapshot, options: DoctorOptions): Check
     return { row: line("Remote link", "None (this machine only)"), detail };
   }
 
-  if (snapshot.state === "configured") {
+  const mismatch = snapshotNameMismatch(snapshot);
+
+  if (snapshot.state === "configured" && mismatch === undefined) {
     const live = liveLinkText(options);
     const up =
       live === undefined || options.liveLinks?.every((link) => link.state === "up") === true;
@@ -539,7 +551,7 @@ function snapshotCheck(snapshot: ManagedSnapshot, options: DoctorOptions): Check
   }
 
   const reason = snapshot.reason ?? snapshot.state;
-  const known = degradedText(reason);
+  const known = mismatch ?? degradedText(reason);
 
   return {
     row: line(

@@ -153,6 +153,113 @@ fn link_states(stream: &mut UnixStream, window: Duration) -> Vec<String> {
 }
 
 #[test]
+fn mismatched_connector_reports_own_name_without_dialing() {
+    let listener = std::net::TcpListener::bind((BETA, 0)).expect("fixture listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let address = listener.local_addr().expect("bound");
+    let mut laptop = Gateway::new("mut1ny", ALPHA);
+    laptop.name = "laptop";
+    laptop.knows("beta", BETA, &json!([]));
+    laptop.start(&[], Some(laptop.remote("connect", &address.to_string())));
+    assert!(
+        laptop.logged(r#""reason":"own-name""#),
+        "{}",
+        laptop.stderr()
+    );
+    assert_eq!(
+        listener.accept().expect_err("must not dial").kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(!laptop.stderr().contains(r#""event":"link_up""#));
+}
+
+#[test]
+fn mismatched_listener_reports_own_name_without_sending_a_frame() {
+    let mut desk = Gateway::new("renamed", BETA);
+    desk.name = "desk";
+    desk.knows(
+        "alpha",
+        ALPHA,
+        &json!([{"scopes":["team"],"allow":["discover"]}]),
+    );
+    desk.start(&[], Some(desk.remote("listen", &format!("{BETA}:0"))));
+    let mut stream = TcpStream::connect(desk.address()).expect("dial fixture");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout");
+    assert_eq!(
+        stream.read(&mut [0; 1]).expect("clean EOF"),
+        0,
+        "no gateway bytes: {}",
+        desk.stderr()
+    );
+    assert!(desk.logged(r#""reason":"own-name""#), "{}", desk.stderr());
+    assert!(!desk.stderr().contains(r#""event":"link_up""#));
+}
+
+#[test]
+fn foreign_machine_failures_audit_only_pinned_and_claimed_identity() {
+    let beta = beta(
+        Some(&json!([{"scopes":["team"],"allow":["discover","push"]}])),
+        &[],
+    );
+    for mode in ["snapshot", "snapshot-again", "upsert", "remove", "send"] {
+        let mut foreign = imported(1);
+        foreign["peer"]["machineId"] = json!(if mode == "snapshot-again" {
+            "another"
+        } else {
+            "laptop"
+        });
+        foreign["label"] = json!("unlogged session label");
+        let snapshot = matches!(mode, "snapshot" | "snapshot-again");
+        let peers = if snapshot {
+            std::slice::from_ref(&foreign)
+        } else {
+            &[]
+        };
+        let (mut stream, watch) = link(&beta, peers);
+        match mode {
+            "upsert" => write(
+                &mut stream,
+                &json!({"v":2,"op":"roster.event","rid":watch,"event":{"tag":"upsert","peer":foreign}}),
+            ),
+            "remove" => write(
+                &mut stream,
+                &json!({"v":2,"op":"roster.event","rid":watch,"event":{"tag":"remove","peer":foreign["peer"]}}),
+            ),
+            "send" => write(
+                &mut stream,
+                &json!({"v":2,"op":"send","rid":rid(5),"from":foreign["peer"],"to":imported(2)["peer"],"scopeId":"team","budgetMs":15000,"message":request(5)}),
+            ),
+            _ => {}
+        }
+        assert!(
+            closed(&mut stream, Duration::from_secs(3)),
+            "{mode} must close the link"
+        );
+    }
+    let log = beta.stderr();
+    let failures: Vec<_> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == "link_failed")
+        .map(|mut line| {
+            assert!(
+                line.as_object_mut()
+                    .expect("audit object")
+                    .remove("ts")
+                    .is_some()
+            );
+            line
+        })
+        .collect();
+    assert_eq!(failures, ["foreign-roster", "foreign-source"].map(|reason|
+        json!({"event":"link_failed","reason":reason,"stableId":"n-alpha","name":"alpha","claimedMachineId":"laptop"})), "{log}");
+    assert!(!log.contains("unlogged session label"));
+    assert!(!log.contains("isolated collaboration"));
+}
+
+#[test]
 fn two_gateways_link_route_exact_receipts_and_report_link_down_after_loss() {
     let both = json!([{"scopes":["team"],"allow":["discover","push"]}]);
     let mut beta = beta(Some(&both), &[]);

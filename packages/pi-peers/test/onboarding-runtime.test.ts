@@ -12,7 +12,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
@@ -39,9 +39,13 @@ import { parseJson } from "../onboarding/schema.js";
 import { saveOwnedPlan } from "../onboarding/update.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
 import { toolRecorder } from "./adapter-tool-fixture.js";
-import { nativeIncarnation, nativeParticipants, setupCommand } from "./onboarding-fixtures.js";
+import {
+  builtGateway,
+  nativeIncarnation,
+  nativeParticipants,
+  setupCommand,
+} from "./onboarding-fixtures.js";
 
-const builtExecutable = resolve("packages/pi-peers/gateway/target/debug/pi-gateway");
 let executable: string;
 let root: string;
 let agent: string;
@@ -127,7 +131,7 @@ describe("actual setup plan/apply lifecycle", () => {
     root = await mkdtempSocket("pc-");
     agent = join(root, "agent");
     executable = join(root, "pi-gateway");
-    await copyFile(builtExecutable, executable);
+    await copyFile(builtGateway, executable);
     await chmod(executable, 0o500);
     vi.stubEnv("HOME", root);
   });
