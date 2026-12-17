@@ -101,6 +101,31 @@ describe("/feedback <reason>", () => {
     );
   });
 
+  test("links a failure whose signal is still being written when the command runs", async () => {
+    pi.runStart();
+    const ended = pi.end("read", true, MISSING, "read-1");
+    await pi.command("the read just failed");
+    await ended;
+
+    const saved = await events();
+    expect(saved.filter((event) => event.type === "user")).toMatchObject([
+      { toolCallIds: ["read-1"] },
+    ]);
+  });
+
+  test("links the run's failures even when the next run starts while the report waits its turn", async () => {
+    pi.runStart();
+    await pi.end("read", true, MISSING, "read-1");
+    const user = pi.command("that run went wrong");
+    pi.runStart();
+    await user;
+
+    const saved = await events();
+    expect(saved.filter((event) => event.type === "user")).toMatchObject([
+      { toolCallIds: ["read-1"] },
+    ]);
+  });
+
   test("records while recording is off without changing the setting, and on/off still set it", async () => {
     await pi.command("off");
     await pi.command("still broken");

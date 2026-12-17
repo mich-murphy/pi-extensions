@@ -53,6 +53,37 @@ const decodeEnums = Schema.decodeUnknownSync(
   Schema.Struct({ properties: Schema.Struct({ belongsTo: Enum, layer: Enum }) }),
 );
 
+describe("/feedback triage in the extension", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "pi-feedback-index-triage-"));
+    vi.stubEnv("PI_CODING_AGENT_DIR", root);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("stops the triage child when the session shuts down", async () => {
+    const pi = fakePi(PACKAGES_DIR);
+    const release = pi.holdExec();
+    piFeedback(pi.pi);
+    const triage = pi.command("triage");
+    await vi.waitFor(() => {
+      expect(pi.execs).toHaveLength(1);
+    });
+
+    await pi.shutdown();
+    const aborted = pi.execs[0]?.signal?.aborted;
+    release();
+    await triage;
+
+    expect(aborted).toBe(true);
+  });
+});
+
 describe("triage-only mode", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

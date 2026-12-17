@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { readLedger } from "./ledger.ts";
 import type { LedgerEvent, Triage } from "./ledger.ts";
 import { isTriageBusy } from "./triage-lock.ts";
-import { runTriage } from "./triage-run.ts";
+import { isTriageStopped, runTriage } from "./triage-run.ts";
 import { syncTriage } from "./triage-sync.ts";
 
 export const TRIAGE_USAGE = `  pi-feedback triage [--group <group>] [--dry-run] [--model <provider/id>]
@@ -112,6 +112,12 @@ async function locked(io: TriageIo, body: () => Promise<number>): Promise<number
       io.err(`${error.message}\n`);
 
       return 1;
+    }
+
+    if (isTriageStopped(error)) {
+      io.err(`${error.message}\n`);
+
+      return 143;
     }
 
     throw error;

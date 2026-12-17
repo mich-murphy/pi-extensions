@@ -30,6 +30,7 @@ export default function feedback(
 
   const agentDir = getAgentDir();
   const ledger = ledgerPath(agentDir);
+  const triages = new Map<AbortController, Promise<unknown>>();
   registerFeedback(pi, {
     ledger,
     compact: async () => {
@@ -41,7 +42,8 @@ export default function feedback(
     ownPackages: [...ownPackages()],
     piVersion: VERSION,
     triage: async (model) => {
-      const ran = await pi.exec(
+      const stop = new AbortController();
+      const running = pi.exec(
         process.execPath,
         [
           "--experimental-strip-types",
@@ -49,10 +51,25 @@ export default function feedback(
           "triage",
           ...(model === undefined ? [] : ["--model", model]),
         ],
-        { timeout: TRIAGE_TIMEOUT },
+        { timeout: TRIAGE_TIMEOUT, signal: stop.signal },
       );
+      triages.set(stop, running);
 
-      return { code: ran.code, text: lastLines(`${ran.stdout}${ran.stderr}`) };
+      try {
+        const ran = await running;
+
+        return { code: ran.code, text: lastLines(`${ran.stdout}${ran.stderr}`) };
+      } finally {
+        triages.delete(stop);
+      }
     },
+  });
+
+  pi.on("session_shutdown", async () => {
+    for (const stop of triages.keys()) {
+      stop.abort();
+    }
+
+    await Promise.allSettled(triages.values());
   });
 }

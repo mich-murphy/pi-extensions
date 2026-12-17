@@ -9,6 +9,7 @@ import { ledgerPath, readLedger } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
+import { faultNextWrites, summedCalls } from "./property-fixture.ts";
 
 const PACKAGES = "/repo/packages";
 const MISSING = "ENOENT: no such file or directory, open 'missing.txt'";
@@ -149,6 +150,27 @@ describe("linked reports and call counts", () => {
 
     await expect(events()).resolves.toStrictEqual([]);
   });
+
+  test.each(["landed", "lost"] as const)(
+    "counts each call once when a calls row write reports failure (%s)",
+    async (fault) => {
+      await pi.end("read", false, "ok", "read-1");
+      await pi.end("read", true, MISSING, "read-2");
+      const restore = await faultNextWrites(fault, 1);
+      try {
+        await pi.runEnd();
+      } finally {
+        restore();
+      }
+      await pi.end("read", false, "ok", "read-3");
+      await pi.shutdown();
+
+      const saved = await events();
+      expect(summedCalls(saved)).toStrictEqual(
+        new Map([["session-a read", { calls: 3, failures: 1 }]]),
+      );
+    },
+  );
 
   test("writes each count once across agent_end and session_shutdown", async () => {
     await pi.end("read", false, "ok", "read-1");

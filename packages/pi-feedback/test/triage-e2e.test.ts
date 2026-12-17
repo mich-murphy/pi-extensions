@@ -6,7 +6,7 @@ import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { JsonValue } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { errnoCode } from "../../shared/errno.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
@@ -68,6 +68,16 @@ function killPid(pid: number): void {
   }
 }
 
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch (error) {
+    return errnoCode(error) !== "ESRCH";
+  }
+}
+
 async function present(path: string): Promise<boolean> {
   return stat(path).then(
     () => true,
@@ -119,10 +129,10 @@ describe("triage pipeline, offline", () => {
     return child;
   }
 
-  async function terminate(child: ChildProcess): Promise<void> {
+  async function terminate(child: ChildProcess, kill: NodeJS.Signals = "SIGTERM"): Promise<void> {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "exit");
-      child.kill("SIGTERM");
+      child.kill(kill);
       await exited;
     }
 
@@ -452,9 +462,9 @@ describe("triage pipeline, offline", () => {
     await expect(readdir(String(row?.trace))).resolves.not.toContain("upstream.md");
   });
   test(
-    "a run killed with SIGTERM leaves its workspace, and the next run removes it and proceeds",
+    "a run killed with SIGKILL leaves its workspace, and the next run removes it and proceeds",
     async () => {
-      await terminate(await startWaitingRun(ledger, agentDir));
+      await terminate(await startWaitingRun(ledger, agentDir), "SIGKILL");
       const left = await leftovers();
       expect(left.worktrees).toBe(2);
       expect(left.branches).toMatch(/^feedback-triage\/[0-9a-f]{12}-[0-9a-f]{8}\n$/u);
@@ -468,6 +478,25 @@ describe("triage pipeline, offline", () => {
       expect(output).toContain(`branch ${left.branches.trim()}`);
       await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
       await expect(present(join(dirname(ledger), "triage.lock"))).resolves.toBe(false);
+    },
+    LONG,
+  );
+
+  test(
+    "a run stopped with SIGTERM stops its model and removes its worktree, branch, temp dir and lock",
+    async () => {
+      const child = await startWaitingRun(ledger, agentDir);
+      const model = Number(orphans.at(-1));
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      await exited;
+
+      await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
+      await expect(present(join(dirname(ledger), "triage.lock"))).resolves.toBe(false);
+      await expect(present(join(dirname(ledger), "triage"))).resolves.toBe(true);
+      await vi.waitFor(() => {
+        expect(running(model)).toBe(false);
+      });
     },
     LONG,
   );

@@ -74,6 +74,22 @@ type CommitMessage = { readonly subject: string; readonly body: string };
 
 type Applied = { readonly outcome: Triage["outcome"]; readonly pr?: string };
 
+class TriageStopped extends Error {
+  readonly _tag = "TriageStopped" as const;
+}
+
+export function isTriageStopped(error: unknown): error is Error {
+  return (
+    typeof error === "object" && error !== null && "_tag" in error && error._tag === "TriageStopped"
+  );
+}
+
+function checkStopped(stop: AbortSignal): void {
+  if (stop.aborted) {
+    throw new TriageStopped("Triage was stopped by SIGTERM; its workspace was removed.");
+  }
+}
+
 async function readText(file: string): Promise<string> {
   try {
     return await readFile(file, "utf8");
@@ -262,6 +278,7 @@ async function runModel(
   prepared: Prepared,
   workspace: Workspace,
   prompt: string,
+  stop: AbortSignal,
 ): Promise<StreamState> {
   const controller = new AbortController();
   let state = EMPTY_STREAM;
@@ -281,7 +298,7 @@ async function runModel(
       [TRIAGE_OWNER_ENV]: prepared.candidate.group.owner,
     },
     timeout: RUN_TIMEOUT,
-    signal: controller.signal,
+    signal: AbortSignal.any([controller.signal, stop]),
     onStdout: (chunk) => {
       const lines = `${pending}${chunk}`.split("\n");
       pending = lines.pop() ?? "";
@@ -319,7 +336,11 @@ function commitMessage(
   };
 }
 
-async function runGates(workspace: Workspace, env: NodeJS.ProcessEnv): Promise<boolean> {
+async function runGates(
+  workspace: Workspace,
+  env: NodeJS.ProcessEnv,
+  stop: AbortSignal,
+): Promise<boolean> {
   await git(workspace.worktree, ["add", "-A", "--", ".", ":(exclude)node_modules"]);
   const patch = await git(workspace.worktree, ["diff", "--cached", "HEAD"]);
   await writeFile(join(workspace.trace, "patch.diff"), patch, { mode: 0o600 });
@@ -334,7 +355,9 @@ async function runGates(workspace: Workspace, env: NodeJS.ProcessEnv): Promise<b
     cwd: workspace.worktree,
     env,
     timeout: RUN_TIMEOUT,
+    signal: stop,
   });
+  checkStopped(stop);
   await writeFile(
     join(workspace.trace, "gates.log"),
     `$ npm run check\n${gate.stdout}${gate.stderr}\nexit ${gate.code}\n`,
@@ -383,6 +406,7 @@ async function applyVerdict(
   prepared: Prepared,
   workspace: Workspace,
   verdict: TriageVerdict | undefined,
+  stop: AbortSignal,
 ): Promise<Applied> {
   if (verdict === undefined) {
     return { outcome: "invalid-verdict" };
@@ -396,7 +420,7 @@ async function applyVerdict(
     return { outcome: options.dryRun ? "dry-run" : "recorded" };
   }
 
-  if (!(await runGates(workspace, options.env))) {
+  if (!(await runGates(workspace, options.env, stop))) {
     return { outcome: "gates-failed" };
   }
 
@@ -455,6 +479,7 @@ async function triageIn(
   prepared: Prepared,
   workspace: Workspace,
   template: string,
+  stop: AbortSignal,
 ): Promise<Triage> {
   const { events } = await readLedger(options.ledger);
   const bundle: EvidenceBundle = await gatherEvidence({
@@ -475,8 +500,9 @@ async function triageIn(
   );
   options.out(`Prompt: ${join(workspace.trace, "prompt.md")}\n`);
 
-  const state = await runModel(options, prepared, workspace, prompt);
-  const applied = await applyVerdict(options, prepared, workspace, state.verdict);
+  const state = await runModel(options, prepared, workspace, prompt, stop);
+  checkStopped(stop);
+  const applied = await applyVerdict(options, prepared, workspace, state.verdict, stop);
   const row = await appendEvent(options.ledger, triageDraft(prepared, workspace, state, applied));
 
   if (row.type !== "triage") {
@@ -508,7 +534,10 @@ async function prepare(options: TriageOptions): Promise<Prepared | undefined> {
   };
 }
 
-async function triageLocked(options: TriageOptions): Promise<Triage | undefined> {
+async function triageLocked(
+  options: TriageOptions,
+  stop: AbortSignal,
+): Promise<Triage | undefined> {
   await sweepKilledRuns(options.ledger, options.out);
   const prepared = await prepare(options);
 
@@ -528,8 +557,10 @@ async function triageLocked(options: TriageOptions): Promise<Triage | undefined>
   options.out(`Trace: ${workspace.trace}\n`);
 
   try {
+    checkStopped(stop);
     await openWorkspace(options, workspace);
-    const row = await triageIn(options, prepared, workspace, await readFile(TEMPLATE, "utf8"));
+    const template = await readFile(TEMPLATE, "utf8");
+    const row = await triageIn(options, prepared, workspace, template, stop);
     options.out(`Verdict: ${JSON.stringify(row.verdict ?? null)}\n`);
     options.out(`Triage ${row.group}: ${row.outcome}${row.pr === undefined ? "" : ` ${row.pr}`}\n`);
 
@@ -540,5 +571,17 @@ async function triageLocked(options: TriageOptions): Promise<Triage | undefined>
 }
 
 export async function runTriage(options: TriageOptions): Promise<Triage | undefined> {
-  return withTriageLock(options.ledger, "run", options.out, async () => triageLocked(options));
+  const stop = new AbortController();
+  const onTerm = (): void => {
+    stop.abort();
+  };
+  process.once("SIGTERM", onTerm);
+
+  try {
+    return await withTriageLock(options.ledger, "run", options.out, async () =>
+      triageLocked(options, stop.signal),
+    );
+  } finally {
+    process.off("SIGTERM", onTerm);
+  }
 }

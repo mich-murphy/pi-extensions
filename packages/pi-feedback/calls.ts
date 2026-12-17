@@ -1,5 +1,5 @@
-import { appendEvent } from "./ledger.ts";
-import type { Clock, EventDraft } from "./ledger.ts";
+import { stampEvent, writeEvent } from "./ledger.ts";
+import type { Clock, EventDraft, LedgerEvent } from "./ledger.ts";
 
 export type CallOrigin = {
   readonly session: string;
@@ -37,25 +37,36 @@ export function createCallCounter(ledger: string, piVersion: string, clock: Cloc
     pending.set(key, entry);
   };
 
-  const writeOne = async (entry: Pending): Promise<void> => {
+  let unsent: Array<LedgerEvent> = [];
+
+  const stamped = (entry: Pending): ReadonlyArray<LedgerEvent> => {
     try {
-      await appendEvent(ledger, draftOf(entry, piVersion), clock);
+      return [stampEvent(draftOf(entry, piVersion), clock)];
     } catch {
-      for (const [tool, counts] of entry.tools) {
-        add(entry.origin, tool, counts);
-      }
+      return [];
     }
   };
 
-  const write = async (batch: ReadonlyArray<Pending>): Promise<void> => {
-    const [entry, ...rest] = batch;
+  const send = async (events: ReadonlyArray<LedgerEvent>): Promise<void> => {
+    const [event, ...rest] = events;
 
-    if (entry === undefined) {
+    if (event === undefined) {
       return;
     }
 
-    await writeOne(entry);
-    await write(rest);
+    try {
+      await writeEvent(ledger, event);
+    } catch {
+      unsent.push(event);
+    }
+
+    await send(rest);
+  };
+
+  const write = async (batch: ReadonlyArray<Pending>): Promise<void> => {
+    const retries = unsent;
+    unsent = [];
+    await send([...retries, ...batch.flatMap((entry) => stamped(entry))]);
   };
 
   const count = (origin: CallOrigin, tool: string, failed: boolean): void => {

@@ -39,6 +39,8 @@ import { createAttribution, UNATTRIBUTED } from "./owner.ts";
 import type { Attribution, ToolSource } from "./owner.ts";
 import { createAreas, FIXED_AREAS, PI_AREA, sameAreas } from "./report-area.ts";
 import type { AreaCommand } from "./report-area.ts";
+import { createRunFailures } from "./run-failures.ts";
+import type { RunFailure } from "./run-failures.ts";
 import { createSearchOutcomes } from "./search-outcomes.ts";
 import { registerFeedbackToggle } from "./toggle.ts";
 import type {
@@ -239,15 +241,6 @@ async function withPathFact(
 }
 
 type SessionFacts = Pick<RecordEvent, "session" | "parentOrSelf">;
-
-type RunFailure = {
-  readonly session: string;
-  readonly toolCallId: string;
-  readonly tool: string;
-  readonly area: string | undefined;
-  readonly owner: string;
-  readonly group: string;
-};
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const SESSION_FILENAME = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_(?<id>.+)\.jsonl$/u;
@@ -524,7 +517,7 @@ export function registerFeedback(
   let reportQueue = Promise.resolve();
   let unwritten = 0;
   let unnoted = 0;
-  let runFailures: Array<RunFailure> = [];
+  const thisRun = createRunFailures();
   const counter = createCallCounter(ledger, piVersion, clock);
   const outcomes = createSearchOutcomes(pi, ledger, piVersion, clock);
   let uncompacted: string | undefined;
@@ -546,7 +539,8 @@ export function registerFeedback(
     tool: FEEDBACK_TOOL,
     report: async (reason, ctx) => {
       const facts = sessionFacts(ctx.sessionManager);
-      const next = reportQueue.then(async () => recordUser(reason, ctx, facts));
+      const failures = thisRun.snapshot();
+      const next = reportQueue.then(async () => recordUser(reason, ctx, facts, failures));
       reportQueue = next.then(
         () => undefined,
         () => undefined,
@@ -627,7 +621,7 @@ export function registerFeedback(
   pi.on("session_compact", refreshFooter);
 
   pi.on("before_agent_start", () => {
-    runFailures = [];
+    thisRun.start();
     refreshAreas();
   });
 
@@ -661,7 +655,7 @@ export function registerFeedback(
 
       const named = owners.forReport(params.area, params.actual, params.area === PI_AREA);
       const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
-      const toolCallIds = linkedCalls(runFailures, {
+      const toolCallIds = linkedCalls(thisRun.current(), {
         session: facts.session,
         area: params.area,
         component: params.component,
@@ -740,8 +734,10 @@ export function registerFeedback(
     reason: string,
     ctx: FeedbackCommandContext,
     facts: SessionFacts,
+    settle: () => Promise<ReadonlyArray<RunFailure>>,
   ): Promise<void> => {
-    const failures = runFailures.filter((failure) => failure.session === facts.session);
+    const settled = await settle();
+    const failures = settled.filter((failure) => failure.session === facts.session);
 
     try {
       const event = await appendEvent(
@@ -786,7 +782,7 @@ export function registerFeedback(
       readonly session: SessionFacts;
       readonly calls: ReadonlyArray<BatchCall>;
     },
-  ): Promise<void> => {
+  ): Promise<RunFailure | undefined> => {
     const { event, error, session, calls } = failure;
     const { toolCallId, toolName: tool } = event;
     const failing = calls.find((call) => call.id === toolCallId);
@@ -804,16 +800,19 @@ export function registerFeedback(
 
     try {
       const saved = await appendEvent(ledger, draft, clock);
-      runFailures.push({
+
+      return {
         session: session.session,
         toolCallId,
         tool,
         area: knownTool === undefined ? undefined : areas.toolArea(knownTool),
         owner: attribution.owner,
         group: groupId(attribution.owner, "fingerprint" in saved ? saved.fingerprint : ""),
-      });
+      };
     } catch {
       unwritten += 1;
+
+      return undefined;
     }
   };
 
@@ -839,7 +838,9 @@ export function registerFeedback(
     outcomes.observe(event, () => ctx.sessionManager.getBranch?.());
 
     if (failed) {
-      await recordFailure(ctx, { event, error, session, calls: ended.batch ?? batch });
+      await thisRun.track(
+        recordFailure(ctx, { event, error, session, calls: ended.batch ?? batch }),
+      );
     }
   });
 }

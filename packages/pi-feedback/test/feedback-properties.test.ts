@@ -13,7 +13,13 @@ import { registerFeedback } from "../feedback.ts";
 import { readLedger } from "../ledger.ts";
 import { fakePi } from "./fake-pi.ts";
 import { FEEDBACK_TOOL } from "./names.ts";
-import { reportParams, withBlockedAppend, withFeedback } from "./property-fixture.ts";
+import {
+  faultNextWrites,
+  reportParams,
+  summedCalls,
+  withBlockedAppend,
+  withFeedback,
+} from "./property-fixture.ts";
 
 type Fixture = Parameters<Parameters<typeof withFeedback>[0]>[0];
 const signalCases = ["success", "self", "failure", "unwritable", "empty"] as const;
@@ -459,6 +465,56 @@ async function checkLineage(tc: TestCase, hit: Hit<(typeof headers)[number]>) {
   hit(kind);
 }
 
+const countCases = ["landed fault", "lost fault", "session switch", "failure"] as const;
+const FLUSH_FAULTS = ["none", "landed", "lost"] as const;
+
+async function flushWith(pi: Fixture["pi"], fault: (typeof FLUSH_FAULTS)[number]) {
+  const restore = fault === "none" ? () => undefined : await faultNextWrites(fault, 1);
+  try {
+    await pi.runEnd();
+  } finally {
+    restore();
+  }
+}
+
+async function checkCallCounts(tc: TestCase, hit: Hit<(typeof countCases)[number]>) {
+  await withFeedback(async ({ pi, ledger }) => {
+    const expected = new Map<string, { calls: number; failures: number }>();
+    let session = pi.sessionManager.getSessionId();
+    const steps = tc.draw(integers({ minValue: 1, maxValue: 14 }), "steps");
+    for (let index = 0; index < steps; index += 1) {
+      const step = tc.draw(sampledFrom(["call", "flush", "switch"] as const), "step");
+      if (step === "call") {
+        const tool = tc.draw(sampledFrom(["read", "bash"]), "tool");
+        const failed = tc.draw(booleans(), "failed");
+        await pi.end(tool, failed, "ENOENT: no such file", `call-${String(index)}`);
+        const key = `${session} ${tool}`;
+        const known = expected.get(key) ?? { calls: 0, failures: 0 };
+        expected.set(key, { calls: known.calls + 1, failures: known.failures + Number(failed) });
+        if (failed) {
+          hit("failure");
+        }
+      } else if (step === "flush") {
+        const fault = tc.draw(sampledFrom(FLUSH_FAULTS), "flush fault");
+        await flushWith(pi, fault);
+        if (fault !== "none") {
+          hit(`${fault} fault`);
+        }
+      } else {
+        session = `session-${String(index)}`;
+        pi.useSession(session);
+        hit("session switch");
+      }
+    }
+    await pi.shutdown();
+    const { events } = await readLedger(ledger);
+    assert.deepEqual(
+      summedCalls(events),
+      new Map([...expected].toSorted(([a], [b]) => a.localeCompare(b))),
+    );
+  });
+}
+
 describe("feedback properties", () => {
   test(
     "records only eligible failed results, preserving repeated text and recovering from write faults",
@@ -469,6 +525,12 @@ describe("feedback properties", () => {
   test(
     "models session reports, normalized duplicates, overlapping calls and retries",
     async () => reachRun(propertySettings(80), reportCases, checkReports),
+    propertyTimeout(5000, 80),
+  );
+
+  test(
+    "sums of calls rows per session and tool equal the calls made, even when a write lands and then reports failure",
+    async () => reachRun(propertySettings(80), countCases, checkCallCounts),
     propertyTimeout(5000, 80),
   );
 

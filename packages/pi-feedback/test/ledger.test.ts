@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { appendFile, open, readFile } from "node:fs/promises";
+import fsPromises, { appendFile, link, open, readFile, rename, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,6 +47,50 @@ async function finishWritesOnChmod(file: string, pending: Array<string | Buffer>
   return () => {
     barrier.mockRestore();
     sampled.mockRestore();
+  };
+}
+
+type DirReader = { readdir: (path: string) => Promise<Array<string>> };
+
+function isDirReader(value: unknown): value is DirReader {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "readdir" in value &&
+    typeof value.readdir === "function"
+  );
+}
+
+function moveAndRestoreOnListings(file: string, staged: string): () => void {
+  const target: unknown = fsPromises;
+
+  if (!isDirReader(target)) {
+    throw new Error("Expected readdir on node:fs/promises.");
+  }
+
+  const { readdir } = target;
+  let listings = 0;
+  const spy = vi.spyOn(target, "readdir").mockImplementation(async (path: string) => {
+    listings += 1;
+
+    if (listings === 2) {
+      await link(staged, file);
+      await unlink(staged);
+    }
+
+    const names = await readdir(path);
+
+    if (listings === 1) {
+      await rename(file, staged);
+    }
+
+    return names;
+  });
+  syncBuiltinESMExports();
+
+  return () => {
+    spy.mockRestore();
+    syncBuiltinESMExports();
   };
 }
 
@@ -181,6 +226,17 @@ describe("ledger", () => {
       expect(fragment?.length).toBeLessThan(growthLimit);
       expect(raw).toBe(`${prefix}${fragment}\n${JSON.stringify(last)}\n`);
       await expect(readLedger(file)).resolves.toStrictEqual({ events: [first, last], skipped: 1 });
+    } finally {
+      restore();
+    }
+  });
+
+  test("reads every row when the live file moves away and the same inode is back at its path before the read ends", async () => {
+    const row = await appendEvent(file, draft, fakeClock());
+    const restore = moveAndRestoreOnListings(file, `${file}.compact-000000000000001-abcdef012345`);
+
+    try {
+      await expect(readLedger(file)).resolves.toStrictEqual({ events: [row], skipped: 0 });
     } finally {
       restore();
     }

@@ -205,14 +205,26 @@ export function fakePi(
     },
   ];
 
-  const execs: Array<{ command: string; args: ReadonlyArray<string> }> = [];
+  const execs: Array<{
+    command: string;
+    args: ReadonlyArray<string>;
+    signal: AbortSignal | undefined;
+  }> = [];
   let execResult = { stdout: "", stderr: "", code: 0, killed: false, truncated: false };
+  let execHeld: Promise<void> | undefined;
 
   const pi: FeedbackRegistration & TriageRegistration & Pick<ExtensionAPI, "exec"> = {
-    exec: async (command, args) => {
-      execs.push({ command, args });
+    exec: async (command, args, options) => {
+      const signal = options?.signal;
+      execs.push({ command, args, signal });
+      const aborted = new Promise<void>((resolve) => {
+        signal?.addEventListener("abort", () => {
+          resolve();
+        });
+      });
+      await Promise.race([execHeld ?? Promise.resolve(), aborted]);
 
-      return execResult;
+      return signal?.aborted === true ? { ...execResult, killed: true } : execResult;
     },
     registerTool: (tool: FeedbackTool | TriageTool) => {
       if (!isFeedbackTool(tool)) {
@@ -323,6 +335,14 @@ export function fakePi(
     tools,
     triageTools,
     execs,
+    holdExec: () => {
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+      execHeld = promise.then(() => undefined);
+
+      return () => {
+        resolve(undefined);
+      };
+    },
     setExecResult: (next: { stdout: string; stderr: string; code: number }) => {
       execResult = { ...next, killed: false, truncated: false };
     },

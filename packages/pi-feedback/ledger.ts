@@ -353,11 +353,7 @@ function withRecordableLinks(draft: EventDraft): EventDraft {
   return draft;
 }
 
-export async function appendEvent(
-  file: string,
-  draft: EventDraft,
-  clock: Clock = systemClock,
-): Promise<LedgerEvent> {
+export function stampEvent(draft: EventDraft, clock: Clock = systemClock): LedgerEvent {
   const stamped = { ...withRecordableLinks(draft), id: clock.id(), at: clock.now().toISOString() };
 
   const cleaned = Object.fromEntries(
@@ -370,8 +366,21 @@ export async function appendEvent(
     throw new TypeError(`Not a valid ${draft.type} event for the feedback ledger.`);
   }
 
+  return event;
+}
+
+export async function writeEvent(file: string, event: LedgerEvent): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await appendRows(file, [JSON.stringify(event)]);
+}
+
+export async function appendEvent(
+  file: string,
+  draft: EventDraft,
+  clock: Clock = systemClock,
+): Promise<LedgerEvent> {
+  const event = stampEvent(draft, clock);
+  await writeEvent(file, event);
 
   return event;
 }
@@ -585,7 +594,19 @@ async function readAll(files: ReadonlyArray<string>): Promise<Array<string>> {
   return Promise.all(files.map(async (path) => readIfPresent(path)));
 }
 
-async function liveIdentity(file: string): Promise<string> {
+async function openLive(file: string): Promise<FileHandle | undefined> {
+  try {
+    return await open(file, "r");
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") {
+      return undefined;
+    }
+
+    throw error;
+  }
+}
+
+async function pathIdentity(file: string): Promise<string> {
   try {
     const live = await stat(file);
 
@@ -599,19 +620,42 @@ async function liveIdentity(file: string): Promise<string> {
   }
 }
 
-export async function readLedger(file: string, attempt = 1): Promise<LedgerRead> {
-  const identity = await liveIdentity(file);
+async function stillLive(file: string, handle: FileHandle | undefined): Promise<boolean> {
+  const held = handle === undefined ? undefined : await handle.stat();
+  const expected = held === undefined ? "" : `${held.dev}:${held.ino}`;
+
+  return (await pathIdentity(file)) === expected;
+}
+
+async function readHeld(file: string, handle: FileHandle | undefined, attempt: number) {
   const before = await stagedFiles(file);
   const staged = await readAll(before);
-  const live = await readIfPresent(file);
+  const live = handle === undefined ? "" : await handle.readFile("utf8");
   const after = await stagedFiles(file);
   const late = await readAll(after.filter((path) => !before.includes(path)));
+  const settled = attempt >= READ_ATTEMPTS || (await stillLive(file, handle));
 
-  if (attempt < READ_ATTEMPTS && (await liveIdentity(file)) !== identity) {
+  return { texts: [...staged, live, ...late], settled };
+}
+
+async function readOnce(file: string, attempt: number) {
+  const handle = await openLive(file);
+
+  try {
+    return await readHeld(file, handle, attempt);
+  } finally {
+    await handle?.close();
+  }
+}
+
+export async function readLedger(file: string, attempt = 1): Promise<LedgerRead> {
+  const read = await readOnce(file, attempt);
+
+  if (!read.settled) {
     return readLedger(file, attempt + 1);
   }
 
-  const { events, skipped } = parseLedger([...staged, live, ...late].join("\n"));
+  const { events, skipped } = parseLedger(read.texts.join("\n"));
   const seen = new Set<string>();
 
   return {

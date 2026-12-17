@@ -1,13 +1,34 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ledgerPath } from "../ledger.ts";
 import { withTriageLock } from "../triage-lock.ts";
 
+const STARTED = "2026-11-25T00:00:00.000Z";
+
 function holder(pid: number | undefined, host = hostname()): string {
-  return `${JSON.stringify({ pid, host, startedAt: "2026-11-25T00:00:00.000Z", command: "run" })}\n`;
+  return `${JSON.stringify({ pid, host, startedAt: STARTED, command: "run" })}\n`;
+}
+
+async function aged(path: string, minutes: number): Promise<void> {
+  const at = new Date(Date.now() - minutes * 60_000);
+  await utimes(path, at, at);
+}
+
+async function takeOver(ledger: string): Promise<string> {
+  let said = "";
+  const ran = await withTriageLock(
+    ledger,
+    "run",
+    (text) => {
+      said += text;
+    },
+    async () => "ran",
+  );
+
+  return `${ran}: ${said}`;
 }
 
 async function refusal(promise: Promise<unknown>): Promise<string> {
@@ -92,6 +113,88 @@ describe("triage lock", () => {
       ),
     ).resolves.toMatch(/^TriageBusy: The triage lock .* can't be read\./u);
     await expect(readFile(lock, "utf8")).resolves.toBe("{");
+  });
+
+  test("a lock whose pid now names another live process is taken over once it stops being refreshed", async () => {
+    await writeFile(lock, holder(process.pid));
+    await aged(lock, 10);
+
+    await expect(takeOver(ledger)).resolves.toBe(
+      `ran: Took over the triage lock from pi-feedback triage, pid ${String(process.pid)}, started ${STARTED}, whose lock wasn't refreshed for 2 minutes.\n`,
+    );
+    await expect(readdir(dirname(ledger))).resolves.toStrictEqual([]);
+  });
+
+  test("a lock from another host is taken over once it stops being refreshed", async () => {
+    await writeFile(lock, holder(1, "elsewhere.invalid"));
+    await aged(lock, 10);
+
+    await expect(takeOver(ledger)).resolves.toMatch(
+      /^ran: Took over the triage lock from pi-feedback triage, pid 1, started .*, whose lock wasn't refreshed for 2 minutes\.\n$/u,
+    );
+    await expect(readdir(dirname(ledger))).resolves.toStrictEqual([]);
+  });
+
+  test("an unreadable lock is taken over once it stops changing", async () => {
+    await writeFile(lock, "{");
+    await aged(lock, 10);
+
+    await expect(takeOver(ledger)).resolves.toMatch(
+      /^ran: Took over an unreadable triage lock unchanged for 2 minutes\.\n$/u,
+    );
+    await expect(readdir(dirname(ledger))).resolves.toStrictEqual([]);
+  });
+
+  test("a claim left by a taker that crashed is cleared and the dead holder's lock taken over", async () => {
+    const dead = spawnSync("true").pid;
+    await writeFile(lock, holder(dead));
+    const claim = `${lock}.${String(dead)}-${String(Date.parse(STARTED))}.takeover`;
+    await writeFile(claim, "1\n");
+    await aged(claim, 5);
+
+    await expect(takeOver(ledger)).resolves.toMatch(/, which has ended\.\n$/u);
+    await expect(readdir(dirname(ledger))).resolves.toStrictEqual([]);
+  });
+
+  test("a live holder that keeps refreshing its lock is never taken over", async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      const held = Promise.withResolvers<undefined>();
+      const entered = Promise.withResolvers<undefined>();
+      const first = withTriageLock(
+        ledger,
+        "run",
+        () => undefined,
+        async () => {
+          entered.resolve(undefined);
+          await held.promise;
+
+          return "first";
+        },
+      );
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await vi.waitFor(async () => {
+        const { mtimeMs } = await stat(lock);
+        expect(Date.now() - mtimeMs).toBeLessThan(60_000);
+      });
+
+      await expect(
+        refusal(
+          withTriageLock(
+            ledger,
+            "sync",
+            () => undefined,
+            async () => "second",
+          ),
+        ),
+      ).resolves.toMatch(/^TriageBusy: Another triage command is running/u);
+      held.resolve(undefined);
+      await expect(first).resolves.toBe("first");
+      await expect(readdir(dirname(ledger))).resolves.toStrictEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("the lock is released when the body throws", async () => {

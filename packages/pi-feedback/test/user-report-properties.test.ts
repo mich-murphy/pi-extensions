@@ -52,6 +52,7 @@ const RUN_STEPS = [
   "run start",
   "run end",
   "report",
+  "report then run start",
   "switch session",
 ] as const;
 const linkCases = [
@@ -60,6 +61,7 @@ const linkCases = [
   "dropped at the next run",
   "linked",
   "report after a session switch",
+  "next run while the report waits",
 ] as const;
 
 type Failure = {
@@ -84,40 +86,19 @@ async function drain(state: RunState): Promise<void> {
   await Promise.all(state.inFlight.splice(0));
 }
 
-async function reportLinks(
-  pi: ReturnType<typeof fakePi>,
-  ledger: string,
+function startRun(pi: ReturnType<typeof fakePi>, state: RunState): void {
+  pi.runStart();
+  state.run += 1;
+  state.ended = false;
+}
+
+function hitLinks(
   state: RunState,
+  linked: ReadonlyArray<string>,
+  pendingAtReport: boolean,
   hit: Hit<(typeof linkCases)[number]>,
-): Promise<void> {
-  const current = state.failures.filter(
-    (failure) => failure.run === state.run && failure.session === state.session,
-  );
-  const settled = current.filter((failure) => failure.settled).map((failure) => failure.id);
-  const pendingAtReport = current.some((failure) => !failure.settled);
-  await pi.command(`report ${String(state.reports)}`);
-  state.reports += 1;
-  const { events } = await readLedger(ledger);
-  const users = events.filter((event) => event.type === "user");
-  assert.equal(users.length, state.reports);
-  const linked = users.at(-1)?.toolCallIds ?? [];
-  const allowed = new Set(current.map((failure) => failure.id));
+): void {
   const elsewhere = state.failures.filter((failure) => failure.session !== state.session);
-
-  assert.deepEqual(
-    elsewhere.filter((failure) => linked.includes(failure.id)).map((failure) => failure.id),
-    [],
-  );
-
-  assert.ok(
-    settled.every((id) => linked.includes(id)),
-    JSON.stringify({ settled, linked }),
-  );
-  assert.ok(
-    linked.every((id) => allowed.has(id)),
-    JSON.stringify({ current, linked }),
-  );
-  assert.equal(new Set(linked).size, linked.length);
 
   if (pendingAtReport) {
     hit("in flight at the report");
@@ -140,6 +121,52 @@ async function reportLinks(
   }
 }
 
+async function reportLinks(
+  pi: ReturnType<typeof fakePi>,
+  ledger: string,
+  state: RunState,
+  hit: Hit<(typeof linkCases)[number]>,
+  nextRun = false,
+): Promise<void> {
+  const current = state.failures.filter(
+    (failure) => failure.run === state.run && failure.session === state.session,
+  );
+  const required = current.map((failure) => failure.id);
+  const pendingAtReport = current.some((failure) => !failure.settled);
+  const reporting = pi.command(`report ${String(state.reports)}`);
+
+  if (nextRun) {
+    startRun(pi, state);
+    hit("next run while the report waits");
+  }
+
+  await reporting;
+  state.reports += 1;
+  const { events } = await readLedger(ledger);
+  const users = events.filter((event) => event.type === "user");
+  assert.equal(users.length, state.reports);
+  const linked = users.at(-1)?.toolCallIds ?? [];
+  const allowed = new Set(current.map((failure) => failure.id));
+  const elsewhere = state.failures.filter((failure) => failure.session !== state.session);
+
+  assert.deepEqual(
+    elsewhere.filter((failure) => linked.includes(failure.id)).map((failure) => failure.id),
+    [],
+  );
+
+  assert.ok(
+    required.every((id) => linked.includes(id)),
+    JSON.stringify({ required, linked }),
+  );
+  assert.ok(
+    linked.every((id) => allowed.has(id)),
+    JSON.stringify({ current, linked }),
+  );
+  assert.equal(new Set(linked).size, linked.length);
+
+  hitLinks(state, linked, pendingAtReport, hit);
+}
+
 async function switchSession(pi: ReturnType<typeof fakePi>, state: RunState): Promise<void> {
   await drain(state);
   state.sessions += 1;
@@ -157,17 +184,15 @@ async function runStep(
 ): Promise<void> {
   const step = tc.draw(sampledFrom([...RUN_STEPS]), "step");
 
-  if (step === "report") {
-    await reportLinks(pi, ledger, state, hit);
+  if (step === "report" || step === "report then run start") {
+    await reportLinks(pi, ledger, state, hit, step === "report then run start");
   } else if (step === "switch session") {
     await switchSession(pi, state);
   } else if (step === "run start" || step === "run end") {
     await drain(state);
 
     if (step === "run start") {
-      pi.runStart();
-      state.run += 1;
-      state.ended = false;
+      startRun(pi, state);
     } else {
       await pi.runEnd();
       state.ended = true;
@@ -238,7 +263,7 @@ describe("/feedback <reason>", () => {
   );
 
   test(
-    "links every failure of the current run whose signal was written before the report, and none from an earlier run or another session, even with appends in flight",
+    "links every failure of the current run, including signals still being written and when the next run starts while the report waits, and none from an earlier run or another session",
     async () => reachRun(propertySettings(500), linkCases, checkLinks),
     propertyTimeout(60_000, 500),
   );
