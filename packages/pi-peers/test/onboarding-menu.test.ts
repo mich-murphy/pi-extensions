@@ -267,7 +267,7 @@ describe("Manage form", () => {
     const { model } = manageHarness({ shared: true });
     model.activate("label");
     await model.submit("Other");
-    expect(row(model.top, "apply")?.description).toContain("restarts the shared gateway once");
+    expect(row(model.top, "apply")?.description).toContain("without stopping a running gateway");
   });
   test("editState: unchanged, invalid, ready", async () => {
     const saved = { ...defaultChoices("State Host"), label: "" };

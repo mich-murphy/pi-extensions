@@ -141,7 +141,7 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 - Apply installs the pinned [Pi Gateway v0.4.8](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.8). On macOS arm64, Linux arm64, or Linux x64, it builds the pinned Nix source if Nix works. Otherwise it downloads the native archive and checks it against the pinned manifest. Other targets, including Intel macOS, report `Blocked`.
 - The macOS binary is ad hoc signed, not notarised. Gatekeeper or device policy can block it, and setup never clears quarantine.
 - Each connection sends the SHA-256 of the reviewed configuration. The gateway admits it only if that matches the configuration it loaded.
-- A restart to apply new settings sends one restart request. An uncertain restart is never replayed and reports `activation pending`. To retry, choose Setup › **Activate saved configuration** › **Restart and activate**.
+- Setup never stops a running gateway. If it is still using the old settings, close all Pi sessions using that socket and reopen Pi. If the saved settings are already live, choose Setup › **Activate saved configuration** › **Connect and activate**.
 - New remote permissions apply to this Pi only after review. Other open sessions keep their earlier grants.
 - If a setup-owned gateway executable disappears or changes, Setup offers **installation repair**. It never runs the broken file.
 - Each gateway start writes `startup-*.log` in the `pi-peers` folder. The launcher keeps the newest 20 and deletes others older than 14 days. It also removes unused `install-*` folders older than an hour.

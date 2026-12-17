@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { setImmediate as socketTurn } from "node:timers/promises";
 import type { TestCase } from "@hegeldev/hegel";
-import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.js";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
@@ -15,6 +15,8 @@ import type { EnsureGateway } from "../adapter/client.js";
 import type { Connection, Reply, Request } from "../adapter/transport.js";
 import { waitFor } from "../adapter/wait.js";
 import { activationScreen } from "../onboarding/activation.js";
+import { setupPaths } from "../onboarding/backend.js";
+import { digest } from "../onboarding/files.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 import type { Outcome } from "../onboarding/menu/progress.js";
 import type { Frame } from "../protocol/schema.js";
@@ -219,43 +221,64 @@ async function assertQueuedAckFenced(client: GatewayClient, scope: string, hash:
   expect(client.status()).toMatchObject({ connected: true, scopes: [scope] });
 }
 
-const activationCases = ["cancelled", "stopped", "stopped and refused", "unconfirmed"] as const;
+const activationCases = ["cancelled", "stopped", "live", "live and refused", "changed"] as const;
 type Activation = (typeof activationCases)[number];
 
-function savedSetup(
-  server: Awaited<ReturnType<typeof loopback>>,
-  hash: string,
-  ledger: Array<string>,
-): ManagedSetup {
-  return {
+async function savedSetup(server: Awaited<ReturnType<typeof loopback>>, padding: number) {
+  const agentDir = join(server.root, "agent");
+  const paths = setupPaths(agentDir);
+  const executable = join(server.root, "gateway");
+  const calls = join(server.root, "calls");
+  const lockScript = [
+    "#!/bin/sh",
+    `printf '%s\\n' "$1" >> ${JSON.stringify(calls)}`,
+    `if [ "$1" != --setup-lock ]; then exit 1; fi`,
+    `echo '{"version":1,"state":"locked"}'`,
+    "while IFS= read -r line; do :; done",
+    "",
+  ].join("\n");
+  const gateway = {
+    socketPath: server.path,
+    machineId: peer.machineId,
+    scopeIds: ["team"],
+    policies: [],
+  };
+  const bytes = `${JSON.stringify(gateway)}${" ".repeat(padding)}`;
+  const adapter = JSON.stringify({ ...gateway, label: "Managed" });
+  const setup: ManagedSetup = {
     version: 1,
-    get executable(): string {
-      ledger.push("control");
-      throw new Error("Synthetic unconfirmed restart");
-    },
-    adapterSha256: hash,
-    executableSha256: hash,
-    gatewaySha256: hash,
-    gatewayPath: join(server.root, "saved.json"),
+    executable,
+    executableSha256: digest(lockScript),
+    adapterSha256: digest(adapter),
+    gatewaySha256: digest(bytes),
+    gatewayPath: paths.gateway,
     socketPath: server.path,
   };
+  await mkdir(paths.directory, { mode: 0o700, recursive: true });
+  await Promise.all([
+    writeFile(paths.gateway, bytes, { mode: 0o600 }),
+    writeFile(paths.adapter, adapter, { mode: 0o600 }),
+    writeFile(paths.metadata, JSON.stringify(setup), { mode: 0o600 }),
+    writeFile(executable, lockScript, { mode: 0o500 }),
+    writeFile(calls, "", { mode: 0o600 }),
+  ]);
+  return { agentDir, setup, calls, bytes };
 }
 
 async function reviewActivation(
-  setup: ManagedSetup,
+  { agentDir, setup }: Awaited<ReturnType<typeof savedSetup>>,
   kind: Activation,
   ledger: Array<string>,
   reconnect: (fresh?: boolean) => Promise<void>,
 ) {
   const work = Promise.withResolvers<Outcome>();
   const screen = activationScreen(
-    setup,
+    { agentDir, setup, reconnect, runningMachineId: peer.machineId },
     (_title, _planned, run) => {
       void run((step) => {
         ledger.push(step);
       }).then(work.resolve, work.reject);
     },
-    reconnect,
   );
   assert.equal(screen.kind, "list");
   const consent = screen.rows().find((row) => row.id === "apply")?.activation;
@@ -282,70 +305,63 @@ async function recoverWithoutReplay(
   await pending;
 }
 
-async function checkActivation(
-  tc: TestCase,
-  hit: (label: Activation | "unconfirmed then re-registered") => void,
-) {
+async function checkActivation(tc: TestCase, hit: (label: Activation) => void) {
   const kind = tc.draw(sampledFrom(activationCases));
-  const hash = key(tc.draw(integers({ minValue: 1, maxValue: 10_000 })));
-  const refuse = kind === "stopped and refused" || (kind === "unconfirmed" && tc.draw(booleans()));
-  tc.note(JSON.stringify({ kind, hash, refuse }));
+  const padding = tc.draw(integers({ minValue: 1, maxValue: 10_000 }));
   const server = await loopback();
+  const fixture = await savedSetup(server, padding);
+  const hash = fixture.setup.gatewaySha256;
   const ledger: Array<string> = [];
   const client = managedClient(server.path, async () => ({ gatewaySha256: hash }));
-  const live = kind === "unconfirmed";
+  const live = kind === "live" || kind === "live and refused";
   try {
     if (live) {
       await server.listen();
       await recoverWithoutReplay(server, client, 0, hash, false);
       await assertUncertainSend(server, client);
     }
-    const outcome = await reviewActivation(
-      savedSetup(server, hash, ledger),
-      kind,
-      ledger,
-      async (fresh) => {
-        ledger.push(`reconnect:${String(fresh)}`);
-        if (!live) {
-          await server.listen();
-        }
-        if (refuse) {
-          throw new Error("Registration did not complete");
-        }
-        await recoverWithoutReplay(server, client, Number(live), hash, fresh === true);
-      },
+    if (kind === "changed") {
+      await writeFile(fixture.setup.gatewayPath, `${fixture.bytes} `);
+    }
+    const outcome = await reviewActivation(fixture, kind, ledger, async (fresh) => {
+      ledger.push(`reconnect:${String(fresh)}`);
+      if (kind === "live and refused") {
+        throw new Error("Registration did not complete");
+      }
+      if (!live) {
+        await server.listen();
+      }
+      await recoverWithoutReplay(server, client, Number(live), hash, fresh === true);
+    });
+    assertActivation(kind, outcome, ledger);
+    await expect(readFile(fixture.calls, "utf8")).resolves.toBe(
+      kind === "cancelled" ? "" : "--setup-lock\n",
     );
-    assertActivation(kind, refuse, outcome, ledger);
-    if (kind !== "cancelled") {
-      await recoverAfterActivation(server, client, Number(live) + Number(!refuse), hash, live);
-    }
+    expect(server.frames.map((frame) => frame.op)).toStrictEqual(activationFrames(kind));
     hit(kind);
-    if (live && !refuse) {
-      hit("unconfirmed then re-registered");
-    }
   } finally {
     client.close();
     await server.close();
   }
 }
 
-async function recoverAfterActivation(
-  server: Awaited<ReturnType<typeof loopback>>,
-  client: GatewayClient,
-  registered: number,
-  hash: string,
-  live: boolean,
-) {
-  if (registered === 0) {
-    await recoverWithoutReplay(server, client, 0, hash, false);
-  } else {
-    await client.recoverForTool();
+function activationFrames(kind: Activation): Array<string> {
+  switch (kind) {
+    case "stopped": {
+      return ["register"];
+    }
+    case "live": {
+      return ["register", "send", "register"];
+    }
+    case "live and refused": {
+      return ["register", "send"];
+    }
+    case "cancelled":
+    case "changed": {
+      return [];
+    }
   }
-  const operations = live
-    ? ["register", "send", ...Array.from({ length: registered - 1 }, () => "register")]
-    : ["register"];
-  expect(server.frames.map((frame) => frame.op)).toStrictEqual(operations);
-  expect(client.status()).toMatchObject({ connected: true, scopes: ["team"] });
+  throw new Error("Unknown activation case");
 }
 
 async function assertUncertainSend(
@@ -367,7 +383,6 @@ async function assertUncertainSend(
 
 function assertActivation(
   kind: Activation,
-  refuse: boolean,
   outcome: Outcome | undefined,
   ledger: ReadonlyArray<string>,
 ) {
@@ -376,13 +391,10 @@ function assertActivation(
     expect(ledger).toStrictEqual([]);
     return;
   }
-  const live = kind === "unconfirmed";
-  expect(outcome).toMatchObject({ ok: !live && !refuse });
+  expect(outcome?.ok).toBe(kind === "stopped" || kind === "live");
   expect(ledger).toStrictEqual([
-    "Restarting the gateway once",
-    ...(live ? ["control"] : []),
-    "Reconnecting this Pi",
-    "reconnect:true",
+    "Connecting to the saved configuration",
+    ...(kind === "changed" ? [] : ["reconnect:true"]),
   ]);
 }
 
@@ -400,15 +412,11 @@ describe("managed adapter recovery", () => {
     },
   );
   test(
-    "only reviewed activation tries restart once and an unconfirmed control never reports success",
-    { timeout: propertyTimeout(5000) },
+    "reviewed activation only joins the saved generation and never sends restart or replays messages",
+    { timeout: propertyTimeout(60_000) },
     async () => {
-      const reached = await reachRun(
-        propertySettings(),
-        [...activationCases, "unconfirmed then re-registered"],
-        checkActivation,
-      );
-      expect(reached.size).toBe(activationCases.length + 1);
+      const reached = await reachRun(propertySettings(), activationCases, checkActivation);
+      expect(reached.size).toBe(activationCases.length);
     },
   );
 });

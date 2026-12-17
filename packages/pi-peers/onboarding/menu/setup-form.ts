@@ -238,7 +238,7 @@ function applyRows(options: Readonly<SetupFormOptions>): Array<Row> {
       action: "Apply",
       gate: state,
       description: draft.shared
-        ? "Restarts the shared gateway once, then turns peers on as reviewed."
+        ? "Saves the settings without stopping a running gateway."
         : "Performs the reviewed changes and turns peers on.",
       blockedHelp: BLOCKED_HELP,
       run: (choice) => {
@@ -362,14 +362,14 @@ export function manageForm(options: Readonly<ManageFormOptions>): Screen {
             ...(state.kind === "ready" ? [] : [`Apply is not ready: ${gateText(state)}`]),
             ...options.details(state.kind === "ready" ? state.value : undefined),
           ],
-          "What Apply will change and restart.",
+          "What Apply will change.",
         ),
         consentRow({
           label: "Apply",
           action: "Apply",
           gate: state,
           description: options.shared()
-            ? "Saves the changes, restarts the shared gateway once and reconnects this Pi with them."
+            ? "Saves the changes without stopping a running gateway."
             : "Saves the changes and reconnects this Pi with them.",
           run: (plan) => {
             options.apply(plan);

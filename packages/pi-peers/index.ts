@@ -37,7 +37,7 @@ import { runMenu } from "./onboarding/menu/run.js";
 import type { MenuContext } from "./onboarding/menu/run.js";
 import { NotActiveError, refusalText } from "./onboarding/outcome.js";
 import { NO_CHANGES, NOTHING_TO_RESET } from "./onboarding/route.js";
-import type { ActivatePlan, Restart, SetupRoute } from "./onboarding/route.js";
+import type { ActivatePlan, Reconnect, SetupRoute } from "./onboarding/route.js";
 import { prepareSetup, resetOutcome } from "./onboarding/setup.js";
 
 type MenuHolder = { model?: MenuModel };
@@ -77,6 +77,14 @@ function reconnectNext(connected: boolean, after: StatusSummary): string {
 }
 
 type Runtime = Awaited<ReturnType<typeof createAdapterRuntime>>;
+
+function checkIdleReplacement(ctx: PeersContext, previous: Runtime | undefined): void {
+  if (previous !== undefined && !ctx.isIdle()) {
+    throw new NotActiveError(
+      "This Pi is busy and was not replaced. Start a new Pi session to use the saved settings.",
+    );
+  }
+}
 
 type Reconnected = { readonly connected: boolean; readonly technical: ReadonlyArray<string> };
 
@@ -159,7 +167,6 @@ export default function registerCommunication(
   testBackend?: {
     backend: SetupBackend;
     description: string;
-    restart?: Restart;
     tailscale?: string;
     observe?: { consented: (action: string) => void };
     runtime?: typeof createAdapterRuntime;
@@ -189,7 +196,7 @@ export default function registerCommunication(
     }
   };
 
-  const startRuntime = async (
+  const createRuntime = async (
     ctx: PeersContext,
     config: Configuration,
     setup: ManagedSetup | undefined,
@@ -212,8 +219,6 @@ export default function registerCommunication(
     );
 
     await ensureCurrent(started, runtime);
-    owned = runtime;
-
     return runtime;
   };
 
@@ -227,7 +232,12 @@ export default function registerCommunication(
 
     const managed = await readManaged(getAgentDir(), config);
     await ensureCurrent(started);
-    await startRuntime(ctx, config, managed, started);
+    const runtime = await createRuntime(ctx, config, managed, started);
+    if (generation !== started) {
+      await runtime.dispose();
+      throw new NotActiveError(STALE);
+    }
+    owned = runtime;
     diagnostic = "enabled";
   };
 
@@ -285,34 +295,47 @@ export default function registerCommunication(
     owned?.session.afterCompaction(event.aborted);
   });
 
+  const replaceRuntime = async (
+    ctx: PeersContext,
+    config: Configuration,
+    setup: ManagedSetup,
+    started: number,
+  ): Promise<void> => {
+    await ensureCurrent(started);
+
+    const previous = owned;
+    checkIdleReplacement(ctx, previous);
+    const runtime = await createRuntime(ctx, config, setup, started);
+
+    try {
+      await registered(runtime, started);
+      checkIdleReplacement(ctx, previous);
+
+      if (generation !== started || owned !== previous) {
+        throw new NotActiveError(STALE);
+      }
+
+      owned = runtime;
+    } catch (error) {
+      await runtime.dispose();
+      throw error;
+    }
+
+    await previous?.dispose();
+    diagnostic = "enabled";
+  };
+
   const activatePlan = (ctx: PeersContext): ActivatePlan => {
     const started = generation;
 
     return async (plan, setup, replace) => {
-      await ensureCurrent(started);
-
       if (owned !== undefined && replace !== true) {
         throw new NotActiveError(
           "This Pi still uses its earlier connection. Start a new Pi session to use the saved settings.",
         );
       }
 
-      if (owned !== undefined) {
-        if (!ctx.isIdle()) {
-          throw new NotActiveError(
-            "This Pi is busy and was not replaced. Start a new Pi session to use the saved settings.",
-          );
-        }
-
-        const previous = owned;
-        owned = undefined;
-        await previous.dispose();
-        await ensureCurrent(started);
-      }
-
-      const runtime = await startRuntime(ctx, plan.adapter, setup, started);
-      await registered(runtime, started);
-      diagnostic = "enabled";
+      await replaceRuntime(ctx, plan.adapter, setup, started);
     };
   };
 
@@ -426,19 +449,60 @@ export default function registerCommunication(
     }
   };
 
-  const reconnectGuarded = (ctx: PeersContext) => async (fresh?: boolean) => {
-    const result = await reconnectCurrent(ctx, fresh);
+  const replaceAfterRename = async (ctx: PeersContext): Promise<boolean> => {
+    const started = generation;
+    const session = owned?.session;
 
-    if (!result.connected) {
-      throw new Error(NOT_ACCEPTED);
+    if (session === undefined) {
+      return false;
     }
+
+    const agentDir = getAgentDir();
+    const config = await loadConfiguration(agentDir);
+
+    if (
+      config === undefined ||
+      config.machineId === session.peer.machineId ||
+      config.socketPath !== session.config.socketPath
+    ) {
+      return false;
+    }
+
+    const setup = await readManaged(agentDir, config);
+
+    if (setup === undefined || owned?.session !== session) {
+      return false;
+    }
+
+    await replaceRuntime(ctx, config, setup, started);
+
+    return true;
   };
+
+  const reconnectGuarded =
+    (ctx: PeersContext): Reconnect =>
+    async (fresh) => {
+      if (fresh === true && (await replaceAfterRename(ctx))) {
+        return;
+      }
+
+      const result = await reconnectCurrent(ctx, fresh);
+
+      if (!result.connected) {
+        throw new Error(NOT_ACCEPTED);
+      }
+    };
 
   const load = async (ctx: PeersContext): Promise<RootState> => {
     const agentDir = getAgentDir();
 
+    const session = owned?.session;
+    const runningMachineId =
+      session?.status().connected === true ? session.peer.machineId : undefined;
     const [setup, checks, resettable] = await Promise.all([
-      prepareSetup(agentDir, activatePlan(ctx), testBackend, reconnectGuarded(ctx)),
+      prepareSetup(agentDir, activatePlan(ctx), testBackend, reconnectGuarded(ctx), {
+        runningMachineId,
+      }),
       doctorReport(agentDir, { inMenu: true, liveLinks: liveLinks() }).then(doctorLines, () => [
         "✗ Doctor could not read the setup files.",
       ]),

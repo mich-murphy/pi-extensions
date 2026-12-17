@@ -1,4 +1,4 @@
-import { loadConfiguration, SOCKET_PATH_MAX_BYTES, visibleText } from "../adapter/config.js";
+import { SOCKET_PATH_MAX_BYTES, visibleText } from "../adapter/config.js";
 import type { AcquisitionPlan } from "./acquire.js";
 import { acquireGateway, discoverNixExecutable } from "./acquire.js";
 import {
@@ -7,6 +7,7 @@ import {
   resetLocal,
   ResetFailureError,
   reusableExecutable,
+  withReviewedSetup,
 } from "./backend.js";
 import type { SetupBackend } from "./backend.js";
 import type { GatewayCatalog, GatewayNixPin, GatewayReleasePin } from "./catalog.js";
@@ -17,13 +18,13 @@ import {
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
   pinnedGatewayVersion,
 } from "./catalog.js";
-import { requestManagedRestart } from "./managed.js";
 import { report, withTechnical } from "./menu/forms.js";
 import type { Progress } from "./menu/forms.js";
 import type { Outcome, Step } from "./menu/progress.js";
 import { setupForm } from "./menu/setup-form.js";
 import type { SetupChoice, SetupDraft, SetupFormOptions } from "./menu/setup-form.js";
 import {
+  activationIds,
   afterSave,
   failed,
   failedWith,
@@ -32,17 +33,17 @@ import {
   pendingOutcome,
   REVIEW_AGAIN,
   safeReason,
-  SAVED_NEXT,
+  WAIT_FOR_GATEWAY,
 } from "./outcome.js";
 import { localReview } from "./plan.js";
 import type { LocalPlan } from "./plan.js";
 import { RefusalError, UnsafeFolderError } from "./refusal.js";
 import { repairRoute, updateRoute } from "./repair.js";
-import type { Acquisition, ActivatePlan, Notice, Reconnect, Restart, SetupRoute } from "./route.js";
+import type { Acquisition, ActivatePlan, Notice, Reconnect, SetupRoute } from "./route.js";
 import { NO_CHANGES, SETUP_STEPS } from "./route.js";
 import { manageRoute } from "./upgrade.js";
 
-export type SetupOptions = { catalog?: GatewayCatalog };
+export type SetupOptions = { catalog?: GatewayCatalog; runningMachineId?: string | undefined };
 
 async function productionBackend(
   agentDir: string | undefined,
@@ -158,7 +159,6 @@ function selectedSource(
 export type Supplied = {
   backend: SetupBackend;
   description: string;
-  restart?: Restart;
   tailscale?: string;
 };
 
@@ -233,6 +233,7 @@ async function existingRoute(
   supplied: Supplied | undefined,
   reconnect: Reconnect | undefined,
   catalog: GatewayCatalog,
+  runningMachineId: string | undefined,
 ): Promise<SetupRoute> {
   if (state.pending) {
     return reportRoute("Interrupted", "A previous setup was interrupted.", PENDING_LINES, {
@@ -270,16 +271,12 @@ async function existingRoute(
     true,
   );
 
-  const restart = supplied?.restart ?? requestManagedRestart;
-
   const update =
     upgrade === undefined
       ? await updateRoute(
           agentDir,
           pinnedGatewayVersion(catalog),
           async (remote) => supplied ?? (await productionBackend(agentDir, remote, true, catalog)),
-          restart,
-          reconnect,
         )
       : undefined;
 
@@ -287,7 +284,7 @@ async function existingRoute(
     agentDir,
     activate,
     reconnect,
-    restart,
+    runningMachineId,
     upgrade?.screen,
     supplied?.tailscale,
     update,
@@ -322,7 +319,7 @@ type Fresh = {
   readonly state: SetupState;
   readonly draft: SetupDraft;
   readonly activate: ActivatePlan;
-  readonly restart: Restart;
+  readonly runningMachineId: string | undefined;
 };
 
 async function applyChoice(
@@ -353,7 +350,7 @@ async function applyChoice(
       plan: choice.plan,
       backend,
       activate: fresh.activate,
-      restart: fresh.restart,
+      runningMachineId: fresh.runningMachineId,
     },
     step,
   );
@@ -396,6 +393,7 @@ async function freshRoute(
   activate: ActivatePlan,
   supplied: Supplied | undefined,
   catalog: GatewayCatalog,
+  runningMachineId: string | undefined,
 ): Promise<SetupRoute> {
   const local = supplied ?? (await productionBackend(agentDir, false, false, catalog));
 
@@ -413,7 +411,7 @@ async function freshRoute(
     state,
     draft,
     activate,
-    restart: supplied?.restart ?? requestManagedRestart,
+    runningMachineId,
   };
 
   const screen = (progress: Progress) => freshScreen(fresh, local, progress);
@@ -440,8 +438,16 @@ export async function prepareSetup(
     const state = await inspectSetup(agentDir);
 
     return state.existing || state.pending
-      ? await existingRoute(agentDir, state, activate, supplied, reconnect, catalog)
-      : await freshRoute(agentDir, state, activate, supplied, catalog);
+      ? await existingRoute(
+          agentDir,
+          state,
+          activate,
+          supplied,
+          reconnect,
+          catalog,
+          options.runningMachineId,
+        )
+      : await freshRoute(agentDir, state, activate, supplied, catalog, options.runningMachineId);
   } catch (error) {
     return unreadableRoute(error instanceof Error ? error : undefined);
   }
@@ -460,7 +466,7 @@ function effectReview(
     `Owned directory ${state.paths.directory}: create-only install-* staging (each gateway start removes install-*/repair-install-* folders older than an hour that neither setup.json nor installed.json names, unless a setup, reset or repair is unfinished), startup-*.log (gateway output; each start keeps the newest 20 and deletes others older than 14 days), reset.json recovery ledger, reversible .previous-*/.disabled-* snapshots. No existing directory is chmodded; other unknown artifacts are not removed.`,
     `Socket: ${socketPath}. Detached shared process, no OS service definition: the first participating Pi starts it and the last closes it.`,
     shared
-      ? "A pre-existing shared socket is present (read-only observation, not live readiness). Apply saves configuration then sends exactly ONE machine-bound shared restart request. Other sessions may retain old trust until the old gateway exits. Uncertain restart or generation mismatch means configuration saved; activation pending. No control replay."
+      ? "A pre-existing shared socket is present. Apply saves settings without restarting the gateway. Choose Activate saved configuration or close all Pi sessions using the gateway and reopen Pi."
       : "No pre-existing shared socket observed. Admission still verifies the exact loaded configuration generation; a concurrent old gateway cannot silently serve this Pi.",
     "Apply acquires a verified gateway into per-attempt staging, then takes its native lock, rechecks unchanged cache/state, preserves any unavailable orphan installation descriptor in a hash-checked .previous-* backup, and writes a recovery ledger/configuration before activating this Pi directly. Failed apply may retain owned files; reset never deletes keys.",
   ].join("\n");
@@ -472,7 +478,7 @@ type ReviewedSetup = {
   plan: LocalPlan;
   backend: SetupBackend;
   activate: ActivatePlan;
-  restart: Restart;
+  runningMachineId: string | undefined;
 };
 
 function success(plan: LocalPlan, state: SetupState): Outcome {
@@ -507,7 +513,7 @@ function stepLabel(message: string): string {
 const SAVED = "The gateway did not accept this Pi yet. Nothing was sent twice.";
 
 async function applyReviewed(reviewed: ReviewedSetup, step: Step): Promise<Outcome> {
-  const { agentDir, state, plan, backend, activate, restart } = reviewed;
+  const { agentDir, state, plan, backend, activate, runningMachineId } = reviewed;
   let saved = false;
 
   try {
@@ -518,19 +524,16 @@ async function applyReviewed(reviewed: ReviewedSetup, step: Step): Promise<Outco
     saved = true;
     step(SETUP_STEPS[2]);
 
-    if (state.sharedInstance && (await restart(setup)) === "uncertain") {
-      return pendingOutcome("Settings saved", SAVED_NEXT, [
-        "The gateway restart was not confirmed. Nothing was sent twice.",
-      ]);
+    if (state.sharedInstance) {
+      return pendingOutcome(
+        "Settings saved",
+        `${activationIds(plan.adapter.machineId, runningMachineId)}. No restart was sent. ${WAIT_FOR_GATEWAY}`,
+      );
     }
 
-    const actual = await loadConfiguration(agentDir);
-
-    if (actual === undefined) {
-      throw new Error("pi-peers.json is missing after saving");
-    }
-
-    await activate({ ...plan, adapter: actual }, setup);
+    await withReviewedSetup(agentDir, setup, async (adapter) =>
+      activate({ ...plan, adapter }, setup),
+    );
 
     return success(plan, state);
   } catch (error) {

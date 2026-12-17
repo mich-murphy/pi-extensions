@@ -11,11 +11,11 @@ import { freshId } from "../adapter/transport.js";
 import {
   applyLocal,
   inspectSetup,
+  readManaged,
   reloadManagedLauncher,
   resetLocal,
   setupPaths,
 } from "../onboarding/backend.js";
-import { requestManagedRestart } from "../onboarding/managed.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 import { localPlan } from "../onboarding/plan.js";
 import type { LocalPlan } from "../onboarding/plan.js";
@@ -150,95 +150,23 @@ describe("managed generation admission with actual native helper", () => {
     expect(drained).toBe(true);
   });
   test(
-    "survivor reset then fresh narrower Apply never admits new Pi to old daemon; exactly one restart",
-    async ({ annotate }) =>
-      owned(async () => {
-        const started = performance.now();
-        const { survivor, setup: old } = await installed();
-        await annotate(
-          `old registered at ${Math.round(performance.now() - started)}ms`,
-          "native-phase",
-        );
-        await resetLocal(agent);
-        let next: GatewayClient | undefined;
-
-        const activate = vi.fn<(plan: LocalPlan, setup: ManagedSetup) => Promise<void>>(
-          async (plan, setup) => {
-            next = client(plan, setup);
-            await next.reconnect();
-          },
-        );
-
-        const restart = vi.fn<typeof requestManagedRestart>(async (setup) => {
-          expect(setup.gatewaySha256).not.toBe(old.gatewaySha256);
-          const state = await inspectSetup(agent);
-          const selected = localPlan({ ...state.choices, permissions: ["push"] }, setup.socketPath);
-          const blocked = client(selected, setup);
-          const blockedAt = performance.now();
-          await expect(blocked.reconnect()).rejects.toThrow("unavailable");
-          await annotate(
-            `guarded rejection episode ${Math.round(performance.now() - blockedAt)}ms; elapsed ${Math.round(performance.now() - started)}ms`,
-            "native-phase",
-          );
-          expect(blocked.status()).toMatchObject({
-            connected: false,
-            status: "activation_pending",
-            scopes: [],
-          });
-          blocked.close();
-          const roster = await survivor.discover(["local"], false);
-          expect(roster.outcome.tag).toBe("ok");
-          const peers = await peersOf(survivor);
-          expect(peers).toHaveLength(1);
-
-          return requestManagedRestart(setup);
-        });
-
-        const ctx = dialog([...narrow]);
-        await setupCommand(agent, ctx, activate, {
-          backend: { acquire: async () => fixture.executable },
-          description: "TEST immutable native helper",
-          restart,
-        });
-        await annotate(
-          `fresh activation at ${Math.round(performance.now() - started)}ms`,
-          "native-phase",
-        );
-        expect(restart).toHaveBeenCalledOnce();
-        expect(activate).toHaveBeenCalledOnce();
-        expect(next).toBeDefined();
-        await expect(next?.discover(["local"], false)).resolves.toMatchObject({
-          outcome: { tag: "error", code: "forbidden" },
-        });
-        expect(ctx.ui.notify).toHaveBeenCalledWith(
-          expect.stringContaining("Peers set up — connected as"),
-          "info",
-        );
-        await nativeUntil(async () => !survivor.status().connected);
-        expect(survivor.status().scopes).toStrictEqual([]);
-      }),
-    75_000,
-  );
-  test(
-    "forced uncertain narrower Apply cannot activate against a live old generation or replay control",
+    "a narrower fresh Apply stays pending until the surviving old gateway exits",
     async () =>
       owned(async () => {
-        const { survivor } = await installed();
+        const { survivor, setup: old } = await installed();
+        const before = await nativeIncarnation(old.socketPath);
         await resetLocal(agent);
-        const restart = vi.fn<typeof requestManagedRestart>(async () => "uncertain");
         const activate = vi.fn<(plan: LocalPlan, setup: ManagedSetup) => Promise<void>>();
         const ctx = dialog([...narrow]);
         await setupCommand(agent, ctx, activate, {
           backend: { acquire: async () => fixture.executable },
-          description: "TEST immutable helper",
-          restart,
+          description: "TEST immutable native helper",
         });
         const state = await inspectSetup(agent);
         const selected = localPlan({ ...state.choices, permissions: ["push"] }, state.paths.socket);
-        const { readManaged } = await import("../onboarding/backend.js");
-        const setup = await readManaged(agent, selected.adapter);
-        expect(setup).toBeDefined();
-        const blocked = client(selected, requiredSetup(setup));
+        const setup = requiredSetup(await readManaged(agent, selected.adapter));
+        expect(setup.gatewaySha256).not.toBe(old.gatewaySha256);
+        const blocked = client(selected, setup);
         await expect(blocked.reconnect()).rejects.toThrow("unavailable");
         expect(blocked.status()).toMatchObject({
           connected: false,
@@ -246,16 +174,18 @@ describe("managed generation admission with actual native helper", () => {
           scopes: [],
         });
         await expect(peersOf(survivor)).resolves.toHaveLength(1);
-        expect(restart).toHaveBeenCalledOnce();
+        await expect(nativeIncarnation(old.socketPath)).resolves.toBe(before);
         expect(activate).not.toHaveBeenCalled();
         expect(ctx.ui.notify).toHaveBeenCalledWith(
           expect.stringContaining("Settings saved but not active yet"),
           "warning",
         );
-        expect(ctx.ui.notify).not.toHaveBeenCalledWith(
-          expect.stringContaining("Configured and connected"),
-          "info",
-        );
+        survivor.close();
+        await nativeUntil(async () => !existsSync(old.socketPath));
+        await blocked.reconnect();
+        await expect(blocked.discover(["local"], false)).resolves.toMatchObject({
+          outcome: { tag: "error", code: "forbidden" },
+        });
       }),
     75_000,
   );
@@ -278,12 +208,10 @@ describe("managed generation admission with actual native helper", () => {
       const state = session.state;
       const before = session.status();
       await resetLocal(agent);
-      const restart = vi.fn<typeof requestManagedRestart>(async () => "uncertain");
       const activate = vi.fn<(plan: LocalPlan, setup: ManagedSetup) => Promise<void>>();
       await setupCommand(agent, dialog([...narrow]), activate, {
         backend: { acquire: async () => fixture.executable },
         description: "TEST immutable helper",
-        restart,
       });
       expect(session.status().connected).toBe(true);
 
@@ -295,7 +223,7 @@ describe("managed generation admission with actual native helper", () => {
       await setupCommand(agent, ctx, activate, undefined, reconnect);
       expect(reconnect).toHaveBeenCalledExactlyOnceWith(true);
       expect(ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("Activation failed"),
+        expect.stringContaining("Activation pending"),
         "error",
       );
       expect(ctx.ui.notify).not.toHaveBeenCalledWith(
@@ -310,23 +238,19 @@ describe("managed generation admission with actual native helper", () => {
       });
       expect(session.peer).toBe(peer);
       expect(session.state).toBe(state);
-      expect(restart).toHaveBeenCalledOnce();
       expect(activate).not.toHaveBeenCalled();
       session.close();
     }));
-  test("uncertain fresh restart is saved/pending, never replayed; explicit activation keeps runtime identity/state", async () =>
+  test("explicit activation of a live generation keeps runtime identity/state and leaves the gateway alone", async () =>
     owned(async () => {
       const { plan, setup, survivor } = await installed();
       await resetLocal(agent);
-      const restart = vi.fn<typeof requestManagedRestart>(async () => "uncertain");
       const activate = vi.fn<(plan: LocalPlan, setup: ManagedSetup) => Promise<void>>();
       const ctx = dialog([local, "APPLY"]);
       await setupCommand(agent, ctx, activate, {
         backend: { acquire: async () => fixture.executable },
         description: "TEST immutable helper",
-        restart,
       });
-      expect(restart).toHaveBeenCalledOnce();
       expect(activate).not.toHaveBeenCalled();
       expect(ctx.ui.notify).toHaveBeenCalledWith(
         expect.stringContaining("Settings saved but not active yet"),
@@ -368,7 +292,7 @@ describe("managed generation admission with actual native helper", () => {
       );
       const newSocket = await nativeIncarnation(setupPaths(agent).socket);
       expect(newSocket).toBeDefined();
-      expect(newSocket).not.toBe(oldSocket);
+      expect(newSocket).toBe(oldSocket);
       expect(explicit.ui.notify).toHaveBeenCalledWith(
         expect.stringContaining("Saved configuration activated"),
         "info",
@@ -382,7 +306,6 @@ describe("managed generation admission with actual native helper", () => {
         receipts: before.receipts,
         relations: before.relations,
       });
-      expect(restart).toHaveBeenCalledOnce();
       expect(activate).not.toHaveBeenCalled();
       session.close();
     }));

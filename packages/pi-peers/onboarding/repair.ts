@@ -16,10 +16,16 @@ import { actionForm, BLOCKED_HELP, withTechnical } from "./menu/forms.js";
 import type { Progress } from "./menu/forms.js";
 import type { Screen } from "./menu/model.js";
 import type { Outcome, Step } from "./menu/progress.js";
-import { failedWith, INCOMPLETE_NEXT, pendingOutcome, SAVED_NEXT } from "./outcome.js";
+import {
+  failedWith,
+  INCOMPLETE_NEXT,
+  pendingOutcome,
+  SAVED_NEXT,
+  WAIT_FOR_GATEWAY,
+} from "./outcome.js";
 import { replaceOwned } from "./owned-file.js";
 import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
-import type { Acquisition, Reconnect, Restart, UpdateOffer } from "./route.js";
+import type { Acquisition, Reconnect, UpdateOffer } from "./route.js";
 import {
   cachedSchema,
   managedSchema,
@@ -233,12 +239,7 @@ async function repairWork(
   };
 }
 
-const UPDATE_STEPS = [
-  "Getting the verified gateway",
-  "Updating the install record",
-  "Restarting the shared gateway once",
-  "Reconnecting this Pi",
-] as const;
+const UPDATE_STEPS = ["Getting the verified gateway", "Updating the install record"] as const;
 
 async function installedVersion(executable: string): Promise<string | undefined> {
   try {
@@ -252,12 +253,10 @@ type Update = {
   readonly agentDir: string;
   readonly owned: Owned;
   readonly pinned: string;
-  readonly restart: Restart;
-  readonly reconnect: Reconnect | undefined;
 };
 
 async function updateWork(update: Update, backend: SetupBackend, step: Step): Promise<Outcome> {
-  const { agentDir, owned, pinned, restart, reconnect } = update;
+  const { agentDir, owned } = update;
   step(UPDATE_STEPS[0]);
 
   try {
@@ -268,31 +267,13 @@ async function updateWork(update: Update, backend: SetupBackend, step: Step): Pr
     return failedWith("Update failed", error instanceof Error ? error : undefined, INCOMPLETE_NEXT);
   }
 
-  step(UPDATE_STEPS[2]);
-  const restarted = await restart(owned.record);
-  step(UPDATE_STEPS[3]);
-
-  try {
-    await reconnect?.(true);
-  } catch {
-    return pendingOutcome("Gateway updated", SAVED_NEXT, [
-      "The new gateway did not accept this Pi yet.",
-    ]);
-  }
-
-  if (restarted === "uncertain") {
-    return pendingOutcome("Gateway updated", SAVED_NEXT, [
-      "The old gateway did not confirm the restart, so it may still be running.",
-    ]);
-  }
-
   return {
     ok: true,
-    headline: `✓ Gateway updated to ${pinned}`,
+    headline: `✓ Gateway ${update.pinned} installed`,
     facts: [],
-    next: "Your settings and this session were kept. Other open Pi sessions reconnect on their own.",
+    next: `The new program starts the next time the gateway starts. ${WAIT_FOR_GATEWAY}`,
     technical: [
-      `Install record now names the verified ${pinned} program. ${restarted === "not-running" ? "No gateway was running, so none was restarted" : "One restart request sent to the old gateway"}; the next start uses the new program. No settings or keys changed; nothing was resent.`,
+      "Install record updated. No gateway was stopped or started. No settings or keys changed; nothing was resent.",
     ],
   };
 }
@@ -301,8 +282,6 @@ export async function updateRoute(
   agentDir: string,
   pinned: string | undefined,
   acquisition: (remote: boolean) => Promise<Acquisition>,
-  restart: Restart,
-  reconnect?: Reconnect,
 ): Promise<UpdateOffer | undefined> {
   const owned = await inspectOwned(agentDir);
 
@@ -323,7 +302,7 @@ export async function updateRoute(
 
   const route = await acquisition(owned.remote);
   const { backend } = route;
-  const update: Update = { agentDir, owned, pinned, restart, reconnect };
+  const update: Update = { agentDir, owned, pinned };
 
   return {
     installed,
@@ -331,19 +310,19 @@ export async function updateRoute(
     screen: (progress) =>
       actionForm({
         title: "Update gateway",
-        note: `Gateway ${installed} is installed; this version of pi-peers pins ${pinned}. Update installs the verified ${pinned}, restarts the shared gateway once and reconnects this Pi. Other sessions briefly disconnect.`,
+        note: `Gateway ${installed} is installed; this version of pi-peers pins ${pinned}. Update installs the verified ${pinned} without stopping a running gateway.`,
         details: () =>
           withTechnical(
             [
               `Update downloads or builds the verified gateway ${pinned} and records it as this setup's program.`,
-              "Settings, keys and this session are kept.",
+              "Settings and keys are kept. The new program is used the next time the gateway starts.",
             ],
             [
               route.description,
-              `Same crash-safe install-record update as repair (repair.json ledger, .previous-* backups). Then exactly ONE machine-bound restart request through the hash-verified old program ${owned.record.executable}; an uncertain outcome is never replayed. Update does not delete the old program; the next gateway start removes its install folder once no setup record names it and it is over an hour old.`,
+              `Same crash-safe install-record update as repair (repair.json ledger, .previous-* backups). Update does not delete the old program; the next gateway start removes its install folder once no setup record names it and it is over an hour old.`,
             ],
           ),
-        detailsDescription: "What updating downloads, changes and restarts.",
+        detailsDescription: "What updating downloads and changes.",
         consent: () => ({
           label: "Update gateway",
           action: "Update",
@@ -351,7 +330,7 @@ export async function updateRoute(
             backend === undefined
               ? { kind: "blocked", reason: route.blocked ?? "no verified gateway download" }
               : { kind: "ready", value: backend },
-          description: `Install ${pinned}, restart the gateway once and reconnect this Pi.`,
+          description: `Install ${pinned}. A running gateway is not stopped.`,
           blockedHelp: BLOCKED_HELP,
           run: (chosen) => {
             progress("Updating", UPDATE_STEPS, async (step) => updateWork(update, chosen, step));

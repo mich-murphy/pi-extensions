@@ -13,7 +13,7 @@ import {
 import type { SetupBackend } from "../onboarding/backend.js";
 import type { GatewayCatalog } from "../onboarding/catalog.js";
 import { GATEWAY_REMOTE_SETUP_CAPABILITIES } from "../onboarding/catalog.js";
-import { gatewayVersion, requestManagedRestart } from "../onboarding/managed.js";
+import { gatewayVersion } from "../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { prepareSetup } from "../onboarding/setup.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
@@ -21,6 +21,7 @@ import {
   builtGateway,
   dialog,
   nativeFixture,
+  nativeIncarnation,
   nativeUntil,
   noPins,
   setupCommand,
@@ -82,7 +83,7 @@ describe("updating a working older gateway to the pinned version", () => {
     vi.unstubAllEnvs();
     await rm(fixture.root, { recursive: true, force: true });
   });
-  test("setup offers Update, swaps the program, restarts the old gateway once and the new one serves this Pi", async () => {
+  test("Update records the new program without interrupting the old gateway and uses it next start", async () => {
     const pinned = await builtVersion();
     const catalog = pinning(pinned);
     const old = await oldGateway(fixture.root, fixture.executable);
@@ -115,8 +116,7 @@ describe("updating a working older gateway to the pinned version", () => {
     await copyFile(builtGateway, replacement);
     await chmod(replacement, 0o500);
     const acquire = vi.fn<SetupBackend["acquire"]>(async () => replacement);
-    const restart = vi.fn<typeof requestManagedRestart>(requestManagedRestart);
-    const supplied = { backend: { acquire }, description: "TEST pinned gateway", restart };
+    const supplied = { backend: { acquire }, description: "TEST pinned gateway" };
     const activate = vi.fn<ActivatePlan>();
 
     const reconnect = vi.fn<(fresh?: boolean) => Promise<void>>(async (fresh) =>
@@ -133,15 +133,15 @@ describe("updating a working older gateway to the pinned version", () => {
       ).resolves.toMatchObject({ value: "Manage" });
       expect(acquire).not.toHaveBeenCalled();
 
+      const oldSocket = await nativeIncarnation(setup.socketPath);
       const ctx = dialog(["Update gateway", "APPLY"]);
       await setupCommand(agent, ctx, activate, supplied, reconnect, { catalog });
       expect(ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining(`Gateway updated to ${pinned}`),
+        expect.stringContaining(`Gateway ${pinned} installed`),
         "info",
       );
       expect(acquire).toHaveBeenCalledOnce();
-      expect(restart).toHaveBeenCalledOnce();
-      expect(reconnect).toHaveBeenCalledExactlyOnceWith(true);
+      expect(reconnect).not.toHaveBeenCalled();
       expect(activate).not.toHaveBeenCalled();
       await expect(readManaged(agent, selected.adapter)).resolves.toMatchObject({
         executable: replacement,
@@ -151,7 +151,29 @@ describe("updating a working older gateway to the pinned version", () => {
       });
       const calls = await readFile(old.calls, "utf8");
       expect(calls.split("\n").filter((line) => line === "--managed")).toHaveLength(1);
-      expect(calls.split("\n").filter((line) => line === "--request-restart")).toHaveLength(1);
+      expect(calls.split("\n").filter((line) => line === "--request-restart")).toHaveLength(0);
+      await expect(nativeIncarnation(setup.socketPath)).resolves.toBe(oldSocket);
+      live.close();
+      await nativeUntil(async () => !existsSync(setup.socketPath));
+      const next = new GatewayClient({
+        config: selected.adapter,
+        peer,
+        incoming: () => {
+          throw new Error("Unexpected authored request");
+        },
+        statusChanged: () => undefined,
+        ensureGateway: reloadManagedLauncher(agent, selected.adapter, setup),
+      });
+      try {
+        await next.reconnect();
+        await expect(nativeIncarnation(setup.socketPath)).resolves.not.toBe(oldSocket);
+        await expect(next.discover(["local"], false)).resolves.toMatchObject({
+          outcome: { tag: "ok", value: { peers: [{ peer }] } },
+        });
+        await expect(readFile(old.calls, "utf8")).resolves.toBe(calls);
+      } finally {
+        next.close();
+      }
       await expect(
         prepareSetup(agent, activate, supplied, reconnect, { catalog }),
       ).resolves.toMatchObject({ value: "Manage" });

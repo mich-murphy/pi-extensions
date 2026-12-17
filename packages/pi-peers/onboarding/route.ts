@@ -10,10 +10,6 @@ export type ActivatePlan = (
   replace?: boolean,
 ) => Promise<void>;
 
-export type RestartOutcome = "acknowledged" | "uncertain" | "not-running";
-
-export type Restart = (setup: ManagedSetup) => Promise<RestartOutcome>;
-
 export type Reconnect = (fresh?: boolean) => Promise<void>;
 
 export type UpdateOffer = {
