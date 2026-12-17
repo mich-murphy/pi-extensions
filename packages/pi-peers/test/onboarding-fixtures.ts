@@ -15,7 +15,9 @@ import type { ActivatePlan, Reconnect } from "../onboarding/route.js";
 import { prepareSetup } from "../onboarding/setup.js";
 import type { SetupOptions, Supplied } from "../onboarding/setup.js";
 
-export const builtGateway = resolve("packages/pi-peers/gateway/target/debug/pi-gateway");
+export const builtGateway = resolve(
+  process.env.PI_SESSION_GATEWAY_BINARY ?? "packages/pi-peers/gateway/target/debug/pi-gateway",
+);
 
 export async function nativeFixture() {
   const root = await mkdtempSocket("pc-");
@@ -53,7 +55,7 @@ function whois(name: string, address: string, stableId: string): string {
     Node: {
       ID: 7,
       StableID: stableId,
-      Name: `${name.toUpperCase()}.tail0000.ts.net.`,
+      Name: `${name}.tail0000.ts.net.`,
       Addresses: [`${address}/32`],
       Tags: ["tag:dev"],
     },
@@ -85,7 +87,7 @@ function fakeTailscale(machine: string, backend: string): string {
     `if [ "$1" = "ip" ] && [ "$3" = "${TAILNET.other}" ]; then echo ${TAILNET.otherAddress}; exit 0; fi`,
     `if [ "$1" = "ip" ] && [ "$3" = "${TAILNET.other}.tail0000.ts.net." ]; then echo ${TAILNET.otherAddress}; exit 0; fi`,
     `if [ "$1" = "whois" ] && [ "$2" = "--json" ] && [ "$3" = "${TAILNET.otherAddress}" ]; then echo '${whois(TAILNET.other, TAILNET.otherAddress, "nDev")}'; exit 0; fi`,
-    `if [ "$1" = "whois" ] && [ "$2" = "--json" ] && [ "$3" = "${TAILNET.ipOnlyAddress}" ]; then echo '${whois(TAILNET.ipOnly, TAILNET.ipOnlyAddress, "nBuild")}'; exit 0; fi`,
+    `if [ "$1" = "whois" ] && [ "$2" = "--json" ] && [ "$3" = "${TAILNET.ipOnlyAddress}" ]; then echo '${whois(TAILNET.ipOnly.toUpperCase(), TAILNET.ipOnlyAddress, "nBuild")}'; exit 0; fi`,
     `if [ "$1" = "whois" ]; then echo 'peer not found' >&2; exit 1; fi`,
     "echo 'no such host' >&2",
     "exit 1",

@@ -503,14 +503,14 @@ function configuredText(snapshot: ManagedSnapshot, options: DoctorOptions): stri
   ].join(". ");
 }
 
-function snapshotDegradedText(reason: string, snapshot: ManagedSnapshot): string | undefined {
-  if (reason === "own-name" && snapshot.self !== undefined && snapshot.machineId !== undefined) {
-    const { reason: problem, fix } = tailnetNameMismatch(snapshot.self, snapshot.machineId);
-
-    return `${problem}. ${fix}`;
+function snapshotNameMismatch({ self, machineId }: ManagedSnapshot): string | undefined {
+  if (self === undefined || machineId === undefined || self === machineId) {
+    return undefined;
   }
 
-  return degradedText(reason);
+  const { reason, fix } = tailnetNameMismatch(self, machineId);
+
+  return `${reason}. ${fix}`;
 }
 
 function snapshotCheck(snapshot: ManagedSnapshot, options: DoctorOptions): Check {
@@ -521,7 +521,9 @@ function snapshotCheck(snapshot: ManagedSnapshot, options: DoctorOptions): Check
     return { row: line("Remote link", "None (this machine only)"), detail };
   }
 
-  if (snapshot.state === "configured") {
+  const mismatch = snapshotNameMismatch(snapshot);
+
+  if (snapshot.state === "configured" && mismatch === undefined) {
     const live = liveLinkText(options);
     const up =
       live === undefined || options.liveLinks?.every((link) => link.state === "up") === true;
@@ -549,7 +551,7 @@ function snapshotCheck(snapshot: ManagedSnapshot, options: DoctorOptions): Check
   }
 
   const reason = snapshot.reason ?? snapshot.state;
-  const known = snapshotDegradedText(reason, snapshot);
+  const known = mismatch ?? degradedText(reason);
 
   return {
     row: line(

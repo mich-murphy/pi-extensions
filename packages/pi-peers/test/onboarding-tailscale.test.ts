@@ -514,7 +514,25 @@ describe("doctor and status from the gateway's diagnosis", () => {
   test.each([
     ["native", async () => remoteRow(await doctorReport(agent))],
     [
-      "fixture",
+      "configured report",
+      async () =>
+        diagnosed({
+          ...configured,
+          self: { ...configured.self, name: "mut1ny" },
+          peer: { name: "dev-01", stableId: "nDev", tags: ["tag:dev"], allow: [] },
+        }),
+    ],
+    [
+      "configured listener report",
+      async () =>
+        diagnosed({
+          ...configured,
+          endpoint: { mode: "listen", address: `${TAILNET.self[0]}:7443` },
+          self: { ...configured.self, name: "mut1ny" },
+        }),
+    ],
+    [
+      "own-name report",
       async () =>
         diagnosed({
           state: "degraded",
