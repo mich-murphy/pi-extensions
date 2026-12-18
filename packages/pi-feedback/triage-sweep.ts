@@ -20,7 +20,9 @@ export const TEMP_PREFIX = "pi-feedback-triage-";
 
 export const BRANCH_PREFIX = "feedback-triage/";
 
-export async function exists(path: string): Promise<boolean> {
+export const CLEANUP_RESERVE = 60_000;
+
+async function exists(path: string): Promise<boolean> {
   return stat(path).then(
     () => true,
     () => false,
@@ -43,23 +45,28 @@ function isTriageWorkspace(record: WorkspaceRecord): boolean {
   );
 }
 
-async function hasBranch(repo: string, branch: string): Promise<boolean> {
-  const found = await run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], {
-    cwd: repo,
-  });
-
-  return found.code === 0;
+async function cleanupGit(cwd: string, deadline: number, args: ReadonlyArray<string>) {
+  return run("git", args, { cwd, timeout: Math.max(1, Math.ceil(deadline - performance.now())) });
 }
 
-async function gitStep(cwd: string, args: ReadonlyArray<string>): Promise<string | undefined> {
-  const ran = await run("git", args, { cwd });
+async function gitStep(
+  cwd: string,
+  deadline: number,
+  args: ReadonlyArray<string>,
+): Promise<string | undefined> {
+  const ran = await cleanupGit(cwd, deadline, args);
+  const why = ran.timedOut ? "timed out during cleanup" : `failed: ${ran.stderr.trim()}`;
 
-  return ran.code === 0 ? undefined : `git ${args.join(" ")} failed: ${ran.stderr.trim()}`;
+  return ran.code === 0 && !ran.timedOut ? undefined : `git ${args.join(" ")} ${why}`;
 }
 
 export type Removal = { readonly removed: Array<string>; readonly failed: Array<string> };
 
-async function removeInRepo(record: WorkspaceRecord, removal: Removal): Promise<void> {
+async function removeInRepo(
+  record: WorkspaceRecord,
+  removal: Removal,
+  deadline: number,
+): Promise<void> {
   const note = (label: string, error: string | undefined): void => {
     if (error === undefined) {
       removal.removed.push(label);
@@ -71,26 +78,45 @@ async function removeInRepo(record: WorkspaceRecord, removal: Removal): Promise<
   if (await exists(record.worktree)) {
     note(
       `worktree ${record.worktree}`,
-      await gitStep(record.repo, ["worktree", "remove", "--force", record.worktree]),
+      await gitStep(record.repo, deadline, ["worktree", "remove", "--force", record.worktree]),
     );
   }
 
-  const pruned = await gitStep(record.repo, ["worktree", "prune"]);
+  const pruned = await gitStep(record.repo, deadline, ["worktree", "prune"]);
 
   if (pruned !== undefined) {
     removal.failed.push(pruned);
   }
 
-  if (await hasBranch(record.repo, record.branch)) {
-    note(`branch ${record.branch}`, await gitStep(record.repo, ["branch", "-D", record.branch]));
+  const branch = await cleanupGit(record.repo, deadline, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/heads/${record.branch}`,
+  ]);
+
+  if (branch.timedOut) {
+    removal.failed.push(`Checking branch ${record.branch} timed out during cleanup`);
+  } else if (branch.code === 0) {
+    note(
+      `branch ${record.branch}`,
+      await gitStep(record.repo, deadline, ["branch", "-D", record.branch]),
+    );
+  } else if (branch.code !== 1 || branch.stderr !== "") {
+    removal.failed.push(
+      `Checking branch ${record.branch} failed (exit ${branch.code}): ${branch.stderr.trim()}`,
+    );
   }
 }
 
-export async function removeWorkspace(record: WorkspaceRecord): Promise<Removal> {
+export async function removeWorkspace(
+  record: WorkspaceRecord,
+  limit = performance.now() + CLEANUP_RESERVE,
+): Promise<Removal> {
   const removal: Removal = { removed: [], failed: [] };
 
   if (await exists(record.repo)) {
-    await removeInRepo(record, removal);
+    await removeInRepo(record, removal, Math.min(limit, performance.now() + CLEANUP_RESERVE));
   }
 
   const temp = dirname(record.worktree);

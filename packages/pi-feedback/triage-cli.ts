@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { readLedger } from "./ledger.ts";
 import type { LedgerEvent, Triage } from "./ledger.ts";
 import { isTriageBusy } from "./triage-lock.ts";
-import { isTriageStopped, runTriage } from "./triage-run.ts";
+import { isTriageFailed, isTriageStopped, runTriage } from "./triage-run.ts";
 import { syncTriage } from "./triage-sync.ts";
 
 export const TRIAGE_USAGE = `  pi-feedback triage [--group <group>] [--dry-run] [--model <provider/id>]
@@ -20,12 +20,6 @@ export type TriageIo = {
 };
 
 type RunFlags = { group?: string; model?: string; dryRun: boolean };
-
-function piCli(): string {
-  return fileURLToPath(
-    new URL("bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")),
-  );
-}
 
 function parseFlags(args: ReadonlyArray<string>): RunFlags | undefined {
   const flags: RunFlags = { dryRun: false };
@@ -108,7 +102,7 @@ async function locked(io: TriageIo, body: () => Promise<number>): Promise<number
   try {
     return await body();
   } catch (error) {
-    if (isTriageBusy(error)) {
+    if (isTriageBusy(error) || isTriageFailed(error)) {
       io.err(`${error.message}\n`);
 
       return 1;
@@ -117,7 +111,7 @@ async function locked(io: TriageIo, body: () => Promise<number>): Promise<number
     if (isTriageStopped(error)) {
       io.err(`${error.message}\n`);
 
-      return 143;
+      return error.signal === "SIGINT" ? 130 : 143;
     }
 
     throw error;
@@ -129,7 +123,6 @@ async function runCommand(flags: RunFlags, io: TriageIo): Promise<number> {
     ledger: io.ledger,
     agentDir: dirname(dirname(io.ledger)),
     repo: REPO,
-    piCli: piCli(),
     group: flags.group,
     model: flags.model,
     dryRun: flags.dryRun,

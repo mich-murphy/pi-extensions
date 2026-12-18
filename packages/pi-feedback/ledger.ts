@@ -648,18 +648,31 @@ async function readOnce(file: string, attempt: number) {
   }
 }
 
-export async function readLedger(file: string, attempt = 1): Promise<LedgerRead> {
+export async function readLedgerSnapshot(
+  file: string,
+  attempt = 1,
+): Promise<{ text: string; ledger: LedgerRead }> {
   const read = await readOnce(file, attempt);
 
   if (!read.settled) {
-    return readLedger(file, attempt + 1);
+    return readLedgerSnapshot(file, attempt + 1);
   }
 
-  const { events, skipped } = parseLedger(read.texts.join("\n"));
+  const text = read.texts.join("\n");
+  const { events, skipped } = parseLedger(text);
   const seen = new Set<string>();
 
   return {
-    events: events.filter((event) => !seen.has(event.id) && Boolean(seen.add(event.id))),
-    skipped,
+    text,
+    ledger: {
+      events: events.filter((event) => !seen.has(event.id) && Boolean(seen.add(event.id))),
+      skipped,
+    },
   };
+}
+
+export async function readLedger(file: string): Promise<LedgerRead> {
+  const { ledger } = await readLedgerSnapshot(file);
+
+  return ledger;
 }
