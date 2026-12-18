@@ -286,17 +286,14 @@ async function finishUpdate(update: Update, setup: Owned["record"], step: Step):
 
   try {
     step(UPDATE_STEPS[2]);
-    const restart = await restartAndConnect(
-      { agentDir, setup, control, forceRestart: true },
-      async (config) => {
-        step(UPDATE_STEPS[3]);
-        if (reconnect === undefined) {
-          throw new NotActiveError("Open a new Pi session to connect with the saved settings.");
-        }
+    const restart = await restartAndConnect({ agentDir, setup, control }, async (config) => {
+      step(UPDATE_STEPS[3]);
+      if (reconnect === undefined) {
+        throw new NotActiveError("Open a new Pi session to connect with the saved settings.");
+      }
 
-        await reconnect(true, { config, setup });
-      },
-    );
+      await reconnect(true, { config, setup });
+    });
 
     return {
       ok: true,

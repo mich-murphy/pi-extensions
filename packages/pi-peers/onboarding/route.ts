@@ -13,11 +13,15 @@ export type ActivatePlan = (
 
 export type ReviewedAdapter = { readonly config: Configuration; readonly setup: ManagedSetup };
 
-export type Reconnect = (fresh?: boolean, reviewed?: ReviewedAdapter) => Promise<void>;
+export type Reconnect = (
+  fresh?: boolean,
+  reviewed?: ReviewedAdapter,
+) => Promise<void> | Promise<"current" | "saved" | undefined>;
 
 export type LiveGateway = {
   readonly machineId: string;
   readonly gatewaySha256: string | undefined;
+  readonly stillOpen?: () => boolean;
 };
 
 export type RunningGateway = (socketPath: string) => LiveGateway | undefined;
@@ -37,7 +41,7 @@ export type ReviewedRestart = {
   readonly agentDir: string;
   readonly control: GatewayControl;
   readonly activation?: boolean;
-  readonly forceRestart?: boolean;
+  readonly labelOnly?: boolean;
 };
 
 export type ActivationOptions = {

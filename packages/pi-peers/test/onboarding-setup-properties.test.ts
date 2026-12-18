@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { constants, existsSync, watch } from "node:fs";
+import { constants, existsSync, readFileSync, watch } from "node:fs";
 import { open, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Server } from "node:net";
@@ -139,6 +139,14 @@ class FakeGateway {
     return this.loaded;
   }
   running = () => (this.joined ? this.loaded : undefined);
+
+  loadSaved(): void {
+    const bytes = readFileSync(this.paths.gateway);
+    this.loaded = {
+      machineId: decodeGateway(parseJson(bytes)).machineId,
+      gatewaySha256: digest(bytes),
+    };
+  }
 
   async start(joined: boolean): Promise<void> {
     const bytes = await readFile(this.paths.gateway);
@@ -310,6 +318,7 @@ type Observation = {
   stale: boolean;
   current: boolean;
   reviewedLive: boolean;
+  sameName: boolean;
   eligible: boolean;
   messages: Array<string>;
   requests: Array<Control>;
@@ -401,7 +410,8 @@ class Walk {
     const canInterleave = kind !== "link" && kind !== "unlink";
     const stale = eligible && canInterleave && action.interleaving !== "none";
 
-    return { kind, edited, label, invalid, eligible, reviewed, stale };
+    const sameName = edited === this.saved.machineId;
+    return { kind, edited, label, invalid, eligible, reviewed, stale, sameName };
   }
 
   private async command({
@@ -594,7 +604,8 @@ function needsRestart(action: Observation): boolean {
     !action.stale &&
     action.live !== undefined &&
     action.known === action.reviewed.machineId &&
-    (action.kind === "update" || !action.reviewedLive)
+    (!action.reviewedLive ||
+      !(action.kind === "activate" || (action.kind === "apply" && action.sameName)))
   );
 }
 
@@ -739,13 +750,123 @@ describe("managed setup state machine", () => {
   });
 });
 
+const editSets = [
+  ["label"],
+  ["scope"],
+  ["grant"],
+  ["label", "scope"],
+  ["label", "grant"],
+  ["scope", "grant"],
+  ["label", "scope", "grant"],
+] as const;
+const applyReach = ["label current", "label old", "other current", "other old"] as const;
+
+function applyAnswers(edits: ReadonlyArray<(typeof editSets)[number][number]>, value: string) {
+  return [
+    ...(edits.includes("label") ? [`Label=Edited ${value}`] : []),
+    ...(edits.includes("scope") ? [`Scope=work-${value}`] : []),
+    ...(edits.includes("grant") ? ["Permissions", "Allow", "Deny"] : []),
+    "APPLY",
+  ];
+}
+
+async function sameNameChange(tc: TestCase, hit: (label: string) => void): Promise<void> {
+  const machine = tc.draw(fromRegex("[a-z][a-z0-9-]{0,31}"));
+  const value = tc.draw(fromRegex("[a-z][a-z0-9]{0,15}"));
+  const edits = tc.draw(sampledFrom(editSets));
+  const state = tc.draw(sampledFrom(["loaded", "older"] as const));
+  const labelOnly = edits.length === 1 && edits[0] === "label";
+  const root = await mkdtempSocket("ps-");
+  const agent = join(root, "agent");
+  const gateway = new FakeGateway(setupPaths(agent));
+  vi.stubEnv("HOME", root);
+  try {
+    const tools = await fakeTools(root, machine);
+    const initial = localPlan(
+      { ...defaultChoices(machine), machineId: machine },
+      gateway.paths.socket,
+    );
+    const backend = { acquire: async () => tools.old };
+    const live =
+      state === "loaded"
+        ? initial
+        : localPlan({ ...initial.choices, scopeId: "old-runtime" }, gateway.paths.socket);
+    const record = await applyLocal(agent, live, backend, () => undefined);
+    await gateway.start(true);
+    if (state === "older") {
+      await saveOwnedPlan(agent, record, initial, true);
+    }
+    const ctx = dialog(applyAnswers(edits, value));
+    const connected = async () => {
+      await expect(lockIsHeld(gateway.paths.lock)).resolves.toBe(false);
+      await gateway.connect();
+    };
+    await setupCommand(
+      agent,
+      ctx,
+      connected,
+      { backend, description: "Same-name setup fixture", restart: gateway.restart },
+      connected,
+      {
+        running: () => {
+          if (state === "loaded") {
+            gateway.loadSaved();
+          }
+          return gateway.running();
+        },
+        catalog,
+      },
+    );
+    const saved = decodeConfiguration(parseJson(await readFile(gateway.paths.adapter)));
+    assertOnlyEdited(edits, initial, saved);
+    expect(gateway.writes.map(({ expected }) => expected)).toStrictEqual(
+      labelOnly && state === "loaded" ? [] : [machine],
+    );
+    hit(`${labelOnly ? "label" : "other"} ${state === "loaded" ? "current" : "old"}`);
+    hit(edits.join("+"));
+  } finally {
+    await gateway.stop();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+function assertOnlyEdited(
+  edits: ReadonlyArray<(typeof editSets)[number][number]>,
+  initial: ReturnType<typeof localPlan>,
+  adapter: ReturnType<typeof decodeConfiguration>,
+): void {
+  expect(adapter.machineId).toBe(initial.adapter.machineId);
+  expect(adapter.label !== initial.adapter.label).toBe(edits.includes("label"));
+  expect(adapter.scopeIds[0] !== initial.adapter.scopeIds[0]).toBe(edits.includes("scope"));
+  expect(
+    adapter.policies[0]?.permissions.length !== initial.adapter.policies[0]?.permissions.length,
+  ).toBe(edits.includes("grant"));
+}
+
+const sameNameSettings = nativePropertySettings(10);
+const sameNameRequired =
+  (sameNameSettings.testCases ?? 0) >= 60
+    ? [...applyReach, ...editSets.map((edits) => edits.join("+"))]
+    : ["label current", "other current", "other old"];
+
+describe("same-name settings changes", () => {
+  test(
+    "Apply skips a same-name restart iff the edit is label-only and its hash is live",
+    { timeout: propertyTimeout(100_000, 60) },
+    async () => {
+      await reachRun(sameNameSettings, sameNameRequired, sameNameChange);
+    },
+  );
+});
+
 const sameNameEdits = ["label", "scope", "grant", "link"] as const;
 const registration = ["registered", "unregistered"] as const;
 const editCoverage = sameNameEdits.flatMap((edit) =>
   registration.map((status) => `${edit}/${status}`),
 );
 
-async function sameNameChange(tc: TestCase, hit: (label: string) => void): Promise<void> {
+async function singleSameNameChange(tc: TestCase, hit: (label: string) => void): Promise<void> {
   const machine = tc.draw(fromRegex("[a-z][a-z0-9-]{0,31}"));
   const value = tc.draw(fromRegex("[a-z][a-z0-9]{0,15}"));
   const edit = tc.draw(sampledFrom(sameNameEdits));
@@ -790,7 +911,7 @@ async function sameNameChange(tc: TestCase, hit: (label: string) => void): Promi
     );
     const next = decodeConfiguration(parseJson(await readFile(gateway.paths.adapter)));
     const nextGateway = decodeGateway(parseJson(await readFile(gateway.paths.gateway)));
-    assertOnlyEdited(edit, initial, next, nextGateway);
+    assertSingleEdit(edit, initial, next, nextGateway);
     expect(gateway.writes.map(({ expected }) => expected)).toStrictEqual(
       status === "registered" && edit !== "label" ? [machine] : [],
     );
@@ -808,7 +929,7 @@ async function sameNameChange(tc: TestCase, hit: (label: string) => void): Promi
   }
 }
 
-function assertOnlyEdited(
+function assertSingleEdit(
   edit: (typeof sameNameEdits)[number],
   initial: ReturnType<typeof localPlan>,
   adapter: ReturnType<typeof decodeConfiguration>,
@@ -823,16 +944,16 @@ function assertOnlyEdited(
   expect(gateway.remote !== undefined).toBe(edit === "link");
 }
 
-const sameNameSettings = nativePropertySettings(8);
-const sameNameRequired =
-  (sameNameSettings.testCases ?? 0) >= 60 ? editCoverage : [...sameNameEdits, ...registration];
+const singleNameSettings = nativePropertySettings(8);
+const singleNameRequired =
+  (singleNameSettings.testCases ?? 0) >= 60 ? editCoverage : [...sameNameEdits, ...registration];
 
-describe("same-name settings changes", () => {
+describe("same-name witness for single edits", () => {
   test(
     "only a registered same-name witness authorizes one restart then a reconnect",
     { timeout: propertyTimeout(100_000, 60) },
     async () => {
-      await reachRun(sameNameSettings, sameNameRequired, sameNameChange);
+      await reachRun(singleNameSettings, singleNameRequired, singleSameNameChange);
     },
   );
 });

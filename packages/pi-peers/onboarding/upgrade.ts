@@ -89,8 +89,9 @@ function retiredFiles(manage: Manage): string {
 async function keepWork(reconnect: Reconnect | undefined, step: Step): Promise<Outcome> {
   step(RECONNECT_STEPS[0]);
 
+  let source;
   try {
-    await reconnect?.();
+    source = await reconnect?.();
   } catch {
     return failed(
       "Reconnect failed",
@@ -101,7 +102,10 @@ async function keepWork(reconnect: Reconnect | undefined, step: Step): Promise<O
 
   return {
     ok: true,
-    headline: "✓ Reconnected with this Pi’s current settings",
+    headline:
+      source === "saved"
+        ? "✓ Connected with the saved settings"
+        : "✓ Reconnected with this Pi’s current settings",
     facts: [],
     next: "Nothing was changed. Open another Pi session to collaborate.",
   };
@@ -146,6 +150,7 @@ function changed(plan: LocalPlan): Array<[string, string]> {
 type Change = {
   readonly plan: LocalPlan;
   readonly failure: string;
+  readonly labelOnly?: boolean;
   readonly done: Outcome;
 };
 
@@ -165,18 +170,18 @@ async function changeWork(manage: Manage, change: Change, step: Step): Promise<O
   try {
     step(EDIT_STEPS[1]);
     const restart = await restartAndConnect(
-      { agentDir, setup: updated, control: manage.control },
+      { agentDir, setup: updated, control: manage.control, labelOnly: change.labelOnly === true },
       async (adapter) => activate({ ...plan, adapter }, updated, true),
     );
 
     const done = {
       ...change.done,
-      technical: [restart.detail, "This Pi runtime explicitly replaced while idle."],
+      technical: [
+        ...(restart.notice === undefined ? [restart.detail] : []),
+        "This Pi runtime explicitly replaced while idle.",
+      ],
     };
-
-    return restart.notice === undefined
-      ? done
-      : { ...done, next: `${restart.notice} ${done.next}` };
+    return restart.notice === undefined ? done : { ...done, notice: restart.notice };
   } catch (error) {
     return afterSave(error instanceof Error ? error : undefined, ["Settings saved."]);
   }
@@ -448,7 +453,8 @@ function actionRows(manage: Manage, progress: Progress): Array<Row> {
       id: "keep",
       label: "Keep and reconnect",
       value: "",
-      description: "Reconnect using this Pi’s current settings. Nothing is written.",
+      description:
+        "Reuse this Pi’s current settings, or load the saved settings if this Pi has no runtime. Nothing is written.",
       activation: {
         kind: "consent",
         action: "Reconnect",
@@ -547,6 +553,15 @@ function manageNote(manage: Manage): string {
     : `Set up as ${machine}, linked over Tailscale (${endpointText(link.endpoint)}). Nothing changes until you choose Apply.`;
 }
 
+function labelOnlyEdit(saved: LocalPlan | undefined, plan: LocalPlan): boolean {
+  return (
+    saved !== undefined &&
+    saved.adapter.label !== plan.adapter.label &&
+    canonical({ ...saved.adapter, label: plan.adapter.label }) === canonical(plan.adapter) &&
+    canonical(saved.gateway) === canonical(plan.gateway)
+  );
+}
+
 function manageScreen(
   manage: Manage,
   rebuild: ManageFormOptions["rebuild"],
@@ -567,6 +582,7 @@ function manageScreen(
             {
               plan,
               failure: "Changing settings failed",
+              labelOnly: labelOnlyEdit(manage.saved, plan),
               done: {
                 ok: true,
                 headline: `✓ Settings changed — connected as ${visibleText(plan.adapter.machineId)}`,

@@ -61,11 +61,17 @@ function retryableReconnect(error: unknown, guarded: boolean): boolean {
   );
 }
 
+type ReconnectEpisode = {
+  promise: Promise<void>;
+  controller: AbortController;
+  reviewedHash: string | undefined;
+};
+
 export class GatewayClient {
   private connection: Connection | undefined;
   private connecting: Promise<Connection> | undefined;
   private initialization: AbortController | undefined;
-  private episode: { promise: Promise<void>; controller: AbortController } | undefined;
+  private episode: ReconnectEpisode | undefined;
   private closed = false;
   private readonly lifetime = new AbortController();
   private generation = 0;
@@ -154,6 +160,10 @@ export class GatewayClient {
   registeredConfigSha256(): string | undefined {
     return this.connection === undefined ? undefined : this.registeredHash;
   }
+  connectionWitness(): (() => boolean) | undefined {
+    const connection = this.connection;
+    return connection === undefined ? undefined : () => this.connection === connection;
+  }
   status() {
     return {
       status: this.diagnostic,
@@ -218,7 +228,7 @@ export class GatewayClient {
   private async connect(
     deadline: number,
     callerSignal?: AbortSignal,
-    reviewedHash?: string,
+    episode?: ReconnectEpisode,
   ): Promise<Connection> {
     const signal =
       callerSignal === undefined
@@ -233,12 +243,20 @@ export class GatewayClient {
       throw new ConnectionFailureError("unavailable", false);
     }
 
+    const guarded = this.episode;
+    if (guarded?.reviewedHash !== undefined && guarded !== episode) {
+      await waitFor(guarded.promise, deadline, signal);
+      return this.reviewedConnection(guarded.reviewedHash);
+    }
+
     if (this.connection !== undefined) {
-      return this.connection;
+      return episode?.reviewedHash === undefined
+        ? this.connection
+        : this.reviewedConnection(episode.reviewedHash);
     }
 
     if (this.connecting === undefined) {
-      const pending = this.initialize(reviewedHash);
+      const pending = this.initialize(episode?.reviewedHash);
       this.connecting = pending;
       void pending
         .finally(() => {
@@ -249,13 +267,22 @@ export class GatewayClient {
         .catch(() => undefined);
     }
 
-    return waitFor(
+    const connected = await waitFor(
       this.connecting,
       deadline,
       this.initialization === undefined
         ? signal
         : AbortSignal.any([signal, this.initialization.signal]),
     );
+    return episode?.reviewedHash === undefined
+      ? connected
+      : this.reviewedConnection(episode.reviewedHash);
+  }
+  private reviewedConnection(hash: string): Connection {
+    if (this.connection === undefined || this.registeredHash !== hash) {
+      throw new ConfigurationMismatchError();
+    }
+    return this.connection;
   }
   private async expectedConfiguration(
     deadline: number,
@@ -537,18 +564,13 @@ export class GatewayClient {
       throw new ConnectionFailureError("cancelled", false);
     }
 
+    const previous = this.episode;
     const fence = fresh || reviewedHash !== undefined;
-    if (this.episode !== undefined && !fence) {
-      return waitFor(
-        this.episode.promise,
-        performance.now() + 60_000,
-        signal ?? this.lifetime.signal,
-      );
-    }
-
-    if (fence) {
-      this.episode?.controller.abort();
-      this.fenceTransport();
+    if (previous !== undefined && (previous.reviewedHash !== undefined || !fence)) {
+      if (reviewedHash !== undefined && previous.reviewedHash !== reviewedHash) {
+        throw new ConfigurationMismatchError();
+      }
+      return waitFor(previous.promise, performance.now() + 60_000, signal ?? this.lifetime.signal);
     }
 
     const controller = new AbortController();
@@ -559,41 +581,48 @@ export class GatewayClient {
       ...(signal === undefined ? [] : [signal]),
     ]);
 
-    const promise = this.operation(async () => {
-      const deadline = performance.now() + 60_000;
+    const completion = Promise.withResolvers<undefined>();
+    const episode = { promise: completion.promise, controller, reviewedHash };
+    this.episode = episode;
+    try {
+      if (fence) {
+        previous?.controller.abort();
+        this.fenceTransport();
+      }
+      void this.operation(async () => {
+        const deadline = performance.now() + 60_000;
 
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        try {
-          // eslint-disable-next-line eslint/no-await-in-loop -- One bounded reconnect episode; attempts must be sequential.
-          await this.connect(deadline, episodeSignal, reviewedHash);
-
-          return;
-        } catch (error) {
-          if (
-            !retryableReconnect(error, reviewedHash !== undefined) ||
-            attempt === 5 ||
-            performance.now() >= deadline
-          ) {
-            throw error;
-          }
-
+        for (let attempt = 0; attempt < 6; attempt += 1) {
           try {
-            const milliseconds = Math.min(4000, 100 * 2 ** attempt);
-            // eslint-disable-next-line eslint/no-await-in-loop -- Retry backoff is sequential and consumes the same deadline.
-            await (this.options.delay?.(milliseconds, episodeSignal) ??
-              delay(milliseconds, undefined, { signal: episodeSignal }));
-          } catch {
-            throw new ConnectionFailureError("cancelled", false);
+            // eslint-disable-next-line eslint/no-await-in-loop -- One bounded reconnect episode; attempts must be sequential.
+            await this.connect(deadline, episodeSignal, episode);
+
+            return;
+          } catch (error) {
+            if (
+              !retryableReconnect(error, reviewedHash !== undefined) ||
+              attempt === 5 ||
+              performance.now() >= deadline
+            ) {
+              throw error;
+            }
+
+            try {
+              const milliseconds = Math.min(4000, 100 * 2 ** attempt);
+              // eslint-disable-next-line eslint/no-await-in-loop -- Retry backoff is sequential and consumes the same deadline.
+              await (this.options.delay?.(milliseconds, episodeSignal) ??
+                delay(milliseconds, undefined, { signal: episodeSignal }));
+            } catch {
+              throw new ConnectionFailureError("cancelled", false);
+            }
           }
         }
-      }
-    });
+      }).then(() => {
+        completion.resolve(undefined);
+        return undefined;
+      }, completion.reject);
 
-    const episode = { promise, controller };
-    this.episode = episode;
-
-    try {
-      await promise;
+      await episode.promise;
     } finally {
       if (this.episode === episode) {
         this.episode = undefined;

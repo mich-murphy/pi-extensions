@@ -8,6 +8,7 @@ import { dialog, nativeUntil } from "./onboarding-fixtures.js";
 export function extensionHost(testBackend?: Parameters<typeof communication>[1]) {
   const notifications: Array<string> = [];
   const entries: Array<string> = [];
+  const reports: Array<unknown> = [];
   const answers: Array<string | undefined> = [];
   let idle = true;
   let beforeConsent: (() => Promise<void>) | undefined;
@@ -44,8 +45,11 @@ export function extensionHost(testBackend?: Parameters<typeof communication>[1])
   const sessionId = freshId();
 
   const fixture = extensionFixture({
-    appendEntry: (type) => {
+    appendEntry: (type, data) => {
       entries.push(type);
+      if (type === "peers-report") {
+        reports.push(data);
+      }
     },
   });
 
@@ -59,6 +63,7 @@ export function extensionHost(testBackend?: Parameters<typeof communication>[1])
     notifications,
     unusedAnswers: () => answers.length,
     entries,
+    reports,
     setIdle: (value: boolean) => {
       idle = value;
     },

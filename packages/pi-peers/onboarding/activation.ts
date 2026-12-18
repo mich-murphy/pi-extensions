@@ -14,7 +14,7 @@ import {
   WAIT_FOR_GATEWAY,
 } from "./outcome.js";
 import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
-import type { ActivationOptions, ReviewedRestart } from "./route.js";
+import type { ActivationOptions, LiveGateway, ReviewedRestart } from "./route.js";
 
 const STEPS = [
   "Checking whether to restart the gateway",
@@ -37,11 +37,19 @@ type RestartResult = "not-running" | "already-live" | "acknowledged" | "uncertai
 
 async function dispatch(
   { setup, control }: ReviewedRestart,
+  live: LiveGateway,
   lock: AbortSignal,
 ): Promise<RestartResult> {
   const gateway = await regularBytes(setup.gatewayPath);
   if (gateway === undefined || digest(gateway) !== setup.gatewaySha256) {
     throw SETTINGS_CHANGED();
+  }
+
+  if (
+    live.stillOpen?.() === false ||
+    control.running?.(setup.socketPath)?.machineId !== live.machineId
+  ) {
+    throw gatewayPending(live.machineId);
   }
 
   lock.throwIfAborted();
@@ -72,9 +80,10 @@ async function restartIfKnown(
     throw gatewayPending(machineId, live.machineId);
   }
 
-  return reviewed.forceRestart !== true && live.gatewaySha256 === setup.gatewaySha256
+  return (activation === true || reviewed.labelOnly === true) &&
+    live.gatewaySha256 === setup.gatewaySha256
     ? "already-live"
-    : dispatch(reviewed, lock);
+    : dispatch(reviewed, live, lock);
 }
 
 async function connectAfterRestart(

@@ -484,11 +484,12 @@ export default function registerCommunication(
     (ctx: PeersContext): Reconnect =>
     async (fresh, reviewed) => {
       if (reviewed === undefined) {
+        const source = owned === undefined ? "saved" : "current";
         const result = await reconnectCurrent(ctx, fresh);
         if (!result.connected) {
           throw new Error(NOT_ACCEPTED);
         }
-        return;
+        return source;
       }
 
       const runtime = owned;
@@ -497,15 +498,18 @@ export default function registerCommunication(
       } else {
         await registered(runtime, generation, reviewed.setup);
       }
+      return undefined;
     };
 
   const runningGateway: RunningGateway = (socketPath) => {
     const session = owned?.session;
 
-    return session?.config.socketPath === socketPath && session.status().connected
+    const stillOpen = session?.client.connectionWitness();
+    return session?.config.socketPath === socketPath && stillOpen !== undefined
       ? {
           machineId: session.peer.machineId,
           gatewaySha256: session.client.registeredConfigSha256(),
+          stillOpen: () => owned?.session === session && stillOpen(),
         }
       : undefined;
   };

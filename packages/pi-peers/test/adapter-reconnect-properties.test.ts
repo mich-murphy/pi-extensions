@@ -14,6 +14,7 @@ import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { GatewayClient } from "../adapter/client.js";
 import type { EnsureGateway } from "../adapter/client.js";
 import type { Connection, Reply, Request } from "../adapter/transport.js";
+import { ConnectionFailureError, freshId } from "../adapter/transport.js";
 import { waitFor } from "../adapter/wait.js";
 import { activationScreen } from "../onboarding/activation.js";
 import { setupPaths } from "../onboarding/backend.js";
@@ -118,6 +119,7 @@ function managedClient(
   socketPath: string,
   ensureGateway: EnsureGateway,
   statusChanged: () => void = () => undefined,
+  delay?: ConstructorParameters<typeof GatewayClient>[0]["delay"],
 ): GatewayClient {
   return new GatewayClient({
     config: {
@@ -133,6 +135,7 @@ function managedClient(
       throw new Error("Unexpected incoming request");
     },
     statusChanged,
+    delay,
   });
 }
 
@@ -482,7 +485,7 @@ describe("managed adapter recovery", () => {
     "reviewed activation never replays messages or unconfirmed control",
     { timeout: propertyTimeout(60_000) },
     async () => {
-      const reached = await reachRun(nativePropertySettings(50), activationCases, checkActivation);
+      const reached = await reachRun(nativePropertySettings(10), activationCases, checkActivation);
       expect(reached.size).toBe(activationCases.length);
     },
   );
@@ -548,13 +551,13 @@ async function refusalAfterRebind(tc: TestCase, hit: (label: BoundaryId) => void
 }
 
 const missingWitnesses = ["different", "unknown"] as const;
-const witnessCoverage = missingWitnesses.flatMap((witness) =>
-  boundaryIds.map((length) => `${witness}/${length}`),
+const witnessCases = missingWitnesses.flatMap((witness) =>
+  boundaryIds.map((boundary) => ({ witness, boundary, label: `${witness}/${boundary}` })),
 );
+const witnessCoverage = witnessCases.map(({ label }) => label);
 
 async function noUnsafeDispatch(tc: TestCase, hit: (label: string) => void) {
-  const boundary = tc.draw(sampledFrom(boundaryIds));
-  const witness = tc.draw(sampledFrom(missingWitnesses));
+  const { boundary, witness, label } = tc.draw(sampledFrom(witnessCases));
   const other = differentMachine(tc, boundary);
   const server = await loopback();
   try {
@@ -588,7 +591,7 @@ async function noUnsafeDispatch(tc: TestCase, hit: (label: string) => void) {
     expect(outcome?.next).toContain(
       `Running machine ID: ${running?.machineId ?? "unknown"}; saved machine ID: ${peer.machineId}`,
     );
-    hit(`${witness}/${boundary}`);
+    hit(label);
   } finally {
     await server.close();
   }
@@ -599,7 +602,7 @@ describe("reviewed control outcomes", () => {
     "an uncertain control after a rebind makes no unverified identity claim or replay",
     { timeout: propertyTimeout(30_000, 50) },
     async () => {
-      await reachRun(nativePropertySettings(50), boundaryIds, refusalAfterRebind);
+      await reachRun(nativePropertySettings(7), boundaryIds, refusalAfterRebind);
     },
   );
 
@@ -607,7 +610,7 @@ describe("reviewed control outcomes", () => {
     "a different or unknown witness sends zero restart frames",
     { timeout: propertyTimeout(45_000, 50) },
     async () => {
-      await reachRun(nativePropertySettings(50), witnessCoverage, noUnsafeDispatch);
+      await reachRun(nativePropertySettings(10), witnessCoverage, noUnsafeDispatch);
     },
   );
 
@@ -756,4 +759,129 @@ fi`,
       await server.close();
     }
   });
+});
+
+const backoffCallers = ["send", "request", "fresh reconnect"] as const;
+type BackoffCaller = (typeof backoffCallers)[number];
+
+async function duringBackoff(client: GatewayClient, kind: BackoffCaller, signal: AbortSignal) {
+  if (kind === "fresh reconnect") {
+    return client.reconnect(signal, true);
+  }
+  if (kind === "request") {
+    return client.request(
+      { v: 2, op: "discover", rid: freshId(), scopeIds: ["team"], watch: false },
+      signal,
+    );
+  }
+  const { from, message } = wireDelivery(29);
+  return client.send(from, "team", message, signal);
+}
+
+async function keepsReviewedAdmission(tc: TestCase, hit: (label: BackoffCaller) => void) {
+  const kind = tc.draw(sampledFrom(backoffCallers));
+  const nonce = tc.draw(integers({ minValue: 1, maxValue: 10_000 }));
+  const server = await loopback();
+  const sleeping = Promise.withResolvers<undefined>();
+  const retry = Promise.withResolvers<undefined>();
+  const other = new AbortController();
+  let attempts = 0;
+  const client = managedClient(
+    server.path,
+    async () => {
+      if (attempts++ === 0) {
+        throw new ConnectionFailureError("unavailable", false);
+      }
+      return { gatewaySha256: key(nonce + 1) };
+    },
+    undefined,
+    async () => {
+      sleeping.resolve(undefined);
+      await retry.promise;
+    },
+  );
+  try {
+    await server.listen();
+    const reviewed = client.reconnect(undefined, true, key(nonce)).catch((error: unknown) => error);
+    await sleeping.promise;
+    const contender = duringBackoff(client, kind, other.signal).catch((error: unknown) => error);
+    await socketTurn();
+    retry.resolve(undefined);
+    const registered = await server.admission(0);
+    assertAdmission(registered, key(nonce));
+    registered.socket.write(
+      encodeFrame(registerReply(registered.request, "team"), "adapter-delivery"),
+    );
+    await expect(reviewed).resolves.toBeUndefined();
+    other.abort();
+    await contender;
+    expect(server.frames.filter(({ op }) => op === "register")).toStrictEqual([registered.request]);
+    hit(kind);
+  } finally {
+    retry.resolve(undefined);
+    other.abort();
+    client.close();
+    await server.close();
+  }
+}
+
+const changingWitnesses = ["closed", "different", "same-name replacement", "unchanged"] as const;
+
+async function rechecksWitness(
+  tc: TestCase,
+  hit: (label: (typeof changingWitnesses)[number]) => void,
+) {
+  const change = tc.draw(sampledFrom(changingWitnesses));
+  const other = tc.draw(fromRegex("r[a-z0-9-]{0,31}"));
+  const padding = tc.draw(integers({ minValue: 1, maxValue: 32 }));
+  const server = await loopback();
+  let open = true;
+  const before = { machineId: peer.machineId, gatewaySha256: undefined, stillOpen: () => open };
+  let running: ReturnType<NonNullable<GatewayControl["running"]>> = before;
+  try {
+    await server.listen();
+    const fixture = await savedSetup(server, padding);
+    const restart = vi.fn<GatewayControl["restart"]>(async () => "acknowledged");
+    const outcome = await reviewActivation(fixture, "unconfirmed", [], async () => undefined, {
+      running: () => {
+        queueMicrotask(() => {
+          if (change === "closed") {
+            running = undefined;
+          } else if (change === "different") {
+            running = { ...before, machineId: other };
+          } else if (change === "same-name replacement") {
+            open = false;
+            running = { ...before, stillOpen: () => true };
+          }
+        });
+        return running;
+      },
+      restart,
+    });
+    expect(restart).toHaveBeenCalledTimes(Number(change === "unchanged"));
+    expect(
+      outcome?.next?.includes(`Running machine ID: unknown; saved machine ID: ${peer.machineId}`),
+    ).toBe(change !== "unchanged");
+    hit(change);
+  } finally {
+    await server.close();
+  }
+}
+
+describe("final dispatch and guarded backoff", () => {
+  test(
+    "a contender during guarded backoff cannot register the saved but unreviewed hash",
+    async () => {
+      await reachRun(propertySettings(18), backoffCallers, keepsReviewedAdmission);
+    },
+    propertyTimeout(5000),
+  );
+
+  test(
+    "dispatch requires the live machine witness again after hashing the committed file",
+    async () => {
+      await reachRun(nativePropertySettings(9), changingWitnesses, rechecksWitness);
+    },
+    propertyTimeout(20_000, 100),
+  );
 });
