@@ -1,0 +1,306 @@
+import { execFileSync, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { JsonValue } from "@earendil-works/pi-ai";
+import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
+import { errnoCode } from "../../../shared/errno.ts";
+import { ledgerPath } from "../../ledger.ts";
+import { runTriage } from "../../triage-run.ts";
+import { signal } from "../events.ts";
+
+const fixture = fileURLToPath(new URL("scripted-model.ts", import.meta.url));
+const runner = fileURLToPath(new URL("run-triage.ts", import.meta.url));
+const ownExtension = fileURLToPath(new URL("../../index.ts", import.meta.url));
+const MODEL = "feedback-e2e/scripted";
+const PR_URL = "https://github.com/example/repo/pull/7";
+
+const FAKE_GH = `#!/bin/sh
+printf '%s\\n' "$1 $2 $3 $4 $5 $6" >> "$FAKE_GH_LOG"
+case "$1 $2" in
+  "pr create") [ -z "$FAKE_GH_CREATE_FAILS" ] || exit 1; echo "${PR_URL}" ;;
+  "pr view") cat "$FAKE_GH_VIEW" ;;
+  *) exit 1 ;;
+esac
+`;
+
+const FIXTURE_NPM = `#!/bin/sh
+if [ "$1" = ci ]; then
+  ln -s "$FEEDBACK_TEST_MODULES" node_modules || exit 1
+  if [ -n "$FEEDBACK_TEST_INSTALL_EXIT" ]; then
+    echo 'fixture install failed after creating node_modules' >&2
+    exit "$FEEDBACK_TEST_INSTALL_EXIT"
+  fi
+  exit 0
+fi
+exec "$FEEDBACK_TEST_NPM" "$@"
+`;
+
+const modules = fileURLToPath(new URL("../../../../node_modules", import.meta.url));
+function git(cwd: string, ...args: Array<string>): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8" });
+}
+
+async function waitForFile(file: string, tries = 600): Promise<string> {
+  const text = await readFile(file, "utf8").catch(() => "");
+
+  if (text !== "") {
+    return text;
+  }
+
+  if (tries === 0) {
+    throw new Error(`${file} never appeared`);
+  }
+
+  await new Promise((resolve) => {
+    setTimeout(resolve, 100);
+  });
+
+  return waitForFile(file, tries - 1);
+}
+
+function killPid(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if (errnoCode(error) !== "ESRCH") {
+      throw error;
+    }
+  }
+}
+
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+
+    return true;
+  } catch (error) {
+    return errnoCode(error) !== "ESRCH";
+  }
+}
+
+async function present(path: string): Promise<boolean> {
+  return stat(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+const notOursCall = {
+  name: "triage_verdict",
+  arguments: { decision: "not-ours", belongsTo: "pi-core", reason: "Pi's read tool" },
+};
+const LONG = 60_000;
+
+const fix = {
+  name: "triage_verdict",
+  arguments: { decision: "fix", layer: "test", summary: "cover the failure", files: ["fixed.txt"] },
+};
+
+export default function triagePipeline() {
+  const state = {
+    root: "",
+    repo: "",
+    remote: "",
+    agentDir: "",
+    ledger: "",
+    env: {} as NodeJS.ProcessEnv,
+    output: "",
+    ghView: "",
+    scratch: "",
+  };
+  let compileCache: string;
+  const savedTmp = process.env.TMPDIR;
+  const children: Array<ChildProcess> = [];
+  const orphans: Array<number> = [];
+
+  async function startWaitingRun(runLedger: string, runAgentDir: string) {
+    const marker = join(state.root, `wait-${String(children.length)}.pid`);
+    const script = join(state.root, `script-wait-${String(children.length)}.json`);
+    await writeFile(script, "[]");
+    const child = spawn(
+      process.execPath,
+      ["--experimental-strip-types", runner, runLedger, runAgentDir, state.repo, MODEL],
+      {
+        env: {
+          ...state.env,
+          TMPDIR: state.scratch,
+          PI_FEEDBACK_SCRIPT: script,
+          PI_FEEDBACK_WAIT: marker,
+        },
+        stdio: "ignore",
+      },
+    );
+    children.push(child);
+    const piPid = Number(await waitForFile(marker));
+    orphans.push(piPid);
+
+    return child;
+  }
+
+  async function terminate(child: ChildProcess, kill: NodeJS.Signals): Promise<void> {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill(kill);
+      await exited;
+    }
+
+    for (const pid of orphans) {
+      killPid(pid);
+    }
+  }
+
+  async function triage(
+    steps: ReadonlyArray<
+      ReadonlyArray<{
+        readonly name: string;
+        readonly arguments: Readonly<Record<string, JsonValue>>;
+      }>
+    >,
+    dryRun = false,
+  ) {
+    const script = join(state.root, `script-${Date.now()}.json`);
+    await writeFile(script, JSON.stringify(steps));
+    state.output = "";
+
+    return runTriage({
+      ledger: state.ledger,
+      agentDir: state.agentDir,
+      repo: state.repo,
+      group: undefined,
+      model: MODEL,
+      dryRun,
+      env: { ...state.env, PI_FEEDBACK_SCRIPT: script },
+      out: (text) => {
+        state.output += text;
+      },
+    });
+  }
+
+  async function leftovers() {
+    const temps = await readdir(state.scratch);
+
+    return {
+      worktrees: git(state.repo, "worktree", "list").trim().split("\n").length,
+      branches: git(
+        state.repo,
+        "for-each-ref",
+        "--format=%(refname:short)",
+        "refs/heads/feedback-triage",
+      ),
+      temps: temps.filter((name) => name.startsWith("pi-feedback-triage-")),
+    };
+  }
+
+  async function ghCalls(): Promise<Array<string>> {
+    const text = await readFile(join(state.root, "gh.log"), "utf8").catch(() => "");
+
+    return text.split("\n").filter((line) => line !== "");
+  }
+
+  beforeAll(async () => {
+    compileCache = await mkdtemp(join(tmpdir(), "pi-feedback-triage-cache-"));
+  });
+
+  beforeEach(async () => {
+    state.root = await mkdtemp(join(tmpdir(), "pi-feedback-triage-e2e-"));
+    state.repo = join(state.root, "repo");
+    state.remote = join(state.root, "remote.git");
+    state.agentDir = join(state.root, "agent");
+    state.ledger = ledgerPath(state.agentDir);
+    const bin = join(state.root, "bin");
+    state.scratch = join(state.root, "tmp");
+    await Promise.all([
+      mkdir(state.repo),
+      mkdir(bin),
+      mkdir(join(state.root, "home")),
+      mkdir(state.scratch),
+    ]);
+    process.env.TMPDIR = state.scratch;
+    await mkdir(join(state.agentDir, "harness-feedback"), { recursive: true });
+    await writeFile(join(bin, "gh"), FAKE_GH, { mode: 0o755 });
+    await writeFile(join(bin, "npm"), FIXTURE_NPM, { mode: 0o755 });
+    const npm = execFileSync("sh", ["-c", "command -v npm"], { encoding: "utf8" }).trim();
+    await writeFile(
+      join(state.repo, "package.json"),
+      `${JSON.stringify({ name: "fixture", private: true, scripts: { check: "test ! -e fail.txt" } })}\n`,
+    );
+    const extensionDir = join(state.repo, "packages", "pi-feedback");
+    await mkdir(extensionDir, { recursive: true });
+    await writeFile(
+      join(extensionDir, "index.ts"),
+      `export { default } from ${JSON.stringify(ownExtension)};\n`,
+    );
+    git(state.root, "init", "-q", "--bare", "-b", "main", state.remote);
+    git(state.repo, "init", "-q", "-b", "main");
+    git(state.repo, "config", "user.name", "Triage Test");
+    git(state.repo, "config", "user.email", "triage@example.invalid");
+    git(state.repo, "config", "commit.gpgsign", "false");
+    git(state.repo, "add", ".");
+    git(state.repo, "commit", "-q", "-m", "init");
+    git(state.repo, "remote", "add", "origin", state.remote);
+    git(state.repo, "push", "-q", "origin", "main");
+    await writeFile(
+      state.ledger,
+      [signal({ n: 1, session: "a" }), signal({ n: 2, session: "b" })]
+        .map((row) => `${JSON.stringify(row)}\n`)
+        .join(""),
+    );
+    state.env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      HOME: join(state.root, "home"),
+      PI_CODING_AGENT_DIR: state.agentDir,
+      PI_OFFLINE: "1",
+      NODE_COMPILE_CACHE: compileCache,
+      FEEDBACK_TEST_MODULES: modules,
+      FEEDBACK_TEST_NPM: npm,
+      PI_FEEDBACK_TRIAGE_EXTENSIONS: fixture,
+      FAKE_GH_LOG: join(state.root, "gh.log"),
+      FAKE_GH_VIEW: join(state.root, "gh-view.json"),
+    };
+    state.ghView = join(state.root, "gh-view.json");
+  });
+
+  afterEach(async () => {
+    await Promise.all(children.splice(0).map(async (child) => terminate(child, "SIGKILL")));
+
+    for (const pid of orphans.splice(0)) {
+      killPid(pid);
+    }
+
+    if (savedTmp === undefined) {
+      Reflect.deleteProperty(process.env, "TMPDIR");
+    } else {
+      process.env.TMPDIR = savedTmp;
+    }
+
+    await rm(state.root, { recursive: true, force: true });
+  });
+
+  afterAll(async () => {
+    await rm(compileCache, { recursive: true, force: true });
+  });
+
+  return {
+    state,
+    triage,
+    leftovers,
+    startWaitingRun,
+    terminate,
+    ghCalls,
+    present,
+    running,
+    git,
+    fixture,
+    model: MODEL,
+    prUrl: PR_URL,
+    fix,
+    notOursCall,
+    timeout: LONG,
+    modelPid: () => Number(orphans.at(-1)),
+  };
+}

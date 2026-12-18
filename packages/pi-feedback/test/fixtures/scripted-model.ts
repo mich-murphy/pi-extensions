@@ -70,14 +70,15 @@ export default function scriptedModel(pi: ExtensionAPI): void {
     });
   }
 
-  pi.registerProvider("feedback-e2e", {
+  const useDefault = env.PI_FEEDBACK_SCRIPT_DEFAULT === "1";
+  const provider: Parameters<ExtensionAPI["registerProvider"]>[1] = {
     name: "Offline scripted model",
     baseUrl: "scripted://offline",
     apiKey: "scripted-offline",
     api: API,
     models: [
       {
-        id: "scripted",
+        id: useDefault ? "gpt-9999-sol" : "scripted",
         name: "Scripted",
         reasoning: false,
         input: ["text"],
@@ -97,5 +98,11 @@ export default function scriptedModel(pi: ExtensionAPI): void {
 
       return scriptedTurn(model, stepCalls(index), `Step ${index} done.`);
     },
-  });
+  };
+
+  if (useDefault) {
+    pi.registerProvider("openai", provider);
+  } else {
+    pi.registerProvider("feedback-e2e", provider);
+  }
 }

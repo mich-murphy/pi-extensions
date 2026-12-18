@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Result } from "effect";
 import type { Types } from "effect";
@@ -27,7 +27,6 @@ import { EMPTY_STREAM, foldEvent, gaveUp } from "./triage-stream.ts";
 import type { StreamState } from "./triage-stream.ts";
 import {
   BRANCH_PREFIX,
-  exists,
   forgetWorkspace,
   recordWorkspace,
   removeWorkspace,
@@ -37,7 +36,7 @@ import {
 import { decodeVerdict, TRIAGE_ENV, TRIAGE_OWNER_ENV, TRIAGE_TOOL } from "./triage-verdict.ts";
 
 const TEMPLATE = fileURLToPath(new URL("prompts/triage.md", import.meta.url));
-const OWN_EXTENSION = fileURLToPath(new URL("index.ts", import.meta.url));
+const OWN_EXTENSION = "packages/pi-feedback/index.ts";
 const EXTRA_EXTENSIONS = "PI_FEEDBACK_TRIAGE_EXTENSIONS";
 const BASE = "origin/main";
 const RUN_TIMEOUT = 30 * 60_000;
@@ -47,7 +46,6 @@ export type TriageOptions = {
   readonly ledger: string;
   readonly agentDir: string;
   readonly repo: string;
-  readonly piCli: string;
   readonly group: string | undefined;
   readonly model: string | undefined;
   readonly dryRun: boolean;
@@ -62,12 +60,15 @@ type Workspace = {
   readonly branch: string;
 };
 
-type Prepared = {
+type Selection = {
   readonly candidate: Candidate;
+  readonly ledgerDigest: string;
+};
+
+type Prepared = Selection & {
   readonly model: string;
   readonly extensions: ReadonlyArray<string>;
   readonly promptVersion: string;
-  readonly ledgerDigest: string;
 };
 
 type CommitMessage = { readonly subject: string; readonly body: string };
@@ -76,6 +77,19 @@ type Applied = { readonly outcome: Triage["outcome"]; readonly pr?: string };
 
 class TriageStopped extends Error {
   readonly _tag = "TriageStopped" as const;
+}
+
+class TriageInstallFailed extends Error {
+  readonly _tag = "TriageInstallFailed" as const;
+}
+
+export function isTriageInstallFailed(error: unknown): error is Error {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    error._tag === "TriageInstallFailed"
+  );
 }
 
 export function isTriageStopped(error: unknown): error is Error {
@@ -111,29 +125,40 @@ async function readSources(
     .split("\n")
     .filter((line) => line !== "")
     .map((line) => join(repo, line));
-  const extra = (env[EXTRA_EXTENSIONS] ?? "").split(":").filter((path) => path !== "");
-  const paths = [...own, ...extra].filter((path) => path !== OWN_EXTENSION);
+  const extra = (env[EXTRA_EXTENSIONS] ?? "")
+    .split(":")
+    .filter((path) => path !== "")
+    .map((path) => resolve(path));
+  const paths = [...own, ...extra].filter((path) => path !== join(repo, OWN_EXTENSION));
   const texts = await Promise.all(paths.map(async (path) => readText(path)));
 
   return paths.map((path, index) => ({ path, text: texts[index] ?? "" }));
 }
 
+function piCli(workspace: Workspace): string {
+  return join(
+    workspace.worktree,
+    "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+  );
+}
+
 async function listModels(
-  options: TriageOptions,
+  workspace: Workspace,
+  env: NodeJS.ProcessEnv,
   extensions: ReadonlyArray<string>,
   search: ReadonlyArray<string>,
 ): Promise<string> {
   const listed = await run(
     process.execPath,
     [
-      options.piCli,
+      piCli(workspace),
       "--offline",
       "--no-extensions",
       ...extensions.flatMap((path) => ["-e", path]),
       "--list-models",
       ...search,
     ],
-    { env: options.env },
+    { cwd: workspace.worktree, env },
   );
 
   return listed.stdout;
@@ -141,6 +166,7 @@ async function listModels(
 
 async function chooseModel(
   options: TriageOptions,
+  workspace: Workspace,
   sources: ReadonlyArray<ExtensionSource>,
 ): Promise<string> {
   if (options.model !== undefined) {
@@ -151,7 +177,7 @@ async function chooseModel(
     providerExtensions(DEFAULT_PROVIDER, sources, new Set([DEFAULT_PROVIDER])),
     () => [],
   );
-  const listed = await listModels(options, extensions, [DEFAULT_SEARCH]);
+  const listed = await listModels(workspace, options.env, extensions, [DEFAULT_SEARCH]);
   const model = latestSol(parseModelList(listed));
 
   if (model === undefined) {
@@ -164,7 +190,8 @@ async function chooseModel(
 }
 
 async function extensionsFor(
-  options: TriageOptions,
+  workspace: Workspace,
+  env: NodeJS.ProcessEnv,
   model: string,
   sources: ReadonlyArray<ExtensionSource>,
 ): Promise<ReadonlyArray<string>> {
@@ -177,7 +204,7 @@ async function extensionsFor(
   let found = providerExtensions(provider, sources, new Set());
 
   if (Result.isFailure(found)) {
-    const builtin = parseModelList(await listModels(options, [], []));
+    const builtin = parseModelList(await listModels(workspace, env, [], []));
     found = providerExtensions(provider, sources, new Set(builtin.map((known) => known.provider)));
   }
 
@@ -185,7 +212,7 @@ async function extensionsFor(
     throw new TypeError(found.failure);
   }
 
-  return [...found.success, OWN_EXTENSION];
+  return [...found.success, join(workspace.worktree, OWN_EXTENSION)];
 }
 
 async function planWorkspace(options: TriageOptions, group: string): Promise<Workspace> {
@@ -227,11 +254,32 @@ async function openWorkspace(options: TriageOptions, workspace: Workspace): Prom
     workspace.worktree,
     BASE,
   ]);
+}
 
-  const modules = join(options.repo, "node_modules");
+async function installDependencies(
+  workspace: Workspace,
+  env: NodeJS.ProcessEnv,
+  stop: AbortSignal,
+): Promise<void> {
+  const args = ["ci", "--include=dev", "--no-audit", "--no-fund"];
+  const log = join(workspace.trace, "install.log");
+  const installed = await run("npm", args, {
+    cwd: workspace.worktree,
+    env,
+    timeout: RUN_TIMEOUT,
+    signal: stop,
+  }).catch((error: unknown) => ({ code: 1, stdout: "", stderr: String(error) }));
+  await writeFile(
+    log,
+    `$ npm ${args.join(" ")}\n${installed.stdout}${installed.stderr}\nexit ${installed.code}\n`,
+    {
+      mode: 0o600,
+    },
+  );
+  checkStopped(stop);
 
-  if (await exists(modules)) {
-    await symlink(modules, join(workspace.worktree, "node_modules"));
+  if (installed.code !== 0) {
+    throw new TriageInstallFailed(`npm ci failed (exit ${installed.code}); see ${log}`);
   }
 }
 
@@ -290,7 +338,8 @@ async function runModel(
       controller.abort();
     }
   };
-  const ran = await run(process.execPath, [options.piCli, ...piArgs(prepared, workspace, prompt)], {
+  const args = [piCli(workspace), ...piArgs(prepared, workspace, prompt)];
+  const ran = await run(process.execPath, args, {
     cwd: workspace.worktree,
     env: {
       ...options.env,
@@ -512,25 +561,28 @@ async function triageIn(
   return row;
 }
 
-async function prepare(options: TriageOptions): Promise<Prepared | undefined> {
+async function select(options: TriageOptions): Promise<Selection | undefined> {
   const bytes = await readText(options.ledger);
   const { events } = await readLedger(options.ledger);
   const candidate = selectCandidate(events, options.group);
 
-  if (candidate === undefined) {
-    return undefined;
-  }
+  return candidate === undefined ? undefined : { candidate, ledgerDigest: digest(bytes) };
+}
 
-  const sources = await readSources(options.repo, options.env);
-  const model = await chooseModel(options, sources);
-  const template = await readFile(TEMPLATE, "utf8");
+async function prepare(
+  options: TriageOptions,
+  workspace: Workspace,
+  selection: Selection,
+  template: string,
+): Promise<Prepared> {
+  const sources = await readSources(workspace.worktree, options.env);
+  const model = await chooseModel(options, workspace, sources);
 
   return {
-    candidate,
+    ...selection,
     model,
-    extensions: await extensionsFor(options, model, sources),
+    extensions: await extensionsFor(workspace, options.env, model, sources),
     promptVersion: promptVersion(template),
-    ledgerDigest: digest(bytes),
   };
 }
 
@@ -539,9 +591,9 @@ async function triageLocked(
   stop: AbortSignal,
 ): Promise<Triage | undefined> {
   await sweepKilledRuns(options.ledger, options.out);
-  const prepared = await prepare(options);
+  const selection = await select(options);
 
-  if (prepared === undefined) {
+  if (selection === undefined) {
     options.out(
       options.group === undefined
         ? "No ready group without an active verdict.\n"
@@ -551,15 +603,17 @@ async function triageLocked(
     return undefined;
   }
 
-  const { group, why } = prepared.candidate;
-  options.out(`Group: ${group.id} (${why}, ${group.owner}) with ${prepared.model}\n`);
+  const { group, why } = selection.candidate;
   const workspace = await planWorkspace(options, group.id);
   options.out(`Trace: ${workspace.trace}\n`);
 
   try {
     checkStopped(stop);
     await openWorkspace(options, workspace);
+    await installDependencies(workspace, options.env, stop);
     const template = await readFile(TEMPLATE, "utf8");
+    const prepared = await prepare(options, workspace, selection, template);
+    options.out(`Group: ${group.id} (${why}, ${group.owner}) with ${prepared.model}\n`);
     const row = await triageIn(options, prepared, workspace, template, stop);
     options.out(`Verdict: ${JSON.stringify(row.verdict ?? null)}\n`);
     options.out(`Triage ${row.group}: ${row.outcome}${row.pr === undefined ? "" : ` ${row.pr}`}\n`);

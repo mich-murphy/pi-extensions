@@ -20,7 +20,7 @@ export const TEMP_PREFIX = "pi-feedback-triage-";
 
 export const BRANCH_PREFIX = "feedback-triage/";
 
-export async function exists(path: string): Promise<boolean> {
+async function exists(path: string): Promise<boolean> {
   return stat(path).then(
     () => true,
     () => false,
