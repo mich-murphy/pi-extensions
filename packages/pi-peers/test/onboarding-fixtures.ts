@@ -1,16 +1,23 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { copyFile, chmod, mkdir, lstat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { vi } from "vitest";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { errnoCode } from "../../shared/errno.js";
+import { executableDigest, setupPaths } from "../onboarding/backend.js";
 import type { GatewayCatalog } from "../onboarding/catalog.js";
 import type { DialogContext } from "../onboarding/dialog.js";
+import { digest } from "../onboarding/files.js";
+import { gatewayEnvironment } from "../onboarding/managed.js";
 import { outcomeLevel, outcomeText } from "../onboarding/menu/progress.js";
 import type { Outcome } from "../onboarding/menu/progress.js";
 import { peersMenu } from "../onboarding/menu/root.js";
 import { runMenu } from "../onboarding/menu/run.js";
 import type { MenuContext } from "../onboarding/menu/run.js";
+import type { LocalPlan } from "../onboarding/plan.js";
 import type { ActivatePlan, Reconnect } from "../onboarding/route.js";
 import { prepareSetup } from "../onboarding/setup.js";
 import type { SetupOptions, Supplied } from "../onboarding/setup.js";
@@ -18,6 +25,39 @@ import type { SetupOptions, Supplied } from "../onboarding/setup.js";
 export const builtGateway = resolve(
   process.env.PI_SESSION_GATEWAY_BINARY ?? "packages/pi-peers/gateway/target/debug/pi-gateway",
 );
+
+export async function seedManagedFixture(
+  agent: string,
+  plan: LocalPlan,
+  executable: string,
+): Promise<void> {
+  const paths = setupPaths(agent);
+  const adapter = `${JSON.stringify(plan.adapter, null, 2)}\n`;
+  const gateway = `${JSON.stringify(plan.gateway, null, 2)}\n`;
+  const socketPath = plan.adapter.socketPath;
+  const [executableSha256] = await Promise.all([
+    executableDigest(executable),
+    mkdir(paths.directory, { recursive: true, mode: 0o700 }),
+    mkdir(dirname(socketPath), { recursive: true, mode: 0o700 }),
+  ]);
+  const record = {
+    version: 1,
+    executable,
+    executableSha256,
+    adapterSha256: digest(adapter),
+    gatewaySha256: digest(gateway),
+    gatewayPath: paths.gateway,
+    socketPath,
+  };
+  await Promise.all([
+    writeFile(paths.adapter, adapter, { mode: 0o600 }),
+    writeFile(paths.gateway, gateway, { mode: 0o600 }),
+    writeFile(paths.metadata, JSON.stringify(record), { mode: 0o600 }),
+    writeFile(paths.installed, JSON.stringify({ executable, sha256: executableSha256 }), {
+      mode: 0o600,
+    }),
+  ]);
+}
 
 export async function nativeFixture() {
   const root = await mkdtempSocket("pc-");
@@ -107,14 +147,14 @@ export async function tailscaleGateway(native: { root: string; executable: strin
 }
 
 export async function tailscaleFixture(machine: string, backend = "Running") {
-  const native = await nativeFixture();
-  const gateway = await tailscaleGateway(native);
-  const bin = join(native.root, "tailscale-bin");
+  const root = await mkdtempSocket("pc-");
+  const gateway = await tailscaleGateway({ root, executable: builtGateway });
+  const bin = join(root, "tailscale-bin");
   await mkdir(bin, { mode: 0o700 });
   const tailscale = join(bin, "tailscale");
   await writeFile(tailscale, fakeTailscale(machine, backend), { mode: 0o700 });
 
-  return { root: native.root, ...gateway, tailscale };
+  return { root, ...gateway, tailscale };
 }
 
 const LOCAL = "Local only — no remote connections (recommended)";
@@ -247,6 +287,43 @@ export function dialog(
       notify: vi.fn<DialogContext["ui"]["notify"]>(),
     },
   };
+}
+
+const execute = promisify(execFile);
+const LAUNCH_SNAPSHOT = ".fixture-launch";
+
+export async function writeStoppableGateway(
+  executable: string,
+  real: string,
+  prelude: ReadonlyArray<string> = [],
+): Promise<void> {
+  await writeFile(
+    executable,
+    [
+      "#!/bin/sh",
+      ...prelude,
+      `if [ "$1" = --managed ]; then /bin/cp "$3" "$3${LAUNCH_SNAPSHOT}" || exit "$?"; fi`,
+      `exec ${JSON.stringify(real)} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o500 },
+  );
+}
+
+export async function stopManagedFixture({ gateway, socket }: { gateway: string; socket: string }) {
+  if (!existsSync(socket)) {
+    return;
+  }
+
+  await execute(builtGateway, ["--request-restart", `${gateway}${LAUNCH_SNAPSHOT}`], {
+    env: gatewayEnvironment(),
+    timeout: 5000,
+  }).catch(async (error: unknown) => {
+    if (existsSync(socket)) {
+      throw error;
+    }
+  });
+  await nativeUntil(async () => !existsSync(socket));
 }
 
 export async function nativeUntil(check: () => Promise<boolean>, deadlineMs = 5000): Promise<void> {

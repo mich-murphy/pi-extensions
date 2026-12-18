@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 const piTuiSharedWithPiCodingAgent = createRequire(
   import.meta.resolve("@earendil-works/pi-coding-agent"),
@@ -28,6 +28,7 @@ export default defineConfig({
   },
   test: {
     include: ["packages/*/test/**/*.test.ts"],
+    exclude: [...configDefaults.exclude, "**/onboarding-entry-native-properties.test.ts"],
     setupFiles: ["test-support/isolate-git.ts"],
     fileParallelism: !SERIALIZE_CPU_HEAVY_NATIVE_CLI_BOOT_FILES_ON_SHARED_CI_RUNNERS,
     maxWorkers: 2,

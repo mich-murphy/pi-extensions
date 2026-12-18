@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import type { TestCase } from "@hegeldev/hegel";
 import { booleans, fromRegex, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
@@ -8,10 +10,9 @@ import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import type { Permission } from "../adapter/config.js";
-import { applyLocal, setupPaths } from "../onboarding/backend.js";
+import { setupPaths } from "../onboarding/backend.js";
 import { doctorReport } from "../onboarding/doctor.js";
-import { managedSnapshot } from "../onboarding/managed.js";
-import type { ManagedSetup } from "../onboarding/managed.js";
+import { gatewayEnvironment } from "../onboarding/managed.js";
 import { remoteDraft, remoteGate } from "../onboarding/menu/remote-form.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import type { LocalPlan } from "../onboarding/plan.js";
@@ -20,7 +21,13 @@ import type { ActivatePlan } from "../onboarding/route.js";
 import { decodeGateway, parseJson } from "../onboarding/schema.js";
 import { tailscaleSelf } from "../onboarding/tailscale.js";
 import { nativePropertySettings } from "./native-property-settings.js";
-import { builtGateway, dialog, noPins, setupCommand } from "./onboarding-fixtures.js";
+import {
+  builtGateway,
+  dialog,
+  noPins,
+  seedManagedFixture,
+  setupCommand,
+} from "./onboarding-fixtures.js";
 
 const families = ["IPv4", "IPv6"] as const;
 const modes = ["connect", "listen"] as const;
@@ -189,7 +196,7 @@ function bindingCase(tc: TestCase, forms: ReadonlyArray<Binding>) {
 }
 
 type Names = ReturnType<typeof bindingCase>;
-type NameFixture = { agent: string; tailscale: string };
+type NameFixture = { root: string; agent: string; tailscale: string };
 
 const bindingBackend = { acquire: async () => builtGateway };
 const bindingEndpoint = { mode: "listen", address: "100.64.0.1:7443" } as const;
@@ -209,7 +216,7 @@ async function exerciseNames(
       Self: { ID: "nSelf", DNSName: `${names.tailnet}.test.ts.net.`, TailscaleIPs: ["100.64.0.1"] },
     });
     await writeFile(tailscale, `#!/bin/sh\nprintf '%s\\n' '${status}'\n`, { mode: 0o700 });
-    await check({ agent, tailscale }, names);
+    await check({ root, agent, tailscale }, names);
   } finally {
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
@@ -225,7 +232,7 @@ async function assertSetupBinds(
   { machine, tailnet, form }: Names,
 ): Promise<void> {
   const plan = bindingPlan(agent, machine);
-  await applyLocal(agent, plan, bindingBackend, () => undefined);
+  await seedManagedFixture(agent, plan, builtGateway);
   const ctx = dialog(["Link a remote computer", "APPLY"]);
   const activate = vi.fn<ActivatePlan>();
   await setupCommand(
@@ -252,38 +259,52 @@ async function assertSetupBinds(
   }
 }
 
-async function diagnoseBinding(
-  { agent, tailscale }: NameFixture,
-  machine: string,
-): Promise<ManagedSetup> {
-  return applyLocal(
-    agent,
-    linkedPlan(bindingPlan(agent, machine), bindingEndpoint, tailscale),
-    bindingBackend,
-    () => undefined,
-  );
+const execute = promisify(execFile);
+
+async function nativeDiagnosis({ root, agent, tailscale }: NameFixture, machine: string) {
+  const { gateway } = linkedPlan(bindingPlan(agent, machine), bindingEndpoint, tailscale);
+  const config = join(root, "gateway.json");
+  await writeFile(config, JSON.stringify(gateway), { mode: 0o600 });
+  const { stdout } = await execute(builtGateway, ["--diagnose", config], {
+    timeout: 5000,
+    maxBuffer: 16_384,
+    env: gatewayEnvironment(),
+  });
+  return parseJson(stdout);
+}
+
+function expectDiagnosticField(report: unknown, path: string, value: string | undefined): void {
+  if (value === undefined) {
+    expect(report).not.toHaveProperty(path);
+  } else {
+    expect(report).toHaveProperty(path, value);
+  }
 }
 
 async function assertNativeBinds(
   fixture: NameFixture,
   { machine, tailnet, form }: Names,
 ): Promise<void> {
-  const setup = await diagnoseBinding(fixture, machine);
-  const report = await managedSnapshot(setup);
-  expect(report.machineId).toBe(machine);
+  const report = await nativeDiagnosis(fixture, machine);
   const invalid = form === "trailing dot";
   const validReason = machine === tailnet ? undefined : "own-name";
-  expect(report.self).toBe(invalid ? undefined : tailnet);
-  expect(report.state).toBe(machine === tailnet ? "configured" : "degraded");
-  expect(report.reason).toBe(invalid ? "tailscale-error" : validReason);
+  expect(report).toMatchObject({
+    version: 1,
+    machineId: machine,
+    remote: { state: machine === tailnet ? "configured" : "degraded" },
+  });
+  expectDiagnosticField(report, "remote.self.name", invalid ? undefined : tailnet);
+  expectDiagnosticField(report, "remote.reason", invalid ? "tailscale-error" : validReason);
 }
 
 async function assertDoctorBinds(
   fixture: NameFixture,
   { machine, tailnet, form }: Names,
 ): Promise<void> {
-  await diagnoseBinding(fixture, machine);
-  const report = await doctorReport(fixture.agent);
+  const { agent, tailscale } = fixture;
+  const plan = linkedPlan(bindingPlan(agent, machine), bindingEndpoint, tailscale);
+  await seedManagedFixture(agent, plan, builtGateway);
+  const report = await doctorReport(agent);
   const row = report.rows.find((entry) => entry.label === "Remote link");
   expect(row?.level).toBe(machine === tailnet ? "ok" : "error");
   const message =
@@ -416,7 +437,7 @@ function statusCase(tc: TestCase) {
 
 async function assertStatusAgreement(input: ReturnType<typeof statusCase>): Promise<void> {
   const root = await mkdtempSocket("pt-");
-  const fixture = { agent: join(root, "agent"), tailscale: join(root, "tailscale") };
+  const fixture = { root, agent: join(root, "agent"), tailscale: join(root, "tailscale") };
   vi.stubEnv("HOME", root);
   try {
     await writeFile(
@@ -424,15 +445,16 @@ async function assertStatusAgreement(input: ReturnType<typeof statusCase>): Prom
       `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(input.doc)}'\n`,
       { mode: 0o700 },
     );
-    const setup = await diagnoseBinding(fixture, input.machine);
-    const parsed = await tailscaleSelf(fixture.tailscale).then(
-      ({ name }) => name,
-      () => undefined,
-    );
-    const native = await managedSnapshot(setup);
-    expect(parsed).toBe(native.self);
+    const [parsed, native] = await Promise.all([
+      tailscaleSelf(fixture.tailscale).then(
+        ({ name }) => name,
+        () => undefined,
+      ),
+      nativeDiagnosis(fixture, input.machine),
+    ]);
+    expectDiagnosticField(native, "remote.self.name", parsed);
     assertKnownValid(input.mode, parsed, input.machine);
-    expect(native.reason).toBe(expectedDiagnosis(parsed, input.machine));
+    expectDiagnosticField(native, "remote.reason", expectedDiagnosis(parsed, input.machine));
   } finally {
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });

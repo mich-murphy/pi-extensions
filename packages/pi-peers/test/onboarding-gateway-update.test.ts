@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
-import { copyFile, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { GatewayClient } from "../adapter/client.js";
@@ -13,7 +14,7 @@ import {
 import type { SetupBackend } from "../onboarding/backend.js";
 import type { GatewayCatalog } from "../onboarding/catalog.js";
 import { GATEWAY_REMOTE_SETUP_CAPABILITIES } from "../onboarding/catalog.js";
-import { gatewayVersion } from "../onboarding/managed.js";
+import { gatewayEnvironment, gatewayVersion } from "../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { prepareSetup } from "../onboarding/setup.js";
 import type { ActivatePlan } from "../onboarding/upgrade.js";
@@ -22,9 +23,11 @@ import {
   dialog,
   nativeFixture,
   nativeIncarnation,
-  nativeUntil,
   noPins,
+  seedManagedFixture,
   setupCommand,
+  stopManagedFixture,
+  writeStoppableGateway,
 } from "./onboarding-fixtures.js";
 
 async function oldGateway(root: string, real: string) {
@@ -38,17 +41,10 @@ async function oldGateway(root: string, real: string) {
     capabilities: ["managed-on-demand-v1", ...GATEWAY_REMOTE_SETUP_CAPABILITIES],
   });
 
-  await writeFile(
-    executable,
-    [
-      "#!/bin/sh",
-      `printf '%s\\n' "$1" >> ${JSON.stringify(calls)}`,
-      `if [ "$1" = "--version" ] && [ "$2" = "--json" ]; then echo '${version}'; exit 0; fi`,
-      `exec ${JSON.stringify(real)} "$@"`,
-      "",
-    ].join("\n"),
-    { mode: 0o500 },
-  );
+  await writeStoppableGateway(executable, real, [
+    `printf '%s\\n' "$1" >> ${JSON.stringify(calls)}`,
+    `if [ "$1" = "--version" ] && [ "$2" = "--json" ]; then echo '${version}'; exit 0; fi`,
+  ]);
 
   return { executable, calls };
 }
@@ -76,17 +72,38 @@ function pinning(version: string): GatewayCatalog {
   };
 }
 
+async function startOlderGateway(executable: string, config: string): Promise<void> {
+  const child = spawn(executable, ["--managed", "--config", config], {
+    env: gatewayEnvironment(),
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const ready = new AbortController();
+  const signal = AbortSignal.any([ready.signal, AbortSignal.timeout(5000)]);
+  try {
+    await Promise.race([
+      once(child.stdout, "data", { signal }),
+      once(child, "exit", { signal }).then(() => {
+        throw new Error("Older fixture gateway exited before announcing readiness");
+      }),
+    ]);
+  } catch (error) {
+    child.kill("SIGTERM");
+    throw error;
+  } finally {
+    ready.abort();
+  }
+}
+
 async function workingGateway(root: string, executable: string, machineId: string) {
   const agent = join(root, machineId);
   await mkdir(agent, { mode: 0o700 });
   const old = await oldGateway(agent, executable);
   const selected = localPlan({ ...defaultChoices(machineId), machineId }, setupPaths(agent).socket);
-  const setup = await applyLocal(
-    agent,
-    selected,
-    { acquire: async () => old.executable },
-    () => undefined,
-  );
+  await seedManagedFixture(agent, selected, old.executable);
+  const setup = await readManaged(agent, selected.adapter);
+  if (setup === undefined) {
+    throw new Error("Missing older gateway fixture");
+  }
   const peer = { machineId, sessionId: freshId(), runtimeNonce: freshId() };
   const live = new GatewayClient({
     config: selected.adapter,
@@ -157,24 +174,27 @@ async function assertUpdate(
 describe("updating a working older gateway to the pinned version", () => {
   let fixture: Awaited<ReturnType<typeof nativeFixture>>;
   let agent: string;
+  let replacement: string;
   beforeEach(async () => {
     fixture = await nativeFixture();
     vi.stubEnv("HOME", fixture.root);
     agent = join(fixture.root, "agent");
+    replacement = join(fixture.root, "pi-gateway-new");
+    await writeStoppableGateway(replacement, fixture.executable);
   });
   afterEach(async () => {
-    await nativeUntil(async () => !existsSync(setupPaths(agent).socket));
     vi.unstubAllEnvs();
     await rm(fixture.root, { recursive: true, force: true });
   });
   test("one reviewed Update per machine restarts and reconnects only that machine's gateway", async () => {
     const pinned = await builtVersion();
-    const replacement = join(fixture.root, "pi-gateway-new");
-    await copyFile(builtGateway, replacement);
-    await chmod(replacement, 0o500);
     const desk = await workingGateway(fixture.root, fixture.executable, "desk");
     const laptop = await workingGateway(fixture.root, fixture.executable, "laptop");
     try {
+      await Promise.all([
+        startOlderGateway(desk.old.executable, desk.setup.gatewayPath),
+        startOlderGateway(laptop.old.executable, laptop.setup.gatewayPath),
+      ]);
       await Promise.all([desk.live.reconnect(), laptop.live.reconnect()]);
       const laptopSocket = await nativeIncarnation(laptop.setup.socketPath);
       await assertUpdate(desk, replacement, pinned);
@@ -183,10 +203,9 @@ describe("updating a working older gateway to the pinned version", () => {
     } finally {
       desk.live.close();
       laptop.live.close();
-      await Promise.all([
-        nativeUntil(async () => !existsSync(desk.setup.socketPath)),
-        nativeUntil(async () => !existsSync(laptop.setup.socketPath)),
-      ]);
+      await Promise.all(
+        [desk.agent, laptop.agent].map(async (dir) => stopManagedFixture(setupPaths(dir))),
+      );
     }
   }, 75_000);
   test("Update reconnects after the superseded helper is pruned and separates installation from live version", async () => {
@@ -196,6 +215,7 @@ describe("updating a working older gateway to the pinned version", () => {
     const activation = vi.fn<ActivatePlan>();
     const reconnect = vi.fn<() => Promise<void>>(async () => desk.live.reconnect(undefined, true));
     try {
+      await startOlderGateway(desk.old.executable, desk.setup.gatewayPath);
       await desk.live.reconnect();
       const before = await nativeIncarnation(desk.setup.socketPath);
       const ctx = dialog(["Update gateway", "APPLY"]);
@@ -204,7 +224,7 @@ describe("updating a working older gateway to the pinned version", () => {
         backend: {
           acquire: async () => {
             await rm(desk.old.executable);
-            return fixture.executable;
+            return replacement;
           },
         },
       };
@@ -227,7 +247,7 @@ describe("updating a working older gateway to the pinned version", () => {
       );
     } finally {
       desk.live.close();
-      await nativeUntil(async () => !existsSync(desk.setup.socketPath));
+      await stopManagedFixture(setupPaths(desk.agent));
     }
   }, 30_000);
 
@@ -239,11 +259,12 @@ describe("updating a working older gateway to the pinned version", () => {
     const restart = vi.fn<() => Promise<"uncertain">>(async () => "uncertain");
     const reconnect = vi.fn<() => Promise<void>>(async () => desk.live.reconnect(undefined, true));
     try {
+      await startOlderGateway(desk.old.executable, desk.setup.gatewayPath);
       await desk.live.reconnect();
       const before = await nativeIncarnation(desk.setup.socketPath);
       const supplied = {
         description: "Unacknowledged restart fixture",
-        backend: { acquire: async () => fixture.executable },
+        backend: { acquire: async () => replacement },
         restart,
       };
       const running = () => runningGateway(desk.live, desk.peer.machineId);
@@ -263,7 +284,7 @@ describe("updating a working older gateway to the pinned version", () => {
       await expect(nativeIncarnation(desk.setup.socketPath)).resolves.toBe(before);
     } finally {
       desk.live.close();
-      await nativeUntil(async () => !existsSync(desk.setup.socketPath));
+      await stopManagedFixture(setupPaths(desk.agent));
     }
   }, 30_000);
 
