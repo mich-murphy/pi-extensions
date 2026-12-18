@@ -307,6 +307,9 @@ function editState(
   }
 }
 
+const LABEL_ONLY_RESTART =
+  "Label-only edits skip restart if the saved gateway settings are already live.";
+
 const FIXED_SCOPE =
   "Can't change here: your tailnet policy grants name this scope. Remove the remote link to change it.";
 
@@ -360,6 +363,7 @@ export function manageForm(options: Readonly<ManageFormOptions>): Screen {
         detailsRow(
           () => [
             ...(state.kind === "ready" ? [] : [`Apply is not ready: ${gateText(state)}`]),
+            LABEL_ONLY_RESTART,
             ...options.details(state.kind === "ready" ? state.value : undefined),
           ],
           "What Apply will change.",
@@ -368,9 +372,11 @@ export function manageForm(options: Readonly<ManageFormOptions>): Screen {
           label: "Apply",
           action: "Apply",
           gate: state,
-          description: options.shared()
-            ? "Saves the changes. Restarts the shared gateway once only if its machine name is unchanged and verified."
-            : "Saves the changes and reconnects this Pi with them.",
+          description: `${
+            options.shared()
+              ? "Saves the changes. Restarts the shared gateway once only if its machine name is unchanged and verified."
+              : "Saves the changes and reconnects this Pi with them."
+          } ${LABEL_ONLY_RESTART}`,
           run: (plan) => {
             options.apply(plan);
           },

@@ -248,12 +248,10 @@ async function linkEndpoint(
   };
 }
 
-function grantNext(other: string | undefined, grant: Schema.Json): string {
-  const json = JSON.stringify(grant);
-
+function grantNext(other: string | undefined): string {
   return other === undefined
-    ? `Add this grant to your tailnet policy, with ${OTHER_COMPUTER} replaced by the other computer's tailnet name (the first label of its MagicDNS name), so it may use sessions here: ${json}`
-    : `Add this grant to your tailnet policy so ${visibleText(other)} may use sessions here: ${json}`;
+    ? `Add the grant to your tailnet policy, replacing ${OTHER_COMPUTER} with the first label of the other computer's MagicDNS name.`
+    : `Add the grant to your tailnet policy so ${visibleText(other)} may use sessions here.`;
 }
 
 async function linkWork(manage: Manage, intent: RemoteIntent, step: Step): Promise<Outcome> {
@@ -286,7 +284,8 @@ async function linkWork(manage: Manage, intent: RemoteIntent, step: Step): Promi
           ["This computer", visibleText(self.name)],
           ["Endpoint", endpointText(endpoint)],
         ],
-        next: `${grantNext(other, grant)}. Then link the other computer the same way and choose Doctor (see docs/remote-setup.md).`,
+        grant: JSON.stringify(grant),
+        next: `${grantNext(other)} Then link the other computer the same way and choose Doctor (see docs/remote-setup.md).`,
       },
     },
     step,

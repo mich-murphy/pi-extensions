@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
-import type { Socket } from "node:net";
+import { createServer, Socket } from "node:net";
 import { join } from "node:path";
 import { setImmediate as socketTurn } from "node:timers/promises";
 import type { TestCase } from "@hegeldev/hegel";
@@ -14,7 +14,7 @@ import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { GatewayClient } from "../adapter/client.js";
 import type { EnsureGateway } from "../adapter/client.js";
 import type { Connection, Reply, Request } from "../adapter/transport.js";
-import { ConnectionFailureError, freshId } from "../adapter/transport.js";
+import { connectTransport, ConnectionFailureError, freshId } from "../adapter/transport.js";
 import { waitFor } from "../adapter/wait.js";
 import { activationScreen } from "../onboarding/activation.js";
 import { setupPaths } from "../onboarding/backend.js";
@@ -217,6 +217,7 @@ async function assertQueuedAckFenced(client: GatewayClient, scope: string, hash:
       return ack.promise;
     },
     close: () => undefined,
+    isOpen: () => true,
     pendingCount: () => 0,
   };
   const completion = client[registerClient](transport, {
@@ -825,7 +826,67 @@ async function keepsReviewedAdmission(tc: TestCase, hit: (label: BackoffCaller) 
   }
 }
 
-const changingWitnesses = ["closed", "different", "same-name replacement", "unchanged"] as const;
+async function registerSocket(
+  client: GatewayClient,
+  server: Awaited<ReturnType<typeof loopback>>,
+  disconnected: Parameters<typeof connectTransport>[0]["disconnected"] = () => undefined,
+): Promise<Socket> {
+  const socket = new Socket({ allowHalfOpen: true });
+  const deadline = performance.now() + 2000;
+  const transport = await connectTransport(
+    {
+      socketPath: server.path,
+      deadline,
+      disconnected,
+      incoming: () => {
+        throw new Error("Unexpected request");
+      },
+      event: () => undefined,
+      validateReply: () => undefined,
+    },
+    (path) => socket.connect(path),
+  );
+  const signal = new AbortController().signal;
+  const pending = client[registerClient](transport, {
+    expected: undefined,
+    deadline,
+    signal,
+    current: () => !signal.aborted,
+  });
+  const admission = await server.admission(0);
+  admission.socket.write(encodeFrame(registerReply(admission.request, "team"), "adapter-delivery"));
+  await pending;
+  return socket;
+}
+
+function dispatchWitnessAfterEnd(client: GatewayClient, socket: Socket) {
+  for (const listener of socket.listeners("end")) {
+    socket.off("end", listener);
+  }
+  let ending = false;
+  return () => {
+    const stillOpen = client.connectionWitness();
+    if (!ending) {
+      ending = true;
+      socket.push(null);
+    }
+    return stillOpen === undefined
+      ? undefined
+      : {
+          machineId: peer.machineId,
+          gatewaySha256: undefined,
+          stillOpen,
+        };
+  };
+}
+
+const changingWitnesses = [
+  "closed",
+  "different",
+  "same-name replacement",
+  "socket ended before close",
+  "unchanged",
+] as const;
 
 async function rechecksWitness(
   tc: TestCase,
@@ -835,35 +896,43 @@ async function rechecksWitness(
   const other = tc.draw(fromRegex("r[a-z0-9-]{0,31}"));
   const padding = tc.draw(integers({ minValue: 1, maxValue: 32 }));
   const server = await loopback();
+  const client = managedClient(server.path, async () => ({ gatewaySha256: key(1) }));
   let open = true;
   const before = { machineId: peer.machineId, gatewaySha256: undefined, stillOpen: () => open };
   let running: ReturnType<NonNullable<GatewayControl["running"]>> = before;
   try {
     await server.listen();
     const fixture = await savedSetup(server, padding);
+    const socket =
+      change === "socket ended before close" ? await registerSocket(client, server) : undefined;
     const restart = vi.fn<GatewayControl["restart"]>(async () => "acknowledged");
     const outcome = await reviewActivation(fixture, "unconfirmed", [], async () => undefined, {
-      running: () => {
-        queueMicrotask(() => {
-          if (change === "closed") {
-            running = undefined;
-          } else if (change === "different") {
-            running = { ...before, machineId: other };
-          } else if (change === "same-name replacement") {
-            open = false;
-            running = { ...before, stillOpen: () => true };
-          }
-        });
-        return running;
-      },
+      running:
+        socket === undefined
+          ? () => {
+              queueMicrotask(() => {
+                if (change === "closed") {
+                  running = undefined;
+                } else if (change === "different") {
+                  running = { ...before, machineId: other };
+                } else if (change === "same-name replacement") {
+                  open = false;
+                  running = { ...before, stillOpen: () => true };
+                }
+              });
+              return running;
+            }
+          : dispatchWitnessAfterEnd(client, socket),
       restart,
     });
+    assert(socket === undefined || (socket.readableEnded && !socket.destroyed));
     expect(restart).toHaveBeenCalledTimes(Number(change === "unchanged"));
     expect(
       outcome?.next?.includes(`Running machine ID: unknown; saved machine ID: ${peer.machineId}`),
     ).toBe(change !== "unchanged");
     hit(change);
   } finally {
+    client.close();
     await server.close();
   }
 }
@@ -877,10 +946,31 @@ describe("final dispatch and guarded backoff", () => {
     propertyTimeout(5000),
   );
 
+  test("transport reports EOF before a half-open socket emits close", async () => {
+    const server = await loopback();
+    const client = managedClient(server.path, async () => ({ gatewaySha256: key(1) }));
+    const disconnected = vi.fn<(code: ConnectionFailureError["code"]) => void>();
+    try {
+      await server.listen();
+      const socket = await registerSocket(client, server, disconnected);
+      const ended = once(socket, "end");
+      const close = vi.fn<() => void>();
+      socket.once("close", close);
+      const admission = await server.admission(0);
+      admission.socket.end();
+      await ended;
+      expect(close).not.toHaveBeenCalled();
+      expect(disconnected.mock.calls).toStrictEqual([["unavailable"]]);
+    } finally {
+      client.close();
+      await server.close();
+    }
+  });
+
   test(
     "dispatch requires the live machine witness again after hashing the committed file",
     async () => {
-      await reachRun(nativePropertySettings(9), changingWitnesses, rechecksWitness);
+      await reachRun(nativePropertySettings(12), changingWitnesses, rechecksWitness);
     },
     propertyTimeout(20_000, 100),
   );

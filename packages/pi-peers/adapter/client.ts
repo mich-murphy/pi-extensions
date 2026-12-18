@@ -162,7 +162,9 @@ export class GatewayClient {
   }
   connectionWitness(): (() => boolean) | undefined {
     const connection = this.connection;
-    return connection === undefined ? undefined : () => this.connection === connection;
+    return connection?.isOpen() === true
+      ? () => this.connection === connection && connection.isOpen()
+      : undefined;
   }
   status() {
     return {

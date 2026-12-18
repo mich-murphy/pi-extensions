@@ -18,6 +18,7 @@ export type Outcome = {
   readonly headline: string;
   readonly facts: ReadonlyArray<readonly [string, string]>;
   readonly notice?: string;
+  readonly grant?: string;
   readonly next?: string;
   readonly technical?: ReadonlyArray<string>;
 };
@@ -29,6 +30,7 @@ export function outcomeLines(outcome: Outcome): Array<string> {
     clean(outcome.headline),
     ...(outcome.notice === undefined ? [] : [clean(outcome.notice)]),
     ...(outcome.next === undefined ? [] : [`Next: ${clean(outcome.next)}`]),
+    ...(outcome.grant === undefined ? [] : [visibleText(outcome.grant)]),
     ...outcome.facts.map(([label, value]) => `${clean(label)}: ${clean(value)}`),
     ...(outcome.technical === undefined || outcome.technical.length === 0
       ? []
@@ -42,7 +44,8 @@ export function outcomeText(outcome: Outcome): string {
   const next = [outcome.notice, outcome.next]
     .flatMap((line) => (line === undefined ? [] : [clean(line)]))
     .join(" ");
-  return next === "" ? headline : `${headline}. ${next}`;
+  const summary = next === "" ? headline : `${headline}. ${next}`;
+  return outcome.grant === undefined ? summary : `${summary}\n${visibleText(outcome.grant)}`;
 }
 
 export function outcomeLevel(outcome: Outcome): "info" | "warning" | "error" {
@@ -64,6 +67,7 @@ const StoredReport = Schema.Struct({
   headline: Schema.String,
   facts: Schema.Array(Schema.Unknown),
   notice: Schema.optional(Schema.Unknown),
+  grant: Schema.optional(Schema.Unknown),
   next: Schema.optional(Schema.Unknown),
   technical: Schema.optional(Schema.Unknown),
 });
@@ -73,6 +77,7 @@ function restoreOutcome({
   headline,
   facts,
   notice,
+  grant,
   next,
   technical,
 }: typeof StoredReport.Type): Outcome {
@@ -88,6 +93,10 @@ function restoreOutcome({
 
   if (typeof notice === "string") {
     outcome.notice = clean(notice, MAX_TEXT);
+  }
+
+  if (typeof grant === "string") {
+    outcome.grant = grant;
   }
 
   if (typeof next === "string") {

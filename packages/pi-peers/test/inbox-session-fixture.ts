@@ -52,6 +52,7 @@ function wireConnection(sends: Array<Send>): Connection {
       };
     },
     close: () => undefined,
+    isOpen: () => true,
     pendingCount: () => 0,
   };
 }
