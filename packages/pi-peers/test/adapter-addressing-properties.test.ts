@@ -41,6 +41,7 @@ function addressingFixture(policies?: Configuration["policies"]) {
       return { ...head, forOp: "send", outcome: gatewayOutcome(state.outcome, frame.message.id) };
     },
     close: () => undefined,
+    isOpen: () => true,
     pendingCount: () => 0,
   };
   return {

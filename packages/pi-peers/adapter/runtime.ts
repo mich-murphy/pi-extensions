@@ -16,6 +16,7 @@ export async function createAdapterRuntime(
   pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools">,
   context: () => AdapterHost | undefined,
   ensureGateway?: EnsureGateway,
+  start = true,
 ) {
   const layer = Layer.effect(
     AdapterService,
@@ -53,7 +54,9 @@ export async function createAdapterRuntime(
           }),
         ),
       ).pipe(Effect.forkScoped);
-      yield* Effect.promise(async () => session.start()).pipe(Effect.forkScoped);
+      if (start) {
+        yield* Effect.promise(async () => session.start()).pipe(Effect.forkScoped);
+      }
 
       return session;
     }),

@@ -400,6 +400,7 @@ function createPeerFlowFixture(state: PeerFlowState) {
       };
     },
     close: () => undefined,
+    isOpen: () => true,
     pendingCount: () => 0,
   };
 

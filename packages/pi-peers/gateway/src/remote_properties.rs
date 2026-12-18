@@ -793,3 +793,6 @@ fn remote_watch_generation_and_exact_keys_bound_roster_churn() {
         roster_case,
     );
 }
+
+#[path = "remote_name_binding_properties.rs"]
+mod name_binding;

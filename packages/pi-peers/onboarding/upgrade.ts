@@ -2,10 +2,9 @@ import type { Schema } from "effect";
 import { loadConfiguration, visibleText } from "../adapter/config.js";
 import type { Configuration } from "../adapter/config.js";
 import { stableValue } from "../protocol/identity.js";
-import { activationScreen } from "./activation.js";
+import { activationScreen, restartAndConnect } from "./activation.js";
 import { inspectSetup, readManaged, setupPaths } from "./backend.js";
 import { regularBytes } from "./files.js";
-import { requestManagedRestart } from "./managed.js";
 import type { ManagedSetup } from "./managed.js";
 import { actionForm, gateText, opener, withTechnical } from "./menu/forms.js";
 import type { Progress } from "./menu/forms.js";
@@ -20,7 +19,6 @@ import {
   failed,
   GATEWAY_CHANGED,
   INCOMPLETE_NEXT,
-  pendingOutcome,
   REVIEW_AGAIN,
 } from "./outcome.js";
 import { currentPlan, localPlan, localReview, savedChoices } from "./plan.js";
@@ -39,7 +37,7 @@ import {
   unlinkedPlan,
 } from "./remote.js";
 import type { Endpoint, RemoteIntent } from "./remote.js";
-import type { ActivatePlan, Reconnect, Restart, UpdateOffer } from "./route.js";
+import type { ActivatePlan, GatewayControl, Reconnect, UpdateOffer } from "./route.js";
 import {
   findTailscale,
   listenAddress,
@@ -56,11 +54,7 @@ export type { ActivatePlan } from "./route.js";
 
 const RECONNECT_STEPS = ["Reconnecting this Pi"] as const;
 
-const EDIT_STEPS = [
-  "Saving the settings",
-  "Restarting the shared gateway once",
-  "Reconnecting this Pi",
-] as const;
+const EDIT_STEPS = ["Saving the settings", "Connecting this Pi"] as const;
 
 const LINK_STEP = "Checking Tailscale on this computer";
 
@@ -74,7 +68,7 @@ type Manage = {
   readonly setup: ManagedSetup;
   readonly activate: ActivatePlan;
   readonly reconnect: Reconnect | undefined;
-  readonly restart: Restart;
+  readonly control: GatewayControl;
   readonly saved: LocalPlan | undefined;
   readonly tailscale: string | undefined;
   readonly upgrade: ((progress: Progress) => Screen) | undefined;
@@ -95,8 +89,9 @@ function retiredFiles(manage: Manage): string {
 async function keepWork(reconnect: Reconnect | undefined, step: Step): Promise<Outcome> {
   step(RECONNECT_STEPS[0]);
 
+  let source;
   try {
-    await reconnect?.();
+    source = await reconnect?.();
   } catch {
     return failed(
       "Reconnect failed",
@@ -107,7 +102,10 @@ async function keepWork(reconnect: Reconnect | undefined, step: Step): Promise<O
 
   return {
     ok: true,
-    headline: "✓ Reconnected with the saved settings",
+    headline:
+      source === "saved"
+        ? "✓ Connected with the saved settings"
+        : "✓ Reconnected with this Pi’s current settings",
     facts: [],
     next: "Nothing was changed. Open another Pi session to collaborate.",
   };
@@ -149,12 +147,10 @@ function changed(plan: LocalPlan): Array<[string, string]> {
   ];
 }
 
-const EDIT_PENDING_NEXT =
-  "Choose Setup › Activate saved configuration, or start a new Pi session to use the saved settings.";
-
 type Change = {
   readonly plan: LocalPlan;
   readonly failure: string;
+  readonly labelOnly?: boolean;
   readonly done: Outcome;
 };
 
@@ -170,47 +166,25 @@ async function changeWork(manage: Manage, change: Change, step: Step): Promise<O
     return failed(change.failure, GATEWAY_CHANGED, REVIEW_AGAIN);
   }
 
-  await saveOwnedPlan(agentDir, setup, plan, true);
-
-  const technical = ["Settings saved."];
-
+  const updated = await saveOwnedPlan(agentDir, setup, plan, true);
   try {
-    if (manage.shared) {
-      step(EDIT_STEPS[1]);
-      const restart = await manage.restart(setup);
-      technical[0] =
-        restart === "not-running"
-          ? "Settings saved. No gateway was running, so none was restarted."
-          : "Settings saved. The shared gateway was asked to restart once.";
+    step(EDIT_STEPS[1]);
+    const restart = await restartAndConnect(
+      { agentDir, setup: updated, control: manage.control, labelOnly: change.labelOnly === true },
+      async (adapter) => activate({ ...plan, adapter }, updated, true),
+    );
 
-      if (restart === "uncertain") {
-        return pendingOutcome("Settings saved", EDIT_PENDING_NEXT, [
-          ...technical,
-          "The gateway restart was not confirmed.",
-        ]);
-      }
-    }
-
-    step(EDIT_STEPS[2]);
-    const updated = await readManaged(agentDir, plan.adapter);
-
-    if (updated === undefined) {
-      throw new Error("The updated setup record is missing");
-    }
-
-    await activate(plan, updated, true);
+    const done = {
+      ...change.done,
+      technical: [
+        ...(restart.notice === undefined ? [restart.detail] : []),
+        "This Pi runtime explicitly replaced while idle.",
+      ],
+    };
+    return restart.notice === undefined ? done : { ...done, notice: restart.notice };
   } catch (error) {
-    return afterSave(error instanceof Error ? error : undefined, technical);
+    return afterSave(error instanceof Error ? error : undefined, ["Settings saved."]);
   }
-
-  return {
-    ...change.done,
-    technical: [...technical, "This Pi runtime explicitly replaced while idle."],
-  };
-}
-
-function plannedSteps(manage: Manage, first: ReadonlyArray<string> = []): Array<string> {
-  return [...first, ...(manage.shared ? EDIT_STEPS : [EDIT_STEPS[0], EDIT_STEPS[2]])];
 }
 
 async function freshPlan(manage: Manage): Promise<LocalPlan> {
@@ -226,7 +200,7 @@ async function freshPlan(manage: Manage): Promise<LocalPlan> {
 
 const CHANGE_LINES = [
   "This Pi reconnects with a fresh identity, so its inbox is lost. Other open sessions keep their old settings until they restart.",
-  "The shared gateway restarts once; nothing is resent.",
+  "A running gateway is asked to restart once only if its machine name matches the saved name. Nothing is resent.",
 ];
 
 const CHANGE_TECHNICAL =
@@ -274,12 +248,10 @@ async function linkEndpoint(
   };
 }
 
-function grantNext(other: string | undefined, grant: Schema.Json): string {
-  const json = JSON.stringify(grant);
-
+function grantNext(other: string | undefined): string {
   return other === undefined
-    ? `Add this grant to your tailnet policy, with ${OTHER_COMPUTER} replaced by the other computer's tailnet name (the first label of its MagicDNS name), so it may use sessions here: ${json}`
-    : `Add this grant to your tailnet policy so ${visibleText(other)} may use sessions here: ${json}`;
+    ? `Add the grant to your tailnet policy, replacing ${OTHER_COMPUTER} with the first label of the other computer's MagicDNS name.`
+    : `Add the grant to your tailnet policy so ${visibleText(other)} may use sessions here.`;
 }
 
 async function linkWork(manage: Manage, intent: RemoteIntent, step: Step): Promise<Outcome> {
@@ -312,7 +284,8 @@ async function linkWork(manage: Manage, intent: RemoteIntent, step: Step): Promi
           ["This computer", visibleText(self.name)],
           ["Endpoint", endpointText(endpoint)],
         ],
-        next: `${grantNext(other, grant)}. Then link the other computer the same way and choose Doctor (see docs/remote-setup.md).`,
+        grant: JSON.stringify(grant),
+        next: `${grantNext(other)} Then link the other computer the same way and choose Doctor (see docs/remote-setup.md).`,
       },
     },
     step,
@@ -344,15 +317,15 @@ function linkForm(manage: Manage, progress: Progress): Screen {
         [CHANGE_TECHNICAL],
       );
     },
-    detailsDescription: "What linking checks, changes and restarts.",
+    detailsDescription: "What linking checks and changes.",
     consent: () => ({
       label: "Link",
       action: "Link",
       gate: gate(),
       description:
-        "Check Tailscale, save the link, restart the gateway once and reconnect this Pi.",
+        "Check Tailscale and save the link. Restart the gateway once if the machine name matches, then reconnect this Pi.",
       run: (intent) => {
-        progress("Linking", plannedSteps(manage, [LINK_STEP]), async (step) =>
+        progress("Linking", [LINK_STEP, ...EDIT_STEPS], async (step) =>
           attempt("Linking failed", INCOMPLETE_NEXT, async () => linkWork(manage, intent, step)),
         );
       },
@@ -389,14 +362,15 @@ function unlinkForm(manage: Manage, endpoint: Endpoint, progress: Progress): Scr
         ],
         [CHANGE_TECHNICAL],
       ),
-    detailsDescription: "What removing the link changes and restarts.",
+    detailsDescription: "What removing the link changes.",
     consent: () => ({
       label: "Remove link",
       action: "Remove",
       gate: { kind: "ready", value: undefined },
-      description: "Remove the link, restart the gateway once and reconnect this Pi.",
+      description:
+        "Remove the link, restart the gateway once if the machine name matches, then reconnect this Pi.",
       run: () => {
-        progress("Removing the link", plannedSteps(manage), async (step) =>
+        progress("Removing the link", EDIT_STEPS, async (step) =>
           attempt("Removing the link failed", INCOMPLETE_NEXT, async () =>
             unlinkWork(manage, endpoint, step),
           ),
@@ -413,7 +387,7 @@ function editDetails(manage: Manage, plan: LocalPlan | undefined): Array<string>
     [
       "Applies to every project on this account. Peer messages may wake the model, which costs provider usage.",
       manage.shared
-        ? "Apply saves the changes, restarts the shared gateway once and reconnects this Pi. Other sessions briefly disconnect and keep the old settings until they restart."
+        ? "Apply saves the changes. It restarts a running gateway once only if the machine name is unchanged and verified. Otherwise close all Pi sessions using the socket and reopen Pi."
         : "Apply saves the changes and connects this Pi with them. Other sessions keep the old settings until they restart.",
       "This Pi reconnects with a fresh identity, so its inbox is lost. The gateway install is kept.",
       ...(link === undefined
@@ -424,7 +398,7 @@ function editDetails(manage: Manage, plan: LocalPlan | undefined): Array<string>
     ],
     [
       ...(plan === undefined ? [] : [localReview(plan, link !== undefined)]),
-      `Owned config/metadata replaced only by CAS under the setup lock; .previous-* snapshots kept. Socket ${visibleText(manage.config.socketPath)} unchanged. ${manage.shared ? "Exactly ONE machine-bound shared restart request; an uncertain outcome is never replayed." : "No live shared socket observed; no restart request."} This Pi runtime is replaced only while idle, with a new nonce. No send replay.`,
+      `Owned config/metadata replaced only by CAS under the setup lock; .previous-* snapshots kept. Socket ${visibleText(manage.config.socketPath)} unchanged. A single machine-bound restart may be sent; it is never replayed. This Pi runtime is replaced only while idle, with a new nonce. No send replay.`,
     ],
   );
 }
@@ -478,7 +452,8 @@ function actionRows(manage: Manage, progress: Progress): Array<Row> {
       id: "keep",
       label: "Keep and reconnect",
       value: "",
-      description: "Keep the saved settings and reconnect this Pi. Nothing is written.",
+      description:
+        "Reuse this Pi’s current settings, or load the saved settings if this Pi has no runtime. Nothing is written.",
       activation: {
         kind: "consent",
         action: "Reconnect",
@@ -496,8 +471,17 @@ function actionRows(manage: Manage, progress: Progress): Array<Row> {
     opener(
       "activate",
       "Activate saved configuration",
-      "Restart the gateway once so it uses the saved settings.",
-      () => activationScreen(setup, progress, reconnect),
+      "Connect with the saved settings. Restart only if the running gateway has the same name and needs to load them.",
+      () =>
+        activationScreen(
+          {
+            agentDir: manage.agentDir,
+            setup,
+            reconnect,
+            control: manage.control,
+          },
+          progress,
+        ),
     ),
     ...linkRows(manage, progress),
   ];
@@ -517,7 +501,7 @@ export async function manageRoute(
   agentDir: string,
   activate: ActivatePlan,
   reconnect: Reconnect | undefined,
-  restart: Restart = requestManagedRestart,
+  control: GatewayControl,
   upgrade?: (progress: Progress) => Screen,
   tailscale?: string,
   update?: UpdateOffer,
@@ -542,7 +526,7 @@ export async function manageRoute(
     setup,
     activate,
     reconnect,
-    restart,
+    control,
     saved: await savedPlan(agentDir, config),
     tailscale,
     upgrade,
@@ -568,6 +552,15 @@ function manageNote(manage: Manage): string {
     : `Set up as ${machine}, linked over Tailscale (${endpointText(link.endpoint)}). Nothing changes until you choose Apply.`;
 }
 
+function labelOnlyEdit(saved: LocalPlan | undefined, plan: LocalPlan): boolean {
+  return (
+    saved !== undefined &&
+    saved.adapter.label !== plan.adapter.label &&
+    canonical({ ...saved.adapter, label: plan.adapter.label }) === canonical(plan.adapter) &&
+    canonical(saved.gateway) === canonical(plan.gateway)
+  );
+}
+
 function manageScreen(
   manage: Manage,
   rebuild: ManageFormOptions["rebuild"],
@@ -581,13 +574,14 @@ function manageScreen(
     shared: () => manage.shared,
     details: (plan) => editDetails(manage, plan),
     apply: (plan) => {
-      progress("Applying", plannedSteps(manage), async (step) =>
+      progress("Applying", EDIT_STEPS, async (step) =>
         attempt("Changing settings failed", INCOMPLETE_NEXT, async () =>
           changeWork(
             manage,
             {
               plan,
               failure: "Changing settings failed",
+              labelOnly: labelOnlyEdit(manage.saved, plan),
               done: {
                 ok: true,
                 headline: `✓ Settings changed — connected as ${visibleText(plan.adapter.machineId)}`,

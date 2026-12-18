@@ -603,6 +603,7 @@ describe("presentation-only session tool rendering", () => {
       const detail = statusText(statusSummary({ enabled: true, status }, "enabled"));
       expect(detail).toContain("Passive reconnect never restarts a gateway");
       expect(detail).toContain("/peers setup, then Activate saved configuration");
+      expect(detail).toContain("only if the running and saved machine names match");
       expect(detail).toContain("Existing sessions may still use old trust");
     },
   );

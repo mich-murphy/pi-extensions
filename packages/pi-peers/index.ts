@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type {
   AgentBeforeSettleEvent,
@@ -36,9 +37,25 @@ import type { ActionKind, RootState } from "./onboarding/menu/root.js";
 import { runMenu } from "./onboarding/menu/run.js";
 import type { MenuContext } from "./onboarding/menu/run.js";
 import { NotActiveError, refusalText } from "./onboarding/outcome.js";
+import { SETTINGS_CHANGED } from "./onboarding/refusal.js";
 import { NO_CHANGES, NOTHING_TO_RESET } from "./onboarding/route.js";
-import type { ActivatePlan, Restart, SetupRoute } from "./onboarding/route.js";
+import type {
+  ActivatePlan,
+  Reconnect,
+  Restart,
+  RunningGateway,
+  SetupRoute,
+} from "./onboarding/route.js";
 import { prepareSetup, resetOutcome } from "./onboarding/setup.js";
+
+async function requireReviewedRecord(setup: ManagedSetup): Promise<void> {
+  const agentDir = getAgentDir();
+  const config = await loadConfiguration(agentDir);
+  const record = config === undefined ? undefined : await readManaged(agentDir, config);
+  if (!isDeepStrictEqual(record, setup)) {
+    throw SETTINGS_CHANGED();
+  }
+}
 
 type MenuHolder = { model?: MenuModel };
 
@@ -76,7 +93,17 @@ function reconnectNext(connected: boolean, after: StatusSummary): string {
     : "Run /peers doctor to check the gateway.";
 }
 
-type Runtime = Awaited<ReturnType<typeof createAdapterRuntime>>;
+type Runtime = Awaited<ReturnType<typeof createAdapterRuntime>> & {
+  readonly reviewedConfig: Configuration;
+};
+
+function checkIdleReplacement(ctx: PeersContext, previous: Runtime | undefined): void {
+  if (previous !== undefined && !ctx.isIdle()) {
+    throw new NotActiveError(
+      "This Pi is busy and was not replaced. Start a new Pi session to use the saved settings.",
+    );
+  }
+}
 
 type Reconnected = { readonly connected: boolean; readonly technical: ReadonlyArray<string> };
 
@@ -159,8 +186,8 @@ export default function registerCommunication(
   testBackend?: {
     backend: SetupBackend;
     description: string;
-    restart?: Restart;
     tailscale?: string;
+    restart?: Restart;
     observe?: { consented: (action: string) => void };
     runtime?: typeof createAdapterRuntime;
   },
@@ -182,18 +209,22 @@ export default function registerCommunication(
     }
   };
 
-  const ensureCurrent = async (started: number, fresh?: Runtime): Promise<void> => {
+  const ensureCurrent = async (
+    started: number,
+    fresh?: Pick<Runtime, "dispose">,
+  ): Promise<void> => {
     if (generation !== started) {
       await fresh?.dispose();
       throw new NotActiveError(STALE);
     }
   };
 
-  const startRuntime = async (
+  const createRuntime = async (
     ctx: PeersContext,
     config: Configuration,
     setup: ManagedSetup | undefined,
     started: number,
+    start = true,
   ): Promise<Runtime> => {
     current = ctx;
     const label = await connectLabel(config, ctx.sessionManager);
@@ -209,12 +240,11 @@ export default function registerCommunication(
       pi,
       () => current,
       setup === undefined ? undefined : reloadManagedLauncher(getAgentDir(), config, setup),
+      start,
     );
 
     await ensureCurrent(started, runtime);
-    owned = runtime;
-
-    return runtime;
+    return { ...runtime, reviewedConfig: config };
   };
 
   const restore = async (ctx: PeersContext, started: number): Promise<void> => {
@@ -227,7 +257,12 @@ export default function registerCommunication(
 
     const managed = await readManaged(getAgentDir(), config);
     await ensureCurrent(started);
-    await startRuntime(ctx, config, managed, started);
+    const runtime = await createRuntime(ctx, config, managed, started);
+    if (generation !== started) {
+      await runtime.dispose();
+      throw new NotActiveError(STALE);
+    }
+    owned = runtime;
     diagnostic = "enabled";
   };
 
@@ -285,48 +320,67 @@ export default function registerCommunication(
     owned?.session.afterCompaction(event.aborted);
   });
 
+  const replaceRuntime = async (
+    ctx: PeersContext,
+    config: Configuration,
+    setup: ManagedSetup,
+    started: number,
+  ): Promise<void> => {
+    await ensureCurrent(started);
+
+    const previous = owned;
+    checkIdleReplacement(ctx, previous);
+    const runtime = await createRuntime(ctx, config, setup, started, false);
+
+    try {
+      await registered(runtime, started, setup);
+      checkIdleReplacement(ctx, previous);
+
+      if (generation !== started || owned !== previous) {
+        throw new NotActiveError(STALE);
+      }
+
+      owned = runtime;
+    } catch (error) {
+      await runtime.dispose();
+      throw error;
+    }
+
+    await previous?.dispose();
+    diagnostic = "enabled";
+  };
+
   const activatePlan = (ctx: PeersContext): ActivatePlan => {
     const started = generation;
 
     return async (plan, setup, replace) => {
-      await ensureCurrent(started);
-
       if (owned !== undefined && replace !== true) {
         throw new NotActiveError(
           "This Pi still uses its earlier connection. Start a new Pi session to use the saved settings.",
         );
       }
 
-      if (owned !== undefined) {
-        if (!ctx.isIdle()) {
-          throw new NotActiveError(
-            "This Pi is busy and was not replaced. Start a new Pi session to use the saved settings.",
-          );
-        }
-
-        const previous = owned;
-        owned = undefined;
-        await previous.dispose();
-        await ensureCurrent(started);
-      }
-
-      const runtime = await startRuntime(ctx, plan.adapter, setup, started);
-      await registered(runtime, started);
-      diagnostic = "enabled";
+      await replaceRuntime(ctx, plan.adapter, setup, started);
     };
   };
 
-  const registered = async (runtime: Runtime, started: number): Promise<void> => {
+  const registered = async (
+    runtime: Runtime,
+    started: number,
+    setup: ManagedSetup,
+  ): Promise<void> => {
+    const reviewedHash = setup.gatewaySha256;
     try {
-      await runtime.session.reconnect();
-    } catch {
+      await runtime.session.reconnect(true, reviewedHash);
+    } catch (error) {
       await ensureCurrent(started);
-      throw new Error(NOT_ACCEPTED);
+      await requireReviewedRecord(setup);
+
+      throw new Error(NOT_ACCEPTED, { cause: error });
     }
 
     await ensureCurrent(started);
-
-    if (!runtime.session.status().connected) {
+    if (runtime.session.client.registeredConfigSha256() !== reviewedHash) {
       throw new Error(NOT_ACCEPTED);
     }
   };
@@ -426,19 +480,47 @@ export default function registerCommunication(
     }
   };
 
-  const reconnectGuarded = (ctx: PeersContext) => async (fresh?: boolean) => {
-    const result = await reconnectCurrent(ctx, fresh);
+  const reconnectGuarded =
+    (ctx: PeersContext): Reconnect =>
+    async (fresh, reviewed) => {
+      if (reviewed === undefined) {
+        const source = owned === undefined ? "saved" : "current";
+        const result = await reconnectCurrent(ctx, fresh);
+        if (!result.connected) {
+          throw new Error(NOT_ACCEPTED);
+        }
+        return source;
+      }
 
-    if (!result.connected) {
-      throw new Error(NOT_ACCEPTED);
-    }
+      const runtime = owned;
+      if (runtime === undefined || !isDeepStrictEqual(runtime.reviewedConfig, reviewed.config)) {
+        await replaceRuntime(ctx, reviewed.config, reviewed.setup, generation);
+      } else {
+        await registered(runtime, generation, reviewed.setup);
+      }
+      return undefined;
+    };
+
+  const runningGateway: RunningGateway = (socketPath) => {
+    const session = owned?.session;
+
+    const stillOpen = session?.client.connectionWitness();
+    return session?.config.socketPath === socketPath && stillOpen !== undefined
+      ? {
+          machineId: session.peer.machineId,
+          gatewaySha256: session.client.registeredConfigSha256(),
+          stillOpen: () => owned?.session === session && stillOpen(),
+        }
+      : undefined;
   };
 
   const load = async (ctx: PeersContext): Promise<RootState> => {
     const agentDir = getAgentDir();
 
     const [setup, checks, resettable] = await Promise.all([
-      prepareSetup(agentDir, activatePlan(ctx), testBackend, reconnectGuarded(ctx)),
+      prepareSetup(agentDir, activatePlan(ctx), testBackend, reconnectGuarded(ctx), {
+        running: runningGateway,
+      }),
       doctorReport(agentDir, { inMenu: true, liveLinks: liveLinks() }).then(doctorLines, () => [
         "✗ Doctor could not read the setup files.",
       ]),

@@ -1,86 +1,202 @@
-import { requestManagedRestart } from "./managed.js";
-import type { ManagedSetup } from "./managed.js";
+import type { Configuration } from "../adapter/config.js";
+import { withReviewedSetup } from "./backend.js";
+import { digest, regularBytes } from "./files.js";
+import { socketAbsent } from "./managed.js";
 import { actionForm, withTechnical } from "./menu/forms.js";
 import type { Progress } from "./menu/forms.js";
 import type { Screen } from "./menu/model.js";
 import type { Outcome, Step } from "./menu/progress.js";
-import { failed } from "./outcome.js";
-import type { Reconnect } from "./route.js";
+import {
+  activationIds,
+  attempt,
+  NotActiveError,
+  pendingOutcome,
+  WAIT_FOR_GATEWAY,
+} from "./outcome.js";
+import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
+import type { ActivationOptions, LiveGateway, ReviewedRestart } from "./route.js";
 
-const STEPS = ["Restarting the gateway once", "Reconnecting this Pi"] as const;
+const STEPS = [
+  "Checking whether to restart the gateway",
+  "Connecting to the saved configuration",
+] as const;
 
-async function reconnectedOnceWithoutReplay(reconnect: Reconnect | undefined): Promise<boolean> {
-  if (reconnect === undefined) {
-    return false;
+function gatewayPending(saved: string, running?: string, attempted = false): NotActiveError {
+  const restart = attempted
+    ? "The running gateway did not confirm the request. No second request was sent."
+    : "No restart was sent.";
+
+  return new NotActiveError(`${activationIds(saved, running)}. ${restart} ${WAIT_FOR_GATEWAY}`);
+}
+
+const RESTART_UNCONFIRMED =
+  "Connected to the saved settings; the restart was not confirmed. No second request was sent.";
+export const LIVE_VERSION_UNKNOWN = "The running gateway version could not be verified.";
+
+type RestartResult = "not-running" | "already-live" | "acknowledged" | "uncertain" | "unknown";
+
+async function dispatch(
+  { setup, control }: ReviewedRestart,
+  live: LiveGateway,
+  lock: AbortSignal,
+): Promise<RestartResult> {
+  const gateway = await regularBytes(setup.gatewayPath);
+  if (gateway === undefined || digest(gateway) !== setup.gatewaySha256) {
+    throw SETTINGS_CHANGED();
   }
 
-  try {
-    await reconnect(true);
+  if (
+    live.stillOpen?.() === false ||
+    control.running?.(setup.socketPath)?.machineId !== live.machineId
+  ) {
+    throw gatewayPending(live.machineId);
+  }
 
-    return true;
-  } catch {
-    return false;
+  lock.throwIfAborted();
+
+  return control.restart(setup, lock);
+}
+
+async function restartIfKnown(
+  reviewed: ReviewedRestart,
+  machineId: string,
+  lock: AbortSignal,
+): Promise<RestartResult> {
+  const { setup, control, activation } = reviewed;
+  if (await socketAbsent(setup.socketPath)) {
+    return "not-running";
+  }
+
+  const live = control.running?.(setup.socketPath);
+  if (live === undefined) {
+    if (activation === true) {
+      return "unknown";
+    }
+
+    throw gatewayPending(machineId);
+  }
+
+  if (live.machineId !== machineId) {
+    throw gatewayPending(machineId, live.machineId);
+  }
+
+  return (activation === true || reviewed.labelOnly === true) &&
+    live.gatewaySha256 === setup.gatewaySha256
+    ? "already-live"
+    : dispatch(reviewed, live, lock);
+}
+
+async function connectAfterRestart(
+  config: Configuration,
+  restarted: RestartResult,
+  connect: (config: Configuration) => Promise<void>,
+): Promise<void> {
+  try {
+    await connect(config);
+  } catch (error) {
+    if (error instanceof RefusalError) {
+      throw error;
+    }
+    if (restarted === "unknown") {
+      throw gatewayPending(config.machineId);
+    }
+    if (restarted === "uncertain") {
+      throw gatewayPending(config.machineId, undefined, true);
+    }
+
+    throw error;
   }
 }
 
-async function activateSaved(
-  setup: ManagedSetup,
-  step: Step,
-  reconnect: Reconnect | undefined,
-): Promise<Outcome> {
-  step(STEPS[0]);
-  const restart = await requestManagedRestart(setup);
-  step(STEPS[1]);
-  const connected = await reconnectedOnceWithoutReplay(reconnect);
+export async function restartAndConnect(
+  reviewed: ReviewedRestart,
+  connect: (config: Configuration) => Promise<void>,
+): Promise<{ detail: string; notice?: string }> {
+  const { agentDir, setup } = reviewed;
+  const { config, restarted } = await withReviewedSetup(agentDir, setup, async (saved, lock) => ({
+    config: saved,
+    restarted: await restartIfKnown(reviewed, saved.machineId, lock),
+  }));
 
-  if (restart !== "uncertain" && connected) {
+  await connectAfterRestart(config, restarted, connect);
+  if (restarted === "uncertain") {
+    return { detail: RESTART_UNCONFIRMED, notice: RESTART_UNCONFIRMED };
+  }
+
+  return {
+    detail:
+      restarted === "acknowledged"
+        ? "One machine-bound restart was acknowledged."
+        : "No restart was sent.",
+  };
+}
+
+async function activateSaved(
+  { agentDir, setup, reconnect, control }: ActivationOptions,
+  step: Step,
+): Promise<Outcome> {
+  try {
+    step(STEPS[0]);
+    const restart = await restartAndConnect(
+      { agentDir, setup, control, activation: true },
+      async (config) => {
+        step(STEPS[1]);
+        if (reconnect === undefined) {
+          throw new NotActiveError(
+            "This Pi cannot reconnect. Open a new Pi session to use the saved settings.",
+          );
+        }
+
+        await reconnect(true, { config, setup });
+      },
+    );
+
     return {
       ok: true,
       headline: "✓ Saved configuration activated",
       facts: [],
-      next: "This Pi kept its identity and state. Choose Doctor to check the remote link.",
+      next: `${restart.notice ?? "This Pi is connected."} ${LIVE_VERSION_UNKNOWN}`,
       technical: [
-        `Saved configuration activated with guarded local registration. Same Pi nonce/state retained; remote link readiness remains unverified. ${restart === "not-running" ? "No gateway was running, so none was restarted" : "One restart request sent"}; no application requests replayed.`,
+        restart.detail,
+        "Guarded local registration succeeded; no application requests were replayed.",
       ],
     };
-  }
+  } catch (error) {
+    if (error instanceof NotActiveError) {
+      return pendingOutcome("Settings saved", error.message);
+    }
 
-  return failed(
-    "Activation failed",
-    restart === "uncertain"
-      ? "the gateway did not confirm the restart"
-      : "this Pi could not reconnect",
-    "Your settings are saved. Choose Reconnect in a minute, or close other Pi sessions first.",
-    [`Restart ${restart}.`],
-  );
+    throw error;
+  }
 }
 
-export function activationScreen(
-  setup: ManagedSetup,
-  progress: Progress,
-  reconnect: Reconnect | undefined,
-): Screen {
+export function activationScreen(activation: ActivationOptions, progress: Progress): Screen {
   return actionForm({
     title: "Activate",
-    note: "Restarts the shared gateway once so it uses the saved settings, then reconnects this Pi. Other sessions briefly disconnect.",
+    note: "Connects this Pi with the saved settings. If a gateway with the same machine name needs to load them, it is asked to restart once.",
     details: () =>
       withTechnical(
         [
-          "This Pi keeps its identity and inbox.",
-          "Nothing is written, and keys and settings are not changed.",
+          "If this Pi needs a new identity to use the saved settings, it keeps its current inbox until the new connection succeeds.",
+          "Setup sends no request if the running machine name is different or unknown. A gateway with a different name refuses the request if it rebinds during setup.",
         ],
         [
-          `Saved configuration ${setup.gatewayPath}, expected SHA256 ${setup.gatewaySha256}. This checks the saved file, not whether remote links work. An unconfirmed restart is never retried. Other sessions may keep the old trust until the old gateway exits. An older gateway may refuse this Pi; it never connects without the check. Keys and settings are unchanged; nothing is resent.`,
+          `Saved configuration ${activation.setup.gatewayPath}, expected SHA256 ${activation.setup.gatewaySha256}. Guarded admission never uses a different generation. Keys and settings are unchanged; nothing is resent.`,
         ],
       ),
-    detailsDescription: "What activating restarts and keeps.",
+    detailsDescription: "What activating changes and keeps.",
     consent: () => ({
-      label: "Restart and activate",
+      label: "Connect and activate",
       action: "Activate",
       gate: { kind: "ready", value: undefined },
-      description: "Restart the gateway once and reconnect this Pi.",
+      description:
+        "Connect this Pi with the saved settings, restarting only if it can verify the same machine name and the saved generation is not live.",
       run: () => {
-        progress("Activating", STEPS, async (step) => activateSaved(setup, step, reconnect));
+        progress("Activating", STEPS, async (step) =>
+          attempt("Activation failed", "Your settings are saved.", async () =>
+            activateSaved(activation, step),
+          ),
+        );
       },
     }),
   });

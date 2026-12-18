@@ -1,3 +1,4 @@
+import type { Configuration } from "../adapter/config.js";
 import type { SetupBackend } from "./backend.js";
 import type { ManagedSetup } from "./managed.js";
 import type { Progress } from "./menu/forms.js";
@@ -10,11 +11,45 @@ export type ActivatePlan = (
   replace?: boolean,
 ) => Promise<void>;
 
-export type RestartOutcome = "acknowledged" | "uncertain" | "not-running";
+export type ReviewedAdapter = { readonly config: Configuration; readonly setup: ManagedSetup };
 
-export type Restart = (setup: ManagedSetup) => Promise<RestartOutcome>;
+export type Reconnect = (
+  fresh?: boolean,
+  reviewed?: ReviewedAdapter,
+) => Promise<void> | Promise<"current" | "saved" | undefined>;
 
-export type Reconnect = (fresh?: boolean) => Promise<void>;
+export type LiveGateway = {
+  readonly machineId: string;
+  readonly gatewaySha256: string | undefined;
+  readonly stillOpen?: () => boolean;
+};
+
+export type RunningGateway = (socketPath: string) => LiveGateway | undefined;
+
+export type Restart = (
+  setup: ManagedSetup,
+  signal: AbortSignal,
+) => Promise<"acknowledged" | "uncertain">;
+
+export type GatewayControl = {
+  readonly running: RunningGateway | undefined;
+  readonly restart: Restart;
+};
+
+export type ReviewedRestart = {
+  readonly setup: ManagedSetup;
+  readonly agentDir: string;
+  readonly control: GatewayControl;
+  readonly activation?: boolean;
+  readonly labelOnly?: boolean;
+};
+
+export type ActivationOptions = {
+  readonly agentDir: string;
+  readonly setup: ManagedSetup;
+  readonly reconnect: Reconnect | undefined;
+  readonly control: GatewayControl;
+};
 
 export type UpdateOffer = {
   readonly installed: string;

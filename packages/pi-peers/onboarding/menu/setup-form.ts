@@ -238,7 +238,7 @@ function applyRows(options: Readonly<SetupFormOptions>): Array<Row> {
       action: "Apply",
       gate: state,
       description: draft.shared
-        ? "Restarts the shared gateway once, then turns peers on as reviewed."
+        ? "Saves the settings and restarts a running gateway only if its machine name can be verified and matches."
         : "Performs the reviewed changes and turns peers on.",
       blockedHelp: BLOCKED_HELP,
       run: (choice) => {
@@ -307,6 +307,9 @@ function editState(
   }
 }
 
+const LABEL_ONLY_RESTART =
+  "Label-only edits skip restart if the saved gateway settings are already live.";
+
 const FIXED_SCOPE =
   "Can't change here: your tailnet policy grants name this scope. Remove the remote link to change it.";
 
@@ -360,17 +363,20 @@ export function manageForm(options: Readonly<ManageFormOptions>): Screen {
         detailsRow(
           () => [
             ...(state.kind === "ready" ? [] : [`Apply is not ready: ${gateText(state)}`]),
+            LABEL_ONLY_RESTART,
             ...options.details(state.kind === "ready" ? state.value : undefined),
           ],
-          "What Apply will change and restart.",
+          "What Apply will change.",
         ),
         consentRow({
           label: "Apply",
           action: "Apply",
           gate: state,
-          description: options.shared()
-            ? "Saves the changes, restarts the shared gateway once and reconnects this Pi with them."
-            : "Saves the changes and reconnects this Pi with them.",
+          description: `${
+            options.shared()
+              ? "Saves the changes. Restarts the shared gateway once only if its machine name is unchanged and verified."
+              : "Saves the changes and reconnects this Pi with them."
+          } ${LABEL_ONLY_RESTART}`,
           run: (plan) => {
             options.apply(plan);
           },

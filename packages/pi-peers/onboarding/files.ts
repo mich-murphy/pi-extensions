@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, parse, resolve as absolutePath, join } from "node:path";
 import { errnoCode } from "../../shared/errno.js";
-import { foreignFolder, linkedFolder, openFolder, SETUP_BUSY } from "./refusal.js";
+import { foreignFolder, linkedFolder, openFolder, SETUP_BUSY, SETUP_LOCK_LOST } from "./refusal.js";
 import { decodeRecord, parseJson } from "./schema.js";
 
 export function digest(bytes: string | Buffer): string {
@@ -146,7 +146,7 @@ export async function durableUnlink(path: string): Promise<void> {
 export async function withSetupLock<A>(
   path: string,
   executable: string,
-  run: () => Promise<A>,
+  run: (lock: AbortSignal) => Promise<A>,
 ): Promise<A> {
   await privateDirectory(dirname(path));
 
@@ -158,13 +158,14 @@ export async function withSetupLock<A>(
 
   child.stdin.on("error", () => undefined);
 
+  const lock = new AbortController();
   const exited = new Promise<void>((resolve) => {
-    child.once("exit", () => {
+    const loseLock = () => {
+      lock.abort(SETUP_LOCK_LOST());
       resolve();
-    });
-    child.once("error", () => {
-      resolve();
-    });
+    };
+    child.once("exit", loseLock);
+    child.once("error", loseLock);
   });
 
   try {
@@ -215,7 +216,8 @@ export async function withSetupLock<A>(
       child.stderr.resume();
     });
 
-    return await run();
+    lock.signal.throwIfAborted();
+    return await run(lock.signal);
   } finally {
     child.stdin.end();
 

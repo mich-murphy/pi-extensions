@@ -17,6 +17,8 @@ export type Outcome = {
   readonly ok: boolean;
   readonly headline: string;
   readonly facts: ReadonlyArray<readonly [string, string]>;
+  readonly notice?: string;
+  readonly grant?: string;
   readonly next?: string;
   readonly technical?: ReadonlyArray<string>;
 };
@@ -26,7 +28,9 @@ export type Step = (message: string) => void;
 export function outcomeLines(outcome: Outcome): Array<string> {
   return [
     clean(outcome.headline),
+    ...(outcome.notice === undefined ? [] : [clean(outcome.notice)]),
     ...(outcome.next === undefined ? [] : [`Next: ${clean(outcome.next)}`]),
+    ...(outcome.grant === undefined ? [] : [visibleText(outcome.grant)]),
     ...outcome.facts.map(([label, value]) => `${clean(label)}: ${clean(value)}`),
     ...(outcome.technical === undefined || outcome.technical.length === 0
       ? []
@@ -37,7 +41,11 @@ export function outcomeLines(outcome: Outcome): Array<string> {
 export function outcomeText(outcome: Outcome): string {
   const headline = clean(outcome.headline).replace(/^[✗!] /u, "");
 
-  return outcome.next === undefined ? headline : `${headline}. ${clean(outcome.next)}`;
+  const next = [outcome.notice, outcome.next]
+    .flatMap((line) => (line === undefined ? [] : [clean(line)]))
+    .join(" ");
+  const summary = next === "" ? headline : `${headline}. ${next}`;
+  return outcome.grant === undefined ? summary : `${summary}\n${visibleText(outcome.grant)}`;
 }
 
 export function outcomeLevel(outcome: Outcome): "info" | "warning" | "error" {
@@ -58,6 +66,8 @@ const StoredReport = Schema.Struct({
   ok: Schema.Boolean,
   headline: Schema.String,
   facts: Schema.Array(Schema.Unknown),
+  notice: Schema.optional(Schema.Unknown),
+  grant: Schema.optional(Schema.Unknown),
   next: Schema.optional(Schema.Unknown),
   technical: Schema.optional(Schema.Unknown),
 });
@@ -66,6 +76,8 @@ function restoreOutcome({
   ok,
   headline,
   facts,
+  notice,
+  grant,
   next,
   technical,
 }: typeof StoredReport.Type): Outcome {
@@ -78,6 +90,14 @@ function restoreOutcome({
     );
 
   const outcome: Types.Mutable<Outcome> = { ok, headline: clean(headline, MAX_TEXT), facts: rows };
+
+  if (typeof notice === "string") {
+    outcome.notice = clean(notice, MAX_TEXT);
+  }
+
+  if (typeof grant === "string") {
+    outcome.grant = grant;
+  }
 
   if (typeof next === "string") {
     outcome.next = clean(next, MAX_TEXT * 2);

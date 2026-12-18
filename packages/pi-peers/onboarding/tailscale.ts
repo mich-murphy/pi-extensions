@@ -84,7 +84,15 @@ const decodeState = Schema.decodeUnknownSync(Schema.Struct({ BackendState: Schem
 
 const decodeSelf = Schema.decodeUnknownSync(
   Schema.Struct({
-    Self: Schema.Struct({ DNSName: Schema.String, TailscaleIPs: Schema.Array(Schema.String) }),
+    Self: Schema.Struct({
+      ID: Schema.String,
+      DNSName: Schema.String,
+      TailscaleIPs: Schema.Array(Schema.String),
+    }),
+    MagicDNSSuffix: Schema.optionalKey(Schema.String),
+    CurrentTailnet: Schema.optionalKey(
+      Schema.NullOr(Schema.Struct({ MagicDNSSuffix: Schema.optionalKey(Schema.String) })),
+    ),
   }),
 );
 
@@ -242,6 +250,21 @@ async function run(command: string, args: ReadonlyArray<string>): Promise<string
   }
 }
 
+function ownLabel(status: ReturnType<typeof decodeSelf>): string {
+  const current = status.CurrentTailnet?.MagicDNSSuffix;
+  const declared = current === undefined || current === "" ? status.MagicDNSSuffix : current;
+  const suffix = (declared ?? "").replaceAll(/^\.+|\.+$/gu, "");
+  const dotted = `.${suffix}.`;
+  const fullName = status.Self.DNSName;
+  const label = suffix !== "" && fullName.endsWith(dotted) ? fullName.slice(0, -dotted.length) : "";
+
+  if (label === "" || label.includes(".")) {
+    throw new Error("Tailscale status has no MagicDNS label");
+  }
+
+  return label;
+}
+
 export async function tailscaleSelf(command: string): Promise<TailscaleSelf> {
   const output = await run(command, ["status", "--json", "--peers=false"]);
   let value: ReturnType<typeof parseJson>;
@@ -259,15 +282,19 @@ export async function tailscaleSelf(command: string): Promise<TailscaleSelf> {
   }
 
   try {
-    const self = decodeSelf(value).Self;
-    const name = self.DNSName.split(".")[0] ?? "";
-    const addresses = self.TailscaleIPs.filter((address) => isIP(address) !== 0);
+    const status = decodeSelf(value);
+    const name = ownLabel(status);
+    const addresses = status.Self.TailscaleIPs;
 
-    if (name === "" || addresses.length === 0) {
+    if (
+      status.Self.ID === "" ||
+      addresses.length === 0 ||
+      addresses.some((address) => isIP(address) === 0 || address.includes("%"))
+    ) {
       throw new Error("Tailscale status has no name or address");
     }
 
-    return { name: name.toLowerCase(), addresses };
+    return { name, addresses };
   } catch {
     throw new TailscaleRefusal("tailscale-error");
   }

@@ -258,13 +258,14 @@ describe("linking through setup with a fake gateway and tailscale", () => {
   });
 
   const REPLACE =
-    "Add this grant to your tailnet policy, with <other computer> replaced by the other computer's tailnet name (the first label of its MagicDNS name), so it may use sessions here:";
+    "replacing <other computer> with the first label of the other computer's MagicDNS name.";
 
   test("listening with the other computer left empty shows the placeholder and says to replace it", async () => {
     const linked = await command([LINK, "APPLY"]);
     expect(notices(linked)).toContain("Linked over Tailscale — listening on 100.64.0.1:7443");
-    expect(notices(linked)).toContain(
-      `${REPLACE} ${JSON.stringify(grantInto("laptop", "<other computer>", "local", 7443))}`,
+    expect(notices(linked)).toContain(REPLACE);
+    expect(notices(linked).split("\n")).toContain(
+      JSON.stringify(grantInto("laptop", "<other computer>", "local", 7443)),
     );
     const saved = await gateway();
     expect(saved.remote).toStrictEqual({
@@ -279,8 +280,9 @@ describe("linking through setup with a fake gateway and tailscale", () => {
   });
   test("listening with a MagicDNS name names that computer in the grant", async () => {
     const linked = await command([LINK, `Other computer=${TAILNET.other}`, "APPLY"]);
-    expect(notices(linked)).toContain(
-      `Add this grant to your tailnet policy so dev-01 may use sessions here: ${JSON.stringify(grantInto("laptop", TAILNET.other, "local", 7443))}`,
+    expect(notices(linked)).toContain("so dev-01 may use sessions here.");
+    expect(notices(linked).split("\n")).toContain(
+      JSON.stringify(grantInto("laptop", TAILNET.other, "local", 7443)),
     );
     expect(notices(linked)).not.toContain("<other computer>");
     await expect(gateway()).resolves.toMatchObject({
@@ -290,8 +292,9 @@ describe("linking through setup with a fake gateway and tailscale", () => {
   });
   test("listening with a tailnet IP names the computer whois reports", async () => {
     const linked = await command([LINK, `Other computer=${TAILNET.ipOnlyAddress}`, "APPLY"]);
-    expect(notices(linked)).toContain(
-      `so build-box may use sessions here: ${JSON.stringify(grantInto("laptop", TAILNET.ipOnly, "local", 7443))}`,
+    expect(notices(linked)).toContain("so build-box may use sessions here.");
+    expect(notices(linked).split("\n")).toContain(
+      JSON.stringify(grantInto("laptop", TAILNET.ipOnly, "local", 7443)),
     );
     expect(notices(linked)).not.toContain("<other computer>");
     await grantSample(linked, "listen-ip");
@@ -304,8 +307,9 @@ describe("linking through setup with a fake gateway and tailscale", () => {
       "Port=7500",
       "APPLY",
     ]);
-    expect(notices(linked)).toContain(
-      `so dev-01 may use sessions here: ${JSON.stringify(grantInto("laptop", TAILNET.other, "local", undefined))}`,
+    expect(notices(linked)).toContain("so dev-01 may use sessions here.");
+    expect(notices(linked).split("\n")).toContain(
+      JSON.stringify(grantInto("laptop", TAILNET.other, "local", undefined)),
     );
     await expect(gateway()).resolves.toMatchObject({
       remote: { endpoint: { mode: "connect", address: `${TAILNET.otherAddress}:7500` } },
@@ -319,8 +323,9 @@ describe("linking through setup with a fake gateway and tailscale", () => {
       `Other computer=${TAILNET.ipOnlyAddress}`,
       "APPLY",
     ]);
-    expect(notices(linked)).toContain(
-      `so build-box may use sessions here: ${JSON.stringify(grantInto("laptop", TAILNET.ipOnly, "local", undefined))}`,
+    expect(notices(linked)).toContain("so build-box may use sessions here.");
+    expect(notices(linked).split("\n")).toContain(
+      JSON.stringify(grantInto("laptop", TAILNET.ipOnly, "local", undefined)),
     );
     expect(notices(linked)).not.toContain("<other computer>");
     await expect(gateway()).resolves.toMatchObject({

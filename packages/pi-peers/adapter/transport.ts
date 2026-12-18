@@ -40,6 +40,7 @@ type Pending = {
 export type Connection = {
   request: (request: Request, deadline: number, signal?: AbortSignal) => Promise<Reply>;
   close: () => void;
+  isOpen: () => boolean;
   pendingCount: () => number;
 };
 
@@ -205,6 +206,9 @@ export async function connectTransport(
   socket.on("error", () => {
     fail("unavailable", true);
   });
+  socket.on("end", () => {
+    fail("unavailable", true);
+  });
   socket.on("close", () => {
     fail("unavailable", true);
   });
@@ -358,6 +362,7 @@ export async function connectTransport(
     close: () => {
       fail("cancelled");
     },
+    isOpen: () => !closed && !socket.destroyed && !socket.readableEnded && !socket.writableEnded,
     pendingCount: () => pending.size,
   };
 }

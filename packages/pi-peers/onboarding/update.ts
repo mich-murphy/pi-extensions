@@ -14,9 +14,9 @@ export async function saveOwnedPlan(
   previous: ManagedSetup,
   plan: LocalPlan,
   allowAdapterChange = false,
-): Promise<void> {
+): Promise<ManagedSetup> {
   const paths = setupPaths(agentDir);
-  await withSetupLock(paths.lock, previous.executable, async () => {
+  return withSetupLock(paths.lock, previous.executable, async () => {
     const metadata = await regularBytes(paths.metadata);
     const adapter = await regularBytes(paths.adapter);
     const gateway = await regularBytes(paths.gateway);
@@ -68,6 +68,8 @@ export async function saveOwnedPlan(
     await replaceOwned(paths.adapter, previous.adapterSha256, nextAdapter);
     await replaceOwned(paths.metadata, digest(metadata), `${JSON.stringify(next, null, 2)}\n`);
     await durableUnlink(paths.journal);
+
+    return next;
   });
 }
 

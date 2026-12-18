@@ -17,6 +17,7 @@ import {
 import { digest, regularBytes, privateDirectory } from "./files.js";
 import { pruneSupersededInstalls } from "./installs.js";
 import { RefusalError } from "./refusal.js";
+import type { Restart } from "./route.js";
 import { decodeRecord, parseJson } from "./schema.js";
 
 const execute = promisify(execFile);
@@ -336,48 +337,30 @@ function startupDemand(deadline: number, signal: AbortSignal): void {
     throw new Error("The gateway start was cancelled or timed out");
   }
 }
-
-async function stopped(path: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = createConnection(path);
-
-    const finish = (value: boolean) => {
-      socket.destroy();
-      resolve(value);
-    };
-
-    socket.setTimeout(1000, () => {
-      finish(false);
-    });
-    socket.once("error", (error) => {
-      finish(["ENOENT", "ECONNREFUSED"].includes(errnoCode(error) ?? ""));
-    });
-    socket.once("connect", () => {
-      finish(false);
-    });
-  });
+export async function socketAbsent(path: string): Promise<boolean> {
+  return lstat(path).then(
+    () => false,
+    (error: unknown) => errnoCode(error) === "ENOENT",
+  );
 }
 
-export async function requestManagedRestart(
-  setup: ManagedSetup,
-): Promise<"acknowledged" | "uncertain" | "not-running"> {
-  if (await stopped(setup.socketPath)) {
-    return "not-running";
-  }
-
+export const requestManagedRestart: Restart = async (setup, signal) => {
+  signal.throwIfAborted();
   try {
     const { stdout } = await execute(setup.executable, ["--request-restart", setup.gatewayPath], {
       timeout: 5000,
       maxBuffer: 16_384,
       env: gatewayEnvironment(),
+      signal,
     });
-
     const reply = decodeRecord(parseJson(stdout));
 
     return reply.version === 1 && reply.state === "restart-requested"
       ? "acknowledged"
       : "uncertain";
   } catch {
+    signal.throwIfAborted();
+
     return "uncertain";
   }
-}
+};

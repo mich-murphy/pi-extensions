@@ -493,7 +493,7 @@ export function toolPresentation(
 
 const ACTIVATION_PENDING_DETAILS: ReadonlyArray<string> = [
   "Saved but not active yet. Passive reconnect never restarts a gateway; nothing is resent.",
-  "/peers setup, then Activate saved configuration, restarts it once.",
+  "/peers setup, then Activate saved configuration, can restart once, only if the running and saved machine names match.",
   "Existing sessions may still use old trust.",
 ];
 

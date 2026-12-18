@@ -1,3 +1,4 @@
+import { visibleText } from "../adapter/config.js";
 import type { Outcome } from "./menu/progress.js";
 import { RefusalError } from "./refusal.js";
 
@@ -52,6 +53,13 @@ export const REVIEW_AGAIN = "Nothing was changed. Open Review details, then choo
 export const SAVED_NEXT =
   "Choose Reconnect. If that fails, choose Setup › Activate saved configuration.";
 
+export const WAIT_FOR_GATEWAY =
+  "Close all Pi sessions using this socket, including this one, then reopen Pi, or choose Activate saved configuration once the new gateway is running. If you started the gateway by hand, stop it in its terminal first.";
+
+export function activationIds(saved: string, running: string | undefined): string {
+  return `Running machine ID: ${visibleText(running ?? "unknown")}; saved machine ID: ${visibleText(saved)}`;
+}
+
 export async function attempt(
   what: string,
   next: string,
@@ -80,6 +88,10 @@ export function afterSave(
 ): Outcome {
   if (error instanceof NotActiveError) {
     return pendingOutcome("Settings saved", error.message, technical);
+  }
+
+  if (error instanceof RefusalError) {
+    return pendingOutcome("Settings saved", refusalText(error, SAVED_NEXT), technical);
   }
 
   const detail = safeReason(error);

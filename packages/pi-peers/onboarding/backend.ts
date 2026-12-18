@@ -3,6 +3,7 @@ import { constants, realpathSync } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { hostname, homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { errnoCode } from "../../shared/errno.js";
 import { loadConfiguration } from "../adapter/config.js";
 import type { Configuration } from "../adapter/config.js";
@@ -27,8 +28,15 @@ import { validateExecutable, managedLauncher } from "./managed.js";
 import { replaceOwned } from "./owned-file.js";
 import { defaultChoices } from "./plan.js";
 import type { LocalPlan } from "./plan.js";
-import { RefusalError } from "./refusal.js";
-import { decodeManaged, decodeCached, decodeOwnership, decodeReset, parseJson } from "./schema.js";
+import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
+import {
+  decodeManaged,
+  decodeCached,
+  decodeGateway,
+  decodeOwnership,
+  decodeReset,
+  parseJson,
+} from "./schema.js";
 
 export type SetupBackend = {
   acquire: (directory: string, progress: (message: string) => void) => Promise<string>;
@@ -125,6 +133,42 @@ export async function readManaged(
   }
 
   return value;
+}
+
+export async function withReviewedSetup<T>(
+  agentDir: string,
+  setup: ManagedSetup,
+  run: (config: Configuration, lock: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if ((await executableDigest(setup.executable)) !== setup.executableSha256) {
+    throw SETTINGS_CHANGED();
+  }
+
+  const paths = setupPaths(agentDir);
+
+  return withSetupLock(paths.lock, setup.executable, async (lock) => {
+    const config = await loadConfiguration(agentDir);
+    const current = config === undefined ? undefined : await readManaged(agentDir, config);
+    const gateway = await regularBytes(paths.gateway);
+
+    if (
+      config === undefined ||
+      !isDeepStrictEqual(current, setup) ||
+      gateway === undefined ||
+      digest(gateway) !== setup.gatewaySha256
+    ) {
+      throw SETTINGS_CHANGED();
+    }
+
+    const saved = decodeGateway(parseJson(gateway));
+    if (saved.machineId !== config.machineId || saved.socketPath !== setup.socketPath) {
+      throw SETTINGS_CHANGED();
+    }
+
+    lock.throwIfAborted();
+
+    return run(config, lock);
+  });
 }
 
 export async function inspectSetup(agentDir: string, socketPath?: string) {

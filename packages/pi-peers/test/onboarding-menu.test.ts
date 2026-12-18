@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, test, vi } from "vitest";
 import { MenuModel, hint } from "../onboarding/menu/model.js";
 import type { Screen } from "../onboarding/menu/model.js";
@@ -267,7 +268,17 @@ describe("Manage form", () => {
     const { model } = manageHarness({ shared: true });
     model.activate("label");
     await model.submit("Other");
-    expect(row(model.top, "apply")?.description).toContain("restarts the shared gateway once");
+    const description = row(model.top, "apply")?.description;
+    expect(description).toContain("only if its machine name is unchanged and verified");
+    model.activate("review");
+    assert(model.top.kind === "report");
+    const details = model.top.lines().join(" ");
+    const exception =
+      "Label-only edits skip restart if the saved gateway settings are already live.";
+    expect([description?.includes(exception), details.includes(exception)]).toStrictEqual([
+      true,
+      true,
+    ]);
   });
   test("editState: unchanged, invalid, ready", async () => {
     const saved = { ...defaultChoices("State Host"), label: "" };
