@@ -102,6 +102,10 @@ async function removeInRepo(
       `branch ${record.branch}`,
       await gitStep(record.repo, deadline, ["branch", "-D", record.branch]),
     );
+  } else if (branch.code !== 1 || branch.stderr !== "") {
+    removal.failed.push(
+      `Checking branch ${record.branch} failed (exit ${branch.code}): ${branch.stderr.trim()}`,
+    );
   }
 }
 

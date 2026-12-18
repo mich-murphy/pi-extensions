@@ -111,7 +111,7 @@ async function locked(io: TriageIo, body: () => Promise<number>): Promise<number
     if (isTriageStopped(error)) {
       io.err(`${error.message}\n`);
 
-      return 143;
+      return error.signal === "SIGINT" ? 130 : 143;
     }
 
     throw error;

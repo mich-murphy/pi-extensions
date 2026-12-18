@@ -1,7 +1,17 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +59,15 @@ if [ "$1" = ci ]; then
   else
     ln -s "$FEEDBACK_TEST_MODULES" node_modules || exit 1
   fi
+  if [ -n "$FEEDBACK_TEST_GATE_TOOLS" ]; then
+    mkdir -p node_modules/.bin || exit 1
+    for cmd in prek tlc; do ln -s /bin/sh "node_modules/.bin/$cmd" || exit 1; done
+    rust=packages/pi-peers/gateway/fixture-rust
+    mkdir -p "$rust" || exit 1
+    for cmd in cargo cargo-fmt cargo-clippy clippy-driver rustc rustdoc rustfmt; do
+      ln -s /bin/sh "$rust/$cmd" || exit 1
+    done
+  fi
   if [ -n "$FEEDBACK_TEST_APPEND" ]; then
     cat "$FEEDBACK_TEST_APPEND" >> "$FEEDBACK_TEST_LEDGER" || exit 1
   fi
@@ -71,6 +90,10 @@ if (env.FEEDBACK_TEST_INVOCATIONS) {
 if (env.PI_FEEDBACK_WAIT) {
   writeFileSync(env.PI_FEEDBACK_WAIT, String(process.pid));
   setTimeout(() => process.exit(2), 20000);
+} else if (env.FEEDBACK_TEST_HANG_MODEL && !listing) {
+  console.log('{"type":"partial"}');
+  console.error("fixture model diagnostic");
+  setTimeout(() => process.exit(2), 20000);
 } else if (listing) {
   if (env.FEEDBACK_TEST_LIST_FAILS) {
     console.error("fixture cannot list models");
@@ -78,6 +101,7 @@ if (env.PI_FEEDBACK_WAIT) {
   }
   console.log("openai gpt-9999-sol");
 } else {
+  if (env.FEEDBACK_TEST_EDIT) writeFileSync("fixed.txt", "fixed\\n");
   const [[call] = []] = JSON.parse(readFileSync(env.PI_FEEDBACK_SCRIPT, "utf8"));
   const verdict = env.FEEDBACK_TEST_VERDICT ? JSON.parse(env.FEEDBACK_TEST_VERDICT) : call?.arguments;
   console.log(JSON.stringify({ type: "tool_execution_end", toolName: "triage_verdict", isError: false, result: { details: { valid: true, verdict } } }));
@@ -155,7 +179,7 @@ export default function triagePipeline(modelKind: "scripted" | "synthetic" = "sc
     env: {} as NodeJS.ProcessEnv,
     output: "",
     onOutput: undefined as ((text: string) => void) | undefined,
-    timeoutMs: undefined as number | undefined,
+    workTimeoutMs: undefined as number | undefined,
     model: MODEL as string | undefined,
     ghView: "",
     scratch: "",
@@ -165,23 +189,37 @@ export default function triagePipeline(modelKind: "scripted" | "synthetic" = "sc
   const children: Array<ChildProcess> = [];
   const orphans: Array<number> = [];
 
-  async function startWaitingRun(runLedger: string, runAgentDir: string) {
+  async function cliArgs() {
+    const pkg = join(state.repo, "packages", "pi-feedback");
+    const shared = join(state.repo, "packages", "shared");
+    await mkdir(shared, { recursive: true });
+    await cp(
+      fileURLToPath(new URL("../../../shared/errno.ts", import.meta.url)),
+      join(shared, "errno.ts"),
+    );
+    await cp(fileURLToPath(new URL("../..", import.meta.url)), pkg, {
+      recursive: true,
+      filter: (path) => !path.endsWith("/test"),
+    });
+    await symlink(modules, join(state.repo, "node_modules"));
+
+    return [join(pkg, "cli.ts"), "triage", "--dry-run", "--model", MODEL];
+  }
+
+  async function startWaitingRun(runLedger: string, runAgentDir: string, useCli = false) {
     const marker = join(state.root, `wait-${String(children.length)}.pid`);
     const script = join(state.root, `script-wait-${String(children.length)}.json`);
     await writeFile(script, "[]");
-    const child = spawn(
-      process.execPath,
-      ["--experimental-strip-types", runner, runLedger, runAgentDir, state.repo, MODEL],
-      {
-        env: {
-          ...state.env,
-          TMPDIR: state.scratch,
-          PI_FEEDBACK_SCRIPT: script,
-          PI_FEEDBACK_WAIT: marker,
-        },
-        stdio: "ignore",
+    const args = useCli ? await cliArgs() : [runner, runLedger, runAgentDir, state.repo, MODEL];
+    const child = spawn(process.execPath, ["--experimental-strip-types", ...args], {
+      env: {
+        ...state.env,
+        TMPDIR: state.scratch,
+        PI_FEEDBACK_SCRIPT: script,
+        PI_FEEDBACK_WAIT: marker,
       },
-    );
+      stdio: "ignore",
+    });
     children.push(child);
     const piPid = Number(await waitForFile(marker));
     orphans.push(piPid);
@@ -221,7 +259,7 @@ export default function triagePipeline(modelKind: "scripted" | "synthetic" = "sc
       group: undefined,
       model: state.model,
       dryRun,
-      timeoutMs: state.timeoutMs,
+      workTimeoutMs: state.workTimeoutMs,
       env: { ...state.env, PI_FEEDBACK_SCRIPT: script },
       out: (text) => {
         state.output += text;
@@ -265,13 +303,16 @@ export default function triagePipeline(modelKind: "scripted" | "synthetic" = "sc
       join(extensionDir, "index.ts"),
       `export { default } from ${JSON.stringify(ownExtension)};\n`,
     );
+    const gateway = join(seed, "packages", "pi-peers", "gateway");
+    await mkdir(gateway, { recursive: true });
+    await writeFile(join(gateway, ".keep"), "");
     git(seed, "add", ".");
     git(seed, ...GIT_AUTHOR, "commit", "-q", "-m", "init");
   });
 
   beforeEach(async () => {
     state.model = MODEL;
-    state.timeoutMs = undefined;
+    state.workTimeoutMs = undefined;
     state.onOutput = undefined;
     state.root = await mkdtemp(join(tmpdir(), "pi-feedback-triage-e2e-"));
     state.repo = join(state.root, "repo");

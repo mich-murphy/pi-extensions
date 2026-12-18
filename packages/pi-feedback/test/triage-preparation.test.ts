@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { Hegel } from "@hegeldev/hegel";
 import { integers } from "@hegeldev/hegel/generators";
@@ -29,21 +30,51 @@ function tracePath(output: string): string {
   return /^Trace: (?<trace>.+)$/mu.exec(output)?.groups?.trace ?? "";
 }
 
-function spendBudgetOnPrompt(line: string, advance: () => void): void {
-  if (line.startsWith("Prompt:")) {
+function spendBudgetOn(prefix: string, line: string, advance: () => void): void {
+  if (line.startsWith(prefix)) {
     advance();
   }
 }
 
 describe("triage preparation", () => {
-  const { state, triage, leftovers, present, notOursCall, startWaitingRun } =
+  const { state, triage, leftovers, present, notOursCall, startWaitingRun, fix, git } =
     triagePipeline("synthetic");
 
   beforeEach(() => {
     state.env.FEEDBACK_TEST_VERDICT = JSON.stringify(notOursCall.arguments);
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  async function restrictPath() {
+    const bin = join(state.root, "bin");
+    const gitBin = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    await symlink(gitBin, join(bin, "git"));
+    await symlink(process.execPath, join(bin, "node"));
+    state.env.PATH = `fixture-rust:${bin}:/usr/bin:/bin`;
+  }
+
+  async function wrapGit(script: string) {
+    const bin = join(state.root, "bin");
+    const gitBin = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh\n${script}\nexec ${JSON.stringify(gitBin)} "$@"\n`,
+      { mode: 0o755 },
+    );
+  }
+
+  async function addOwnerPackage() {
+    const owner = join(state.repo, "packages", "pi-claude");
+    await mkdir(owner, { recursive: true });
+    await writeFile(join(owner, ".keep"), "");
+    git(state.repo, "add", ".");
+    git(state.repo, "commit", "-qm", "fixture owner");
+    git(state.remote, "fetch", "-q", state.repo, "HEAD:refs/heads/main");
+  }
 
   test("SIGTERM stops a pipe-holding install descendant before releasing the lock", async () => {
     const script = join(state.root, "waiting-install.mjs");
@@ -61,30 +92,132 @@ describe("triage preparation", () => {
     expect(events.map(({ type }) => type)).toStrictEqual(["signal", "signal"]);
   }, 10_000);
 
-  test("missing check commands are named before booting Pi", async () => {
-    const before = await readFile(state.ledger, "utf8");
-    const bin = join(state.root, "bin");
-    const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-    await symlink(git, join(bin, "git"));
-    state.env.PATH = `${bin}:/usr/bin:/bin`;
-    state.env.FEEDBACK_TEST_INVOCATIONS = join(state.root, "pi.jsonl");
+  test("the CLI handles SIGINT during owner history, cleans up and exits 130", async () => {
+    await addOwnerPackage();
+    const script = join(state.root, "git-log.mjs");
+    await writeFile(script, WAITING_INSTALL);
+    await wrapGit(
+      `if [ "$1" = log ]; then exec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)}; fi`,
+    );
+    const child = await startWaitingRun(state.ledger, state.agentDir, true);
+    const exited = once(child, "exit", { signal: AbortSignal.timeout(5000) });
+    child.kill("SIGINT");
 
-    await expect(triage([])).rejects.toThrow(/Missing gate commands:.*\bprek\b.*\btlc\b/u);
-    await expect(present(state.env.FEEDBACK_TEST_INVOCATIONS)).resolves.toBe(false);
-    await expect(readFile(state.ledger, "utf8")).resolves.toBe(before);
-    const trace = tracePath(state.output);
-    await expect(readFile(join(trace, "gates.log"), "utf8")).resolves.toContain(
-      "Missing gate commands:",
+    await expect(exited).resolves.toStrictEqual([130, null]);
+    await expect(readFile(join(state.root, "wait-0.pid.stopped"), "utf8")).resolves.toBe("SIGTERM");
+    await expect(leftovers()).resolves.toStrictEqual(clean);
+    await expect(present(join(dirname(state.ledger), "triage.lock"))).resolves.toBe(false);
+  }, 10_000);
+
+  test.each([
+    [false, "recorded"],
+    [true, "dry-run"],
+  ] as const)("a non-fix verdict needs no gate tools (dry run: %s)", async (dryRun, outcome) => {
+    await restrictPath();
+    const row = await triage([], dryRun);
+
+    expect(row).toMatchObject({
+      outcome,
+      verdict: notOursCall.arguments,
+    });
+    await expect(present(join(String(row?.trace), "gates.log"))).resolves.toBe(false);
+    await expect(leftovers()).resolves.toStrictEqual(clean);
+  });
+
+  test("missing gate tools are a gates-failed outcome after a fix", async () => {
+    await restrictPath();
+    state.env.FEEDBACK_TEST_EDIT = "1";
+    state.env.FEEDBACK_TEST_VERDICT = JSON.stringify(fix.arguments);
+
+    const row = await triage([], true);
+    expect(row).toMatchObject({ outcome: "gates-failed", verdict: fix.arguments });
+    await expect(readFile(join(String(row?.trace), "gates.log"), "utf8")).resolves.toMatch(
+      /Missing gate commands:.*\bprek\b.*\btlc\b/u,
     );
     await expect(leftovers()).resolves.toStrictEqual(clean);
+  });
+
+  test("fix checks can find npm binaries and Rust tools relative to the gateway", async () => {
+    await restrictPath();
+    state.env.FEEDBACK_TEST_GATE_TOOLS = "1";
+    state.env.FEEDBACK_TEST_EDIT = "1";
+    state.env.FEEDBACK_TEST_VERDICT = JSON.stringify(fix.arguments);
+
+    const row = await triage([], true);
+    const log = await readFile(join(String(row?.trace), "gates.log"), "utf8");
+    expect(log).toContain("exit 0\n");
+    expect(row).toMatchObject({
+      outcome: "dry-run",
+      verdict: fix.arguments,
+    });
+    await expect(leftovers()).resolves.toStrictEqual(clean);
+  });
+
+  test("a branch-probe error during cleanup leaves the record for the next sweep", async () => {
+    await wrapGit('if [ "$1 $2 $3" = "rev-parse --verify --quiet" ]; then exit 128; fi');
+    vi.stubEnv("PATH", state.env.PATH);
+    const row = await triage([]);
+    const record = join(String(row?.trace), "workspace.json");
+    await expect(present(record)).resolves.toBe(true);
+
+    vi.unstubAllEnvs();
+    await expect(triage([])).resolves.toBeUndefined();
+    await expect(present(record)).resolves.toBe(false);
+    await expect(leftovers()).resolves.toStrictEqual(clean);
+  });
+
+  test("owner history cannot outlast the work budget", async () => {
+    await addOwnerPackage();
+    const marker = join(state.root, "git-log.pid");
+    const script = join(state.root, "git-log.mjs");
+    await writeFile(
+      script,
+      WAITING_INSTALL.replace(
+        "setTimeout(() => process.exit(2), 20000);",
+        "setTimeout(() => process.exit(0), 1400);",
+      ),
+    );
+    await wrapGit(
+      `if [ "$1" = log ]; then PI_FEEDBACK_WAIT=${JSON.stringify(marker)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)}; fi`,
+    );
+    const start = performance.now();
+    const clock = vi.spyOn(performance, "now");
+    state.workTimeoutMs = 60_000;
+    state.onOutput = (line) => {
+      spendBudgetOn("Group:", line, () => {
+        clock.mockReturnValue(start + 59_100);
+      });
+    };
+
+    await expect(triage([])).rejects.toThrow("Triage timed out during evidence");
+    await expect(readFile(`${marker}.stopped`, "utf8")).resolves.toBe("SIGTERM");
+    await expect(leftovers()).resolves.toStrictEqual(clean);
+  });
+
+  test("a non-positive work budget is rejected before looking at the ledger lock", async () => {
+    await writeFile(
+      join(dirname(state.ledger), "triage.lock"),
+      JSON.stringify({
+        pid: process.pid,
+        host: hostname(),
+        command: "sync",
+        startedAt: new Date().toISOString(),
+      }),
+    );
+    await new Hegel(async (tc) => {
+      state.workTimeoutMs = tc.draw(integers({ maxValue: 0 }), "non-positive work budget");
+      await expect(triage([])).rejects.toThrow("workTimeoutMs must be positive");
+    })
+      .settings(snapshotSettings)
+      .run();
   });
 
   test("the model cannot start after earlier phases have spent the run budget", async () => {
     const start = performance.now();
     const clock = vi.spyOn(performance, "now");
-    state.timeoutMs = 60_000;
+    state.workTimeoutMs = 60_000;
     state.onOutput = (line) => {
-      spendBudgetOnPrompt(line, () => {
+      spendBudgetOn("Prompt:", line, () => {
         clock.mockReturnValue(start + 120_000);
       });
     };
@@ -107,6 +240,34 @@ describe("triage preparation", () => {
     await expect(triage([])).rejects.toThrow(
       /Pi model listing failed \(exit 31\): fixture cannot list models/u,
     );
+    const trace = tracePath(state.output);
+    await expect(readFile(join(trace, "model-listing.stderr.txt"), "utf8")).resolves.toContain(
+      "fixture cannot list models",
+    );
+    await expect(leftovers()).resolves.toStrictEqual(clean);
+  });
+
+  test("a model timeout retains the partial event stream and stderr", async () => {
+    const start = performance.now();
+    const clock = vi.spyOn(performance, "now");
+    state.workTimeoutMs = 60_000;
+    state.env.FEEDBACK_TEST_HANG_MODEL = "1";
+    state.onOutput = (line) => {
+      spendBudgetOn("Prompt:", line, () => {
+        clock.mockReturnValue(start + 59_100);
+      });
+    };
+
+    await expect(triage([])).rejects.toThrow("Triage timed out during model");
+    const trace = tracePath(state.output);
+    await expect(readFile(join(trace, "events.jsonl"), "utf8")).resolves.toBe(
+      '{"type":"partial"}\n',
+    );
+    await expect(readFile(join(trace, "stderr.txt"), "utf8")).resolves.toBe(
+      "fixture model diagnostic\n",
+    );
+    const { events } = await readLedger(state.ledger);
+    expect(events.map(({ type }) => type)).toStrictEqual(["signal", "signal"]);
     await expect(leftovers()).resolves.toStrictEqual(clean);
   });
 

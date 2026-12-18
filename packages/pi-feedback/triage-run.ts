@@ -43,17 +43,9 @@ const OWN_EXTENSION = "packages/pi-feedback/index.ts";
 const EXTRA_EXTENSIONS = "PI_FEEDBACK_TRIAGE_EXTENSIONS";
 const BASE = "origin/main";
 const PUBLISH_RESERVE = 4 * 60_000;
-const GATE_COMMANDS = [
-  "prek",
-  "cargo",
-  "cargo-fmt",
-  "cargo-clippy",
-  "clippy-driver",
-  "rustc",
-  "rustdoc",
-  "rustfmt",
-  "tlc",
-];
+const CHECK_GATE_COMMANDS = String.raw`missing() { for cmd do command -v "$cmd" >/dev/null || printf "%s\n" "$cmd"; done; }
+missing prek tlc
+cd packages/pi-peers/gateway && missing cargo cargo-fmt cargo-clippy clippy-driver rustc rustdoc rustfmt`;
 const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", TRIAGE_TOOL];
 
 export type TriageOptions = {
@@ -63,7 +55,7 @@ export type TriageOptions = {
   readonly group: string | undefined;
   readonly model: string | undefined;
   readonly dryRun: boolean;
-  readonly timeoutMs?: number | undefined;
+  readonly workTimeoutMs?: number | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly out: (text: string) => void;
 };
@@ -95,8 +87,17 @@ type CommitMessage = { readonly subject: string; readonly body: string };
 
 type Applied = { readonly outcome: Triage["outcome"]; readonly pr?: string };
 
+type StopSignal = "SIGTERM" | "SIGINT";
+
 class TriageStopped extends Error {
   readonly _tag = "TriageStopped" as const;
+
+  readonly signal: StopSignal;
+
+  constructor(signal: StopSignal) {
+    super(`Triage was stopped by ${signal}.`);
+    this.signal = signal;
+  }
 }
 
 class TriageFailed extends Error {
@@ -109,7 +110,9 @@ export function isTriageFailed(error: unknown): error is Error {
   );
 }
 
-export function isTriageStopped(error: unknown): error is Error {
+export function isTriageStopped(
+  error: unknown,
+): error is Error & { readonly signal: "SIGTERM" | "SIGINT" } {
   return (
     typeof error === "object" && error !== null && "_tag" in error && error._tag === "TriageStopped"
   );
@@ -117,7 +120,7 @@ export function isTriageStopped(error: unknown): error is Error {
 
 function checkStopped(stop: AbortSignal): void {
   if (stop.aborted) {
-    throw new TriageStopped("Triage was stopped by SIGTERM; its workspace was removed.");
+    throw new TriageStopped(stop.reason === "SIGINT" ? "SIGINT" : "SIGTERM");
   }
 }
 
@@ -142,7 +145,7 @@ async function phaseRun(
   phase: string,
   command: string,
   args: ReadonlyArray<string>,
-  options: RunOptions & { readonly log?: string },
+  options: RunOptions & { readonly log?: string; readonly capture?: (ran: Ran) => Promise<void> },
 ): Promise<Ran> {
   checkStopped(budget.signal);
   const timeout = Math.ceil(budget.deadline - performance.now());
@@ -169,6 +172,7 @@ async function phaseRun(
     );
   }
 
+  await options.capture?.(ran);
   checkStopped(budget.signal);
 
   if (ran.timedOut) {
@@ -252,7 +256,12 @@ async function listModels(
       "--list-models",
       ...search,
     ],
-    { cwd: workspace.worktree, env },
+    {
+      cwd: workspace.worktree,
+      env,
+      capture: async ({ stderr }) =>
+        writeFile(join(workspace.trace, "model-listing.stderr.txt"), stderr, { mode: 0o600 }),
+    },
   );
 
   if (listed.code !== 0) {
@@ -371,6 +380,7 @@ async function installDependencies(
     "--include=optional",
     "--include=peer",
     "--dry-run=false",
+    "--package-lock-only=false",
     "--no-audit",
     "--no-fund",
   ];
@@ -400,29 +410,27 @@ async function checkGateCommands(
   workspace: Workspace,
   env: NodeJS.ProcessEnv,
   budget: Budget,
-): Promise<void> {
-  const check = String.raw`for cmd do command -v "$cmd" >/dev/null || printf "%s\n" "$cmd"; done`;
+): Promise<boolean> {
   const result = await phaseRun(
     budget,
     "gate preflight",
-    "sh",
-    ["-c", check, "triage", ...GATE_COMMANDS],
+    "npm",
+    ["exec", "--call", CHECK_GATE_COMMANDS],
     { cwd: workspace.worktree, env },
   );
   const missing = result.stdout.trim();
 
-  let error: string | undefined;
-
-  if (result.code !== 0) {
-    error = `Could not check gate commands: ${result.stderr.trim()}`;
-  } else if (missing !== "") {
-    error = `Missing gate commands: ${missing.split("\n").join(", ")}. Run triage with the repository's development tools on PATH.`;
+  if (result.code === 0 && missing === "") {
+    return true;
   }
 
-  if (error !== undefined) {
-    await writeFile(join(workspace.trace, "gates.log"), `${error}\n`, { mode: 0o600 });
-    throw new TriageFailed(error);
-  }
+  const error =
+    missing === ""
+      ? `Could not check gate commands: ${result.stderr.trim()}`
+      : `Missing gate commands: ${missing.split("\n").join(", ")}. Run triage with the repository's development tools on PATH.`;
+  await writeFile(join(workspace.trace, "gates.log"), `${error}\n`, { mode: 0o600 });
+
+  return false;
 }
 
 async function closeWorkspace(
@@ -488,7 +496,7 @@ async function runModel(
     }
   };
   const args = [piCli(workspace), ...piArgs(prepared, workspace, prompt)];
-  const ran = await phaseRun(budget, "model", process.execPath, args, {
+  await phaseRun(budget, "model", process.execPath, args, {
     cwd: workspace.worktree,
     env: {
       ...options.env,
@@ -496,6 +504,12 @@ async function runModel(
       [TRIAGE_OWNER_ENV]: prepared.candidate.group.owner,
     },
     signal: controller.signal,
+    capture: async ({ stdout, stderr }) => {
+      await Promise.all([
+        writeFile(join(workspace.trace, "events.jsonl"), stdout, { mode: 0o600 }),
+        writeFile(join(workspace.trace, "stderr.txt"), stderr, { mode: 0o600 }),
+      ]);
+    },
     onStdout: (chunk) => {
       const lines = `${pending}${chunk}`.split("\n");
       pending = lines.pop() ?? "";
@@ -506,8 +520,6 @@ async function runModel(
     },
   });
   fold(pending);
-  await writeFile(join(workspace.trace, "events.jsonl"), ran.stdout, { mode: 0o600 });
-  await writeFile(join(workspace.trace, "stderr.txt"), ran.stderr, { mode: 0o600 });
 
   return state;
 }
@@ -557,6 +569,10 @@ async function runGates(
   if (patch === "") {
     await writeFile(join(workspace.trace, "gates.log"), "The model changed no files.\n");
 
+    return false;
+  }
+
+  if (!(await checkGateCommands(workspace, env, budget))) {
     return false;
   }
 
@@ -713,6 +729,11 @@ async function triageIn(
     group: prepared.candidate.group,
     agentDir: options.agentDir,
     repo: workspace.worktree,
+    gitLog: async (args) =>
+      phaseRun(budget, "evidence", "git", args, {
+        cwd: workspace.worktree,
+        env: options.env,
+      }),
   });
   const prompt = renderPrompt(template, bundle);
   const head = await workspaceGit(
@@ -733,6 +754,7 @@ async function triageIn(
 
   const state = await runModel(options, prepared, workspace, prompt, budget);
   const applied = await applyVerdict(options, prepared, workspace, state.verdict, budget);
+  checkStopped(budget.signal);
   const row = await appendEvent(options.ledger, triageDraft(prepared, workspace, state, applied));
 
   if (row.type !== "triage") {
@@ -773,6 +795,7 @@ async function prepare(
 
 async function triageLocked(options: TriageOptions, budget: Budget): Promise<Triage | undefined> {
   await sweepKilledRuns(options.ledger, options.out);
+  checkStopped(budget.signal);
   const selection = await select(options);
 
   if (selection === undefined) {
@@ -791,7 +814,6 @@ async function triageLocked(options: TriageOptions, budget: Budget): Promise<Tri
 
   try {
     await openWorkspace(options, workspace, budget);
-    await checkGateCommands(workspace, options.env, budget);
     await installDependencies(workspace, options.env, budget);
     const template = await readFile(TEMPLATE, "utf8");
     const prepared = await prepare(options, workspace, selection, template, budget);
@@ -807,6 +829,12 @@ async function triageLocked(options: TriageOptions, budget: Budget): Promise<Tri
 }
 
 export async function runTriage(options: TriageOptions): Promise<Triage | undefined> {
+  const workTimeoutMs = options.workTimeoutMs ?? TRIAGE_TIMEOUT - PUBLISH_RESERVE - CLEANUP_RESERVE;
+
+  if (!Number.isFinite(workTimeoutMs) || workTimeoutMs <= 0) {
+    throw new TriageFailed("workTimeoutMs must be positive and finite.");
+  }
+
   const stop = new AbortController();
   const agentDir = resolve(options.agentDir);
   const resolved = {
@@ -815,20 +843,24 @@ export async function runTriage(options: TriageOptions): Promise<Triage | undefi
     env: { ...options.env, [AGENT_DIR_VARIABLE]: agentDir },
   };
   const budget = {
-    deadline:
-      performance.now() + (options.timeoutMs ?? TRIAGE_TIMEOUT - PUBLISH_RESERVE - CLEANUP_RESERVE),
+    deadline: performance.now() + workTimeoutMs,
     signal: stop.signal,
   };
-  const onTerm = (): void => {
-    stop.abort();
+  const onSignal = (signal: StopSignal): void => {
+    stop.abort(signal);
   };
-  process.once("SIGTERM", onTerm);
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
 
   try {
-    return await withTriageLock(options.ledger, "run", options.out, async () =>
+    const row = await withTriageLock(options.ledger, "run", options.out, async () =>
       triageLocked(resolved, budget),
     );
+    checkStopped(stop.signal);
+
+    return row;
   } finally {
-    process.off("SIGTERM", onTerm);
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
   }
 }

@@ -7,7 +7,7 @@ import { cleanLedgerText } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import type { Group } from "./queue.ts";
 import { redact } from "./redact.ts";
-import { run } from "./triage-exec.ts";
+import { run, TRIAGE_TIMEOUT } from "./triage-exec.ts";
 import { isExcluded } from "./verdict.ts";
 
 const byName = (a: string, b: string): number => Number(a > b) - Number(a < b);
@@ -182,7 +182,13 @@ async function callExcerpts(
   return found.flat();
 }
 
-async function ownerPackage(repo: string, owner: string): Promise<EvidenceBundle["ownerPackage"]> {
+type GitLog = (args: ReadonlyArray<string>) => Promise<{ readonly stdout: string }>;
+
+async function ownerPackage(
+  repo: string,
+  owner: string,
+  gitLog: GitLog,
+): Promise<EvidenceBundle["ownerPackage"]> {
   const dir = join("packages", owner);
   const present = await stat(join(repo, dir)).then(
     (info) => info.isDirectory(),
@@ -193,9 +199,7 @@ async function ownerPackage(repo: string, owner: string): Promise<EvidenceBundle
     return undefined;
   }
 
-  const log = await run("git", ["log", `-${RECENT_COMMITS}`, "--format=%h %s", "--", dir], {
-    cwd: repo,
-  });
+  const log = await gitLog(["log", `-${RECENT_COMMITS}`, "--format=%h %s", "--", dir]);
 
   return { dir, recentCommits: log.stdout.split("\n").filter((line) => line !== "") };
 }
@@ -206,11 +210,19 @@ export async function gatherEvidence(options: {
   readonly group: Group;
   readonly agentDir: string;
   readonly repo: string;
+  readonly gitLog?: (args: ReadonlyArray<string>) => Promise<{ readonly stdout: string }>;
 }): Promise<EvidenceBundle> {
   const { events, group } = options;
   const examples = examplesOf(events, group);
   const linked = new Set([...group.linkedReports, ...group.userReports]);
-  const owned = await ownerPackage(options.repo, group.owner);
+  const gitLog =
+    options.gitLog ??
+    (async (args) =>
+      run("git", args, {
+        cwd: options.repo,
+        timeout: TRIAGE_TIMEOUT,
+      }));
+  const owned = await ownerPackage(options.repo, group.owner, gitLog);
   const bundle: EvidenceBundle = {
     group: {
       id: group.id,

@@ -70,7 +70,12 @@ describe("triage from a Pi git install", () => {
           ["--experimental-strip-types", join(PACKAGE, "cli.ts"), "triage", ...args],
           {
             cwd: installed,
-            env: { ...env, NPM_CONFIG_DRY_RUN: "true", NPM_CONFIG_OMIT: "optional" },
+            env: {
+              ...env,
+              NPM_CONFIG_DRY_RUN: "true",
+              NPM_CONFIG_OMIT: "optional",
+              NPM_CONFIG_PACKAGE_LOCK_ONLY: "true",
+            },
             encoding: "utf8",
             timeout: 60_000,
           },
