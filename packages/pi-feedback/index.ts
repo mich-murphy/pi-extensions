@@ -7,13 +7,13 @@ import { registerFeedback } from "./feedback.ts";
 import type { FeedbackRegistration } from "./feedback.ts";
 import { ledgerPath } from "./ledger.ts";
 import { ownPackages } from "./packages.ts";
+import { TRIAGE_TIMEOUT } from "./triage-exec.ts";
 import { registerTriageTool } from "./triage-tool.ts";
 import type { TriageRegistration } from "./triage-tool.ts";
 import { TRIAGE_ENV } from "./triage-verdict.ts";
 
 const PACKAGES_DIR = fileURLToPath(new URL("..", import.meta.url));
 const CLI = fileURLToPath(new URL("cli.ts", import.meta.url));
-const TRIAGE_TIMEOUT = 90 * 60_000;
 
 function nodeEvenWhenPiIsBunCompiled(): string {
   return process.versions.bun === undefined ? process.execPath : "node";

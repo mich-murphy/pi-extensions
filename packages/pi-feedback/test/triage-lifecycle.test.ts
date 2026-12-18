@@ -14,6 +14,13 @@ import triagePipeline from "./fixtures/triage-pipeline.ts";
 const INSTALL_CASES = 12;
 const installSettings = propertySettings(INSTALL_CASES);
 const installCases = Math.min(installSettings.testCases ?? INSTALL_CASES, 100);
+const scheduled = process.env.HEGEL_TEST_CASES !== undefined;
+
+function useRealPiOnScheduledRun(env: NodeJS.ProcessEnv): void {
+  if (scheduled) {
+    Reflect.deleteProperty(env, "FEEDBACK_TEST_PI_FILE");
+  }
+}
 
 function tracePath(output: string): string {
   return /^Trace: (?<trace>.+)$/mu.exec(output)?.groups?.trace ?? "";
@@ -34,7 +41,7 @@ describe("triage workspace lifecycle, offline", () => {
     fix,
     notOursCall,
     timeout,
-  } = triagePipeline();
+  } = triagePipeline("synthetic");
 
   test("a worktree that can't be added leaves no worktree, branch or temp dir", async () => {
     git(state.repo, "remote", "set-url", "origin", join(state.root, "missing.git"));
@@ -98,6 +105,7 @@ describe("triage workspace lifecycle, offline", () => {
   test(
     "a run stopped with SIGTERM stops its model and removes its worktree, branch, temp dir and lock",
     async () => {
+      useRealPiOnScheduledRun(state.env);
       const child = await startWaitingRun(state.ledger, state.agentDir);
       const model = modelPid();
       const exited = once(child, "exit");

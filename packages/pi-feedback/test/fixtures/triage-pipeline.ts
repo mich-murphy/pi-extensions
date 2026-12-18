@@ -16,6 +16,14 @@ const fixture = fileURLToPath(new URL("scripted-model.ts", import.meta.url));
 const runner = fileURLToPath(new URL("run-triage.ts", import.meta.url));
 const ownExtension = fileURLToPath(new URL("../../index.ts", import.meta.url));
 const MODEL = "feedback-e2e/scripted";
+const GIT_AUTHOR = [
+  "-c",
+  "user.name=Triage Test",
+  "-c",
+  "user.email=triage@example.invalid",
+  "-c",
+  "commit.gpgsign=false",
+];
 const PR_URL = "https://github.com/example/repo/pull/7";
 
 const FAKE_GH = `#!/bin/sh
@@ -29,7 +37,21 @@ esac
 
 const FIXTURE_NPM = `#!/bin/sh
 if [ "$1" = ci ]; then
-  ln -s "$FEEDBACK_TEST_MODULES" node_modules || exit 1
+  if [ -n "$FEEDBACK_TEST_SKIP_INSTALL" ]; then exit 0; fi
+  if [ -n "$FEEDBACK_TEST_WAIT_IN_INSTALL" ]; then
+    "$FEEDBACK_TEST_NODE" "$FEEDBACK_TEST_WAIT_IN_INSTALL" &
+    wait
+  fi
+  if [ -n "$FEEDBACK_TEST_PI_FILE" ]; then
+    entry=node_modules/@earendil-works/pi-coding-agent/dist/bundle
+    mkdir -p "$entry" || exit 1
+    cp "$FEEDBACK_TEST_PI_FILE" "$entry/cli.js" || exit 1
+  else
+    ln -s "$FEEDBACK_TEST_MODULES" node_modules || exit 1
+  fi
+  if [ -n "$FEEDBACK_TEST_APPEND" ]; then
+    cat "$FEEDBACK_TEST_APPEND" >> "$FEEDBACK_TEST_LEDGER" || exit 1
+  fi
   if [ -n "$FEEDBACK_TEST_INSTALL_EXIT" ]; then
     echo 'fixture install failed after creating node_modules' >&2
     exit "$FEEDBACK_TEST_INSTALL_EXIT"
@@ -37,6 +59,29 @@ if [ "$1" = ci ]; then
   exit 0
 fi
 exec "$FEEDBACK_TEST_NPM" "$@"
+`;
+
+const FAKE_PI = `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const { env, argv } = process;
+const listing = argv.includes("--list-models");
+const at = argv.indexOf("--session-dir");
+if (env.FEEDBACK_TEST_INVOCATIONS) {
+  appendFileSync(env.FEEDBACK_TEST_INVOCATIONS, JSON.stringify({ agentDir: env.PI_CODING_AGENT_DIR, sessionDir: at < 0 ? undefined : argv[at + 1], listing }) + "\\n");
+}
+if (env.PI_FEEDBACK_WAIT) {
+  writeFileSync(env.PI_FEEDBACK_WAIT, String(process.pid));
+  setTimeout(() => process.exit(2), 20000);
+} else if (listing) {
+  if (env.FEEDBACK_TEST_LIST_FAILS) {
+    console.error("fixture cannot list models");
+    process.exit(31);
+  }
+  console.log("openai gpt-9999-sol");
+} else {
+  const [[call] = []] = JSON.parse(readFileSync(env.PI_FEEDBACK_SCRIPT, "utf8"));
+  const verdict = env.FEEDBACK_TEST_VERDICT ? JSON.parse(env.FEEDBACK_TEST_VERDICT) : call?.arguments;
+  console.log(JSON.stringify({ type: "tool_execution_end", toolName: "triage_verdict", isError: false, result: { details: { valid: true, verdict } } }));
+}
 `;
 
 const modules = fileURLToPath(new URL("../../../../node_modules", import.meta.url));
@@ -100,7 +145,7 @@ const fix = {
   arguments: { decision: "fix", layer: "test", summary: "cover the failure", files: ["fixed.txt"] },
 };
 
-export default function triagePipeline() {
+export default function triagePipeline(modelKind: "scripted" | "synthetic" = "scripted") {
   const state = {
     root: "",
     repo: "",
@@ -109,6 +154,9 @@ export default function triagePipeline() {
     ledger: "",
     env: {} as NodeJS.ProcessEnv,
     output: "",
+    onOutput: undefined as ((text: string) => void) | undefined,
+    timeoutMs: undefined as number | undefined,
+    model: MODEL as string | undefined,
     ghView: "",
     scratch: "",
   };
@@ -171,11 +219,13 @@ export default function triagePipeline() {
       agentDir: state.agentDir,
       repo: state.repo,
       group: undefined,
-      model: MODEL,
+      model: state.model,
       dryRun,
+      timeoutMs: state.timeoutMs,
       env: { ...state.env, PI_FEEDBACK_SCRIPT: script },
       out: (text) => {
         state.output += text;
+        state.onOutput?.(text);
       },
     });
   }
@@ -203,9 +253,26 @@ export default function triagePipeline() {
 
   beforeAll(async () => {
     compileCache = await mkdtemp(join(tmpdir(), "pi-feedback-triage-cache-"));
+    const seed = join(compileCache, "seed");
+    git(compileCache, "init", "-q", "-b", "main", seed);
+    await writeFile(
+      join(seed, "package.json"),
+      `${JSON.stringify({ name: "fixture", private: true, scripts: { check: "test ! -e fail.txt" } })}\n`,
+    );
+    const extensionDir = join(seed, "packages", "pi-feedback");
+    await mkdir(extensionDir, { recursive: true });
+    await writeFile(
+      join(extensionDir, "index.ts"),
+      `export { default } from ${JSON.stringify(ownExtension)};\n`,
+    );
+    git(seed, "add", ".");
+    git(seed, ...GIT_AUTHOR, "commit", "-q", "-m", "init");
   });
 
   beforeEach(async () => {
+    state.model = MODEL;
+    state.timeoutMs = undefined;
+    state.onOutput = undefined;
     state.root = await mkdtemp(join(tmpdir(), "pi-feedback-triage-e2e-"));
     state.repo = join(state.root, "repo");
     state.remote = join(state.root, "remote.git");
@@ -213,36 +280,14 @@ export default function triagePipeline() {
     state.ledger = ledgerPath(state.agentDir);
     const bin = join(state.root, "bin");
     state.scratch = join(state.root, "tmp");
-    await Promise.all([
-      mkdir(state.repo),
-      mkdir(bin),
-      mkdir(join(state.root, "home")),
-      mkdir(state.scratch),
-    ]);
+    await Promise.all([mkdir(bin), mkdir(join(state.root, "home")), mkdir(state.scratch)]);
     process.env.TMPDIR = state.scratch;
     await mkdir(join(state.agentDir, "harness-feedback"), { recursive: true });
     await writeFile(join(bin, "gh"), FAKE_GH, { mode: 0o755 });
     await writeFile(join(bin, "npm"), FIXTURE_NPM, { mode: 0o755 });
     const npm = execFileSync("sh", ["-c", "command -v npm"], { encoding: "utf8" }).trim();
-    await writeFile(
-      join(state.repo, "package.json"),
-      `${JSON.stringify({ name: "fixture", private: true, scripts: { check: "test ! -e fail.txt" } })}\n`,
-    );
-    const extensionDir = join(state.repo, "packages", "pi-feedback");
-    await mkdir(extensionDir, { recursive: true });
-    await writeFile(
-      join(extensionDir, "index.ts"),
-      `export { default } from ${JSON.stringify(ownExtension)};\n`,
-    );
-    git(state.root, "init", "-q", "--bare", "-b", "main", state.remote);
-    git(state.repo, "init", "-q", "-b", "main");
-    git(state.repo, "config", "user.name", "Triage Test");
-    git(state.repo, "config", "user.email", "triage@example.invalid");
-    git(state.repo, "config", "commit.gpgsign", "false");
-    git(state.repo, "add", ".");
-    git(state.repo, "commit", "-q", "-m", "init");
-    git(state.repo, "remote", "add", "origin", state.remote);
-    git(state.repo, "push", "-q", "origin", "main");
+    git(state.root, "clone", "-q", "--bare", join(compileCache, "seed"), state.remote);
+    git(state.root, "clone", "-q", ...GIT_AUTHOR, state.remote, state.repo);
     await writeFile(
       state.ledger,
       [signal({ n: 1, session: "a" }), signal({ n: 2, session: "b" })]
@@ -257,12 +302,20 @@ export default function triagePipeline() {
       PI_OFFLINE: "1",
       NODE_COMPILE_CACHE: compileCache,
       FEEDBACK_TEST_MODULES: modules,
+      FEEDBACK_TEST_NODE: process.execPath,
+      FEEDBACK_TEST_LEDGER: state.ledger,
       FEEDBACK_TEST_NPM: npm,
       PI_FEEDBACK_TRIAGE_EXTENSIONS: fixture,
       FAKE_GH_LOG: join(state.root, "gh.log"),
       FAKE_GH_VIEW: join(state.root, "gh-view.json"),
     };
     state.ghView = join(state.root, "gh-view.json");
+
+    if (modelKind === "synthetic") {
+      const path = join(state.root, "fake-pi.mjs");
+      await writeFile(path, FAKE_PI);
+      state.env.FEEDBACK_TEST_PI_FILE = path;
+    }
   });
 
   afterEach(async () => {

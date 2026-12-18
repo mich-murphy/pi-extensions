@@ -1,7 +1,13 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { errnoCode } from "../shared/errno.ts";
 
-export type Ran = { readonly code: number; readonly stdout: string; readonly stderr: string };
+export type Ran = {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly timedOut: boolean;
+};
 
 export type RunOptions = {
   readonly cwd?: string;
@@ -11,30 +17,77 @@ export type RunOptions = {
   readonly onStdout?: (chunk: string) => void;
 };
 
+export const TRIAGE_TIMEOUT = 90 * 60_000;
+
 const FORCE_KILL_AFTER = 2000;
+const PROCESS_GROUPS = process.platform !== "win32";
 
-function stopper(child: ChildProcess) {
-  let forceKill: NodeJS.Timeout | undefined;
-  const running = (): boolean => child.exitCode === null && child.signalCode === null;
-  const stop = (): void => {
-    if (!running() || forceKill !== undefined) {
-      return;
-    }
-
-    child.kill("SIGTERM");
-    forceKill = setTimeout(() => {
-      if (running()) {
-        child.kill("SIGKILL");
+function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (PROCESS_GROUPS && child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, signal);
+    } catch (error) {
+      if (errnoCode(error) !== "ESRCH") {
+        throw error;
       }
-    }, FORCE_KILL_AFTER);
-  };
+    }
+  } else {
+    child.kill(signal);
+  }
+}
 
-  return {
-    stop,
-    done: () => {
-      clearTimeout(forceKill);
-    },
-  };
+async function waitForChild(
+  child: ChildProcess,
+  options: RunOptions,
+): Promise<{ code: number; timedOut: boolean }> {
+  return new Promise((resolve, reject) => {
+    let timedOut = false;
+    let forceKill: NodeJS.Timeout | undefined;
+    const stop = (): void => {
+      if (forceKill !== undefined) {
+        return;
+      }
+
+      signalChild(child, "SIGTERM");
+      forceKill = setTimeout(() => {
+        child.unref();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(1);
+      }, FORCE_KILL_AFTER);
+    };
+    const timer =
+      options.timeout === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            stop();
+          }, options.timeout);
+    const dispose = (): void => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", stop);
+
+      if (forceKill !== undefined) {
+        clearTimeout(forceKill);
+        forceKill = undefined;
+        signalChild(child, "SIGKILL");
+      }
+    };
+    const finish = (status: number | null): void => {
+      dispose();
+      resolve({ code: status ?? 1, timedOut });
+    };
+    child.once("close", finish);
+    child.once("error", (error) => {
+      dispose();
+      reject(error);
+    });
+    options.signal?.addEventListener("abort", stop, { once: true });
+
+    if (options.signal?.aborted === true) {
+      stop();
+    }
+  });
 }
 
 export async function run(
@@ -46,15 +99,9 @@ export async function run(
     cwd: options.cwd,
     env: options.env ?? process.env,
     stdio: ["ignore", "pipe", "pipe"],
+    detached: PROCESS_GROUPS,
   });
-  const { stop, done } = stopper(child);
-  const timer = options.timeout === undefined ? undefined : setTimeout(stop, options.timeout);
-  options.signal?.addEventListener("abort", stop, { once: true });
-
-  if (options.signal?.aborted === true) {
-    stop();
-  }
-
+  const finished = waitForChild(child, options);
   let stdout = "";
   let stderr = "";
 
@@ -66,28 +113,5 @@ export async function run(
     stderr += chunk;
   });
 
-  try {
-    const code = await new Promise<number>((resolve, reject) => {
-      child.once("close", (status: number | null) => {
-        resolve(status ?? 1);
-      });
-      child.once("error", reject);
-    });
-
-    return { code, stdout, stderr };
-  } finally {
-    clearTimeout(timer);
-    done();
-    options.signal?.removeEventListener("abort", stop);
-  }
-}
-
-export async function git(cwd: string, args: ReadonlyArray<string>): Promise<string> {
-  const ran = await run("git", args, { cwd });
-
-  if (ran.code !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${ran.stderr.trim()}`);
-  }
-
-  return ran.stdout;
+  return { ...(await finished), stdout, stderr };
 }

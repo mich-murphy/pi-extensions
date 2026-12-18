@@ -32,7 +32,7 @@ describe("triage from a Pi git install", () => {
         TMPDIR: scratch,
         PI_CODING_AGENT_DIR: agentDir,
         PI_OFFLINE: "1",
-        npm_config_prefer_offline: "true",
+        npm_config_offline: "true",
         PI_FEEDBACK_TRIAGE_EXTENSIONS: fixture,
         PI_FEEDBACK_SCRIPT: script,
         PI_FEEDBACK_SCRIPT_DEFAULT: "1",
@@ -48,7 +48,7 @@ describe("triage from a Pi git install", () => {
           .join(""),
       );
       git(root, "init", "-q", "--bare", "-b", "main", remote);
-      git(remote, "fetch", "-q", checkout, "HEAD:refs/heads/main");
+      git(remote, "fetch", "-q", "--depth=1", checkout, "HEAD:refs/heads/main");
       git(root, "clone", "-q", remote, installed);
       await cp(join(checkout, PACKAGE), join(installed, PACKAGE), { recursive: true });
       execFileSync(
@@ -68,7 +68,12 @@ describe("triage from a Pi git install", () => {
         spawnSync(
           process.execPath,
           ["--experimental-strip-types", join(PACKAGE, "cli.ts"), "triage", ...args],
-          { cwd: installed, env, encoding: "utf8", timeout: 60_000 },
+          {
+            cwd: installed,
+            env: { ...env, NPM_CONFIG_DRY_RUN: "true", NPM_CONFIG_OMIT: "optional" },
+            encoding: "utf8",
+            timeout: 60_000,
+          },
         );
       const sync = cli(["sync"]);
       expect({ code: sync.status, stderr: sync.stderr }).toStrictEqual({ code: 0, stderr: "" });

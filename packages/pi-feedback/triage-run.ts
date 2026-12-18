@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Result } from "effect";
 import type { Types } from "effect";
 import { errnoCode } from "../shared/errno.ts";
-import { appendEvent, cleanLedgerText, readLedger } from "./ledger.ts";
-import type { EventDraft, Triage, TriageVerdict } from "./ledger.ts";
+import { AGENT_DIR_VARIABLE } from "./agent-dir.ts";
+import { appendEvent, cleanLedgerText, readLedgerSnapshot } from "./ledger.ts";
+import type { EventDraft, LedgerEvent, Triage, TriageVerdict } from "./ledger.ts";
 import { digest, gatherEvidence, promptVersion, renderPrompt } from "./triage-evidence.ts";
 import type { EvidenceBundle } from "./triage-evidence.ts";
-import { git, run } from "./triage-exec.ts";
+import { run, TRIAGE_TIMEOUT } from "./triage-exec.ts";
+import type { Ran, RunOptions } from "./triage-exec.ts";
 import { withTriageLock } from "./triage-lock.ts";
 import {
   DEFAULT_PROVIDER,
@@ -27,6 +29,7 @@ import { EMPTY_STREAM, foldEvent, gaveUp } from "./triage-stream.ts";
 import type { StreamState } from "./triage-stream.ts";
 import {
   BRANCH_PREFIX,
+  CLEANUP_RESERVE,
   forgetWorkspace,
   recordWorkspace,
   removeWorkspace,
@@ -39,7 +42,18 @@ const TEMPLATE = fileURLToPath(new URL("prompts/triage.md", import.meta.url));
 const OWN_EXTENSION = "packages/pi-feedback/index.ts";
 const EXTRA_EXTENSIONS = "PI_FEEDBACK_TRIAGE_EXTENSIONS";
 const BASE = "origin/main";
-const RUN_TIMEOUT = 30 * 60_000;
+const PUBLISH_RESERVE = 4 * 60_000;
+const GATE_COMMANDS = [
+  "prek",
+  "cargo",
+  "cargo-fmt",
+  "cargo-clippy",
+  "clippy-driver",
+  "rustc",
+  "rustdoc",
+  "rustfmt",
+  "tlc",
+];
 const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", TRIAGE_TOOL];
 
 export type TriageOptions = {
@@ -49,6 +63,7 @@ export type TriageOptions = {
   readonly group: string | undefined;
   readonly model: string | undefined;
   readonly dryRun: boolean;
+  readonly timeoutMs?: number | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly out: (text: string) => void;
 };
@@ -63,13 +78,18 @@ type Workspace = {
 type Selection = {
   readonly candidate: Candidate;
   readonly ledgerDigest: string;
+  readonly events: ReadonlyArray<LedgerEvent>;
 };
 
-type Prepared = Selection & {
+type Prepared = {
+  readonly candidate: Candidate;
+  readonly ledgerDigest: string;
   readonly model: string;
   readonly extensions: ReadonlyArray<string>;
   readonly promptVersion: string;
 };
+
+type Budget = { readonly deadline: number; readonly signal: AbortSignal };
 
 type CommitMessage = { readonly subject: string; readonly body: string };
 
@@ -79,16 +99,13 @@ class TriageStopped extends Error {
   readonly _tag = "TriageStopped" as const;
 }
 
-class TriageInstallFailed extends Error {
-  readonly _tag = "TriageInstallFailed" as const;
+class TriageFailed extends Error {
+  readonly _tag = "TriageFailed" as const;
 }
 
-export function isTriageInstallFailed(error: unknown): error is Error {
+export function isTriageFailed(error: unknown): error is Error {
   return (
-    typeof error === "object" &&
-    error !== null &&
-    "_tag" in error &&
-    error._tag === "TriageInstallFailed"
+    typeof error === "object" && error !== null && "_tag" in error && error._tag === "TriageFailed"
   );
 }
 
@@ -116,11 +133,79 @@ async function readText(file: string): Promise<string> {
   }
 }
 
+function timedOut(phase: string): TriageFailed {
+  return new TriageFailed(`Triage timed out during ${phase}.`);
+}
+
+async function phaseRun(
+  budget: Budget,
+  phase: string,
+  command: string,
+  args: ReadonlyArray<string>,
+  options: RunOptions & { readonly log?: string },
+): Promise<Ran> {
+  checkStopped(budget.signal);
+  const timeout = Math.ceil(budget.deadline - performance.now());
+
+  if (timeout <= 0) {
+    throw timedOut(phase);
+  }
+
+  const signal =
+    options.signal === undefined ? budget.signal : AbortSignal.any([options.signal, budget.signal]);
+  const ran = await run(command, args, { ...options, timeout, signal }).catch((error: unknown) => ({
+    code: 1,
+    stdout: "",
+    stderr: String(error),
+    timedOut: false,
+  }));
+
+  if (options.log !== undefined) {
+    const exit = ran.timedOut ? "timed out" : `exit ${ran.code}`;
+    await writeFile(
+      options.log,
+      `$ ${command} ${args.join(" ")}\n${ran.stdout}${ran.stderr}\n${exit}\n`,
+      { mode: 0o600 },
+    );
+  }
+
+  checkStopped(budget.signal);
+
+  if (ran.timedOut) {
+    throw timedOut(phase);
+  }
+
+  return ran;
+}
+
+async function workspaceGit(
+  budget: Budget,
+  phase: string,
+  cwd: string,
+  args: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  const ran = await phaseRun(budget, phase, "git", args, { cwd, env });
+
+  if (ran.code !== 0) {
+    throw new TriageFailed(`git ${args.join(" ")} failed: ${ran.stderr.trim()}`);
+  }
+
+  return ran.stdout;
+}
+
 async function readSources(
   repo: string,
   env: NodeJS.ProcessEnv,
+  budget: Budget,
 ): Promise<ReadonlyArray<ExtensionSource>> {
-  const listed = await git(repo, ["ls-files", "--", "packages/pi-*/index.ts"]);
+  const listed = await workspaceGit(
+    budget,
+    "provider discovery",
+    repo,
+    ["ls-files", "--", "packages/pi-*/index.ts"],
+    env,
+  );
   const own = listed
     .split("\n")
     .filter((line) => line !== "")
@@ -142,16 +227,25 @@ function piCli(workspace: Workspace): string {
   );
 }
 
+function sessionDir(workspace: Workspace): string {
+  return join(workspace.trace, "session");
+}
+
 async function listModels(
   workspace: Workspace,
   env: NodeJS.ProcessEnv,
   extensions: ReadonlyArray<string>,
   search: ReadonlyArray<string>,
+  budget: Budget,
 ): Promise<string> {
-  const listed = await run(
+  const listed = await phaseRun(
+    budget,
+    "model listing",
     process.execPath,
     [
       piCli(workspace),
+      "--session-dir",
+      sessionDir(workspace),
       "--offline",
       "--no-extensions",
       ...extensions.flatMap((path) => ["-e", path]),
@@ -161,6 +255,12 @@ async function listModels(
     { cwd: workspace.worktree, env },
   );
 
+  if (listed.code !== 0) {
+    throw new TriageFailed(
+      `Pi model listing failed (exit ${listed.code}): ${listed.stderr.trim()}`,
+    );
+  }
+
   return listed.stdout;
 }
 
@@ -168,6 +268,7 @@ async function chooseModel(
   options: TriageOptions,
   workspace: Workspace,
   sources: ReadonlyArray<ExtensionSource>,
+  budget: Budget,
 ): Promise<string> {
   if (options.model !== undefined) {
     return options.model;
@@ -177,7 +278,7 @@ async function chooseModel(
     providerExtensions(DEFAULT_PROVIDER, sources, new Set([DEFAULT_PROVIDER])),
     () => [],
   );
-  const listed = await listModels(workspace, options.env, extensions, [DEFAULT_SEARCH]);
+  const listed = await listModels(workspace, options.env, extensions, [DEFAULT_SEARCH], budget);
   const model = latestSol(parseModelList(listed));
 
   if (model === undefined) {
@@ -194,6 +295,7 @@ async function extensionsFor(
   env: NodeJS.ProcessEnv,
   model: string,
   sources: ReadonlyArray<ExtensionSource>,
+  budget: Budget,
 ): Promise<ReadonlyArray<string>> {
   const provider = splitModel(model)?.provider;
 
@@ -204,7 +306,7 @@ async function extensionsFor(
   let found = providerExtensions(provider, sources, new Set());
 
   if (Result.isFailure(found)) {
-    const builtin = parseModelList(await listModels(workspace, env, [], []));
+    const builtin = parseModelList(await listModels(workspace, env, [], [], budget));
     found = providerExtensions(provider, sources, new Set(builtin.map((known) => known.provider)));
   }
 
@@ -217,9 +319,9 @@ async function extensionsFor(
 
 async function planWorkspace(options: TriageOptions, group: string): Promise<Workspace> {
   const runId = randomUUID();
-  const trace = join(dirname(options.ledger), "triage", runId);
+  const trace = resolve(dirname(options.ledger), "triage", runId);
   await mkdir(trace, { recursive: true, mode: 0o700 });
-  const scratch = await mkdtemp(join(tmpdir(), TEMP_PREFIX));
+  const scratch = await mkdtemp(resolve(tmpdir(), TEMP_PREFIX));
   const workspace = {
     runId,
     trace,
@@ -235,8 +337,12 @@ async function planWorkspace(options: TriageOptions, group: string): Promise<Wor
   return workspace;
 }
 
-async function openWorkspace(options: TriageOptions, workspace: Workspace): Promise<void> {
-  const fetched = await run("git", ["fetch", "-q", "origin", "main"], {
+async function openWorkspace(
+  options: TriageOptions,
+  workspace: Workspace,
+  budget: Budget,
+): Promise<void> {
+  const fetched = await phaseRun(budget, "fetch", "git", ["fetch", "-q", "origin", "main"], {
     cwd: options.repo,
     env: { ...options.env, GIT_TERMINAL_PROMPT: "0" },
   });
@@ -245,50 +351,93 @@ async function openWorkspace(options: TriageOptions, workspace: Workspace): Prom
     options.out(`Could not fetch origin main, so the run uses the local ${BASE}.\n`);
   }
 
-  await git(options.repo, [
-    "worktree",
-    "add",
-    "-q",
-    "-b",
-    workspace.branch,
-    workspace.worktree,
-    BASE,
-  ]);
+  await workspaceGit(
+    budget,
+    "worktree creation",
+    options.repo,
+    ["worktree", "add", "-q", "-b", workspace.branch, workspace.worktree, BASE],
+    options.env,
+  );
 }
 
 async function installDependencies(
   workspace: Workspace,
   env: NodeJS.ProcessEnv,
-  stop: AbortSignal,
+  budget: Budget,
 ): Promise<void> {
-  const args = ["ci", "--include=dev", "--no-audit", "--no-fund"];
+  const args = [
+    "ci",
+    "--include=dev",
+    "--include=optional",
+    "--include=peer",
+    "--dry-run=false",
+    "--no-audit",
+    "--no-fund",
+  ];
   const log = join(workspace.trace, "install.log");
-  const installed = await run("npm", args, {
+  const installed = await phaseRun(budget, "dependency install", "npm", args, {
     cwd: workspace.worktree,
     env,
-    timeout: RUN_TIMEOUT,
-    signal: stop,
-  }).catch((error: unknown) => ({ code: 1, stdout: "", stderr: String(error) }));
-  await writeFile(
     log,
-    `$ npm ${args.join(" ")}\n${installed.stdout}${installed.stderr}\nexit ${installed.code}\n`,
-    {
-      mode: 0o600,
-    },
-  );
-  checkStopped(stop);
+  });
 
   if (installed.code !== 0) {
-    throw new TriageInstallFailed(`npm ci failed (exit ${installed.code}); see ${log}`);
+    throw new TriageFailed(`npm ci failed (exit ${installed.code}); see ${log}`);
+  }
+
+  const entry = piCli(workspace);
+  const exists = await stat(entry).then(
+    (info) => info.isFile(),
+    () => false,
+  );
+
+  if (!exists) {
+    throw new TriageFailed(`npm ci did not install ${entry}; see ${log}`);
   }
 }
 
-async function closeWorkspace(options: TriageOptions, workspace: Workspace): Promise<void> {
-  const { failed } = await removeWorkspace({
-    repo: options.repo,
-    worktree: workspace.worktree,
-    branch: workspace.branch,
-  });
+async function checkGateCommands(
+  workspace: Workspace,
+  env: NodeJS.ProcessEnv,
+  budget: Budget,
+): Promise<void> {
+  const check = String.raw`for cmd do command -v "$cmd" >/dev/null || printf "%s\n" "$cmd"; done`;
+  const result = await phaseRun(
+    budget,
+    "gate preflight",
+    "sh",
+    ["-c", check, "triage", ...GATE_COMMANDS],
+    { cwd: workspace.worktree, env },
+  );
+  const missing = result.stdout.trim();
+
+  let error: string | undefined;
+
+  if (result.code !== 0) {
+    error = `Could not check gate commands: ${result.stderr.trim()}`;
+  } else if (missing !== "") {
+    error = `Missing gate commands: ${missing.split("\n").join(", ")}. Run triage with the repository's development tools on PATH.`;
+  }
+
+  if (error !== undefined) {
+    await writeFile(join(workspace.trace, "gates.log"), `${error}\n`, { mode: 0o600 });
+    throw new TriageFailed(error);
+  }
+}
+
+async function closeWorkspace(
+  options: TriageOptions,
+  workspace: Workspace,
+  budget: Budget,
+): Promise<void> {
+  const { failed } = await removeWorkspace(
+    {
+      repo: options.repo,
+      worktree: workspace.worktree,
+      branch: workspace.branch,
+    },
+    budget.deadline + PUBLISH_RESERVE + CLEANUP_RESERVE,
+  );
 
   if (failed.length === 0) {
     await forgetWorkspace(workspace.trace);
@@ -302,7 +451,7 @@ function piArgs(prepared: Prepared, workspace: Workspace, prompt: string): Array
     "--mode",
     "json",
     "--session-dir",
-    join(workspace.trace, "session"),
+    sessionDir(workspace),
     "--no-extensions",
     ...prepared.extensions.flatMap((path) => ["-e", path]),
     "--no-mcp",
@@ -326,7 +475,7 @@ async function runModel(
   prepared: Prepared,
   workspace: Workspace,
   prompt: string,
-  stop: AbortSignal,
+  budget: Budget,
 ): Promise<StreamState> {
   const controller = new AbortController();
   let state = EMPTY_STREAM;
@@ -339,15 +488,14 @@ async function runModel(
     }
   };
   const args = [piCli(workspace), ...piArgs(prepared, workspace, prompt)];
-  const ran = await run(process.execPath, args, {
+  const ran = await phaseRun(budget, "model", process.execPath, args, {
     cwd: workspace.worktree,
     env: {
       ...options.env,
       [TRIAGE_ENV]: "1",
       [TRIAGE_OWNER_ENV]: prepared.candidate.group.owner,
     },
-    timeout: RUN_TIMEOUT,
-    signal: AbortSignal.any([controller.signal, stop]),
+    signal: controller.signal,
     onStdout: (chunk) => {
       const lines = `${pending}${chunk}`.split("\n");
       pending = lines.pop() ?? "";
@@ -388,10 +536,22 @@ function commitMessage(
 async function runGates(
   workspace: Workspace,
   env: NodeJS.ProcessEnv,
-  stop: AbortSignal,
+  budget: Budget,
 ): Promise<boolean> {
-  await git(workspace.worktree, ["add", "-A", "--", ".", ":(exclude)node_modules"]);
-  const patch = await git(workspace.worktree, ["diff", "--cached", "HEAD"]);
+  await workspaceGit(
+    budget,
+    "gates",
+    workspace.worktree,
+    ["add", "-A", "--", ".", ":(exclude)node_modules"],
+    env,
+  );
+  const patch = await workspaceGit(
+    budget,
+    "gates",
+    workspace.worktree,
+    ["diff", "--cached", "HEAD"],
+    env,
+  );
   await writeFile(join(workspace.trace, "patch.diff"), patch, { mode: 0o600 });
 
   if (patch === "") {
@@ -400,18 +560,11 @@ async function runGates(
     return false;
   }
 
-  const gate = await run("npm", ["run", "check"], {
+  const gate = await phaseRun(budget, "gates", "npm", ["run", "check"], {
     cwd: workspace.worktree,
     env,
-    timeout: RUN_TIMEOUT,
-    signal: stop,
+    log: join(workspace.trace, "gates.log"),
   });
-  checkStopped(stop);
-  await writeFile(
-    join(workspace.trace, "gates.log"),
-    `$ npm run check\n${gate.stdout}${gate.stderr}\nexit ${gate.code}\n`,
-    { mode: 0o600 },
-  );
 
   return gate.code === 0;
 }
@@ -420,9 +573,18 @@ async function openPullRequest(
   workspace: Workspace,
   env: NodeJS.ProcessEnv,
   message: CommitMessage,
+  budget: Budget,
 ): Promise<string> {
-  await git(workspace.worktree, ["push", "-q", "origin", `HEAD:refs/heads/${workspace.branch}`]);
-  const created = await run(
+  await workspaceGit(
+    budget,
+    "push",
+    workspace.worktree,
+    ["push", "-q", "origin", `HEAD:refs/heads/${workspace.branch}`],
+    env,
+  );
+  const created = await phaseRun(
+    budget,
+    "PR creation",
     "gh",
     [
       "pr",
@@ -440,7 +602,7 @@ async function openPullRequest(
   );
 
   if (created.code !== 0) {
-    throw new Error(`gh pr create failed: ${created.stderr.trim()}`);
+    throw new TriageFailed(`gh pr create failed: ${created.stderr.trim()}`);
   }
 
   return created.stdout.trim().split("\n").at(-1) ?? "";
@@ -455,9 +617,11 @@ async function applyVerdict(
   prepared: Prepared,
   workspace: Workspace,
   verdict: TriageVerdict | undefined,
-  stop: AbortSignal,
+  budget: Budget,
 ): Promise<Applied> {
   if (verdict === undefined) {
+    options.out(`No verdict could be decoded; see ${join(workspace.trace, "events.jsonl")}.\n`);
+
     return { outcome: "invalid-verdict" };
   }
 
@@ -469,18 +633,30 @@ async function applyVerdict(
     return { outcome: options.dryRun ? "dry-run" : "recorded" };
   }
 
-  if (!(await runGates(workspace, options.env, stop))) {
+  if (!(await runGates(workspace, options.env, budget))) {
     return { outcome: "gates-failed" };
   }
 
   const message = commitMessage(prepared.candidate.group, verdict, prepared, workspace.runId);
-  await git(workspace.worktree, ["commit", "-q", "-m", message.subject, "-m", message.body]);
+  await workspaceGit(
+    budget,
+    "commit",
+    workspace.worktree,
+    ["commit", "-q", "-m", message.subject, "-m", message.body],
+    options.env,
+  );
 
   if (options.dryRun) {
     return { outcome: "dry-run" };
   }
 
-  return { outcome: "pr-opened", pr: await openPullRequest(workspace, options.env, message) };
+  return {
+    outcome: "pr-opened",
+    pr: await openPullRequest(workspace, options.env, message, {
+      ...budget,
+      deadline: budget.deadline + PUBLISH_RESERVE,
+    }),
+  };
 }
 
 function cleanVerdict(verdict: TriageVerdict): TriageVerdict {
@@ -528,9 +704,9 @@ async function triageIn(
   prepared: Prepared,
   workspace: Workspace,
   template: string,
-  stop: AbortSignal,
+  events: ReadonlyArray<LedgerEvent>,
+  budget: Budget,
 ): Promise<Triage> {
-  const { events } = await readLedger(options.ledger);
   const bundle: EvidenceBundle = await gatherEvidence({
     events,
     ledgerDigest: prepared.ledgerDigest,
@@ -539,7 +715,13 @@ async function triageIn(
     repo: workspace.worktree,
   });
   const prompt = renderPrompt(template, bundle);
-  const head = await git(workspace.worktree, ["rev-parse", "HEAD"]);
+  const head = await workspaceGit(
+    budget,
+    "evidence",
+    workspace.worktree,
+    ["rev-parse", "HEAD"],
+    options.env,
+  );
   const base = head.trim();
   await writeFile(join(workspace.trace, "prompt.md"), prompt, { mode: 0o600 });
   await writeFile(
@@ -549,9 +731,8 @@ async function triageIn(
   );
   options.out(`Prompt: ${join(workspace.trace, "prompt.md")}\n`);
 
-  const state = await runModel(options, prepared, workspace, prompt, stop);
-  checkStopped(stop);
-  const applied = await applyVerdict(options, prepared, workspace, state.verdict, stop);
+  const state = await runModel(options, prepared, workspace, prompt, budget);
+  const applied = await applyVerdict(options, prepared, workspace, state.verdict, budget);
   const row = await appendEvent(options.ledger, triageDraft(prepared, workspace, state, applied));
 
   if (row.type !== "triage") {
@@ -562,11 +743,13 @@ async function triageIn(
 }
 
 async function select(options: TriageOptions): Promise<Selection | undefined> {
-  const bytes = await readText(options.ledger);
-  const { events } = await readLedger(options.ledger);
+  const {
+    text,
+    ledger: { events },
+  } = await readLedgerSnapshot(options.ledger);
   const candidate = selectCandidate(events, options.group);
 
-  return candidate === undefined ? undefined : { candidate, ledgerDigest: digest(bytes) };
+  return candidate === undefined ? undefined : { candidate, ledgerDigest: digest(text), events };
 }
 
 async function prepare(
@@ -574,22 +757,21 @@ async function prepare(
   workspace: Workspace,
   selection: Selection,
   template: string,
+  budget: Budget,
 ): Promise<Prepared> {
-  const sources = await readSources(workspace.worktree, options.env);
-  const model = await chooseModel(options, workspace, sources);
+  const sources = await readSources(workspace.worktree, options.env, budget);
+  const model = await chooseModel(options, workspace, sources, budget);
 
   return {
-    ...selection,
+    candidate: selection.candidate,
+    ledgerDigest: selection.ledgerDigest,
     model,
-    extensions: await extensionsFor(workspace, options.env, model, sources),
+    extensions: await extensionsFor(workspace, options.env, model, sources, budget),
     promptVersion: promptVersion(template),
   };
 }
 
-async function triageLocked(
-  options: TriageOptions,
-  stop: AbortSignal,
-): Promise<Triage | undefined> {
+async function triageLocked(options: TriageOptions, budget: Budget): Promise<Triage | undefined> {
   await sweepKilledRuns(options.ledger, options.out);
   const selection = await select(options);
 
@@ -608,24 +790,35 @@ async function triageLocked(
   options.out(`Trace: ${workspace.trace}\n`);
 
   try {
-    checkStopped(stop);
-    await openWorkspace(options, workspace);
-    await installDependencies(workspace, options.env, stop);
+    await openWorkspace(options, workspace, budget);
+    await checkGateCommands(workspace, options.env, budget);
+    await installDependencies(workspace, options.env, budget);
     const template = await readFile(TEMPLATE, "utf8");
-    const prepared = await prepare(options, workspace, selection, template);
+    const prepared = await prepare(options, workspace, selection, template, budget);
     options.out(`Group: ${group.id} (${why}, ${group.owner}) with ${prepared.model}\n`);
-    const row = await triageIn(options, prepared, workspace, template, stop);
+    const row = await triageIn(options, prepared, workspace, template, selection.events, budget);
     options.out(`Verdict: ${JSON.stringify(row.verdict ?? null)}\n`);
     options.out(`Triage ${row.group}: ${row.outcome}${row.pr === undefined ? "" : ` ${row.pr}`}\n`);
 
     return row;
   } finally {
-    await closeWorkspace(options, workspace);
+    await closeWorkspace(options, workspace, budget);
   }
 }
 
 export async function runTriage(options: TriageOptions): Promise<Triage | undefined> {
   const stop = new AbortController();
+  const agentDir = resolve(options.agentDir);
+  const resolved = {
+    ...options,
+    agentDir,
+    env: { ...options.env, [AGENT_DIR_VARIABLE]: agentDir },
+  };
+  const budget = {
+    deadline:
+      performance.now() + (options.timeoutMs ?? TRIAGE_TIMEOUT - PUBLISH_RESERVE - CLEANUP_RESERVE),
+    signal: stop.signal,
+  };
   const onTerm = (): void => {
     stop.abort();
   };
@@ -633,7 +826,7 @@ export async function runTriage(options: TriageOptions): Promise<Triage | undefi
 
   try {
     return await withTriageLock(options.ledger, "run", options.out, async () =>
-      triageLocked(options, stop.signal),
+      triageLocked(resolved, budget),
     );
   } finally {
     process.off("SIGTERM", onTerm);
