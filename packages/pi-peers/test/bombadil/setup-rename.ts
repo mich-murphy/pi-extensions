@@ -182,7 +182,7 @@ export const renameNeverShowsUnconfirmed: Formula = always(() => {
 
   return (
     !seen?.renameConsent ||
-    !seen.text.toLowerCase().includes("the gateway did not confirm the restart")
+    !/did not confirm the (?:restart|request)|the restart was not confirmed/iu.test(seen.text)
   );
 });
 

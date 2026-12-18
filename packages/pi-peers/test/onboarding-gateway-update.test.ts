@@ -250,7 +250,7 @@ describe("updating a working older gateway to the pinned version", () => {
       const update = dialog(["Update gateway", "APPLY"]);
       await setupCommand(desk.agent, update, activate, supplied, reconnect, { catalog, running });
       expect(update.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("restart acknowledgement was lost"),
+        expect.stringContaining("the restart was not confirmed"),
         "info",
       );
       const joining = dialog(["Activate saved configuration", "APPLY"]);

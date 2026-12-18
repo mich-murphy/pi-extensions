@@ -351,6 +351,42 @@ describe("actual setup plan/apply lifecycle", () => {
     await expect(readFile(paths.adapter)).resolves.toStrictEqual(before);
     expect(existsSync(join(paths.directory, "reset.json"))).toBe(false);
   });
+  test("a completed write is reported as committed if the lock holder exits before return", async () => {
+    const { withSetupLock } = await import("../onboarding/files.js");
+    await applyLocal(agent, plan(), backend(), () => undefined);
+    const helper = join(root, "late-lock");
+    const pidFile = join(root, "holder-pid");
+    const destination = join(root, "committed");
+    await writeFile(
+      helper,
+      [
+        "#!/bin/sh",
+        `echo $$ > '${pidFile}'`,
+        `echo '{"version":1,"state":"locked"}'`,
+        "IFS= read -r line",
+        "",
+      ].join("\n"),
+      { mode: 0o500 },
+    );
+    const save = withSetupLock(setupPaths(agent).lock, helper, async (signal) => {
+      const exited = Promise.withResolvers<undefined>();
+      signal.addEventListener(
+        "abort",
+        () => {
+          exited.resolve(undefined);
+        },
+        { once: true },
+      );
+      const pid = Number(await readFile(pidFile, "utf8"));
+      await writeFile(destination, "new settings");
+      process.kill(pid, "SIGKILL");
+      await exited.promise;
+
+      return "saved";
+    });
+    await expect(save).resolves.toBe("saved");
+    await expect(readFile(destination, "utf8")).resolves.toBe("new settings");
+  });
   test("SIGKILL releases retained native lock and two recovery contenders serialize without replacing its inode", async () => {
     const { withSetupLock } = await import("../onboarding/files.js");
     await applyLocal(agent, plan(), backend(), () => undefined);

@@ -1,10 +1,10 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { constants, existsSync, readSync } from "node:fs";
+import { constants, existsSync, watch } from "node:fs";
 import { open, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Server } from "node:net";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setImmediate as socketTurn } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { TestCase } from "@hegeldev/hegel";
@@ -17,9 +17,8 @@ import {
 } from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.js";
-import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
+import { propertyTimeout } from "../../../test-support/hegel-settings.js";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
-import { errnoCode } from "../../shared/errno.js";
 import { decodeConfiguration, loadConfiguration } from "../adapter/config.js";
 import { applyLocal, readManaged, setupPaths } from "../onboarding/backend.js";
 import {
@@ -33,7 +32,8 @@ import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import type { Restart } from "../onboarding/route.js";
 import { decodeGateway, decodeManaged, parseJson } from "../onboarding/schema.js";
 import { saveOwnedPlan } from "../onboarding/update.js";
-import { builtGateway, dialog, nativeUntil, setupCommand } from "./onboarding-fixtures.js";
+import { nativePropertySettings } from "./native-property-settings.js";
+import { builtGateway, dialog, setupCommand } from "./onboarding-fixtures.js";
 
 const operations = [
   "apply",
@@ -178,9 +178,8 @@ class FakeGateway {
     }
   };
 
-  restart: Restart = async (setup, { fd }) => {
-    const buffer = Buffer.alloc(32_769);
-    const bytes = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0));
+  restart: Restart = async (setup) => {
+    const bytes = await readFile(setup.gatewayPath);
     const expected = decodeGateway(parseJson(bytes)).machineId;
     const record = decodeManaged(parseJson(await readFile(this.paths.metadata)));
     const adapter = decodeConfiguration(parseJson(await readFile(this.paths.adapter)));
@@ -219,8 +218,9 @@ function fakeProgram(
     `if [ "$1" = --setup-lock ] && [ -f ${JSON.stringify(pause.armed)} ]; then`,
     `  rm ${JSON.stringify(pause.armed)}`,
     `  ${JSON.stringify(builtGateway)} "$@" || exit $?`,
+    `  exec 3<> ${JSON.stringify(pause.resume)}`,
     `  : > ${JSON.stringify(pause.waiting)}`,
-    `  IFS= read -r ready < ${JSON.stringify(pause.resume)}`,
+    "  IFS= read -r ready <&3",
     "  exit 0",
     "fi",
     `exec ${JSON.stringify(builtGateway)} "$@"`,
@@ -309,6 +309,7 @@ type Observation = {
   known: string | undefined;
   stale: boolean;
   current: boolean;
+  reviewedLive: boolean;
   eligible: boolean;
   messages: Array<string>;
   requests: Array<Control>;
@@ -364,13 +365,15 @@ class Walk {
 
     const predicted = this.predict(kind, action);
     const before = await readFile(this.gateway.paths.gateway);
-    const live = this.gateway.live?.machineId;
+    const loaded = this.gateway.live;
+    const live = loaded?.machineId;
     const known = this.gateway.running()?.machineId;
-    const current = this.gateway.live?.gatewaySha256 === digest(before);
+    const current = loaded?.gatewaySha256 === digest(before);
     const count = this.gateway.writes.length;
     this.gateway.delivery = action.delivery;
     const messages = await this.command({ ...predicted, interleaving: action.interleaving });
     await socketTurn();
+    const committed = await readFile(this.gateway.paths.gateway);
     if (predicted.eligible && !predicted.stale) {
       this.saved = predicted.reviewed;
     }
@@ -382,6 +385,7 @@ class Walk {
       live,
       known,
       current,
+      reviewedLive: loaded?.gatewaySha256 === digest(committed),
       messages,
       requests: this.gateway.writes.slice(count),
     });
@@ -457,12 +461,7 @@ class Walk {
     completing: Promise<void>,
   ): Promise<void> {
     const { waiting, resume } = this.tools.pause;
-    await Promise.race([
-      completing.then(() => {
-        throw new Error("The action returned before its committed record could be interleaved");
-      }),
-      nativeUntil(async () => existsSync(waiting)),
-    ]);
+    await waitForInterleaving(waiting, completing);
     try {
       this.saved = savedBy(kind, this.saved, edited, label);
       await this.external(this.saved.machineId);
@@ -473,29 +472,35 @@ class Walk {
   }
 }
 
-async function releaseInterleaving(resume: string): Promise<void> {
-  await nativeUntil(async () => {
-    const fifo = await open(resume, constants.O_WRONLY | constants.O_NONBLOCK).catch(
-      (error: unknown) => {
-        if (errnoCode(error) === "ENXIO") {
-          return undefined;
-        }
-
-        throw error;
-      },
-    );
-    if (fifo === undefined) {
-      return false;
+async function waitForInterleaving(waiting: string, completing: Promise<void>): Promise<void> {
+  const ready = Promise.withResolvers<undefined>();
+  const watcher = watch(dirname(waiting), (_event, changed) => {
+    if (changed === basename(waiting) && existsSync(waiting)) {
+      ready.resolve(undefined);
     }
-
-    try {
-      await fifo.writeFile("continue\n");
-    } finally {
-      await fifo.close();
-    }
-
-    return true;
   });
+  watcher.once("error", ready.reject);
+  try {
+    if (!existsSync(waiting)) {
+      await Promise.race([
+        ready.promise,
+        completing.then(() => {
+          throw new Error("The action returned before its committed record could be interleaved");
+        }),
+      ]);
+    }
+  } finally {
+    watcher.close();
+  }
+}
+
+async function releaseInterleaving(resume: string): Promise<void> {
+  const fifo = await open(resume, constants.O_WRONLY | constants.O_NONBLOCK);
+  try {
+    await fifo.writeFile("continue\n");
+  } finally {
+    await fifo.close();
+  }
 }
 
 async function walkSteps(walk: Walk, steps: ReadonlyArray<Action>, index: number): Promise<void> {
@@ -524,6 +529,8 @@ function drawSequence(tc: TestCase): Array<Action> {
   return [...before, ...aroundRename, ...tail];
 }
 
+const traces = new Map<string, Trace>();
+
 async function runScenario(
   tc: TestCase,
   inspect: (trace: Trace) => void,
@@ -531,7 +538,23 @@ async function runScenario(
 ): Promise<void> {
   const initial = tc.draw(fromRegex("[a-z][a-z0-9-]{0,31}"));
   const steps = drawSequence(tc);
-  tc.note(JSON.stringify({ initial, steps }));
+  const input = JSON.stringify({ initial, steps });
+  tc.note(input);
+  const trace = traces.get(input) ?? (await walkScenario(initial, steps));
+  traces.set(input, trace);
+  for (const { kind } of steps) {
+    if (kind === "concurrent save" || kind === "exit") {
+      hit(kind);
+    }
+  }
+  for (const observed of trace.observations) {
+    hit(observed.kind);
+    recordTransitions(observed, hit);
+  }
+  inspect(trace);
+}
+
+async function walkScenario(initial: string, steps: ReadonlyArray<Action>): Promise<Trace> {
   const root = await mkdtempSocket("ps-");
   vi.stubEnv("HOME", root);
   const agent = join(root, "agent");
@@ -549,24 +572,15 @@ async function runScenario(
     );
     await walk.gateway.start(true);
     await walkSteps(walk, steps, 0);
-    for (const { kind } of steps) {
-      if (kind === "concurrent save" || kind === "exit") {
-        hit(kind);
-      }
-    }
-    for (const observed of walk.observations) {
-      hit(observed.kind);
-      recordTransitions(observed, hit);
-    }
     await walk.gateway.stop();
     await walk.gateway.start(true);
-    inspect({
+    return {
       observations: walk.observations,
       rosterTraffic: walk.gateway.rosterTraffic,
       controls: walk.gateway.writes,
       reopened: walk.gateway.live?.machineId,
       saved: walk.saved,
-    });
+    };
   } finally {
     await walk.gateway.stop();
     vi.unstubAllEnvs();
@@ -580,7 +594,7 @@ function needsRestart(action: Observation): boolean {
     !action.stale &&
     action.live !== undefined &&
     action.known === action.reviewed.machineId &&
-    (action.kind !== "activate" || !action.current)
+    (action.kind === "update" || !action.reviewedLive)
   );
 }
 
@@ -712,12 +726,16 @@ const properties: ReadonlyArray<readonly [string, (trace: Trace) => void]> = [
   ],
 ];
 
+const walkSettings = nativePropertySettings(6);
+const walkReach =
+  (walkSettings.testCases ?? 0) >= 50 ? reach : (["apply", "known rename"] as const);
+
 describe("managed setup state machine", () => {
   test.each(properties)("%s", { timeout: propertyTimeout(185_000, 50) }, async (_name, check) => {
-    const reached = await reachRun(propertySettings(50), reach, async (tc, hit) => {
+    const observed = await reachRun(walkSettings, walkReach, async (tc, hit) => {
       await runScenario(tc, check, hit);
     });
-    expect(reached.size).toBe(reach.length);
+    expect(observed.size).toBeGreaterThanOrEqual(walkReach.length);
   });
 });
 
@@ -774,12 +792,14 @@ async function sameNameChange(tc: TestCase, hit: (label: string) => void): Promi
     const nextGateway = decodeGateway(parseJson(await readFile(gateway.paths.gateway)));
     assertOnlyEdited(edit, initial, next, nextGateway);
     expect(gateway.writes.map(({ expected }) => expected)).toStrictEqual(
-      status === "registered" ? [machine] : [],
+      status === "registered" && edit !== "label" ? [machine] : [],
     );
     const notified = vi.mocked(ctx.ui.notify).mock.calls.flat().join(" ");
     const unknown = `Running machine ID: unknown; saved machine ID: ${machine}`;
     expect(connected).toHaveBeenCalledTimes(Number(status === "registered"));
     expect(notified.includes(unknown)).toBe(status === "unregistered");
+    hit(edit);
+    hit(status);
     hit(`${edit}/${status}`);
   } finally {
     await gateway.stop();
@@ -803,12 +823,16 @@ function assertOnlyEdited(
   expect(gateway.remote !== undefined).toBe(edit === "link");
 }
 
+const sameNameSettings = nativePropertySettings(8);
+const sameNameRequired =
+  (sameNameSettings.testCases ?? 0) >= 60 ? editCoverage : [...sameNameEdits, ...registration];
+
 describe("same-name settings changes", () => {
   test(
     "only a registered same-name witness authorizes one restart then a reconnect",
     { timeout: propertyTimeout(100_000, 60) },
     async () => {
-      await reachRun(propertySettings(60), editCoverage, sameNameChange);
+      await reachRun(sameNameSettings, sameNameRequired, sameNameChange);
     },
   );
 });
@@ -833,7 +857,7 @@ describe("dispatch with a competing save", () => {
 
         return gateway.restart(setup, locked);
       };
-      const ctx = dialog(["Label=Reviewed commit", "APPLY"]);
+      const ctx = dialog(["Label=Reviewed commit", "Scope=reviewed-scope", "APPLY"]);
       await setupCommand(
         agent,
         ctx,

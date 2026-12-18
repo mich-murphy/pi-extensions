@@ -12,33 +12,6 @@ export function digest(bytes: string | Buffer): string {
 }
 
 export async function regularBytes(path: string, follow = false): Promise<Buffer | undefined> {
-  return withRegularFile(path, (bytes) => bytes, follow);
-}
-
-export async function withRegularFile<A>(
-  path: string,
-  run: (bytes: Buffer, fd: number) => A | Promise<A>,
-  follow = false,
-): Promise<A | undefined> {
-  const file = await openRegularFile(path, follow);
-  if (file === undefined) {
-    return undefined;
-  }
-
-  try {
-    const bytes = Buffer.alloc(32_769);
-    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-    if (bytesRead > 32_768) {
-      throw new Error("A setup file is too large");
-    }
-
-    return await run(bytes.subarray(0, bytesRead), file.fd);
-  } finally {
-    await file.close();
-  }
-}
-
-async function openRegularFile(path: string, follow: boolean) {
   try {
     const target = follow ? await realpath(path) : path;
     const entry = await lstat(target);
@@ -59,10 +32,16 @@ async function openRegularFile(path: string, follow: boolean) {
         throw new Error("A setup file is not a regular file or is too large");
       }
 
-      return file;
-    } catch (error) {
+      const bytes = Buffer.alloc(32_769);
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+
+      if (bytesRead > 32_768) {
+        throw new Error("A setup file is too large");
+      }
+
+      return bytes.subarray(0, bytesRead);
+    } finally {
       await file.close();
-      throw error;
     }
   } catch (error) {
     if (errnoCode(error) === "ENOENT") {
@@ -238,10 +217,7 @@ export async function withSetupLock<A>(
     });
 
     lock.signal.throwIfAborted();
-    const result = await run(lock.signal);
-    lock.signal.throwIfAborted();
-
-    return result;
+    return await run(lock.signal);
   } finally {
     child.stdin.end();
 

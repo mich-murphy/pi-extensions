@@ -344,38 +344,16 @@ export async function socketAbsent(path: string): Promise<boolean> {
   );
 }
 
-async function restartReply(setup: ManagedSetup, fd: number, lock: AbortSignal): Promise<string> {
-  lock.throwIfAborted();
-  const child = spawn(setup.executable, ["--request-restart", "/dev/fd/3"], {
-    timeout: 5000,
-    stdio: ["ignore", "pipe", "ignore", fd],
-    env: gatewayEnvironment(),
-    signal: lock,
-  });
-
-  return new Promise((resolve, reject) => {
-    let reply = "";
-    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-      reply += chunk;
-      if (reply.length > 16_384) {
-        child.kill("SIGKILL");
-        reject(new Error("The gateway sent an oversized restart reply"));
-      }
-    });
-    child.once("error", reject);
-    child.once("close", (code) => {
-      if (code === 0) {
-        resolve(reply);
-      } else {
-        reject(new Error("The gateway did not acknowledge the restart"));
-      }
-    });
-  });
-}
-
-export const requestManagedRestart: Restart = async (setup, { fd, signal }) => {
+export const requestManagedRestart: Restart = async (setup, signal) => {
+  signal.throwIfAborted();
   try {
-    const reply = decodeRecord(parseJson(await restartReply(setup, fd, signal)));
+    const { stdout } = await execute(setup.executable, ["--request-restart", setup.gatewayPath], {
+      timeout: 5000,
+      maxBuffer: 16_384,
+      env: gatewayEnvironment(),
+      signal,
+    });
+    const reply = decodeRecord(parseJson(stdout));
 
     return reply.version === 1 && reply.state === "restart-requested"
       ? "acknowledged"

@@ -1,8 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
-import type { Socket } from "node:net";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -10,117 +8,26 @@ import type { TestCase } from "@hegeldev/hegel";
 import { booleans, fromRegex, integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.js";
-import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
+import { propertyTimeout } from "../../../test-support/hegel-settings.js";
 import { loadConfiguration } from "../adapter/config.js";
-import type { createAdapterRuntime } from "../adapter/runtime.js";
-import { AdapterSession } from "../adapter/session.js";
-import type { ToolArguments } from "../adapter/tools.js";
 import { connectTransport, freshId } from "../adapter/transport.js";
-import communication from "../index.js";
-import type { PeersContext } from "../index.js";
 import { applyLocal, readManaged, setupPaths } from "../onboarding/backend.js";
-import type { SetupBackend } from "../onboarding/backend.js";
 import { digest } from "../onboarding/files.js";
 import { requestManagedRestart } from "../onboarding/managed.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
-import type { Restart } from "../onboarding/route.js";
 import { decodeGateway, parseJson } from "../onboarding/schema.js";
 import { saveOwnedPlan } from "../onboarding/update.js";
 import type { Frame } from "../protocol/schema.js";
-import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.js";
-import { extensionFixture } from "./extension-fixture.js";
-import { wireDelivery } from "./inbox-session-fixture.js";
+import { nativePropertySettings } from "./native-property-settings.js";
+import { connected, extensionHost } from "./onboarding-extension-fixture.js";
 import {
-  dialog,
   nativeFixture,
   nativeIncarnation,
   nativeUntil,
   TAILNET,
   tailscaleFixture,
 } from "./onboarding-fixtures.js";
-
-type TestBackend = {
-  backend: SetupBackend;
-  description: string;
-  tailscale?: string;
-  restart?: Restart;
-  runtime?: typeof createAdapterRuntime;
-};
-
-function extensionHost(testBackend?: TestBackend) {
-  const notifications: Array<string> = [];
-  const entries: Array<string> = [];
-  const answers: Array<string | undefined> = [];
-  let idle = true;
-  let beforeConsent: (() => Promise<void>) | undefined;
-  const ui = dialog(answers);
-
-  const context: PeersContext = {
-    mode: "rpc",
-    hasUI: true,
-    signal: undefined,
-    isIdle: () => idle,
-    sessionManager: {
-      getSessionId: () => sessionId,
-      getCwd: () => "/work/repo",
-      getSessionName: () => undefined,
-      getHeader: () => null,
-    },
-    ui: {
-      ...ui.ui,
-      select: async (title, options) => {
-        if (options.some((option) => /activate.*: Ready$/iu.test(option))) {
-          const change = beforeConsent;
-          beforeConsent = undefined;
-          await change?.();
-        }
-        return ui.ui.select(title, options);
-      },
-      notify: (message: string) => {
-        notifications.push(message);
-      },
-      setStatus: () => undefined,
-    },
-  };
-
-  const sessionId = freshId();
-
-  const fixture = extensionFixture({
-    appendEntry: (type) => {
-      entries.push(type);
-    },
-  });
-
-  communication(fixture.api, testBackend);
-
-  return {
-    commands: fixture.commands,
-    beforeActivation: (change: () => Promise<void>) => {
-      beforeConsent = change;
-    },
-    notifications,
-    unusedAnswers: () => answers.length,
-    entries,
-    setIdle: (value: boolean) => {
-      idle = value;
-    },
-    event: async (type: "session_start" | "session_shutdown") =>
-      fixture.event(type, { type }, context),
-    command: async (args: string, next: Array<string | undefined> = []) => {
-      answers.push(...next);
-      const start = notifications.length;
-      await fixture.command("peers", args, context);
-
-      return notifications.slice(start);
-    },
-    tool: async (name: string, args: ToolArguments) => {
-      const result = await fixture.tools.run(name, args);
-
-      return result.details.value;
-    },
-  };
-}
 
 function requireSetup(setup: ManagedSetup | undefined): ManagedSetup {
   if (setup === undefined) {
@@ -131,38 +38,6 @@ function requireSetup(setup: ManagedSetup | undefined): ManagedSetup {
 
 function upsertedLabels(events: ReadonlyArray<Extract<Frame, { op: "roster.event" }>["event"]>) {
   return events.flatMap((event) => (event.tag === "upsert" ? [event.peer.label] : []));
-}
-
-function identity(messages: Array<string>) {
-  const status = messages.find((message) => message.includes("Exact runtime:"));
-
-  const groups = status?.match(
-    /machine=(?<machineId>[^ ]+) session=(?<sessionId>[^ ]+) nonce=(?<runtimeNonce>[^\n]+)/u,
-  )?.groups;
-
-  if (
-    groups?.machineId === undefined ||
-    groups.sessionId === undefined ||
-    groups.runtimeNonce === undefined
-  ) {
-    throw new Error("Exact runtime identity unavailable");
-  }
-
-  return {
-    machineId: groups.machineId,
-    sessionId: groups.sessionId,
-    runtimeNonce: groups.runtimeNonce,
-  };
-}
-
-async function connected(host: ReturnType<typeof extensionHost>) {
-  await nativeUntil(async () => {
-    const messages = await host.command("status");
-
-    return messages.some((message) => message.includes("Connected as"));
-  });
-
-  return identity(await host.command("status"));
 }
 
 async function localSetup(host: ReturnType<typeof extensionHost>) {
@@ -214,7 +89,8 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
   test("a reviewed edit replaces THIS idle runtime and loses only its reviewed volatile state", async () => {
     const before = await localSetup(host);
     expect(host.entries).toContain("peers-report");
-    await host.command("setup", ["Keep and reconnect"]);
+    const kept = await host.command("setup", ["Keep and reconnect"]);
+    expect(kept.join(" ")).toContain("Reconnected with this Pi’s current settings");
     await expect(connected(host)).resolves.toStrictEqual(before.peer);
     await host.command("setup", ["Link a remote computer", "Back", "Back"]);
     await expect(connected(host)).resolves.toStrictEqual(before.peer);
@@ -542,6 +418,49 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
     expect(messages.join("\n")).toContain("is busy and was not replaced");
     await expect(connected(host)).resolves.toStrictEqual(before.peer);
   });
+  test("an unconfirmed link restart keeps the grant and other-computer instructions", async () => {
+    host = extensionHost({
+      backend: { acquire: async () => fixture.executable },
+      description: "Unconfirmed link restart fixture",
+      tailscale: fixture.tailscale,
+      restart: async (setup, locked) => {
+        await requestManagedRestart(setup, locked);
+        return "uncertain";
+      },
+    });
+    await localSetup(host);
+    const messages = await host.command("setup", [
+      "Link a remote computer",
+      "Connection=Connect to another computer",
+      `Other computer=${TAILNET.other}`,
+      "APPLY",
+    ]);
+    const summary = messages.join(" ");
+    expect(summary).toContain("Linked over Tailscale");
+    expect(summary).toContain("No second request was sent.");
+    expect(summary).toContain("grant");
+    expect(summary).toContain("Then link the other computer the same way and choose Doctor");
+  });
+
+  test("a label-only Apply leaves the already-live shared gateway alone", async () => {
+    const { peer } = await localSetup(host);
+    const other = extensionHost();
+    try {
+      await other.event("session_start");
+      const participant = await connected(other);
+      const socket = setupPaths(agent).socket;
+      const before = await nativeIncarnation(socket);
+      const messages = await relabel(host);
+      const after = await connected(host);
+      expect(messages.join(" ")).toContain("Settings changed");
+      expect(after.runtimeNonce).not.toBe(peer.runtimeNonce);
+      await expect(nativeIncarnation(socket)).resolves.toBe(before);
+      await expect(connected(other)).resolves.toStrictEqual(participant);
+    } finally {
+      await other.event("session_shutdown");
+    }
+  });
+
   test("link and unlink save their Tailscale settings and reconnect under the same machine name", async () => {
     host = extensionHost({
       backend: { acquire: async () => fixture.executable },
@@ -648,7 +567,7 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
   });
 });
 
-const nativeEdits = ["same", "rename", "maximum"] as const;
+const nativeEdits = ["same", "scope", "rename", "maximum"] as const;
 
 function nativeInputs(tc: TestCase) {
   const machine = fromRegex("[a-z][a-z0-9-]{0,31}");
@@ -658,7 +577,7 @@ function nativeInputs(tc: TestCase) {
   const changed = edit === "maximum" ? suffix.padEnd(32, "z") : suffix;
   const leading = original.startsWith("a") ? "b" : "a";
   const different = changed === original ? `${leading}${changed.slice(1)}` : changed;
-  const saved = edit === "same" ? original : different;
+  const saved = edit === "same" || edit === "scope" ? original : different;
   const otherSession = tc.draw(booleans());
   const activate = tc.draw(integers({ minValue: 1, maxValue: 2 }));
   tc.note(JSON.stringify({ original, saved, edit, otherSession, activate }));
@@ -669,6 +588,7 @@ function nativeInputs(tc: TestCase) {
 type NativeWalk = {
   original: string;
   saved: string;
+  edit: (typeof nativeEdits)[number];
   sends: Array<{ expected: string; path: string }>;
   results: Array<Array<string>>;
   reopened: string;
@@ -718,6 +638,7 @@ async function nativeSetupWalk(input: ReturnType<typeof nativeInputs>): Promise<
     const apply = await host.command("setup", [
       `Machine=${input.saved}`,
       "Label=Reviewed",
+      ...(input.edit === "scope" ? ["Scope=reviewed-scope"] : []),
       "APPLY",
     ]);
     const activations = await activateTimes(host, input.activate);
@@ -743,7 +664,7 @@ async function nativeSetupWalk(input: ReturnType<typeof nativeInputs>): Promise<
 
 function assertNativeBinding(walk: NativeWalk): void {
   const expected =
-    walk.saved === walk.original ? [{ expected: walk.original, path: walk.gatewayPath }] : [];
+    walk.edit === "scope" ? [{ expected: walk.original, path: walk.gatewayPath }] : [];
   expect(walk.sends).toStrictEqual(expected);
 }
 
@@ -771,219 +692,35 @@ function assertNativeReopen(walk: NativeWalk): void {
 }
 
 const nativeProperties = [
-  ["native restart dispatch is machine-bound and a rename does not dispatch", assertNativeBinding],
+  [
+    "native Apply restarts once for a same-name scope change, not for a label change or rename",
+    assertNativeBinding,
+  ],
   ["native Apply and Activate finish with actionable rename outcomes", assertNativeOutcome],
   ["native close and reopen converges to the generated saved machine", assertNativeReopen],
 ] as const;
+
+const nativeTraces = new Map<string, NativeWalk>();
+
+async function nativeTrace(input: ReturnType<typeof nativeInputs>): Promise<NativeWalk> {
+  const key = JSON.stringify(input);
+  const trace = nativeTraces.get(key) ?? (await nativeSetupWalk(input));
+  nativeTraces.set(key, trace);
+
+  return trace;
+}
 
 describe("native managed setup properties", () => {
   test.each(nativeProperties)(
     "%s",
     { timeout: propertyTimeout(190_000, 18) },
     async (_name, check) => {
-      const reached = await reachRun(propertySettings(18), nativeEdits, async (tc, hit) => {
+      const reached = await reachRun(nativePropertySettings(10), nativeEdits, async (tc, hit) => {
         const input = nativeInputs(tc);
-        check(await nativeSetupWalk(input));
+        check(await nativeTrace(input));
         hit(input.edit);
       });
       expect(reached.size).toBe(nativeEdits.length);
-    },
-  );
-});
-
-const admissionFailures = ["closed during register", "full"] as const;
-type AdmissionFailure = (typeof admissionFailures)[number];
-
-function admissionInput(socket: Socket, receive: (frame: Frame) => void): void {
-  let bytes = Buffer.alloc(0);
-  socket.on("data", (chunk: Buffer) => {
-    bytes = Buffer.concat([bytes, chunk]);
-    while (bytes.length >= 4) {
-      const end = 4 + frameBodyLength(bytes.subarray(0, 4));
-      if (bytes.length < end) {
-        return;
-      }
-
-      receive(decodeFrame(bytes.subarray(0, end), "local-client"));
-      bytes = Buffer.from(bytes.subarray(end));
-    }
-  });
-}
-
-function failedRegistration(socket: Socket, rid: string, failure: AdmissionFailure): void {
-  if (failure === "closed during register") {
-    socket.destroy();
-  } else {
-    socket.write(
-      encodeFrame(
-        {
-          v: 2,
-          op: "result",
-          rid,
-          forOp: "register",
-          outcome: { tag: "error", code: "overloaded", resource: "registrations" },
-        },
-        "adapter-delivery",
-      ),
-    );
-  }
-}
-
-function admissionFixture(machineId: string, failure: AdmissionFailure) {
-  const sockets = new Set<Socket>();
-  const witnessed = Promise.withResolvers<{
-    socket: Socket;
-    frame: Extract<Frame, { op: "register" }>;
-  }>();
-  const rejected: Array<string> = [];
-  let first = true;
-  const server = createServer((socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-    admissionInput(socket, (frame) => {
-      if (frame.op !== "register") {
-        return;
-      }
-      if (!first) {
-        rejected.push(frame.runtimeNonce);
-        failedRegistration(socket, frame.rid, failure);
-
-        return;
-      }
-
-      first = false;
-      const peer = { machineId, sessionId: frame.sessionId, runtimeNonce: frame.runtimeNonce };
-      socket.write(
-        encodeFrame(
-          {
-            v: 2,
-            op: "result",
-            rid: frame.rid,
-            forOp: "register",
-            outcome: { tag: "ok", value: { peer, scopeIds: frame.scopeIds } },
-          },
-          "adapter-delivery",
-        ),
-      );
-      witnessed.resolve({ socket, frame });
-    });
-  });
-  return { server, sockets, witnessed: witnessed.promise, rejected };
-}
-
-async function seedUnread(
-  host: ReturnType<typeof extensionHost>,
-  gateway: ReturnType<typeof admissionFixture>,
-  serial: number,
-) {
-  const old = await connected(host);
-  const { socket } = await gateway.witnessed;
-  const from = { machineId: old.machineId, sessionId: "sender", runtimeNonce: freshId() };
-  const delivery = {
-    ...wireDelivery(serial, { kind: "request" }),
-    to: old,
-    from,
-    scopeId: "local",
-  };
-  socket.write(encodeFrame(delivery, "adapter-delivery"));
-  await nativeUntil(async () => {
-    const status = await host.command("status");
-
-    return status.join("\n").includes("Inbox: 1 messages");
-  });
-
-  return old;
-}
-
-const quickAdmissionRuntime: typeof createAdapterRuntime = async (
-  config,
-  peer,
-  pi,
-  context,
-  ensure,
-) => {
-  const session = new AdapterSession(
-    config,
-    peer,
-    pi,
-    context,
-    () => undefined,
-    ensure,
-    async () => undefined,
-  );
-  void session.start();
-
-  return {
-    session,
-    dispose: async () => {
-      session.close();
-    },
-  };
-};
-
-async function failedAdmissionKeepsInbox(tc: TestCase, hit: (label: AdmissionFailure) => void) {
-  const failure = tc.draw(sampledFrom(admissionFailures));
-  const machineId = tc.draw(fromRegex("[a-z][a-z0-9-]{0,31}"));
-  const serial = tc.draw(integers({ minValue: 1, maxValue: 10_000 }));
-  const fixture = await nativeFixture();
-  const agent = join(fixture.root, "agent");
-  vi.stubEnv("HOME", fixture.root);
-  vi.stubEnv("PI_CODING_AGENT_DIR", agent);
-  const host = extensionHost({
-    backend: { acquire: async () => fixture.executable },
-    description: "Rejected admission fixture",
-    runtime: quickAdmissionRuntime,
-  });
-  const gateway = admissionFixture(machineId, failure);
-  try {
-    const paths = setupPaths(agent);
-    const current = localPlan({ ...defaultChoices(machineId), machineId }, paths.socket);
-    const setup = await applyLocal(
-      agent,
-      current,
-      { acquire: async () => fixture.executable },
-      () => undefined,
-    );
-    await new Promise<void>((resolve) => {
-      gateway.server.listen(paths.socket, resolve);
-    });
-    await host.event("session_start");
-    const previous = await seedUnread(host, gateway, serial);
-    await saveOwnedPlan(
-      agent,
-      setup,
-      localPlan({ ...current.choices, label: `New ${String(serial)}` }, paths.socket),
-      true,
-    );
-    const outcome = await host.command("setup", ["Activate saved configuration", "APPLY"]);
-    expect(outcome.join(" ")).not.toContain("Saved configuration activated");
-    expect(gateway.rejected).not.toHaveLength(0);
-    expect(gateway.rejected).not.toContain(previous.runtimeNonce);
-    const status = await host.command("status");
-    expect(identity(status)).toStrictEqual(previous);
-    expect(status.join("\n")).toContain("Inbox: 1 messages");
-    hit(failure);
-  } finally {
-    await host.event("session_shutdown");
-    for (const socket of gateway.sockets) {
-      socket.destroy();
-    }
-    await new Promise<void>((resolve) => {
-      gateway.server.close(() => {
-        resolve();
-      });
-    });
-    vi.unstubAllEnvs();
-    await rm(fixture.root, { recursive: true, force: true });
-  }
-}
-
-describe("guarded admission failure", () => {
-  test(
-    "Activate preserves the old identity and inbox on a closed or full registration",
-    { timeout: propertyTimeout(60_000, 50) },
-    async () => {
-      await reachRun(propertySettings(50), admissionFailures, failedAdmissionKeepsInbox);
     },
   );
 });

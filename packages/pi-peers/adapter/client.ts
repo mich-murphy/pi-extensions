@@ -47,6 +47,20 @@ export type ClientOptions = {
   delay?: Delay | undefined;
 };
 
+class ConfigurationMismatchError extends ConnectionFailureError {
+  constructor() {
+    super("unavailable", false);
+  }
+}
+
+function retryableReconnect(error: unknown, guarded: boolean): boolean {
+  return (
+    error instanceof ConnectionFailureError &&
+    error.code === "unavailable" &&
+    !(guarded && error instanceof ConfigurationMismatchError)
+  );
+}
+
 export class GatewayClient {
   private connection: Connection | undefined;
   private connecting: Promise<Connection> | undefined;
@@ -201,7 +215,11 @@ export class GatewayClient {
 
     this.peers.set(key, descriptor);
   }
-  private async connect(deadline: number, callerSignal?: AbortSignal): Promise<Connection> {
+  private async connect(
+    deadline: number,
+    callerSignal?: AbortSignal,
+    reviewedHash?: string,
+  ): Promise<Connection> {
     const signal =
       callerSignal === undefined
         ? this.lifetime.signal
@@ -220,7 +238,7 @@ export class GatewayClient {
     }
 
     if (this.connecting === undefined) {
-      const pending = this.initialize();
+      const pending = this.initialize(reviewedHash);
       this.connecting = pending;
       void pending
         .finally(() => {
@@ -243,11 +261,12 @@ export class GatewayClient {
     deadline: number,
     signal: AbortSignal,
     current: () => boolean,
+    reviewedHash?: string,
   ): Promise<string | undefined> {
     const ensure = this.options.ensureGateway;
 
     if (ensure === undefined) {
-      return undefined;
+      return reviewedHash;
     }
 
     try {
@@ -257,7 +276,7 @@ export class GatewayClient {
         throw new ConnectionFailureError("protocol_error", false);
       }
 
-      return snapshot.gatewaySha256;
+      return reviewedHash ?? snapshot.gatewaySha256;
     } catch (error) {
       if (current()) {
         this.diagnostic = "activation_unconfirmed";
@@ -343,7 +362,7 @@ export class GatewayClient {
   private registered(connection: Connection, reply: Reply, expected?: string): Connection {
     if (reply.outcome.tag === "error" && reply.outcome.code === "config_mismatch") {
       this.generationPending = true;
-      throw new ConnectionFailureError("unavailable", false);
+      throw new ConfigurationMismatchError();
     }
 
     if (reply.forOp !== "register" || reply.outcome.tag !== "ok") {
@@ -372,7 +391,7 @@ export class GatewayClient {
       this.options.statusChanged();
     }
   }
-  private async initialize(): Promise<Connection> {
+  private async initialize(reviewedHash?: string): Promise<Connection> {
     const deadline = performance.now() + 5000;
     const controller = new AbortController();
     this.initialization = controller;
@@ -381,7 +400,7 @@ export class GatewayClient {
     const current = () => !this.closed && generation === this.generation && !signal.aborted;
 
     const pending = (async () => {
-      const expected = await this.expectedConfiguration(deadline, signal, current);
+      const expected = await this.expectedConfiguration(deadline, signal, current, reviewedHash);
 
       if (!current()) {
         throw new ConnectionFailureError("cancelled", false);
@@ -513,12 +532,13 @@ export class GatewayClient {
 
     return connection.request(request, deadline, signal);
   }
-  async reconnect(signal?: AbortSignal, fresh = false): Promise<void> {
+  async reconnect(signal?: AbortSignal, fresh = false, reviewedHash?: string): Promise<void> {
     if (this.closed || signal?.aborted === true) {
       throw new ConnectionFailureError("cancelled", false);
     }
 
-    if (this.episode !== undefined && !fresh) {
+    const fence = fresh || reviewedHash !== undefined;
+    if (this.episode !== undefined && !fence) {
       return waitFor(
         this.episode.promise,
         performance.now() + 60_000,
@@ -526,7 +546,7 @@ export class GatewayClient {
       );
     }
 
-    if (fresh) {
+    if (fence) {
       this.episode?.controller.abort();
       this.fenceTransport();
     }
@@ -545,13 +565,12 @@ export class GatewayClient {
       for (let attempt = 0; attempt < 6; attempt += 1) {
         try {
           // eslint-disable-next-line eslint/no-await-in-loop -- One bounded reconnect episode; attempts must be sequential.
-          await this.connect(deadline, episodeSignal);
+          await this.connect(deadline, episodeSignal, reviewedHash);
 
           return;
         } catch (error) {
           if (
-            !(error instanceof ConnectionFailureError) ||
-            error.code !== "unavailable" ||
+            !retryableReconnect(error, reviewedHash !== undefined) ||
             attempt === 5 ||
             performance.now() >= deadline
           ) {

@@ -37,6 +37,7 @@ import type { ActionKind, RootState } from "./onboarding/menu/root.js";
 import { runMenu } from "./onboarding/menu/run.js";
 import type { MenuContext } from "./onboarding/menu/run.js";
 import { NotActiveError, refusalText } from "./onboarding/outcome.js";
+import { SETTINGS_CHANGED } from "./onboarding/refusal.js";
 import { NO_CHANGES, NOTHING_TO_RESET } from "./onboarding/route.js";
 import type {
   ActivatePlan,
@@ -46,6 +47,15 @@ import type {
   SetupRoute,
 } from "./onboarding/route.js";
 import { prepareSetup, resetOutcome } from "./onboarding/setup.js";
+
+async function requireReviewedRecord(setup: ManagedSetup): Promise<void> {
+  const agentDir = getAgentDir();
+  const config = await loadConfiguration(agentDir);
+  const record = config === undefined ? undefined : await readManaged(agentDir, config);
+  if (!isDeepStrictEqual(record, setup)) {
+    throw SETTINGS_CHANGED();
+  }
+}
 
 type MenuHolder = { model?: MenuModel };
 
@@ -214,6 +224,7 @@ export default function registerCommunication(
     config: Configuration,
     setup: ManagedSetup | undefined,
     started: number,
+    start = true,
   ): Promise<Runtime> => {
     current = ctx;
     const label = await connectLabel(config, ctx.sessionManager);
@@ -229,6 +240,7 @@ export default function registerCommunication(
       pi,
       () => current,
       setup === undefined ? undefined : reloadManagedLauncher(getAgentDir(), config, setup),
+      start,
     );
 
     await ensureCurrent(started, runtime);
@@ -318,13 +330,10 @@ export default function registerCommunication(
 
     const previous = owned;
     checkIdleReplacement(ctx, previous);
-    const runtime = await createRuntime(ctx, config, setup, started);
+    const runtime = await createRuntime(ctx, config, setup, started, false);
 
     try {
-      await registered(runtime, started);
-      if (runtime.session.client.registeredConfigSha256() !== setup.gatewaySha256) {
-        throw new NotActiveError(STALE);
-      }
+      await registered(runtime, started, setup);
       checkIdleReplacement(ctx, previous);
 
       if (generation !== started || owned !== previous) {
@@ -355,17 +364,23 @@ export default function registerCommunication(
     };
   };
 
-  const registered = async (runtime: Runtime, started: number): Promise<void> => {
+  const registered = async (
+    runtime: Runtime,
+    started: number,
+    setup: ManagedSetup,
+  ): Promise<void> => {
+    const reviewedHash = setup.gatewaySha256;
     try {
-      await runtime.session.reconnect();
-    } catch {
+      await runtime.session.reconnect(true, reviewedHash);
+    } catch (error) {
       await ensureCurrent(started);
-      throw new Error(NOT_ACCEPTED);
+      await requireReviewedRecord(setup);
+
+      throw new Error(NOT_ACCEPTED, { cause: error });
     }
 
     await ensureCurrent(started);
-
-    if (!runtime.session.status().connected) {
+    if (runtime.session.client.registeredConfigSha256() !== reviewedHash) {
       throw new Error(NOT_ACCEPTED);
     }
   };
@@ -468,22 +483,19 @@ export default function registerCommunication(
   const reconnectGuarded =
     (ctx: PeersContext): Reconnect =>
     async (fresh, reviewed) => {
-      if (reviewed !== undefined && !isDeepStrictEqual(owned?.reviewedConfig, reviewed.config)) {
-        await replaceRuntime(ctx, reviewed.config, reviewed.setup, generation);
-
+      if (reviewed === undefined) {
+        const result = await reconnectCurrent(ctx, fresh);
+        if (!result.connected) {
+          throw new Error(NOT_ACCEPTED);
+        }
         return;
       }
 
-      const result = await reconnectCurrent(ctx, fresh);
-
-      if (!result.connected) {
-        throw new Error(NOT_ACCEPTED);
-      }
-      if (
-        reviewed !== undefined &&
-        owned?.session.client.registeredConfigSha256() !== reviewed.setup.gatewaySha256
-      ) {
-        throw new NotActiveError(STALE);
+      const runtime = owned;
+      if (runtime === undefined || !isDeepStrictEqual(runtime.reviewedConfig, reviewed.config)) {
+        await replaceRuntime(ctx, reviewed.config, reviewed.setup, generation);
+      } else {
+        await registered(runtime, generation, reviewed.setup);
       }
     };
 

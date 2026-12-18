@@ -65,6 +65,8 @@ jobs:
             echo "HEGEL_SEED=${seed} HEGEL_TEST_CASES=${cases} npm run test:properties:rust"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build gateway for TypeScript properties
+        run: nix develop -c cargo build --locked --manifest-path packages/pi-peers/gateway/Cargo.toml
       - name: Run property tests
         timeout-minutes: 35
         run: nix develop -c npm run test:properties -- --fileParallelism=false

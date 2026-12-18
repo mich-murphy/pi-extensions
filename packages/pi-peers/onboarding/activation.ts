@@ -1,6 +1,6 @@
 import type { Configuration } from "../adapter/config.js";
 import { withReviewedSetup } from "./backend.js";
-import { digest, withRegularFile } from "./files.js";
+import { digest, regularBytes } from "./files.js";
 import { socketAbsent } from "./managed.js";
 import { actionForm, withTechnical } from "./menu/forms.js";
 import type { Progress } from "./menu/forms.js";
@@ -13,7 +13,7 @@ import {
   pendingOutcome,
   WAIT_FOR_GATEWAY,
 } from "./outcome.js";
-import { SETTINGS_CHANGED } from "./refusal.js";
+import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
 import type { ActivationOptions, ReviewedRestart } from "./route.js";
 
 const STEPS = [
@@ -29,10 +29,8 @@ function gatewayPending(saved: string, running?: string, attempted = false): Not
   return new NotActiveError(`${activationIds(saved, running)}. ${restart} ${WAIT_FOR_GATEWAY}`);
 }
 
-const LOST_ACK =
-  "Connected to the saved settings; restart acknowledgement was lost. No second request was sent.";
-const UNCONFIRMED =
-  "The gateway did not confirm the restart. No second request was sent. Check Status or choose Reconnect before trying again.";
+const RESTART_UNCONFIRMED =
+  "Connected to the saved settings; the restart was not confirmed. No second request was sent.";
 export const LIVE_VERSION_UNKNOWN = "The running gateway version could not be verified.";
 
 type RestartResult = "not-running" | "already-live" | "acknowledged" | "uncertain" | "unknown";
@@ -41,20 +39,14 @@ async function dispatch(
   { setup, control }: ReviewedRestart,
   lock: AbortSignal,
 ): Promise<RestartResult> {
-  const result = await withRegularFile(setup.gatewayPath, async (bytes, fd) => {
-    if (digest(bytes) !== setup.gatewaySha256) {
-      throw SETTINGS_CHANGED();
-    }
-
-    lock.throwIfAborted();
-
-    return control.restart(setup, { fd, signal: lock });
-  });
-  if (result === undefined) {
+  const gateway = await regularBytes(setup.gatewayPath);
+  if (gateway === undefined || digest(gateway) !== setup.gatewaySha256) {
     throw SETTINGS_CHANGED();
   }
 
-  return result;
+  lock.throwIfAborted();
+
+  return control.restart(setup, lock);
 }
 
 async function restartIfKnown(
@@ -80,37 +72,27 @@ async function restartIfKnown(
     throw gatewayPending(machineId, live.machineId);
   }
 
-  return activation === true && live.gatewaySha256 === setup.gatewaySha256
+  return reviewed.forceRestart !== true && live.gatewaySha256 === setup.gatewaySha256
     ? "already-live"
     : dispatch(reviewed, lock);
 }
 
-function checkRebound({ control, setup }: ReviewedRestart, machineId: string): void {
-  const live = control.running?.(setup.socketPath);
-  if (live !== undefined && live.machineId !== machineId) {
-    throw gatewayPending(machineId, live.machineId, true);
-  }
-}
-
 async function connectAfterRestart(
-  reviewed: ReviewedRestart,
   config: Configuration,
   restarted: RestartResult,
   connect: (config: Configuration) => Promise<void>,
 ): Promise<void> {
-  if (restarted === "uncertain") {
-    checkRebound(reviewed, config.machineId);
-  }
-
   try {
     await connect(config);
   } catch (error) {
+    if (error instanceof RefusalError) {
+      throw error;
+    }
     if (restarted === "unknown") {
       throw gatewayPending(config.machineId);
     }
     if (restarted === "uncertain") {
-      checkRebound(reviewed, config.machineId);
-      throw new NotActiveError(UNCONFIRMED);
+      throw gatewayPending(config.machineId, undefined, true);
     }
 
     throw error;
@@ -127,9 +109,9 @@ export async function restartAndConnect(
     restarted: await restartIfKnown(reviewed, saved.machineId, lock),
   }));
 
-  await connectAfterRestart(reviewed, config, restarted, connect);
+  await connectAfterRestart(config, restarted, connect);
   if (restarted === "uncertain") {
-    return { detail: LOST_ACK, notice: LOST_ACK };
+    return { detail: RESTART_UNCONFIRMED, notice: RESTART_UNCONFIRMED };
   }
 
   return {

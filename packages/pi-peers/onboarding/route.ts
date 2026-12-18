@@ -24,7 +24,7 @@ export type RunningGateway = (socketPath: string) => LiveGateway | undefined;
 
 export type Restart = (
   setup: ManagedSetup,
-  locked: { readonly fd: number; readonly signal: AbortSignal },
+  signal: AbortSignal,
 ) => Promise<"acknowledged" | "uncertain">;
 
 export type GatewayControl = {
@@ -37,6 +37,7 @@ export type ReviewedRestart = {
   readonly agentDir: string;
   readonly control: GatewayControl;
   readonly activation?: boolean;
+  readonly forceRestart?: boolean;
 };
 
 export type ActivationOptions = {

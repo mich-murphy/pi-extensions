@@ -125,8 +125,8 @@ export class AdapterSession {
       this.updateStatus();
     }
   }
-  async reconnect(fresh = false): Promise<void> {
-    return this.client.reconnect(this.abort.signal, fresh);
+  async reconnect(fresh = false, reviewedHash?: string): Promise<void> {
+    return this.client.reconnect(this.abort.signal, fresh, reviewedHash);
   }
   linkStates(): ReadonlyArray<LinkState> {
     return this.client.links();

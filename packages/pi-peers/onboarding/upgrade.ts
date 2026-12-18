@@ -101,7 +101,7 @@ async function keepWork(reconnect: Reconnect | undefined, step: Step): Promise<O
 
   return {
     ok: true,
-    headline: "✓ Reconnected with the saved settings",
+    headline: "✓ Reconnected with this Pi’s current settings",
     facts: [],
     next: "Nothing was changed. Open another Pi session to collaborate.",
   };
@@ -174,7 +174,9 @@ async function changeWork(manage: Manage, change: Change, step: Step): Promise<O
       technical: [restart.detail, "This Pi runtime explicitly replaced while idle."],
     };
 
-    return restart.notice === undefined ? done : { ...done, next: restart.notice };
+    return restart.notice === undefined
+      ? done
+      : { ...done, next: `${restart.notice} ${done.next}` };
   } catch (error) {
     return afterSave(error instanceof Error ? error : undefined, ["Settings saved."]);
   }
@@ -446,7 +448,7 @@ function actionRows(manage: Manage, progress: Progress): Array<Row> {
       id: "keep",
       label: "Keep and reconnect",
       value: "",
-      description: "Keep the saved settings and reconnect this Pi. Nothing is written.",
+      description: "Reconnect using this Pi’s current settings. Nothing is written.",
       activation: {
         kind: "consent",
         action: "Reconnect",

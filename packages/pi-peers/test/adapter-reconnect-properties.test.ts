@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
 import { join } from "node:path";
@@ -18,13 +18,14 @@ import { waitFor } from "../adapter/wait.js";
 import { activationScreen } from "../onboarding/activation.js";
 import { setupPaths } from "../onboarding/backend.js";
 import { digest } from "../onboarding/files.js";
+import { requestManagedRestart } from "../onboarding/managed.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 import type { Outcome } from "../onboarding/menu/progress.js";
 import type { GatewayControl } from "../onboarding/route.js";
 import type { Frame } from "../protocol/schema.js";
 import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.js";
 import { wireDelivery } from "./inbox-session-fixture.js";
-import { nativeUntil } from "./onboarding-fixtures.js";
+import { nativePropertySettings } from "./native-property-settings.js";
 
 const peer = wireDelivery(0).to;
 
@@ -113,7 +114,11 @@ async function loopback() {
   return { root, path, listen, stop, close, frames, admission, application: application.promise };
 }
 
-function managedClient(socketPath: string, ensureGateway: EnsureGateway) {
+function managedClient(
+  socketPath: string,
+  ensureGateway: EnsureGateway,
+  statusChanged: () => void = () => undefined,
+): GatewayClient {
   return new GatewayClient({
     config: {
       socketPath,
@@ -127,7 +132,7 @@ function managedClient(socketPath: string, ensureGateway: EnsureGateway) {
     incoming: () => {
       throw new Error("Unexpected incoming request");
     },
-    statusChanged: () => undefined,
+    statusChanged,
   });
 }
 
@@ -345,7 +350,16 @@ async function checkActivation(tc: TestCase, hit: (label: Activation) => void) {
   const fixture = await savedSetup(server, padding);
   const hash = fixture.setup.gatewaySha256;
   const ledger: Array<string> = [];
-  const client = managedClient(server.path, async () => ({ gatewaySha256: hash }));
+  let disconnect: (() => void) | undefined;
+  const client = managedClient(
+    server.path,
+    async () => ({ gatewaySha256: hash }),
+    () => {
+      if (!client.status().connected) {
+        disconnect?.();
+      }
+    },
+  );
   const live = kind === "live" || kind === "live and refused" || kind === "unconfirmed";
   try {
     if (live) {
@@ -369,8 +383,12 @@ async function checkActivation(tc: TestCase, hit: (label: Activation) => void) {
     assertActivation(kind, outcome, ledger);
     if (kind === "unconfirmed") {
       const connected = await server.admission(1);
+      const dropped = Promise.withResolvers<undefined>();
+      disconnect = () => {
+        dropped.resolve(undefined);
+      };
       connected.socket.destroy();
-      await nativeUntil(async () => !client.status().connected);
+      await waitFor(dropped.promise, performance.now() + 2000, new AbortController().signal);
       await recoverWithoutReplay(server, client, 2, hash, false);
     }
     await expect(readFile(fixture.calls, "utf8")).resolves.toBe(
@@ -437,7 +455,7 @@ function assertActivation(
   expect(outcome?.ok).toBe(connected.includes(kind));
   if (kind === "unconfirmed") {
     expect([outcome?.next, ...(outcome?.technical ?? [])].join(" ")).toContain(
-      "Connected to the saved settings; restart acknowledgement was lost. No second request was sent.",
+      "Connected to the saved settings; the restart was not confirmed. No second request was sent.",
     );
   }
   expect(ledger).toStrictEqual([
@@ -464,7 +482,7 @@ describe("managed adapter recovery", () => {
     "reviewed activation never replays messages or unconfirmed control",
     { timeout: propertyTimeout(60_000) },
     async () => {
-      const reached = await reachRun(propertySettings(), activationCases, checkActivation);
+      const reached = await reachRun(nativePropertySettings(50), activationCases, checkActivation);
       expect(reached.size).toBe(activationCases.length);
     },
   );
@@ -510,7 +528,7 @@ async function refusalAfterRebind(tc: TestCase, hit: (label: BoundaryId) => void
     );
     expect(requests).toStrictEqual([peer.machineId]);
     expect(outcome?.next).toContain(
-      `Running machine ID: ${other}; saved machine ID: ${peer.machineId}`,
+      `Running machine ID: unknown; saved machine ID: ${peer.machineId}`,
     );
     expect(outcome?.next).toContain("Close all Pi sessions using this socket");
     expect(outcome?.next).not.toContain("No restart was sent");
@@ -578,10 +596,10 @@ async function noUnsafeDispatch(tc: TestCase, hit: (label: string) => void) {
 
 describe("reviewed control outcomes", () => {
   test(
-    "an uncertain control after a rebind names both machines without replay",
+    "an uncertain control after a rebind makes no unverified identity claim or replay",
     { timeout: propertyTimeout(30_000, 50) },
     async () => {
-      await reachRun(propertySettings(50), boundaryIds, refusalAfterRebind);
+      await reachRun(nativePropertySettings(50), boundaryIds, refusalAfterRebind);
     },
   );
 
@@ -589,7 +607,7 @@ describe("reviewed control outcomes", () => {
     "a different or unknown witness sends zero restart frames",
     { timeout: propertyTimeout(45_000, 50) },
     async () => {
-      await reachRun(propertySettings(50), witnessCoverage, noUnsafeDispatch);
+      await reachRun(nativePropertySettings(50), witnessCoverage, noUnsafeDispatch);
     },
   );
 
@@ -621,6 +639,78 @@ describe("reviewed control outcomes", () => {
       expect(ledger).not.toContain("control");
       expect(outcome?.next).toContain(
         `Running machine ID: unknown; saved machine ID: ${peer.machineId}`,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("the real restart helper receives the committed gateway path", async () => {
+    const server = await loopback();
+    try {
+      await server.listen();
+      const fixture = await savedSetup(server, 1);
+      const script = await readFile(fixture.setup.executable, "utf8");
+      const recorded = script.replace(
+        'if [ "$1" != --setup-lock ]; then exit 1; fi',
+        `if [ "$1" = --request-restart ]; then
+  printf '%s\\n' "$2" >> ${JSON.stringify(fixture.calls)}
+  echo '{"version":1,"state":"restart-requested"}'
+  exit 0
+fi`,
+      );
+      const setup = { ...fixture.setup, executableSha256: digest(recorded) };
+      await chmod(setup.executable, 0o700);
+      await writeFile(setup.executable, recorded);
+      await chmod(setup.executable, 0o500);
+      await writeFile(setupPaths(fixture.agentDir).metadata, JSON.stringify(setup));
+      await reviewActivation({ ...fixture, setup }, "unconfirmed", [], async () => undefined, {
+        running: () => ({ machineId: peer.machineId, gatewaySha256: undefined }),
+        restart: requestManagedRestart,
+      });
+      const calls = await readFile(fixture.calls, "utf8");
+      expect(calls.trim().split("\n")).toStrictEqual([
+        "--setup-lock",
+        "--request-restart",
+        setup.gatewayPath,
+      ]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a refused control cannot name a cached running identity", async () => {
+    const server = await loopback();
+    try {
+      await server.listen();
+      const fixture = await savedSetup(server, 1);
+      const running = () => ({ machineId: peer.machineId, gatewaySha256: undefined });
+      const outcome = await reviewActivation(
+        fixture,
+        "unconfirmed",
+        [],
+        async () => {
+          throw new Error("replacement did not admit this Pi");
+        },
+        { running, restart: async () => "uncertain" },
+      );
+      expect(outcome?.next).toContain(
+        `Running machine ID: unknown; saved machine ID: ${peer.machineId}`,
+      );
+      expect(outcome?.next).toContain("No second request was sent.");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("verified reconnect does not claim why a restart lacked confirmation", async () => {
+    const server = await loopback();
+    try {
+      await server.listen();
+      const fixture = await savedSetup(server, 1);
+      const outcome = await reviewActivation(fixture, "unconfirmed", [], async () => undefined);
+      expect(outcome?.technical).toContain(
+        "Connected to the saved settings; the restart was not confirmed. No second request was sent.",
       );
     } finally {
       await server.close();
