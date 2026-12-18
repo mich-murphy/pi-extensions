@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { Result, Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import piFeedback from "../index.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { decodeVerdict } from "../triage-verdict.ts";
@@ -81,6 +81,22 @@ describe("/feedback triage in the extension", () => {
     await triage;
 
     expect(aborted).toBe(true);
+  });
+
+  test.each([
+    { runtime: "Node", bun: undefined, command: process.execPath },
+    { runtime: "Bun", bun: "1.3.0", command: "node" },
+  ])("starts the triage CLI with Node when pi runs on $runtime", async ({ bun, command }) => {
+    onTestFinished(() => {
+      Reflect.deleteProperty(process.versions, "bun");
+    });
+    Object.defineProperty(process.versions, "bun", { value: bun, configurable: true });
+    const pi = fakePi(PACKAGES_DIR);
+    piFeedback(pi.pi);
+    await pi.command("triage");
+
+    expect(pi.execs[0]?.command).toBe(command);
+    expect(pi.execs[0]?.args[0]).toBe("--experimental-strip-types");
   });
 });
 

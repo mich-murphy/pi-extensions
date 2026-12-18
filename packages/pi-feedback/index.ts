@@ -15,6 +15,10 @@ const PACKAGES_DIR = fileURLToPath(new URL("..", import.meta.url));
 const CLI = fileURLToPath(new URL("cli.ts", import.meta.url));
 const TRIAGE_TIMEOUT = 90 * 60_000;
 
+function nodeEvenWhenPiIsBunCompiled(): string {
+  return process.versions.bun === undefined ? process.execPath : "node";
+}
+
 function lastLines(text: string): string {
   return text.trim().split("\n").slice(-6).join("\n");
 }
@@ -44,7 +48,7 @@ export default function feedback(
     triage: async (model) => {
       const stop = new AbortController();
       const running = pi.exec(
-        process.execPath,
+        nodeEvenWhenPiIsBunCompiled(),
         [
           "--experimental-strip-types",
           CLI,
