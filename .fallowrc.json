@@ -43,12 +43,19 @@
     "unused-protected-class-members": "error",
     "coverage-gaps": "error",
     "complexity-file-lines": "error",
-    "boundary-violation": "off",
+    "boundary-violation": "error",
     "policy-violation": "off",
     "weakened-tests": "warn",
     "added-suppression": "warn",
     "test-only-branch": "warn",
     "diverged-clone-sibling": "warn"
+  },
+  "boundaries": {
+    "zones": [
+      { "name": "tests", "patterns": ["packages/*/test/**", "test-support/**"] },
+      { "name": "packages", "autoDiscover": ["packages"] }
+    ],
+    "rules": [{ "from": "packages", "allow": ["packages/shared"] }]
   },
   "includeEntryExports": true,
   "ignoreExports": [
