@@ -51,6 +51,9 @@ describe("triage from a Pi git install", () => {
       git(remote, "fetch", "-q", "--depth=1", checkout, "HEAD:refs/heads/main");
       git(root, "clone", "-q", remote, installed);
       await cp(join(checkout, PACKAGE), join(installed, PACKAGE), { recursive: true });
+      await cp(join(checkout, "packages/shared"), join(installed, "packages/shared"), {
+        recursive: true,
+      });
       execFileSync(
         "npm",
         ["install", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],

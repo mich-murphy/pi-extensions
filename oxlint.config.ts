@@ -81,6 +81,7 @@ export default defineConfig({
   },
   plugins: [...new Set([...(cloudflare.plugins ?? []), ...projectPlugins])],
   jsPlugins: [
+    "./config/oxlint/exec-path.ts",
     "./config/oxlint/no-comments.ts",
     "./config/oxlint/notify-length.ts",
     "./config/oxlint/socket-temp-dir.ts",
@@ -220,6 +221,7 @@ export default defineConfig({
     "unicorn/prefer-module": "error",
     "pi-extensions/no-comments": "error",
     "pi-notify/max-length": "error",
+    "pi-runtime/no-process-exec-path": "error",
     "pi-socket/no-raw-tmpdir": "error",
   },
   overrides: [
@@ -247,6 +249,12 @@ export default defineConfig({
         "test-support/bombadil-*.ts",
       ],
       rules: bombadilRestrictedImports,
+    },
+    {
+      files: ["packages/*/test/**", "test-support/**", "scripts/**"],
+      rules: {
+        "pi-runtime/no-process-exec-path": "off",
+      },
     },
     {
       files: ["packages/*/test/**"],

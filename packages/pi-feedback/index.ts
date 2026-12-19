@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { nodeEvenWhenPiIsBunCompiled } from "../shared/node-runtime.ts";
 import { compactLedger } from "./compact.ts";
 import { registerFeedback } from "./feedback.ts";
 import type { FeedbackRegistration } from "./feedback.ts";
@@ -14,10 +15,6 @@ import { TRIAGE_ENV } from "./triage-verdict.ts";
 
 const PACKAGES_DIR = fileURLToPath(new URL("..", import.meta.url));
 const CLI = fileURLToPath(new URL("cli.ts", import.meta.url));
-
-function nodeEvenWhenPiIsBunCompiled(): string {
-  return process.versions.bun === undefined ? process.execPath : "node";
-}
 
 function lastLines(text: string): string {
   return text.trim().split("\n").slice(-6).join("\n");
