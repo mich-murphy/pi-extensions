@@ -1,0 +1,22 @@
+{
+  "name": "pi-diagrams",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "lovely-mermaid": "0.3.3"
+  },
+  "devDependencies": {
+    "@hegeldev/hegel": "0.6.6"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  }
+}

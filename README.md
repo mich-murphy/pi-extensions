@@ -19,6 +19,7 @@ Then restart Pi or run `/reload`. To turn individual extensions on or off, run `
 | [pi-claude](packages/pi-claude) | Runs Claude models through your Claude Code subscription | Claude Code, signed in |
 | [pi-retry](packages/pi-retry) | Continues a session when a usage limit resets or a transient failure clears | |
 | [pi-coffee](packages/pi-coffee) | Keeps macOS awake while Pi is working | macOS |
+| [pi-diagrams](packages/pi-diagrams) | Fits Mermaid diagrams into narrow terminal panes | |
 | [pi-skills](packages/pi-skills) | Turns skills and instruction files on or off without deleting them | |
 | [pi-vim](packages/pi-vim) | Adds Vim keys to the prompt editor | |
 | [pi-scrollback](packages/pi-scrollback) | Keeps your prompt visible while scrolling back | Fullscreen mode |
