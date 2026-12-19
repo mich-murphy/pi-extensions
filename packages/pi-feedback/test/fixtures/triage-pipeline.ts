@@ -197,6 +197,10 @@ export default function triagePipeline(modelKind: "scripted" | "synthetic" = "sc
       fileURLToPath(new URL("../../../shared/errno.ts", import.meta.url)),
       join(shared, "errno.ts"),
     );
+    await cp(
+      fileURLToPath(new URL("../../../shared/node-runtime.ts", import.meta.url)),
+      join(shared, "node-runtime.ts"),
+    );
     await cp(fileURLToPath(new URL("../..", import.meta.url)), pkg, {
       recursive: true,
       filter: (path) => !path.endsWith("/test"),

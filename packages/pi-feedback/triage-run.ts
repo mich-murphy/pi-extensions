@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Result } from "effect";
 import type { Types } from "effect";
 import { errnoCode } from "../shared/errno.ts";
+import { nodeEvenWhenPiIsBunCompiled } from "../shared/node-runtime.ts";
 import { AGENT_DIR_VARIABLE } from "./agent-dir.ts";
 import { appendEvent, cleanLedgerText, readLedgerSnapshot } from "./ledger.ts";
 import type { EventDraft, LedgerEvent, Triage, TriageVerdict } from "./ledger.ts";
@@ -245,7 +246,7 @@ async function listModels(
   const listed = await phaseRun(
     budget,
     "model listing",
-    process.execPath,
+    nodeEvenWhenPiIsBunCompiled(),
     [
       piCli(workspace),
       "--session-dir",
@@ -496,7 +497,7 @@ async function runModel(
     }
   };
   const args = [piCli(workspace), ...piArgs(prepared, workspace, prompt)];
-  await phaseRun(budget, "model", process.execPath, args, {
+  await phaseRun(budget, "model", nodeEvenWhenPiIsBunCompiled(), args, {
     cwd: workspace.worktree,
     env: {
       ...options.env,

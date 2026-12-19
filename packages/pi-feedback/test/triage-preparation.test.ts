@@ -6,7 +6,7 @@ import { hostname } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { Hegel } from "@hegeldev/hegel";
 import { integers } from "@hegeldev/hegel/generators";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings.ts";
 import { readLedger } from "../ledger.ts";
 import { signal } from "./events.ts";
@@ -294,6 +294,34 @@ describe("triage preparation", () => {
       JSON.stringify({ agentDir, sessionDir, listing: true }),
       JSON.stringify({ agentDir, sessionDir, listing: false }),
     ]);
+  });
+
+  test("spawns Pi with node from PATH when running under Bun", async () => {
+    onTestFinished(() => {
+      Reflect.deleteProperty(process.versions, "bun");
+    });
+    Object.defineProperty(process.versions, "bun", { value: "1.3.0", configurable: true });
+    const nodeLog = join(state.root, "node-calls.log");
+    await writeFile(
+      join(state.root, "bin", "node"),
+      [
+        "#!/bin/sh",
+        'case " $* " in',
+        `  *" --list-models "*) printf 'list-models\\n' >> ${JSON.stringify(nodeLog)} ;;`,
+        `  *" --mode json "*) printf 'run-model\\n' >> ${JSON.stringify(nodeLog)} ;;`,
+        `  *) printf 'other\\n' >> ${JSON.stringify(nodeLog)} ;;`,
+        "esac",
+        `exec ${JSON.stringify(process.execPath)} "$@"`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    state.model = undefined;
+
+    const row = await triage([]);
+    expect(row).toMatchObject({ outcome: "recorded", verdict: notOursCall.arguments });
+    const log = await readFile(nodeLog, "utf8");
+    expect(log.trim().split("\n")).toStrictEqual(["list-models", "run-model"]);
   });
 
   test("a child-accepted verdict unknown to the parent is reported without a crash", async () => {
