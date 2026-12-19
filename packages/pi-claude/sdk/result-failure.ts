@@ -58,6 +58,7 @@ const TERMINAL_REASON_CATEGORIES: Readonly<Record<TerminalReason, FailureCategor
   hook_stopped: null,
   tool_deferred: null,
   background_requested: null,
+  conversation_ended: null,
   completed: null,
   turn_setup_failed: null,
 };
