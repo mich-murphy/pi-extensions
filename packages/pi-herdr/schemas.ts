@@ -1,23 +1,21 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import {
+  AgentStatusSchema,
+  ReadFormatSchema,
+  ReadSourceSchema,
+  SplitDirectionSchema,
+} from "./protocol.ts";
 
 const NullableString = Type.Union([Type.String(), Type.Null()]);
 const NullableNumber = Type.Union([Type.Number(), Type.Null()]);
 const StringMap = Type.Record(Type.String(), Type.String());
 const UINT32_MAX = 4_294_967_295;
 
-const AGENT_STATUS_ENUM = StringEnum(["idle", "working", "blocked", "done", "unknown"] as const);
-
-const READ_SOURCE_ENUM = StringEnum([
-  "visible",
-  "recent",
-  "recent_unwrapped",
-  "detection",
-] as const);
-
-const READ_FORMAT_ENUM = StringEnum(["text", "ansi"] as const);
-
-const SPLIT_DIRECTION_ENUM = StringEnum(["right", "down"] as const);
+const AGENT_STATUS_ENUM = StringEnum(AgentStatusSchema.literals);
+const READ_SOURCE_ENUM = StringEnum(ReadSourceSchema.literals);
+const READ_FORMAT_ENUM = StringEnum(ReadFormatSchema.literals);
+const SPLIT_DIRECTION_ENUM = StringEnum(SplitDirectionSchema.literals);
 
 export const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,

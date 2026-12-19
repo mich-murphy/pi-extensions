@@ -9,7 +9,7 @@ import { Cause, Effect, Predicate } from "effect";
 import type { Static, TSchema } from "typebox";
 import { createHerdrClient } from "./client.ts";
 import type { CallerContext, HerdrClient, HerdrEnvironment, HerdrTransport } from "./client.ts";
-import type { HerdrError, PaneReadResult, SessionSnapshot } from "./protocol.ts";
+import type { AgentStatus, HerdrError, PaneReadResult, SessionSnapshot } from "./protocol.ts";
 import {
   AGENT_FOCUS_OUTPUT,
   AGENT_LIST_OUTPUT,
@@ -96,6 +96,8 @@ export type HerdrToolDefinition<
     ctx: ToolExecutionContext,
   ) => Promise<HerdrToolResult<Structured>>;
 };
+
+type DeepReadonly<T> = T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
 
 export type SessionHandler = () => void;
 
@@ -233,8 +235,11 @@ function registerTools(
   const signalFor = (callSignal: AbortSignal | undefined): AbortSignal =>
     combineSignal(callSignal, getShutdownSignal());
 
-  const register = <Parameters extends TSchema, Structured extends JsonValue = JsonValue>(
-    definition: Omit<HerdrToolDefinition<Parameters, Structured>, "exposure" | "namespace">,
+  const register = <Parameters extends TSchema, Output extends TSchema>(
+    definition: Omit<
+      HerdrToolDefinition<Parameters, DeepReadonly<Static<Output>>>,
+      "exposure" | "namespace" | "outputSchema"
+    > & { readonly outputSchema: Output },
   ): void => {
     pi.registerTool({
       ...definition,
@@ -668,7 +673,7 @@ function registerTools(
         (params.wait === true || params.until !== undefined || params.timeout_ms !== undefined);
       let wait: {
         readonly timeout_ms: number | null;
-        readonly until?: ReadonlyArray<"idle" | "working" | "blocked" | "done" | "unknown">;
+        readonly until?: ReadonlyArray<AgentStatus>;
       } | null = null;
 
       if (shouldWait) {
