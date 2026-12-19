@@ -35,10 +35,13 @@ jobs:
           fetch-depth: 0
       - name: List them by package
         id: find
+        shell: bash
         run: |
           since="${SINCE_INPUT:-7 days ago}"
           git log --since="$since" --diff-filter=AM --name-only --format= HEAD -- 'packages/*/test/*.test.ts' 'packages/*/test/**/*.test.ts' \
-            | sort -u | while read -r file; do [ -f "$file" ] && echo "$file"; done > "$RUNNER_TEMP/changed-tests.txt"
+            | sort -u | while read -r file; do
+                if [ -f "$file" ]; then echo "$file"; fi
+              done > "$RUNNER_TEMP/changed-tests.txt"
           echo "Test files changed since ${since}:"
           cat "$RUNNER_TEMP/changed-tests.txt"
           packages=$(jq -Rnc '[inputs | select(length > 0)] | group_by(split("/")[1])
