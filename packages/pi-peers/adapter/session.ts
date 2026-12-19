@@ -20,7 +20,6 @@ import type { Configuration } from "./config.js";
 import { Handles } from "./handles.js";
 import { footerStatus } from "./presentation.js";
 import type { FooterTheme } from "./presentation.js";
-import { SentReceipts } from "./receipts.js";
 import { SEND_BUDGET_MS } from "./send.js";
 import type { SendRefusal } from "./send.js";
 import { freshId } from "./transport.js";
@@ -50,7 +49,6 @@ export class AdapterSession {
   readonly state: SessionState;
   readonly handles = new Handles();
   readonly aliases = new MessageAliases();
-  readonly receipts = new SentReceipts();
   private readonly inbox: Array<Waiting> = [];
   private waiter: ((result: Waited) => void) | undefined;
   private readonly abort = new AbortController();
@@ -416,23 +414,16 @@ export class AdapterSession {
     signal?: AbortSignal,
     deadline = performance.now() + SEND_BUDGET_MS,
   ) {
-    const messageId = message.id;
-    const policy = this.sendPolicy(to, scopeId, messageId);
+    const policy = this.sendPolicy(to, scopeId, message.id);
 
     if (policy !== undefined) {
       return policy;
     }
 
-    const outcome = await this.client.send(to, scopeId, message, signal, {
+    return this.client.send(to, scopeId, message, signal, {
       deadline,
       prepare: () => this.prepareSend(to, scopeId, message),
     });
-
-    if (outcome.tag === "admitted") {
-      this.receipts.record(messageId, outcome.durable);
-    }
-
-    return outcome;
   }
   close(): void {
     this.disposed = true;

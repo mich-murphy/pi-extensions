@@ -438,7 +438,8 @@ export function buildAgentRequest(context: TranscriptContext): AgentRequest {
     (tool) => tool.name !== VALIDATION_ERROR_TOOL,
   );
 
-  const entries = transcriptEntries(context.messages, new Set(tools.map((tool) => tool.name)));
+  const toolNames = new Set(tools.map((tool) => tool.name));
+  const entries = transcriptEntries(context.messages, toolNames);
 
   const preamble = [
     "Pi working instructions:",
@@ -460,6 +461,6 @@ export function buildAgentRequest(context: TranscriptContext): AgentRequest {
     ),
     toolDescription: JSON.stringify(tools),
     tools,
-    toolNames: new Set(tools.map((tool) => tool.name)),
+    toolNames,
   };
 }
