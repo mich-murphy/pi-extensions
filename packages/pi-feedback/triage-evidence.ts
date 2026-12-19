@@ -3,8 +3,9 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Option, Schema } from "effect";
 import { groupId } from "./fingerprint.ts";
-import { cleanLedgerText } from "./ledger.ts";
+import { cleanLedgerText, keepEnds } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
+import { deriveGroups } from "./queue.ts";
 import type { Group } from "./queue.ts";
 import { redact } from "./redact.ts";
 import { run, TRIAGE_TIMEOUT } from "./triage-exec.ts";
@@ -14,6 +15,10 @@ const byName = (a: string, b: string): number => Number(a > b) - Number(a < b);
 
 const EXAMPLES = 5;
 const RECENT_COMMITS = 10;
+const RELATED_GROUPS = 5;
+const RELATED_FINGERPRINT_LIMIT = 120;
+const MIN_OVERLAP_TERMS = 2;
+const MIN_OVERLAP_SCORE = 0.4;
 
 export type EvidenceBundle = {
   readonly group: Pick<
@@ -39,6 +44,7 @@ export type EvidenceBundle = {
   readonly ownerPackage?: { readonly dir: string; readonly recentCommits: ReadonlyArray<string> };
   readonly upstreamPackage?: { readonly name: string; readonly installDir: string | null };
   readonly priorResolutions: ReadonlyArray<LedgerEvent>;
+  readonly relatedGroups: ReadonlyArray<{ readonly id: string; readonly fingerprint: string }>;
   readonly ledgerDigest: string;
 };
 
@@ -204,6 +210,65 @@ async function ownerPackage(
   return { dir, recentCommits: log.stdout.split("\n").filter((line) => line !== "") };
 }
 
+function fingerprintBody(text: string): string {
+  return redact(text)
+    .replace(/^\S+:\s+/u, "")
+    .replaceAll(/<\/?\w+>/gu, " ")
+    .normalize("NFKC")
+    .toLowerCase();
+}
+
+function terms(text: string): Set<string> {
+  return new Set(
+    (text.match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(
+      (term) => term !== "error" && term !== "failed",
+    ),
+  );
+}
+
+function overlap(left: string, right: string): number {
+  const header = /^.*?:\s+/u.exec(left)?.[0];
+  const start = header !== undefined && right.startsWith(header) ? header.length : 0;
+  const a = terms(left.slice(start));
+  const b = terms(right.slice(start));
+  const shared = [...a].filter((term) => b.has(term)).length;
+
+  return shared < MIN_OVERLAP_TERMS ? 0 : (2 * shared) / (a.size + b.size);
+}
+
+function relatedGroupsOf(
+  events: ReadonlyArray<LedgerEvent>,
+  group: Group,
+): EvidenceBundle["relatedGroups"] {
+  const target = fingerprintBody(group.fingerprint);
+
+  return deriveGroups(events)
+    .flatMap((candidate) => {
+      if (
+        candidate.id === group.id ||
+        candidate.owner !== group.owner ||
+        candidate.status === "resolved" ||
+        candidate.records === 0
+      ) {
+        return [];
+      }
+
+      const score = overlap(target, fingerprintBody(candidate.fingerprint));
+
+      return score >= MIN_OVERLAP_SCORE ? [{ candidate, score }] : [];
+    })
+    .toSorted((a, b) => b.score - a.score)
+    .slice(0, RELATED_GROUPS)
+    .map(({ candidate }) => ({
+      id: candidate.id,
+      fingerprint: keepEnds(
+        redact(candidate.fingerprint).toWellFormed(),
+        RELATED_FINGERPRINT_LIMIT,
+        0,
+      ),
+    }));
+}
+
 export async function gatherEvidence(options: {
   readonly events: ReadonlyArray<LedgerEvent>;
   readonly ledgerDigest: string;
@@ -240,6 +305,7 @@ export async function gatherEvidence(options: {
     priorResolutions: events.filter(
       (event) => (event.type === "resolve" || event.type === "triage") && event.group === group.id,
     ),
+    relatedGroups: relatedGroupsOf(events, group),
     ledgerDigest: options.ledgerDigest,
   };
 

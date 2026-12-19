@@ -13,7 +13,7 @@ Code gathered the evidence below from the ledger and from Pi session files, and 
 3. Decide on one verdict:
    - `fix`: the cause is in this repository and you fixed it in this worktree.
    - `not-ours`: the cause belongs to Pi itself (`pi-core`), the user's own project (`user-project`) or an outside service (`outside-service`). Give the evidence.
-   - `duplicate`: another group in this ledger has the same cause. Give its 12-hex-digit ID.
+   - `duplicate`: another group in this ledger has the same cause. Give its 12-hex-digit ID. `relatedGroups` lists live same-owner groups with overlapping fingerprints as hints, not proof; verify the shared cause in code before choosing `duplicate`.
    - `cannot-reproduce`: you tried and could not reproduce the failure or find its cause from the evidence. Say what you `tried`, and what evidence is `missing` that would let a later run reproduce it. Nobody can answer questions during this run, so never ask one.
    - `upstream`: the owner is an extension package installed from outside this repository, so it can't be fixed here. Give its npm name as `package`, and an issue `title` and Markdown `body` ready to file on that package: what happened, the evidence, steps to reproduce and the cause you found.
 4. For a fix, prefer, in order: an upstream fix or preset setting, code/types/lint rules, tests, a skill, prompt text. Pick the earliest that removes the cause. Add a test that fails without the fix. Make the smallest change, and update the package README when users would see the difference.

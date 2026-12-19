@@ -90,6 +90,12 @@ function drawBundle(tc: TestCase): EvidenceBundle {
       },
     ],
     priorResolutions: [],
+    relatedGroups: [
+      {
+        id: tc.draw(fromRegex("[0-9a-f]{12}"), "related group id"),
+        fingerprint: drawHostile(tc, "related fingerprint"),
+      },
+    ],
     ledgerDigest: "a".repeat(64),
   };
 }
