@@ -23,6 +23,12 @@ const PENDING_NOTE = " The search tools appear after the first compaction.";
 const SEARCH_PARAMETERS = Type.Object({
   query: Type.String({ description: 'Keywords, "exact strings", or /regex/flags' }),
   limit: Type.Optional(Type.Number({ description: "Maximum hits (default 6)" })),
+  priorUserOnly: Type.Optional(
+    Type.Boolean({
+      description:
+        "For earlier user decisions, search only user messages summarized away by compaction. Prefer more matching keywords, then newer messages.",
+    }),
+  ),
 });
 
 const READ_PARAMETERS = Type.Object({

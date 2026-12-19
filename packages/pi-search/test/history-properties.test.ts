@@ -240,6 +240,14 @@ class Driver {
       return;
     }
 
+    const prior = searchHistoryOutput(branch, { query, limit, priorUserOnly: true }).data;
+    const users = branch
+      .slice(0, keptPosition(branch))
+      .filter((entry) => entry.type === "message" && entry.message.role === "user");
+    assert.equal(prior.total, naiveCount(users, query));
+    assert.ok(prior.hits.every((hit) => users.some((entry) => entry.id === hit.id)));
+    assert.equal(prior.hits.length > 0, prior.total > 0);
+
     const count = matchCount(output);
     const shown = headers(output);
     assert.equal(count, naiveCount(branch, query));

@@ -70,6 +70,41 @@ describe("searchHistory", () => {
     expect(searchHistoryOutput(compactedSession().getBranch(), { query }).text).toBe(expected);
   });
 
+  test("earlier instructions rank by distinct keywords then branch order before applying the limit", () => {
+    const session = newSession();
+    user(session, "Keep build logs for seven days.");
+    const correction = user(session, "Actually, delete the logs from each build after two days.");
+    user(session, "The build should use the build cache.");
+    assistant(session, "Keep build logs forever.");
+    const kept = user(session, "Recent build logs look good.");
+    session.appendCompaction("Discussed build logs", kept, 100);
+    user(session, "What did I say about build logs?");
+
+    const { data } = searchHistoryOutput(session.getBranch(), {
+      query: "build logs build",
+      limit: 1,
+      priorUserOnly: true,
+    });
+    expect(data).toMatchObject({
+      total: 3,
+      hits: [{ id: correction, score: 2, source: "user", beforeCompaction: true }],
+    });
+  });
+
+  test.each(['"a/b/c"', "a/b/c", String.raw`/a\/b\/c/u`])(
+    "prior user search respects the compaction boundary and scores %s",
+    (query) => {
+      const session = newSession();
+      const original = user(session, "Use a/b/c");
+      const params = { query, priorUserOnly: true };
+      expect(searchHistoryOutput(session.getBranch(), params).data.total).toBe(0);
+      session.appendCompaction("a/b/c", null, 100);
+      const { data } = searchHistoryOutput(session.getBranch(), params);
+      expect(data.hits.map((hit) => hit.id)).toStrictEqual([original]);
+      expect(data.hits[0]?.score).toBeGreaterThan(0);
+    },
+  );
+
   test("caps the number of hits at the limit", () => {
     const session = newSession();
 
