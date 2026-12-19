@@ -521,6 +521,7 @@ function textRanking(
   index: HistoryIndex,
   terms: ReadonlyArray<string>,
   phrases: ReadonlyArray<string>,
+  byTermCount: boolean,
 ): Array<Scored> {
   const { parts } = index;
   const total = parts.length;
@@ -568,7 +569,12 @@ function textRanking(
         return [];
       }
 
-      const coverage = terms.length > 0 ? 0.5 + (0.5 * (matched[number] ?? 0)) / terms.length : 1;
+      const distinct = matched[number] ?? 0;
+      if (byTermCount && distinct > 0) {
+        return [{ part, score: distinct }];
+      }
+
+      const coverage = terms.length > 0 ? 0.5 + (0.5 * distinct) / terms.length : 1;
 
       return [{ part, score: raw * coverage }];
     })
@@ -832,7 +838,11 @@ function executingPart(index: HistoryIndex, toolCallId: string | undefined): Par
 
 export function searchHistoryOutput(
   branch: ReadonlyArray<SessionEntry>,
-  params: { readonly query: string; readonly limit?: number | undefined },
+  params: {
+    readonly query: string;
+    readonly limit?: number | undefined;
+    readonly priorUserOnly?: boolean | undefined;
+  },
   currentCallId?: string,
 ): SearchOutput {
   const query = queryOrError(params.query);
@@ -846,16 +856,33 @@ export function searchHistoryOutput(
   }
 
   const index = indexFor(branch);
+  const priorUserOnly = params.priorUserOnly === true;
   const matches =
     query.kind === "regex"
       ? regexRanking(index, query.regex)
-      : textRanking(index, query.terms, query.phrases);
+      : textRanking(
+          index,
+          query.terms,
+          query.phrases,
+          priorUserOnly && /^[\p{L}\p{N}_\s]+$/u.test(params.query),
+        );
 
-  const current = executingPart(index, currentCallId);
-  const ranked = current ? matches.filter(({ part }) => part !== current) : matches;
+  let ranked = matches;
+  if (priorUserOnly) {
+    const kept = keptFrom(index);
+    ranked = matches.filter(({ part }) => part.source === "user" && part.entry < kept);
+  } else {
+    const current = executingPart(index, currentCallId);
+    if (current) {
+      ranked = matches.filter(({ part }) => part !== current);
+    }
+  }
+
   if (ranked.length === 0) {
     return {
-      text: `No matches for ${JSON.stringify(params.query)}. Try other keywords or an exact string.`,
+      text: priorUserOnly
+        ? "No matching user messages before compaction. Omit priorUserOnly to search the whole branch."
+        : `No matches for ${JSON.stringify(params.query)}. Try other keywords or an exact string.`,
       data: { total: 0, hits: [] },
     };
   }

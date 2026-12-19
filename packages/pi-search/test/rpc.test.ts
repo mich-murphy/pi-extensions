@@ -253,6 +253,8 @@ describe("search_history in a real Pi session", () => {
           await client.compact();
           const script = [
             `const found = await tools.search_history({ query: '"ledger-4471"' });`,
+            `const prior = await tools.search_history({ query: 'ledger', priorUserOnly: true });`,
+            `if (prior.total !== 1 || prior.hits[0].id !== found.hits[0].id) throw Error("unexpected prior user result");`,
             `const entry = await tools.read_history({ id: found.hits[0].id, after: 0 });`,
             `return { found, entry };`,
           ].join("\n");
