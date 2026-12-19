@@ -55,6 +55,14 @@ tester.run("no-process-exec-path", plugin.rules["no-process-exec-path"], {
       errors: [execPathError],
     },
     {
+      code: 'const bin = (process as typeof process)[("execPath" as const)];',
+      errors: [execPathError],
+    },
+    {
+      code: "const bin = process[(`execPath` satisfies string)!];",
+      errors: [execPathError],
+    },
+    {
       code: "const bin = globalThis.process.execPath;",
       errors: [execPathError],
     },

@@ -11,6 +11,22 @@ type Expression = MemberExpression["object"];
 type DestructuringTarget = VariableDeclarator["id"] | AssignmentExpression["left"];
 type ObjectPattern = Extract<DestructuringTarget, { type: "ObjectPattern" }>;
 type PropertyNode = Extract<ObjectPattern["properties"][number], { type: "Property" }>;
+type ImportSpecifier = Extract<
+  ImportDeclaration["specifiers"][number],
+  { type: "ImportSpecifier" }
+>;
+type WrapperExpression = Extract<
+  Expression,
+  {
+    type:
+      | "ChainExpression"
+      | "ParenthesizedExpression"
+      | "TSAsExpression"
+      | "TSNonNullExpression"
+      | "TSSatisfiesExpression"
+      | "TSTypeAssertion";
+  }
+>;
 type DestructuringCheck = {
   readonly target: DestructuringTarget;
   readonly source: Expression;
@@ -18,6 +34,14 @@ type DestructuringCheck = {
 
 const ALLOWED_RELATIVE_PATH = "packages/shared/node-runtime.ts";
 const ALLOWED_FUNCTION_NAME = "nodeEvenWhenPiIsBunCompiled";
+const WRAPPER_EXPRESSION_TYPES = new Set<string>([
+  "ChainExpression",
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+]);
 
 const message =
   "process.execPath is the pi binary itself when pi is compiled with Bun, and it rejects Node flags such as --experimental-strip-types. Use nodeEvenWhenPiIsBunCompiled() from packages/shared/node-runtime.ts instead.";
@@ -32,16 +56,20 @@ function isAllowedFile(filename: string): boolean {
   return normalized === ALLOWED_RELATIVE_PATH || normalized.endsWith(`/${ALLOWED_RELATIVE_PATH}`);
 }
 
+function isAllowedHelperFunction(node: ASTNode, body: ASTNode): boolean {
+  return (
+    (node.type === "FunctionDeclaration" || node.type === "FunctionExpression") &&
+    node.id?.name === ALLOWED_FUNCTION_NAME &&
+    node.body === body
+  );
+}
+
 function isInsideAllowedHelperBody(node: ASTNode): boolean {
   let child: ASTNode = node;
   let current: ASTNode | null = node.parent;
 
   while (current !== null) {
-    if (
-      (current.type === "FunctionDeclaration" || current.type === "FunctionExpression") &&
-      current.id?.name === ALLOWED_FUNCTION_NAME &&
-      current.body === child
-    ) {
+    if (isAllowedHelperFunction(current, child)) {
       return true;
     }
 
@@ -52,45 +80,43 @@ function isInsideAllowedHelperBody(node: ASTNode): boolean {
   return false;
 }
 
+function isWrapperExpression(node: Expression | PropertyNode["key"]): node is WrapperExpression {
+  return WRAPPER_EXPRESSION_TYPES.has(node.type);
+}
+
 function unwrapExpression(node: Expression): Expression {
   let current = node;
 
-  while (
-    current.type === "ChainExpression" ||
-    current.type === "ParenthesizedExpression" ||
-    current.type === "TSAsExpression" ||
-    current.type === "TSNonNullExpression" ||
-    current.type === "TSSatisfiesExpression" ||
-    current.type === "TSTypeAssertion"
-  ) {
+  while (isWrapperExpression(current)) {
     current = current.expression;
   }
 
   return current;
 }
 
+function staticTemplateValue(
+  node: Extract<Expression, { type: "TemplateLiteral" }>,
+): string | undefined {
+  if (node.expressions.length !== 0 || node.quasis.length !== 1) {
+    return undefined;
+  }
+
+  return node.quasis[0]?.value.cooked ?? undefined;
+}
+
 function staticStringValue(node: Expression | PropertyNode["key"]): string | undefined {
-  if (node.type === "Literal") {
-    return typeof node.value === "string" ? node.value : undefined;
+  let current = node;
+
+  while (isWrapperExpression(current)) {
+    current = current.expression;
   }
 
-  if (
-    node.type === "TemplateLiteral" &&
-    node.expressions.length === 0 &&
-    node.quasis.length === 1
-  ) {
-    return node.quasis[0]?.value.cooked ?? undefined;
+  if (current.type === "Literal") {
+    return typeof current.value === "string" ? current.value : undefined;
   }
 
-  if (
-    node.type === "ChainExpression" ||
-    node.type === "ParenthesizedExpression" ||
-    node.type === "TSAsExpression" ||
-    node.type === "TSNonNullExpression" ||
-    node.type === "TSSatisfiesExpression" ||
-    node.type === "TSTypeAssertion"
-  ) {
-    return staticStringValue(node.expression);
+  if (current.type === "TemplateLiteral") {
+    return staticTemplateValue(current);
   }
 
   return undefined;
@@ -164,6 +190,18 @@ function unwrapPattern(node: PropertyNode["value"]): DestructuringTarget {
   return node.type === "AssignmentPattern" ? node.left : node;
 }
 
+function nestedProcessPattern(
+  property: ObjectPattern["properties"][number],
+): ObjectPattern | undefined {
+  if (property.type !== "Property" || patternPropertyName(property) !== "process") {
+    return undefined;
+  }
+
+  const nested = unwrapPattern(property.value);
+
+  return nested.type === "ObjectPattern" ? nested : undefined;
+}
+
 function findDestructuredExecPath(
   target: DestructuringTarget,
   source: Expression,
@@ -184,16 +222,25 @@ function findDestructuredExecPath(
   const matches: Array<PropertyNode> = [];
 
   for (const property of target.properties) {
-    if (property.type === "Property" && patternPropertyName(property) === "process") {
-      const nested = unwrapPattern(property.value);
+    const nested = nestedProcessPattern(property);
 
-      if (nested.type === "ObjectPattern") {
-        matches.push(...execPathProperties(nested));
-      }
+    if (nested !== undefined) {
+      matches.push(...execPathProperties(nested));
     }
   }
 
   return matches;
+}
+
+function isExecPathImport(specifier: ImportSpecifier): boolean {
+  if (specifier.importKind === "type") {
+    return false;
+  }
+
+  const importedName =
+    specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value;
+
+  return importedName === "execPath";
 }
 
 function collectProcessImports(
@@ -206,17 +253,13 @@ function collectProcessImports(
   }
 
   for (const specifier of node.specifiers) {
-    if (specifier.type === "ImportSpecifier") {
-      const importedName =
-        specifier.imported.type === "Identifier"
-          ? specifier.imported.name
-          : specifier.imported.value;
-
-      if (specifier.importKind !== "type" && importedName === "execPath") {
-        execPathImports.push(specifier);
-      }
-    } else {
+    if (specifier.type !== "ImportSpecifier") {
       processBindings.add(specifier.local.name);
+      continue;
+    }
+
+    if (isExecPathImport(specifier)) {
+      execPathImports.push(specifier);
     }
   }
 }
