@@ -3,7 +3,7 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   inputs.rust-overlay = {
-    url = "github:oxalica/rust-overlay/4740c1e9f7ac4f135d7944780e1e891f5605a9cd";
+    url = "github:oxalica/rust-overlay/de366177c8e99842f0abb5cc74fcff8dadda5e9e";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
