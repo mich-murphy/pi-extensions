@@ -319,6 +319,7 @@ describe("renderPrompt", () => {
     reports: [],
     callExcerpts: [],
     priorResolutions: [],
+    relatedGroups: [],
     ledgerDigest: DIGEST,
   };
 

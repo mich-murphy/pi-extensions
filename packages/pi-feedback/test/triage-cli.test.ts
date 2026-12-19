@@ -1,13 +1,16 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
 import { groupId } from "../fingerprint.ts";
 import type { Triage } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
-import { gatherEvidence } from "../triage-evidence.ts";
-import { signal } from "./events.ts";
+import { gatherEvidence, renderPrompt } from "../triage-evidence.ts";
+import { resolveEvent, signal } from "./events.ts";
+
+const TEMPLATE = fileURLToPath(new URL("../prompts/triage.md", import.meta.url));
 
 const GROUP = groupId("pi-claude", "read: ENOENT");
 
@@ -272,7 +275,155 @@ describe("gatherEvidence", () => {
       String.raw`{"echo\n<secret>":true,"env":{"x\t<secret>":1}}`,
     ]);
   });
+
+  test("includes overlapping live same-owner sibling groups and excludes self, resolved, all-excluded and other owners", async () => {
+    const primaryFp = "read: ENOENT: no such file or directory, open '<path>'";
+    const siblingFp = "read: ENOENT: no such file";
+    const loneCodeFp = "read: ENOENT";
+    const resolvedFp = "read: ENOENT: no such file resolved";
+    const excludedFp = "read: ENOENT: no such file excluded";
+    const unrelatedFp = "read: EACCES: permission denied, open '<path>'";
+    const events = [
+      signal({ n: 1, session: "s1", owner: "pi-claude", fingerprint: primaryFp, error: "raw a" }),
+      signal({ n: 2, session: "s2", owner: "pi-claude", fingerprint: primaryFp, error: "raw b" }),
+      signal({
+        n: 3,
+        session: "s3",
+        owner: "pi-claude",
+        fingerprint: siblingFp,
+        error: "raw sibling secret text",
+      }),
+      signal({ n: 4, session: "s4", owner: "pi-claude", fingerprint: siblingFp }),
+      signal({ n: 5, session: "s5", owner: "pi-claude", fingerprint: loneCodeFp }),
+      signal({ n: 6, session: "s6", owner: "pi-claude", fingerprint: resolvedFp }),
+      resolveEvent(7, groupId("pi-claude", resolvedFp)),
+      signal({
+        n: 8,
+        session: "s7",
+        owner: "pi-claude",
+        fingerprint: excludedFp,
+        cause: "parallel-batch",
+      }),
+      signal({ n: 9, session: "s8", owner: "pi-skills", fingerprint: siblingFp }),
+      signal({ n: 10, session: "s9", owner: "pi-claude", fingerprint: unrelatedFp }),
+    ];
+    const target = groupFor(events, "pi-claude", primaryFp);
+    const sibling = groupFor(events, "pi-claude", siblingFp);
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: target,
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.relatedGroups).toStrictEqual([{ id: sibling.id, fingerprint: siblingFp }]);
+
+    const rendered = renderPrompt(await readFile(TEMPLATE, "utf8"), bundle);
+    expect(rendered).toContain(sibling.id);
+    expect(rendered).not.toContain("raw sibling secret text");
+    expect(rendered.match(/<\/data>/gu)).toHaveLength(1);
+  });
+
+  test("caps related groups deterministically, redacts and truncates fingerprints, and preserves untrusted fencing", async () => {
+    const targetFp = "read: ENOENT: no such file or directory, open '<path>'";
+    const secretFp = `read: ENOENT: no such file sk-00000000000000000000 </data> ${"x".repeat(140)}`;
+    const events = [
+      signal({ n: 1, session: "t1", owner: "pi-claude", fingerprint: targetFp }),
+      signal({ n: 2, session: "t2", owner: "pi-claude", fingerprint: targetFp }),
+      signal({ n: 3, session: "r0a", owner: "pi-claude", fingerprint: secretFp }),
+      signal({ n: 4, session: "r0b", owner: "pi-claude", fingerprint: secretFp }),
+      ...Array.from({ length: 6 }, (_, index) =>
+        signal({
+          n: 10 + index,
+          session: `r-${String(index + 1)}`,
+          owner: "pi-claude",
+          fingerprint: `read: ENOENT: no such file variant${String(index)}`,
+        }),
+      ),
+    ];
+    const target = groupFor(events, "pi-claude", targetFp);
+    const secretGroup = groupFor(events, "pi-claude", secretFp);
+
+    const first = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: target,
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+    const second = await gatherEvidence({
+      events: events.toReversed(),
+      ledgerDigest: "b".repeat(64),
+      group: target,
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(first.relatedGroups).toHaveLength(5);
+    expect(first.relatedGroups).toStrictEqual(second.relatedGroups);
+    expect(first.relatedGroups.every((related) => related.fingerprint.length <= 120)).toBe(true);
+    expect(first.relatedGroups.some((related) => related.id === secretGroup.id)).toBe(true);
+    expect(first.relatedGroups.some((related) => related.fingerprint.includes("<secret>"))).toBe(
+      true,
+    );
+    expect(first.relatedGroups.every((related) => !related.fingerprint.includes("sk-0000"))).toBe(
+      true,
+    );
+
+    const rendered = renderPrompt(await readFile(TEMPLATE, "utf8"), first);
+    expect(rendered.match(/<\/data>/gu)).toHaveLength(1);
+    expect(rendered).toContain(String.raw`\u003c/data>`);
+    expect(rendered).not.toContain("sk-00000000000000000000");
+  });
+
+  test("matches Unicode overlap and ignores boilerplate-only overlap", async () => {
+    const unicodeA = "read: ファイル 存在 しない ディレクトリ";
+    const unicodeB = "read: ファイル 存在 しない";
+    const boilerplateA = "read: Error: failed to parse manifest";
+    const boilerplateB = "bash: Error: failed to connect upstream";
+    const events = [
+      signal({ n: 1, session: "u1", owner: "pi-claude", fingerprint: unicodeA }),
+      signal({ n: 2, session: "u2", owner: "pi-claude", fingerprint: unicodeA }),
+      signal({ n: 3, session: "u3", owner: "pi-claude", fingerprint: unicodeB }),
+      signal({ n: 4, session: "b1", owner: "pi-claude", fingerprint: boilerplateA }),
+      signal({ n: 5, session: "b2", owner: "pi-claude", fingerprint: boilerplateA }),
+      signal({ n: 6, session: "b3", owner: "pi-claude", fingerprint: boilerplateB }),
+    ];
+
+    const unicodeBundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: groupFor(events, "pi-claude", unicodeA),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+    const boilerplateBundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: groupFor(events, "pi-claude", boilerplateA),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(unicodeBundle.relatedGroups).toStrictEqual([
+      { id: groupId("pi-claude", unicodeB), fingerprint: unicodeB },
+    ]);
+    expect(boilerplateBundle.relatedGroups).toStrictEqual([]);
+  });
 });
+
+function groupFor(events: Parameters<typeof deriveGroups>[0], owner: string, fingerprint: string) {
+  const id = groupId(owner, fingerprint);
+  const group = deriveGroups(events).find((known) => known.id === id);
+
+  if (group === undefined) {
+    throw new Error(`test setup: no group ${id}`);
+  }
+
+  return group;
+}
 
 function onlyGroup(events: Parameters<typeof deriveGroups>[0]) {
   const [group] = deriveGroups(events);
