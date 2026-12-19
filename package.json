@@ -51,7 +51,7 @@
   },
   "devDependencies": {
     "@antithesishq/bombadil": "0.8.1",
-    "@cloudflare/oxlint-config": "0.2.0",
+    "@cloudflare/oxlint-config": "0.3.0",
     "@earendil-works/pi-agent-core": "1.10.0",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
@@ -64,8 +64,8 @@
     "fallow-type-aware": "3.57.0",
     "jiti": "2.7.0",
     "markdownlint-cli2": "0.24.2",
-    "oxfmt": "0.82.0",
-    "oxlint": "1.97.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
