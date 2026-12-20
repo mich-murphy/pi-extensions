@@ -1,6 +1,6 @@
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { isDeepStrictEqual } from "node:util";
+import { stripTerminalSequences, VStack } from "@earendil-works/pi-tui";
 import type { Component, ScrollView, StackEntry, TUI } from "@earendil-works/pi-tui";
-import type { LayoutNode } from "@earendil-works/pi-tui/dist/layout-node";
 import { Option, Predicate, Schema } from "effect";
 import { contextRow, labelPrompts, promptSpans, selectPrompt } from "./context";
 import type { PromptIndex, PromptSpan } from "./context";
@@ -9,26 +9,14 @@ const LAYOUT_NODE = Symbol.for("@earendil-works/pi-tui/layout-node");
 
 type RenderComponent = Pick<Component, "render">;
 
-type LayoutRoot = RenderComponent & { [LAYOUT_NODE]: () => LayoutNode };
-
 const Render = Schema.declare<Component["render"]>((value): value is Component["render"] =>
   Predicate.isFunction(value),
 );
 
 const RenderableComponent = Schema.Struct({ render: Render });
 const isComponent = Schema.is(RenderableComponent);
-
-const hasLayout = Schema.is(
-  Schema.Struct({
-    render: Render,
-    [LAYOUT_NODE]: Schema.declare<LayoutRoot[typeof LAYOUT_NODE]>(
-      (value): value is LayoutRoot[typeof LAYOUT_NODE] => Predicate.isFunction(value),
-    ),
-  }),
-);
-
 const decodeHost = Schema.decodeUnknownOption(
-  Schema.Struct({ layoutRoot: Schema.declare<LayoutRoot>(hasLayout) }),
+  Schema.Struct({ layoutRoot: Schema.declare<RenderComponent>(isComponent) }),
 );
 
 const isNativeStack = Schema.is(
@@ -43,6 +31,8 @@ const isNativeStack = Schema.is(
         grow: Schema.Literal(1),
         shrink: Schema.Literal(1),
         minSize: Schema.Literal(1),
+        maxSize: Schema.optional(Schema.Undefined),
+        visible: Schema.optional(Schema.Undefined),
       }),
       Schema.Struct({
         component: RenderableComponent,
@@ -50,6 +40,8 @@ const isNativeStack = Schema.is(
         grow: Schema.Literal(0),
         shrink: Schema.Literal(1),
         minSize: Schema.Literal(1),
+        maxSize: Schema.optional(Schema.Undefined),
+        visible: Schema.optional(Schema.Undefined),
       }),
     ]),
   }),
@@ -271,10 +263,194 @@ export function promptIndexCache(): (
   };
 }
 
-function headerFor(row: string | undefined, muted: (text: string) => string): Component {
+function nativeLayout(node: unknown) {
+  if (!isNativeStack(node)) {
+    return undefined;
+  }
+
+  const [{ component: scroll }, { component: dock }] = node.entries;
+  return isNativeScroll(scroll) ? { node, scroll, dock } : undefined;
+}
+
+function inheritedLayout(root: RenderComponent): PropertyDescriptor | undefined {
+  for (
+    let owner = Reflect.getPrototypeOf(root);
+    owner !== null;
+    owner = Reflect.getPrototypeOf(owner)
+  ) {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, LAYOUT_NODE);
+    if (descriptor !== undefined) {
+      return descriptor;
+    }
+  }
+
+  return undefined;
+}
+
+const nativeStackLayout: unknown = inheritedLayout(VStack.prototype)?.value;
+
+type NativeLayout = NonNullable<ReturnType<typeof nativeLayout>>;
+
+function stickyEntry(
+  { scroll, dock }: NativeLayout,
+  muted: (text: string) => string,
+  isActive: () => boolean,
+): StackEntry {
+  let text: string | undefined;
+  let shown = false;
+  const promptsFor = promptIndexCache();
+  let header: { text: string | undefined; component: Component } | undefined;
+
   return {
-    render: (width) => (row === undefined ? [] : [muted(contextRow(row, width))]),
-    invalidate: () => undefined,
+    get component() {
+      if (header === undefined || header.text !== text) {
+        const label = text;
+        header = {
+          text,
+          component: {
+            render: (width) =>
+              !isActive() || label === undefined ? [] : [muted(contextRow(label, width))],
+            invalidate: () => undefined,
+          },
+        };
+      }
+
+      return header.component;
+    },
+    basis: 1,
+    grow: 0,
+    shrink: 0,
+    minSize: 1,
+    visible(viewport) {
+      if (!isActive()) {
+        return false;
+      }
+
+      const wasShown = shown;
+      shown = false;
+      text = undefined;
+
+      if (scroll.isFollowingEnd || viewport.height < 3) {
+        return false;
+      }
+
+      const document = scroll.children[0];
+
+      if (!isComponent(document)) {
+        return false;
+      }
+
+      const width = scroll.getContentWidth(viewport.width);
+      const lines = document.render(width);
+
+      const height = Math.max(1, viewport.height - Math.max(1, dock.render(viewport.width).length));
+
+      const currentHeight = Math.max(1, height - (wasShown ? 1 : 0));
+
+      if (height < 2 || scroll.scrollTop >= Math.max(0, lines.length - currentHeight)) {
+        return false;
+      }
+
+      text = selectPrompt(promptsFor(document, lines, width), scroll.scrollTop);
+      shown = text !== undefined;
+
+      return isActive() && shown;
+    },
+  };
+}
+
+function attachRoot(
+  root: RenderComponent,
+  muted: (text: string) => string,
+  canAttach: () => boolean,
+) {
+  const own = Object.getOwnPropertyDescriptor(root, LAYOUT_NODE);
+  const inherited = inheritedLayout(root);
+  const method: unknown = (own ?? inherited)?.value;
+
+  if (
+    typeof method !== "function" ||
+    typeof nativeStackLayout !== "function" ||
+    !Object.isExtensible(root) ||
+    own?.configurable === false
+  ) {
+    return undefined;
+  }
+  const delegate = Function.prototype.call.bind(method);
+  const base = nativeStackLayout;
+  let callingPredecessor = false;
+  try {
+    if (nativeLayout(delegate(root)) === undefined) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+
+  if (
+    !canAttach() ||
+    !Object.isExtensible(root) ||
+    !isDeepStrictEqual(own, Object.getOwnPropertyDescriptor(root, LAYOUT_NODE)) ||
+    !isDeepStrictEqual(inherited, inheritedLayout(root))
+  ) {
+    return undefined;
+  }
+
+  let active = true;
+  let current: { scroll: RenderComponent; dock: RenderComponent; entry: StackEntry } | undefined;
+  const enumerable = own?.enumerable ?? false;
+
+  function patched(this: RenderComponent) {
+    if (this !== root || callingPredecessor) {
+      const forwarded: unknown = this === root ? base.call(root) : delegate(this);
+      return forwarded;
+    }
+
+    let node: unknown;
+    callingPredecessor = true;
+    try {
+      node = delegate(this);
+    } catch (error) {
+      current = undefined;
+      throw error;
+    } finally {
+      callingPredecessor = false;
+    }
+
+    if (!active) {
+      return node;
+    }
+    const layout = nativeLayout(node);
+    if (layout === undefined) {
+      current = undefined;
+      return node;
+    }
+
+    if (current?.scroll !== layout.scroll || current.dock !== layout.dock) {
+      const entry: StackEntry = stickyEntry(layout, muted, () => current?.entry === entry);
+      current = { scroll: layout.scroll, dock: layout.dock, entry };
+    }
+
+    return { ...layout.node, entries: [current.entry, ...layout.node.entries] };
+  }
+
+  const installed = { value: patched, configurable: true, writable: true, enumerable };
+  Object.defineProperty(root, LAYOUT_NODE, installed);
+  return {
+    root,
+    release() {
+      active = false;
+      current = undefined;
+      if (!isDeepStrictEqual(installed, Object.getOwnPropertyDescriptor(root, LAYOUT_NODE))) {
+        return;
+      }
+
+      if (own === undefined) {
+        Reflect.deleteProperty(root, LAYOUT_NODE);
+      } else {
+        Object.defineProperty(root, LAYOUT_NODE, own);
+      }
+    },
   };
 }
 
@@ -283,7 +459,7 @@ export function createHostAdapter(
   muted: (text: string) => string,
 ): Component & { dispose: () => void } {
   let disposed = false;
-  const restorers = new Map<LayoutRoot, () => void>();
+  let lease: ReturnType<typeof attachRoot>;
 
   function discover(): void {
     if (disposed) {
@@ -291,124 +467,20 @@ export function createHostAdapter(
     }
 
     const host = decodeHost(tui);
-
-    if (Option.isNone(host)) {
-      return;
+    const root = Option.isSome(host) ? host.value.layoutRoot : undefined;
+    if (lease !== undefined && lease.root !== root) {
+      lease.release();
+      lease = undefined;
     }
-
-    const candidate = host.value.layoutRoot;
-
-    if (restorers.has(candidate)) {
-      return;
-    }
-
-    let node;
-
-    try {
-      node = candidate[LAYOUT_NODE]();
-    } catch {
-      return;
-    }
-
-    if (!isNativeStack(node) || !Object.isExtensible(candidate)) {
-      return;
-    }
-
-    const [{ component: scroll }, { component: dock }] = node.entries;
-
-    if (!isNativeScroll(scroll)) {
-      return;
-    }
-
-    const ownDescriptor = Object.getOwnPropertyDescriptor(candidate, LAYOUT_NODE);
-
-    if (ownDescriptor !== undefined && ownDescriptor.configurable !== true) {
-      return;
-    }
-
-    let text: string | undefined;
-    let shown = false;
-    const promptsFor = promptIndexCache();
-    let header = { text, component: headerFor(text, muted) };
-
-    const currentHeader = (): Component => {
-      if (header.text !== text) {
-        header = { text, component: headerFor(text, muted) };
+    if (root !== undefined && lease === undefined) {
+      lease = attachRoot(root, muted, () => {
+        const latest = decodeHost(tui);
+        return !disposed && Option.isSome(latest) && latest.value.layoutRoot === root;
+      });
+      if (lease !== undefined) {
+        tui.requestRender();
       }
-
-      return header.component;
-    };
-
-    const patched = () =>
-      disposed
-        ? node
-        : {
-            ...node,
-            entries: [
-              {
-                get component() {
-                  return currentHeader();
-                },
-                basis: 1,
-                grow: 0,
-                shrink: 0,
-                minSize: 1,
-                visible: (viewport: Parameters<NonNullable<StackEntry["visible"]>>[0]) => {
-                  const wasShown = shown;
-                  shown = false;
-                  text = undefined;
-
-                  if (scroll.isFollowingEnd || viewport.height < 3) {
-                    return false;
-                  }
-
-                  const document = scroll.children[0];
-
-                  if (!isComponent(document)) {
-                    return false;
-                  }
-
-                  const width = scroll.getContentWidth(viewport.width);
-                  const lines = document.render(width);
-
-                  const height = Math.max(
-                    1,
-                    viewport.height - Math.max(1, dock.render(viewport.width).length),
-                  );
-
-                  const currentHeight = Math.max(1, height - (wasShown ? 1 : 0));
-
-                  if (height < 2 || scroll.scrollTop >= Math.max(0, lines.length - currentHeight)) {
-                    return false;
-                  }
-
-                  text = selectPrompt(promptsFor(document, lines, width), scroll.scrollTop);
-                  shown = text !== undefined;
-
-                  return shown;
-                },
-              },
-              ...node.entries,
-            ],
-          };
-
-    Object.defineProperty(candidate, LAYOUT_NODE, {
-      configurable: true,
-      writable: true,
-      value: patched,
-    });
-    restorers.set(candidate, () => {
-      if (candidate[LAYOUT_NODE] !== patched) {
-        return;
-      }
-
-      if (ownDescriptor === undefined) {
-        Reflect.deleteProperty(candidate, LAYOUT_NODE);
-      } else {
-        Object.defineProperty(candidate, LAYOUT_NODE, ownDescriptor);
-      }
-    });
-    tui.requestRender();
+    }
   }
 
   discover();
@@ -421,13 +493,12 @@ export function createHostAdapter(
     },
     invalidate: () => undefined,
     dispose: () => {
-      disposed = true;
-
-      for (const restore of restorers.values()) {
-        restore();
+      if (disposed) {
+        return;
       }
-
-      restorers.clear();
+      disposed = true;
+      lease?.release();
+      lease = undefined;
       tui.requestRender();
     },
   };
