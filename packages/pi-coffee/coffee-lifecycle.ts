@@ -78,55 +78,11 @@ function notify(ctx: CoffeeContext, message: string, level: "warning" | "error")
   }
 }
 
-function registerCoffeeCommand(
-  pi: CoffeeRegistration,
-  platform: NodeJS.Platform,
-  setEnabled: (enabled: boolean, ctx: CoffeeContext) => void,
-): () => boolean {
-  let enabled = true;
-
-  const unavailable =
-    platform === "darwin" ? "" : " Sleep prevention is unavailable: it works on macOS only.";
-
-  pi.registerCommand(
-    "coffee",
-    onOffCommand<CoffeeContext>({
-      name: "coffee",
-      label: "Coffee",
-      description: "Turn sleep prevention while Pi works on or off for this session",
-      enabled: () => enabled,
-      apply: (next, ctx) => {
-        enabled = next;
-        setEnabled(enabled, ctx);
-      },
-      note: () => unavailable,
-    }),
-  );
-
-  return () => enabled;
-}
-
 export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDependencies): void {
-  if (dependencies.platform !== "darwin") {
-    registerCoffeeCommand(pi, dependencies.platform, () => undefined);
-
-    return;
-  }
-
-  const { every: scheduleCheck } = dependencies;
-  let held: { child: CaffeinateProcess; cancelCheck: () => void } | undefined;
+  const supported = dependencies.platform === "darwin";
+  let enabled = true;
+  let releaseHold: (() => void) | undefined;
   let closed = false;
-
-  const forget = () => {
-    const previous = held;
-    held = undefined;
-    previous?.cancelCheck();
-    return previous;
-  };
-
-  const release = (): void => {
-    forget()?.child.stop();
-  };
 
   const hold = (ctx: CoffeeContext, restartsLeft: number): void => {
     const child = dependencies.spawnCaffeinate([
@@ -135,15 +91,25 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       "-w",
       String(dependencies.processIdCaffeinateExitsWith),
     ]);
-    const cancelCheck = scheduleCheck(IDLE_CHECK_INTERVAL_MS, () => {
-      if (held?.child === child && readIdle(ctx) !== false) {
+    const { every } = dependencies;
+    const isCurrent = () => releaseHold === release;
+    const forget = (): void => {
+      releaseHold = undefined;
+      cancelCheck();
+    };
+    const release = (): void => {
+      forget();
+      child.stop();
+    };
+    const cancelCheck = every(IDLE_CHECK_INTERVAL_MS, () => {
+      if (isCurrent() && readIdle(ctx) !== false) {
         release();
       }
     });
-    held = { child, cancelCheck };
+    releaseHold = release;
 
     child.onNotice((notice) => {
-      if (held?.child !== child) {
+      if (!isCurrent()) {
         return;
       }
       forget();
@@ -154,26 +120,44 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
   };
 
   const holdOnce = (ctx: CoffeeContext): void => {
-    if (!closed && held === undefined) {
+    if (!closed && releaseHold === undefined) {
       hold(ctx, UNEXPECTED_EXIT_RESTARTS);
     }
   };
 
-  const isEnabled = registerCoffeeCommand(pi, dependencies.platform, (enabled, ctx) => {
-    if (!enabled) {
-      release();
-      return;
-    }
-    const idle = readIdle(ctx);
-    if (idle === false) {
-      holdOnce(ctx);
-    } else if (idle === undefined) {
-      release();
-    }
-  });
+  pi.registerCommand(
+    "coffee",
+    onOffCommand<CoffeeContext>({
+      name: "coffee",
+      label: "Coffee",
+      description: "Turn sleep prevention while Pi works on or off for this session",
+      enabled: () => enabled,
+      apply: (next, ctx) => {
+        enabled = next;
+        if (!supported) {
+          return;
+        }
+        if (!enabled) {
+          releaseHold?.();
+          return;
+        }
+        const idle = readIdle(ctx);
+        if (idle === false) {
+          holdOnce(ctx);
+        } else if (idle === undefined) {
+          releaseHold?.();
+        }
+      },
+      note: () => (supported ? "" : " Sleep prevention is unavailable: it works on macOS only."),
+    }),
+  );
+
+  if (!supported) {
+    return;
+  }
 
   const start = (_event: unknown, ctx: CoffeeContext): void => {
-    if (isEnabled() && readIdle(ctx) !== undefined) {
+    if (enabled && readIdle(ctx) !== undefined) {
       holdOnce(ctx);
     }
   };
@@ -181,12 +165,12 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
   pi.on("session_before_compact", start);
   pi.on("agent_settled", (_event, ctx) => {
     if (readIdle(ctx) !== false) {
-      release();
+      releaseHold?.();
     }
   });
   pi.on("session_shutdown", () => {
     closed = true;
-    release();
+    releaseHold?.();
   });
 }
 
