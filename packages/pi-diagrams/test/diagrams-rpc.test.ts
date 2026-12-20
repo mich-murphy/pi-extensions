@@ -6,6 +6,7 @@ import type { JsonAgentSessionEvent, SessionEntry } from "@earendil-works/pi-cod
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import { readManifest } from "../../../test-support/pi-manifest";
+import { fenced, UNSUPPORTED, WIDE } from "./fixtures/diagrams";
 
 const piDir = new URL("../../../node_modules/@earendil-works/pi-coding-agent/", import.meta.url);
 const fixture = fileURLToPath(new URL("./fixtures/diagrams-rpc.ts", import.meta.url));
@@ -18,18 +19,29 @@ function diagramNudges(entries: ReadonlyArray<SessionEntry>) {
   );
 }
 
-function assistantReplies(events: ReadonlyArray<JsonAgentSessionEvent>) {
+function assistantText(events: ReadonlyArray<JsonAgentSessionEvent>) {
   return events.flatMap((event) =>
     event.type === "message_end" && event.message.role === "assistant"
-      ? event.message.content.flatMap((part) =>
-          part.type === "text" ? [part.text.split("\n", 1)[0]] : [],
-        )
+      ? event.message.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
       : [],
   );
 }
 
 describe("diagram continuation in Pi RPC", () => {
-  test("real Pi RPC continues exactly once even when the scripted redraw still fails", async () => {
+  test.each([
+    {
+      scenario: "continues exactly once when the scripted redraw still fails",
+      prompt: "Draw a diagram",
+      body: fenced(WIDE),
+      nudgeOnRequest: [false, true],
+    },
+    {
+      scenario: "does not redraw a Mermaid code example indented as literal text",
+      prompt: "Show an indented Mermaid code example",
+      body: fenced(UNSUPPORTED).replaceAll(/^/gmu, "    "),
+      nudgeOnRequest: [false],
+    },
+  ])("$scenario in Pi RPC", async ({ prompt, body, nudgeOnRequest }) => {
     const root = mkdtempSync(join(tmpdir(), "pi-diagrams-rpc-"));
     const agentDir = join(root, "agent");
     mkdirSync(agentDir);
@@ -43,6 +55,7 @@ describe("diagram continuation in Pi RPC", () => {
       cwd: root,
       model: "diagrams-offline/scripted",
       env: {
+        DIAGRAMS_RPC_REPLY: body,
         HOME: root,
         PI_CODING_AGENT_DIR: agentDir,
         TMPDIR: root,
@@ -73,16 +86,19 @@ describe("diagram continuation in Pi RPC", () => {
 
     try {
       await rpc.start();
-      const events = await rpc.promptAndWait("Draw a diagram", undefined, 3500);
+      const events = await rpc.promptAndWait(prompt, undefined, 3500);
       const { entries } = await rpc.getEntries();
       const nudges = diagramNudges(entries);
-      const responses = assistantReplies(events);
-      expect(responses).toStrictEqual([
-        "Request 1: guidance=true; nudge=false",
-        "Request 2: guidance=true; nudge=true",
-      ]);
-      expect(nudges).toHaveLength(1);
-      expect(nudges[0]).toMatchObject({ display: true });
+      const responses = assistantText(events);
+      expect(responses).toStrictEqual(
+        nudgeOnRequest.map(
+          (nudge, index) => `${body}\n\nRequest ${index + 1}: guidance=true; nudge=${nudge}`,
+        ),
+      );
+      expect(nudges).toHaveLength(nudgeOnRequest.length - 1);
+      for (const nudge of nudges) {
+        expect(nudge).toMatchObject({ display: true });
+      }
       expect(events.at(-1)).toMatchObject({ type: "agent_settled", aborted: false });
       expect(rpc.getStderr()).toBe("");
     } finally {

@@ -147,6 +147,29 @@ describe("diagram display", () => {
     expect(rescue(rejected)).toBe(`Keep **before**\n\n${art}\n_keep after_`);
   });
 
+  test("does not consume an authored warning lookalike if an earlier transformer removed Pi's warning", async () => {
+    const rescue = await transform();
+    const authored = "`Mermaid diagram not rendered: written by the author`  \n_keep me_";
+    const rejected = mermaid(`${fenced(HORIZONTAL)}\n${authored}`, DISPLAY);
+    expect(rejected.split(WARNING)).toHaveLength(3);
+    const withoutPiWarning = rejected.replace(/^.*needs 70 columns, 56 available.*\n/mu, "");
+    expect(withoutPiWarning).toContain(authored);
+    expect(withoutPiWarning.split(WARNING)).toHaveLength(2);
+
+    expect(rescue(withoutPiWarning)).toBe(withoutPiWarning);
+  });
+
+  test("rescues a real warning without consuming a following rule or authored prose", async () => {
+    const rescue = await transform(false);
+    const plain = createMermaidMarkdownTransformer({ getMode: () => "final" });
+    const after = "---\n_keep **this**_";
+    const rejected = plain(`${fenced(ANNOTATED)}\n${after}`, DISPLAY);
+    expect(rejected).toContain(WARNING);
+    const rows = [" ┌───┐", " │ A │", " └─┬─┘", "   │", "   ▼", " ┌───┐", " │ B │", " └───┘"];
+
+    expect(rescue(rejected)).toBe(`${rows.map((line) => `\`${line}\``).join("  \n")}\n\n${after}`);
+  });
+
   test("rescues CRLF input without normalizing unrelated lines", async () => {
     const rescue = await transform(false);
     const plain = createMermaidMarkdownTransformer({ getMode: () => "final" });

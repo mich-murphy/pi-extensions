@@ -1,10 +1,11 @@
+import { env } from "node:process";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { scriptedTurn } from "../../../../test-support/scripted-turn";
-import { fenced, WIDE } from "./diagrams";
 
 export default function scriptedProvider(pi: ExtensionAPI): void {
   let requests = 0;
+  const body = env.DIAGRAMS_RPC_REPLY;
   pi.registerProvider("diagrams-offline", {
     api: "diagrams-offline",
     apiKey: "offline-test-key",
@@ -38,7 +39,7 @@ export default function scriptedProvider(pi: ExtensionAPI): void {
         );
       const text =
         requests <= 2
-          ? `Request ${requests}: guidance=${guidance}; nudge=${nudge}\n\n${fenced(WIDE)}`
+          ? `${body}\n\nRequest ${requests}: guidance=${guidance}; nudge=${nudge}`
           : "Unexpected third request";
 
       return scriptedTurn(model, [], text);
