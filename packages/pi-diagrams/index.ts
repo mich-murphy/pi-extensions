@@ -89,35 +89,16 @@ function themedLines(art: Art, theme: Theme): ReadonlyArray<string> {
   );
 }
 
-function isWarningSpan(span: Token | undefined): span is Tokens.Codespan {
-  const text: unknown = span?.type === "codespan" ? span.text : undefined;
+function piWarning(art: Art, width: number): string | undefined {
+  const [warning] = art.warnings;
 
-  return typeof text === "string" && stripTerminalSequences(text).startsWith(WARNING);
-}
+  if (warning !== undefined) {
+    const suffix = art.warnings.length > 1 ? ` (+${art.warnings.length - 1} more)` : "";
 
-function warningLength(token: Token | undefined): number {
-  const span = token?.type === "paragraph" ? token.tokens?.[0] : undefined;
-
-  if (token === undefined || !isWarningSpan(span)) {
-    return 0;
+    return WARNING + warning + suffix;
   }
 
-  const line = `${span.raw}  `;
-
-  return token.raw === line || token.raw.startsWith(`${line}\n`) ? line.length : 0;
-}
-
-function afterPiWarning(
-  source: string,
-  end: number,
-  next: Token | undefined,
-  afterSpace: Token | undefined,
-): number | undefined {
-  const gap = next?.type === "space" && next.raw === "\n\n" ? next.raw.length : 0;
-  const warning = warningLength(gap === 0 ? next : afterSpace);
-  const warningEnd = end + gap + warning;
-
-  return warning > 0 && source[warningEnd] === "\n" ? warningEnd + 1 : undefined;
+  return art.width > width ? `${WARNING}needs ${art.width} columns, ${width} available` : undefined;
 }
 
 function originalOffsets(markdown: string): (index: number) => number {
@@ -151,16 +132,51 @@ function fitsWidth(art: Art | null, width: number): art is Art {
   return art !== null && art.warnings.length === 0 && columns(art) <= width;
 }
 
-function rescuedArt(source: string, width: number): Art | undefined {
-  const original = render(source);
+function rescueWarning(
+  diagram: string,
+  source: string,
+  warningStart: number,
+  width: number,
+  themed: boolean,
+): { art: Art; afterWarning: number } | undefined {
+  const newline = source.indexOf("\n", warningStart);
 
-  if (original === null || fitsWidth(original, width)) {
+  if (newline === -1) {
     return undefined;
   }
 
-  const art = compact(source);
+  const line = source.slice(warningStart, newline);
 
-  return fitsWidth(art, width) ? art : undefined;
+  if (!line.includes(WARNING)) {
+    return undefined;
+  }
+
+  const [span] = parser.Lexer.lexInline(line);
+
+  if (
+    span?.type !== "codespan" ||
+    typeof span.text !== "string" ||
+    line !== `${codeSpan(span.text)}  `
+  ) {
+    return undefined;
+  }
+
+  const diagnostic = stripTerminalSequences(span.text);
+  const standalone = newline + 1 === source.length || source[newline + 1] === "\n";
+
+  if (themed && diagnostic === span.text && !standalone) {
+    return undefined;
+  }
+
+  const original = render(diagram);
+
+  if (original === null || diagnostic !== piWarning(original, width)) {
+    return undefined;
+  }
+
+  const art = compact(diagram);
+
+  return fitsWidth(art, width) ? { art, afterWarning: newline + 1 } : undefined;
 }
 
 function rescue(markdown: string, width: number, ui: ExtensionUIContext | undefined): string {
@@ -176,7 +192,7 @@ function rescue(markdown: string, width: number, ui: ExtensionUIContext | undefi
   let copied = 0;
   let end = 0;
 
-  for (const [index, token] of tokens.entries()) {
+  for (const token of tokens) {
     const start = end;
     end += token.raw.length;
 
@@ -184,18 +200,14 @@ function rescue(markdown: string, width: number, ui: ExtensionUIContext | undefi
       continue;
     }
 
-    const afterWarning = afterPiWarning(source, end, tokens[index + 1], tokens[index + 2]);
+    const warningStart = source.startsWith("\n\n", end) ? end + 2 : end;
+    const replacement = rescueWarning(token.text, source, warningStart, width, ui !== undefined);
 
-    if (afterWarning === undefined) {
+    if (replacement === undefined) {
       continue;
     }
 
-    const art = rescuedArt(token.text, width);
-
-    if (art === undefined) {
-      continue;
-    }
-
+    const { art, afterWarning } = replacement;
     const before = source.slice(Math.max(0, start - 2), start);
     const after = source[afterWarning] ?? "";
     parts.push(markdown.slice(copied, originalOffset(start)), artMarkdown(art, ui, before, after));
@@ -262,7 +274,7 @@ export default function diagrams(pi: ExtensionAPI): void {
     const last = event.context.contextMessages.findLast((message) => message.role === "assistant");
     const blocks = last?.content.flatMap((part) =>
       part.type === "text"
-        ? parser.lexer(part.text.trim()).filter((token) => isMermaid(token))
+        ? parser.lexer(part.text.replace(/^\uFEFF/u, "")).filter((token) => isMermaid(token))
         : [],
     );
     const failures = blocks?.flatMap(({ text }, index) => {

@@ -37,6 +37,7 @@ describe("diagram display", () => {
     const rescue = await transform();
     const rejected = mermaid(fenced(HORIZONTAL), DISPLAY);
     expect(rejected).toContain(`${WARNING} needs 70 columns, 56 available`);
+    expect(rescue(rejected, { ...DISPLAY, availableWidth: 55 })).toBe(rejected);
 
     expect(rescue(rejected)).toBe(mermaid(fenced(HORIZONTAL.replace("LR", "TD")), DISPLAY));
   });
@@ -145,6 +146,46 @@ describe("diagram display", () => {
     expect(paragraph?.raw).toContain("_keep after_");
 
     expect(rescue(rejected)).toBe(`Keep **before**\n\n${art}\n_keep after_`);
+  });
+
+  test.each([
+    "`Mermaid diagram not rendered: written by the author`  \n_keep me_",
+    "`Mermaid diagram not rendered: needs 70 columns, 56 available`  \n===\n_keep me_",
+  ])(
+    "preserves authored text after an earlier transformer removed Pi's warning: %j",
+    async (authored) => {
+      const rescue = await transform();
+      const rejected = mermaid(`${fenced(HORIZONTAL)}\n${authored}`, DISPLAY);
+      expect(rejected.split(WARNING)).toHaveLength(3);
+      const withoutPiWarning = rejected.replace(/^.*needs 70 columns, 56 available.*\n/mu, "");
+      expect(withoutPiWarning).toContain(authored);
+      expect(withoutPiWarning.split(WARNING)).toHaveLength(2);
+
+      expect(rescue(withoutPiWarning)).toBe(withoutPiWarning);
+    },
+  );
+
+  test.each(["  and more text\n", "   "])(
+    "preserves a diagnostic with a non-Pi ending: %j",
+    async (ending) => {
+      const rescue = await transform();
+      const warned = mermaid(fenced(HORIZONTAL), DISPLAY);
+      const changed = warned.trimEnd() + ending;
+      expect(changed).toContain(WARNING);
+
+      expect(rescue(changed)).toBe(changed);
+    },
+  );
+
+  test("rescues a real warning without consuming a following rule or authored prose", async () => {
+    const rescue = await transform(false);
+    const plain = createMermaidMarkdownTransformer({ getMode: () => "final" });
+    const after = "---\n_keep **this**_";
+    const rejected = plain(`${fenced(ANNOTATED)}\n${after}`, DISPLAY);
+    expect(rejected).toContain(WARNING);
+    const rows = [" ┌───┐", " │ A │", " └─┬─┘", "   │", "   ▼", " ┌───┐", " │ B │", " └───┘"];
+
+    expect(rescue(rejected)).toBe(`${rows.map((line) => `\`${line}\``).join("  \n")}\n\n${after}`);
   });
 
   test("rescues CRLF input without normalizing unrelated lines", async () => {
