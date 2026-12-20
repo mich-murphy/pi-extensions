@@ -56,13 +56,9 @@ function menu(
   const component = createContextMenu({
     resources,
     policy: () => new ResourcePolicy({ files, repositories: new Map() }),
-    save: (id, value) => {
-      const row = resources.find((r) => r.id === id);
-
-      if (row !== undefined) {
-        files.set(row.id, value);
-        writes.push([id, value]);
-      }
+    save: ({ id }, value) => {
+      files.set(id, value);
+      writes.push([id, value]);
     },
     tui: testTui(rows),
     theme: testTheme(),

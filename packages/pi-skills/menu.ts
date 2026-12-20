@@ -23,12 +23,21 @@ import type { ResourcePolicy, ToggleResource, ToggleValue } from "./resources";
 export type MenuOptions = {
   readonly resources: ReadonlyArray<ToggleResource>;
   readonly policy: () => ResourcePolicy;
-  readonly save: (id: string, value: ToggleValue) => void;
+  readonly save: (resource: ToggleResource, value: ToggleValue) => void;
   readonly tui: TUI;
   readonly theme: Theme;
   readonly keybindings: KeybindingsManager;
   readonly done: () => void;
 };
+
+const ROW_LABEL = {
+  enabled: "On",
+  disabled: "Off",
+  "manual-only": "Manual only",
+  "fixed-on": "Always on",
+} as const;
+
+type RowState = keyof typeof ROW_LABEL;
 
 type Group = Pick<ToggleResource, "origin" | "kind"> & { readonly title: string };
 
@@ -56,11 +65,13 @@ class ContextMenu implements Component, Focusable {
   private hasFocus = false;
 
   constructor(private readonly options: MenuOptions) {
-    const items = GROUPS.map<SettingItem>((group) => {
-      const resources = options.resources.filter(
+    const groups = GROUPS.map((group) => ({
+      group,
+      resources: options.resources.filter(
         (r) => r.origin === group.origin && r.kind === group.kind,
-      );
-
+      ),
+    }));
+    const items = groups.map<SettingItem>(({ group, resources }) => {
       const item: SettingItem = {
         id: group.title,
         label: group.title,
@@ -71,7 +82,10 @@ class ContextMenu implements Component, Focusable {
         item.submenu = (_value, back) => {
           this.active = new ResourceList(options, group, resources, () => {
             this.active = undefined;
-            back(this.count(group, resources));
+            back();
+            for (const entry of groups) {
+              this.root.updateValue(entry.group.title, this.count(entry.group, entry.resources));
+            }
           });
           this.active.focused = this.hasFocus;
 
@@ -252,7 +266,8 @@ class ResourceList implements Component, Focusable {
 
     if (keys.matches(data, "tui.select.pageUp") || keys.matches(data, "tui.select.pageDown")) {
       const direction = keys.matches(data, "tui.select.pageUp") ? -1 : 1;
-      const index = this.filtered().findIndex((r) => r.id === this.list.getSelectedItem()?.value);
+      const selected = this.list.getSelectedItem()?.value;
+      const index = this.filtered().findIndex((r) => r.id === selected);
       this.list.setSelectedIndex(index + direction * this.maxRows());
       this.selected = this.list.getSelectedItem()?.value;
 
@@ -280,7 +295,9 @@ class ResourceList implements Component, Focusable {
 
   private createList(): SelectList {
     const resources = this.filtered();
-    const states = new Map<string, string>(resources.map((r) => [r.id, this.value(r)]));
+    const states = new Map<string, string>(
+      resources.map((r) => [r.id, ROW_LABEL[this.rowState(r)]]),
+    );
     const stateWidth = Math.max(3, ...[...states.values()].map((value) => visibleWidth(value)));
 
     const nameWidth = Math.max(
@@ -339,36 +356,34 @@ class ResourceList implements Component, Focusable {
     return list;
   }
 
-  private value(resource: ToggleResource): string {
+  private rowState(resource: ToggleResource): RowState {
     if (resource.editability === "manual-only") {
-      return "Manual only";
+      return "manual-only";
     }
 
-    if (this.fixed(resource)) {
-      return "Always on";
-    }
+    const value = this.options.policy().value(resource);
 
-    return this.options.policy().value(resource) === "enabled" ? "On" : "Off";
-  }
-
-  private fixed(resource: ToggleResource): boolean {
-    return (
-      resource.kind === "instruction" &&
-      resource.origin === "global" &&
-      this.options.policy().value(resource) === "enabled"
-    );
+    return resource.kind === "instruction" && resource.origin === "global" && value === "enabled"
+      ? "fixed-on"
+      : value;
   }
 
   private toggle(): void {
-    const resource = this.resources.find((r) => r.id === this.list.getSelectedItem()?.value);
+    const selected = this.list.getSelectedItem()?.value;
+    const resource = this.resources.find((r) => r.id === selected);
 
-    if (resource === undefined || resource.editability === "manual-only" || this.fixed(resource)) {
+    if (resource === undefined) {
+      return;
+    }
+
+    const state = this.rowState(resource);
+
+    if (state === "manual-only" || state === "fixed-on") {
       return;
     }
 
     this.selected = resource.id;
-    const value = this.options.policy().value(resource) === "enabled" ? "disabled" : "enabled";
-    this.options.save(resource.id, value);
+    this.options.save(resource, state === "enabled" ? "disabled" : "enabled");
     this.list = this.createList();
   }
 }

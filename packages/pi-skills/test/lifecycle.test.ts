@@ -348,6 +348,28 @@ describe("extension lifecycle", () => {
     ]);
   });
 
+  test("refreshes the other category counts from the saved choices", async () => {
+    const instruction = join(cwd, "AGENTS.md");
+    const testHarness = harness({
+      load: () => Result.succeed(overrides()),
+      set: (id, value) => {
+        expect([id, value]).toStrictEqual([instruction, "disabled"]);
+
+        return Result.succeed(overrides({ [instruction]: "disabled", [skillPath]: "disabled" }));
+      },
+    });
+
+    await testHarness.runCommand("", {
+      promptOptions: { ...options, contextFiles: [{ path: instruction, content: "# Project" }] },
+      custom: async (factory) => {
+        const { rendered } = await driveDialog(factory, ["\r", ESCAPE], 120, 2);
+        const text = plain(rendered).join("\n");
+        expect(text).toMatch(/Project instructions\s+0 on/u);
+        expect(text).toMatch(/Global skills\s+0 on/u);
+      },
+    });
+  });
+
   test("source-authored manual-only policy wins over persisted enables in the prompt", async () => {
     const manual = { ...research, disableModelInvocation: true };
     const testHarness = harness(storeWith({ [skillPath]: "enabled" }));
