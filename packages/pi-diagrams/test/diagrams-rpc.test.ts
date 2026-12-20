@@ -36,6 +36,12 @@ describe("diagram continuation in Pi RPC", () => {
       nudgeOnRequest: [false, true],
     },
     {
+      scenario: "redraws a top-level diagram after a byte order mark",
+      prompt: "Draw a diagram",
+      body: `\uFEFF${fenced(WIDE)}`,
+      nudgeOnRequest: [false, true],
+    },
+    {
       scenario: "does not redraw a Mermaid code example indented as literal text",
       prompt: "Show an indented Mermaid code example",
       body: fenced(UNSUPPORTED).replaceAll(/^/gmu, "    "),

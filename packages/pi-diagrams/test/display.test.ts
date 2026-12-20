@@ -37,6 +37,7 @@ describe("diagram display", () => {
     const rescue = await transform();
     const rejected = mermaid(fenced(HORIZONTAL), DISPLAY);
     expect(rejected).toContain(`${WARNING} needs 70 columns, 56 available`);
+    expect(rescue(rejected, { ...DISPLAY, availableWidth: 55 })).toBe(rejected);
 
     expect(rescue(rejected)).toBe(mermaid(fenced(HORIZONTAL.replace("LR", "TD")), DISPLAY));
   });
@@ -147,17 +148,22 @@ describe("diagram display", () => {
     expect(rescue(rejected)).toBe(`Keep **before**\n\n${art}\n_keep after_`);
   });
 
-  test("does not consume an authored warning lookalike if an earlier transformer removed Pi's warning", async () => {
-    const rescue = await transform();
-    const authored = "`Mermaid diagram not rendered: written by the author`  \n_keep me_";
-    const rejected = mermaid(`${fenced(HORIZONTAL)}\n${authored}`, DISPLAY);
-    expect(rejected.split(WARNING)).toHaveLength(3);
-    const withoutPiWarning = rejected.replace(/^.*needs 70 columns, 56 available.*\n/mu, "");
-    expect(withoutPiWarning).toContain(authored);
-    expect(withoutPiWarning.split(WARNING)).toHaveLength(2);
+  test.each([
+    "`Mermaid diagram not rendered: written by the author`  \n_keep me_",
+    "`Mermaid diagram not rendered: needs 70 columns, 56 available`  \n===\n_keep me_",
+  ])(
+    "preserves authored text after an earlier transformer removed Pi's warning: %j",
+    async (authored) => {
+      const rescue = await transform();
+      const rejected = mermaid(`${fenced(HORIZONTAL)}\n${authored}`, DISPLAY);
+      expect(rejected.split(WARNING)).toHaveLength(3);
+      const withoutPiWarning = rejected.replace(/^.*needs 70 columns, 56 available.*\n/mu, "");
+      expect(withoutPiWarning).toContain(authored);
+      expect(withoutPiWarning.split(WARNING)).toHaveLength(2);
 
-    expect(rescue(withoutPiWarning)).toBe(withoutPiWarning);
-  });
+      expect(rescue(withoutPiWarning)).toBe(withoutPiWarning);
+    },
+  );
 
   test.each(["  and more text\n", "   "])(
     "preserves a diagnostic with a non-Pi ending: %j",

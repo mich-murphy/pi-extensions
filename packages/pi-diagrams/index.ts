@@ -137,6 +137,7 @@ function rescueWarning(
   source: string,
   warningStart: number,
   width: number,
+  themed: boolean,
 ): { art: Art; afterWarning: number } | undefined {
   const newline = source.indexOf("\n", warningStart);
 
@@ -152,13 +153,24 @@ function rescueWarning(
 
   const [span] = parser.Lexer.lexInline(line);
 
-  if (span?.type !== "codespan" || typeof span.text !== "string" || line !== `${span.raw}  `) {
+  if (
+    span?.type !== "codespan" ||
+    typeof span.text !== "string" ||
+    line !== `${codeSpan(span.text)}  `
+  ) {
+    return undefined;
+  }
+
+  const diagnostic = stripTerminalSequences(span.text);
+  const standalone = newline + 1 === source.length || source[newline + 1] === "\n";
+
+  if (themed && diagnostic === span.text && !standalone) {
     return undefined;
   }
 
   const original = render(diagram);
 
-  if (original === null || stripTerminalSequences(span.text) !== piWarning(original, width)) {
+  if (original === null || diagnostic !== piWarning(original, width)) {
     return undefined;
   }
 
@@ -189,7 +201,7 @@ function rescue(markdown: string, width: number, ui: ExtensionUIContext | undefi
     }
 
     const warningStart = source.startsWith("\n\n", end) ? end + 2 : end;
-    const replacement = rescueWarning(token.text, source, warningStart, width);
+    const replacement = rescueWarning(token.text, source, warningStart, width, ui !== undefined);
 
     if (replacement === undefined) {
       continue;
@@ -261,7 +273,9 @@ export default function diagrams(pi: ExtensionAPI): void {
 
     const last = event.context.contextMessages.findLast((message) => message.role === "assistant");
     const blocks = last?.content.flatMap((part) =>
-      part.type === "text" ? parser.lexer(part.text).filter((token) => isMermaid(token)) : [],
+      part.type === "text"
+        ? parser.lexer(part.text.replace(/^\uFEFF/u, "")).filter((token) => isMermaid(token))
+        : [],
     );
     const failures = blocks?.flatMap(({ text }, index) => {
       const reason = problem(text);
