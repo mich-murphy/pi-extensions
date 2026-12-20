@@ -54,19 +54,24 @@ export type HerdrError =
   | HerdrProtocolError
   | HerdrRpcError;
 
-const AgentStatusSchema = Schema.Literals(["idle", "working", "blocked", "done", "unknown"]);
+export const AgentStatusSchema = Schema.Literals(["idle", "working", "blocked", "done", "unknown"]);
 
 export type AgentStatus = typeof AgentStatusSchema.Type;
 
-const ReadSourceSchema = Schema.Literals(["visible", "recent", "recent_unwrapped", "detection"]);
+export const ReadSourceSchema = Schema.Literals([
+  "visible",
+  "recent",
+  "recent_unwrapped",
+  "detection",
+]);
 
 export type ReadSource = typeof ReadSourceSchema.Type;
 
-const ReadFormatSchema = Schema.Literals(["text", "ansi"]);
+export const ReadFormatSchema = Schema.Literals(["text", "ansi"]);
 
 export type ReadFormat = typeof ReadFormatSchema.Type;
 
-const SplitDirectionSchema = Schema.Literals(["right", "down"]);
+export const SplitDirectionSchema = Schema.Literals(["right", "down"]);
 
 export type SplitDirection = typeof SplitDirectionSchema.Type;
 

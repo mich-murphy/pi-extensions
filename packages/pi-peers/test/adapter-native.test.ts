@@ -263,14 +263,17 @@ describe("production adapter / native local gateway vertical slice", () => {
         correlation: "none",
         durable: false,
       });
-      expect(left.session.receipts.durableFor(message.id)).toBe(false);
       await expect.poll(() => notices.length).toBe(1);
+      const { inboxBytes } = right.session.status();
+      expect(inboxBytes).toBeGreaterThan(0);
       await expect(left.session.send(receiver, "team", message)).resolves.toStrictEqual(admitted);
+      expect(right.session.status().inboxBytes).toBe(inboxBytes);
       await expect(
         left.session.send(receiver, "team", { ...message, content: "conflicting content" }),
       ).resolves.toMatchObject({ tag: "not_admitted", code: "id_conflict" });
-      expect(right.session.state.stats()).toMatchObject({ inboxMessages: 1, receipts: 1 });
+      expect(right.session.status()).toMatchObject({ inboxMessages: 1, receipts: 1 });
       const taken = right.session.take(8);
+      expect(right.session.status()).toMatchObject({ inboxBytes: 0, receipts: 1 });
       expect(taken.messages).toHaveLength(1);
       expect(taken.messages[0]).toMatchObject({
         from: sender,
