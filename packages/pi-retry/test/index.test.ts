@@ -22,7 +22,20 @@ describe("extension factory", () => {
     vi.advanceTimersByTime(CHECK_INTERVAL_MS);
     expect(pi.sent).toHaveLength(0);
     vi.advanceTimersByTime(CHECK_INTERVAL_MS);
-    expect(pi.sent).toHaveLength(1);
+    const reset = new Date(2 * CHECK_INTERVAL_MS).toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    expect(pi.sent).toStrictEqual([
+      {
+        message: {
+          customType: "retry",
+          content: `Retried after the usage limit reset at ${reset}`,
+          display: true,
+        },
+        options: { triggerTurn: true },
+      },
+    ]);
 
     vi.advanceTimersByTime(CHECK_INTERVAL_MS * 10);
     expect(pi.sent).toHaveLength(1);

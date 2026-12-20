@@ -49,12 +49,12 @@ describe("retrying a transient failure", () => {
     });
     expect(pi.notifications).toStrictEqual([
       {
-        message: "Provider error. Pi will retry at t+1m (attempt 1); `/retry off` cancels.",
+        message: "Provider error. Retry planned for t+1m (attempt 1); `/retry off` cancels.",
         level: "warning",
       },
     ]);
     expect(pi.widgetText(RETRY_TYPE)).toBe(
-      "⏸ Provider error · attempt 1 · retry at t+1m · /retry off to cancel",
+      "⏸ Provider error · attempt 1 · target t+1m · /retry off to cancel",
     );
 
     pi.advanceTo(MINUTE - 1);
@@ -82,7 +82,7 @@ describe("retrying a transient failure", () => {
 
     expect(fail(pi)).toBeDefined();
     expect(pi.notifications.at(-1)?.message).toBe(
-      "Provider error. Pi will retry at t+1.5m (attempt 1); `/retry off` cancels.",
+      "Provider error. Retry planned for t+1.5m (attempt 1); `/retry off` cancels.",
     );
     pi.advanceTo(MINUTE);
     pi.advanceTo(2 * MINUTE);
@@ -129,7 +129,7 @@ describe("a transient failure after a usage-limit wait", () => {
       entries: [{ type: "context_edit", targetId: "a1", replacement: null }],
     });
     expect(pi.notifications.at(-1)).toStrictEqual({
-      message: "Provider error. Pi will retry at t+242m (attempt 1); `/retry off` cancels.",
+      message: "Provider error. Retry planned for t+242m (attempt 1); `/retry off` cancels.",
       level: "warning",
     });
     expect(pi.timerCount()).toBe(1);
@@ -145,7 +145,7 @@ describe("a transient failure after a usage-limit wait", () => {
 
     expect(fail(pi)).toBeDefined();
     expect(pi.notifications.at(-1)).toStrictEqual({
-      message: "Provider error. Pi will retry at t+126m (attempt 1); `/retry off` cancels.",
+      message: "Provider error. Retry planned for t+126m (attempt 1); `/retry off` cancels.",
       level: "warning",
     });
     expect(pi.timerCount()).toBe(1);
@@ -194,7 +194,7 @@ describe("piRetry.transient settings", () => {
       entries: [{ type: "context_edit", targetId: "a1", replacement: null }],
     });
     expect(pi.notifications.at(-1)).toStrictEqual({
-      message: "Provider error. Pi will retry at t+3m (attempt 3); `/retry off` cancels.",
+      message: "Provider error. Retry planned for t+3m (attempt 3); `/retry off` cancels.",
       level: "warning",
     });
     expect(pi.notifications.some(({ message }) => message.startsWith("Invalid piRetry"))).toBe(
@@ -221,7 +221,7 @@ describe("piRetry.transient settings", () => {
         level: "warning",
       },
       {
-        message: "Provider error. Pi will retry at t+1m (attempt 1); `/retry off` cancels.",
+        message: "Provider error. Retry planned for t+1m (attempt 1); `/retry off` cancels.",
         level: "warning",
       },
     ]);

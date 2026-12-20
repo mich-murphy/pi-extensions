@@ -395,17 +395,17 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     const [notice, label] =
       plan.reason === "usage-limit"
         ? [
-            `Usage limit reached. Pi will continue at ${time}; \`/retry off\` cancels.`,
+            `Usage limit reached. Retry planned for ${time}; \`/retry off\` cancels.`,
             "Usage limit reached",
           ]
         : [
-            `Provider error. Pi will retry at ${time} (attempt ${String(plan.attempt)}); \`/retry off\` cancels.`,
+            `Provider error. Retry planned for ${time} (attempt ${String(plan.attempt)}); \`/retry off\` cancels.`,
             `Provider error · attempt ${String(plan.attempt)}`,
           ];
 
     ctx.ui.notify(notice, "warning");
     ctx.ui.setWidget(RETRY_TYPE, (_tui, theme) => {
-      const reason = theme.fg("muted", `${label} · retry at ${time} · `);
+      const reason = theme.fg("muted", `${label} · target ${time} · `);
 
       return new Text(
         `${theme.fg("warning", "⏸ ")}${reason}${theme.fg("dim", "/retry off to cancel")}`,
