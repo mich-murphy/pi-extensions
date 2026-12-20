@@ -1,10 +1,10 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { constants, existsSync, readFileSync, watch } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import { open, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Server } from "node:net";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { setImmediate as socketTurn } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { TestCase } from "@hegeldev/hegel";
@@ -211,7 +211,7 @@ class FakeGateway {
 
 function fakeProgram(
   version: string,
-  pause: { armed: string; waiting: string; resume: string },
+  pause: { armed: string; committed: string; waiting: string; resume: string },
 ): string {
   const metadata = JSON.stringify({
     name: "pi-gateway",
@@ -224,12 +224,13 @@ function fakeProgram(
     "#!/bin/sh",
     `if [ "$1" = --version ]; then echo '${metadata}'; exit 0; fi`,
     `if [ "$1" = --setup-lock ] && [ -f ${JSON.stringify(pause.armed)} ]; then`,
-    `  rm ${JSON.stringify(pause.armed)}`,
-    `  ${JSON.stringify(builtGateway)} "$@" || exit $?`,
+    `  mv ${JSON.stringify(pause.armed)} ${JSON.stringify(pause.committed)} || exit $?`,
+    `elif [ "$1" = --setup-lock ] && [ -f ${JSON.stringify(pause.committed)} ]; then`,
+    `  rm ${JSON.stringify(pause.committed)} || exit $?`,
     `  exec 3<> ${JSON.stringify(pause.resume)}`,
-    `  : > ${JSON.stringify(pause.waiting)}`,
-    "  IFS= read -r ready <&3",
-    "  exit 0",
+    `  printf 'ready\\n' > ${JSON.stringify(pause.waiting)} || exit $?`,
+    "  IFS= read -r ready <&3 || exit $?",
+    "  exec 3>&-",
     "fi",
     `exec ${JSON.stringify(builtGateway)} "$@"`,
     "",
@@ -242,6 +243,7 @@ async function fakeTools(root: string, name: string) {
   const tailscale = join(root, "tailscale");
   const pause = {
     armed: join(root, "armed"),
+    committed: join(root, "committed"),
     waiting: join(root, "waiting"),
     resume: join(root, "resume"),
   };
@@ -254,7 +256,7 @@ async function fakeTools(root: string, name: string) {
     writeFile(old, fakeProgram("0.4.7", pause), { mode: 0o500 }),
     writeFile(next, fakeProgram("0.4.8", pause), { mode: 0o500 }),
     writeFile(tailscale, `#!/bin/sh\nprintf '%s\\n' '${status}'\n`, { mode: 0o500 }),
-    promisify(execFile)("/usr/bin/mkfifo", ["-m", "600", pause.resume]),
+    promisify(execFile)("/usr/bin/mkfifo", ["-m", "600", pause.waiting, pause.resume]),
   ]);
 
   return { old, next, tailscale, pause };
@@ -476,31 +478,25 @@ class Walk {
       this.saved = savedBy(kind, this.saved, edited, label);
       await this.external(this.saved.machineId);
     } finally {
-      await rm(waiting);
       await releaseInterleaving(resume);
     }
   }
 }
 
 async function waitForInterleaving(waiting: string, completing: Promise<void>): Promise<void> {
-  const ready = Promise.withResolvers<undefined>();
-  const watcher = watch(dirname(waiting), (_event, changed) => {
-    if (changed === basename(waiting) && existsSync(waiting)) {
-      ready.resolve(undefined);
-    }
-  });
-  watcher.once("error", ready.reject);
+  const reader = promisify(execFile)("/bin/cat", [waiting]);
   try {
-    if (!existsSync(waiting)) {
-      await Promise.race([
-        ready.promise,
-        completing.then(() => {
-          throw new Error("The action returned before its committed record could be interleaved");
-        }),
-      ]);
+    const { stdout } = await Promise.race([
+      reader,
+      completing.then(() => {
+        throw new Error("The action returned before its committed record could be interleaved");
+      }),
+    ]);
+    if (stdout !== "ready\n") {
+      throw new Error("Expected the review lock readiness signal");
     }
   } finally {
-    watcher.close();
+    reader.child.kill();
   }
 }
 
