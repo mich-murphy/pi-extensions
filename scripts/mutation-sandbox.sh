@@ -18,7 +18,8 @@ if [[ "${1:-}" == "--inside" ]]; then
   rsync -a --delete --exclude node_modules --exclude .git --exclude coverage --exclude .fallow \
     --exclude packages/pi-peers/gateway/target /src/ /sandbox/repo/
   cd /sandbox/repo
-  if ! cmp -s package-lock.json node_modules/.sandbox-lock; then
+  export npm_config_cache=/sandbox/npm
+  if [[ ! -d "$npm_config_cache" ]] || ! cmp -s package-lock.json node_modules/.sandbox-lock; then
     npm ci --no-audit --no-fund >&2
     cp package-lock.json node_modules/.sandbox-lock
   fi
