@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { registerFeedback } from "../feedback.ts";
 import type { FeedbackParams } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
@@ -93,6 +93,37 @@ describe("/feedback for the whole session", () => {
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
   });
+
+  test.each([
+    { next: "on", error: undefined, level: "info", text: "is on for this session" },
+    {
+      next: "off",
+      error: new Error("disk full"),
+      level: "warning",
+      text: "could not be saved: disk full",
+    },
+  ])(
+    "only the newer /feedback $next announces its outcome",
+    async ({ next, error, level, text }) => {
+      const session = SessionManager.inMemory("/repo");
+      const pi = registered(session);
+      const append = session.appendCustomEntry.bind(session);
+      let nested: Promise<void> | undefined;
+      vi.spyOn(session, "appendCustomEntry").mockImplementationOnce((type, data) => {
+        const id = append(type, data);
+        pi.failAppends(error);
+        nested = pi.command(next);
+        return id;
+      });
+
+      await pi.command("off");
+      await nested;
+
+      expect(pi.notifications).toHaveLength(1);
+      expect(pi.notifications[0]?.level).toBe(level);
+      expect(pi.notifications[0]?.message).toContain(text);
+    },
+  );
 
   test("stays off after /reload re-activates the tool", async () => {
     const session = SessionManager.inMemory("/repo", { id: "session-a" });
