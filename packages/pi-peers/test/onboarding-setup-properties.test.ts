@@ -515,14 +515,6 @@ async function releaseInterleaving(resume: string): Promise<void> {
   }
 }
 
-async function walkSteps(walk: Walk, steps: ReadonlyArray<Action>, index: number): Promise<void> {
-  const action = steps[index];
-  if (action !== undefined) {
-    await walk.step(action);
-    await walkSteps(walk, steps, index + 1);
-  }
-}
-
 function drawSequence(tc: TestCase): Array<Action> {
   const edit = tc.draw(actionGenerator);
   const review = { ...edit, kind: "apply", interleaving: "none" } as const;
@@ -583,7 +575,9 @@ async function walkScenario(initial: string, steps: ReadonlyArray<Action>): Prom
       () => undefined,
     );
     await walk.gateway.start(true);
-    await walkSteps(walk, steps, 0);
+    for (const action of steps) {
+      await walk.step(action);
+    }
     await walk.gateway.stop();
     await walk.gateway.start(true);
     return {
