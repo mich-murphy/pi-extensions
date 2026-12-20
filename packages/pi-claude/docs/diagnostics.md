@@ -1,48 +1,25 @@
 # `pi-claude` diagnostics
 
-Cache diagnostics are opt-in. They hold counts, breakpoint positions, usage, and truncated SHA-256 fingerprints. They never hold prompt text or image bytes.
-
 ## Turn on diagnostics
 
-- `PI_CLAUDE_CACHE_DIAGNOSTICS=1` writes `[claude-cache]` JSON lines to redirected stderr. A terminal stderr stays silent.
-- `PI_CLAUDE_CACHE_DIAGNOSTICS_FILE=<path>` appends records to the file, created with mode `0600`, even when stderr is a terminal.
+To compare cache reuse between turns, capture `[claude-cache]` records. Use a new log in a private directory:
 
 ```sh
-PI_CLAUDE_CACHE_DIAGNOSTICS=1 pi 2>claude-diagnostics.log
+(umask 077; PI_CLAUDE_CACHE_DIAGNOSTICS=1 pi 2>claude-diagnostics.log)
 ```
+
+To keep terminal stderr, set `PI_CLAUDE_CACHE_DIAGNOSTICS_FILE` to a private path instead. This enables cache logging and takes precedence over stderr. Pi appends JSON lines and creates new files with mode `0600`.
+
+Cache records include counts and fingerprints, not prompt text or image bytes. Query summaries omit tool arguments and results. Review records before sharing them.
 
 ## Records
 
-Each record has a `type` and a `turn`.
+- Match `usage` and `request` records by `turn`. When less than half the prompt came from cache, check `likelyMissCause`. It's an estimate: `ttl-expired` compares the time between requests with the previous cache lifetime. For `prefix-changed`, check `prefixChange` for changes to the model, reasoning, tools or prompt.
+- To see which model answered, look in `query.models` on a `usage` record or a `query` record from a failure without usage. Use `canonicalModel` when present; a selector alone doesn't confirm the resolved model.
+- To investigate a rejected tool, find `pi-claude-rejected-tool` in the assistant diagnostics and match `details.toolCallId` to the call. The diagnostic omits inputs.
 
-| Type | Content |
-| --- | --- |
-| `request` | Model, thinking level, TTL, prompt size, `breakpoints`, fingerprints, the prefix shared with the previous request, and `prefixChange`. |
-| `usage` | Token counts, `cacheReadPercent`, `possibleCollapse`, `likelyMissCause` when reuse is below half, and the `query` summary. |
-| `query` | The `query` summary of a failed turn without usage. |
-
-`prefixChange` is `first`, `appended`, `system-changed`, `tools-changed`, `history-rewritten`, `model-changed`, or `reasoning-changed`.
-
-| `likelyMissCause` | Meaning |
-| --- | --- |
-| `caching-disabled` | The request has cache retention set to `none`. |
-| `below-minimum` | The prompt is below the model's cacheable minimum. |
-| `ttl-expired` | The previous write outlived its lifetime. |
-| `prefix-changed` | The prompt diverged from the previous one. |
-| `lookback` | No breakpoint sits within 20 blocks of the previous write. |
-
-The `query` summary has the outcome, SDK turn count, `modelRequests`, per-model tokens, the API error, and rejected and fallback call counts. It never holds tool arguments or results.
+For field definitions, see [cache records](../cache-tracker.ts) and [query summaries](../sdk/query-diagnostics.ts).
 
 ## Failure records
 
-With stderr redirected, each failed turn writes a `[claude-error]` JSON record:
-
-| Field | Meaning |
-| --- | --- |
-| `schemaVersion` | `1` |
-| `kind` | `authentication`, `cancelled`, `defect`, `host-sleep`, `internal-continuation`, `network`, `protocol`, `provider`, `rate-limit`, `server-error`, `stream-interrupted`, `timeout`, `tool-contract`, or `usage-limit`. |
-| `errorTag` | The provider's error type. |
-| `operation` | `start` or `iterate`, for transport failures. |
-| `terminalReason` | The SDK's terminal reason |
-| `toolContract` | `naming` or `schema` |
-| `streamInterruption` | `api-retry`, `new-attempt`, or `api-error`. |
+Use a new log in a private directory: `(umask 077; pi 2>claude-diagnostics.log)`. Failed turns write `[claude-error]` records to redirected stderr even when cache diagnostics are off. Start with `kind`; a `stream-interrupted` record also has `streamInterruption`. For the available fields, see [failure records](../sdk/failure-diagnostics.ts).

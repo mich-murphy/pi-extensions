@@ -1,25 +1,21 @@
 # `pi-vim`
 
-Adds a Vim-style Normal mode to Pi's prompt editor in the terminal UI.
-
 ## Usage
 
-The editor starts in Insert mode and returns to it after each prompt. For Normal mode, press `Esc` or `Ctrl+[`. The bottom border shows the mode. To toggle Vim keys for this session, run `/vim`, `/vim on`, or `/vim off`.
+The terminal prompt editor starts in Insert mode. Press `Esc` or `Ctrl+[` for Normal mode; submitting a prompt returns to Insert. The editor border shows the mode. `/vim` toggles Vim keys; `/vim on` and `/vim off` set them for this session.
 
-| Key | Action |
+| Normal keys | Action |
 | --- | --- |
-| `h` `j` `k` `l` | Left, down, up, right; `j` `k` browse history |
-| `w` `b` `0` `$` | Next word, previous word, line start, line end |
-| `i` `a` `I` `A` | Insert at or after the cursor, at line start, or at line end |
-| `o` `O` | Open a line below or before |
-| `x` `D` `C` | Delete a character, delete to line end, or change to line end |
-| `dd` `cc` | Delete or change the line |
-| `dw` `cw` `diw` `ciw` | Delete or change a word or an inner word |
+| `h` `j` `k` `l` | Left/down/up/right; `j`/`k` also browse history |
+| `w` `b` `0` `$` | Next/previous word, line start/end |
+| `i` `a` `I` `A` | Insert at/after cursor, at line start/end |
+| `o` `O` | Open a line below/above |
+| `x` `D` `C` | Delete character; delete/change to line end |
+| `dd` `cc` | Delete/change line |
+| `dw` `cw` `diw` `ciw` | Delete/change word or inner word |
 | `u` | Undo |
-| `Esc` | Cancel a pending command, otherwise interrupt as in Pi |
-
-Other keys keep their Pi meaning or do nothing.
+| `Esc` | Cancel pending keys, otherwise pass Escape to Pi |
 
 ## Differences from `vim`
 
-Words follow Pi's boundaries. `diw` and `ciw` do nothing on whitespace. Counts, `.`, visual mode, registers, `p`, and search aren't supported.
+Words follow Pi boundaries; `diw` and `ciw` do nothing on whitespace. No counts, `.`, visual mode, registers, `p`, or search. Other keys pass through to Pi or do nothing.
