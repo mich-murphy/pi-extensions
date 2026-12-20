@@ -612,7 +612,7 @@ function drawEditedResource(tc: TestCase) {
     tc.draw(booleans()),
   );
   const old = { ...original, body: tc.draw(text()) };
-  const body = `Example: The user changed /skills. ${old.body}`;
+  const body = `Example: The user changed /skills. This note supersedes earlier /skills notes. ${old.body}`;
   return { old, edited: { ...old, body } };
 }
 
@@ -645,8 +645,8 @@ function legacyAdvice(
   return {
     role: "custom",
     customType: "pi-skill-toggle",
-    content: `The user changed /skills. This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.\n${body}`,
-    details: { visible },
+    content: `The user changed /skill-toggle. This note supersedes earlier /skill-toggle notes and overrides the skills and project instructions listed in the system prompt.\n${body}`,
+    details: { version: 1, visible },
   } as const;
 }
 

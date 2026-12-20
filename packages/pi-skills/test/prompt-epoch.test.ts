@@ -315,7 +315,38 @@ describe("standalone toggle notes", () => {
       content:
         "The user changed /skills. This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.\nDisabled skills (do not load unless the user invokes /skill:<name>): alpha",
     };
-    expect(planFor([head([skillA, skillB]), earlier, assistant], [skillA.id]).note).toBeUndefined();
+    const initial = head([skillA, skillB]);
+    expect(planFor([initial, earlier, assistant], [skillA.id]).note).toBeUndefined();
+    for (const reader of ["bash", "indirect"] as const) {
+      const skills = `<skills>\n${formatSkillsForPrompt(options.skills, reader).trim()}\n</skills>`;
+      const alternate = { ...initial, sections: { ...initial.sections, skills } };
+      expect(planFor([alternate, earlier, assistant], [skillA.id]).note).toBeUndefined();
+    }
+  });
+
+  test("an authored catalog change refreshes a denial once even if a later hook restores it", () => {
+    const initial = head([skillA, skillB]);
+    const denial = planFor([initial, assistant], [skillA.id]).note;
+    assert(denial);
+    const preview = (prior: typeof denial) =>
+      planPrompt({
+        ...snap([initial, { role: "custom", ...prior }, assistant]),
+        resources,
+        options: { ...options, sections: { skills: "Updated catalog" } },
+        refreshSkills: false,
+        desiredHidden: new Set([skillA.id]),
+      });
+    const plan = preview(denial);
+    assert(plan.note);
+    expect(plan.note.content).toBe(denial.content);
+    expect(preview(plan.note).note).toBeUndefined();
+    const id = plan.note.details.previewIds?.skill;
+    expect(id).toMatch(/^[0-9a-f]{64}$/u);
+    expect(plan.note.details).toStrictEqual({
+      version: 1,
+      visible: [skillB.id, rules.id].toSorted(),
+      previewIds: { skill: id },
+    });
   });
 
   test("a second note restates the first one's changes", () => {

@@ -6,7 +6,7 @@ import { sectionPreview } from "./prompt-filter";
 import { isInPrompt, RESOURCE_SECTIONS, skillReader } from "./prompt-view";
 import type { PromptResource } from "./prompt-view";
 import type { ResourcePath } from "./resource-path";
-import { noteView, toggleChanges, toggleNote } from "./toggle-note";
+import { currentNoteText, noteView, toggleChanges, toggleNote } from "./toggle-note";
 import type { ToggleChanges, ToggleNote } from "./toggle-note";
 
 export type Epoch = "initial" | "model-change" | "frozen";
@@ -69,8 +69,7 @@ function latestNote(messages: ReadonlyArray<TranscriptMessage>) {
       continue;
     }
     const text = "content" in message ? message.content : undefined;
-    const content =
-      typeof text === "string" ? text.replace(/^The user changed \/skills\. /u, "") : null;
+    const content = typeof text === "string" ? currentNoteText(text) : null;
 
     const details = "details" in message ? message.details : undefined;
     const previews = hasPreviews(details) ? details.previewIds : undefined;

@@ -39,6 +39,13 @@ const DISABLED_INSTRUCTIONS = "Disabled instructions (disregard): ";
 
 const isVisibleDetails = Schema.is(Schema.Struct({ visible: Schema.Array(Schema.String) }));
 
+export function currentNoteText(text: string): string {
+  return text.replace(
+    /^The user changed \/(?<command>skills|skill-toggle)\. This note supersedes earlier \/\k<command> notes/u,
+    SUPERSEDES,
+  );
+}
+
 export function noteView(message: { readonly role: string }): ReadonlySet<string> | undefined {
   if (
     message.role !== "custom" ||
