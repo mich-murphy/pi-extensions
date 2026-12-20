@@ -100,7 +100,8 @@ describe("pi-feedback triage commands", () => {
     expect(stdout).toContain("Even --dry-run can fetch the repository");
     expect(stdout).toContain("update the ledger");
     expect(stdout).toContain("commits passing changes in a temporary worktree");
-    expect(stdout).toContain("It does not push a fix or open a pull request");
+    expect(stdout).toContain("By default, triage pushes the fix and opens a pull request.");
+    expect(stdout).toContain("With --dry-run, it does not push or open a pull request.");
     expect(stderr).toBe("");
     await expect(readFile(ledger, "utf8")).resolves.toBe(before);
     await expect(run("--help", "--dry-run")).resolves.toBe(2);
