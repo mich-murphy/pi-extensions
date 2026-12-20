@@ -82,7 +82,11 @@ type Prepared = {
   readonly promptVersion: string;
 };
 
-type Budget = { readonly deadline: number; readonly signal: AbortSignal };
+type Budget = {
+  readonly deadline: number;
+  readonly signal: AbortSignal;
+  readonly requireOwner: () => Promise<void>;
+};
 
 type CommitMessage = { readonly subject: string; readonly body: string };
 
@@ -592,6 +596,7 @@ async function openPullRequest(
   message: CommitMessage,
   budget: Budget,
 ): Promise<string> {
+  await budget.requireOwner();
   await workspaceGit(
     budget,
     "push",
@@ -599,6 +604,7 @@ async function openPullRequest(
     ["push", "-q", "origin", `HEAD:refs/heads/${workspace.branch}`],
     env,
   );
+  await budget.requireOwner();
   const created = await phaseRun(
     budget,
     "PR creation",
@@ -655,6 +661,7 @@ async function applyVerdict(
   }
 
   const message = commitMessage(prepared.candidate.group, verdict, prepared, workspace.runId);
+  await budget.requireOwner();
   await workspaceGit(
     budget,
     "commit",
@@ -755,14 +762,25 @@ async function triageIn(
 
   const state = await runModel(options, prepared, workspace, prompt, budget);
   const applied = await applyVerdict(options, prepared, workspace, state.verdict, budget);
-  checkStopped(budget.signal);
-  const row = await appendEvent(options.ledger, triageDraft(prepared, workspace, state, applied));
+  try {
+    await budget.requireOwner();
+    checkStopped(budget.signal);
+    const row = await appendEvent(options.ledger, triageDraft(prepared, workspace, state, applied));
 
-  if (row.type !== "triage") {
-    throw new Error("The ledger kept a triage row as another type.");
+    if (row.type !== "triage") {
+      throw new Error("The ledger kept a triage row as another type.");
+    }
+
+    return row;
+  } catch (error) {
+    if (applied.pr !== undefined) {
+      options.out(
+        `PR creation returned ${applied.pr}; its ledger disposition was not confirmed.\n`,
+      );
+    }
+
+    throw error;
   }
-
-  return row;
 }
 
 async function select(options: TriageOptions): Promise<Selection | undefined> {
@@ -843,10 +861,7 @@ export async function runTriage(options: TriageOptions): Promise<Triage | undefi
     agentDir,
     env: { ...options.env, [AGENT_DIR_VARIABLE]: agentDir },
   };
-  const budget = {
-    deadline: performance.now() + workTimeoutMs,
-    signal: stop.signal,
-  };
+  const deadline = performance.now() + workTimeoutMs;
   const onSignal = (signal: StopSignal): void => {
     stop.abort(signal);
   };
@@ -854,8 +869,8 @@ export async function runTriage(options: TriageOptions): Promise<Triage | undefi
   process.once("SIGINT", onSignal);
 
   try {
-    const row = await withTriageLock(options.ledger, "run", options.out, async () =>
-      triageLocked(resolved, budget),
+    const row = await withTriageLock(options.ledger, "run", options.out, async (requireOwner) =>
+      triageLocked(resolved, { deadline, signal: stop.signal, requireOwner }),
     );
     checkStopped(stop.signal);
 

@@ -29,8 +29,6 @@
   "test_only_exports": [
     "test-only-export:packages/pi-feedback/fingerprint.ts:normalizeErrorText",
     "test-only-export:packages/pi-feedback/ledger.ts:parseLedger",
-    "test-only-export:packages/pi-feedback/redact.ts:REDACTED",
-    "test-only-export:packages/pi-feedback/verdict.ts:isOutsideService",
     "test-only-export:packages/pi-peers/adapter/label.ts:composeLabel",
     "test-only-export:packages/pi-peers/onboarding/doctor.ts:invalidFields",
     "test-only-export:packages/pi-peers/onboarding/managed.ts:pruneStartupLogs",

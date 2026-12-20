@@ -1,7 +1,7 @@
 import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import type { RecordEvent } from "../ledger.ts";
-import { isExcluded, isOutsideService, isPiCore } from "../verdict.ts";
+import { isExcluded, isPiCore } from "../verdict.ts";
 import type { PiCoreCandidate } from "../verdict.ts";
 
 type RecordOptions = {
@@ -127,7 +127,7 @@ describe("isOutsideService", () => {
     ["mcp__linear__list_issues", "HTTP 503 Service Unavailable", false],
     ["read", "Connection refused by example.com", false],
   ])("treats %s failing with %j as outside: %s", (tool, error, expected) => {
-    expect(isOutsideService(record("a", { tool, error, piPath: false }))).toBe(expected);
+    expect(isExcluded(record("a", { tool, error, piPath: false }))).toBe(expected);
   });
 
   test("never treats a report as outside", () => {
@@ -146,7 +146,7 @@ describe("isOutsideService", () => {
       impact: "slowed",
     };
 
-    expect(isOutsideService(report)).toBe(false);
+    expect(isExcluded(report)).toBe(false);
   });
 });
 

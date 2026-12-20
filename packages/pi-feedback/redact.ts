@@ -1,4 +1,4 @@
-export const REDACTED = "<secret>";
+const REDACTED = "<secret>";
 
 const TOKEN_START = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrt])`;
 

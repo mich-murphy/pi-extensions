@@ -197,6 +197,27 @@ describe("triage lock", () => {
     }
   });
 
+  test("a same-clock takeover retires the old owner even after the successor exits", async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] });
+    try {
+      const notices = vi.fn<(text: string) => void>();
+      await withTriageLock(ledger, "sync", notices, async (checkFirst) => {
+        await checkFirst();
+        await aged(lock, 10);
+
+        await withTriageLock(ledger, "sync", notices, async (checkNext) => {
+          await expect(checkFirst()).rejects.toThrow(/no longer owns/u);
+          await checkNext();
+        });
+        await expect(checkFirst()).rejects.toThrow(/no longer owns/u);
+      });
+      expect(notices).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Took over"));
+      await expect(readdir(dirname(ledger))).resolves.toStrictEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("the lock is released when the body throws", async () => {
     await expect(
       withTriageLock(

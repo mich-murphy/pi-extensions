@@ -9,18 +9,18 @@ import { assertHegel, propertySettings } from "../../../test-support/hegel-setti
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import type { Group } from "../queue.ts";
-import { isOutsideService } from "../verdict.ts";
+import { isExcluded } from "../verdict.ts";
 import { report, signal } from "./events.ts";
 import type { SignalOptions } from "./events.ts";
 
 const OWNERS = ["pi-claude", "unattributed"] as const;
 const FINGERPRINTS = ["bash: ls: unrecognized option", "read: ENOENT"] as const;
 const TOOLS = ["bash", "read", "webfetch"] as const;
-const ERRORS = [
-  "ls: unrecognized option",
+const OUTSIDE_ERRORS = [
   "Connection refused by learn.microsoft.com",
   "Request failed (404 Not Found)",
 ] as const;
+const ERRORS = ["ls: unrecognized option", ...OUTSIDE_ERRORS] as const;
 const SESSIONS = ["a", "b", "c"] as const;
 const settings = propertySettings(200);
 
@@ -99,7 +99,11 @@ describe("Pi core label properties", () => {
       const { events, records } = drawEvents(tc);
 
       for (const group of deriveGroups(events).filter((candidate) => candidate.piCore)) {
-        assert.ok(recordsOf(group, records).every((record) => !isOutsideService(record)));
+        assert.ok(
+          recordsOf(group, records)
+            .filter(({ tool }) => tool === "webfetch")
+            .every(({ error }) => OUTSIDE_ERRORS.every((outside) => outside !== error)),
+        );
       }
     });
   });
@@ -209,7 +213,7 @@ function checkProviders(tc: TestCase, hit: Hit<(typeof providerCases)[number]>) 
   const tool = variant === "wrong tool" ? "websearch_preview" : "websearch";
   const error = `All search providers failed (${attempts.join("; ")}).`;
   assert.equal(
-    isOutsideService(signal({ n: 1, session: "a", tool, error })),
+    isExcluded(signal({ n: 1, session: "a", tool, error })),
     inside === -1 && variant !== "wrong tool",
   );
   hit(variant);
@@ -244,7 +248,7 @@ function checkOutsideQuotaExclusions(
   );
   const error = tc.draw(sampledFrom([...SERVICE_QUOTA_ERRORS]), "error");
   const event = signal({ n: 1, session: "a", tool, error });
-  assert.equal(isOutsideService(event), isNetwork);
+  assert.equal(isExcluded(event), isNetwork);
   const [group] = deriveGroups([event]);
   assert.equal(group?.excluded, isNetwork ? 1 : 0);
   assert.equal(group?.records, isNetwork ? 0 : 1);

@@ -36,7 +36,7 @@ function isOutsideText(text: string): boolean {
     : attempts.split("; ").every((attempt) => OUTSIDE_FAILURE.test(attempt));
 }
 
-export function isOutsideService(record: RecordEvent): boolean {
+function isOutsideService(record: RecordEvent): boolean {
   return record.type === "signal" && NETWORK_TOOLS.has(record.tool) && isOutsideText(record.error);
 }
 

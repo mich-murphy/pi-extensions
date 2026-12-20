@@ -1,6 +1,6 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { dirname, join } from "node:path";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { readLedger } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { selectCandidate } from "../triage-select.ts";
@@ -9,6 +9,27 @@ import { signal } from "./events.ts";
 import triagePipeline from "./fixtures/triage-pipeline.ts";
 
 const MERGE = "0123456789abcdef0123456789abcdef01234567";
+
+async function displaceAfter(after: string, lock: string) {
+  const exec = await import("../triage-exec.ts");
+  const actions: Array<string> = [];
+  const { run } = exec;
+  const spy = vi.spyOn(exec, "run").mockImplementation(async (command, args, options) => {
+    const action = `${command} ${args[0]}`;
+    if (["git commit", "git push", "gh pr"].includes(action)) {
+      actions.push(action);
+    }
+    const result = await run(command, args, options);
+    if (action === after && result.code === 0) {
+      await writeFile(lock, "replacement");
+    }
+    return result;
+  });
+  onTestFinished(() => {
+    spy.mockRestore();
+  });
+  return actions;
+}
 
 describe("triage pipeline, offline", () => {
   const { state, triage, leftovers, ghCalls, git, fixture, model, prUrl, fix } = triagePipeline();
@@ -87,6 +108,28 @@ describe("triage pipeline, offline", () => {
       { group: row?.group, commit: MERGE, layer: "test" },
     ]);
     expect(deriveGroups(events)[0]?.status).toBe("resolved");
+  });
+
+  test.each([
+    ["npm run", []],
+    ["git commit", ["git commit"]],
+    ["git push", ["git commit", "git push"]],
+    ["gh pr", ["git commit", "git push", "gh pr"]],
+  ] as const)("a run displaced after %s stops before the next effect", async (after, expected) => {
+    const lock = join(dirname(state.ledger), "triage.lock");
+    const actions = await displaceAfter(after, lock);
+
+    await expect(
+      triage([[{ name: "write", arguments: { path: "fixed.txt", content: "fixed\n" } }], [fix]]),
+    ).rejects.toThrow(/no longer owns/u);
+    expect(actions).toStrictEqual(expected);
+    const pushed = git(state.remote, "for-each-ref", "refs/heads/feedback-triage");
+    expect(pushed !== "").toBe(actions.includes("git push"));
+    await expect(ghCalls()).resolves.toHaveLength(Number(after === "gh pr"));
+    expect(state.output.includes(prUrl)).toBe(after === "gh pr");
+    const { events } = await readLedger(state.ledger);
+    expect(events.some((event) => event.type === "triage")).toBe(false);
+    await expect(readFile(lock, "utf8")).resolves.toBe("replacement");
   });
 
   test("three invalid verdicts end the run with no verdict", async () => {

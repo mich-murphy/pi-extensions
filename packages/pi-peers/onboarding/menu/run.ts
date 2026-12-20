@@ -18,27 +18,37 @@ export async function runMenu(
     model.refresh();
   };
 
-  ctx.signal?.addEventListener("abort", abort, { once: true });
+  const signal = ctx.signal;
+  signal?.addEventListener("abort", abort, { once: true });
 
   try {
     if (ctx.mode === "tui" && ctx.ui.custom !== undefined) {
-      await ctx.ui.custom<undefined>(
-        (tui, theme, keybindings, done) =>
-          new PeersMenu(model, {
-            tui,
-            theme,
-            keybindings,
-            done: () => {
-              done(undefined);
-            },
-          }),
-        { blocked: { kind: "question", message: "Peers" } },
-      );
-    } else {
-      await driveRpc(model, ctx);
+      const detached = Promise.withResolvers<undefined>();
+      await Promise.race([
+        ctx.ui.custom<undefined>(
+          (tui, theme, keybindings, done) =>
+            new PeersMenu(model, {
+              tui,
+              theme,
+              keybindings,
+              done: () => {
+                done(undefined);
+              },
+              detached: () => {
+                detached.resolve(undefined);
+              },
+            }),
+          { blocked: { kind: "question", message: "Peers" } },
+        ),
+        detached.promise,
+      ]);
+
+      return;
     }
+
+    await driveRpc(model, ctx);
   } finally {
-    ctx.signal?.removeEventListener("abort", abort);
+    signal?.removeEventListener("abort", abort);
   }
 
   if (ctx.mode !== "tui" && !model.acted) {
