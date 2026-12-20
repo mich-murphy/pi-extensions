@@ -125,6 +125,12 @@ describe("coffee lifecycle", () => {
 
     await pi.emit("agent_start");
     expect(pi.spawned).toHaveLength(3);
+    pi.spawned[2]?.child.exit(3, null);
+    expect(pi.spawned).toHaveLength(4);
+    expect(pi.notifications.at(-1)).toStrictEqual({
+      message: "Coffee: caffeinate stopped unexpectedly (exit code 3). Restarting it.",
+      level: "warning",
+    });
   });
 
   test.each<{ state: string; set: (pi: ReturnType<typeof harness>) => void }>([
@@ -167,6 +173,20 @@ describe("coffee lifecycle", () => {
     expect(pi.clock.active.size).toBe(0);
     expect(pi.spawned).toHaveLength(1);
     expect(pi.notifications).toStrictEqual([]);
+  });
+
+  test("/coffee on releases a stale hold before the next idle check", async () => {
+    const pi = harness("darwin", false);
+    pi.setIdle(false);
+    await pi.emit("session_before_compact");
+
+    pi.invalidateContext();
+    await pi.command("on");
+
+    expect(pi.spawned[0]?.child.stops).toBe(1);
+    expect(pi.clock.active.size).toBe(0);
+    pi.spawned[0]?.child.exit(null, "SIGTERM");
+    expect(pi.spawned).toHaveLength(1);
   });
 
   test("a late idle check cannot release a successor hold", async () => {

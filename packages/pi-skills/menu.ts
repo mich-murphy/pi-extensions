@@ -87,7 +87,7 @@ class ContextMenu implements Component, Focusable {
               this.root.updateValue(entry.group.title, this.count(entry.group, entry.resources));
             }
           });
-          this.active.focused = this.hasFocus;
+          this.active.setFocused(this.hasFocus);
 
           return this.active;
         };
@@ -120,7 +120,7 @@ class ContextMenu implements Component, Focusable {
     this.hasFocus = value;
 
     if (this.active !== undefined) {
-      this.active.focused = value;
+      this.active.setFocused(value);
     }
   }
 
@@ -173,7 +173,7 @@ class ContextMenu implements Component, Focusable {
   }
 }
 
-class ResourceList implements Component, Focusable {
+class ResourceList implements Component {
   private readonly search = new Input();
   private list: SelectList;
   private selected: string | undefined;
@@ -188,11 +188,7 @@ class ResourceList implements Component, Focusable {
     this.list = this.createList();
   }
 
-  get focused(): boolean {
-    return this.search.focused;
-  }
-
-  set focused(value: boolean) {
+  setFocused(value: boolean): void {
     this.search.focused = value;
   }
 

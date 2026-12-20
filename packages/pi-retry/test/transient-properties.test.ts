@@ -68,11 +68,11 @@ type Step = {
 };
 
 type Plan = { delaysMinutes: ReadonlyArray<number>; maxAttempts: number; windowMinutes: number };
-type StreakModel = { startedAt: number; attempts: number };
+type PriorRetry = { startedAt: number; attempt: number };
 
-function expectedOutcome(plan: Plan, now: number, streak?: StreakModel) {
-  const startedAt = streak?.startedAt ?? now;
-  const attempt = (streak?.attempts ?? 0) + 1;
+function expectedOutcome(plan: Plan, now: number, previous?: PriorRetry) {
+  const startedAt = previous?.startedAt ?? now;
+  const attempt = (previous?.attempt ?? 0) + 1;
   const delay = plan.delaysMinutes.at(attempt - 1) ?? plan.delaysMinutes.at(-1);
   assert.ok(delay !== undefined);
   const resetsAt = now + delay * MINUTE;
@@ -97,7 +97,7 @@ function setup(transient: Plan, mode: Mode) {
   return pi;
 }
 
-function failOnce(pi: ReturnType<typeof setup>, at: number, error: string): string {
+function failOnce(pi: Host, at: number, error?: string): string {
   pi.advanceTo(at);
   const before = pi.notifications.length;
   pi.startRun();
@@ -120,10 +120,7 @@ function assertNeverSchedules(plan: Plan, mode: Mode, steps: ReadonlyArray<Step>
     at += jump * MINUTE;
     pi.advanceTo(at);
     pi.startRun();
-    assert.equal(
-      pi.settle("error", [userEntry("u"), assistantEntry("a", "error", error)]),
-      undefined,
-    );
+    assert.equal(settleError(pi, error), undefined);
   }
 
   assert.equal(pi.timerCount(), 0, `${mode} mode never schedules`);
@@ -194,8 +191,8 @@ function markSchedule(hit: ScheduleHit, plan: Plan, want: Due): void {
   }
 }
 
-function markReset(hit: ScheduleHit, streak: StreakModel | undefined, event: Step["event"]): void {
-  if (streak === undefined) {
+function markReset(hit: ScheduleHit, previous: PriorRetry | undefined, event: Step["event"]): void {
+  if (previous === undefined) {
     return;
   }
   if (event === "completed") {
@@ -282,30 +279,31 @@ function assertSchedule(
 ): void {
   const pi = setup(plan, mode);
   let now = 0;
-  let streak: StreakModel | undefined;
+  let previous: PriorRetry | undefined;
   for (const { jump, event, error, tick } of steps) {
     resetEvents[event](pi);
-    markReset(hit, streak, event);
+    markReset(hit, previous, event);
     if (event !== "none" && event !== "extension") {
-      streak = undefined;
+      previous = undefined;
     }
     now += jump * MINUTE;
-    const want = expectedOutcome(plan, now, streak);
+    const want = expectedOutcome(plan, now, previous);
     assertScheduleNotice(failOnce(pi, now, error), want);
     assert.equal(pi.timerCount(), Number(!want.gaveUp), "timer armed only for a qualifying retry");
     markSchedule(hit, plan, want);
     if (want.gaveUp) {
-      streak = undefined;
+      previous = undefined;
       continue;
     }
     if ((want.resetsAt - now) % MINUTE !== 0) {
       hit("fractional-before-due");
     }
     now = checkSubmission(pi, want, tick, hit);
-    streak =
-      now <= want.expiresAt ? { startedAt: want.startedAt, attempts: want.attempt } : undefined;
-    if (tick.endsWith("past-expiry")) {
+    if (now > want.expiresAt) {
+      previous = undefined;
       checkBusyExpiry(pi, want, hit);
+    } else {
+      previous = want;
     }
   }
 }
@@ -461,17 +459,17 @@ function assertObservedSettings(
     return;
   }
   let now = 0;
-  let streak: StreakModel | undefined;
-  for (let attempt = 1; attempt <= expected.maxAttempts + 1; attempt += 1) {
-    const want = expectedOutcome(expected, now, streak);
-    assertScheduleNotice(failOnce(pi, now, TRANSIENT_MESSAGES[0]), want);
+  let previous: PriorRetry | undefined;
+  for (;;) {
+    const want = expectedOutcome(expected, now, previous);
+    assertScheduleNotice(failOnce(pi, now), want);
     assert.equal(hasInvalidWarning(pi), false, "valid settings must not emit a warning");
     assert.equal(pi.timerCount(), Number(!want.gaveUp));
     if (want.gaveUp) {
       break;
     }
     now = checkSubmission(pi, want, "due");
-    streak = { startedAt: want.startedAt, attempts: want.attempt };
+    previous = want;
   }
   pi.shutdown();
   const firstDelay = expected.delaysMinutes[0];
@@ -483,8 +481,7 @@ function assertObservedSettings(
 }
 
 function assertReader(settingsCase: number, fields: TestFields, junkKeys: Array<string>): void {
-  const transient = fields;
-  const plain = unpollutedSettings(settingsCase, transient, fields);
+  const plain = unpollutedSettings(settingsCase, fields);
 
   const junk = Object.fromEntries(
     junkKeys.map((key) => [key, { maxAttempts: 99, enabled: false }]),
@@ -498,7 +495,7 @@ function assertReader(settingsCase: number, fields: TestFields, junkKeys: Array<
       ? wrap(
           {
             piRetry: wrap(
-              { transient: wrap({ ...transient, ...junk }, inherited), ...junk },
+              { transient: wrap({ ...fields, ...junk }, inherited), ...junk },
               { transient: inherited },
             ),
             ...junk,
@@ -530,13 +527,9 @@ function drawFields(tc: TestCase): TestFields {
   return fields;
 }
 
-function unpollutedSettings(
-  settingsCase: number,
-  transient: TestFields,
-  fields: TestFields,
-): SettingsRecord & TestFields {
+function unpollutedSettings(settingsCase: number, fields: TestFields): SettingsRecord & TestFields {
   if (settingsCase === 0) {
-    return { piRetry: { transient } };
+    return { piRetry: { transient: fields } };
   }
 
   return settingsCase === 1 ? { piRetry: fields.enabled } : { ...fields };
@@ -720,7 +713,7 @@ function checkSettingsWarnings(pi: Host): void {
     pi.notifications.filter(({ message }) => message.startsWith("Invalid piRetry")),
     [
       {
-        message: "Invalid piRetry.transient settings; using the defaults.",
+        message: INVALID_SETTINGS_WARNING,
         level: "warning",
       },
     ],
@@ -896,15 +889,18 @@ function checkOnTime(tc: TestCase, hit: OnTimeHit): void {
   tc.note(JSON.stringify({ plan, step, mode }));
   const pi = setup(plan, mode);
   let now = 0;
-  let streak: StreakModel | undefined;
-  for (let want = expectedOutcome(plan, now); !want.gaveUp;) {
-    assertScheduleNotice(failOnce(pi, now, TRANSIENT_MESSAGES[0]), want);
+  let previous: PriorRetry | undefined;
+  for (;;) {
+    const want = expectedOutcome(plan, now, previous);
+    if (want.gaveUp) {
+      break;
+    }
+    assertScheduleNotice(failOnce(pi, now), want);
     markOnTime(hit, want, step);
     now = checkUntilSent(pi, now, step, want.resetsAt);
     assert.deepEqual(pi.sentTimes.slice(want.attempt - 1), [want.resetsAt], "on time");
     assert.equal(pi.timerCount(), 0, "no timer after submission");
-    streak = { startedAt: want.startedAt, attempts: want.attempt };
-    want = expectedOutcome(plan, now, streak);
+    previous = want;
   }
   pi.shutdown();
 }
@@ -919,7 +915,7 @@ describe("transient backoff properties", () => {
       const mode = tc.draw(sampledFrom(["tui", "rpc"] as const));
       const plan = { delaysMinutes: [delay], windowMinutes: window, maxAttempts: 8 };
       const pi = setup(plan, mode);
-      assertScheduleNotice(failOnce(pi, 0, TRANSIENT_MESSAGES[0]), expectedOutcome(plan, 0));
+      assertScheduleNotice(failOnce(pi, 0), expectedOutcome(plan, 0));
       pi.advanceTo(jumpAt, "scheduled");
       pi.jumpWallBy((window - 1) * MINUTE + overrun);
       pi.advanceTo(delay * MINUTE - 1, "scheduled");

@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, initTheme } from "@earendil-works/pi-coding-agent";
 import {
+  CURSOR_MARKER,
   KeybindingsManager,
   setKeybindings,
   TUI_KEYBINDINGS,
@@ -109,14 +110,29 @@ describe("context menu", () => {
     enabled.press(ENTER, " ");
     expect(enabled.text()).toMatch(/AGENTS.md\s+Always on/u);
     expect(enabled.writes).toStrictEqual([]);
-    const disabled = menu([globalInstruction], [globalInstruction]);
-    expect(disabled.text()).toMatch(/Global instructions\s+1 off/u);
+    const otherDisabled = resource("CLAUDE.md", "instruction", "global");
+    const alreadyEnabled = resource("AGENTS.override.md", "instruction", "global");
+    const disabled = menu(
+      [globalInstruction, otherDisabled, alreadyEnabled],
+      [globalInstruction, otherDisabled],
+    );
+    expect(disabled.text()).toMatch(/Global instructions\s+2 off/u);
     expect(disabled.writes).toStrictEqual([]);
     disabled.open(0);
+    expect(disabled.text()).toMatch(/^ Global instructions\s*$/mu);
     expect(disabled.text()).toMatch(/AGENTS.md\s+Off/u);
+    expect(disabled.text()).toMatch(/CLAUDE.md\s+Off/u);
+    expect(disabled.text()).toMatch(/AGENTS.override.md\s+Always on/u);
     disabled.press(ENTER, ENTER);
     expect(disabled.writes).toStrictEqual([[globalInstruction.id, "enabled"]]);
     expect(disabled.text()).toMatch(/AGENTS.md\s+Always on/u);
+    disabled.press(ESCAPE);
+    expect(disabled.text()).toMatch(/Global instructions\s+1 off/u);
+    disabled.press(ENTER, DOWN, ENTER);
+    expect(disabled.writes).toStrictEqual([
+      [globalInstruction.id, "enabled"],
+      [otherDisabled.id, "enabled"],
+    ]);
     disabled.press(ESCAPE);
     expect(disabled.text()).toMatch(/Global instructions\s+Always on/u);
   });
@@ -146,7 +162,7 @@ describe("context menu", () => {
       "界".repeat(10),
       "skill",
       "global",
-      "\u001b[31mExact source wording across a long description with 界 and accents é.\u001b[0m",
+      "\u001b[31mExact  source wording across a long description with 界 and accents é.\u001b[0m",
     );
 
     const dialog = menu([skill]);
@@ -154,6 +170,9 @@ describe("context menu", () => {
     const text = dialog.text(60);
     expect(text).toContain("On");
     expect(text).toMatch(/“Exact source.*…”/u);
+    expect(dialog.text()).toContain(
+      "“Exact source wording across a long description with 界 and accents é.”",
+    );
 
     for (const width of [1, 8, 20, 40, 60, 120]) {
       expect(dialog.component.render(width).every((line) => visibleWidth(line) <= width)).toBe(
@@ -170,12 +189,17 @@ describe("context menu", () => {
 
     setKeybindings(keys);
     const dialog = menu([globalSkill], [], keys);
+    expect(dialog.text()).toMatch(/^ Context\s*$/mu);
     expect(dialog.text()).toContain("ctrl+y open · ctrl+x close");
     dialog.component.focused = true;
     dialog.press(DOWN, "\u0019");
     expect(dialog.component.focused).toBe(true);
     expect(dialog.text()).toContain("ctrl+y toggle · ctrl+x back");
+    const searchHasCursor = () =>
+      dialog.component.render(120).some((line) => line.includes(CURSOR_MARKER));
+    expect(searchHasCursor()).toBe(true);
     dialog.component.focused = false;
     expect(dialog.component.focused).toBe(false);
+    expect(searchHasCursor()).toBe(false);
   });
 });
