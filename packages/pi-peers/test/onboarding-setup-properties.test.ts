@@ -459,7 +459,12 @@ class Walk {
     );
 
     if (afterCommit) {
-      await this.intervene(kind, edited, label, completing);
+      try {
+        await this.intervene(kind, edited, label, completing);
+      } catch (error) {
+        await completing.catch(() => undefined);
+        throw error;
+      }
     }
     await completing;
 
@@ -497,6 +502,7 @@ async function waitForInterleaving(waiting: string, completing: Promise<void>): 
     }
   } finally {
     reader.child.kill();
+    await reader.catch(() => undefined);
   }
 }
 
