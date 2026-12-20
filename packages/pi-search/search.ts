@@ -21,7 +21,7 @@ const UNSAVED_NOTE =
 const PENDING_NOTE = " The search tools appear after the first compaction.";
 
 const SEARCH_PARAMETERS = Type.Object({
-  query: Type.String({ description: 'Keywords, "exact strings", or /regex/flags' }),
+  query: Type.String({ description: 'Keywords, a boosted "phrase", or /regex/flags' }),
   limit: Type.Optional(Type.Number({ description: "Maximum hits (default 6)" })),
   priorUserOnly: Type.Optional(
     Type.Boolean({
@@ -228,7 +228,7 @@ function registerTools(pi: SearchRegistration): void {
     name: SEARCH_TOOL,
     label: "Search history",
     description:
-      'Look up details missing after compaction. If the visible conversation or summary already answers the question, including that a decision is still pending, answer directly without searching. Results are ranked and the top hit shows a long excerpt: if they contain what you need, stop; do not search again or call read_history to confirm. Put alternative keywords in one query (ledger appendEvent TypeError), quote exact strings ("pi-retry/index.ts"), or pass /regex/flags.',
+      "Look up details missing after compaction. If the visible conversation or summary already answers the question, including that a decision is still pending, answer directly without searching. Results are ranked and the top hit shows a long excerpt: if they contain what you need, stop; do not search again or call read_history to confirm. Put alternative keywords in one query (ledger appendEvent TypeError). Double quotes boost a phrase without requiring it; use /regex/flags to require a match.",
     parameters: SEARCH_PARAMETERS,
     outputSchema: SEARCH_OUTPUT,
     namespace: HISTORY_NAMESPACE,
