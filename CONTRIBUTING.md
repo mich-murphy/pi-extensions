@@ -69,8 +69,6 @@ Run the helper for what you changed.
 
 - [verify-pi-retry](.agents/skills/verify-pi-retry/SKILL.md): resume or retry behaviour.
 
-CI verifies `@anthropic-ai/claude-agent-sdk` updates offline with the matching Claude Code binary inside a network-less jail. To run that gate locally, fetch the binary and run `npm run test:claude-offline-gate`; see the [SDK upgrade steps](packages/pi-claude/docs/sdk-upgrade.md).
-
 ## Dependencies
 
 - Run every Cargo command with `--locked`.
@@ -84,4 +82,4 @@ Use `pi-<word>` for the package, `/<word>` for the one slash command, `<word>_<a
 ## Pull requests
 
 - Write commit messages as `type(scope): summary`, and keep each pull request to one change.
-- When you change what a user sees or configures, update the package README. Put design notes in the package's `docs/` folder. Leave out release history, test counts, and dates.
+- For a user-visible change, update the command, menu or error where users need guidance. Update the root README or a linked procedure only when an existing task changes.

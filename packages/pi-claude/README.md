@@ -11,15 +11,7 @@ Runs Claude models in Pi through the Claude Agent SDK and your Claude Code subsc
 
 Open `/model` and pick a `claude/...` model, or run `pi --list-models claude`.
 
-| ID | Context | Max output | Thinking levels |
-| --- | --- | --- | --- |
-| `claude-5.5-sonnet` | 1,000,000 | 128,000 | `low` to `max` |
-| `claude-5.5-opus` | 1,000,000 | 128,000 | `low` to `max` |
-| `claude-5.2-fable` | 1,000,000 | 128,000 | `minimal` (sent as `low`) to `max` |
-| `claude-5.5-haiku` | 1,000,000 | 128,000 | `low` to `max` |
-| `claude-4.5-haiku` | 200,000 | 32,000 | `off` to `high`, as manual budgets |
-
-The 5.x models can't turn thinking off. Every model carries the `Agent SDK` label in `/model` and search, and `claude-4.5-haiku` has `rank: 1` so fuzzy matches prefer newer models.
+The 5.x models can't turn thinking off. Fable sends `minimal` as `low`; Haiku 4.5 uses manual budgets and ranks below newer models. Search for `Agent SDK` to find the provider.
 
 | Command | Effect |
 | --- | --- |
