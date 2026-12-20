@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { REDACTED, redact } from "../redact.ts";
+import { redact } from "../redact.ts";
+
+const REDACTED = "<secret>";
 
 describe("redact", () => {
   test.each([
