@@ -9,9 +9,6 @@
     "effect": "4.2.1",
     "zod": "4.6.7"
   },
-  "devDependencies": {
-    "@hegeldev/hegel": "0.6.6"
-  },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",

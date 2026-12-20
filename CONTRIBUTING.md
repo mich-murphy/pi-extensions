@@ -7,7 +7,7 @@ nix develop        # or: direnv allow
 npm ci
 ```
 
-The flake provides Node.js, the pinned Rust toolchain, and a C compiler. Some end-to-end tests also need Python 3. To try an extension, run `pi -e ./packages/pi-vim/index.ts`.
+The flake provides Node.js 26, the pinned Rust toolchain, and a C compiler. Vitest doesn't support Node.js 25. Some end-to-end tests also need Python 3. To try an extension, run `pi -e ./packages/pi-vim/index.ts`.
 
 ## Check your change
 

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, globSync } from "node:fs";
 import { configDefaults, defineConfig } from "vitest/config";
-import base from "./vitest.config";
+import base from "./vitest.config.ts";
 
 const envOr = (name: string, fallback: () => string): string => {
   const value = process.env[name];
