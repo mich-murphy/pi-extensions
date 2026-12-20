@@ -2,7 +2,7 @@
 
 ## Usage
 
-Put project skills in `.pi/skills`, `.agents/skills`, `.claude/skills` or `.codex/skills` between the working directory and the Git root. Run `/skills` in the terminal UI and choose a category. Type to filter and use the menu's key hints to toggle or go back. Changes save immediately. Project skills start off; manual-only skills and global instructions marked **Always on** cannot be toggled. Nested instruction toggles control reads only. Repository choices apply across worktrees; other choices use absolute paths.
+Put project skills in `.pi/skills`, `.agents/skills`, `.claude/skills` or `.codex/skills` between the working directory and the Git root. Run `/skills` in the terminal UI and choose a category. Type to filter and use the menu's key hints to toggle or go back. Changes save immediately. If two sessions save at the same time, one can overwrite the other's changes. Project skills start off; manual-only skills and global instructions marked **Always on** cannot be toggled. Nested instruction toggles control reads only. Repository choices apply across worktrees; other choices use absolute paths.
 
 ## Behaviour
 
@@ -10,7 +10,7 @@ Pi omits disabled resources from the prompt and blocks `read` and some subagent 
 
 ## Limitations
 
-This is not a sandbox. Main-session `bash`, `edit`, `write`, `grep`, `find`, `ls`, your `@file` attachments and `!` commands aren't checked. Even in subagents, indirect or computed shell reads can bypass the check. `read` doesn't catch hard links to other files inside a disabled skill folder. Turning a resource off doesn't erase earlier context.
+This is not a sandbox. Main-session `bash`, `edit`, `write`, `grep`, `find`, `ls`, your `@file` attachments and `!` commands aren't checked. Even in subagents, indirect or computed shell reads can bypass the check. `read` doesn't catch hard links to other files inside a disabled skill folder. Turning a resource off doesn't erase earlier context. Another extension can replace the same prompt section or change which tools the model sees after a note is prepared.
 
 ## Configuration
 
@@ -18,4 +18,4 @@ This is not a sandbox. Main-session `bash`, `edit`, `write`, `grep`, `find`, `ls
 
 ## Troubleshoot
 
-If state is invalid or unreadable, repair it; if its version is too new, update the extension. Back up the state file before removing it to restore the defaults or legacy choices. The extension never resets it. If loading fails mid-session, reads of known resources are refused until recovery. If a save fails, the previous choices stay.
+If state is invalid or unreadable, repair it; if its version is too new, update the extension. Back up the state file before removing it to restore the defaults or legacy choices. The extension never resets it. If loading fails on the first turn, Pi can list project skills that normally start off. Mid-session, reads of known resources are refused until recovery. If a save fails, the previous choices stay.

@@ -25,16 +25,7 @@ export type ToggleChanges = {
   readonly disabled: ReadonlyArray<PromptResource>;
 };
 
-export type ToggleNoteInput = {
-  readonly resources: ReadonlyArray<PromptResource>;
-  readonly view: ReadonlySet<ResourcePath>;
-  readonly resetSkillOverride?: boolean;
-  readonly desired: ReadonlySet<ResourcePath>;
-  readonly changes: ToggleChanges;
-  readonly reader: SkillReader;
-};
-
-const SUPERSEDES = "The user changed /skills. This note supersedes earlier /skills notes";
+const SUPERSEDES = "This note supersedes earlier /skills notes";
 const HEADER = `${SUPERSEDES} and overrides the skills and project instructions listed in the system prompt.`;
 
 const REVERT = [
@@ -71,27 +62,16 @@ export function toggleChanges(
   };
 }
 
-export function toggleNote(input: ToggleNoteInput): ToggleNote | undefined {
-  const { resources, view, desired } = input;
-
-  if (
-    input.resetSkillOverride !== true &&
-    resources.every(({ id }) => view.has(id) === desired.has(id))
-  ) {
-    return undefined;
-  }
-
+export function toggleNote(
+  changes: ToggleChanges,
+  desired: ReadonlySet<ResourcePath>,
+  reader: SkillReader,
+): ToggleNote {
   return {
     customType: TOGGLE_NOTE_TYPE,
-    content: renderToggleNote(input.changes, input.reader),
+    content: renderToggleNote(changes, reader),
     display: false,
-    details: {
-      version: 1,
-      visible: resources
-        .filter(({ id }) => desired.has(id))
-        .map(({ id }) => id)
-        .toSorted(compareText),
-    },
+    details: { version: 1, visible: [...desired].toSorted(compareText) },
   };
 }
 

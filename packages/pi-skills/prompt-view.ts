@@ -21,14 +21,18 @@ export function canRefreshSkills(
   model: Pick<Model<Api>, "provider" | "compat"> | undefined,
   options: BuildSystemPromptOptions,
 ): boolean {
-  const selected = options.selectedTools ?? DEFAULT_TOOLS;
   return (
     model?.provider === "openai" &&
     model.compat !== undefined &&
     "supportsMidConvoSystemMessages" in model.compat &&
     model.compat.supportsMidConvoSystemMessages === true &&
-    READERS.some((tool) => selected.includes(tool))
+    hasSkillReader(options)
   );
+}
+
+export function hasSkillReader(options: Pick<BuildSystemPromptOptions, "selectedTools">): boolean {
+  const selected = options.selectedTools ?? DEFAULT_TOOLS;
+  return READERS.some((tool) => selected.includes(tool));
 }
 
 export function skillReader(

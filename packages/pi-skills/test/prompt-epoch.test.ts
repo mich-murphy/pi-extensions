@@ -7,7 +7,7 @@ import { assert, describe, expect, test, vi } from "vitest";
 import { cacheDebugSink, runRecord, usageRecord } from "../cache-debug";
 import { planPrompt, promptSnapshot } from "../prompt-epoch";
 import { isInPrompt, promptResources, skillReader } from "../prompt-view";
-import type { PromptResource, SkillReader } from "../prompt-view";
+import type { PromptResource } from "../prompt-view";
 import { resourcePathId } from "../resource-path";
 import { noteView } from "../toggle-note";
 
@@ -15,7 +15,7 @@ const cwd = "/work";
 const TOGGLE_NOTE_TYPE = "skills";
 
 const REVERT_NOTE = [
-  "The user changed /skills. This note supersedes earlier /skills notes.",
+  "This note supersedes earlier /skills notes.",
   "The system prompt's skills and project instructions apply as listed.",
 ].join("\n");
 
@@ -45,6 +45,12 @@ const rules: PromptResource = {
 
 const resources = [skillA, skillB, rules];
 
+const options = {
+  cwd,
+  skills: [skill(skillA), skill(skillB)],
+  contextFiles: [{ path: rules.path, content: rules.body }],
+};
+
 function skill(resource: PromptResource): Skill {
   return {
     name: resource.name,
@@ -60,11 +66,13 @@ type FixtureSections = { skills: string; project_context?: string };
 
 function head(skills: ReadonlyArray<PromptResource>, withRules = true) {
   const sections: FixtureSections = {
-    skills: formatSkillsForPrompt(skills.map((resource) => skill(resource))).trim(),
+    skills: skills.length
+      ? `<skills>\n${formatSkillsForPrompt(skills.map((resource) => skill(resource))).trim()}\n</skills>`
+      : "",
   };
 
   if (withRules) {
-    sections.project_context = `<project_instructions path="${rules.path}">\nx\n</project_instructions>`;
+    sections.project_context = `<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path="${rules.path}">\n${rules.body}\n</project_instructions>\n</project_context>`;
   }
 
   return { role: "system", content: "", sections, timestamp: 1 };
@@ -114,7 +122,8 @@ const frozen = (messages: ReadonlyArray<{ role: string }>, hidden?: ReadonlyArra
   planPrompt({
     ...snap(messages),
     resources,
-    reader: "read",
+    options,
+    refreshSkills: false,
     desiredHidden:
       hidden === undefined ? undefined : new Set(hidden.map((id) => resourcePathId(id, cwd))),
   });
@@ -166,6 +175,11 @@ describe("prompt view", () => {
 describe("epoch and model view", () => {
   test("initial without a system message, frozen after, model-change after a switch", () => {
     expect(snap([]).epoch).toBe("initial");
+    const user = { role: "user" };
+    expect(snap([head([skillA]), assistant, switchTo("q", "m"), user]).epoch).toBe("model-change");
+    expect(snap([head([skillA]), switchTo("p", "m"), user, switchTo("q", "m")]).epoch).toBe(
+      "frozen",
+    );
     expect(snap([head([skillA]), assistant]).epoch).toBe("frozen");
     expect(snap([head([skillA])]).epoch).toBe("frozen");
     expect(snap([head([skillA]), assistant, switchTo("p", "other")]).epoch).toBe("model-change");
@@ -175,6 +189,9 @@ describe("epoch and model view", () => {
   });
 
   test("resume restoring the same model stays frozen", () => {
+    expect(
+      snap([head([skillA]), switchTo("p", "other"), assistant, switchTo("p", "other")]).epoch,
+    ).toBe("frozen");
     expect(snap([switchTo("p", "m"), head([skillA]), assistant]).epoch).toBe("frozen");
     expect(snap([head([skillA]), assistant, switchTo("p", "m")]).epoch).toBe("frozen");
     expect(snap([head([skillA]), { role: "assistant" }, switchTo("q", "m")]).epoch).toBe("frozen");
@@ -226,11 +243,12 @@ describe("epoch and model view", () => {
 });
 
 describe("planPrompt", () => {
-  test("a model change applies the state and needs no note for patched sections", () => {
+  test("a model change applies the state and retires past overrides", () => {
     const plan = planPrompt({
       ...snap([head([skillA]), note([skillA.id]), assistant, switchTo("q", "m")]),
       resources,
-      reader: "read",
+      options,
+      refreshSkills: false,
       desiredHidden: new Set([skillA.id]),
     });
 
@@ -244,7 +262,7 @@ describe("planPrompt", () => {
     const plan = planPrompt({
       ...snap(prior),
       resources,
-      reader: "read",
+      options,
       desiredHidden: new Set([skillB.id]),
       refreshSkills: true,
     });
@@ -265,7 +283,7 @@ describe("planPrompt", () => {
     const plan = planPrompt({
       ...snap([head([skillA]), note([skillB.id, rules.id]), assistant, switchTo("openai", "m")]),
       resources,
-      reader: "read",
+      options,
       desiredHidden: new Set([skillA.id]),
       refreshSkills: true,
     });
@@ -281,13 +299,25 @@ describe("planPrompt", () => {
 
 const ids = (paths: ReadonlyArray<string>) => new Set(paths.map((id) => resourcePathId(id, cwd)));
 
-const planFor = (
-  messages: ReadonlyArray<Item>,
-  hidden: ReadonlyArray<string>,
-  reader: SkillReader = "read",
-) => planPrompt({ ...snap(messages), resources, reader, desiredHidden: ids(hidden) });
+const planFor = (messages: ReadonlyArray<Item>, hidden: ReadonlyArray<string>) =>
+  planPrompt({
+    ...snap(messages),
+    resources,
+    options,
+    refreshSkills: false,
+    desiredHidden: ids(hidden),
+  });
 
 describe("standalone toggle notes", () => {
+  test("reopening an unchanged legacy note does not repeat it", () => {
+    const earlier = {
+      ...legacyNote([skillB.id, rules.id]),
+      content:
+        "The user changed /skills. This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.\nDisabled skills (do not load unless the user invokes /skill:<name>): alpha",
+    };
+    expect(planFor([head([skillA, skillB]), earlier, assistant], [skillA.id]).note).toBeUndefined();
+  });
+
   test("a second note restates the first one's changes", () => {
     const first = planFor([head([skillA, skillB]), assistant], [skillA.id]).note;
     expect(first?.content).toContain(
@@ -300,7 +330,7 @@ describe("standalone toggle notes", () => {
 
     expect(second).toBe(
       [
-        "The user changed /skills. This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.",
+        "This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.",
         "Disabled skills (do not load unless the user invokes /skill:<name>): alpha",
         `Disabled instructions (disregard): ${rules.path}`,
       ].join("\n"),
@@ -376,7 +406,13 @@ describe("cache debug", () => {
   test("a run record names file paths but never includes file contents", () => {
     const messages = [head([skillA]), assistant];
     const snapshot = snap(messages);
-    const plan = planPrompt({ ...snapshot, resources, desiredHidden: undefined, reader: "read" });
+    const plan = planPrompt({
+      ...snapshot,
+      resources,
+      desiredHidden: undefined,
+      options,
+      refreshSkills: false,
+    });
     const secret = "secret instruction body";
 
     const record = JSON.stringify(
@@ -404,7 +440,13 @@ describe("cache debug", () => {
     const messages = [head([skillA]), assistant];
     const snapshot = snap(messages);
     const desiredHidden = new Set([skillA.id]);
-    const plan = planPrompt({ ...snapshot, resources, desiredHidden, reader: "read" });
+    const plan = planPrompt({
+      ...snapshot,
+      resources,
+      desiredHidden,
+      options,
+      refreshSkills: false,
+    });
 
     const record = runRecord({
       sessionId: "s",

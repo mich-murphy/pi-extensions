@@ -1,5 +1,9 @@
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { BuildSystemPromptOptions, Skill, SourceInfo } from "@earendil-works/pi-coding-agent";
+import { hasSkillReader, RESOURCE_SECTIONS, skillReader } from "./prompt-view";
+import type { PromptResource } from "./prompt-view";
+import { resourcePathId } from "./resource-path";
+import type { ResourcePath } from "./resource-path";
 
 export type PromptSection = "instructions" | "skills";
 
@@ -72,12 +76,19 @@ function renderContext(contextFiles: ReadonlyArray<ContextFile>): string {
     return "";
   }
 
-  const blocks = contextFiles.map(
-    ({ path, content }) =>
-      `<project_instructions path="${path}">\n${content}\n</project_instructions>\n\n`,
-  );
+  return `\n\n<project_context>\n\n${projectContext(contextFiles)}\n\n</project_context>\n`;
+}
 
-  return `\n\n<project_context>\n\nProject-specific instructions and guidelines:\n\n${blocks.join("")}</project_context>\n`;
+function projectContext(files: ReadonlyArray<ContextFile>): string {
+  return files.length === 0
+    ? ""
+    : [
+        "Project-specific instructions and guidelines:",
+        ...files.map(
+          ({ path, content }) =>
+            `<project_instructions path="${path}">\n${content}\n</project_instructions>`,
+        ),
+      ].join("\n\n");
 }
 
 function renderSkills(skills: ReadonlyArray<PromptSkill>, tools: ReadonlyArray<string>): string {
@@ -88,4 +99,34 @@ function renderSkills(skills: ReadonlyArray<PromptSkill>, tools: ReadonlyArray<s
   }
 
   return formatSkillsForPrompt([...skills], reader);
+}
+
+export function resourceSection(
+  options: BuildSystemPromptOptions,
+  hidden: ReadonlySet<ResourcePath>,
+  kind: PromptResource["kind"],
+): string | null {
+  const key = RESOURCE_SECTIONS[kind];
+  const authored = options.sections?.[key];
+  const content =
+    authored !== undefined && authored !== "" ? authored : nativeSection(options, hidden, kind);
+  return content === "" ? null : `<${key}>\n${content}\n</${key}>`;
+}
+
+function nativeSection(
+  options: BuildSystemPromptOptions,
+  hidden: ReadonlySet<ResourcePath>,
+  kind: PromptResource["kind"],
+): string {
+  const shown = (path: string) => !hidden.has(resourcePathId(path, options.cwd));
+  if (kind === "instruction") {
+    return projectContext((options.contextFiles ?? []).filter(({ path }) => shown(path)));
+  }
+
+  return hasSkillReader(options)
+    ? formatSkillsForPrompt(
+        (options.skills ?? []).filter(({ filePath }) => shown(filePath)),
+        skillReader(options),
+      ).trim()
+    : "";
 }

@@ -3,13 +3,13 @@ import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
 import { stateful } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { booleans, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import { planPrompt, promptSnapshot } from "../prompt-epoch";
 import type { PromptPlan, PromptSnapshot, TranscriptMessage } from "../prompt-epoch";
-import { isInPrompt, RESOURCE_SECTIONS, skillReader } from "../prompt-view";
+import { RESOURCE_SECTIONS } from "../prompt-view";
 import type { PromptResource, SkillReader } from "../prompt-view";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
@@ -19,6 +19,11 @@ import { assertProperty } from "./hegel-property";
 import { timeoutOverTenfold } from "./test-timeouts";
 
 const cwd = "/work";
+const revertBody = "The system prompt's skills and project instructions apply as listed.";
+
+function adviceBody(content: string): string {
+  return content.split("\n").slice(1).join("\n");
+}
 
 const MODELS = [
   { provider: "p", id: "m" },
@@ -30,7 +35,7 @@ type Item =
   | {
       readonly role: "system";
       readonly content: string;
-      readonly sections: Readonly<Record<string, string>>;
+      readonly sections: Readonly<Record<string, string | null>>;
       readonly timestamp: number;
     }
   | { readonly role: "assistant"; readonly provider: string; readonly model: string }
@@ -42,6 +47,8 @@ type World = {
   readonly hidden: Set<ResourcePath>;
   readonly items: Array<Item>;
   selected: number;
+  listed: ReadonlySet<ResourcePath>;
+  visible: ReadonlySet<ResourcePath>;
 };
 
 function resourceAt(index: number, isSkill: boolean): PromptResource {
@@ -74,11 +81,16 @@ function renderSection(
 ): string {
   const shown = resources.filter((resource) => resource.kind === kind && visible.has(resource.id));
 
-  return kind === "skill"
-    ? formatSkillsForPrompt(shown.map((resource) => skillOf(resource))).trim()
-    : shown
-        .map(({ path }) => `<project_instructions path="${path}">\nx\n</project_instructions>`)
-        .join("\n");
+  if (shown.length === 0) {
+    return "";
+  }
+  if (kind === "skill") {
+    return `<skills>\n${formatSkillsForPrompt(shown.map((resource) => skillOf(resource))).trim()}\n</skills>`;
+  }
+  const blocks = shown.map(
+    ({ path, body }) => `<project_instructions path="${path}">\n${body}\n</project_instructions>`,
+  );
+  return `<project_context>\nProject-specific instructions and guidelines:\n\n${blocks.join("\n\n")}\n</project_context>`;
 }
 
 function systemMessage(
@@ -86,15 +98,25 @@ function systemMessage(
   visible: ReadonlySet<string>,
   kinds: ReadonlySet<string>,
 ): Item {
-  const sections: Record<string, string> = {};
+  const sections: Record<string, string | null> = {};
 
   for (const kind of ["skill", "instruction"] as const) {
     if (kinds.has(kind)) {
-      sections[RESOURCE_SECTIONS[kind]] = renderSection(kind, resources, visible);
+      sections[RESOURCE_SECTIONS[kind]] = renderSection(kind, resources, visible) || null;
     }
   }
 
   return { role: "system", content: "", sections, timestamp: 1 };
+}
+
+function promptOptions(resources: ReadonlyArray<PromptResource>) {
+  return {
+    cwd,
+    skills: resources.flatMap((resource) => (resource.kind === "skill" ? [skillOf(resource)] : [])),
+    contextFiles: resources.flatMap(({ kind, path, body }) =>
+      kind === "instruction" ? [{ path, content: body }] : [],
+    ),
+  };
 }
 
 function snapshotOf(world: World): PromptSnapshot {
@@ -116,12 +138,13 @@ function planOf(world: World, snapshot: PromptSnapshot): PromptPlan {
   return planPrompt({
     ...snapshot,
     resources: world.resources,
-    reader: "read",
+    options: promptOptions(world.resources),
+    refreshSkills: false,
     desiredHidden: new Set(world.hidden),
   });
 }
 
-function desiredVisible(world: World): Set<string> {
+function desiredVisible(world: World): Set<ResourcePath> {
   return new Set(world.resources.filter(({ id }) => !world.hidden.has(id)).map(({ id }) => id));
 }
 
@@ -148,69 +171,65 @@ function assertPlan(world: World, snapshot: PromptSnapshot, plan: PromptPlan): v
   }
 
   if (snapshot.epoch === "frozen") {
-    assertFrozen(world, snapshot, plan, desired);
+    assertFrozen(world, plan, desired);
   }
 
   if (snapshot.epoch === "model-change") {
-    const patched = patchedKinds(world, snapshot);
-
-    const converged = world.resources.every(
-      (resource) =>
-        (patched.has(resource.kind) ? true : snapshot.view.has(resource.id)) ===
-          desired.has(resource.id) || patched.has(resource.kind),
+    const retires = world.resources.some(
+      ({ id }) => world.listed.has(id) !== world.visible.has(id),
     );
-
-    assert.equal(plan.note === undefined, converged, "model-change note only for unpatched kinds");
+    assert.equal(plan.note !== undefined, retires, "a model switch retires prior advice once");
+    if (plan.note !== undefined) {
+      assert.equal(adviceBody(plan.note.content), revertBody);
+    }
   }
 }
 
-function assertFrozen(
-  world: World,
-  snapshot: PromptSnapshot,
-  plan: PromptPlan,
-  desired: ReadonlySet<string>,
-): void {
-  const { resources } = world;
-
-  for (const resource of resources) {
-    const listed = isInPrompt(snapshot.sections, resource);
-    assert.equal(plan.hidden.has(resource.id), !listed, "a frozen prompt keeps its sections");
-  }
-
-  const listedNow = (resource: PromptResource): boolean => isInPrompt(snapshot.sections, resource);
+function assertFrozen(world: World, plan: PromptPlan, desired: ReadonlySet<ResourcePath>): void {
+  const { listed, resources } = world;
+  assert.deepEqual(
+    [...plan.hidden].toSorted(),
+    ids(resources.filter(({ id }) => !listed.has(id))),
+    "a frozen prompt keeps its sections",
+  );
   assert.deepEqual(
     ids(plan.changes.enabled),
-    ids(resources.filter((resource) => desired.has(resource.id) && !listedNow(resource))),
+    ids(resources.filter(({ id }) => desired.has(id) && !listed.has(id))),
   );
   assert.deepEqual(
     ids(plan.changes.disabled),
-    ids(resources.filter((resource) => !desired.has(resource.id) && listedNow(resource))),
+    ids(resources.filter(({ id }) => !desired.has(id) && listed.has(id))),
   );
-  const converged = resources.every(({ id }) => snapshot.view.has(id) === desired.has(id));
-  assert.equal(plan.note === undefined, converged, "a note exists iff the view differs");
-}
-
-function patchedKinds(world: World, snapshot: PromptSnapshot): Set<string> {
-  const desired = desiredVisible(world);
-
-  return new Set(
-    world.resources
-      .filter((resource) => isInPrompt(snapshot.sections, resource) !== desired.has(resource.id))
-      .map(({ kind }) => kind),
+  const converged = resources.every(({ id }) => world.visible.has(id) === desired.has(id));
+  assert.equal(
+    plan.note === undefined,
+    converged,
+    "unchanged bodies need a note iff the view differs",
   );
 }
 
 function respond(world: World): void {
   const snapshot = snapshotOf(world);
+  assert.deepEqual(
+    [...snapshot.view].toSorted(),
+    [...world.visible].toSorted(),
+    "prior visibility",
+  );
   const plan = planOf(world, snapshot);
   assertPlan(world, snapshot, plan);
   const desired = desiredVisible(world);
 
   if (snapshot.epoch === "initial") {
     world.items.push(systemMessage(world.resources, desired, new Set(["skill", "instruction"])));
+    world.listed = desired;
   } else if (snapshot.epoch === "model-change") {
-    world.items.push(systemMessage(world.resources, desired, patchedKinds(world, snapshot)));
+    const patched = world.resources
+      .filter(({ id }) => world.listed.has(id) !== desired.has(id))
+      .map(({ kind }) => kind);
+    world.items.push(systemMessage(world.resources, desired, new Set(patched)));
+    world.listed = desired;
   }
+  world.visible = desired;
 
   if (plan.note !== undefined) {
     world.items.push({ role: "custom", ...plan.note });
@@ -267,6 +286,8 @@ function newWorld(tc: TestCase): World {
     hidden: new Set(),
     items: [],
     selected: 0,
+    listed: new Set(),
+    visible: new Set(),
   };
 }
 
@@ -289,17 +310,17 @@ describe("prompt-epoch properties", () => {
 type Branch = {
   items: Array<TranscriptMessage>;
   listed: Set<ResourcePath>;
-  view: Set<ResourcePath>;
+  visible: Set<ResourcePath>;
+  advice: ReadonlyMap<ResourcePath, boolean>;
 };
 
 type ReplayWorld = {
   resources: ReadonlyArray<PromptResource>;
-  left: Branch;
-  right: Branch;
-  branch: "left" | "right";
+  current: Branch;
+  other: Branch;
 };
 
-function applySelection(set: Set<ResourcePath>, id: ResourcePath, show: boolean) {
+function select(set: Set<ResourcePath>, id: ResourcePath, show: boolean) {
   if (show) {
     set.add(id);
   } else {
@@ -307,86 +328,120 @@ function applySelection(set: Set<ResourcePath>, id: ResourcePath, show: boolean)
   }
 }
 
-function checkBranch(world: ReplayWorld, hidden: ReadonlySet<ResourcePath>, refreshSkills = false) {
-  const branch = world[world.branch];
-  const snapshot = promptSnapshot({ entries: [], messages: branch.items }, world.resources);
-  assert.equal(snapshot.epoch, "frozen");
-  assert.deepEqual(
-    [...snapshot.view].toSorted(),
-    [...branch.view].toSorted(),
-    "current branch visibility",
-  );
-  const plan = planPrompt({
-    ...snapshot,
-    resources: world.resources,
-    desiredHidden: hidden,
-    reader: "read",
-    refreshSkills,
-  });
-  const reset = refreshSkills && refreshBranchCatalog(world.resources, branch, hidden);
-  const desired = world.resources.filter(({ id }) => !hidden.has(id));
-  const changed = world.resources.some(({ id }) => branch.view.has(id) === hidden.has(id));
-  assert.deepEqual(
-    [...plan.hidden].toSorted(),
-    ids(world.resources.filter(({ id }) => !branch.listed.has(id))),
-  );
-  assert.equal(plan.note !== undefined, changed || reset, "changed view or retired override");
-  if (plan.note !== undefined) {
-    assert.deepEqual(
-      plan.note.details.visible,
-      ids(desired),
-      "standalone note contains full desired visibility",
-    );
-    branch.items.push({ ...plan.note, role: "custom" } satisfies Extract<Item, { role: "custom" }>);
-    branch.view = new Set(desired.map(({ id }) => id));
+function patchSkill(
+  resources: ReadonlyArray<PromptResource>,
+  branch: Branch,
+  wanted: ReadonlySet<ResourcePath>,
+) {
+  const skill = resources.find(({ kind }) => kind === "skill");
+  assert.ok(skill);
+  const show = wanted.has(skill.id);
+  if (branch.listed.has(skill.id) !== show) {
+    select(branch.listed, skill.id, show);
+    select(branch.visible, skill.id, show);
+    branch.items.push(systemMessage(resources, branch.listed, new Set(["skill"])));
   }
 }
 
-function refreshBranchCatalog(
+function complement(resources: ReadonlyArray<PromptResource>, visible: ReadonlySet<ResourcePath>) {
+  return new Set(resources.flatMap(({ id }) => (visible.has(id) ? [] : [id])));
+}
+
+function checkBranch(
   resources: ReadonlyArray<PromptResource>,
   branch: Branch,
   hidden: ReadonlySet<ResourcePath>,
-): boolean {
-  const skill = resources.find(({ kind }) => kind === "skill");
-  assert.ok(skill);
-  const visible = !hidden.has(skill.id);
-  if (branch.listed.has(skill.id) === visible) {
-    return false;
+  refreshSkills = false,
+) {
+  const snapshot = () => promptSnapshot({ entries: [], messages: branch.items }, resources);
+  const plan = (prior: PromptSnapshot) =>
+    planPrompt({
+      ...prior,
+      resources,
+      desiredHidden: hidden,
+      options: promptOptions(resources),
+      refreshSkills,
+    });
+  const before = snapshot();
+  assert.equal(before.epoch, "frozen");
+  assert.deepEqual(before.view, branch.visible, "current branch visibility");
+  const next = plan(before);
+  const wanted = complement(resources, hidden);
+  if (refreshSkills) {
+    patchSkill(resources, branch, wanted);
   }
-  const hadOverride = branch.view.has(skill.id) === visible;
-  applySelection(branch.listed, skill.id, visible);
-  applySelection(branch.view, skill.id, visible);
-  branch.items.push(systemMessage(resources, branch.listed, new Set(["skill"])));
-  return hadOverride;
+  assert.deepEqual(next.hidden, complement(resources, branch.listed));
+  const advice = new Map(
+    resources.flatMap(({ id }) => {
+      const show = wanted.has(id);
+      return branch.listed.has(id) === show ? [] : [[id, show] as const];
+    }),
+  );
+  const needsNote = resources.some(
+    ({ id }) =>
+      branch.advice.get(id) !== advice.get(id) || branch.visible.has(id) !== wanted.has(id),
+  );
+  assert.equal(next.note !== undefined, needsNote, "changed, invalidated, or retired advice only");
+  if (next.note !== undefined) {
+    if (advice.size === 0) {
+      assert.equal(
+        adviceBody(next.note.content),
+        revertBody,
+        "retirement withdraws the old advice",
+      );
+    }
+    assert.deepEqual(
+      next.note.details.visible,
+      [...wanted].toSorted(),
+      "standalone note contains full desired visibility",
+    );
+    branch.items.push(noteMessage(next.note));
+    branch.visible = wanted;
+  }
+  branch.advice = advice;
+  assert.deepEqual(branch.visible, wanted, "current branch converges");
+  const replayed = snapshot();
+  assert.deepEqual(replayed.view, wanted, "replayed transcript converges");
+  assert.equal(plan(replayed).note, undefined, "stable branch cannot accumulate notes");
 }
 
 function compactBranch(branch: Branch) {
   const lastCustom = branch.items.findLastIndex(({ role }) => role === "custom");
-  branch.items = branch.items.filter(
-    ({ role }, index) => role !== "custom" || index === lastCustom,
-  );
+  branch.items = branch.items.filter(({ role }, i) => role !== "custom" || i === lastCustom);
 }
 
 const replayMachine: stateful.StateMachine<ReplayWorld> = {
   rules: {
     checkout: (_tc, world) => {
-      world.branch = world.branch === "left" ? "right" : "left";
-      const on = world[world.branch].view;
-      checkBranch(world, new Set(world.resources.flatMap(({ id }) => (on.has(id) ? [] : [id]))));
+      const previous = world.current;
+      world.current = world.other;
+      world.other = previous;
+      checkBranch(
+        world.resources,
+        world.current,
+        complement(world.resources, world.current.visible),
+      );
     },
     compact: (_tc, world) => {
-      compactBranch(world[world.branch]);
+      compactBranch(world.current);
     },
     plan: (tc, world) => {
       const hidden = new Set(
         world.resources.flatMap(({ id }) => (tc.draw(booleans()) ? [id] : [])),
       );
-      checkBranch(world, hidden, tc.draw(booleans(), "refresh skill catalog"));
+      checkBranch(
+        world.resources,
+        world.current,
+        hidden,
+        tc.draw(booleans(), "refresh skill catalog"),
+      );
     },
   },
 };
 
 const replayLabels = [
+  "native-refresh-without-advice",
+  "native-refresh-retires-advice",
   "latest-legacy-note",
   "patch-overrides-one-kind",
   "latest-alone",
@@ -394,7 +449,7 @@ const replayLabels = [
   "toggle-back-without-send",
 ] as const;
 
-function branchPrefix(tc: TestCase) {
+function replayHistory(tc: TestCase, hit: (label: (typeof replayLabels)[number]) => void) {
   const index = tc.draw(integers({ minValue: 0, maxValue: 64 }));
   const skill = resourceAt(index, true);
   const instruction = resourceAt(index, false);
@@ -403,41 +458,39 @@ function branchPrefix(tc: TestCase) {
   const left: Branch = {
     items: [systemMessage(resources, baseline, new Set(["skill", "instruction"]))],
     listed: baseline,
-    view: new Set(baseline),
+    visible: new Set(baseline),
+    advice: new Map(),
   };
-  const world: ReplayWorld = { resources, left, right: left, branch: "left" };
-  checkBranch(world, new Set());
-  world.right = { items: [...left.items], listed: new Set(left.listed), view: new Set(left.view) };
-  return { world, skill, instruction };
-}
-
-function replayHistory(tc: TestCase, hit: (label: (typeof replayLabels)[number]) => void) {
-  const { world, skill, instruction } = branchPrefix(tc);
-  world.branch = "right";
-  const { right } = world;
-  const legacy = { role: "custom", customType: "pi-skill-toggle", details: { visible: [] } };
-  right.items.push(legacy);
-  right.view.clear();
-  checkBranch(world, new Set([skill.id, instruction.id]));
+  const step = (branch: Branch, hidden: ReadonlyArray<ResourcePath>, refresh = false) => {
+    checkBranch(resources, branch, new Set(hidden), refresh);
+  };
+  step(left, [], true);
+  step(left, [skill.id], true);
+  hit("native-refresh-without-advice");
+  step(left, []);
+  const right: Branch = {
+    items: [...left.items, legacyAdvice(instruction, true)],
+    listed: new Set(left.listed),
+    visible: new Set(),
+    advice: new Map([[instruction.id, false]]),
+  };
+  step(right, [skill.id, instruction.id]);
   hit("latest-legacy-note");
-  const patch = new Set([skill.id]);
-  right.items.push(systemMessage(world.resources, patch, new Set(["skill"])));
-  applySelection(right.listed, skill.id, true);
-  applySelection(right.view, skill.id, true);
-  checkBranch(world, new Set([instruction.id]));
+  patchSkill(resources, right, new Set([skill.id]));
+  step(right, [instruction.id]);
   hit("patch-overrides-one-kind");
   compactBranch(right);
-  checkBranch(world, new Set([instruction.id]));
+  step(right, [instruction.id]);
   hit("latest-alone");
-  world.branch = "left";
-  checkBranch(world, new Set());
+  step(left, []);
   hit("branch-diverged");
-  const unsent = new Set<ResourcePath>();
-  applySelection(unsent, skill.id, true);
-  applySelection(unsent, skill.id, false);
-  checkBranch(world, unsent);
+  const unsent = new Set([skill.id]);
+  unsent.delete(skill.id);
+  checkBranch(resources, left, unsent);
   hit("toggle-back-without-send");
-  stateful.run(tc, replayMachine, world, { stepCount: 5 });
+  step(left, [], true);
+  hit("native-refresh-retires-advice");
+  stateful.run(tc, replayMachine, { resources, current: left, other: right }, { stepCount: 5 });
 }
 
 const noteLabels = [
@@ -479,9 +532,9 @@ function renderedNote(draw: ReturnType<typeof drawNote>) {
     details: { visible: [...baseline, prior.id] },
   };
   const snapshot = promptSnapshot({ entries: [], messages: [head, priorNote] }, resources);
-  const selectedReader = skillReader(toolOptions[reader]);
+  const options = { ...promptOptions(resources), ...toolOptions[reader] };
   const plan = (desiredHidden: Set<ResourcePath>) =>
-    planPrompt({ ...snapshot, reader: selectedReader, resources, desiredHidden });
+    planPrompt({ ...snapshot, options, resources, refreshSkills: false, desiredHidden });
   const changed = plan(new Set([removed.id, dropped.id])).note;
   assert.ok(changed);
   assert.deepEqual(changed.details.visible, ids([prior, added, restored]));
@@ -548,4 +601,144 @@ describe("prompt branch replay and note text properties", () => {
     },
     propertyTimeout(5000, replayCases),
   );
+});
+
+function planOptions(
+  resources: ReadonlyArray<PromptResource>,
+  messages: ReadonlyArray<TranscriptMessage>,
+  desiredHidden: ReadonlySet<ResourcePath>,
+) {
+  return planPrompt({
+    ...promptSnapshot({ entries: [], messages }, resources),
+    resources,
+    desiredHidden,
+    options: promptOptions(resources),
+    refreshSkills: false,
+  });
+}
+
+function drawEditedResource(tc: TestCase) {
+  const original = resourceAt(
+    tc.draw(integers({ minValue: 0, maxValue: 999 })),
+    tc.draw(booleans()),
+  );
+  const old = { ...original, body: tc.draw(text()) };
+  const body = `Example: The user changed /skills. ${old.body}`;
+  return { old, edited: { ...old, body } };
+}
+
+function catalog(resource: PromptResource, visible: boolean) {
+  return systemMessage([resource], new Set(visible ? [resource.id] : []), new Set([resource.kind]));
+}
+
+function noteMessage(note: ToggleNote) {
+  return { ...note, role: "custom" } as const;
+}
+
+function expectedEnabled(edited: PromptResource): string {
+  return edited.kind === "instruction"
+    ? `Enabled instructions:\n<project_instructions path="${edited.path}">\n${edited.body}\n</project_instructions>`
+    : `Enabled skills:\n${formatSkillsForPrompt([skillOf(edited)]).trim()}`;
+}
+
+function expectedDisabled(resource: PromptResource): string {
+  return resource.kind === "instruction"
+    ? `Disabled instructions (disregard): ${resource.path}`
+    : `Disabled skills (do not load unless the user invokes /skill:<name>): ${resource.name}`;
+}
+
+function legacyAdvice(
+  resource: PromptResource,
+  listed: boolean,
+  visible: ReadonlyArray<ResourcePath> = listed ? [] : [resource.id],
+) {
+  const body = listed ? expectedDisabled(resource) : expectedEnabled(resource);
+  return {
+    role: "custom",
+    customType: "pi-skill-toggle",
+    content: `The user changed /skills. This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.\n${body}`,
+    details: { visible },
+  } as const;
+}
+
+describe("prompt override continuity", () => {
+  test("editing a natively listed but disabled resource reasserts its note exactly once", () => {
+    assertProperty("prompt-epoch", "retains an ordered denial after a same-path edit", (tc) => {
+      const { old, edited } = drawEditedResource(tc);
+      const head = catalog(old, true);
+      const hidden = new Set([old.id]);
+      const prior = legacyAdvice(old, true);
+      const foreign = {
+        role: "system",
+        timestamp: 2,
+        content: "",
+        sections: { fixture: renderSection(edited.kind, [edited], new Set([edited.id])) },
+      };
+      assert.equal(planOptions([old], [head, prior, foreign], hidden).note, undefined);
+      const pending = [head, prior, foreign];
+      const persisted = [...pending, catalog(edited, true)];
+      const beforePatch = planOptions([edited], pending, hidden).note;
+      assert.ok(beforePatch, "reasserts the denial after a pending same-section patch");
+      const afterPatch = planOptions([edited], persisted, hidden).note;
+      assert.ok(afterPatch, "reasserts the denial invalidated by a persisted patch");
+      for (const correction of [beforePatch, afterPatch]) {
+        assert.equal(adviceBody(correction.content), adviceBody(prior.content));
+        assert.deepEqual(correction.details.visible, []);
+        assert.equal(
+          planOptions([edited], [...persisted, noteMessage(correction)], hidden).note,
+          undefined,
+        );
+      }
+    });
+  });
+
+  test("a note-only enabled resource uses the current body and is stable on the next request", () => {
+    assertProperty("prompt-epoch", "updates an enabled override at the same path", (tc) => {
+      const { old, edited } = drawEditedResource(tc);
+      const head = catalog(old, false);
+      const desired = new Set<ResourcePath>();
+      const prior = legacyAdvice(old, false);
+      assert.equal(planOptions([old], [head, prior], desired).note, undefined);
+      const current = planOptions([edited], [head, prior], desired).note;
+      assert.ok(current, "updates stale enabled advice without a section patch");
+      assert.equal(adviceBody(current.content), expectedEnabled(edited));
+      assert.deepEqual(current.details.visible, [edited.id]);
+      assert.equal(
+        planOptions([edited], [head, prior, noteMessage(current)], desired).note,
+        undefined,
+      );
+    });
+  });
+
+  test("withdrawing the last note-only override retires it in either direction", () => {
+    assertProperty("prompt-epoch", "retires a disappeared grant or denial exactly once", (tc) => {
+      const { old } = drawEditedResource(tc);
+      const listed = tc.draw(booleans());
+      const head = catalog(old, listed);
+      const prior = legacyAdvice(old, listed);
+      const retirement = planOptions([], [head, prior], new Set()).note;
+      assert.ok(retirement, "retiring the last resource supersedes old advice");
+      assert.equal(adviceBody(retirement.content), revertBody);
+      assert.deepEqual(retirement.details.visible, []);
+      assert.equal(
+        planOptions([], [head, prior, catalog(old, false), noteMessage(retirement)], new Set())
+          .note,
+        undefined,
+      );
+    });
+  });
+
+  test("editing the other native section never refreshes a still-current note", () => {
+    assertProperty("prompt-epoch", "scopes reassertion to the section with an override", (tc) => {
+      const { old, edited } = drawEditedResource(tc);
+      const other = resourceAt(1000, old.kind === "instruction");
+      const messages = [catalog(old, true), catalog(other, true)];
+      const resources = [old, other];
+      const hidden = new Set([old.id]);
+      const prior = legacyAdvice(old, true, [other.id]);
+      const revised = { ...other, body: edited.body };
+      assert.equal(planOptions(resources, [...messages, prior], hidden).note, undefined);
+      assert.equal(planOptions([old, revised], [...messages, prior], hidden).note, undefined);
+    });
+  });
 });
