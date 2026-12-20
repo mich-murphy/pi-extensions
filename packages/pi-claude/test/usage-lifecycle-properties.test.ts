@@ -6,18 +6,18 @@ import { TestClock } from "effect/testing";
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { ClaudeUsageQueries, decodeUsageResponse, inspectClaudeUsage } from "../sdk-usage";
+import { ClaudeUsageQueries, inspectClaudeUsage } from "../sdk-usage";
 import type { StartClaudeUsageQuery } from "../sdk-usage";
 
 const stages = ["start", "read", "parse", "close", "success", "timeout"] as const;
 type Stage = (typeof stages)[number] | "interrupt";
 
-const validResponse = decodeUsageResponse({
+const validResponse = {
   subscription_type: "team",
   rate_limits_available: true,
   rate_limits: {},
-});
-const invalidResponse = decodeUsageResponse({ rate_limits_available: "not a boolean" });
+};
+const invalidResponse = { rate_limits_available: "not a boolean" };
 const sdkFailure = new Error("synthetic SDK failure");
 
 function usageFixture(stage: Stage) {

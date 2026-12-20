@@ -5,8 +5,6 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
 import {
-  InvalidDeferredCallError,
-  InvalidDeferredCallLimitError,
   SdkMissingResultError,
   SdkInternalContinuationError,
   SdkProtocolError,
@@ -57,14 +55,6 @@ describe("claude SDK failure diagnostics", () => {
       new SdkProtocolError({ messageType: "result", detail: "unsupported stop_reason future" }),
       "protocol",
     ],
-    [
-      new InvalidDeferredCallLimitError({
-        attempts: 4,
-        lastError: new InvalidDeferredCallError({ requestedName: "missing", reason: "unknown" }),
-      }),
-      "tool-contract",
-    ],
-
     [SdkQueryError.fromCause("iterate", new Error("Request timed out")), "timeout"],
     [
       SdkQueryError.fromCause("iterate", new Error("Your computer went to sleep mid-response")),
