@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { Effect } from "effect";
 import { assert, describe, expect, test, vi } from "vitest";
@@ -300,14 +301,115 @@ describe("SDK query cancellation", () => {
 
     const events = await runTurn(
       async function* fakeQuery() {
-        controller.abort("private reason");
         yield textDelta("partial");
+        controller.abort("private reason");
       },
       requestFixture(),
       { signal: controller.signal },
     );
 
+    expect(events[0]).toStrictEqual({ type: "text_delta", text: "partial" });
     expectQueryFailure(failureOf(events.slice(1)), "iterate", { _tag: "Cancelled" });
+  });
+
+  test("does not publish text yielded by the pull that cancels the turn", async () => {
+    const controller = new AbortController();
+    const events = await runTurn(
+      async function* () {
+        controller.abort();
+        yield textDelta("late");
+      },
+      requestFixture(),
+      { signal: controller.signal },
+    );
+    expectQueryFailure(failureOf(events), "iterate", { _tag: "Cancelled" });
+  });
+
+  test("ends the turn and requests close while the SDK read is still pending", async () => {
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<undefined>();
+    const read = Promise.withResolvers<IteratorResult<unknown>>();
+    const closed: Array<boolean | undefined> = [];
+    const completed = runTurn(
+      ({ options }) => ({
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            entered.resolve(undefined);
+            return read.promise;
+          },
+          return: async () => {
+            closed.push(options?.abortController?.signal.aborted);
+            return { done: true, value: undefined };
+          },
+        }),
+      }),
+      requestFixture(),
+      { signal: controller.signal },
+    );
+
+    await entered.promise;
+    controller.abort();
+    try {
+      expectQueryFailure(failureOf(await completed), "iterate", { _tag: "Cancelled" });
+      expect(closed).toStrictEqual([true]);
+    } finally {
+      read.reject(new Error("late SDK failure"));
+    }
+  });
+
+  test("direct return joins cleanup if the cancelled SDK read has since settled", async () => {
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<undefined>();
+    const read = Promise.withResolvers<undefined>();
+    const closing = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const run = createClaudeAgentSdkRunner({
+      claudeExecutable: "/offline/claude",
+      async *runSdkQuery() {
+        try {
+          entered.resolve(undefined);
+          await read.promise;
+          yield textDelta("too late");
+        } finally {
+          closing.resolve(undefined);
+          await release.promise;
+        }
+      },
+    });
+    const stream = run(requestFixture(), sonnet, { signal: controller.signal });
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = iterator.next();
+    await entered.promise;
+    controller.abort();
+    await expect(first).resolves.toMatchObject({ done: false, value: { type: "failed" } });
+    read.resolve(undefined);
+    await nextTurn();
+    assert(typeof iterator.return === "function");
+    const acknowledged = vi.fn<() => void>();
+    const stopped = iterator.return().then(acknowledged);
+    try {
+      await closing.promise;
+      await nextTurn();
+      expect(acknowledged).not.toHaveBeenCalled();
+    } finally {
+      release.resolve(undefined);
+      await stopped;
+    }
+    expect(acknowledged).toHaveBeenCalledOnce();
+  });
+
+  test("an interrupted stream observer cannot replace an admitted failed result", async () => {
+    const controller = new AbortController();
+    const limit = resultMessage({ is_error: true, terminal_reason: "blocking_limit" });
+    const observed = vi.fn<() => void>(() => {
+      controller.abort();
+    });
+    const events = await runTurn(queryWith([], limit), requestFixture(), {
+      signal: controller.signal,
+      onProviderStreamEvent: observed,
+    });
+    expect(observed).toHaveBeenCalledOnce();
+    expectResultFailure(failureOf(events), { category: "usage-limit" });
   });
 
   test("keeps an explicit failed terminal result ahead of caller cancellation", async () => {

@@ -6,7 +6,7 @@ import type { CaffeinateNotice, CaffeinateProcess } from "./coffee-lifecycle";
 function nodeSystemErrorAsFailureOrRethrow(
   operation: CaffeinateProcessError["operation"],
   cause: unknown,
-): CaffeinateNotice {
+): Extract<CaffeinateNotice, { _tag: "failed" }> {
   if (cause instanceof Error && "syscall" in cause && "code" in cause) {
     const error = new CaffeinateProcessError(operation, String(cause.code), cause);
 
@@ -45,6 +45,9 @@ export function caffeinateSpawner(
 
     child.unref();
 
+    let stopping = false;
+    const exited = () => child.exitCode !== null || child.signalCode !== null;
+
     return {
       onNotice: (listener) => {
         child.on("error", (cause) => {
@@ -56,10 +59,25 @@ export function caffeinateSpawner(
           listener({ _tag: "exited", code, signal });
         });
       },
-      stop: () => {
+      stop: (report) => {
+        if (stopping || exited()) {
+          return;
+        }
+        stopping = true;
+        const denied = (cause: Error) => {
+          report?.(nodeSystemErrorAsFailureOrRethrow("stop", cause).error);
+        };
         child.kill("SIGTERM");
         setTimeout(() => {
-          child.kill("SIGKILL");
+          if (exited()) {
+            return;
+          }
+          child.once("error", denied);
+          try {
+            child.kill("SIGKILL");
+          } finally {
+            child.off("error", denied);
+          }
         }, killGraceMs).unref();
       },
     };

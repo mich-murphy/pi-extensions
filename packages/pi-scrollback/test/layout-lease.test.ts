@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { describe, test } from "vitest";
+import { LAYOUT_NODE } from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
+import { createHostAdapter } from "../host";
+import { propertyTui, propertyViewport } from "./fixtures/property-viewport";
+
+const viewport = { width: 40, height: 10 };
+
+type Root = ReturnType<typeof propertyViewport>["root"];
+
+function forwardingLayout(root: Root, gap: () => number) {
+  const native = root[LAYOUT_NODE];
+  function forward(this: Root): ReturnType<typeof native> {
+    const current = this[LAYOUT_NODE];
+    const node = (current === forward ? native : current).call(this);
+    return { ...node, gap: node.gap + gap() };
+  }
+  return forward;
+}
+
+describe("scrollback layout ownership", () => {
+  test("cooperating hook stays live; unsupported allocation is passed through and old paint stays retired", () => {
+    const f = propertyViewport("FIRST");
+    const g = propertyViewport("SECOND");
+    const { root } = f;
+    const { tui } = propertyTui();
+    const native = root[LAYOUT_NODE];
+    const first = native.call(root);
+    const second = g.root[LAYOUT_NODE]();
+    const wideGap = { ...first, gap: 2 };
+    const capped = { ...first, entries: first.entries.map((entry) => ({ ...entry, maxSize: 5 })) };
+    let layout = first;
+    let calls = 0;
+    function delegate(this: typeof root) {
+      assert.equal(this, root);
+      calls++;
+      return layout;
+    }
+    const descriptor = { value: delegate, configurable: true, writable: false, enumerable: true };
+    Object.defineProperty(root, LAYOUT_NODE, descriptor);
+    tui.setLayoutRoot(root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    try {
+      f.render();
+      f.transcript.scrollTo(6);
+      assert.equal(f.render()[0], "❯ FIRST");
+      const before = calls;
+      const oldEntry = root[LAYOUT_NODE]().entries[0];
+      assert.equal(calls, before + 1, "one live call, not a saved node");
+      assert.ok(oldEntry?.visible);
+      const oldHeader = oldEntry.component;
+      layout = wideGap;
+      assert.strictEqual(
+        root[LAYOUT_NODE](),
+        wideGap,
+        "gap drift must return the original node by identity",
+      );
+      assert.equal(oldEntry.visible(viewport), false);
+      assert.deepEqual(oldHeader.render(40), []);
+      layout = capped;
+      assert.strictEqual(
+        root[LAYOUT_NODE](),
+        capped,
+        "unsupported allocation option is not silently decorated",
+      );
+      layout = second;
+      g.render();
+      g.transcript.scrollTo(6);
+      const current = root[LAYOUT_NODE]();
+      assert.strictEqual(current.entries[1], second.entries[0]);
+      assert.strictEqual(current.entries[2], second.entries[1]);
+      assert.equal(f.render()[0], "❯ SECOND", "must read live scroll and dock, not the first pair");
+      assert.equal(oldEntry.visible(viewport), false);
+      assert.deepEqual(oldHeader.render(40), []);
+      const secondEntry = current.entries[0];
+      assert.ok(secondEntry?.visible);
+      layout = first;
+      assert.equal(f.render()[0], "❯ FIRST");
+      assert.equal(secondEntry.visible(viewport), false, "same lease, replaced pair retired");
+      assert.deepEqual(oldHeader.render(40), []);
+    } finally {
+      adapter.dispose();
+      assert.deepEqual(Object.getOwnPropertyDescriptor(root, LAYOUT_NODE), descriptor);
+    }
+  });
+
+  test("A to B to A uses later delegating wrapper without reclaiming it on detach", () => {
+    const a = propertyViewport("A");
+    const b = propertyViewport("B");
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    try {
+      tui.setLayoutRoot(a.root);
+      adapter.render(40);
+      a.render();
+      a.transcript.scrollTo(6);
+      assert.equal(a.render()[0], "❯ A");
+      const saved = a.root[LAYOUT_NODE];
+      const wrapper = () => saved.call(a.root);
+      const descriptor = { value: wrapper, configurable: true, writable: false, enumerable: true };
+      Object.defineProperty(a.root, LAYOUT_NODE, descriptor);
+      adapter.render(40);
+      assert.deepEqual(Object.getOwnPropertyDescriptor(a.root, LAYOUT_NODE), descriptor);
+      assert.equal(a.render()[0], "❯ A");
+      tui.setLayoutRoot(b.root);
+      adapter.render(40);
+      assert.deepEqual(Object.getOwnPropertyDescriptor(a.root, LAYOUT_NODE), descriptor);
+      assert.equal(wrapper().entries.length, 2);
+      assert.notEqual(a.render()[0], "❯ A");
+      b.render();
+      b.transcript.scrollTo(6);
+      assert.equal(b.render()[0], "❯ B");
+      tui.setLayoutRoot(a.root);
+      adapter.render(40);
+      assert.equal(a.root[LAYOUT_NODE]().entries.length, 3, "no stacked duplicate");
+      assert.equal(a.render()[0], "❯ A");
+      adapter.dispose();
+      assert.deepEqual(Object.getOwnPropertyDescriptor(a.root, LAYOUT_NODE), descriptor);
+      assert.equal(wrapper().entries.length, 2);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  test("an inherited wrapper forwarding through the current slot sees a fresh native layout", () => {
+    const { root } = propertyViewport();
+    const { tui } = propertyTui();
+    let gap = 0;
+    const forward = forwardingLayout(root, () => gap);
+    const wrapper = { [LAYOUT_NODE]: forward };
+    Object.setPrototypeOf(wrapper, Reflect.getPrototypeOf(root));
+    Object.setPrototypeOf(root, wrapper);
+    tui.setLayoutRoot(root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    try {
+      assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+      gap = 1;
+      assert.equal(root[LAYOUT_NODE]().gap, 1);
+      assert.equal(root[LAYOUT_NODE]().gap, 1);
+      gap = 0;
+      assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+    } finally {
+      adapter.dispose();
+    }
+    assert.equal(root[LAYOUT_NODE], forward);
+  });
+
+  test("disposal during deferred discovery leaves the slot alone", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const { root } = propertyViewport();
+    const native = root[LAYOUT_NODE];
+    const stop = () => {
+      adapter.dispose();
+      return native.call(root);
+    };
+    Object.defineProperty(root, LAYOUT_NODE, { configurable: true, value: stop });
+    tui.setLayoutRoot(root);
+    adapter.render(40);
+    assert.equal(root[LAYOUT_NODE], stop);
+    assert.equal(root[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("discovery never clobbers a hook that replaces itself during compatibility probing", () => {
+    const f = propertyViewport();
+    const { tui, request } = propertyTui();
+    const root = f.root;
+    const native = root[LAYOUT_NODE];
+    const replacement = () => native.call(root);
+    const next = { value: replacement, configurable: true, writable: false, enumerable: true };
+    Object.defineProperty(root, LAYOUT_NODE, {
+      configurable: true,
+      value() {
+        Object.defineProperty(root, LAYOUT_NODE, next);
+        return native.call(root);
+      },
+    });
+    tui.setLayoutRoot(root);
+    request.mockClear();
+    const adapter = createHostAdapter(tui, (text) => text);
+    try {
+      assert.deepEqual(Object.getOwnPropertyDescriptor(root, LAYOUT_NODE), next);
+      assert.equal(request.mock.calls.length, 0);
+    } finally {
+      adapter.dispose();
+    }
+  });
+});

@@ -30,7 +30,7 @@ export type CaffeinateNotice =
 
 export type CaffeinateProcess = {
   readonly onNotice: (listener: (notice: CaffeinateNotice) => void) => void;
-  readonly stop: () => void;
+  readonly stop: (onFailure?: (error: Readonly<CaffeinateProcessError>) => void) => void;
 };
 
 export type CoffeeDependencies = {
@@ -99,7 +99,11 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
     };
     const release = (): void => {
       forget();
-      child.stop();
+      child.stop((error) => {
+        if (!closed && readIdle(ctx) !== undefined) {
+          notify(ctx, `Coffee: ${error.message}`, "error");
+        }
+      });
     };
     const cancelCheck = every(IDLE_CHECK_INTERVAL_MS, () => {
       if (isCurrent() && readIdle(ctx) !== false) {
