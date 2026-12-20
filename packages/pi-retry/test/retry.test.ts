@@ -105,7 +105,7 @@ describe("waiting for a usage limit to reset", () => {
     expect(pi.timerCount()).toBe(0);
   });
 
-  test("omits the failed attempt and shows when Pi will continue", () => {
+  test("omits the failed attempt and shows the retry target", () => {
     const pi = harness();
 
     const result = failOnUsageLimit(pi);

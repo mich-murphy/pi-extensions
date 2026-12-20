@@ -11,7 +11,7 @@ describe("extension factory", () => {
     vi.restoreAllMocks();
   });
 
-  test("resumes on the real clock once the reset passes", () => {
+  test("requests one retry when the timer reaches the reset", () => {
     vi.useFakeTimers({ now: 0 });
     const pi = fakePi();
     piRetry(pi.pi);
@@ -41,7 +41,7 @@ describe("extension factory", () => {
     expect(pi.sent).toHaveLength(1);
   });
 
-  test("tears down real intervals on tree navigation and shutdown", () => {
+  test("clears scheduled retries on tree navigation and shutdown", () => {
     vi.useFakeTimers({ now: 0 });
     const pi = fakePi();
     piRetry(pi.pi);

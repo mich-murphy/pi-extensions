@@ -416,7 +416,7 @@ export async function repairRoute(
             [
               owned.ledger === undefined
                 ? "Repair downloads or builds a verified gateway for this setup."
-                : "Repair reuses the verified gateway from the previous attempt. No download is needed.",
+                : "Repair checks the saved gateway before reuse. No download is needed.",
               "Settings and this session are kept. Nothing is restarted.",
             ],
             [route.description, REPAIR_TECHNICAL(owned)],
