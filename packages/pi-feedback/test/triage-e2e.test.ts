@@ -1,5 +1,6 @@
+import { writeFileSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { readLedger } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
@@ -87,6 +88,23 @@ describe("triage pipeline, offline", () => {
       { group: row?.group, commit: MERGE, layer: "test" },
     ]);
     expect(deriveGroups(events)[0]?.status).toBe("resolved");
+  });
+
+  test("a displaced run cannot publish a fix or record its disposition", async () => {
+    const lock = join(dirname(state.ledger), "triage.lock");
+    state.onOutput = () => {
+      state.onOutput = undefined;
+      writeFileSync(lock, "replacement");
+    };
+
+    await expect(
+      triage([[{ name: "write", arguments: { path: "fixed.txt", content: "fixed\n" } }], [fix]]),
+    ).rejects.toThrow(/no longer owns/u);
+    expect(git(state.remote, "for-each-ref", "refs/heads/feedback-triage")).toBe("");
+    await expect(ghCalls()).resolves.toStrictEqual([]);
+    const { events } = await readLedger(state.ledger);
+    expect(events.some((event) => event.type === "triage")).toBe(false);
+    await expect(readFile(lock, "utf8")).resolves.toBe("replacement");
   });
 
   test("three invalid verdicts end the run with no verdict", async () => {

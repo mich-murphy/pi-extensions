@@ -112,6 +112,17 @@ describe("triage sync", () => {
     expect(deriveGroups(events)[0]).toMatchObject({ status: "reopened", records: 1 });
   });
 
+  test("does not resolve a merge after losing the lock during lookup", async () => {
+    await write([opened("2026-11-25T00:00:00.003Z")]);
+    await writeFile(
+      join(root, "bin", "gh"),
+      '#!/bin/sh\nrm agent/harness-feedback/triage.lock && cat "$FAKE_GH_VIEW"\n',
+    );
+
+    await expect(sync()).rejects.toThrow(/no longer owns/u);
+    await expect(resolves()).resolves.toStrictEqual([]);
+  });
+
   test("a second sync while one runs in the same process is refused, and one resolve is written", async () => {
     await write([
       signal({ n: 1, session: "a" }),

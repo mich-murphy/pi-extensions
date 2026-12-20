@@ -252,7 +252,7 @@ export async function withTriageLock<A>(
   ledger: string,
   command: Holder["command"],
   out: (text: string) => void,
-  body: () => Promise<A>,
+  body: (requireOwner: () => Promise<void>) => Promise<A>,
 ): Promise<A> {
   const file = join(dirname(ledger), "triage.lock");
   const holder: Holder = {
@@ -261,8 +261,9 @@ export async function withTriageLock<A>(
     startedAt: new Date().toISOString(),
     command,
   };
-  const text = `${JSON.stringify(holder)}\n`;
-  const draft = `${file}.${randomUUID()}.draft`;
+  const token = randomUUID();
+  const text = `${JSON.stringify({ ...holder, token })}\n`;
+  const draft = `${file}.${token}.draft`;
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await writeFile(draft, text, { flag: "wx", mode: 0o600 });
 
@@ -278,7 +279,15 @@ export async function withTriageLock<A>(
   beat.unref();
 
   try {
-    return await body();
+    return await body(async () => {
+      const current = await readHolder(file);
+
+      if (current?.text !== text) {
+        throw new TriageBusy(
+          "This run no longer owns the triage lock. Check its trace and any already submitted effects before retrying.",
+        );
+      }
+    });
   } finally {
     clearInterval(beat);
     await release(file, text);

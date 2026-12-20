@@ -57,13 +57,23 @@ async function mergeCommitOf(row: Opened, options: SyncOptions): Promise<string 
   return commit;
 }
 
-async function syncOnce(options: SyncOptions): Promise<number> {
+async function syncOnce(options: SyncOptions, requireOwner: () => Promise<void>): Promise<number> {
   const { events } = await readLedger(options.ledger);
   const resolved = new Set(
     events.flatMap((event) =>
       event.type === "resolve" ? [resolvedKey(event.group, event.commit)] : [],
     ),
   );
+  const appendResolution = async (row: Opened, commit: string) => {
+    await requireOwner();
+
+    return appendEvent(options.ledger, {
+      type: "resolve",
+      group: row.group,
+      commit,
+      layer: row.verdict.layer,
+    });
+  };
   let count = 0;
 
   for (const row of awaitingMerge(events)) {
@@ -72,12 +82,7 @@ async function syncOnce(options: SyncOptions): Promise<number> {
 
     if (commit !== undefined && !resolved.has(resolvedKey(row.group, commit))) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- rows are appended in ledger order
-      await appendEvent(options.ledger, {
-        type: "resolve",
-        group: row.group,
-        commit,
-        layer: row.verdict.layer,
-      });
+      await appendResolution(row, commit);
       resolved.add(resolvedKey(row.group, commit));
       options.out(`Resolved ${row.group} with ${commit} (${row.verdict.layer}).\n`);
       count += 1;
@@ -90,5 +95,7 @@ async function syncOnce(options: SyncOptions): Promise<number> {
 }
 
 export async function syncTriage(options: SyncOptions): Promise<number> {
-  return withTriageLock(options.ledger, "sync", options.out, async () => syncOnce(options));
+  return withTriageLock(options.ledger, "sync", options.out, async (requireOwner) =>
+    syncOnce(options, requireOwner),
+  );
 }
