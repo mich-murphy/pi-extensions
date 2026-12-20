@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { JsonValue } from "@earendil-works/pi-ai";
-import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { errnoCode } from "../../../shared/errno.ts";
 import { ledgerPath } from "../../ledger.ts";
 import { runTriage } from "../../triage-run.ts";
@@ -113,22 +113,18 @@ function git(cwd: string, ...args: Array<string>): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
 }
 
-async function waitForFile(file: string, tries = 600): Promise<string> {
-  const text = await readFile(file, "utf8").catch(() => "");
-
-  if (text !== "") {
-    return text;
-  }
-
-  if (tries === 0) {
-    throw new Error(`${file} never appeared`);
-  }
-
-  await new Promise((resolve) => {
-    setTimeout(resolve, 100);
-  });
-
-  return waitForFile(file, tries - 1);
+async function waitForFile(file: string, child: ChildProcess): Promise<string> {
+  return vi.waitUntil(
+    async () => {
+      const text = await readFile(file, "utf8").catch(() => "");
+      const status = child.exitCode ?? child.signalCode;
+      if (!text && status !== null) {
+        throw new Error(`Triage exited (${String(status)}) before writing ${file}`);
+      }
+      return text;
+    },
+    { interval: 100, timeout: LONG },
+  );
 }
 
 function killPid(pid: number): void {
@@ -225,7 +221,7 @@ export default function triagePipeline(modelKind: "scripted" | "synthetic" = "sc
       stdio: "ignore",
     });
     children.push(child);
-    const piPid = Number(await waitForFile(marker));
+    const piPid = Number(await waitForFile(marker, child));
     orphans.push(piPid);
 
     return child;
