@@ -1,4 +1,13 @@
 {
   "extends": "../.fallowrc.json",
-  "ignorePatterns": ["packages/*/test/**/*.live.ts", "packages/pi-peers/test/bombadil/*.ts"],
+  "framework": [
+    {
+      "name": "bombadil-terminal-specifications",
+      "enablers": ["@antithesishq/bombadil"],
+      "entryPoints": ["packages/*/test/bombadil/*.ts", "scripts/bombadil-pi.ts"],
+      "entryPointRole": "support",
+    },
+  ],
+  "ignorePatterns": ["packages/*/test/**/*.live.ts"],
+  "mutation": { "runnerConfig": "vitest.mutation.config.ts" },
 }

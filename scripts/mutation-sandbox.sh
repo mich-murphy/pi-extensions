@@ -22,9 +22,7 @@ if [[ "${1:-}" == "--inside" ]]; then
     npm ci --no-audit --no-fund >&2
     cp package-lock.json node_modules/.sandbox-lock
   fi
-  if [[ " $* " == *pi-peers* || " $* " == *" --all "* ]]; then
-    (cd packages/pi-peers/gateway && cargo build --locked >&2)
-  fi
+  (cd packages/pi-peers/gateway && cargo build --locked >&2)
   args=()
   slim() {
     node -e 'const fs = require("node:fs");
