@@ -25,10 +25,12 @@ import type { SendRefusal } from "./send.js";
 import { freshId } from "./transport.js";
 import type { Reply, Request } from "./transport.js";
 
-export type AdapterHost = {
-  isIdle: () => boolean;
-  ui: Pick<ExtensionContext["ui"], "setStatus"> & { readonly theme?: FooterTheme };
-};
+export type AdapterContext = (publisher?: AdapterSession) =>
+  | {
+      isIdle: () => boolean;
+      ui: Pick<ExtensionContext["ui"], "setStatus"> & { readonly theme?: FooterTheme };
+    }
+  | undefined;
 
 const NOTICE_TYPE = "peers-wake";
 const isNoticeDetails = Schema.is(Schema.Struct({ noticeId: Schema.String }));
@@ -52,6 +54,7 @@ export class AdapterSession {
   private readonly inbox: Array<Waiting> = [];
   private waiter: ((result: Waited) => void) | undefined;
   private readonly abort = new AbortController();
+  private statusSignalled = false;
   private wakeNeeded = false;
   private notice: { id: string; at: number } | undefined;
   private deferred: ReturnType<typeof setImmediate> | undefined;
@@ -61,7 +64,7 @@ export class AdapterSession {
     readonly config: Configuration,
     readonly peer: PeerRef,
     private readonly pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools">,
-    private readonly context: () => AdapterHost | undefined,
+    private readonly context: AdapterContext,
     private readonly signalPump: () => void,
     ensureGateway?: EnsureGateway,
     delay?: ClientOptions["delay"],
@@ -155,7 +158,15 @@ export class AdapterSession {
     };
   }
   private updateStatus(): void {
-    const host = this.context();
+    this.statusSignalled = true;
+    this.publishStatus();
+  }
+  publishStatus(onlyIfSignalled = false): void {
+    if (onlyIfSignalled && !this.statusSignalled) {
+      return;
+    }
+
+    const host = this.context(this);
     host?.ui.setStatus("peers", footerStatus(this.status(), true, host.ui.theme));
   }
   private incoming(request: Request): Reply {

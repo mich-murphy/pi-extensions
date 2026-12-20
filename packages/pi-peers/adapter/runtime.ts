@@ -4,7 +4,7 @@ import type { PeerRef } from "../protocol/schema.js";
 import type { EnsureGateway } from "./client.js";
 import type { Configuration } from "./config.js";
 import { AdapterSession } from "./session.js";
-import type { AdapterHost } from "./session.js";
+import type { AdapterContext } from "./session.js";
 
 class AdapterService extends Context.Service<AdapterService, AdapterSession>()(
   "pi-peers/Adapter",
@@ -14,7 +14,7 @@ export async function createAdapterRuntime(
   config: Configuration,
   peer: PeerRef,
   pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools">,
-  context: () => AdapterHost | undefined,
+  context: AdapterContext,
   ensureGateway?: EnsureGateway,
   start = true,
 ) {
