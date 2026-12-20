@@ -414,12 +414,14 @@ export async function repairRoute(
         details: () =>
           withTechnical(
             [
-              "Repair downloads a verified gateway and records it as this setup's program.",
+              owned.ledger === undefined
+                ? "Repair downloads or builds a verified gateway for this setup."
+                : "Repair reuses the verified gateway from the previous attempt. No download is needed.",
               "Settings and this session are kept. Nothing is restarted.",
             ],
             [route.description, REPAIR_TECHNICAL(owned)],
           ),
-        detailsDescription: "What repair downloads, changes and keeps.",
+        detailsDescription: "What repair changes and keeps.",
         consent: () => ({
           label: "Repair installation",
           action: "Repair",
