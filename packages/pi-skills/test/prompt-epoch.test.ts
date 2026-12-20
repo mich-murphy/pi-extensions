@@ -158,7 +158,7 @@ describe("prompt view", () => {
     const listed = promptResources(
       {
         cwd,
-        skills: [skill(skillA), skill(skillA), skill(skillB)],
+        skills: [skill(skillA), { ...skill(skillA), description: "later" }, skill(skillB)],
         contextFiles: [{ path: rules.path, content: "c" }],
       },
       [
@@ -169,6 +169,7 @@ describe("prompt view", () => {
     );
 
     expect(listed.map(({ id }) => id)).toStrictEqual([rules.id, skillA.id]);
+    expect(listed[1]?.body).toBe(skillA.body);
   });
 });
 
@@ -353,9 +354,28 @@ describe("standalone toggle notes", () => {
     const grant = `Enabled skills:\n${formatSkillsForPrompt([skill(skillA)]).trim()}`;
     const denial = `Disabled instructions (disregard): ${rules.path}`;
     expect(prior.content).toBe([header, denial, grant].join("\n"));
+    const change = switchTo("q", "m");
     const switched = (authored: Partial<typeof sections>, previous = advice) =>
-      render(authored, previous, assistant, switchTo("q", "m"));
+      render(authored, previous, assistant, change);
     expect(switched(sections)).toBeUndefined();
+    expect(switched({ project_context: "" })?.content).toBe(REVERT_NOTE);
+    expect(switched({ project_context: "Pending replacement" })?.content).toBe(
+      `${header}\n${denial}`,
+    );
+    const updated = { skills: "Updated", project_context: "Updated" };
+    const patch = {
+      ...head([]),
+      sections: {
+        skills: "<skills>\nUpdated\n</skills>",
+        project_context: "<project_context>\nUpdated\n</project_context>",
+      },
+    };
+    expect(render(updated, advice, patch, assistant, change)?.content).toBe(REVERT_NOTE);
+    const relisted = { ...updated, project_context: sections.project_context };
+    expect(render(relisted, advice, patch, assistant, change)?.content).toBe(
+      `${header}\n${denial}`,
+    );
+    expect(render(relisted, head([skillA]), assistant, change)?.details.visible).toStrictEqual([]);
     expect(switched({ skills: sections.skills })?.content).toBe(`${header}\n${grant}`);
     expect(switched({ project_context: sections.project_context })?.content).toBe(
       `${header}\n${denial}`,
