@@ -9,7 +9,7 @@ import { planPrompt, promptSnapshot } from "../prompt-epoch";
 import { isInPrompt, promptResources, skillReader } from "../prompt-view";
 import type { PromptResource } from "../prompt-view";
 import { resourcePathId } from "../resource-path";
-import { noteView } from "../toggle-note";
+import { noteView, toggleChanges, toggleNote } from "../toggle-note";
 
 const cwd = "/work";
 const TOGGLE_NOTE_TYPE = "skills";
@@ -254,6 +254,7 @@ describe("planPrompt", () => {
 
     expect([...plan.hidden]).toStrictEqual([skillA.id]);
     expect(plan.note?.details.visible).toStrictEqual([skillB.id, rules.id].toSorted());
+    expect(plan.note?.details).not.toHaveProperty("previewIds");
     expect(plan.note?.content).toBe(REVERT_NOTE);
   });
 
@@ -324,18 +325,59 @@ describe("standalone toggle notes", () => {
     }
   });
 
+  test("a switch retires only advice superseded by generated sections", () => {
+    const sections = {
+      skills: "Other skills",
+      project_context: `<project_instructions path="${rules.path}">\nBe careful\n</project_instructions>`,
+    };
+    const initial = {
+      ...head([]),
+      sections: {
+        skills: `<skills>\n${sections.skills}\n</skills>`,
+        project_context: `<project_context>\n${sections.project_context}\n</project_context>`,
+      },
+    };
+    const render = (authored: Partial<typeof sections>, ...history: Array<Item>) =>
+      planPrompt({
+        ...snap([initial, assistant, ...history]),
+        options: { ...options, sections: authored },
+        resources: [skillA, rules],
+        refreshSkills: false,
+        desiredHidden: new Set([rules.id]),
+      }).note;
+    const prior = render(sections);
+    assert(prior);
+    const advice = { role: "custom", ...prior };
+    const header =
+      "This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.";
+    const grant = `Enabled skills:\n${formatSkillsForPrompt([skill(skillA)]).trim()}`;
+    const denial = `Disabled instructions (disregard): ${rules.path}`;
+    expect(prior.content).toBe([header, denial, grant].join("\n"));
+    const switched = (authored: Partial<typeof sections>, previous = advice) =>
+      render(authored, previous, assistant, switchTo("q", "m"));
+    expect(switched(sections)).toBeUndefined();
+    expect(switched({ skills: sections.skills })?.content).toBe(`${header}\n${grant}`);
+    expect(switched({ project_context: sections.project_context })?.content).toBe(
+      `${header}\n${denial}`,
+    );
+    expect(switched({ skills: "Replacement" })?.content).toBe(REVERT_NOTE);
+    const onlyDenial = { ...advice, content: `${header}\n${denial}` };
+    expect(switched({ skills: sections.skills }, onlyDenial)?.content).toBe(REVERT_NOTE);
+  });
+
   test("an authored catalog change refreshes a denial once even if a later hook restores it", () => {
     const initial = head([skillA, skillB]);
     const denial = planFor([initial, assistant], [skillA.id]).note;
     assert(denial);
-    const preview = (prior: typeof denial) =>
+    const preview = (prior: typeof denial, skills = "Updated catalog") =>
       planPrompt({
         ...snap([initial, { role: "custom", ...prior }, assistant]),
         resources,
-        options: { ...options, sections: { skills: "Updated catalog" } },
+        options: { ...options, sections: { skills } },
         refreshSkills: false,
         desiredHidden: new Set([skillA.id]),
       });
+    expect(preview(denial, "").note).toBeUndefined();
     const plan = preview(denial);
     assert(plan.note);
     expect(plan.note.content).toBe(denial.content);
@@ -347,6 +389,24 @@ describe("standalone toggle notes", () => {
       visible: [skillB.id, rules.id].toSorted(),
       previewIds: { skill: id },
     });
+  });
+
+  test("lists each denied skill and instruction separately in name order", () => {
+    const path = "/work/sub/AGENTS.md";
+    const nested = { ...rules, path, name: path, id: resourcePathId(path, cwd) };
+    const catalog = [{ ...skillA, name: "zulu" }, skillB];
+    const all = [nested, ...catalog, rules];
+    const visible = new Set(all.map(({ id }) => id));
+    const changes = toggleChanges(all, visible, new Set());
+    const denial = toggleNote(changes, new Set(), "read");
+    expect(denial.details.visible).toStrictEqual([]);
+    expect(denial.content).toBe(
+      [
+        "This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.",
+        "Disabled skills (do not load unless the user invokes /skill:<name>): beta, zulu",
+        `Disabled instructions (disregard): ${rules.path}, ${path}`,
+      ].join("\n"),
+    );
   });
 
   test("a second note restates the first one's changes", () => {

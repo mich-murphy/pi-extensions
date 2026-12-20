@@ -3,7 +3,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { BuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 import { Option, Schema } from "effect";
 import { sectionPreview } from "./prompt-filter";
-import { isInPrompt, RESOURCE_SECTIONS, skillReader } from "./prompt-view";
+import { isInPrompt, RESOURCE_SECTIONS, sectionRenders, skillReader } from "./prompt-view";
 import type { PromptResource } from "./prompt-view";
 import type { ResourcePath } from "./resource-path";
 import { currentNoteText, noteView, toggleChanges, toggleNote } from "./toggle-note";
@@ -205,6 +205,7 @@ export function planPrompt(input: PromptPlanInput): PromptPlan {
   const desiredVisible = visible(desiredHidden);
   const hidden = epoch === "frozen" ? frozenHidden(input, desiredHidden) : desiredHidden;
   const listed = visible(hidden);
+  preserveAuthoredAdvice(input, listed, desiredVisible);
   const changes = toggleChanges(resources, listed, desiredVisible);
 
   const overrides = [...changes.enabled, ...changes.disabled];
@@ -236,6 +237,40 @@ export function planPrompt(input: PromptPlanInput): PromptPlan {
   return { hidden, changes, note: { ...next, details: { ...next.details, previewIds } } };
 }
 
+function canRefresh(input: PromptPlanInput, kind: PromptResource["kind"]): boolean {
+  return input.epoch === "model-change" || (input.refreshSkills && kind === "skill");
+}
+
+function preserveAuthoredAdvice(
+  input: PromptPlanInput,
+  listed: Set<ResourcePath>,
+  desired: Set<ResourcePath>,
+): void {
+  for (const resource of input.resources) {
+    const { id, kind } = resource;
+    const key = RESOURCE_SECTIONS[kind];
+    const body = input.options.sections?.[key];
+    if (body === undefined || body === "" || !canRefresh(input, kind)) {
+      continue;
+    }
+    if (
+      sectionRenders(body, resource) ||
+      (!desired.has(id) && isInPrompt(input.sections, resource))
+    ) {
+      listed.add(id);
+      continue;
+    }
+    listed.delete(id);
+    if (
+      input.sections[key] !== `<${key}>\n${body}\n</${key}>` ||
+      !input.view.has(id) ||
+      !sectionRenders(input.previousNote?.content ?? "", resource)
+    ) {
+      desired.delete(id);
+    }
+  }
+}
+
 function notInPrompt(input: PromptPlanInput): Set<ResourcePath> {
   return new Set(
     input.resources.filter((resource) => !isInPrompt(input.sections, resource)).map(({ id }) => id),
@@ -248,7 +283,7 @@ function frozenHidden(
 ): ReadonlySet<ResourcePath> {
   const hidden = new Set(desiredHidden);
   for (const resource of input.resources) {
-    if (input.refreshSkills && resource.kind === "skill") {
+    if (canRefresh(input, resource.kind)) {
       continue;
     }
     if (isInPrompt(input.sections, resource)) {
