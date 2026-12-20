@@ -1,43 +1,27 @@
 ---
 name: verify-pi-retry
-description: Verify pi-retry after provider or lifecycle changes using the checkout-pinned Pi command, isolated real tmux TUI, print and JSON modes, synthetic usage limits and transient failures. Offline only; no real credentials or provider calls; includes a real minute-long resume timer.
+description: Verify pi-retry lifecycle changes offline with the checkout’s Pi CLI, isolated tmux, print and JSON modes. Use only the synthetic provider.
 ---
 
-# Verify `pi-retry`
+# Verify pi-retry
 
-Read [the feature map](features/README.md). Then, from the checkout root, run:
+From the checkout root, with dependencies installed and Node, Python 3 and tmux on PATH, run:
 
 ```sh
 .agents/skills/verify-pi-retry/scripts/verify.py all
 ```
 
-It needs checkout dependencies, Node, Python 3, and tmux. It runs the pinned `bin.pi`, never a global Pi.
+Use only the [fixture provider](scripts/fixture-provider.ts). Never substitute real credentials or a subscription model. Pi’s `--offline` flag isn’t a firewall.
 
-## Isolation
+The [verifier](scripts/verify.py) runs print and JSON checks, then isolated tmux sessions. It configures short waits and watches for unexpected turns for over a minute. It doesn’t test the default backoff.
 
-- Each run gets unique `/tmp/pi-retry-state-*` scratch and a private tmux socket. Each journey gets its own HOME, agent directory, and empty working directory.
-- Pi gets a clean environment, `--offline`, and nothing discovered. Only the package and [`scripts/fixture-provider.ts`](scripts/fixture-provider.ts) load.
-- The fixture model has a dummy key and no network URL. It records requests, emits `usage-limit`, and returns canned replies.
-- Never replace the fixture with a subscription model or real credentials. `--offline` isn't a firewall.
+## Check the evidence
 
-## Acceptance
+Require exit code 0. In the printed evidence directory:
 
-Print and JSON journeys run first, then tmux sessions with real timers. Nothing is mocked or accelerated.
+- Check `result.json` for `passed`, the expected request counts, all three cleanup flags set to `true` and no cleanup errors.
+- For `resume` and `transient`, check the waiting and final pane captures. In each `*-requests.jsonl`, check that the second request includes the original task but neither the failed attempt nor the retry marker. For `resume`, it must arrive within 15 seconds after `resetsAt`. For `transient`, it must arrive 3 to 18 seconds after the first request.
 
-Require all of the following:
+After a forced stop, use the pane captures or `launch.json`, if available, to identify this run’s `/tmp/pi-retry-state-…` directory. Stop only its `tmux.sock` server before removing that directory. If you can’t identify it, don’t guess.
 
-- Exit status 0, and `result.json` status `passed` with every cleanup boolean `true`.
-- The expected request counts.
-- For a resume: the waiting widget, the resumed transcript, and a second request at or after reset and within 15 seconds of it; a transient retry within 15 seconds of its delay. That request keeps the original task and excludes the failed attempt and marker.
-
-A limit event or a wait alone isn't a pass.
-
-## Evidence and cleanup
-
-The helper prints and keeps `/tmp/pi-retry-evidence-*`: `launch.json`, `actions.json`, pane captures, `<case>-requests.jsonl`, print and JSON output, and `result.json`.
-
-Cleanup stops only the dedicated tmux server and owned PIDs. A cleanup failure sets status `failed` and fills `cleanupErrors`. After a `SIGKILL`, stop only the socket named in `launch.json`, then remove its scratch. Never stop tmux by process name.
-
-## Coverage limits
-
-Record these limits in every acceptance report. The run proves the extension's integration with Pi. It doesn't prove real Claude limit parsing or provider retries. It skips sleep and wake, clock jumps, the 5-hour boundary, later backoff, repeated limits, busy-at-reset, fork, tree, resume, and RPC. Negative cases can't prove a dormant timer is absent.
+Report the limits: no live provider or Claude parsing, sleep and wake, clock jumps, five-hour boundary, later backoff, repeated limits, busy-at-reset, delayed settlement, abort during settlement, fork, tree, session resume or RPC. Absence of a turn doesn’t prove there’s no dormant timer.

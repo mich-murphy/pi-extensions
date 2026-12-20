@@ -206,11 +206,13 @@ function rescue(markdown: string, width: number, ui: ExtensionUIContext | undefi
 }
 
 function problem(source: string): string | undefined {
-  if (fitsWidth(render(source), WIDTH)) {
+  const original = render(source);
+
+  if (fitsWidth(original, WIDTH)) {
     return undefined;
   }
 
-  const art = compact(source);
+  const art = original === null ? null : compact(source);
 
   if (art === null) {
     return "not supported or could not be parsed";
