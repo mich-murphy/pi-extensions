@@ -10,6 +10,7 @@ const LEGACY_TOGGLE_NOTE_TYPE = "pi-skill-toggle";
 
 export type ToggleNoteDetails = {
   readonly version: 1;
+  readonly previewIds?: Partial<Record<PromptResource["kind"], string>>;
   readonly visible: ReadonlyArray<ResourcePath>;
 };
 

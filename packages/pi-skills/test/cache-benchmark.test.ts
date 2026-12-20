@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  contentText,
+  getCurrentTools,
   getSystemMessageText,
   renderSystemMessageUpdate,
   resolveTranscript,
@@ -13,7 +15,7 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -22,7 +24,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { buildAgentRequest } from "../../pi-claude/agent-request";
 import { registerPiSkills } from "../index";
 import { resourcePathId } from "../resource-path";
@@ -275,7 +277,11 @@ type Run = {
   readonly contexts: Array<TranscriptContext>;
 };
 
-async function startSession(fixture: Fixture, store: MemoryStore): Promise<Run> {
+async function startSession(
+  fixture: Fixture,
+  store: MemoryStore,
+  loadout?: { readonly tool: string; readonly extension: ExtensionFactory },
+): Promise<Run> {
   const faux = fauxProvider({ provider: "faux", models: MODEL_IDS.map((id) => ({ id })) });
 
   const modelRuntime = await ModelRuntime.create({
@@ -293,6 +299,7 @@ async function startSession(fixture: Fixture, store: MemoryStore): Promise<Run> 
     agentDir: fixture.agentDir,
     settingsManager,
     extensionFactories: [
+      ...(loadout ? [loadout.extension] : []),
       (pi) => {
         registerPiSkills(pi, store);
       },
@@ -309,7 +316,7 @@ async function startSession(fixture: Fixture, store: MemoryStore): Promise<Run> 
     resourceLoader,
     sessionManager: SessionManager.inMemory(fixture.cwd),
     settingsManager,
-    tools: ["read", "bash"],
+    tools: ["read", loadout?.tool ?? "bash"],
   });
 
   return { fixture, store, faux, session, contexts: [] };
@@ -652,6 +659,65 @@ function steadyReuseViolations(report: ScenarioReport | undefined): ReadonlyArra
   );
 }
 
+async function scopedLoadout(fixture: Fixture) {
+  let revised = false;
+  const tool = "orchestrator";
+  const hideReader: ExtensionFactory = (pi) => {
+    pi.registerTool({
+      name: tool,
+      label: "Orchestrator",
+      description: "Hide the reader declaration",
+      parameters: { type: "object", properties: {} },
+      prepareLoadout: () => ({ hiddenDeclarations: ["read"] }),
+      execute: async () => {
+        throw new Error("Unexpected tool call");
+      },
+    });
+    pi.on("before_agent_start", ({ systemPromptOptions: options }) => {
+      options.selectedTools = ["read", tool];
+      if (revised) {
+        options.skills = options.skills.map((skill) =>
+          skill.name === "research" ? { ...skill, description: "Revised description" } : skill,
+        );
+      }
+    });
+  };
+
+  const store = new MemoryStore(fixture);
+  const run = await startSession(fixture, store, { tool, extension: hideReader });
+  onTestFinished(() => {
+    run.session.dispose();
+  });
+  run.session.setActiveToolsByName(["read"]);
+  await run.session.bindExtensions({});
+  const turn = async () => {
+    const index = run.contexts.length;
+    const prior = toggleNotes(run.session.messages).length;
+    await runStep(run, {}, index);
+    expect(run.contexts).toHaveLength(index + 1);
+    const messages = run.contexts[index]?.messages ?? [];
+    expect(getCurrentTools(messages).map(({ name }) => name)).toStrictEqual(["orchestrator"]);
+    const notes = toggleNotes(run.session.messages)
+      .slice(prior)
+      .map(({ content }) => content);
+    const fresh = messages.slice(
+      Math.max(1, messages.findLastIndex(({ role }) => role === "assistant") + 1),
+    );
+    expect(
+      fresh.flatMap((message) => (message.role === "user" ? [contentText(message.content)] : [])),
+    ).toStrictEqual([expect.stringContaining(`Prompt ${index + 1}:`), ...notes]);
+    return notes;
+  };
+
+  return {
+    run,
+    turn,
+    revise: () => {
+      revised = true;
+    },
+  };
+}
+
 function writeReport(reports: ReadonlyArray<ScenarioReport>): void {
   const out = process.env.PI_SKILL_TOGGLE_BENCH_OUT;
 
@@ -673,6 +739,26 @@ describe("pi-skills prompt-cache benchmark", () => {
   afterAll(() => {
     vi.unstubAllEnvs();
     rmSync(fixture.root, { recursive: true, force: true });
+  });
+
+  test("reasserts a denial after a catalog edit, not after an unchanged loadout", async () => {
+    const { run, turn, revise } = await scopedLoadout(fixture);
+    await expect(turn()).resolves.toStrictEqual([]);
+    run.store.toggle(globalSkill(fixture, "api-design"), "disabled");
+    const denial = await turn();
+    expect(denial).toStrictEqual([
+      expect.stringContaining(
+        "Disabled skills (do not load unless the user invokes /skill:<name>): api-design",
+      ),
+    ]);
+    await expect(turn()).resolves.toStrictEqual([]);
+    await expect(turn()).resolves.toStrictEqual([]);
+    expect(systemPatches(run.contexts)).toStrictEqual([]);
+    revise();
+    await expect(turn()).resolves.toStrictEqual(denial);
+    expect(systemPatches(run.contexts).map(({ sections }) => sections?.skills)).toStrictEqual([
+      expect.stringContaining("<description>Revised description</description>"),
+    ]);
   });
 
   test("measures reuse per scenario", { timeout: 120_000 }, async () => {

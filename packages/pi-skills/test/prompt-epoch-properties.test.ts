@@ -144,21 +144,27 @@ function planOf(world: World, snapshot: PromptSnapshot): PromptPlan {
   });
 }
 
-function desiredVisible(world: World): Set<ResourcePath> {
-  return new Set(world.resources.filter(({ id }) => !world.hidden.has(id)).map(({ id }) => id));
-}
-
 function ids(resources: ReadonlyArray<{ readonly id: string }>): Array<string> {
   return resources.map(({ id }) => id).toSorted();
 }
 
-function assertPlan(world: World, snapshot: PromptSnapshot, plan: PromptPlan): void {
-  const desired = desiredVisible(world);
-  const { enabled, disabled } = plan.changes;
-  const overlap = ids(enabled).filter((id) => ids(disabled).includes(id));
-  assert.deepEqual(overlap, [], "enabled and disabled changes are disjoint");
-  assert.ok(enabled.every(({ id }) => desired.has(id)));
-  assert.ok(disabled.every(({ id }) => !desired.has(id)));
+function assertPlan(
+  world: World,
+  snapshot: PromptSnapshot,
+  plan: PromptPlan,
+  desired: ReadonlySet<ResourcePath>,
+): void {
+  const { resources } = world;
+  const listed = snapshot.epoch === "frozen" ? world.listed : desired;
+  assert.deepEqual(plan.hidden, complement(resources, listed));
+  assert.deepEqual(
+    ids(plan.changes.enabled),
+    ids(resources.filter(({ id }) => desired.has(id) && !listed.has(id))),
+  );
+  assert.deepEqual(
+    ids(plan.changes.disabled),
+    ids(resources.filter(({ id }) => !desired.has(id) && listed.has(id))),
+  );
 
   if (plan.note !== undefined) {
     const recorded = noteView({ role: "custom", ...plan.note });
@@ -171,7 +177,12 @@ function assertPlan(world: World, snapshot: PromptSnapshot, plan: PromptPlan): v
   }
 
   if (snapshot.epoch === "frozen") {
-    assertFrozen(world, plan, desired);
+    const converged = resources.every(({ id }) => world.visible.has(id) === desired.has(id));
+    assert.equal(
+      plan.note === undefined,
+      converged,
+      "unchanged bodies need a note iff the view differs",
+    );
   }
 
   if (snapshot.epoch === "model-change") {
@@ -185,29 +196,6 @@ function assertPlan(world: World, snapshot: PromptSnapshot, plan: PromptPlan): v
   }
 }
 
-function assertFrozen(world: World, plan: PromptPlan, desired: ReadonlySet<ResourcePath>): void {
-  const { listed, resources } = world;
-  assert.deepEqual(
-    [...plan.hidden].toSorted(),
-    ids(resources.filter(({ id }) => !listed.has(id))),
-    "a frozen prompt keeps its sections",
-  );
-  assert.deepEqual(
-    ids(plan.changes.enabled),
-    ids(resources.filter(({ id }) => desired.has(id) && !listed.has(id))),
-  );
-  assert.deepEqual(
-    ids(plan.changes.disabled),
-    ids(resources.filter(({ id }) => !desired.has(id) && listed.has(id))),
-  );
-  const converged = resources.every(({ id }) => world.visible.has(id) === desired.has(id));
-  assert.equal(
-    plan.note === undefined,
-    converged,
-    "unchanged bodies need a note iff the view differs",
-  );
-}
-
 function respond(world: World): void {
   const snapshot = snapshotOf(world);
   assert.deepEqual(
@@ -216,8 +204,8 @@ function respond(world: World): void {
     "prior visibility",
   );
   const plan = planOf(world, snapshot);
-  assertPlan(world, snapshot, plan);
-  const desired = desiredVisible(world);
+  const desired = complement(world.resources, world.hidden);
+  assertPlan(world, snapshot, plan, desired);
 
   if (snapshot.epoch === "initial") {
     world.items.push(systemMessage(world.resources, desired, new Set(["skill", "instruction"])));
@@ -270,7 +258,7 @@ const machine: stateful.StateMachine<World> = {
       });
       world.selected = index;
     },
-    compact: (_tc, world) => {
+    dropResponses: (_tc, world) => {
       const kept = world.items.filter(({ role }) => role === "system" || role === "custom");
       world.items.splice(0, world.items.length, ...kept);
     },
@@ -293,12 +281,12 @@ function newWorld(tc: TestCase): World {
 
 describe("prompt-epoch properties", () => {
   test(
-    "prompt plans converge under toggles, responses, model switches, and compaction",
+    "prompt plans converge across toggles, model switches, and dropped responses",
     { timeout: propertyTimeout(timeoutOverTenfold(30_000, 520)) },
     () => {
       assertProperty(
         "prompt-epoch",
-        "prompt plans converge under toggles, responses, model switches, and compaction",
+        "prompt plans converge across toggles, model switches, and dropped responses",
         (tc) => {
           stateful.run(tc, machine, newWorld(tc));
         },
@@ -405,7 +393,7 @@ function checkBranch(
   assert.equal(plan(replayed).note, undefined, "stable branch cannot accumulate notes");
 }
 
-function compactBranch(branch: Branch) {
+function dropOlderNotes(branch: Branch) {
   const lastCustom = branch.items.findLastIndex(({ role }) => role === "custom");
   branch.items = branch.items.filter(({ role }, i) => role !== "custom" || i === lastCustom);
 }
@@ -422,8 +410,8 @@ const replayMachine: stateful.StateMachine<ReplayWorld> = {
         complement(world.resources, world.current.visible),
       );
     },
-    compact: (_tc, world) => {
-      compactBranch(world.current);
+    dropOlderNotes: (_tc, world) => {
+      dropOlderNotes(world.current);
     },
     plan: (tc, world) => {
       const hidden = new Set(
@@ -446,7 +434,7 @@ const replayLabels = [
   "patch-overrides-one-kind",
   "latest-alone",
   "branch-diverged",
-  "toggle-back-without-send",
+  "retire-and-reapply",
 ] as const;
 
 function replayHistory(tc: TestCase, hit: (label: (typeof replayLabels)[number]) => void) {
@@ -479,15 +467,16 @@ function replayHistory(tc: TestCase, hit: (label: (typeof replayLabels)[number])
   patchSkill(resources, right, new Set([skill.id]));
   step(right, [instruction.id]);
   hit("patch-overrides-one-kind");
-  compactBranch(right);
+  dropOlderNotes(right);
   step(right, [instruction.id]);
   hit("latest-alone");
   step(left, []);
   hit("branch-diverged");
-  const unsent = new Set([skill.id]);
-  unsent.delete(skill.id);
-  checkBranch(resources, left, unsent);
-  hit("toggle-back-without-send");
+  const before = left.items.length;
+  step(left, [skill.id]);
+  step(left, []);
+  assert.equal(left.items.length, before + 2, "retire and reapply the same override");
+  hit("retire-and-reapply");
   step(left, [], true);
   hit("native-refresh-retires-advice");
   stateful.run(tc, replayMachine, { resources, current: left, other: right }, { stepCount: 5 });
@@ -576,7 +565,7 @@ const replayCases = 80;
 
 describe("prompt branch replay and note text properties", () => {
   test(
-    "replays the latest note and section patch of the checked-out branch after compaction",
+    "replays the checked-out branch after dropping older notes",
     async () => {
       const hits = await reachRun(propertySettings(replayCases), replayLabels, (tc, hit) => {
         replayHistory(tc, hit);
@@ -681,14 +670,20 @@ describe("prompt override continuity", () => {
       assert.ok(beforePatch, "reasserts the denial after a pending same-section patch");
       const afterPatch = planOptions([edited], persisted, hidden).note;
       assert.ok(afterPatch, "reasserts the denial invalidated by a persisted patch");
-      for (const correction of [beforePatch, afterPatch]) {
+      const late = planOptions([old], persisted, hidden).note;
+      assert.ok(late, "recover after a later handler edited the section");
+      for (const [preview, correction] of [
+        [edited, beforePatch],
+        [edited, afterPatch],
+        [old, late],
+      ] as const) {
         assert.equal(adviceBody(correction.content), adviceBody(prior.content));
         assert.deepEqual(correction.details.visible, []);
-        assert.equal(
-          planOptions([edited], [...persisted, noteMessage(correction)], hidden).note,
-          undefined,
-        );
+        const replay = [...persisted, noteMessage(correction)];
+        assert.equal(planOptions([preview], replay, hidden).note, undefined, "stable preview");
       }
+      const revised = [...persisted, noteMessage(beforePatch)];
+      assert.ok(planOptions([old], revised, hidden).note, "reassert after a visible reversal");
     });
   });
 
@@ -739,6 +734,22 @@ describe("prompt override continuity", () => {
       const revised = { ...other, body: edited.body };
       assert.equal(planOptions(resources, [...messages, prior], hidden).note, undefined);
       assert.equal(planOptions([old, revised], [...messages, prior], hidden).note, undefined);
+
+      const both = new Set([old.id, other.id]);
+      const denial = planOptions(resources, messages, both).note;
+      assert.ok(denial);
+      const patched = [
+        ...messages,
+        catalog(edited, true),
+        catalog(revised, true),
+        noteMessage(denial),
+      ];
+      assert.equal(planOptions(resources, patched, both).note, undefined, "stable late edits");
+      assert.equal(
+        planOptions([old, revised], patched, both).note,
+        undefined,
+        "one preview caught up without changing either final section",
+      );
     });
   });
 });

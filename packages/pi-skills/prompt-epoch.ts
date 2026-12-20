@@ -2,7 +2,7 @@ import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { BuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 import { Option, Schema } from "effect";
-import { resourceSection } from "./prompt-filter";
+import { sectionPreview } from "./prompt-filter";
 import { isInPrompt, RESOURCE_SECTIONS, skillReader } from "./prompt-view";
 import type { PromptResource } from "./prompt-view";
 import type { ResourcePath } from "./resource-path";
@@ -17,11 +17,18 @@ export type ModelRef = Pick<Model<Api>, "provider" | "id" | "compat">;
 
 export type PromptSections = Readonly<Record<string, string | null>>;
 
+const previewId = Schema.optionalKey(Schema.String);
+const previewDetails = Schema.Struct({
+  version: Schema.Literal(1),
+  previewIds: Schema.Struct({ skill: previewId, instruction: previewId }),
+});
+const hasPreviews = Schema.is(previewDetails);
+
 export type PromptSnapshot = {
   readonly epoch: Epoch;
   readonly sections: PromptSections;
   readonly view: ReadonlySet<ResourcePath>;
-  readonly previousNote: string | null | undefined;
+  readonly previousNote: ReturnType<typeof latestNote>;
 };
 
 export type ProjectedEntry = { readonly sourceEntry: { readonly type: string } };
@@ -40,18 +47,36 @@ export function promptSnapshot(
   const { messages, entries } = projection;
   const system = getCurrentSystemMessage(messages);
   const sections = system?.sections ?? {};
-  const index = messages.findLastIndex((message) => noteView(message) !== undefined);
-  const latest = messages[index];
-  const content = latest !== undefined && "content" in latest ? latest.content : undefined;
-  const previousNote =
-    typeof content === "string" ? content.replace(/^The user changed \/skills\. /u, "") : null;
+  const note = latestNote(messages);
 
   return {
     epoch: system === undefined ? "initial" : laterEpoch(entries),
     sections,
-    view: modelView(messages, sections, resources, index),
-    previousNote: latest === undefined ? undefined : previousNote,
+    view: modelView(messages, sections, resources, note),
+    previousNote: note,
   };
+}
+
+function latestNote(messages: ReadonlyArray<TranscriptMessage>) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined) {
+      continue;
+    }
+
+    const visible = noteView(message);
+    if (visible === undefined) {
+      continue;
+    }
+    const text = "content" in message ? message.content : undefined;
+    const content =
+      typeof text === "string" ? text.replace(/^The user changed \/skills\. /u, "") : null;
+
+    const details = "details" in message ? message.details : undefined;
+    const previews = hasPreviews(details) ? details.previewIds : undefined;
+    return { index, visible, content, previews };
+  }
+  return undefined;
 }
 
 function laterEpoch(entries: ReadonlyArray<ProjectedEntry>): Epoch {
@@ -119,17 +144,14 @@ function modelView(
   messages: ReadonlyArray<TranscriptMessage>,
   sections: PromptSections,
   resources: ReadonlyArray<PromptResource>,
-  noteIndex: number,
+  note: ReturnType<typeof latestNote>,
 ): ReadonlySet<ResourcePath> {
-  const latest = messages[noteIndex];
-  const note = latest === undefined ? undefined : noteView(latest);
-
   const override = (section: string) => {
     if (note === undefined) {
       return undefined;
     }
 
-    for (let i = noteIndex + 1; i < messages.length; i += 1) {
+    for (let i = note.index + 1; i < messages.length; i += 1) {
       const message = messages[i];
       if (
         message?.role === "system" &&
@@ -140,7 +162,7 @@ function modelView(
         return undefined;
       }
     }
-    return note;
+    return note.visible;
   };
   const overrides = {
     skill: override(RESOURCE_SECTIONS.skill),
@@ -192,17 +214,27 @@ export function planPrompt(input: PromptPlanInput): PromptPlan {
     return { hidden, changes, note: undefined };
   }
 
+  const previews = [...new Set(overrides.map(({ kind }) => kind))].map((kind) =>
+    sectionPreview(
+      options,
+      hidden,
+      kind,
+      input.sections[RESOURCE_SECTIONS[kind]] ?? null,
+      previousNote?.previews?.[kind],
+    ),
+  );
   const next = toggleNote(changes, desiredVisible, skillReader(options));
   const needsNote =
-    next.content !== previousNote ||
+    next.content !== previousNote?.content ||
     overrides.some(({ id }) => input.view.has(id) !== desiredVisible.has(id)) ||
-    [...new Set(overrides.map(({ kind }) => kind))].some(
-      (kind) =>
-        (input.sections[RESOURCE_SECTIONS[kind]] ?? null) !==
-        resourceSection(options, hidden, kind),
-    );
+    previews.some(({ changed }) => changed);
 
-  return { hidden, changes, note: needsNote ? next : undefined };
+  if (!needsNote || previews.length === 0) {
+    return { hidden, changes, note: needsNote ? next : undefined };
+  }
+
+  const previewIds = Object.fromEntries(previews.map(({ kind, id }) => [kind, id]));
+  return { hidden, changes, note: { ...next, details: { ...next.details, previewIds } } };
 }
 
 function notInPrompt(input: PromptPlanInput): Set<ResourcePath> {

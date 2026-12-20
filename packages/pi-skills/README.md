@@ -10,7 +10,7 @@ Pi omits disabled resources from the prompt and blocks `read` and some subagent 
 
 ## Limitations
 
-This is not a sandbox. Main-session `bash`, `edit`, `write`, `grep`, `find`, `ls`, your `@file` attachments and `!` commands aren't checked. Even in subagents, indirect or computed shell reads can bypass the check. `read` doesn't catch hard links to other files inside a disabled skill folder. Turning a resource off doesn't erase earlier context. Another extension can replace the same prompt section or change which tools the model sees after a note is prepared.
+This is not a sandbox. Main-session `bash`, `edit`, `write`, `grep`, `find`, `ls`, your `@file` attachments and `!` commands aren't checked. Even in subagents, indirect or computed shell reads can bypass the check. `read` doesn't catch hard links to other files inside a disabled skill folder. Turning a resource off doesn't erase earlier context. Another extension can replace the same prompt section. If Pi changes which tools the model sees after a note is prepared, the note may not reflect the change until the next turn.
 
 ## Configuration
 

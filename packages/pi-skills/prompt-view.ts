@@ -15,7 +15,6 @@ export type PromptResource = {
 export type SkillReader = "read" | "bash" | "indirect";
 
 const READERS = ["read", "bash"] as const;
-const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
 
 export function canRefreshSkills(
   model: Pick<Model<Api>, "provider" | "compat"> | undefined,
@@ -26,23 +25,22 @@ export function canRefreshSkills(
     model.compat !== undefined &&
     "supportsMidConvoSystemMessages" in model.compat &&
     model.compat.supportsMidConvoSystemMessages === true &&
-    hasSkillReader(options)
+    selectedReaders(options.selectedTools).length > 0
   );
 }
 
-export function hasSkillReader(options: Pick<BuildSystemPromptOptions, "selectedTools">): boolean {
-  const selected = options.selectedTools ?? DEFAULT_TOOLS;
-  return READERS.some((tool) => selected.includes(tool));
+export function selectedReaders(selected: ReadonlyArray<string> = READERS) {
+  return READERS.filter((tool) => selected.includes(tool));
 }
 
 export function skillReader(
   options: Pick<BuildSystemPromptOptions, "selectedTools" | "hiddenTools">,
 ): SkillReader {
-  const selected = options.selectedTools ?? DEFAULT_TOOLS;
-  const hidden = new Set(options.hiddenTools);
-  const declared = new Set(selected.filter((name) => !hidden.has(name)));
-
-  return READERS.find((tool) => declared.has(tool)) ?? "indirect";
+  return (
+    selectedReaders(options.selectedTools).find(
+      (tool) => options.hiddenTools?.includes(tool) !== true,
+    ) ?? "indirect"
+  );
 }
 
 export const RESOURCE_SECTIONS = {
