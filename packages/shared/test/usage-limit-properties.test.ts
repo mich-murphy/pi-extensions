@@ -92,6 +92,10 @@ function assertEpoch(tc: TestCase, hit: Hit<Label>): void {
 }
 
 describe("usage-limit notices", () => {
+  test("ignores a reset timestamp sent without a notice object", () => {
+    assert.equal(readUsageLimitNotice(1_792_548_000_000), undefined);
+  });
+
   test("SH04 preserves valid Date-range resets and normalizes the provider", async () => {
     await reachRun(propertySettings(), REQUIRED, (tc, hit) => {
       assertEpoch(tc, hit);

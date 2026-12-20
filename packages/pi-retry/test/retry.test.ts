@@ -35,6 +35,28 @@ const marker: AgentMessage = {
 };
 
 describe("waiting for a usage limit to reset", () => {
+  test.each([
+    ["usage limit", NOTICE, undefined],
+    ["transient", null, "Connection error."],
+  ] as const)(
+    "preserves preceding independent settlement drafts on a %s omission",
+    (_reason, notice, error) => {
+      const pi = harness();
+      pi.startRun();
+      pi.publish("usage-limit", notice);
+      const metadata = { type: "custom" as const, customType: "other-owner", data: { count: 1 } };
+      const update = { ...metadata, data: { count: 2 } };
+      const entries = [metadata, update];
+
+      expect(
+        pi.settle("error", [userEntry("u1"), assistantEntry("a1", "error", error)], entries),
+      ).toStrictEqual({
+        entries: [metadata, update, { type: "context_edit", targetId: "a1", replacement: null }],
+      });
+      expect(entries).toStrictEqual([metadata, update]);
+    },
+  );
+
   test.each(["tui", "rpc"] as const)(
     "does not attach a compaction reset to an overflow Pi already omitted in %s mode",
     (mode) => {
