@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import process from "node:process";
-import { setTimeout as delay } from "node:timers/promises";
 import { assert, describe, expect, test, vi } from "vitest";
 import { caffeinateSpawner } from "../caffeinate-process";
 import type { CaffeinateNotice } from "../coffee-lifecycle";
@@ -59,16 +58,14 @@ describe("caffeinate child errors", () => {
     await exited;
     const kill = vi.spyOn(child.value, "kill");
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       adapter.stop();
-      await delay(KILL_GRACE_MS * 3);
+      vi.runAllTimers();
 
-      expect(kill.mock.calls).toStrictEqual([["SIGTERM"], ["SIGKILL"]]);
-      expect(kill.mock.results).toStrictEqual([
-        { type: "return", value: false },
-        { type: "return", value: false },
-      ]);
+      expect(kill).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
       kill.mockRestore();
     }
   });
