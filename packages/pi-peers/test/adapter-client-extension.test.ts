@@ -336,9 +336,15 @@ describe("public adapter transport and notice accounting", () => {
     await host.event("agent_settled", { type: "agent_settled" });
     await host.event("session_compact", { type: "session_compact" });
     await host.event("session_compact_failed", { type: "session_compact_failed", aborted: true });
+    await host.event("session_shutdown", { type: "session_shutdown", reason: "reload" });
+    expect(host.statuses.at(-1)).toBeUndefined();
     await host.event("session_shutdown", { type: "session_shutdown" });
-    await host.event("session_shutdown", { type: "session_shutdown" });
+    const before = host.notifications.length;
     await host.command("status");
+    expect(host.notifications).toHaveLength(before);
+    await host.event("session_start", { type: "session_start" });
+    await host.command("status");
+    expect(host.notifications).toHaveLength(before + 1);
     expect(host.notifications.at(-1)).toContain("Peers is unavailable in this session");
     expect(host.notifications.at(-1)).not.toContain("Remote config snapshot");
     expect(host.notifications.at(-1)).not.toContain("Connected as");

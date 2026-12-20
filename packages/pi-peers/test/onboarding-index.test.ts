@@ -13,7 +13,10 @@ import { nativeFixture, nativeUntil } from "./onboarding-fixtures.js";
 
 type Runtime = Awaited<ReturnType<typeof createAdapterRuntime>>;
 
-type RuntimeObservations = { during: (() => Promise<void>) | undefined; disposed: Array<boolean> };
+type RuntimeObservations = {
+  during: ((session: Runtime["session"]) => Promise<void>) | undefined;
+  disposed: Array<boolean>;
+};
 
 const runtimes: RuntimeObservations = {
   during: undefined,
@@ -25,7 +28,7 @@ async function observedRuntime(...args: Parameters<typeof createAdapterRuntime>)
   const index = runtimes.disposed.push(false) - 1;
   const during = runtimes.during;
   runtimes.during = undefined;
-  await during?.();
+  await during?.(runtime.session);
 
   return {
     session: runtime.session,
@@ -45,6 +48,7 @@ type Shown = { readonly title: string; readonly options: ReadonlyArray<string> }
 
 function rpcHost(acquire: () => Promise<string>, consented: Array<string>) {
   const notifications: Array<string> = [];
+  const statuses: Array<string | undefined> = [];
   const sessionId = freshId();
   const fixture = extensionFixture();
   communication(fixture.api, {
@@ -79,12 +83,15 @@ function rpcHost(acquire: () => Promise<string>, consented: Array<string>) {
       notify: (message: string) => {
         notifications.push(message);
       },
-      setStatus: () => undefined,
+      setStatus: (_key, text) => {
+        statuses.push(text);
+      },
     },
   });
 
   return {
     notifications,
+    statuses,
     event: async (type: "session_start" | "session_shutdown") =>
       fixture.event(
         type,
@@ -166,9 +173,9 @@ describe("registerCommunication: actions while an Apply runs", () => {
   });
   afterEach(async () => {
     runtimes.during = undefined;
-    runtimes.disposed = [];
     release();
     await host.event("session_shutdown");
+    runtimes.disposed = [];
     await nativeUntil(async () => !existsSync(setupPaths(agent).socket));
     vi.unstubAllEnvs();
     await rm(fixture.root, { recursive: true, force: true });
@@ -209,6 +216,35 @@ describe("registerCommunication: actions while an Apply runs", () => {
     expect(consented).toStrictEqual(["Apply"]);
   });
 
+  test("only the active runtime can publish the connection status", async () => {
+    release();
+    let provisional: Array<string | undefined> | undefined;
+    runtimes.during = async (session) => {
+      const reconnect = session.reconnect.bind(session);
+      vi.spyOn(session, "reconnect").mockImplementationOnce(async (...args) => {
+        await reconnect(...args);
+        provisional = [...host.statuses];
+      });
+    };
+
+    await host.command("setup", applyOnce);
+    expect(provisional).toStrictEqual(["peers ⋯ setting up"]);
+    expect(host.statuses.at(-1)).toBe("peers ✓");
+    const active = [...host.statuses];
+    await host.event("session_shutdown");
+    expect(host.statuses).toStrictEqual(active);
+    await expect(host.command("reconnect")).resolves.toStrictEqual([]);
+    expect(runtimes.disposed).toStrictEqual([true]);
+    expect(host.statuses).toStrictEqual(active);
+
+    host.statuses.length = 0;
+    runtimes.during = async (session) => {
+      await nativeUntil(async () => session.status().connected);
+    };
+    await host.event("session_start");
+    expect(host.statuses.at(-1)).toBe("peers ✓");
+  });
+
   test("a session_shutdown during Apply saves settings but activates nothing", async () => {
     const shown: Array<Shown> = [];
     const first = host.command("setup", applyOnce, shown);
@@ -223,8 +259,8 @@ describe("registerCommunication: actions while an Apply runs", () => {
     expect(existsSync(setupPaths(agent).adapter)).toBe(true);
     await delay(300);
     expect(existsSync(setupPaths(agent).socket)).toBe(false);
-    const status = await host.command("status");
-    expect(status.join("\n")).not.toContain("Connected as");
+    expect(runtimes.disposed).toStrictEqual([]);
+    await expect(host.command("status")).resolves.toStrictEqual([]);
   });
 
   test("a session_shutdown while the runtime starts disposes it and activates nothing", async () => {
@@ -236,8 +272,7 @@ describe("registerCommunication: actions while an Apply runs", () => {
     expect(outcome?.title).toContain("! Settings saved but not active yet");
     expect(outcome?.title).toContain("This session ended");
     expect(runtimes.disposed).toStrictEqual([true]);
-    const status = await host.command("status");
-    expect(status.join("\n")).not.toContain("Connected as");
+    await expect(host.command("status")).resolves.toStrictEqual([]);
   });
 });
 
@@ -272,6 +307,20 @@ describe("registerCommunication: commands outside an Apply", () => {
       expect(existsSync(join(fixture.root, "agent"))).toBe(false);
     },
   );
+
+  test("status and doctor stop notifying on shutdown and resume on the next start", async () => {
+    const status = host.command("status");
+    const doctor = host.command("doctor");
+    await host.event("session_shutdown");
+    await expect(status).resolves.toStrictEqual([]);
+    await expect(doctor).resolves.toStrictEqual([]);
+    await expect(host.command("doctor")).resolves.toStrictEqual([]);
+    await host.event("session_start");
+    await expect(host.command("status")).resolves.toStrictEqual([
+      expect.stringContaining("not enabled"),
+    ]);
+    await expect(host.command("doctor")).resolves.toStrictEqual([expect.stringContaining("Live:")]);
+  });
 
   test("/peers reconnect notifies once, in at most two plain sentences", async () => {
     const [message, ...rest] = await host.command("reconnect");

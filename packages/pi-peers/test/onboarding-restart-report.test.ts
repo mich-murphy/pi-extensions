@@ -34,16 +34,18 @@ describe("native setup restart and report regressions", () => {
   let fixture: Awaited<ReturnType<typeof tailscaleFixture>>;
   let agent: string;
   let host: ReturnType<typeof extensionHost>;
+  const newHost = () =>
+    extensionHost({
+      backend: { acquire: async () => fixture.executable },
+      description: "Native restart report fixture",
+      tailscale: fixture.tailscale,
+    });
   beforeEach(async () => {
     fixture = await tailscaleFixture("dev-02");
     agent = join(fixture.root, "agent");
     vi.stubEnv("HOME", fixture.root);
     vi.stubEnv("PI_CODING_AGENT_DIR", agent);
-    host = extensionHost({
-      backend: { acquire: async () => fixture.executable },
-      description: "Native restart report fixture",
-      tailscale: fixture.tailscale,
-    });
+    host = newHost();
   });
   afterEach(async () => {
     await host.event("session_shutdown");
@@ -85,6 +87,9 @@ describe("native setup restart and report regressions", () => {
   test("Keep and reconnect loads saved settings when this Pi has no runtime", async () => {
     const { peer } = await localSetup(host);
     await host.event("session_shutdown");
+    await expect(host.command("setup", ["Keep and reconnect"])).resolves.toStrictEqual([]);
+    expect(host.unusedAnswers()).toBe(1);
+    host = newHost();
     const kept = await host.command("setup", ["Keep and reconnect"]);
     expect(kept.join(" ")).toContain("Connected with the saved settings");
     const after = await connected(host);

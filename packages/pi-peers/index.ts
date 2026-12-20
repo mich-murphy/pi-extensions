@@ -7,6 +7,7 @@ import type {
   ExtensionContext,
   RegisteredCommand,
   SessionCompactFailedEvent,
+  SessionShutdownEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { loadConfiguration, visibleText } from "./adapter/config.js";
@@ -140,7 +141,10 @@ export type PeersCommand = Omit<RegisteredCommand, "name" | "sourceInfo" | "hand
 
 export type PeersEventPayloads = {
   session_start: { readonly type: "session_start" };
-  session_shutdown: { readonly type: "session_shutdown" };
+  session_shutdown: {
+    readonly type: "session_shutdown";
+    readonly reason?: SessionShutdownEvent["reason"];
+  };
   message_end: { readonly type: "message_end" } & {
     message: Parameters<AdapterSession["observed"]>[0];
   };
@@ -196,6 +200,8 @@ export default function registerCommunication(
   let owned: Runtime | undefined;
   let diagnostic = "not enabled (no user-agent pi-peers.json)";
   let generation = 0;
+  const isOpen = (started: number): boolean =>
+    started === generation && (started === 0 || current !== undefined);
   let running = 0;
   const busy = (): boolean => running > 0;
 
@@ -209,12 +215,8 @@ export default function registerCommunication(
     }
   };
 
-  const ensureCurrent = async (
-    started: number,
-    fresh?: Pick<Runtime, "dispose">,
-  ): Promise<void> => {
-    if (generation !== started) {
-      await fresh?.dispose();
+  const ensureCurrent = (started: number): void => {
+    if (!isOpen(started)) {
       throw new NotActiveError(STALE);
     }
   };
@@ -226,9 +228,8 @@ export default function registerCommunication(
     started: number,
     start = true,
   ): Promise<Runtime> => {
-    current = ctx;
     const label = await connectLabel(config, ctx.sessionManager);
-    await ensureCurrent(started);
+    ensureCurrent(started);
 
     const runtime = await (testBackend?.runtime ?? createAdapterRuntime)(
       { ...config, label },
@@ -238,31 +239,43 @@ export default function registerCommunication(
         runtimeNonce: freshId(),
       },
       pi,
-      () => current,
+      (publisher) =>
+        isOpen(started) && (publisher === undefined || publisher === owned?.session)
+          ? (current ?? ctx)
+          : undefined,
       setup === undefined ? undefined : reloadManagedLauncher(getAgentDir(), config, setup),
       start,
     );
 
-    await ensureCurrent(started, runtime);
     return { ...runtime, reviewedConfig: config };
+  };
+
+  const claim = (runtime: Runtime, restoring = false): void => {
+    owned = runtime;
+
+    try {
+      runtime.session.publishStatus(restoring);
+    } catch {
+      return undefined;
+    }
   };
 
   const restore = async (ctx: PeersContext, started: number): Promise<void> => {
     const config = await loadConfiguration(getAgentDir());
-    await ensureCurrent(started);
+    ensureCurrent(started);
 
     if (config === undefined) {
       return;
     }
 
     const managed = await readManaged(getAgentDir(), config);
-    await ensureCurrent(started);
+    ensureCurrent(started);
     const runtime = await createRuntime(ctx, config, managed, started);
-    if (generation !== started) {
+    if (!isOpen(started)) {
       await runtime.dispose();
       throw new NotActiveError(STALE);
     }
-    owned = runtime;
+    claim(runtime, true);
     diagnostic = "enabled";
   };
 
@@ -299,12 +312,18 @@ export default function registerCommunication(
       ctx.ui.setStatus("peers", footerLine("setup_failed", ctx.ui.theme));
     }
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event, ctx) => {
     generation += 1;
     const previous = owned;
     owned = undefined;
     current = undefined;
-    await previous?.dispose();
+    try {
+      if (event.reason === "reload") {
+        ctx.ui.setStatus("peers", undefined);
+      }
+    } finally {
+      await previous?.dispose();
+    }
   });
   pi.on("message_end", (event) => {
     owned?.session.observed(event.message);
@@ -326,21 +345,20 @@ export default function registerCommunication(
     setup: ManagedSetup,
     started: number,
   ): Promise<void> => {
-    await ensureCurrent(started);
-
+    ensureCurrent(started);
     const previous = owned;
     checkIdleReplacement(ctx, previous);
     const runtime = await createRuntime(ctx, config, setup, started, false);
 
     try {
+      ensureCurrent(started);
       await registered(runtime, started, setup);
-      checkIdleReplacement(ctx, previous);
-
-      if (generation !== started || owned !== previous) {
+      if (!isOpen(started) || owned !== previous) {
         throw new NotActiveError(STALE);
       }
 
-      owned = runtime;
+      checkIdleReplacement(ctx, previous);
+      claim(runtime);
     } catch (error) {
       await runtime.dispose();
       throw error;
@@ -373,13 +391,13 @@ export default function registerCommunication(
     try {
       await runtime.session.reconnect(true, reviewedHash);
     } catch (error) {
-      await ensureCurrent(started);
+      ensureCurrent(started);
       await requireReviewedRecord(setup);
 
       throw new Error(NOT_ACCEPTED, { cause: error });
     }
 
-    await ensureCurrent(started);
+    ensureCurrent(started);
     if (runtime.session.client.registeredConfigSha256() !== reviewedHash) {
       throw new Error(NOT_ACCEPTED);
     }
@@ -402,6 +420,9 @@ export default function registerCommunication(
   const reconnectCurrent = async (ctx: PeersContext, fresh = false): Promise<Reconnected> => {
     const started = generation;
     const failure = await ensureRuntime(ctx, started);
+    if (!isOpen(started)) {
+      return { connected: false, technical: [STALE_TECHNICAL] };
+    }
     const session = owned?.session;
 
     if (failure !== undefined || session === undefined) {
@@ -480,9 +501,12 @@ export default function registerCommunication(
     }
   };
 
-  const reconnectGuarded =
-    (ctx: PeersContext): Reconnect =>
-    async (fresh, reviewed) => {
+  const reconnectGuarded = (ctx: PeersContext): Reconnect => {
+    const started = generation;
+
+    return async (fresh, reviewed) => {
+      ensureCurrent(started);
+
       if (reviewed === undefined) {
         const source = owned === undefined ? "saved" : "current";
         const result = await reconnectCurrent(ctx, fresh);
@@ -494,12 +518,13 @@ export default function registerCommunication(
 
       const runtime = owned;
       if (runtime === undefined || !isDeepStrictEqual(runtime.reviewedConfig, reviewed.config)) {
-        await replaceRuntime(ctx, reviewed.config, reviewed.setup, generation);
+        await replaceRuntime(ctx, reviewed.config, reviewed.setup, started);
       } else {
-        await registered(runtime, generation, reviewed.setup);
+        await registered(runtime, started, reviewed.setup);
       }
       return undefined;
     };
+  };
 
   const runningGateway: RunningGateway = (socketPath) => {
     const session = owned?.session;
@@ -554,6 +579,9 @@ export default function registerCommunication(
 
     if (!tui) {
       state = await loading;
+      if (!isOpen(opened)) {
+        return;
+      }
     }
 
     const holder: MenuHolder = {};
@@ -569,7 +597,7 @@ export default function registerCommunication(
         reset: async () => resetOutcome(getAgentDir(), disable),
         reconnect: async () => reconnectOutcome(ctx),
         started: (kind, done) => {
-          if (kind === "setup") {
+          if (kind === "setup" && isOpen(opened)) {
             ctx.ui.setStatus("peers", footerLine("setting_up", ctx.ui.theme));
           }
 
@@ -588,7 +616,7 @@ export default function registerCommunication(
 
           reload().catch(() => undefined);
         },
-        guard: { canAct: () => !busy(), busy: BUSY },
+        guard: { canAct: () => isOpen(opened) && !busy(), busy: BUSY },
       },
       testBackend?.observe,
       tui ? undefined : start,
@@ -615,38 +643,49 @@ export default function registerCommunication(
       start === "setup"
         ? () => {
             const notice = state.setup.cancelled();
-            ctx.ui.notify(notice.message, notice.level);
+            if (isOpen(opened)) {
+              ctx.ui.notify(notice.message, notice.level);
+            }
           }
         : undefined,
     );
   };
 
-  const menuCommand = async (action: string, ctx: PeersContext): Promise<void> => {
+  const menuCommand = async (
+    action: "setup" | "reset" | undefined,
+    ctx: PeersContext,
+    notify: PeersContext["ui"]["notify"],
+  ): Promise<void> => {
+    const opened = generation;
     if (!attended(ctx)) {
-      ctx.ui.notify(
-        action === "" ? statusText(summary()) : `/peers ${action} needs an interactive session.`,
-        action === "" ? "info" : "warning",
+      notify(
+        action === undefined
+          ? statusText(summary())
+          : `/peers ${action} needs an interactive session.`,
+        action === undefined ? "info" : "warning",
       );
 
       return;
     }
 
     try {
-      if (action !== "" && busy()) {
-        ctx.ui.notify(BUSY, "warning");
+      if (action !== undefined && busy()) {
+        notify(BUSY, "warning");
 
         return;
       }
 
       if (action === "reset" && !(await hasResetTarget(getAgentDir()).catch(() => true))) {
-        ctx.ui.notify(NOTHING_TO_RESET, "info");
+        notify(NOTHING_TO_RESET, "info");
 
         return;
       }
 
-      await openMenu(ctx, action === "setup" || action === "reset" ? action : undefined);
+      if (isOpen(opened)) {
+        await openMenu(ctx, action);
+      }
     } catch (error) {
-      ctx.ui.notify(
+      notify(
         refusalText(
           error instanceof Error ? error : undefined,
           "The peers menu could not open. Run /peers doctor to check your files.",
@@ -666,22 +705,31 @@ export default function registerCommunication(
       return items.length === 0 ? null : items;
     },
     handler: async (args, ctx) => {
+      const started = generation;
+      if (!isOpen(started)) {
+        return;
+      }
+      const notify: PeersContext["ui"]["notify"] = (message, level) => {
+        if (isOpen(started)) {
+          ctx.ui.notify(message, level);
+        }
+      };
       const action = args.trim();
 
       if (action !== "" && !ACTIONS.includes(action)) {
-        ctx.ui.notify(`Unknown /peers action. Usage: /peers [${ACTIONS.join("|")}]`, "warning");
+        notify(`Unknown /peers action. Usage: /peers [${ACTIONS.join("|")}]`, "warning");
 
         return;
       }
 
       if (action === "" || action === "setup" || action === "reset") {
-        await menuCommand(action, ctx);
+        await menuCommand(action === "" ? undefined : action, ctx, notify);
 
         return;
       }
 
       if (action === "doctor") {
-        ctx.ui.notify(
+        notify(
           `${await doctor(getAgentDir(), { liveLinks: liveLinks() })}\nLive: ${summary().headline}`,
           "info",
         );
@@ -691,19 +739,19 @@ export default function registerCommunication(
 
       if (action === "reconnect") {
         if (busy()) {
-          ctx.ui.notify(BUSY, "warning");
+          notify(BUSY, "warning");
 
           return;
         }
 
         const outcome = await track(reconnectOutcome(ctx));
-        ctx.ui.notify(outcomeText(outcome), outcomeLevel(outcome));
+        notify(outcomeText(outcome), outcomeLevel(outcome));
 
         return;
       }
 
       const remote = await remoteStatus(getAgentDir()).catch(() => undefined);
-      ctx.ui.notify(
+      notify(
         remote === undefined ? statusText(summary()) : `${statusText(summary())}\n${remote}`,
         "info",
       );
