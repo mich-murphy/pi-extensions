@@ -170,15 +170,13 @@ export async function runWithProgress(
     ),
   ];
 
-  const timer = setInterval(() => {
-    model.refresh();
-  }, 1000);
-
-  timer.unref();
-
   const done = (async () => {
     const outcome = await settle(work, step);
-    clearInterval(timer);
+
+    if (model.detached) {
+      return;
+    }
+
     const hidden = model.closed;
     model.replace({ kind: "outcome", title: result, lines: () => outcomeLines(outcome) });
 
@@ -190,6 +188,7 @@ export async function runWithProgress(
   })().catch(ignoreReportFailureAfterUiIsGone);
 
   model.push({ kind: "progress", title, lines, done });
+  model.refresh();
 
   return done;
 }

@@ -23,6 +23,7 @@ export type MenuHost = {
   readonly theme: Theme;
   readonly keybindings: KeybindingsManager;
   readonly done: () => void;
+  readonly detached?: () => void;
 };
 
 type Entry = {
@@ -41,6 +42,7 @@ export class PeersMenu implements Component, Focusable {
   private editor: { readonly screen: Screen; readonly input: Input } | undefined;
   private readonly cursors = new Map<Screen, number>();
   private ended = false;
+  private clock: ReturnType<typeof setInterval> | undefined;
 
   constructor(
     private readonly model: MenuModel,
@@ -60,6 +62,23 @@ export class PeersMenu implements Component, Focusable {
 
     if (this.editor !== undefined) {
       this.editor.input.focused = value;
+    }
+  }
+
+  dispose(): void {
+    if (this.ended) {
+      return;
+    }
+
+    this.ended = true;
+    this.stopClock();
+    this.model.onRefresh = undefined;
+    this.editor = undefined;
+    this.cursors.clear();
+
+    if (!this.model.closed) {
+      this.model.detach();
+      this.host.detached?.();
     }
   }
 
@@ -92,6 +111,10 @@ export class PeersMenu implements Component, Focusable {
   }
 
   handleInput(data: string): void {
+    if (this.ended) {
+      return;
+    }
+
     const screen = this.model.top;
     const keys = this.host.keybindings;
     this.model.touched = true;
@@ -119,12 +142,32 @@ export class PeersMenu implements Component, Focusable {
   }
 
   private update(): void {
-    if (!this.model.closed) {
-      this.host.tui.requestRender();
-    } else if (!this.ended) {
-      this.ended = true;
-      this.host.done();
+    if (this.ended) {
+      return;
     }
+
+    if (this.model.closed) {
+      this.dispose();
+      this.host.done();
+
+      return;
+    }
+
+    if (this.model.top.kind !== "progress") {
+      this.stopClock();
+    } else if (this.clock === undefined) {
+      this.clock = setInterval(() => {
+        this.host.tui.requestRender();
+      }, 1000);
+      this.clock.unref();
+    }
+
+    this.host.tui.requestRender();
+  }
+
+  private stopClock(): void {
+    clearInterval(this.clock);
+    this.clock = undefined;
   }
 
   private key(action: "tui.select.confirm" | "tui.select.cancel"): string {

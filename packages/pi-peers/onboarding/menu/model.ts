@@ -61,7 +61,7 @@ export type Screen =
 
 export class MenuModel {
   private readonly stack: Array<Screen>;
-  private open = true;
+  private lifecycle: "open" | "closed" | "detached" = "open";
   error: string | undefined;
   acted = false;
   touched = false;
@@ -77,7 +77,15 @@ export class MenuModel {
   }
 
   get closed(): boolean {
-    return !this.open;
+    return this.lifecycle !== "open";
+  }
+
+  get detached(): boolean {
+    return this.lifecycle === "detached";
+  }
+
+  detach(): void {
+    this.lifecycle = "detached";
   }
 
   get depth(): number {
@@ -107,7 +115,9 @@ export class MenuModel {
   }
 
   close(): void {
-    this.open = false;
+    if (this.lifecycle === "open") {
+      this.lifecycle = "closed";
+    }
   }
 
   back(): void {
@@ -116,7 +126,7 @@ export class MenuModel {
     const kind = this.top.kind;
 
     if (this.stack.length <= 1 || kind === "progress") {
-      this.open = false;
+      this.close();
     } else if (kind === "outcome") {
       this.stack.splice(1);
     } else {
