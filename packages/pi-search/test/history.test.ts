@@ -45,6 +45,8 @@ describe("searchHistory", () => {
 
     expect(warmIndex(branch, () => false)).toBe(false);
     expect(reachedLast).toBe(false);
+    let remaining = branch.length - 1;
+    expect(warmIndex(branch, () => remaining-- > 0)).toBe(false);
     expect(warmIndex(branch, () => true)).toBe(true);
     expect(reachedLast).toBe(true);
   });
