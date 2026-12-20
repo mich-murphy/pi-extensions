@@ -9,7 +9,7 @@ import { runCli } from "../commands.ts";
 import type { CliIo } from "../commands.ts";
 import { groupId } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
-import type { LedgerEvent } from "../ledger.ts";
+import type { LedgerEvent, UserReport } from "../ledger.ts";
 import { report, resolveEvent, signal } from "./events.ts";
 
 const execFileAsync = promisify(execFile);
@@ -166,6 +166,52 @@ describe("pi-feedback commands", () => {
     expect(JSON.parse(io.stdout)).toMatchObject([
       { id: claudeGroup, records: 3, linkedReports: [linked.id], rate: { rate: null } },
     ]);
+  });
+
+  test("lists each linked group once and uses the lowest group ID in either ledger order", async () => {
+    const first = join(root, "first.jsonl");
+    const second = join(root, "second.jsonl");
+    const denied = "read: EACCES";
+    const deniedGroup = groupId("pi-claude", denied);
+    const sharedFirst = {
+      ...report({ n: 4, session: "a" }),
+      toolCallIds: ["shared", "alias", "missing"],
+    };
+    const { id, at, session } = report({ n: 5, session: "a" });
+    const aliasFirst: UserReport = {
+      type: "user",
+      id,
+      at,
+      session,
+      owner: "unattributed",
+      fingerprint: "user/read failed",
+      reason: "read failed",
+      toolCallIds: ["alias", "shared"],
+    };
+    write(first, [
+      { ...signal({ n: 1, session: "a" }), toolCallId: "shared" },
+      { ...signal({ n: 3, session: "a", fingerprint: denied }), toolCallId: "alias" },
+      aliasFirst,
+    ]);
+    write(second, [
+      { ...signal({ n: 2, session: "a", fingerprint: denied }), toolCallId: "shared" },
+      { ...signal({ n: 6, session: "b", fingerprint: "read: timeout" }), toolCallId: "shared" },
+      sharedFirst,
+    ]);
+
+    const linkedGroups = [deniedGroup, claudeGroup].toSorted();
+    const link = { group: linkedGroups[0], linkedGroups };
+    for (const files of [
+      [first, second],
+      [second, first],
+    ]) {
+      await expect(run("reports", "--json", ...files)).resolves.toBe(0);
+      expect(io.stderr).toBe("");
+      expect(JSON.parse(io.stdout)).toStrictEqual([
+        { ...aliasFirst, ...link },
+        { ...sharedFirst, ...link },
+      ]);
+    }
   });
 
   test("shows an empty reports result when the ledger contains only signals", async () => {
