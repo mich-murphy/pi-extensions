@@ -152,4 +152,9 @@ describe("diagram settle check", () => {
     expect(result.continue).toBe(false);
     expect(result.entries).toStrictEqual([]);
   });
+  test("nudges a diagram Pi cannot parse even when removing its accessibility lines would fix it", async () => {
+    const runner = await host(true);
+    const result = await settle(runner, fenced(`accTitle: Draft\n${HORIZONTAL}`));
+    expect(result.continue).toBe(true);
+  });
 });
