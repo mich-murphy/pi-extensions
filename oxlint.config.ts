@@ -294,6 +294,7 @@ export default defineConfig({
         "vitest/prefer-hooks-on-top": "error",
         "vitest/prefer-hooks-in-order": "error",
         "vitest/no-duplicate-hooks": "error",
+        "vitest/no-identical-title": "error",
         "vitest/no-alias-methods": "error",
         "vitest/no-test-return-statement": "error",
         "vitest/expect-expect": [

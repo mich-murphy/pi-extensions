@@ -45,31 +45,17 @@ describe("bounded authenticated artifacts", () => {
       verifyArtifact(oversized, { ...f.record, size: oversized.length, sha256: sha256(oversized) }),
     ).toThrow("The gateway archive does not match the release checksum");
   });
-  test.each([
-    [
-      "a duplicate member",
-      [
-        ["pi-gateway", "binary", 0o755],
-        ["pi-gateway", "binary", 0o755],
-      ],
-      "The gateway archive has an unsafe entry",
-    ],
-  ] satisfies Array<[string, Array<[string, "binary" | "emptyObject", number]>, string]>)(
-    "rejects %s",
-    (_name, members, message) => {
-      const f = fixture();
+  test("rejects a duplicate member", () => {
+    const f = fixture();
 
-      const contents: Record<"binary" | "emptyObject", Buffer> = {
-        binary: f.binary,
-        emptyObject: Buffer.from("{}"),
-      };
-
-      const archive = tar(members.map(([name, content, mode]) => [name, contents[content], mode]));
-      expect(() =>
-        verifyArtifact(archive, { ...f.record, size: archive.length, sha256: sha256(archive) }),
-      ).toThrow(message);
-    },
-  );
+    const archive = tar([
+      ["pi-gateway", f.binary, 0o755],
+      ["pi-gateway", f.binary, 0o755],
+    ]);
+    expect(() =>
+      verifyArtifact(archive, { ...f.record, size: archive.length, sha256: sha256(archive) }),
+    ).toThrow("The gateway archive has an unsafe entry");
+  });
   test.each([["aarch64-unknown-linux-gnu", "/lib/ld-linux-aarch64.so.1"]])(
     "accepts authenticated Linux ABI metadata and ELF for %s",
     (target, loader) => {

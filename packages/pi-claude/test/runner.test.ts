@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -38,25 +38,6 @@ const DEFERRED = resultMessage({ stop_reason: "tool_deferred" });
 const READ_PACKAGE = { name: "read", arguments: { path: "package.json" } };
 
 type FallbackEnding = "clean-result" | "clean-eof" | "rejection";
-
-type WorkingDirectoryFailure = "deleted" | "not-directory" | "cwd-throws";
-
-function unavailableWorkingDirectory(scenario: WorkingDirectoryFailure, cwd: string): () => string {
-  if (scenario === "not-directory") {
-    writeFileSync(cwd, "not a directory");
-  } else {
-    mkdirSync(cwd);
-    rmSync(cwd, { recursive: true });
-  }
-
-  return () => {
-    if (scenario === "cwd-throws") {
-      throw Object.assign(new Error(`uv_cwd ENOENT ${cwd}`), { code: "ENOENT" });
-    }
-
-    return cwd;
-  };
-}
 
 async function* fallbackEnding(ending: FallbackEnding, params: SdkQueryParameters) {
   if (ending === "clean-result") {
@@ -232,32 +213,28 @@ describe("deferred tool calls", () => {
 });
 
 describe("turn failures", () => {
-  test.each(["not-directory"] as const)(
-    "rejects an unavailable working directory (%s) before opening the SDK",
-    async (scenario) => {
-      const root = mkdtempSync(join(tmpdir(), "pi-sdk-cwd-"));
-      const cwd = join(root, "private-worktree");
+  test("rejects an unavailable working directory (not-directory) before opening the SDK", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-sdk-cwd-"));
+    const cwd = join(root, "private-worktree");
 
-      const spy = vi
-        .spyOn(process, "cwd")
-        .mockImplementation(unavailableWorkingDirectory(scenario, cwd));
+    writeFileSync(cwd, "not a directory");
+    const spy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
 
-      const query = vi.fn<RunSdkQuery>(queryWith([], resultMessage()));
+    const query = vi.fn<RunSdkQuery>(queryWith([], resultMessage()));
 
-      try {
-        const error = failureOf(await runTurn(query));
-        expect(query).not.toHaveBeenCalled();
-        expectQueryFailure(error, "start", { _tag: "WorkingDirectoryUnavailable" });
-        expect(error.message).toBe(
-          "This session's folder is missing or unreadable. Restart Pi from an existing folder and resume it.",
-        );
-        expect(error.message).not.toContain(cwd);
-      } finally {
-        spy.mockRestore();
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-  );
+    try {
+      const error = failureOf(await runTurn(query));
+      expect(query).not.toHaveBeenCalled();
+      expectQueryFailure(error, "start", { _tag: "WorkingDirectoryUnavailable" });
+      expect(error.message).toBe(
+        "This session's folder is missing or unreadable. Restart Pi from an existing folder and resume it.",
+      );
+      expect(error.message).not.toContain(cwd);
+    } finally {
+      spy.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   test("passes the existing working directory to the SDK unchanged", async () => {
     const params = await capturedParameters(requestFixture());

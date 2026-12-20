@@ -94,16 +94,8 @@ function requiredOptions(options: Parameters<RunSdkQuery>[0]["options"]) {
   return options;
 }
 
-function sdkErrorDetail(isArray: boolean, detail: string) {
-  return isArray ? [detail, 42] : detail;
-}
-
 async function rejectPrivate(): Promise<never> {
   throw new Error(PRIVATE);
-}
-
-function replacementOf(replace: boolean) {
-  return replace ? payload : undefined;
 }
 
 function phaseSignal(phase: string): true | undefined {
@@ -240,30 +232,27 @@ describe("public terminal failure privacy", () => {
     vi.restoreAllMocks();
   });
 
-  test.each([["result", false]] as const)(
-    "discards arbitrary %s text through parser, real runner and Pi bridge",
-    async (field, isArray) => {
-      const lines = captureDiagnostics();
-      const detail = `${PRIVATE}${"arbitrary private text ".repeat(20_000)}`;
+  test("discards arbitrary result text through parser, real runner and Pi bridge", async () => {
+    const lines = captureDiagnostics();
+    const detail = `${PRIVATE}${"arbitrary private text ".repeat(20_000)}`;
 
-      const sdkResult = resultMessage({
-        is_error: true,
-        [field]: sdkErrorDetail(isArray, detail),
-        terminal_reason: detail,
-      });
+    const sdkResult = resultMessage({
+      is_error: true,
+      result: detail,
+      terminal_reason: detail,
+    });
 
-      const parsed = parseSdkMessage(sdkResult);
-      assert(Result.isSuccess(parsed));
-      expect(JSON.stringify(parsed)).not.toContain(PRIVATE);
-      const message = await turn(messagesQuery(sdkResult));
-      safeError(message, lines);
-      expect(message.errorMessage).toContain(
-        "Claude Code stopped with an error but did not say why.",
-      );
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain('"terminalReason":"unrecognized"');
-    },
-  );
+    const parsed = parseSdkMessage(sdkResult);
+    assert(Result.isSuccess(parsed));
+    expect(JSON.stringify(parsed)).not.toContain(PRIVATE);
+    const message = await turn(messagesQuery(sdkResult));
+    safeError(message, lines);
+    expect(message.errorMessage).toContain(
+      "Claude Code stopped with an error but did not say why.",
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('"terminalReason":"unrecognized"');
+  });
 
   test.each([
     [
@@ -406,59 +395,54 @@ describe("public SDK-adapted instrumentation", () => {
     vi.restoreAllMocks();
   });
 
-  test.each([false])(
-    "honors %s mutation/replacement and tracks the applied prompt and breakpoint",
-    async (replace) => {
-      const diagnostics: Array<CacheDiagnostic> = [];
-      let wire: Array<SdkPromptBlock> = [];
+  test("applies in-place payload changes and tracks the prompt and breakpoint", async () => {
+    const diagnostics: Array<CacheDiagnostic> = [];
+    let wire: Array<SdkPromptBlock> = [];
 
-      const message = await turn(
-        async function* ({ prompt, options }) {
-          const [sdkPrompt] = await drain(sdkPromptFixture(prompt));
-          wire = sdkContentRecords(sdkPrompt);
-          expect(options).toMatchObject({
-            model: "sonnet",
-            env: { PATH: "/bin" },
-            tools: [],
-            settingSources: [],
-            persistSession: false,
-            systemPrompt: buildAgentRequest(context).systemPrompt,
-          });
-          expect(serverNames(options)).toStrictEqual(["pi"]);
-          yield resultMessage({ usage: { input_tokens: 1 } });
+    const message = await turn(
+      async function* ({ prompt, options }) {
+        const [sdkPrompt] = await drain(sdkPromptFixture(prompt));
+        wire = sdkContentRecords(sdkPrompt);
+        expect(options).toMatchObject({
+          model: "sonnet",
+          env: { PATH: "/bin" },
+          tools: [],
+          settingSources: [],
+          persistSession: false,
+          systemPrompt: buildAgentRequest(context).systemPrompt,
+        });
+        expect(serverNames(options)).toStrictEqual(["pi"]);
+        yield resultMessage({ usage: { input_tokens: 1 } });
+      },
+      {
+        onPayload: (original) => {
+          assert(isPayload(original));
+          expect(Object.keys(original)).toStrictEqual(["promptBlocks", "cacheBreakpoints"]);
+          Object.assign(original, payload);
         },
-        {
-          onPayload: (original) => {
-            assert(isPayload(original));
-            expect(Object.keys(original)).toStrictEqual(["promptBlocks", "cacheBreakpoints"]);
-            Object.assign(original, payload);
+      },
+      {
+        cacheDiagnostics: Effect.runSync(
+          createCacheDiagnosticTracker((record) => {
+            diagnostics.push(record);
+          }),
+        ),
+      },
+    );
 
-            return replacementOf(replace);
-          },
-        },
-        {
-          cacheDiagnostics: Effect.runSync(
-            createCacheDiagnosticTracker((record) => {
-              diagnostics.push(record);
-            }),
-          ),
-        },
-      );
-
-      expect(message.stopReason).toBe("stop");
-      expect(wire).toStrictEqual([
-        { type: "text", text: "replacement", cache_control: { type: "ephemeral" } },
-      ]);
-      expect(diagnostics[0]).toMatchObject({
-        type: "request",
-        blocks: 1,
-        textCharacters: 11,
-        breakpoints: [0],
-      });
-      expect(JSON.stringify(diagnostics)).not.toContain("replacement");
-      expect(diagnostics.map((record) => record.type)).toStrictEqual(["request", "usage"]);
-    },
-  );
+    expect(message.stopReason).toBe("stop");
+    expect(wire).toStrictEqual([
+      { type: "text", text: "replacement", cache_control: { type: "ephemeral" } },
+    ]);
+    expect(diagnostics[0]).toMatchObject({
+      type: "request",
+      blocks: 1,
+      textCharacters: 11,
+      breakpoints: [0],
+    });
+    expect(JSON.stringify(diagnostics)).not.toContain("replacement");
+    expect(diagnostics.map((record) => record.type)).toStrictEqual(["request", "usage"]);
+  });
 
   test.each([
     { ...payload, cacheBreakpoints: [-1] },
