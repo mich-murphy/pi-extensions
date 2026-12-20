@@ -3,7 +3,7 @@ import type { BuildSystemPromptOptions, Skill, SourceInfo } from "@earendil-work
 
 export type PromptSection = "instructions" | "skills";
 
-export type PromptFilterResult =
+export type HideResourcesResult =
   | { readonly _tag: "options-filtered" }
   | {
       readonly _tag: "prompt-filtered";
@@ -19,7 +19,7 @@ export type PromptFilterEvent = {
 export function hideResources(
   event: PromptFilterEvent,
   isHidden: (path: string) => boolean,
-): PromptFilterResult {
+): HideResourcesResult {
   const options = event.systemPromptOptions;
   const contextFiles = options.contextFiles ?? [];
   const skills = options.skills ?? [];
