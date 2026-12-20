@@ -1,27 +1,68 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { argv, stdout } from "node:process";
 import { Effect, Schema } from "effect";
 import { readManifest } from "../test-support/pi-manifest.ts";
 import { grade, report, schedule } from "./history-study.ts";
 import { runTrial } from "./history-trial.ts";
 
-function fingerprint() {
+function packageSources(packages: ReadonlyArray<string>) {
+  const paths = execFileSync(
+    "git",
+    [
+      "ls-files",
+      "--cached",
+      "--others",
+      "--exclude-per-directory=.gitignore",
+      "--with-tree=HEAD",
+      "-z",
+      "--",
+      ...packages,
+    ],
+    { encoding: "utf8" },
+  );
+  return paths
+    .split("\0")
+    .filter(
+      (file) =>
+        file.endsWith(".ts") &&
+        !file
+          .split("/")
+          .some((part) => part.startsWith(".") || part === "test" || part === "node_modules"),
+    )
+    .toSorted();
+}
+
+function fingerprint(model: string) {
+  const root = realpathSync(".");
+  const packages = ["packages/pi-search"];
+  const shared = ["packages/shared/on-off-command.ts"];
+  if (model.startsWith("claude/")) {
+    packages.push("packages/pi-claude");
+    shared.push("packages/shared/usage-limit.ts", "packages/shared/errno.ts");
+  }
   const files = [
     "package-lock.json",
     "packages/pi-search/docs/benchmark.md",
     "packages/pi-search/docs/defaults.md",
-    "packages/pi-search/index.ts",
-    "packages/pi-search/history.ts",
-    "packages/pi-search/search.ts",
+    "test-support/pi-manifest.ts",
+    ...packages.map((directory) => `${directory}/package.json`),
+    ...shared,
+    ...packageSources(packages),
     "scripts/history-trial.ts",
     "scripts/benchmark-history.ts",
     "scripts/history-study.ts",
     "scripts/history-cases.ts",
   ];
   return Object.fromEntries(
-    files.map((file) => [file, createHash("sha256").update(readFileSync(file)).digest("hex")]),
+    files.map((file) => {
+      if (realpathSync(file) !== resolve(root, file) || !lstatSync(file).isFile()) {
+        throw new Error(`Not a canonical regular study input: ${file}`);
+      }
+      return [file, createHash("sha256").update(readFileSync(file)).digest("hex")];
+    }),
   );
 }
 
@@ -53,7 +94,7 @@ async function main() {
     revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     pi: readManifest("node_modules/@earendil-works/pi-coding-agent/package.json").version,
     node: process.version,
-    files: fingerprint(),
+    files: fingerprint(model),
     stage,
     model,
     effort: "medium",
@@ -76,7 +117,7 @@ async function main() {
       }),
     ),
   );
-  if (JSON.stringify(manifest.files) !== JSON.stringify(fingerprint())) {
+  if (JSON.stringify(manifest.files) !== JSON.stringify(fingerprint(model))) {
     throw new Error("Study inputs changed during execution");
   }
   record(report(stage, rows));
