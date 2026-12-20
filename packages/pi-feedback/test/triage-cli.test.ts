@@ -98,6 +98,8 @@ describe("pi-feedback triage commands", () => {
     expect(stdout).toContain("pi-feedback triage [--group <group>]");
     expect(stdout).toContain("send redacted session excerpts to your model provider");
     expect(stdout).toContain("Even --dry-run can fetch the repository");
+    expect(stdout).toContain("update the ledger");
+    expect(stdout).toContain("commits passing changes in a temporary worktree");
     expect(stdout).toContain("It does not push a fix or open a pull request");
     expect(stderr).toBe("");
     await expect(readFile(ledger, "utf8")).resolves.toBe(before);

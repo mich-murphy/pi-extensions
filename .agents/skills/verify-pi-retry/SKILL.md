@@ -24,4 +24,4 @@ Require exit code 0. In the printed evidence directory:
 
 After a forced stop, use the pane captures or `launch.json`, if available, to identify this run’s `/tmp/pi-retry-state-…` directory. Stop only its `tmux.sock` server before removing that directory. If you can’t identify it, don’t guess.
 
-Report the limits: no live provider or Claude parsing, sleep and wake, clock jumps, five-hour boundary, later backoff, repeated limits, busy-at-reset, delayed settlement, cancellation after scheduling, fork, tree, session resume or RPC. Absence of a turn doesn’t prove there’s no dormant timer.
+Report the limits: no live provider or Claude parsing, sleep and wake, clock jumps, five-hour boundary, later backoff, repeated limits, busy-at-reset, delayed settlement, abort during settlement, fork, tree, session resume or RPC. Absence of a turn doesn’t prove there’s no dormant timer.

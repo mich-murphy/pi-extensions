@@ -25,7 +25,7 @@ Then restart Pi or run `/reload`. To turn individual extensions on or off, run `
 | pi-scrollback | `pi --tui-mode fullscreen`; `/scrollback off` hides the row. Layout credit: [BlockLune/pi-sticky-header](https://github.com/BlockLune/pi-sticky-header) |
 | [pi-peers](packages/pi-peers/README.md) | `/peers setup` starts guided setup |
 | [pi-feedback](packages/pi-feedback/README.md) | `/feedback <reason>` files a report; `/feedback off` stops recording |
-| [pi-search](packages/pi-search/docs/defaults.md) | Searches the current branch after compaction; `/search off` disables it |
+| [pi-search](packages/pi-search/README.md) | Searches the current branch after compaction; `/search off` disables it |
 | pi-herdr | In Herdr (socket protocol 22+), use `await api("herdr")` in `codemode`; close only objects you created unless asked |
 
 From a checkout, run `node --experimental-strip-types packages/pi-feedback/cli.ts --help`. Replace `--help` with `triage --help` to review side effects before running triage.

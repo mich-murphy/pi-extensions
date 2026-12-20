@@ -2,7 +2,9 @@
 
 ## Commands
 
-`/feedback off` stops automatic recording for this session and hides `harness_feedback`. Recording starts on in a new session. `/feedback <reason>` still saves a manual report while recording is off. `/feedback triage` uses the current model and can open a pull request; read [Triage with a model](#triage-with-a-model) first.
+`/feedback off` stops automatic recording for this session and hides `harness_feedback`. New sessions start with recording on. You can still file manual reports with `/feedback <reason>`.
+
+Even when recording is off, `/feedback triage` uses the current model and can open a pull request. `/feedback triage --dry-run` saves a manual report instead. Use the [standalone CLI](#triage-with-a-model) for a dry run.
 
 ## What it records
 
@@ -40,10 +42,10 @@ To compare a source revision, export its tree from a trusted repository and pass
 
 ## Triage with a model
 
-Use `triage --help` for arguments and side effects. Even `--dry-run` can fetch the repository, run its permitted installation scripts and call your provider. It skips pushing a fix, not those steps. Triage uses a temporary worktree of `origin/main` and can send redacted tool arguments and results from session files. Check the group and provider before starting; don't share the trace without reviewing it.
+Read `triage --help` before running `triage --dry-run`. A dry run skips pushing and opening a pull request, not installation scripts, provider calls, local checks, commits or ledger updates. Triage uses a temporary worktree of `origin/main` and can send redacted tool arguments and results from session files. Check the group and provider first.
 
 Without `--model`, standalone triage selects the highest `openai/gpt-<version>-sol` listed by Pi. `/feedback triage` instead uses the session's model. Set `PI_FEEDBACK_TRIAGE_EXTENSIONS` to extra extension file paths separated by `:` only if the run needs them.
 
-A fix that passes the gate can open a pull request. `triage sync` records it as resolved after merge. Triage never files an upstream issue; review the saved `upstream.md` and file it yourself if appropriate. Use `triage log` to find the run; traces live at `harness-feedback/triage/<run>/` under the agent directory and can include the prompt, session, logs and patch.
+A fix that passes the gate can open a pull request. `triage sync` checks GitHub and records merged fixes as resolved. Triage never files an upstream issue; review the saved `upstream.md` and file it yourself if appropriate. Use `triage log` to find the run; traces live at `harness-feedback/triage/<run>/` under the agent directory and can include the prompt, session, logs and patch. Review them before sharing.
 
 If another run holds the lock, wait for that run. After a crash, the next run cleans up that ledger's recorded unfinished worktrees. Don't remove every `feedback-triage/*` worktree or branch: another agent directory can own it.

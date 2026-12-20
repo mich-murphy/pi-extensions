@@ -145,7 +145,9 @@ export async function triageCommand(args: ReadonlyArray<string>, io: TriageIo): 
   if (first === "--help" && rest.length === 0) {
     io.out(`${TRIAGE_USAGE}
 Triage can send redacted session excerpts to your model provider. It saves local traces that can contain sensitive data.
-Even --dry-run can fetch the repository, run installation scripts, and call the provider. It does not push a fix or open a pull request.
+Even --dry-run can fetch the repository, run installation scripts, call the provider and update the ledger.
+For a fix, it runs npm run check and commits passing changes in a temporary worktree. It does not push a fix or open a pull request.
+Triage sync checks GitHub before recording merged fixes.
 `);
 
     return 0;
