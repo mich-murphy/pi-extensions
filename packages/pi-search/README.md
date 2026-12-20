@@ -27,9 +27,9 @@ Both tools are read-only, belong to the `history` namespace, and return structur
 
 ## Behaviour
 
-The tools are declared to the model only while search is on and the active branch has a compaction, so sessions that never compact pay nothing for them. The extension checks this at session start, after each compaction, and after `/tree` navigation, which can also withdraw the tools. While the tools are declared, the extension builds the search index in the background in 8 ms slices.
+The model sees the tools only while search is on and the active branch has a compaction. Switching branches with `/tree` can withdraw the tools.
 
-When you need the user's original instructions, pass `priorUserOnly: true` to `search_history`. It searches only user messages summarized away by compaction. Plain keyword searches prefer messages matching more distinct terms, breaking ties in favor of the latest message. Queries with punctuation, quoted strings and regular expressions keep their usual ranking. Check for later corrections in the visible conversation. Omit the option to search the whole branch, including tool results and assistant replies.
+When you need the user's original instructions, pass `priorUserOnly: true` to `search_history`. It searches only user messages summarized away by compaction. Check for later corrections in the visible conversation. Omit the option to search the whole branch, including tool results and assistant replies.
 
 The extension doesn't change the compaction summary. The search tool tells the model to skip a lookup when the visible conversation already settles the question. The executing call (or the script making it) can't match its own query. Earlier searches and other calls in the same message remain searchable.
 
@@ -37,4 +37,4 @@ The extension doesn't change the compaction summary. The search tool tells the m
 
 - A regular expression with nested or bounded wildcards, such as `/.{0,75}(a|b)/`, can take a few hundred milliseconds on a large session.
 - The index lives in memory and is rebuilt after a restart or `/reload`.
-- Excerpts, linked previews, and reads have size limits measured in UTF-16 code units. If a limit falls inside a surrogate pair, neither half is shown.
+- Excerpts, linked previews, and reads can be truncated.
