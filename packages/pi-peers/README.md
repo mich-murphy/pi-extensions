@@ -8,19 +8,8 @@ Same-machine grants apply to every project on your OS account. A new message can
 
 ## Set up peers
 
-1. Type `/peers` in the terminal UI to open the **Peers** menu. Its rows are Status, Setup, Doctor, Reconnect, and Reset.
-2. Choose **Setup**. Press Enter on a row to edit it:
-
-   | Row | Default | Notes |
-   | --- | --- | --- |
-   | Machine | Inferred from this host | Lowercase name for this machine. |
-   | Scope | `local` | Group of sessions that can see each other. |
-   | Label | The machine name | Name other sessions see. |
-   | Permissions | All on | Opens a toggle list. |
-   | Socket | Default path | Shown only when the default path is too long. |
-   | Review details | | The full plan. |
-   | Apply | `Ready`, `Missing`, `Invalid`, or `Blocked` | Runs only when `Ready`. |
-
+1. Type `/peers` in the terminal UI to open the **Peers** menu.
+2. Choose **Setup**. Press Enter on a row to edit it. **Permissions** opens a toggle list; all permissions start on. Open **Review details** to see the plan.
 3. Choose **Apply**. Nothing changes until you do. The result starts with `✓` (done), `!` (saved but not active yet), or `✗` (failed), and ends with a `Next:` step.
 
 Esc goes back one level. On the Peers menu, Esc closes it without changes. In an RPC client, a dialog left unanswered for 120 seconds also goes back.

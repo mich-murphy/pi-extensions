@@ -420,7 +420,13 @@ export function createSocketTransport(endpoint: string): HerdrTransport {
 
           const socket = net.createConnection(endpoint);
 
-          const cleanup = (): void => {
+          const finish = (outcome?: Effect.Effect<string, HerdrError>): void => {
+            if (settled) {
+              return;
+            }
+
+            settled = true;
+
             if (timer !== undefined) {
               clearTimeout(timer);
               timer = undefined;
@@ -431,16 +437,10 @@ export function createSocketTransport(endpoint: string): HerdrTransport {
             }
 
             socket.destroy();
-          };
 
-          const finish = (outcome: Effect.Effect<string, HerdrError>): void => {
-            if (settled) {
-              return;
+            if (outcome !== undefined) {
+              resume(outcome);
             }
-
-            settled = true;
-            cleanup();
-            resume(outcome);
           };
 
           const onAbort = (): void => {
@@ -552,12 +552,7 @@ export function createSocketTransport(endpoint: string): HerdrTransport {
             );
           });
 
-          return Effect.sync(() => {
-            if (!settled) {
-              settled = true;
-              cleanup();
-            }
-          });
+          return Effect.sync(finish);
         }).pipe(Effect.flatMap((line) => parseEnvelope(method, id, line)));
       }),
   };

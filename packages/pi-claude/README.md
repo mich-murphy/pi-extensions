@@ -31,10 +31,10 @@ Set these variables before starting Pi. Unset `PI_CLAUDE_` variables fall back t
 | `PI_CLAUDE_PATH` | Path to the Claude Code executable. An invalid path fails the turn. |
 | `PI_CLAUDE_ALLOW_EXTRA_USAGE` | `1` allows Extra Usage from startup. `/claude extra-usage` overrides it. |
 | `PI_CLAUDE_ENTRYPOINT` | Client label sent as `CLAUDE_CODE_ENTRYPOINT`. Default `pi-claude`. Must match `^[a-z0-9][a-z0-9._-]{0,63}$`. |
-| `PI_CLAUDE_CLI_CACHE` | `1` uses Claude Code's caching instead of the provider's breakpoints. |
+| `PI_CLAUDE_CLI_CACHE` | `1` lets Claude Code add cache breakpoints alongside Pi’s unless you’ve set `DISABLE_PROMPT_CACHING=1`. |
 | `PI_CLAUDE_CACHE_DIAGNOSTICS` | `1` writes cache records to redirected stderr. See [Capture cache diagnostics](docs/diagnostics.md#turn-on-diagnostics). |
 | `PI_CLAUDE_CACHE_DIAGNOSTICS_FILE` | Appends cache records to this file, and turns on diagnostics. |
-| `PI_CACHE_RETENTION` | Pi's variable: `none`, `short` (5 minutes, the default), or `long` (1 hour). |
+| `PI_CACHE_RETENTION` | Controls Pi’s breakpoints: `none`, `short` (5 minutes, the default), or `long` (1 hour). |
 
 ## Behaviour
 

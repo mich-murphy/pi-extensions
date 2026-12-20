@@ -1,6 +1,5 @@
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
-import { onOffCommand } from "../shared/on-off-command.ts";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
 
 const FEEDBACK_TOGGLE_TYPE = "pi-feedback-toggle";
@@ -72,54 +71,61 @@ export function registerFeedbackToggle(
     readonly changed: (recording: boolean) => void;
   },
 ) {
-  let recording = true;
-  let hidden = false;
-  let unsaved: string | undefined;
-  const enabled = (): boolean => recording;
+  let setting = { enabled: true };
+  const enabled = (): boolean => setting.enabled;
 
-  const hide = (next: boolean): void => {
-    if (next !== hidden) {
-      hidden = next;
-      options.expose(next ? "hidden" : "direct");
+  const setRecording = (next: boolean) => {
+    const previous = setting;
+    const change = { enabled: next };
+    setting = change;
+    if (next !== previous.enabled) {
+      options.expose(next ? "direct" : "hidden");
+    }
+    return change;
+  };
+
+  const applyToggle = (next: boolean, ctx: FeedbackCommandContext): void => {
+    const change = setRecording(next);
+    options.changed(next);
+
+    if (next) {
+      const active = pi.getActiveTools();
+      if (!active.includes(options.tool)) {
+        pi.setActiveTools([...active, options.tool]);
+      }
+    }
+
+    let unsaved: string | undefined;
+    try {
+      pi.appendEntry(FEEDBACK_TOGGLE_TYPE, {
+        version: 1,
+        enabled: next,
+        sessionId: ctx.sessionManager.getSessionId(),
+      });
+    } catch (error) {
+      unsaved = error instanceof Error ? error.message : String(error);
+    }
+
+    if (setting !== change || !options.active()) {
+      return;
+    }
+    if (unsaved === undefined) {
+      ctx.ui.notify(
+        `Harness feedback is ${next ? "on" : "off"} for this session.${options.note()}`,
+        "info",
+      );
+    } else {
+      ctx.ui.notify(notSaved(next, unsaved), "warning");
     }
   };
 
   pi.on("session_start", (_event, ctx) => {
-    recording = savedSettingForThisSessionId(ctx) ?? true;
-    hide(!recording);
-  });
-
-  const command = onOffCommand<FeedbackCommandContext>({
-    name: "feedback",
-    label: "Harness feedback",
-    description:
-      "Turn harness feedback on or off, report a problem with /feedback <reason>, or /feedback triage",
-    enabled,
-    apply: (next, ctx) => {
-      recording = next;
-      hide(!next);
-      options.changed(next);
-
-      const active = pi.getActiveTools();
-      if (next && !active.includes(options.tool)) {
-        pi.setActiveTools([...active, options.tool]);
-      }
-
-      try {
-        pi.appendEntry(FEEDBACK_TOGGLE_TYPE, {
-          version: 1,
-          enabled: next,
-          sessionId: ctx.sessionManager.getSessionId(),
-        });
-      } catch (error) {
-        unsaved = error instanceof Error ? error.message : String(error);
-      }
-    },
-    note: options.note,
+    setRecording(savedSettingForThisSessionId(ctx) ?? true);
   });
 
   pi.registerCommand("feedback", {
-    ...command,
+    description:
+      "Turn harness feedback on or off, report a problem with /feedback <reason>, or /feedback triage",
     getArgumentCompletions: (prefix) =>
       RESERVED.flatMap((value) => (value.startsWith(prefix) ? [{ value, label: value }] : [])),
     handler: async (args, ctx) => {
@@ -140,20 +146,8 @@ export function registerFeedbackToggle(
         return;
       }
 
-      unsaved = undefined;
-      await command.handler(args, {
-        sessionManager: ctx.sessionManager,
-        model: ctx.model,
-        ui: {
-          notify: (message, level) => {
-            if (unsaved === undefined) {
-              ctx.ui.notify(message, level);
-            } else {
-              ctx.ui.notify(notSaved(enabled(), unsaved), "warning");
-            }
-          },
-        },
-      });
+      const next = reason === "" ? !enabled() : reason === "on";
+      applyToggle(next, ctx);
     },
   });
 

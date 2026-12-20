@@ -167,6 +167,45 @@ describe("history normalisation", () => {
     expect(request.promptBlocks[0]?.text).toContain("past-call");
   });
 
+  test("replays tool declaration changes in the catalog and transcript", () => {
+    const inspectTool = { ...readTool, name: "inspect" };
+    const revisedBashTool = {
+      ...bashTool,
+      parameters: {
+        type: "object",
+        properties: { command: { type: "string" } },
+        required: ["command"],
+      },
+    };
+    const request = requestFor(
+      [
+        { role: "user", content: "Inspect package.json" },
+        ...pair("read", "before"),
+        {
+          role: "system",
+          content: "",
+          toolsRemoved: [{ name: "read" }, { name: "bash" }],
+          toolsAdded: [inspectTool, revisedBashTool],
+        },
+        { role: "user", content: "Inspect again" },
+        ...pair("inspect", "after"),
+      ],
+      [readTool, bashTool],
+    );
+
+    expect(request.toolNames).toStrictEqual(new Set(["inspect", "bash"]));
+    expect(request.tools).toStrictEqual([inspectTool, revisedBashTool]);
+    expect(request.toolDescription).toBe(JSON.stringify([inspectTool, revisedBashTool]));
+    expect(textsOf(request)).toStrictEqual([
+      "<user>\nInspect package.json\n</user>",
+      '<assistant>\n<past-call id="before" tool="read">{"path":"a"}</past-call>\n</assistant>',
+      results('<past-result id="before" tool="read">\n{}\n</past-result>'),
+      "<user>\nInspect again\n</user>",
+      '<assistant>\n<call id="after" tool="mcp__pi__inspect">{"path":"a"}</call>\n</assistant>',
+      results(result("after", "mcp__pi__inspect", "{}")),
+    ]);
+  });
+
   test("keeps foreign ids with pipes and escapes quote and angle bracket in attributes", () => {
     const id = 'call_1|fc_"x>y&z';
 
