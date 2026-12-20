@@ -9,18 +9,6 @@ import {
   resultFailureMessage,
 } from "./result-failure";
 
-export class InvalidDeferredCallError extends Schema.TaggedError<InvalidDeferredCallError>()(
-  "InvalidDeferredCallError",
-  {
-    requestedName: Schema.String,
-    reason: Schema.String,
-  },
-) {
-  override get message(): string {
-    return this.reason;
-  }
-}
-
 export class SdkProtocolError extends Schema.TaggedError<SdkProtocolError>()("SdkProtocolError", {
   messageType: Schema.String,
   detail: Schema.String,
@@ -57,18 +45,6 @@ export class SdkResultError extends Schema.TaggedError<SdkResultError>()("SdkRes
 }) {
   override get message(): string {
     return resultFailureMessage(effectiveResultCategory(this.category, this.apiError));
-  }
-}
-
-export class InvalidDeferredCallLimitError extends Schema.TaggedError<InvalidDeferredCallLimitError>()(
-  "InvalidDeferredCallLimitError",
-  {
-    attempts: Schema.Number,
-    lastError: InvalidDeferredCallError,
-  },
-) {
-  override get message(): string {
-    return `Claude made ${this.attempts} invalid tool calls, so the turn stopped.`;
   }
 }
 
@@ -237,7 +213,6 @@ export type SdkRunError =
   | SdkStreamInterruptedError
   | SdkInstrumentationError
   | SdkToolContractError
-  | InvalidDeferredCallLimitError
   | SdkMissingResultError
   | SdkOverageError
   | SdkProtocolError

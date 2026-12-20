@@ -6,6 +6,7 @@ import type {
   BoundaryResult,
   ContextEvent,
   ContextEventResult,
+  ContextEditEntryDraft,
   ExtensionAPI,
   ExtensionContext,
   InputEvent,
@@ -95,7 +96,7 @@ export type RetryHandlers = {
   turn_end: (event: { readonly type: "turn_end" }, ctx: RetryContext) => void;
   session_tree: (event: { readonly type: "session_tree" }) => void;
   agent_before_settle: (
-    event: Pick<AgentBeforeSettleEvent, "type" | "outcome" | "context">,
+    event: Pick<AgentBeforeSettleEvent, "type" | "outcome" | "context" | "entries">,
     ctx: RetryContext,
   ) => BoundaryResult | undefined;
   agent_settled: (event: AgentSettledEvent) => void;
@@ -273,8 +274,8 @@ function failedAttempt(
     : undefined;
 }
 
-function omit(targetId: string): BoundaryResult {
-  return { entries: [{ type: "context_edit", targetId, replacement: null }] };
+function omit(targetId: string): ContextEditEntryDraft {
+  return { type: "context_edit", targetId, replacement: null };
 }
 
 function transientWaitPlan(
@@ -448,7 +449,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     resetsAt: number,
     targetId: string,
     ctx: RetryContext,
-  ): BoundaryResult | undefined => {
+  ): ContextEditEntryDraft | undefined => {
     if (reportOnly(ctx)) {
       report(resetsAt, ctx);
 
@@ -470,7 +471,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   const afterTransientFailure = (
     failed: { readonly id: string; readonly message: AssistantMessage },
     ctx: RetryContext,
-  ): BoundaryResult | undefined => {
+  ): ContextEditEntryDraft | undefined => {
     if (
       !enabled ||
       (ctx.mode !== "tui" && ctx.mode !== "rpc") ||
@@ -556,13 +557,16 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
-    if (notice === undefined) {
-      return afterTransientFailure(failed, ctx);
+    if (notice?.provider !== undefined && !sameProvider(notice.provider, failed.message.provider)) {
+      return undefined;
     }
 
-    return notice.provider === undefined || sameProvider(notice.provider, failed.message.provider)
-      ? afterUsageLimit(notice.resetsAt, failed.id, ctx)
-      : undefined;
+    const omission =
+      notice === undefined
+        ? afterTransientFailure(failed, ctx)
+        : afterUsageLimit(notice.resetsAt, failed.id, ctx);
+
+    return omission === undefined ? undefined : { entries: [...event.entries, omission] };
   });
 
   pi.on("agent_settled", (event) => {

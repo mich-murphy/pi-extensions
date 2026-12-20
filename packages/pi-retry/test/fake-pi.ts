@@ -4,6 +4,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type {
   ExtensionContext,
   ProjectedSessionEntry,
+  SessionBoundaryDraft,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { ProcessTerminal, TuiAltScreen } from "@earendil-works/pi-tui";
@@ -197,11 +198,13 @@ export function fakePi(
   const beforeSettle = (
     outcome: "completed" | "aborted" | "error",
     contextEntries: Array<ProjectedSessionEntry>,
+    entries: Array<SessionBoundaryDraft> = [],
   ) =>
     handler("agent_before_settle")(
       {
         type: "agent_before_settle",
         outcome,
+        entries,
         context: {
           contextEntries,
           contextMessages: [],

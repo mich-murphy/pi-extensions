@@ -27,9 +27,6 @@
   "unused_store_members": [],
   "unused_namespace_members": [],
   "test_only_exports": [
-    "test-only-export:packages/pi-claude/sdk-usage.ts:decodeUsageResponse",
-    "test-only-export:packages/pi-claude/sdk/errors.ts:InvalidDeferredCallError",
-    "test-only-export:packages/pi-claude/sdk/errors.ts:InvalidDeferredCallLimitError",
     "test-only-export:packages/pi-feedback/fingerprint.ts:normalizeErrorText",
     "test-only-export:packages/pi-feedback/ledger.ts:parseLedger",
     "test-only-export:packages/pi-feedback/redact.ts:REDACTED",

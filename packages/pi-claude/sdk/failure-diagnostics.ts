@@ -99,7 +99,6 @@ const failureKind = Match.type<SdkTurnFailure>().pipe(
     SdkStreamInterruptedError: () => "stream-interrupted",
     SdkProtocolError: () => "protocol",
     SdkToolContractError: () => "tool-contract",
-    InvalidDeferredCallLimitError: () => "tool-contract",
     SdkQueryError: queryFailureKind,
     SdkResultError: resultFailureKind,
     SdkOverageError: () => "usage-limit",

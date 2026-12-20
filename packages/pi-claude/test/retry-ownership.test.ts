@@ -4,8 +4,6 @@ import { Result } from "effect";
 import { describe, expect, test } from "vitest";
 import type { BridgeEvent } from "../bridge";
 import {
-  InvalidDeferredCallError,
-  InvalidDeferredCallLimitError,
   SdkInstrumentationError,
   SdkInternalContinuationError,
   SdkMissingResultError,
@@ -236,12 +234,6 @@ const failuresByTag = {
   SdkToolContractError: [
     new SdkToolContractError({ reason: "naming" }),
     new SdkToolContractError({ reason: "schema" }),
-  ],
-  InvalidDeferredCallLimitError: [
-    new InvalidDeferredCallLimitError({
-      attempts: 4,
-      lastError: new InvalidDeferredCallError({ requestedName: "x", reason: "unknown tool" }),
-    }),
   ],
   SdkOverageError: [new SdkOverageError({ resetsAt: undefined })],
   SdkInstrumentationError: (["payload", "replacement", "event", "cancelled"] as const).map(

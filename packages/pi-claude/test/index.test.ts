@@ -18,7 +18,6 @@ import type { ProviderConfig, ToolResultEvent } from "@earendil-works/pi-coding-
 import { booleans, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { assert, describe, expect, test, vi } from "vitest";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
-import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import type { ClaudeContext, ClaudeHandlers, ClaudeEvents } from "../index";
 import registerClaudeProvider from "../index";
 import { installFakeClaude } from "./fake-claude-cli";
@@ -209,7 +208,7 @@ describe("usage limit notices", () => {
 
         expect(emitted).toStrictEqual([
           {
-            channel: USAGE_LIMIT_CHANNEL,
+            channel: "usage-limit",
             data: { provider: "claude", resetsAt: 1_792_548_000_000 },
           },
         ]);
