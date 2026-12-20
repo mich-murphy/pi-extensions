@@ -17,16 +17,16 @@ Then restart Pi or run `/reload`. To turn individual extensions on or off, run `
 | Extension | Start here |
 | --- | --- |
 | [pi-claude](packages/pi-claude/README.md) | Sign in to Claude Code, then use `/model` |
-| [pi-retry](packages/pi-retry/README.md) | `/retry off` stops waiting |
-| pi-coffee | On by default on macOS; `/coffee off` stops it, `pmset -g assertions` checks it |
-| pi-diagrams | `markdown.mermaid` controls drawing. Interactive and RPC may ask the model once per prompt to redraw; print and JSON don't |
-| [pi-skills](packages/pi-skills/README.md) | `/skills` toggles resources; it isn't a sandbox |
-| [pi-vim](packages/pi-vim/README.md) | `Esc` enters Normal mode |
-| pi-scrollback | `pi --tui-mode fullscreen`; `/scrollback off` hides the row. Layout credit: [BlockLune/pi-sticky-header](https://github.com/BlockLune/pi-sticky-header) |
+| [pi-retry](packages/pi-retry/README.md) | `/retry off` cancels a pending retry |
+| [pi-coffee](packages/pi-coffee/README.md) | Prevents idle sleep on macOS; `/coffee off` disables it |
+| [pi-diagrams](packages/pi-diagrams/README.md) | Fits Mermaid diagrams to narrow panes. Interactive and RPC sessions may request one redraw per prompt. |
+| [pi-skills](packages/pi-skills/README.md) | `/skills` toggles skills and instructions. It isn't a sandbox. |
+| [pi-vim](packages/pi-vim/README.md) | Press `Esc` for Normal mode; `/vim off` restores Pi keys |
+| [pi-scrollback](packages/pi-scrollback/README.md) | Shows the prompt while scrolling back in fullscreen mode |
 | [pi-peers](packages/pi-peers/README.md) | `/peers setup` starts guided setup |
 | [pi-feedback](packages/pi-feedback/README.md) | `/feedback <reason>` files a report; `/feedback off` stops recording |
 | [pi-search](packages/pi-search/README.md) | Searches the current branch after compaction; `/search off` disables it |
-| pi-herdr | In Herdr (socket protocol 22+), use `await api("herdr")` in `codemode`; close only objects you created unless asked |
+| [pi-herdr](packages/pi-herdr/README.md) | Discover tools with `await api("herdr")` in `codemode`; close only objects you created unless asked |
 
 From a checkout, run `node --experimental-strip-types packages/pi-feedback/cli.ts --help`. Replace `--help` with `triage --help` to review side effects before running triage.
 

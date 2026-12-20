@@ -13,15 +13,18 @@ Open `/model` and pick a `claude/...` model, or run `pi --list-models claude`.
 
 The 5.x models can't turn thinking off. Fable sends `minimal` as `low`; Haiku 4.5 uses manual budgets and ranks below newer models. Search for `Agent SDK` to find the provider.
 
+> [!WARNING]
+> By default, a turn fails when Claude reports it would bill to Extra Usage. Claude Code reports this after it sends the request, so that request can already be billed. The guard stops only later requests. Your organisation's Extra Usage setting still decides whether Claude bills or rejects a request.
+
 | Command | Effect |
 | --- | --- |
 | `/claude` or `/claude status` | Shows the Agent SDK and Claude Code versions, and which model answered for each alias. |
 | `/claude usage` | Shows the remaining subscription allowance and reset time for each window. |
-| `/claude extra-usage [on\|off]` | Shows or switches whether turns can bill to Extra Usage until Pi exits. |
+| `/claude extra-usage [on\|off]` | Shows or changes the Extra Usage setting. `/reload` resets it to the environment setting. |
 
 ## Configuration
 
-Set these environment variables before you start Pi. Each one also reads its older `PI_CLAUDE_SDK_` name when unset. `PI_CLAUDE_PATH` was `PI_CLAUDE_SDK_CLAUDE_PATH`.
+Set these variables before starting Pi. Unset `PI_CLAUDE_` variables fall back to their `PI_CLAUDE_SDK_` names. The old name for `PI_CLAUDE_PATH` is `PI_CLAUDE_SDK_CLAUDE_PATH`.
 
 | Variable | Effect |
 | --- | --- |
@@ -29,21 +32,18 @@ Set these environment variables before you start Pi. Each one also reads its old
 | `PI_CLAUDE_ALLOW_EXTRA_USAGE` | `1` allows Extra Usage from startup. `/claude extra-usage` overrides it. |
 | `PI_CLAUDE_ENTRYPOINT` | Client label sent as `CLAUDE_CODE_ENTRYPOINT`. Default `pi-claude`. Must match `^[a-z0-9][a-z0-9._-]{0,63}$`. |
 | `PI_CLAUDE_CLI_CACHE` | `1` uses Claude Code's caching instead of the provider's breakpoints. |
-| `PI_CLAUDE_CACHE_DIAGNOSTICS` | `1` writes cache records to redirected stderr. See [Diagnostics](docs/diagnostics.md). |
+| `PI_CLAUDE_CACHE_DIAGNOSTICS` | `1` writes cache records to redirected stderr. See [Capture cache diagnostics](docs/diagnostics.md#turn-on-diagnostics). |
 | `PI_CLAUDE_CACHE_DIAGNOSTICS_FILE` | Appends cache records to this file, and turns on diagnostics. |
 | `PI_CACHE_RETENTION` | Pi's variable: `none`, `short` (5 minutes, the default), or `long` (1 hour). |
 
-> [!WARNING]
-> By default, a turn fails when Claude reports it would bill to Extra Usage. Claude Code reports this after it sends the request, so that request can already be billed. The guard stops only later requests. Your organisation's Extra Usage setting still decides whether Claude bills or rejects a request.
-
 ## Behaviour
 
-- The provider removes API key, Bedrock, Vertex, and Foundry variables from Claude Code, so turns never bill outside the subscription.
+- The provider removes API keys and Bedrock, Vertex, and Foundry switches from Claude Code's environment.
 - Pi owns the conversation, approvals, and tool execution. Claude Code settings, `CLAUDE.md`, hooks, MCP servers, and built-in tools aren't loaded.
-- Pi owns retries. Claude Code retries a request only as often as Pi's `retry.provider.maxRetries` allows, and not at all when it's unset. See [Retry ownership](docs/architecture.md#retry-ownership).
-- Error text never includes raw SDK output. With stderr redirected, each failure writes one `[claude-error]` JSON record. To capture it, run `pi 2>claude-diagnostics.log`.
+- Pi owns retries. Claude Code retries a request only as often as Pi's `retry.provider.maxRetries` allows, and not at all when it's unset.
+- To inspect a failure without raw SDK output, [capture failure records](docs/diagnostics.md#failure-records).
 - On a usage limit with a known reset time, the provider publishes `{ provider: "claude", resetsAt }` on Pi's `usage-limit` event channel; a turn stopped by the Extra Usage guard publishes no reset time, so `pi-retry` doesn't wait for that reset.
-- The extension quarantines binary or long base64 `bash` output across all providers while leaving ANSI-formatted text alone and keeping the exit status and structured result intact. This is a best-effort guard, not a sandbox. The prohibition on dumping executables or raw binary/base64 stays in place even without a shell; safer shell utilities are suggested only if the current Pi tools provide shell access, including through codemode.
+- The extension replaces suspected binary or long base64 `bash` output across all providers, including the structured `output` field. It preserves the exit status. It's a best-effort guard, not a sandbox. Pi tells the model not to dump executables or raw binary or base64 even without a shell. It suggests alternatives only if the current Pi tools provide shell access, including through codemode.
 
 ## Limitations
 
@@ -58,8 +58,8 @@ Set these environment variables before you start Pi. Each one also reads its old
 - **`ENOENT` or "session working directory is unavailable"**: the start worktree is gone. From an existing worktree, run `pi --session <path>.jsonl`, or `pi --fork` to keep the original.
 - **"Claude Code is too old"**: run `claude update`, then `/claude status`.
 - **Usage limit**: run `/claude usage` to see when the window reopens.
-- **Response stream was interrupted**: no action needed. Pi retries the turn.
-- **Claude continued inside the SDK**: review completed tools and file changes, then send `continue`. Don't repeat commands with side effects. See [the safety boundary](docs/architecture.md#internal-continuation-safety-boundary).
+- **“The response stream was interrupted”**: let Pi retry if automatic retries are enabled.
+- **“Claude kept going without Pi”** (`internal-continuation`): Pi stops without retrying. First review completed tools and file changes, then send `continue`. Don't repeat commands with side effects.
 - **`Tool pi_claude_sdk_validation_error not found` in a child**: the rejected call didn't run, and replay supplies the correction.
 - **Fable missing from the picker**: settings can still name the removed Fable 5.1. Change them to `claude/claude-5.2-fable`, then reload.
 - **Unexpected SDK error**: check `/claude status`, then completed work, then send `continue`.
@@ -72,7 +72,5 @@ Set these environment variables before you start Pi. Each one also reads its old
 
 ## Further reading
 
-- [Architecture](docs/architecture.md)
 - [Cache and error diagnostics](docs/diagnostics.md)
-- [Runner API for extension authors](docs/runner-api.md)
 - [SDK upgrade steps for maintainers](docs/sdk-upgrade.md)

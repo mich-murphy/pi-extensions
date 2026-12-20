@@ -1,27 +1,17 @@
 # `pi-scrollback`
 
-When you scroll back through a Pi session, shows the prompt you're reading under in a muted row at the top of the screen.
-
 ## Requirements
 
-Pi must run in fullscreen mode, the default. If you changed it, set `tuiMode` to `fullscreen` in `/settings` or start Pi with `--tui-mode fullscreen`. Other modes show no row.
+Run `pi --tui-mode fullscreen`, or set `tuiMode` to `fullscreen` in `/settings`.
 
 ## Usage
 
-The row appears when the prompt that owns the visible content scrolls off screen. It hides when you return to the live end.
-
-| Command | Effect |
-| --- | --- |
-| `/scrollback` | Toggles the row for this session. |
-| `/scrollback on` | Shows the row. This is the default. |
-| `/scrollback off` | Removes the row. |
-
-The setting isn't saved.
+While you scroll back, the row shows the prompt that owns the visible output, once that prompt has scrolled off screen. It hides at the live end. `/scrollback` toggles the row; `/scrollback on` (default) and `/scrollback off` set it for the session only.
 
 ## Limitations
 
-The extension relies on undocumented parts of Pi's screen layout, so a Pi upgrade can break it. If it doesn't recognise the layout, it leaves Pi unchanged and shows no row.
+If a Pi upgrade changes the screen layout and the extension no longer recognises it, no row appears.
 
 ## Credit
 
-[BlockLune/pi-sticky-header](https://github.com/BlockLune/pi-sticky-header) informed the research into Pi's layout.
+Layout research: [BlockLune/pi-sticky-header](https://github.com/BlockLune/pi-sticky-header).
