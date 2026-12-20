@@ -464,21 +464,11 @@ class PiSkills {
 
     let policy = new ResourcePolicy(loaded);
 
-    const resourcesById = new Map<string, ToggleResource>(
-      resources.map((resource) => [resource.id, resource]),
-    );
-
     await ctx.ui.custom((tui, theme, keybindings, done) =>
       createContextMenu({
         resources,
         policy: () => policy,
-        save: (id, value) => {
-          const resource = resourcesById.get(id);
-
-          if (resource === undefined) {
-            return;
-          }
-
+        save: (resource, value) => {
           const stored = value === defaultToggleValue(resource) ? "default" : value;
 
           const saved = this.overridesFrom(
