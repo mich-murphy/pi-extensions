@@ -53,7 +53,8 @@
   "boundaries": {
     "zones": [
       { "name": "tests", "patterns": ["packages/*/test/**", "test-support/**"] },
-      { "name": "packages", "autoDiscover": ["packages"] }
+      { "name": "packages", "autoDiscover": ["packages"] },
+      { "name": "tooling", "patterns": ["**"] }
     ],
     "rules": [{ "from": "packages", "allow": ["packages/shared"] }]
   },
