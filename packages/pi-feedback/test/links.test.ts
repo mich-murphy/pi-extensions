@@ -99,6 +99,17 @@ describe("linked reports and call counts", () => {
     });
   });
 
+  test("links a queued model report to the run that accepted it", async () => {
+    pi.runStart();
+    await pi.end("read", true, MISSING, "read-old");
+    const reported = pi.call(params("pi", "read", "blocked"));
+    pi.runStart();
+
+    await expect(reported).resolves.toMatchObject({ structuredContent: { status: "recorded" } });
+    const saved = await nth(1);
+    expect(saved).toMatchObject({ type: "report", toolCallIds: ["read-old"] });
+  });
+
   test("does not link a report about AGENTS.md to an unrelated bash failure", async () => {
     pi.runStart();
     await pi.end("bash", true, "Command timed out after 10 seconds", "bash-1");

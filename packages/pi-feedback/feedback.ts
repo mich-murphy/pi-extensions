@@ -688,6 +688,7 @@ export function registerFeedback(
     ctx: FeedbackContext,
     params: FeedbackParams,
     facts: SessionFacts,
+    failures: ReadonlyArray<RunFailure>,
   ): Promise<FeedbackResult> => {
     const fingerprint = reportFingerprint(params.area, params.component, params.kind);
     const key = reportKey(cleanLedgerText(fingerprint), cleanLedgerText(params.summary));
@@ -702,7 +703,7 @@ export function registerFeedback(
 
       const named = owners.forReport(params.area, params.actual, params.area === PI_AREA);
       const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
-      const toolCallIds = linkedCalls(thisRun.current(), {
+      const toolCallIds = linkedCalls(failures, {
         session: facts.session,
         area: params.area,
         component: params.component,
@@ -725,7 +726,7 @@ export function registerFeedback(
 
       const group = groupId(event.owner, event.fingerprint);
       refreshFooter();
-      pi.appendEntry(FEEDBACK_NOTE_TYPE, { group, owner: event.owner, summary: event.summary });
+      notePersisted({ group, owner: event.owner, summary: event.summary });
 
       return result(`Recorded in group ${group} (owner ${event.owner}). Carry on with the task.`, {
         status: "recorded",
@@ -742,7 +743,8 @@ export function registerFeedback(
     params: FeedbackParams,
   ): Promise<FeedbackResult> => {
     const facts = sessionFacts(ctx.sessionManager);
-    const next = reportQueue.then(async () => record(ctx, params, facts));
+    const runFailures = thisRun.current();
+    const next = reportQueue.then(async () => record(ctx, params, facts, runFailures));
     reportQueue = next.then(
       () => undefined,
       () => undefined,

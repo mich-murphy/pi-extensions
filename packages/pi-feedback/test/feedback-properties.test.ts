@@ -649,12 +649,21 @@ describe("feedback properties", () => {
   test("does not write a second copy when the session note fails after a saved report", async () => {
     await withFeedback(async ({ pi, ledger }) => {
       pi.failAppends(new Error("synthetic note fault"));
-      await pi.call(reportParams);
+      await expect(pi.call(reportParams)).resolves.toMatchObject({
+        structuredContent: { status: "recorded" },
+      });
       await expect(readLedger(ledger)).resolves.toMatchObject({
         events: [expect.objectContaining({ type: "report" })],
       });
       pi.failAppends(undefined);
-      await pi.call(reportParams);
+      await expect(pi.call(reportParams)).resolves.toMatchObject({
+        structuredContent: { status: "duplicate" },
+      });
+      expect(pi.notes).toHaveLength(0);
+      await pi.command("off");
+      expect(pi.notifications.at(-1)?.message).toContain(
+        "1 feedback notes could not be added to the session.",
+      );
       await expect(readLedger(ledger)).resolves.toMatchObject({
         events: [expect.objectContaining({ type: "report" })],
       });

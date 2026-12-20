@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import type { RpcClient } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { readLedger } from "../ledger.ts";
 import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./names.ts";
 import { reportParams } from "./property-fixture.ts";
@@ -74,7 +74,9 @@ async function reportJourney() {
       await expect(identity(client)).resolves.toStrictEqual(original);
       const repeat = await runPrompt(client, "Try a normalized duplicate");
       expect(repeat.map(({ structured }) => structured)).toStrictEqual([{ status: "duplicate" }]);
-      expect(persisted(rpc.ledger)).toBe(before);
+      await vi.waitFor(() => {
+        expect(persisted(rpc.ledger)).toBe(before);
+      });
       expect(countNotes(original.sessionFile)).toBe(first.length);
 
       const sixth = await runPrompt(client, "File a sixth distinct report");
