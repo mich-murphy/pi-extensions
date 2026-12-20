@@ -370,24 +370,20 @@ function cachedIndex(branch: ReadonlyArray<SessionEntry>): HistoryIndex {
 }
 
 export function warmIndex(branch: ReadonlyArray<SessionEntry>, keepGoing: () => boolean): boolean {
-  const index = cachedIndex(branch);
+  return indexFor(branch, keepGoing).entries.length === branch.length;
+}
 
-  for (const entry of branch.slice(index.entries.length)) {
-    if (!keepGoing()) {
+function indexFor(branch: ReadonlyArray<SessionEntry>, keepGoing?: () => boolean): HistoryIndex {
+  const index = cachedIndex(branch);
+  let entry = branch[index.entries.length];
+
+  while (entry !== undefined) {
+    if (keepGoing !== undefined && !keepGoing()) {
       break;
     }
 
     appendEntry(index, entry);
-  }
-
-  return index.entries.length === branch.length;
-}
-
-function indexFor(branch: ReadonlyArray<SessionEntry>): HistoryIndex {
-  const index = cachedIndex(branch);
-
-  for (const entry of branch.slice(index.entries.length)) {
-    appendEntry(index, entry);
+    entry = branch[index.entries.length];
   }
 
   return index;

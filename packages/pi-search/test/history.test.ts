@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { readHistoryOutput, searchHistoryOutput } from "../history.ts";
+import { readHistoryOutput, searchHistoryOutput, warmIndex } from "../history.ts";
 import { assistant, idAt, newSession, toolResult, user } from "./session.ts";
 
 function nestedSearch(earlier: boolean) {
@@ -32,6 +32,25 @@ function compactedSession() {
 }
 
 describe("searchHistory", () => {
+  test("a warm-up with no budget leaves the rest of the branch unread", () => {
+    const branch = compactedSession().getBranch();
+    const last = branch.at(-1);
+    let reachedLast = false;
+    Object.defineProperty(branch, branch.length - 1, {
+      get() {
+        reachedLast = true;
+        return last;
+      },
+    });
+
+    expect(warmIndex(branch, () => false)).toBe(false);
+    expect(reachedLast).toBe(false);
+    let remaining = branch.length - 1;
+    expect(warmIndex(branch, () => remaining-- > 0)).toBe(false);
+    expect(warmIndex(branch, () => true)).toBe(true);
+    expect(reachedLast).toBe(true);
+  });
+
   test.each([false, true])(
     "a nested search skips the executing script (earlier ID reused: %s)",
     (earlier) => {
