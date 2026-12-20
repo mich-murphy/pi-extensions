@@ -9,6 +9,7 @@ import { syncTriage } from "./triage-sync.ts";
 export const TRIAGE_USAGE = `  pi-feedback triage [--group <group>] [--dry-run] [--model <provider/id>]
   pi-feedback triage sync
   pi-feedback triage log [--json]
+  pi-feedback triage --help
 `;
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
@@ -140,6 +141,15 @@ async function runCommand(flags: RunFlags, io: TriageIo): Promise<number> {
 
 export async function triageCommand(args: ReadonlyArray<string>, io: TriageIo): Promise<number> {
   const [first, ...rest] = args;
+
+  if (first === "--help" && rest.length === 0) {
+    io.out(`${TRIAGE_USAGE}
+Triage can send redacted session excerpts to your model provider. It saves local traces that can contain sensitive data.
+Even --dry-run can fetch the repository, run installation scripts, and call the provider. It does not push a fix or open a pull request.
+`);
+
+    return 0;
+  }
 
   if (first === "log") {
     return log(rest, io);

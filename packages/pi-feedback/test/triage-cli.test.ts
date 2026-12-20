@@ -90,6 +90,20 @@ describe("pi-feedback triage commands", () => {
     expect(JSON.parse(stdout)).toHaveLength(6);
   });
 
+  test("triage help discloses provider and dry-run effects without touching the ledger", async () => {
+    const before = `${JSON.stringify(signal({ n: 1, session: "a" }))}\n`;
+    await writeFile(ledger, before);
+
+    await expect(run("--help")).resolves.toBe(0);
+    expect(stdout).toContain("pi-feedback triage [--group <group>]");
+    expect(stdout).toContain("send redacted session excerpts to your model provider");
+    expect(stdout).toContain("Even --dry-run can fetch the repository");
+    expect(stdout).toContain("It does not push a fix or open a pull request");
+    expect(stderr).toBe("");
+    await expect(readFile(ledger, "utf8")).resolves.toBe(before);
+    await expect(run("--help", "--dry-run")).resolves.toBe(2);
+  });
+
   test("rejects unknown options and arguments with the usage", async () => {
     for (const args of [
       ["--bogus"],

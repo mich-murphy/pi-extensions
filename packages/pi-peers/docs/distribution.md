@@ -4,10 +4,7 @@ Setup builds the pinned Nix package when Nix works. On a supported target withou
 
 ## Pins
 
-`onboarding/catalog.ts` pins both routes to source revision `e00ca94a86ea91a8384976a9def5f27c78adb6f1` and version `0.4.8`:
-
-- Nix: `narHash` `sha256-RWz+fi7TcA7y0vH789N8yBa70UMcIxR00dn5X7jYw8A=`.
-- Native: [`pi-gateway-v0.4.8`](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.8), manifest SHA-256 `281a36bc9e3ecaf8e18b1fcefec1c45e5c33cfd800a3ee8841bcb0982336eaf1`.
+Read the [gateway catalog](../onboarding/catalog.ts) for the current Nix and native pins.
 
 Follow these rules when you change a pin:
 

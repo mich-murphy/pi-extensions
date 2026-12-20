@@ -158,5 +158,4 @@ If Apply reports `Blocked`, do the following:
 
 ## More
 
-- [Connect two machines](docs/remote-setup.md)
 - [Gateway reference](gateway/README.md)
