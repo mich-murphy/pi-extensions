@@ -105,15 +105,9 @@ describe("renamed names", () => {
         name: "a",
         body: "",
       };
-      expect(
-        toggleNote({
-          resources: [resource],
-          view: new Set([resource.id]),
-          desired: new Set(),
-          changes: { enabled: [], disabled: [resource] },
-          reader: "read",
-        })?.customType,
-      ).toBe("skills");
+      expect(toggleNote({ enabled: [], disabled: [resource] }, new Set(), "read").customType).toBe(
+        "skills",
+      );
       expect(noteView(noteMessage("skills"))).toStrictEqual(new Set(["/a"]));
       expect(noteView(noteMessage("pi-skill-toggle"))).toStrictEqual(new Set(["/a"]));
       expect(noteView(noteMessage("pi-skills"))).toBeUndefined();

@@ -20,8 +20,8 @@ The session file stores the setting, so it survives reopening, `/reload`, compac
 
 | Tool | Effect |
 | --- | --- |
-| `search_history` | Ranks the parts of the active branch by relevance to a query and shows the top hit at length. Accepts keywords, `"exact strings"`, or `/regex/flags`. |
-| `read_history` | Reads whole entries around an entry ID that `search_history` returned. |
+| `search_history` | Ranks the parts of the active branch by relevance to a query and shows the top hit at length. Use keywords. Quote part of a query to boost a phrase. Use `/regex/flags` to require a match. Scans are global, not sticky. |
+| `read_history` | Reads text around an entry ID from `search_history`. |
 
 Both tools are read-only, belong to the `history` namespace, and return structured output for `codemode` scripts alongside their text output. They search only the active branch of the current session, including entries summarised away by compaction. They don't read other sessions, subagent sessions, or files.
 

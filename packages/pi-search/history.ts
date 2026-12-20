@@ -878,7 +878,7 @@ export function searchHistoryOutput(
     return {
       text: priorUserOnly
         ? "No matching user messages before compaction. Omit priorUserOnly to search the whole branch."
-        : `No matches for ${JSON.stringify(params.query)}. Try other keywords or an exact string.`,
+        : `No matches for ${JSON.stringify(params.query)}. Try other keywords.`,
       data: { total: 0, hits: [] },
     };
   }

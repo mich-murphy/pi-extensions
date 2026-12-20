@@ -10,6 +10,7 @@ const LEGACY_TOGGLE_NOTE_TYPE = "pi-skill-toggle";
 
 export type ToggleNoteDetails = {
   readonly version: 1;
+  readonly previewIds?: Partial<Record<PromptResource["kind"], string>>;
   readonly visible: ReadonlyArray<ResourcePath>;
 };
 
@@ -25,16 +26,7 @@ export type ToggleChanges = {
   readonly disabled: ReadonlyArray<PromptResource>;
 };
 
-export type ToggleNoteInput = {
-  readonly resources: ReadonlyArray<PromptResource>;
-  readonly view: ReadonlySet<ResourcePath>;
-  readonly resetSkillOverride?: boolean;
-  readonly desired: ReadonlySet<ResourcePath>;
-  readonly changes: ToggleChanges;
-  readonly reader: SkillReader;
-};
-
-const SUPERSEDES = "The user changed /skills. This note supersedes earlier /skills notes";
+const SUPERSEDES = "This note supersedes earlier /skills notes";
 const HEADER = `${SUPERSEDES} and overrides the skills and project instructions listed in the system prompt.`;
 
 const REVERT = [
@@ -46,6 +38,13 @@ const DISABLED_SKILLS = "Disabled skills (do not load unless the user invokes /s
 const DISABLED_INSTRUCTIONS = "Disabled instructions (disregard): ";
 
 const isVisibleDetails = Schema.is(Schema.Struct({ visible: Schema.Array(Schema.String) }));
+
+export function currentNoteText(text: string): string {
+  return text.replace(
+    /^The user changed \/(?<command>skills|skill-toggle)\. This note supersedes earlier \/\k<command> notes/u,
+    SUPERSEDES,
+  );
+}
 
 export function noteView(message: { readonly role: string }): ReadonlySet<string> | undefined {
   if (
@@ -71,27 +70,16 @@ export function toggleChanges(
   };
 }
 
-export function toggleNote(input: ToggleNoteInput): ToggleNote | undefined {
-  const { resources, view, desired } = input;
-
-  if (
-    input.resetSkillOverride !== true &&
-    resources.every(({ id }) => view.has(id) === desired.has(id))
-  ) {
-    return undefined;
-  }
-
+export function toggleNote(
+  changes: ToggleChanges,
+  desired: ReadonlySet<ResourcePath>,
+  reader: SkillReader,
+): ToggleNote {
   return {
     customType: TOGGLE_NOTE_TYPE,
-    content: renderToggleNote(input.changes, input.reader),
+    content: renderToggleNote(changes, reader),
     display: false,
-    details: {
-      version: 1,
-      visible: resources
-        .filter(({ id }) => desired.has(id))
-        .map(({ id }) => id)
-        .toSorted(compareText),
-    },
+    details: { version: 1, visible: [...desired].toSorted(compareText) },
   };
 }
 

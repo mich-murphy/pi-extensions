@@ -208,8 +208,9 @@ export class ToggleStateFile implements ToggleStateStore {
     try {
       writeFileSync(temporaryPath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
       renameSync(temporaryPath, this.path);
-    } finally {
+    } catch (error) {
       rmSync(temporaryPath, { force: true });
+      throw error;
     }
   }
 }

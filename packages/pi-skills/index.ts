@@ -22,7 +22,7 @@ import { planPrompt, promptSnapshot } from "./prompt-epoch";
 import type { ModelRef, SessionProjection, TranscriptMessage } from "./prompt-epoch";
 import { hideResources } from "./prompt-filter";
 import type { PromptFilterEvent } from "./prompt-filter";
-import { canRefreshSkills, promptResources, skillReader } from "./prompt-view";
+import { canRefreshSkills, promptResources } from "./prompt-view";
 import { RepositoryLocator } from "./repository";
 import { resourcePathId } from "./resource-path";
 import type { ResourcePath } from "./resource-path";
@@ -321,7 +321,7 @@ class PiSkills {
       refreshSkills: canRefreshSkills(ctx.model, options),
       resources,
       desiredHidden: run.hidden,
-      reader: skillReader(options),
+      options,
     });
 
     if (plan.hidden.size > 0) {

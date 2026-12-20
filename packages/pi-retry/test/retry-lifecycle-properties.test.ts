@@ -443,7 +443,7 @@ describe("retry lifecycle properties", () => {
       assert.ok(fail(pi, "usage", due));
       assert.deepEqual(pi.notifications[0], {
         level: "warning",
-        message: `Usage limit reached. Pi will continue at ${pi.deps.formatTime(due)}; \`/retry off\` cancels.`,
+        message: `Usage limit reached. Retry planned for ${pi.deps.formatTime(due)}; \`/retry off\` cancels.`,
       });
       pi.advanceTo(correctAt, "scheduled");
       pi.jumpWallBy(-rollback);
@@ -526,9 +526,9 @@ describe("retry lifecycle properties", () => {
         const time = pi.deps.formatTime(announcedAt);
         assert.deepEqual(pi.notifications.at(-1), {
           level: "warning",
-          message: `Provider error. Pi will retry at ${time} (attempt 2); \`/retry off\` cancels.`,
+          message: `Provider error. Retry planned for ${time} (attempt 2); \`/retry off\` cancels.`,
         });
-        assert.equal(pi.widgetText(RETRY_TYPE)?.includes(`retry at ${time} ·`), true);
+        assert.equal(pi.widgetText(RETRY_TYPE)?.includes(`target ${time} ·`), true);
         pi.advanceTo(2 * due, "scheduled");
         assert.deepEqual(pi.sentTimes, [due, announcedAt]);
       }
@@ -597,6 +597,36 @@ describe("retry lifecycle properties", () => {
   });
 
   test("RT09 targets only the terminal assistant failure and filters only retry markers in order", async () => {
+    for (const mode of ["tui", "rpc"] as const) {
+      const empty = host(mode);
+      empty.startRun();
+      assert.equal(empty.settle("error", [metadata("state")]), undefined);
+      checkWait(empty, false, []);
+
+      const pi = host(mode);
+      const text = "newer extension message";
+      const extension = customMessage("other", text);
+      pi.startRun();
+      assert.equal(
+        pi.settle("error", [
+          assistantEntry("old", "error", CONNECTION_ERROR),
+          {
+            sourceEntry: {
+              type: "custom_message",
+              id: "extension",
+              parentId: "old",
+              timestamp: "",
+              customType: "other",
+              content: text,
+              display: true,
+            },
+            messages: [extension],
+          },
+        ]),
+        undefined,
+      );
+      checkWait(pi, false, []);
+    }
     await assertContext();
   });
 });

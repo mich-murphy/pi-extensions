@@ -105,7 +105,7 @@ describe("waiting for a usage limit to reset", () => {
     expect(pi.timerCount()).toBe(0);
   });
 
-  test("omits the failed attempt and shows when Pi will continue", () => {
+  test("omits the failed attempt and shows the retry target", () => {
     const pi = harness();
 
     const result = failOnUsageLimit(pi);
@@ -115,12 +115,12 @@ describe("waiting for a usage limit to reset", () => {
     });
     expect(pi.notifications).toStrictEqual([
       {
-        message: "Usage limit reached. Pi will continue at t+90m; `/retry off` cancels.",
+        message: "Usage limit reached. Retry planned for t+90m; `/retry off` cancels.",
         level: "warning",
       },
     ]);
     expect(pi.widgetText(RETRY_TYPE)).toBe(
-      "⏸ Usage limit reached · retry at t+90m · /retry off to cancel",
+      "⏸ Usage limit reached · target t+90m · /retry off to cancel",
     );
     expect(pi.timerCount()).toBe(1);
   });

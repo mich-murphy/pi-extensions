@@ -215,7 +215,7 @@ function assertScheduleNotice(message: string, want: Due): void {
     message,
     gaveUp
       ? `Provider error persists after ${attempt - 1} automatic retries. Send a message to continue.`
-      : `Provider error. Pi will retry at t+${resetsAt / MINUTE}m (attempt ${attempt}); \`/retry off\` cancels.`,
+      : `Provider error. Retry planned for t+${resetsAt / MINUTE}m (attempt ${attempt}); \`/retry off\` cancels.`,
   );
 }
 
@@ -817,8 +817,8 @@ function checkAcceptedSettingsFormat(tc: TestCase, hit: Hit<(typeof formatLabels
     assert.equal(pi.timerCount(), 0);
   }
   if (result !== undefined) {
-    assert.match(pi.notifications.at(-1)?.message ?? "", /Pi will retry at .+/u);
-    assert.match(pi.widgetText(RETRY_TYPE) ?? "", /retry at .+/u);
+    assert.match(pi.notifications.at(-1)?.message ?? "", /Retry planned for .+/u);
+    assert.match(pi.widgetText(RETRY_TYPE) ?? "", /target .+/u);
     hit("notice-formatted");
   }
   const resetsAt = now + delay * MINUTE;

@@ -1,5 +1,10 @@
+import { hash } from "node:crypto";
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { BuildSystemPromptOptions, Skill, SourceInfo } from "@earendil-works/pi-coding-agent";
+import { RESOURCE_SECTIONS, selectedReaders } from "./prompt-view";
+import type { PromptResource, SkillReader } from "./prompt-view";
+import { resourcePathId } from "./resource-path";
+import type { ResourcePath } from "./resource-path";
 
 export type PromptSection = "instructions" | "skills";
 
@@ -72,20 +77,69 @@ function renderContext(contextFiles: ReadonlyArray<ContextFile>): string {
     return "";
   }
 
-  const blocks = contextFiles.map(
-    ({ path, content }) =>
-      `<project_instructions path="${path}">\n${content}\n</project_instructions>\n\n`,
-  );
+  return `\n\n<project_context>\n\n${projectContext(contextFiles)}\n\n</project_context>\n`;
+}
 
-  return `\n\n<project_context>\n\nProject-specific instructions and guidelines:\n\n${blocks.join("")}</project_context>\n`;
+function projectContext(files: ReadonlyArray<ContextFile>): string {
+  return files.length === 0
+    ? ""
+    : [
+        "Project-specific instructions and guidelines:",
+        ...files.map(
+          ({ path, content }) =>
+            `<project_instructions path="${path}">\n${content}\n</project_instructions>`,
+        ),
+      ].join("\n\n");
 }
 
 function renderSkills(skills: ReadonlyArray<PromptSkill>, tools: ReadonlyArray<string>): string {
-  const reader = (["read", "bash"] as const).find((tool) => tools.includes(tool));
+  const [reader] = selectedReaders(tools);
 
   if (!reader) {
     return "";
   }
 
   return formatSkillsForPrompt([...skills], reader);
+}
+
+export function sectionPreview(
+  options: BuildSystemPromptOptions,
+  hidden: ReadonlySet<ResourcePath>,
+  kind: PromptResource["kind"],
+  previous: string | null,
+  previousId: string | undefined,
+) {
+  const key = RESOURCE_SECTIONS[kind];
+  const wrap = (body: string) => (body === "" ? null : `<${key}>\n${body}\n</${key}>`);
+  const check = (body: string, readers: ReadonlyArray<string> = []) => {
+    const id = hash("sha256", JSON.stringify([readers, body]));
+    return { kind, id, changed: previousId !== id && previous !== wrap(body) };
+  };
+  const authored = options.sections?.[key];
+  if (authored !== undefined && authored !== "") {
+    return check(authored);
+  }
+
+  const shown = (path: string) => !hidden.has(resourcePathId(path, options.cwd));
+  if (kind === "instruction") {
+    return check(projectContext((options.contextFiles ?? []).filter(({ path }) => shown(path))));
+  }
+  const selected = selectedReaders(options.selectedTools);
+  const [first, ...rest] = selected;
+  if (first === undefined) {
+    return check("");
+  }
+
+  const skills = (options.skills ?? []).filter(({ filePath }) => shown(filePath));
+  const render = (reader: SkillReader) => formatSkillsForPrompt(skills, reader).trim();
+  const body = render(first);
+  if (!body) {
+    return check("");
+  }
+  const primary = check(body, selected);
+  const alternates: Array<SkillReader> = [...rest, "indirect"];
+  return {
+    ...primary,
+    changed: primary.changed && !alternates.some((reader) => wrap(render(reader)) === previous),
+  };
 }

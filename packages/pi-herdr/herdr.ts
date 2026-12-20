@@ -8,8 +8,21 @@ import type { ToolAnnotations, ToolExposure, ToolNamespace } from "@earendil-wor
 import { Cause, Effect, Predicate } from "effect";
 import type { Static, TSchema } from "typebox";
 import { createHerdrClient } from "./client.ts";
-import type { CallerContext, HerdrClient, HerdrEnvironment, HerdrTransport } from "./client.ts";
-import type { AgentStatus, HerdrError, PaneReadResult, SessionSnapshot } from "./protocol.ts";
+import type {
+  CallerContext,
+  HerdrClient,
+  HerdrEnvironment,
+  HerdrTransport,
+  RequestOptions,
+} from "./client.ts";
+import type {
+  AgentInfo,
+  AgentStatus,
+  HerdrError,
+  OkResponse,
+  PaneReadResult,
+  SessionSnapshot,
+} from "./protocol.ts";
 import {
   AGENT_FOCUS_OUTPUT,
   AGENT_LIST_OUTPUT,
@@ -166,10 +179,6 @@ function formatTruncatedText(text: string): string {
   return `${truncated.content}\n\n[Output truncated to last ${truncated.outputLines} of ${truncated.totalLines} lines]`;
 }
 
-function formatReadText(read: PaneReadResult): string {
-  return formatTruncatedText(read.text);
-}
-
 function capStructuredRead(read: PaneReadResult): PaneReadResult {
   if (Buffer.byteLength(read.text, "utf8") <= CODEMODE_MAX_READ_BYTES) {
     return read;
@@ -187,6 +196,14 @@ function capStructuredRead(read: PaneReadResult): PaneReadResult {
   };
 }
 
+function readResult(read: PaneReadResult) {
+  return structuredResult(formatTruncatedText(read.text), { read: capStructuredRead(read) });
+}
+
+function agentNameOrPaneId(agent: AgentInfo): string {
+  return agent.name ?? agent.pane_id;
+}
+
 function formatWaitSummary(
   paneId: string,
   matchedLine: string | null | undefined,
@@ -196,7 +213,7 @@ function formatWaitSummary(
     return formatTruncatedText(matchedLine);
   }
 
-  const fallbackText = formatReadText(read);
+  const fallbackText = formatTruncatedText(read.text);
 
   return fallbackText.length > 0 ? fallbackText : `Matched output in ${paneId}`;
 }
@@ -248,6 +265,31 @@ function registerTools(
     });
   };
 
+  const registerAck = <Parameters extends TSchema>(
+    definition: Omit<
+      HerdrToolDefinition<Parameters>,
+      "exposure" | "namespace" | "outputSchema" | "execute"
+    > & {
+      readonly action: (
+        params: Static<Parameters>,
+        options: RequestOptions,
+      ) => Effect.Effect<OkResponse, HerdrError>;
+      readonly summary: (params: Static<Parameters>) => string;
+    },
+  ): void => {
+    const { action, summary, ...metadata } = definition;
+
+    register({
+      ...metadata,
+      outputSchema: OK_OUTPUT,
+      execute: async (_id, params, signal) => {
+        await runEffect(action(params, { signal: signalFor(signal) }));
+
+        return structuredResult(summary(params), { ok: true });
+      },
+    });
+  };
+
   register({
     name: `${TOOL_PREFIX}snapshot`,
     label: "Herdr snapshot",
@@ -295,27 +337,22 @@ function registerTools(
       );
     },
   });
-  register({
+  registerAck({
     name: `${TOOL_PREFIX}workspace_close`,
     label: "Close Herdr workspace",
     description: "Close a workspace and its panes.",
     parameters: WORKSPACE_CLOSE_PARAMS,
-    outputSchema: OK_OUTPUT,
     annotations: DESTRUCTIVE_ANNOTATIONS,
     promptGuidelines: [CLOSE_GUIDELINE],
-    execute: async (_id, params, signal) => {
-      await runEffect(
-        client.workspace.close(
-          {
-            workspace_id: params.workspace_id,
-            close_group: params.close_group ?? false,
-          },
-          { signal: signalFor(signal) },
-        ),
-      );
-
-      return structuredResult(`Closed workspace ${params.workspace_id}`, { ok: true });
-    },
+    action: (params, options) =>
+      client.workspace.close(
+        {
+          workspace_id: params.workspace_id,
+          close_group: params.close_group ?? false,
+        },
+        options,
+      ),
+    summary: (params) => `Closed workspace ${params.workspace_id}`,
   });
   register({
     name: `${TOOL_PREFIX}tab_create`,
@@ -344,19 +381,15 @@ function registerTools(
       );
     },
   });
-  register({
+  registerAck({
     name: `${TOOL_PREFIX}tab_close`,
     label: "Close Herdr tab",
     description: "Close a tab and its panes.",
     parameters: TAB_CLOSE_PARAMS,
-    outputSchema: OK_OUTPUT,
     annotations: DESTRUCTIVE_ANNOTATIONS,
     promptGuidelines: [CLOSE_GUIDELINE],
-    execute: async (_id, params, signal) => {
-      await runEffect(client.tab.close({ tab_id: params.tab_id }, { signal: signalFor(signal) }));
-
-      return structuredResult(`Closed tab ${params.tab_id}`, { ok: true });
-    },
+    action: (params, options) => client.tab.close({ tab_id: params.tab_id }, options),
+    summary: (params) => `Closed tab ${params.tab_id}`,
   });
   register({
     name: `${TOOL_PREFIX}pane_list`,
@@ -427,59 +460,35 @@ function registerTools(
       return structuredResult(`Split pane -> ${pane.pane_id}`, { pane });
     },
   });
-  register({
+  registerAck({
     name: `${TOOL_PREFIX}pane_run`,
     label: "Run command in Herdr pane",
     description: "Send a shell command plus Enter.",
     parameters: PANE_RUN_PARAMS,
-    outputSchema: OK_OUTPUT,
     annotations: EXECUTION_ANNOTATIONS,
-    execute: async (_id, params, signal) => {
-      await runEffect(
-        client.pane.run(
-          { pane_id: params.pane_id, command: params.command },
-          { signal: signalFor(signal) },
-        ),
-      );
-
-      return structuredResult(`Queued command in ${params.pane_id}`, { ok: true });
-    },
+    action: (params, options) =>
+      client.pane.run({ pane_id: params.pane_id, command: params.command }, options),
+    summary: (params) => `Queued command in ${params.pane_id}`,
   });
-  register({
+  registerAck({
     name: `${TOOL_PREFIX}pane_send_text`,
     label: "Send text to Herdr pane",
     description: "Write literal text without Enter.",
     parameters: PANE_SEND_TEXT_PARAMS,
-    outputSchema: OK_OUTPUT,
     annotations: EXECUTION_ANNOTATIONS,
-    execute: async (_id, params, signal) => {
-      await runEffect(
-        client.pane.sendText(
-          { pane_id: params.pane_id, text: params.text },
-          { signal: signalFor(signal) },
-        ),
-      );
-
-      return structuredResult(`Sent text to ${params.pane_id}`, { ok: true });
-    },
+    action: (params, options) =>
+      client.pane.sendText({ pane_id: params.pane_id, text: params.text }, options),
+    summary: (params) => `Sent text to ${params.pane_id}`,
   });
-  register({
+  registerAck({
     name: `${TOOL_PREFIX}pane_send_keys`,
     label: "Send keys to Herdr pane",
     description: "Send logical keys to a pane.",
     parameters: PANE_SEND_KEYS_PARAMS,
-    outputSchema: OK_OUTPUT,
     annotations: EXECUTION_ANNOTATIONS,
-    execute: async (_id, params, signal) => {
-      await runEffect(
-        client.pane.sendKeys(
-          { pane_id: params.pane_id, keys: params.keys },
-          { signal: signalFor(signal) },
-        ),
-      );
-
-      return structuredResult(`Sent keys to ${params.pane_id}`, { ok: true });
-    },
+    action: (params, options) =>
+      client.pane.sendKeys({ pane_id: params.pane_id, keys: params.keys }, options),
+    summary: (params) => `Sent keys to ${params.pane_id}`,
   });
   register({
     name: `${TOOL_PREFIX}pane_read`,
@@ -503,7 +512,7 @@ function registerTools(
         ),
       );
 
-      return structuredResult(formatReadText(read), { read: capStructuredRead(read) });
+      return readResult(read);
     },
   });
   register({
@@ -585,21 +594,15 @@ function registerTools(
       return structuredResult(`Renamed pane ${pane.pane_id}`, { pane });
     },
   });
-  register({
+  registerAck({
     name: `${TOOL_PREFIX}pane_close`,
     label: "Close Herdr pane",
     description: "Close a pane.",
     parameters: PANE_ID_PARAMS,
-    outputSchema: OK_OUTPUT,
     annotations: DESTRUCTIVE_ANNOTATIONS,
     promptGuidelines: [CLOSE_GUIDELINE],
-    execute: async (_id, params, signal) => {
-      await runEffect(
-        client.pane.close({ pane_id: params.pane_id }, { signal: signalFor(signal) }),
-      );
-
-      return structuredResult(`Closed pane ${params.pane_id}`, { ok: true });
-    },
+    action: (params, options) => client.pane.close({ pane_id: params.pane_id }, options),
+    summary: (params) => `Closed pane ${params.pane_id}`,
   });
   register({
     name: `${TOOL_PREFIX}agent_list`,
@@ -627,7 +630,7 @@ function registerTools(
       );
 
       return structuredResult(
-        `${agent.name ?? agent.pane_id} (${agent.agent ?? "unknown"}): ${agent.agent_status}`,
+        `${agentNameOrPaneId(agent)} (${agent.agent ?? "unknown"}): ${agent.agent_status}`,
         { agent },
       );
     },
@@ -690,7 +693,7 @@ function registerTools(
         ),
       );
 
-      return structuredResult(`Prompted ${agent.name ?? agent.pane_id}: ${agent.agent_status}`, {
+      return structuredResult(`Prompted ${agentNameOrPaneId(agent)}: ${agent.agent_status}`, {
         agent,
       });
     },
@@ -713,7 +716,7 @@ function registerTools(
             };
       const agent = await runEffect(client.agent.wait(request, { signal: signalFor(signal) }));
 
-      return structuredResult(`${agent.name ?? agent.pane_id} is ${agent.agent_status}`, { agent });
+      return structuredResult(`${agentNameOrPaneId(agent)} is ${agent.agent_status}`, { agent });
     },
   });
   register({
@@ -738,26 +741,18 @@ function registerTools(
         ),
       );
 
-      return structuredResult(formatReadText(read), { read: capStructuredRead(read) });
+      return readResult(read);
     },
   });
-  register({
+  registerAck({
     name: `${TOOL_PREFIX}agent_send_keys`,
     label: "Send keys to Herdr agent",
     description: "Send logical keys to an agent.",
     parameters: AGENT_SEND_KEYS_PARAMS,
-    outputSchema: OK_OUTPUT,
     annotations: EXECUTION_ANNOTATIONS,
-    execute: async (_id, params, signal) => {
-      await runEffect(
-        client.agent.sendKeys(
-          { target: params.target, keys: params.keys },
-          { signal: signalFor(signal) },
-        ),
-      );
-
-      return structuredResult(`Sent keys to agent ${params.target}`, { ok: true });
-    },
+    action: (params, options) =>
+      client.agent.sendKeys({ target: params.target, keys: params.keys }, options),
+    summary: (params) => `Sent keys to agent ${params.target}`,
   });
   register({
     name: `${TOOL_PREFIX}agent_focus`,
@@ -772,7 +767,7 @@ function registerTools(
       );
 
       if ("pane_id" in focused) {
-        return structuredResult(`Focused agent ${focused.name ?? focused.pane_id}`, {
+        return structuredResult(`Focused agent ${agentNameOrPaneId(focused)}`, {
           ok: true,
           agent: focused,
         });

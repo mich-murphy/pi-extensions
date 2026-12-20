@@ -157,7 +157,8 @@ describe("triage lock", () => {
   });
 
   test("a live holder that keeps refreshing its lock is never taken over", async () => {
-    vi.useFakeTimers({ now: Date.now(), toFake: ["Date", "setInterval", "clearInterval"] });
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    vi.useFakeTimers({ now: start, toFake: ["Date", "setInterval", "clearInterval"] });
     try {
       const held = Promise.withResolvers<undefined>();
       const entered = Promise.withResolvers<undefined>();
@@ -173,11 +174,18 @@ describe("triage lock", () => {
         },
       );
       await entered.promise;
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
-      await vi.waitFor(async () => {
-        const { mtimeMs } = await stat(lock);
-        expect(Date.now() - mtimeMs).toBeLessThan(60_000);
-      });
+      for (let elapsed = 30_000; elapsed <= 10 * 60_000; elapsed += 30_000) {
+        const refreshAt = start + elapsed;
+        await vi.advanceTimersByTimeAsync(refreshAt - Date.now());
+        await vi.waitFor(
+          async () => {
+            const { mtimeMs } = await stat(lock);
+            expect(mtimeMs).toBeGreaterThanOrEqual(refreshAt);
+            expect(Date.now() - mtimeMs).toBeLessThan(60_000);
+          },
+          { interval: 1 },
+        );
+      }
 
       await expect(
         refusal(

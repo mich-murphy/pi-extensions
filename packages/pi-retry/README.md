@@ -16,7 +16,7 @@ If `piRetry` is absent, the extension reads the legacy `autoResume` key. Default
 
 ## Behaviour
 
-Usage-limit waits need a provider reset time within five hours; currently only `pi-claude` publishes one. A usage-limit wait resets the transient retry count and window. Transient retries begin after Pi's own retries; aborts, authentication errors, invalid requests and context overflow aren't retried. During a wait, Pi hides the failed attempt from model context. When the wait ends and Pi is idle, the extension starts a new turn. If a check finds the transient retry window has expired, the extension warns and stops. Cancelling during settlement doesn't unhide it; an already hidden failure isn't retried again.
+Usage-limit waits need a provider reset time within five hours; currently only `pi-claude` publishes one. A usage-limit wait resets the transient retry count and window. Transient retries begin after Pi's own retries; aborts, authentication errors, invalid requests and context overflow aren't retried. During a wait, Pi hides the failed attempt from model context. The displayed time is a target. After settlement, the extension requests a new turn when a timer check finds the wait over and Pi idle. If a check finds the transient retry window has expired, the extension warns and stops. Cancelling during settlement doesn't unhide it; an already hidden failure isn't retried again.
 
 Print mode reports `Usage limit resets at <ISO time>` on stderr; JSON records a `retry` entry with `resetsAt`. The extension doesn't wait or start another turn in either mode. A limit during post-turn compaction may be reported without retrying the original request.
 

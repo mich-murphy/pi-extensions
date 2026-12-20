@@ -17,7 +17,7 @@ import type { ListedModel } from "../triage-model.ts";
 import { selectCandidate } from "../triage-select.ts";
 import { EMPTY_STREAM, foldEvent, gaveUp } from "../triage-stream.ts";
 import { decodeVerdict } from "../triage-verdict.ts";
-import { resolveEvent, signal, v7Session } from "./events.ts";
+import { report, resolveEvent, signal, v7Session } from "./events.ts";
 
 const template = fileURLToPath(new URL("../prompts/triage.md", import.meta.url));
 const golden = fileURLToPath(new URL("fixtures/triage-prompt.golden.txt", import.meta.url));
@@ -146,6 +146,30 @@ describe("selectCandidate", () => {
     });
     expect(selectCandidate([other])).toBeUndefined();
     expect(selectCandidate(ready, "000000000000")).toBeUndefined();
+  });
+
+  test("prioritises a blocked link without treating it as another occurrence", () => {
+    const own = [
+      { ...signal({ n: 1, session: "a" }), toolCallId: "read-1" },
+      signal({ n: 2, session: "b" }),
+    ];
+    const fingerprint = "read: EACCES";
+    const rival = [
+      signal({ n: 3, session: "a", fingerprint }),
+      signal({ n: 4, session: "b", fingerprint }),
+    ];
+    const blocked = {
+      ...report({ n: 5, session: "a", impact: "blocked" }),
+      toolCallIds: ["missing", "read-1"],
+    };
+    const absent = { ...blocked, session: "elsewhere" };
+    const rivalGroup = groupId("pi-claude", fingerprint);
+
+    expect(selectCandidate([...own, ...rival, absent])?.group.id).toBe(rivalGroup);
+    expect(selectCandidate([...rival, blocked, ...own])).toMatchObject({
+      group: { id: GROUP, records: 2, sessions: 2, blocked: true, linkedReports: [blocked.id] },
+      why: "ready",
+    });
   });
 
   test("names a reopened group regressed", () => {

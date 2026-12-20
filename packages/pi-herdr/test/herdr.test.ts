@@ -6,7 +6,7 @@ import { createSocketTransport, resolveHerdrEnvironment } from "../client.ts";
 import { registerHerdr } from "../herdr.ts";
 import type { HerdrRegistration } from "../herdr.ts";
 import piHerdr from "../index.ts";
-import { SAMPLE_READ, startFakeHerdrServer } from "./fake-herdr.ts";
+import { SAMPLE_PANE, SAMPLE_READ, startFakeHerdrServer } from "./fake-herdr.ts";
 import type { FakeHerdrServer } from "./fake-herdr.ts";
 import { createFakeHost, requireTool } from "./property-helpers.ts";
 
@@ -20,6 +20,10 @@ const ReadEnvelope = Schema.Struct({
 });
 
 const decodeReadEnvelope = Schema.decodeUnknownSync(ReadEnvelope);
+const ack = (text: string) => ({
+  content: [{ type: "text", text }],
+  structuredContent: { ok: true },
+});
 
 function registerWithSocket(
   host: ReturnType<typeof createFakeHost>,
@@ -145,32 +149,49 @@ describe("pi-herdr", () => {
     registerWithSocket(host, server.socketPath);
     const execCtx = { cwd: "/work/repo" };
 
-    const calls: ReadonlyArray<readonly [string, Readonly<Record<string, Schema.Json>>, string]> = [
-      ["herdr__snapshot", {}, "session.snapshot"],
+    const closeGroup = { workspace_id: "w3", close_group: true };
+    const command = { pane_id: "w1:p2", command: "npm test" };
+    const sendText = { pane_id: "w1:p2", text: "echo hi" };
+    const paneKeys = { pane_id: "w1:p2", keys: ["ctrl+c"] };
+    const agentKeys = { target: "reviewer", keys: ["esc"] };
+
+    const { workspace_id, tab_id, pane_id } = SAMPLE_PANE;
+    const caller = { structuredContent: { caller: { workspace_id, tab_id, pane_id } } };
+    const substring = SAMPLE_READ.text.trimEnd();
+    const regex = "passed$";
+
+    const calls: ReadonlyArray<readonly [string, Schema.JsonObject, string, Schema.JsonObject?]> = [
+      ["herdr__snapshot", {}, "session.snapshot", caller],
       ["herdr__workspace_create", { label: "feature" }, "workspace.create"],
-      ["herdr__workspace_close", { workspace_id: "w2" }, "workspace.close"],
+      [
+        "herdr__workspace_close",
+        { workspace_id: "w2" },
+        "workspace.close",
+        ack("Closed workspace w2"),
+      ],
+      ["herdr__workspace_close", closeGroup, "workspace.close", ack("Closed workspace w3")],
       ["herdr__tab_create", { label: "tests" }, "tab.create"],
-      ["herdr__tab_close", { tab_id: "w1:t2" }, "tab.close"],
+      ["herdr__tab_close", { tab_id: "w1:t2" }, "tab.close", ack("Closed tab w1:t2")],
       ["herdr__pane_list", {}, "pane.list"],
       ["herdr__pane_layout", {}, "pane.layout"],
       ["herdr__pane_split", { direction: "right" }, "pane.split"],
-      ["herdr__pane_run", { pane_id: "w1:p2", command: "npm test" }, "pane.send_input"],
-      ["herdr__pane_send_text", { pane_id: "w1:p2", text: "echo hi" }, "pane.send_text"],
-      ["herdr__pane_send_keys", { pane_id: "w1:p2", keys: ["ctrl+c"] }, "pane.send_keys"],
+      ["herdr__pane_run", command, "pane.send_input", ack("Queued command in w1:p2")],
+      ["herdr__pane_send_text", sendText, "pane.send_text", ack("Sent text to w1:p2")],
+      ["herdr__pane_send_keys", paneKeys, "pane.send_keys", ack("Sent keys to w1:p2")],
       ["herdr__pane_read", { pane_id: "w1:p2", lines: 50 }, "pane.read"],
       [
         "herdr__pane_wait_output",
-        { pane_id: "w1:p2", match: "all tests passed", timeout_ms: 5000 },
+        { pane_id: "w1:p2", match: substring, timeout_ms: 5000 },
         "pane.wait_for_output",
       ],
       [
         "herdr__pane_wait_output",
-        { pane_id: "w1:p2", regex: "passed$", timeout_ms: 5000 },
+        { pane_id: "w1:p2", regex, timeout_ms: 5000 },
         "pane.wait_for_output",
       ],
       ["herdr__pane_focus", { pane_id: "w1:p2" }, "pane.focus"],
       ["herdr__pane_rename", { pane_id: "w1:p2", label: "build" }, "pane.rename"],
-      ["herdr__pane_close", { pane_id: "w1:p2" }, "pane.close"],
+      ["herdr__pane_close", { pane_id: "w1:p2" }, "pane.close", ack("Closed pane w1:p2")],
       ["herdr__agent_list", {}, "agent.list"],
       ["herdr__agent_get", { target: "reviewer" }, "agent.get"],
       [
@@ -192,17 +213,32 @@ describe("pi-herdr", () => {
       ["herdr__agent_wait", { target: "reviewer", timeout_ms: 5000 }, "agent.wait"],
       ["herdr__agent_wait", { target: "reviewer", until: ["blocked"] }, "agent.wait"],
       ["herdr__agent_read", { target: "reviewer", format: "ansi" }, "agent.read"],
-      ["herdr__agent_send_keys", { target: "reviewer", keys: ["esc"] }, "agent.send_keys"],
+      ["herdr__agent_send_keys", agentKeys, "agent.send_keys", ack("Sent keys to agent reviewer")],
       ["herdr__agent_focus", { target: "reviewer" }, "agent.focus"],
     ];
 
-    for (const [toolName, params, expectedMethod] of calls) {
+    for (const [
+      toolName,
+      params,
+      expectedMethod,
+      expected = { content: [{ type: "text" }] },
+    ] of calls) {
       const tool = requireTool(host.tools, toolName);
       const result = await tool.execute("tc", params, undefined, undefined, execCtx);
       expect(result.content[0]?.text.length).toBeGreaterThan(0);
+      expect(result).toMatchObject(expected);
       expect(Value.Check(tool.outputSchema, result.structuredContent)).toBe(true);
       expect(server.requests.at(-1)?.method).toBe(expectedMethod);
     }
+
+    expect(
+      server.requests
+        .filter(({ method }) => method === "workspace.close")
+        .map(({ params }) => params),
+    ).toStrictEqual([
+      { workspace_id: "w2", close_group: false },
+      { workspace_id: "w3", close_group: true },
+    ]);
 
     const splitRequest = server.requests.find((request) => request.method === "pane.split");
     expect(splitRequest?.params).toStrictEqual({
@@ -216,10 +252,22 @@ describe("pi-herdr", () => {
 
     const runRequest = server.requests.find((request) => request.method === "pane.send_input");
     expect(runRequest?.params).toStrictEqual({
-      pane_id: "w1:p2",
-      text: "npm test",
+      pane_id: command.pane_id,
+      text: command.command,
       keys: ["enter"],
     });
+
+    expect(server.requests.find(({ method }) => method === "pane.send_text")?.params).toStrictEqual(
+      sendText,
+    );
+    expect(
+      server.requests
+        .filter(({ method }) => method === "pane.wait_for_output")
+        .map(({ params }) => params.match),
+    ).toStrictEqual([
+      { type: "substring", value: substring },
+      { type: "regex", value: regex },
+    ]);
 
     const ansiReadRequest = server.requests.find((request) => request.method === "agent.read");
     expect(ansiReadRequest?.params).toStrictEqual({
@@ -239,53 +287,35 @@ describe("pi-herdr", () => {
       (_, index) => `line ${index} padding-bytes`,
     ).join("\n");
 
-    server.setHandler(
-      (request) =>
-        `${JSON.stringify({
-          id: request.id,
-          result: { type: "pane_read", read: { ...SAMPLE_READ, text: mediumText } },
-        })}\n`,
-    );
+    const tool = requireTool(host.tools, "herdr__pane_read");
+    const pane = { pane_id: SAMPLE_READ.pane_id };
+    const read = async (text: string) => {
+      server.setHandler(
+        ({ id }) =>
+          `${JSON.stringify({ id, result: { type: "pane_read", read: { ...SAMPLE_READ, text } } })}\n`,
+      );
+      const { content, structuredContent } = await tool.execute("tc", pane, undefined, undefined, {
+        cwd: "/repo",
+      });
+      return { content, ...decodeReadEnvelope(structuredContent).read };
+    };
 
-    const mediumResult = await requireTool(host.tools, "herdr__pane_read").execute(
-      "tc",
-      { pane_id: "w1:p2" },
-      undefined,
-      undefined,
-      { cwd: "/repo" },
-    );
-    const mediumStructured = decodeReadEnvelope(mediumResult.structuredContent);
+    const medium = await read(mediumText);
+    expect(medium.content[0]?.text).toContain("Output truncated to last");
+    expect(medium).toMatchObject({ text: mediumText, truncated: false });
 
-    expect(mediumResult.content[0]?.text).toContain("Output truncated to last");
-    expect(mediumStructured.read.text).toBe(mediumText);
-    expect(mediumStructured.read.truncated).toBe(false);
+    const line = `${"界".repeat(21)}\n`;
+    const boundaryText = `${line.repeat(CODEMODE_MAX_READ_BYTES / Buffer.byteLength(line)).trimEnd()}!`;
+    expect(Buffer.byteLength(boundaryText, "utf8")).toBe(CODEMODE_MAX_READ_BYTES);
+    await expect(read(boundaryText)).resolves.toMatchObject({
+      text: boundaryText,
+      truncated: false,
+    });
 
-    const oversizedText = Array.from(
-      { length: 20_000 },
-      (_, index) => `oversized-line-${String(index).padStart(5, "0")}-payload-text`,
-    ).join("\n");
-
-    server.setHandler(
-      (request) =>
-        `${JSON.stringify({
-          id: request.id,
-          result: { type: "pane_read", read: { ...SAMPLE_READ, text: oversizedText } },
-        })}\n`,
-    );
-
-    const cappedResult = await requireTool(host.tools, "herdr__pane_read").execute(
-      "tc",
-      { pane_id: "w1:p2" },
-      undefined,
-      undefined,
-      { cwd: "/repo" },
-    );
-    const cappedStructured = decodeReadEnvelope(cappedResult.structuredContent);
-
-    expect(Buffer.byteLength(cappedStructured.read.text, "utf8")).toBeLessThanOrEqual(
-      CODEMODE_MAX_READ_BYTES,
-    );
-    expect(cappedStructured.read.truncated).toBe(true);
+    const capped = await read(`${mediumText}\n${boundaryText}`);
+    expect(Buffer.byteLength(capped.text, "utf8")).toBe(CODEMODE_MAX_READ_BYTES);
+    expect(capped.text.endsWith(boundaryText), "newest structured tail").toBe(true);
+    expect(capped.truncated).toBe(true);
   });
 
   test("rejects invalid wait_output arguments and surfaces RPC and protocol errors cleanly", async () => {
@@ -367,6 +397,17 @@ describe("pi-herdr", () => {
         cwd: "/repo",
       }),
     ).rejects.toThrow("was cancelled");
+
+    await expect(
+      requireTool(host.tools, "herdr__workspace_close").execute(
+        "tc",
+        { workspace_id: "w2" },
+        aborted.signal,
+        undefined,
+        { cwd: "/repo" },
+      ),
+    ).rejects.toThrow("was cancelled");
+    expect(server.requests).toStrictEqual([]);
 
     const midFlight = new AbortController();
     server.setHandler(() => {

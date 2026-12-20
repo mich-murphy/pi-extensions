@@ -84,7 +84,7 @@ describe("searchHistory", () => {
 
   test.each([
     { query: "  ", expected: "Empty query." },
-    { query: "zebra", expected: 'No matches for "zebra". Try other keywords or an exact string.' },
+    { query: "zebra", expected: 'No matches for "zebra". Try other keywords.' },
   ])("answers $query plainly", ({ query, expected }) => {
     expect(searchHistoryOutput(compactedSession().getBranch(), { query }).text).toBe(expected);
   });

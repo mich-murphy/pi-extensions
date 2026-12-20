@@ -11,7 +11,7 @@ describe("extension factory", () => {
     vi.restoreAllMocks();
   });
 
-  test("resumes on the real clock once the reset passes", () => {
+  test("requests one retry when the timer reaches the reset", () => {
     vi.useFakeTimers({ now: 0 });
     const pi = fakePi();
     piRetry(pi.pi);
@@ -22,13 +22,26 @@ describe("extension factory", () => {
     vi.advanceTimersByTime(CHECK_INTERVAL_MS);
     expect(pi.sent).toHaveLength(0);
     vi.advanceTimersByTime(CHECK_INTERVAL_MS);
-    expect(pi.sent).toHaveLength(1);
+    const reset = new Date(2 * CHECK_INTERVAL_MS).toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    expect(pi.sent).toStrictEqual([
+      {
+        message: {
+          customType: "retry",
+          content: `Retried after the usage limit reset at ${reset}`,
+          display: true,
+        },
+        options: { triggerTurn: true },
+      },
+    ]);
 
     vi.advanceTimersByTime(CHECK_INTERVAL_MS * 10);
     expect(pi.sent).toHaveLength(1);
   });
 
-  test("tears down real intervals on tree navigation and shutdown", () => {
+  test("clears scheduled retries on tree navigation and shutdown", () => {
     vi.useFakeTimers({ now: 0 });
     const pi = fakePi();
     piRetry(pi.pi);

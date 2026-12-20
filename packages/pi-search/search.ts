@@ -21,12 +21,12 @@ const UNSAVED_NOTE =
 const PENDING_NOTE = " The search tools appear after the first compaction.";
 
 const SEARCH_PARAMETERS = Type.Object({
-  query: Type.String({ description: 'Keywords, "exact strings", or /regex/flags' }),
+  query: Type.String({ description: 'Keywords with optional "phrases", or /regex/flags' }),
   limit: Type.Optional(Type.Number({ description: "Maximum hits (default 6)" })),
   priorUserOnly: Type.Optional(
     Type.Boolean({
       description:
-        "For earlier user decisions, search only user messages summarized away by compaction. Prefer more matching keywords, then newer messages.",
+        "Search only user messages summarized away by compaction. Plain keywords favor more distinct matches, then newer messages.",
     }),
   ),
 });
@@ -228,7 +228,7 @@ function registerTools(pi: SearchRegistration): void {
     name: SEARCH_TOOL,
     label: "Search history",
     description:
-      'Look up details missing after compaction. If the visible conversation or summary already answers the question, including that a decision is still pending, answer directly without searching. Results are ranked and the top hit shows a long excerpt: if they contain what you need, stop; do not search again or call read_history to confirm. Put alternative keywords in one query (ledger appendEvent TypeError), quote exact strings ("pi-retry/index.ts"), or pass /regex/flags.',
+      "Look up details missing after compaction. If the visible conversation or summary already answers the question, including that a decision is still pending, answer directly without searching. Results are ranked and the top hit shows a long excerpt: if they contain what you need, stop; do not search again or call read_history to confirm. Put alternative keywords in one query (ledger appendEvent TypeError). Quote part of a query to boost a phrase. Use /regex/flags to require a match. Scans are global, not sticky.",
     parameters: SEARCH_PARAMETERS,
     outputSchema: SEARCH_OUTPUT,
     namespace: HISTORY_NAMESPACE,
@@ -242,7 +242,7 @@ function registerTools(pi: SearchRegistration): void {
     name: READ_TOOL,
     label: "Read history",
     description:
-      "Read whole entries around an entry id from search_history, only when the search excerpt lacks what you need.",
+      "Read around an entry ID from search_history only if the excerpt is insufficient. Long results can be truncated.",
     parameters: READ_PARAMETERS,
     outputSchema: READ_OUTPUT,
     namespace: HISTORY_NAMESPACE,
