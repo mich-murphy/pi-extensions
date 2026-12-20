@@ -17,6 +17,7 @@
     "test": "npm run test:tooling && vitest run",
     "test:coverage": "npm run test:tooling && vitest run --coverage",
     "test:properties": "vitest run --config vitest.properties.config.ts",
+    "test:mutation:baseline": "vitest run --config vitest.mutation.config.ts",
     "test:properties:rust": "cd packages/pi-peers/gateway && export CARGO_BUILD_JOBS=2 HEGEL_SEED=\"${HEGEL_SEED:-$(od -An -N8 -tu8 /dev/urandom | tr -d ' ')}\" HEGEL_TEST_CASES=\"${HEGEL_TEST_CASES:-2000}\" && echo \"Hegel properties: HEGEL_SEED=$HEGEL_SEED HEGEL_TEST_CASES=$HEGEL_TEST_CASES\" && cargo test --locked --all-features $(grep -l hegel::test tests/*.rs | sed 's|tests/\\(.*\\)\\.rs|--test \\1|') -- --test-threads=2 && cargo test --locked --all-features --lib _properties:: -- --test-threads=2",
     "test:bombadil": "bombadil terminal test --exit-on-violation --specification packages/pi-vim/test/bombadil/vim.bombadil.ts --time-limit \"${BOMBADIL_TIME_LIMIT:-1m}\" --quiescence-timeout-ms 100 -- node --experimental-strip-types scripts/bombadil-pi.ts packages/pi-vim/index.ts packages/pi-vim/test/bombadil/vim.fixture.ts",
     "test:bombadil:feedback": "bombadil terminal test --exit-on-violation --specification packages/pi-feedback/test/bombadil/feedback.bombadil.ts --time-limit \"${BOMBADIL_TIME_LIMIT:-2m}\" --quiescence-timeout-ms 100 -- node --experimental-strip-types scripts/bombadil-pi.ts --fixture packages/pi-feedback/test/bombadil/feedback.fixture.ts packages/pi-feedback/index.ts packages/pi-feedback/test/bombadil/feedback-model.ts packages/pi-feedback/test/bombadil/feedback-probe.ts",
@@ -44,7 +45,7 @@
     "check:rust": "cd packages/pi-peers/gateway && export CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2 && cargo fmt --all -- --check && cargo check --locked --all-targets --all-features && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked --all-features -- --test-threads=2 && RUSTDOCFLAGS='-D warnings' cargo doc --locked --all-features --no-deps && cd ../../.. && node scripts/check-rust-file-lines.ts",
     "check": "npm run check:conventions && npm run format:check && npm run lint && npm run typecheck && npm run check:rust && npm run test:coverage && npm run fallow && npm run markdownlint && npm run check:replies-model",
     "format:check": "oxfmt --check --threads=2",
-    "test:tooling": "node --experimental-strip-types --test test-support/exec-path-rule.test.ts test-support/no-comments.test.ts test-support/no-comments-files.test.ts test-support/notify-length.test.ts test-support/socket-temp-dir.test.ts test-support/socket-temp-dir-rule.test.ts test-support/synchronized-output.test.ts"
+    "test:tooling": "node --experimental-strip-types --test \"test-support/*.test.ts\""
   },
   "dependencies": {
     "effect": "4.2.1"
