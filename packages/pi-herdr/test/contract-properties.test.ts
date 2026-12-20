@@ -16,7 +16,13 @@ import {
 } from "../../../test-support/hegel-settings.ts";
 import { registerHerdr } from "../herdr.ts";
 import { MIN_PROTOCOL_VERSION } from "../protocol.ts";
-import { SAMPLE_PANE, SAMPLE_READ, SAMPLE_TAB, SAMPLE_WORKSPACE } from "./fake-herdr.ts";
+import {
+  SAMPLE_AGENT,
+  SAMPLE_PANE,
+  SAMPLE_READ,
+  SAMPLE_TAB,
+  SAMPLE_WORKSPACE,
+} from "./fake-herdr.ts";
 import {
   activeEnvironment,
   assertHegelAsync,
@@ -420,24 +426,37 @@ describe("pi-herdr contract properties", () => {
     propertyTimeout(10_000),
   );
 
-  test("herdr-schema-parity-and-output-contract: herdr__agent_focus preserves AgentInfo when server returns agent_info", async () => {
-    const host = createFakeHost();
-    registerHerdr(host.pi, {
-      environment: activeEnvironment(),
-      createTransport: () => stubTransport((method) => Effect.succeed(defaultStubResult(method))),
-    });
-    host.emit("session_start");
+  test.each([
+    [
+      "preserves AgentInfo when server returns agent_info",
+      { type: "agent_info", agent: SAMPLE_AGENT },
+      { ok: true, agent: SAMPLE_AGENT },
+      "reviewer",
+    ],
+    ["accepts a bare acknowledgement", { type: "ok" }, { ok: true }, "w1:p2"],
+  ] as const)(
+    "herdr-schema-parity-and-output-contract: herdr__agent_focus %s",
+    async (_case, reply, expected, label) => {
+      const host = createFakeHost();
+      registerHerdr(host.pi, {
+        environment: activeEnvironment(),
+        createTransport: () => stubTransport(() => Effect.succeed(reply)),
+      });
+      host.emit("session_start");
 
-    const result = await requireTool(host.tools, "herdr__agent_focus").execute(
-      "call-1",
-      { target: "w1:p2" },
-      undefined,
-      undefined,
-      { cwd: scratchDir },
-    );
+      const result = await requireTool(host.tools, "herdr__agent_focus").execute(
+        "call-1",
+        { target: "w1:p2" },
+        undefined,
+        undefined,
+        { cwd: scratchDir },
+      );
 
-    expect(result.structuredContent).toHaveProperty("agent");
-  }, 10_000);
+      expect(result.structuredContent).toStrictEqual(expected);
+      expect(result.content[0]?.text).toBe(`Focused agent ${label}`);
+    },
+    10_000,
+  );
 
   test("herdr-structured-output-codemode-budget: herdr__pane_read preserves >50 KiB up to 512 KiB and caps >512 KiB with truncated: true", async () => {
     const mediumText = "line-payload\n".repeat(10_000);

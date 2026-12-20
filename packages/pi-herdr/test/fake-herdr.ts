@@ -72,7 +72,7 @@ const SAMPLE_SPLIT_PANE = {
   label: "worker",
 } as const;
 
-const SAMPLE_AGENT = {
+export const SAMPLE_AGENT = {
   terminal_id: "term-2",
   agent_status: "idle",
   workspace_id: "w1",
