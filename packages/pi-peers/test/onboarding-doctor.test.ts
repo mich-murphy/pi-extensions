@@ -54,6 +54,37 @@ describe("read-only doctor", () => {
     expect(result).not.toContain("private-value");
     await expect(readFile(path, "utf8")).resolves.toBe(content);
   });
+  const validFields = {
+    machineId: "host",
+    socketPath: "/unused.sock",
+    scopeIds: ["local"],
+    label: "Pi",
+    policies: [],
+  };
+
+  test.each([
+    {
+      config: { ...validFields, shareBranch: "yes", maxWaitSeconds: 301, extra: true },
+      fields: "shareBranch, maxWaitSeconds, unknown keys (remove unsupported fields)",
+    },
+    {
+      config: {
+        ...validFields,
+        policies: [{ machineId: "host", scopeId: "local", permissions: [], extra: true }],
+        extra: true,
+      },
+      fields: "policies, unknown keys (remove unsupported fields)",
+    },
+    { config: [], fields: "root (expected an object)" },
+  ])("names $fields in both config diagnostics", async ({ config, fields }) => {
+    const { directory, path } = await fixture(JSON.stringify(config));
+    const report = await doctorReport(directory);
+    const row = report.rows.find((entry) => entry.label === "Config file");
+    expect(row?.level).toBe("error");
+    expect(row?.value).toContain(`${path} has invalid settings: ${fields}.`);
+    expect(report.technical.join("\n")).toContain(`Configuration: invalid fields: ${fields}`);
+    await expect(readFile(path, "utf8")).resolves.toBe(JSON.stringify(config));
+  });
   test("valid/down socket is not misreported as ready or connected", async () => {
     const { directory, path } = await fixture();
     await writeFile(
@@ -68,6 +99,7 @@ describe("read-only doctor", () => {
     );
     const result = await doctor(directory);
     expect(result).toContain("Configuration: valid");
+    expect(result).toContain(`✓ Config file: ${path}`);
     expect(result).toContain("absent or inaccessible");
     expect(result).toContain("/peers reconnect");
     expect(result).toContain("may be intentional");
