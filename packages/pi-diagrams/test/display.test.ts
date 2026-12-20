@@ -159,6 +159,18 @@ describe("diagram display", () => {
     expect(rescue(withoutPiWarning)).toBe(withoutPiWarning);
   });
 
+  test.each(["  and more text\n", "   "])(
+    "preserves a diagnostic with a non-Pi ending: %j",
+    async (ending) => {
+      const rescue = await transform();
+      const warned = mermaid(fenced(HORIZONTAL), DISPLAY);
+      const changed = warned.trimEnd() + ending;
+      expect(changed).toContain(WARNING);
+
+      expect(rescue(changed)).toBe(changed);
+    },
+  );
+
   test("rescues a real warning without consuming a following rule or authored prose", async () => {
     const rescue = await transform(false);
     const plain = createMermaidMarkdownTransformer({ getMode: () => "final" });
