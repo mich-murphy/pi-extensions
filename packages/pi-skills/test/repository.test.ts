@@ -119,22 +119,6 @@ function readOnlySharedRepository(separate = false) {
   return { ...layout, ...scratch() };
 }
 
-function legacyState(version: number, entries: Record<string, string>) {
-  if (version === 6) {
-    return { version, overrides: entries };
-  }
-
-  return {
-    version,
-    resources: Object.fromEntries(
-      Object.entries(entries).map(([path, choice]) => [
-        path,
-        { enabled: choice === "enabled", kind: "instruction", origin: "project" },
-      ]),
-    ),
-  };
-}
-
 describe(
   "repository-wide policy with real Git",
   { timeout: timeoutOverTenfold(90_000, 6400) },
@@ -216,12 +200,17 @@ describe(
       expect(locate).toHaveBeenCalledTimes(2);
     });
 
-    test.each([4])("migrates v%s conflicts read-only, with main checkout winning", (version) => {
+    test("migrates v4 conflicts read-only, with main checkout winning", () => {
       const repo = readOnlySharedRepository(true);
       const mainPath = join(repo.main, "nested/AGENTS.md");
       const childPath = join(repo.child, "nested/AGENTS.md");
-      const entries = { [childPath]: "disabled", [mainPath]: "enabled" } as const;
-      const state = legacyState(version, entries);
+      const state = {
+        version: 4,
+        resources: {
+          [childPath]: { enabled: false, kind: "instruction", origin: "project" },
+          [mainPath]: { enabled: true, kind: "instruction", origin: "project" },
+        },
+      };
       writeFileSync(repo.statePath, JSON.stringify(state));
       const before = readFileSync(repo.statePath, "utf8");
       const loaded = value(repo.store.load());

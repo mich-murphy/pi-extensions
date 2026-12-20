@@ -14,30 +14,6 @@ import { expectResultFailure, failureOf, queryWith, runTurn } from "./runner-fix
 
 const INVALID_CALL = { name: "pi_call", arguments: {} };
 
-type QueryFailure = "start" | "iterate" | "protocol" | "missing-result";
-
-function failingQuery(failure: QueryFailure): RunSdkQuery {
-  return () => {
-    if (failure === "start") {
-      throw new Error("private start error");
-    }
-
-    return (async function* () {
-      if (failure === "iterate") {
-        throw new Error("private iteration error");
-      }
-
-      if (failure === "protocol") {
-        yield streamEvent({ type: "message_delta", usage: { input_tokens: "private usage" } });
-      }
-
-      if (failure === "missing-result") {
-        yield { type: "system", private: "ignored" };
-      }
-    })();
-  };
-}
-
 async function diagnose(...messages: ReadonlyArray<unknown>): Promise<Array<CacheDiagnostic>> {
   return diagnoseQuery(queryWith([], ...messages));
 }
@@ -247,15 +223,14 @@ describe("cache diagnostics", () => {
     expect(JSON.stringify(diagnostics)).not.toContain("private");
   });
 
-  test.each(["missing-result"] as const)(
-    "records safe diagnostics even when failure at %s has no usage",
-    async (failure) => {
-      const diagnostics = await diagnoseQuery(failingQuery(failure));
-      expect(diagnostics).toMatchObject([
-        { type: "request" },
-        { type: "query", query: { outcome: "failed" } },
-      ]);
-      expect(JSON.stringify(diagnostics)).not.toContain("private");
-    },
-  );
+  test("records safe diagnostics when the query ends without a result or usage", async () => {
+    const diagnostics = await diagnoseQuery(async function* () {
+      yield { type: "system", private: "ignored" };
+    });
+    expect(diagnostics).toMatchObject([
+      { type: "request" },
+      { type: "query", query: { outcome: "failed" } },
+    ]);
+    expect(JSON.stringify(diagnostics)).not.toContain("private");
+  });
 });
