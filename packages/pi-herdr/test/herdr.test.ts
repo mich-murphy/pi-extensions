@@ -149,6 +149,7 @@ describe("pi-herdr", () => {
       ["herdr__snapshot", {}, "session.snapshot"],
       ["herdr__workspace_create", { label: "feature" }, "workspace.create"],
       ["herdr__workspace_close", { workspace_id: "w2" }, "workspace.close"],
+      ["herdr__workspace_close", { workspace_id: "w3", close_group: true }, "workspace.close"],
       ["herdr__tab_create", { label: "tests" }, "tab.create"],
       ["herdr__tab_close", { tab_id: "w1:t2" }, "tab.close"],
       ["herdr__pane_list", {}, "pane.list"],
@@ -203,6 +204,15 @@ describe("pi-herdr", () => {
       expect(Value.Check(tool.outputSchema, result.structuredContent)).toBe(true);
       expect(server.requests.at(-1)?.method).toBe(expectedMethod);
     }
+
+    expect(
+      server.requests
+        .filter(({ method }) => method === "workspace.close")
+        .map(({ params }) => params),
+    ).toStrictEqual([
+      { workspace_id: "w2", close_group: false },
+      { workspace_id: "w3", close_group: true },
+    ]);
 
     const splitRequest = server.requests.find((request) => request.method === "pane.split");
     expect(splitRequest?.params).toStrictEqual({
@@ -367,6 +377,17 @@ describe("pi-herdr", () => {
         cwd: "/repo",
       }),
     ).rejects.toThrow("was cancelled");
+
+    await expect(
+      requireTool(host.tools, "herdr__workspace_close").execute(
+        "tc",
+        { workspace_id: "w2" },
+        aborted.signal,
+        undefined,
+        { cwd: "/repo" },
+      ),
+    ).rejects.toThrow("was cancelled");
+    expect(server.requests).toStrictEqual([]);
 
     const midFlight = new AbortController();
     server.setHandler(() => {
