@@ -3,7 +3,7 @@ import process from "node:process";
 import { createSdkMcpServer, query } from "@anthropic-ai/claude-agent-sdk";
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { Data, Effect, Result, Stream } from "effect";
+import { Cause, Data, Effect, Result, Stream } from "effect";
 import type { Scope, Types } from "effect";
 import { absurd } from "effect/Function";
 import type { AgentRequest } from "../agent-request";
@@ -30,6 +30,8 @@ import type { SdkMessage, TurnResult } from "./messages";
 import { buildPromptStream, cacheTtlFor } from "./prompt-stream";
 import type { CacheTtl } from "./prompt-stream";
 import { queryDiagnostics } from "./query-diagnostics";
+import { ownQuery } from "./query-lifetime";
+import type { QueryLifetime } from "./query-lifetime";
 import { effectiveResultCategory } from "./result-failure";
 import { extraUsageAllowed, subscriptionEnvironment } from "./subscription-environment";
 import { compileToolCatalog } from "./tool-catalog";
@@ -549,7 +551,8 @@ function step(
       return [progress, [ended(Result.fail(item.failure), progress)]];
     }
 
-    const tooOld = tooOldClaudeCode(item.success);
+    const cancelled = callerSignal?.aborted === true;
+    const tooOld = cancelled ? undefined : tooOldClaudeCode(item.success);
 
     if (tooOld !== undefined) {
       const failure = new SdkQueryError({
@@ -562,6 +565,15 @@ function step(
     }
 
     const parsed = parseSdkMessage(item.success);
+
+    if (
+      cancelled &&
+      (Result.isFailure(parsed) ||
+        parsed.success.type !== "result" ||
+        parsed.success.result._tag !== "failed")
+    ) {
+      return [progress, [settle(capture, progress, callerSignal)]];
+    }
 
     if (Result.isFailure(parsed)) {
       return [progress, [ended(Result.fail(parsed.failure), progress)]];
@@ -580,58 +592,41 @@ function step(
   };
 }
 
-function abortOnClose(
-  messages: AsyncIterable<unknown>,
-  abortController: AbortController,
-): AsyncIterable<unknown> {
-  return {
-    [Symbol.asyncIterator]: () => {
-      let iterator: AsyncIterator<unknown> | undefined;
-
-      return {
-        next: async () => {
-          iterator ??= messages[Symbol.asyncIterator]();
-
-          return iterator.next();
-        },
-        return: async () => {
-          abortController.abort();
-
-          try {
-            await iterator?.return?.();
-          } catch {
-            return { done: true, value: undefined };
-          }
-
-          return { done: true, value: undefined };
-        },
-      };
-    },
-  };
-}
-
 function querySteps(
-  messages: AsyncIterable<unknown>,
+  owner: QueryLifetime,
   capture: QueryCapture,
-  abortController: AbortController,
   turn: Turn,
   extraUsage: () => boolean,
 ): Stream.Stream<QueryStep> {
-  return Stream.fromAsyncIterable(abortOnClose(messages, abortController), (error) =>
-    iterationFailure(capture, abortController.signal, error),
-  ).pipe(
+  const { signal } = owner.controller;
+  const read = Effect.tryPromise({
+    try: async () => owner.next(),
+    catch: (error) => iterationFailure(capture, signal, error),
+  }).pipe(
+    Effect.flatMap((item) =>
+      item === undefined || Boolean(item.done) ? Cause.done() : Effect.succeed(item.value),
+    ),
+  );
+
+  return Stream.fromEffectRepeat(read).pipe(
     Stream.mapEffect((event) => {
       const onEvent = turn.options?.onProviderStreamEvent;
 
       return (
         onEvent === undefined
           ? Effect.void
-          : instrumentEvent(abortController.signal, async () => onEvent(event, turn.model))
+          : instrumentEvent(signal, async () => onEvent(event, turn.model)).pipe(
+              Effect.catch((error) =>
+                error instanceof SdkQueryError && error.reason._tag === "Cancelled"
+                  ? Effect.void
+                  : Effect.fail(error),
+              ),
+            )
       ).pipe(Effect.as(event));
     }),
     Stream.result,
     Stream.concat(Stream.succeed(HALTED)),
-    Stream.mapAccum(initialProgress, step(capture, turn.options?.signal, extraUsage)),
+    Stream.mapAccum(initialProgress, step(capture, signal, extraUsage)),
     Stream.takeUntil(QueryStep.$is("end")),
   );
 }
@@ -644,29 +639,6 @@ function iterationFailure(capture: QueryCapture, signal: AbortSignal, cause: unk
   return signal.aborted
     ? SdkQueryError.cancelled("iterate", cause)
     : SdkQueryError.fromCause("iterate", cause);
-}
-
-function turnAbortController(
-  signal: AbortSignal | undefined,
-): Effect.Effect<AbortController, never, Scope.Scope> {
-  return Effect.acquireRelease(
-    Effect.sync(() => {
-      const controller = new AbortController();
-
-      const forwardAbort = (): void => {
-        controller.abort(signal?.reason);
-      };
-
-      signal?.addEventListener("abort", forwardAbort, { once: true });
-
-      return { controller, forwardAbort };
-    }),
-    ({ controller, forwardAbort }) =>
-      Effect.sync(() => {
-        signal?.removeEventListener("abort", forwardAbort);
-        controller.abort();
-      }),
-  ).pipe(Effect.map(({ controller }) => controller));
 }
 
 type TurnObservers = {
@@ -819,7 +791,8 @@ const runTurn = Effect.fnUntraced(function* (
     return Stream.succeed(failed(SdkQueryError.cancelled("start", signal.reason)));
   }
 
-  const abortController = yield* turnAbortController(signal);
+  const owner = yield* ownQuery(signal);
+  const abortController = owner.controller;
 
   const applied = yield* Effect.result(
     instrumentRequest(turn.request, model, options, abortController.signal),
@@ -918,7 +891,19 @@ const runTurn = Effect.fnUntraced(function* (
     );
   }
 
-  return querySteps(started.success, capture, abortController, appliedTurn, allowExtraUsage).pipe(
+  const opened = Result.try({
+    try: () => {
+      owner.open(started.success);
+    },
+    catch: (error) => iterationFailure(capture, abortController.signal, error),
+  });
+  if (Result.isFailure(opened)) {
+    return Stream.succeed(
+      conclude(Result.fail(opened.failure), initialProgress(), capture, observers),
+    );
+  }
+
+  return querySteps(owner, capture, appliedTurn, allowExtraUsage).pipe(
     Stream.map(
       QueryStep.$match({
         event: ({ event }) => event,
