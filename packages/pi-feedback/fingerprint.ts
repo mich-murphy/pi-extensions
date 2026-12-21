@@ -23,7 +23,9 @@ export function normalizeErrorText(text: string): string {
 }
 
 export function signalFingerprint(tool: string, error: string): string {
-  const normalized = normalizeErrorText(error);
+  const message =
+    tool === "peers_send" ? error.replace(/\nid m-[0-9a-f]{4,}(?:\/\d+)?$/u, "") : error;
+  const normalized = normalizeErrorText(message);
   const splitsPair = (normalized.codePointAt(SIGNAL_TEXT_LIMIT - 1) ?? 0) > 0xff_ff;
 
   return `${tool}: ${normalized.slice(0, SIGNAL_TEXT_LIMIT - Number(splitsPair)).trimEnd()}`;

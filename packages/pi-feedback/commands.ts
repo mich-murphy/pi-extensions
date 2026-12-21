@@ -2,9 +2,11 @@ import { compactLedger } from "./compact.ts";
 import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
 import { OUTCOMES_USAGE, outcomesCommand } from "./outcomes-command.ts";
-import { deriveGroups, listReports } from "./queue.ts";
-import type { Group } from "./queue.ts";
+import { UNATTRIBUTED } from "./owner.ts";
+import { deriveGroups, groupRecords, listReports } from "./queue.ts";
+import type { Group, GroupRecords } from "./queue.ts";
 import { TRIAGE_USAGE, triageCommand } from "./triage-cli.ts";
+import { suppressionCheck } from "./triage-select.ts";
 
 export type CliIo = {
   readonly out: (text: string) => void;
@@ -33,6 +35,7 @@ const HEADER = [
   "OWNER",
   "FIXED IN",
   "GROUP",
+  "AREA",
   "EXAMPLE",
 ];
 type View = "queue" | "reports";
@@ -60,7 +63,36 @@ function lineageCount(group: Group): string {
   return `${prefix}${group.parentOrSelfSessions}`;
 }
 
-function row(group: Group): Array<string> {
+type QueueRow = Group & { readonly area: string | undefined };
+
+function queueRow({ group, live }: GroupRecords): QueueRow {
+  const report = live.findLast((event) => event.type === "report");
+  const server = /^mcp__(?<server>.+?)__.+$/u.exec(group.tool ?? "")?.groups?.server;
+  const area = report?.area ?? (server === undefined ? undefined : `mcp:${server}`);
+
+  return { ...group, area };
+}
+
+function forReview({ group, live }: GroupRecords): boolean {
+  if (group.status === "resolved") {
+    return false;
+  }
+
+  if (
+    (group.status === "reopened" && group.excluded === 0) ||
+    group.linkedReports.length > 0 ||
+    group.userReports.length > 0
+  ) {
+    return true;
+  }
+
+  return (
+    group.records > 0 &&
+    (group.owner !== UNATTRIBUTED || group.piCore || live.some((event) => event.type === "report"))
+  );
+}
+
+function row(group: QueueRow): Array<string> {
   return [
     group.ready ? "yes" : "no",
     String(group.rank),
@@ -71,6 +103,7 @@ function row(group: Group): Array<string> {
     group.piCore ? "pi-core" : group.owner,
     group.fixedIn ?? "-",
     group.id,
+    group.area?.replaceAll(/[\p{Cc}\s]+/gu, " ") ?? "-",
     group.example,
   ];
 }
@@ -101,7 +134,7 @@ function formatTable(
   return `${lines.join("\n")}\n`;
 }
 
-function formatGroups(groups: ReadonlyArray<Group>): string {
+function formatGroups(groups: ReadonlyArray<QueueRow>): string {
   return groups.length === 0
     ? "No open groups.\n"
     : formatTable(
@@ -157,9 +190,17 @@ async function readView(view: View, args: ReadonlyArray<string>, io: CliIo): Pro
     return 0;
   }
 
-  const groups = deriveGroups(events).filter(
-    (group) => options.has("--all") || group.status !== "resolved",
-  );
+  const isSuppressed = suppressionCheck(events);
+  const groups = groupRecords(events).flatMap((entry) => {
+    const suppressed = isSuppressed(entry);
+    if (!options.has("--all") && (!forReview(entry) || suppressed)) {
+      return [];
+    }
+
+    const item = queueRow(entry);
+
+    return [suppressed ? { ...item, ready: false } : item];
+  });
 
   io.out(options.has("--json") ? json(groups) : formatGroups(groups));
 

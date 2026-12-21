@@ -8,7 +8,7 @@ Even when recording is off, `/feedback triage` uses the current model and can op
 
 ## What it records
 
-Recording saves tool failures and counts, and model or user reports. A report can link to failures in the current run without counting as another occurrence. `/feedback off` doesn't erase the ledger or earlier context.
+Recording saves tool failures and counts, and model or user reports. A model report links to one failure group in the current run when its component names the tool. For this repository’s extensions a single matching group also suffices. Ambiguous reports stand alone. Linked reports don’t count as another occurrence. `/feedback off` doesn't erase the ledger or earlier context.
 
 ## Areas
 
@@ -32,7 +32,9 @@ From this checkout, list reports without calling a model:
 node --experimental-strip-types packages/pi-feedback/cli.ts reports
 ```
 
-Replace `reports` with `--help` for syntax, or `queue --all --json` to inspect open and resolved groups, owner attribution and failure rates. `null` rates mean absent counts, not zero. A ready group needs counted records from at least two sessions; prior verdicts can keep it out of triage until it recurs in a later session.
+Use `queue` for review. It shows owned failures, Pi core candidates, written reports and reopened groups. It skips resolved groups and prior triage verdicts until a later session brings new evidence. A ready group needs counted records from at least two sessions.
+
+Use `queue --all --json` for the full history, including unowned automatic failures and excluded records. An area identifies the reported component or MCP server, not who caused the failure. `null` rates mean absent counts, not zero.
 
 ## Search outcomes
 

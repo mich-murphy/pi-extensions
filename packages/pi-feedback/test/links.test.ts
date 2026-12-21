@@ -99,6 +99,14 @@ describe("linked reports and call counts", () => {
     });
   });
 
+  test("groups peer delivery failures by reason rather than message alias", async () => {
+    pi.runStart();
+    await pi.end("peers_send", true, "Not delivered. Busy.\nid m-54dc", "one");
+    await pi.end("peers_send", true, "Not delivered. Busy.\nid m-abcd", "two");
+    await pi.end("peers_send", true, "Not delivered. Offline.\nid m-abcd", "three");
+    expect(deriveGroups(await events())).toMatchObject([{ records: 2 }, { records: 1 }]);
+  });
+
   test("links a queued model report to the run that accepted it", async () => {
     pi.runStart();
     await pi.end("read", true, MISSING, "read-old");
@@ -128,6 +136,17 @@ describe("linked reports and call counts", () => {
     await pi.call(params("pi-claude", "pi-claude"));
 
     await expect(nth(2)).resolves.toMatchObject({ type: "report", toolCallIds: ["sdk-1"] });
+  });
+
+  test("does not choose between unrelated failures of the same tool", async () => {
+    pi.runStart();
+    await pi.end("read", true, MISSING, "missing");
+    await pi.end("read", true, "EACCES", "denied");
+    await pi.call(params("pi", "read", "blocked"));
+    await expect(nth(2)).resolves.not.toHaveProperty("toolCallIds");
+    expect(deriveGroups(await events()).filter((group) => group.blocked)).toMatchObject([
+      { tool: null },
+    ]);
   });
 
   test("starts a new run at before_agent_start, so earlier failures stay unlinked", async () => {

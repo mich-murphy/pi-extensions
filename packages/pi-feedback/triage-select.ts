@@ -45,44 +45,38 @@ export function sessionStarts(events: ReadonlyArray<LedgerEvent>): ReadonlyMap<s
   return starts;
 }
 
-function lastSuppressing(events: ReadonlyArray<LedgerEvent>, group: string): string | undefined {
-  let last: string | undefined;
-
+export function suppressionCheck(events: ReadonlyArray<LedgerEvent>) {
+  const verdicts = new Map<string, string>();
   for (const event of events) {
     if (
       event.type === "triage" &&
-      event.group === group &&
       SUPPRESSING.has(event.outcome) &&
-      (last === undefined || event.at > last)
+      event.at > (verdicts.get(event.group) ?? "")
     ) {
-      last = event.at;
+      verdicts.set(event.group, event.at);
     }
   }
 
-  return last;
-}
+  const starts = verdicts.size > 0 ? sessionStarts(events) : undefined;
 
-function isSuppressed(events: ReadonlyArray<LedgerEvent>, { group, all }: GroupRecords): boolean {
-  const verdictAt = lastSuppressing(events, group.id);
+  return ({ group, all }: GroupRecords): boolean => {
+    const verdictAt = verdicts.get(group.id);
 
-  if (verdictAt === undefined) {
-    return false;
-  }
-
-  const starts = sessionStarts(events);
-
-  return !all.some((event) => (starts.get(event.session) ?? event.at) > verdictAt);
+    return (
+      verdictAt !== undefined &&
+      !all.some((event) => (starts?.get(event.session) ?? event.at) > verdictAt)
+    );
+  };
 }
 
 export function selectCandidate(
   events: ReadonlyArray<LedgerEvent>,
   only?: string,
 ): Candidate | undefined {
+  const isSuppressed = suppressionCheck(events);
   const group = groupRecords(events).find(
     (known) =>
-      known.group.ready &&
-      (only === undefined || known.group.id === only) &&
-      !isSuppressed(events, known),
+      known.group.ready && (only === undefined || known.group.id === only) && !isSuppressed(known),
   )?.group;
 
   return group === undefined

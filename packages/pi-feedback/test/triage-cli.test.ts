@@ -63,6 +63,30 @@ describe("pi-feedback triage commands", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  test("queue hides a judged group until a new session reports it", async () => {
+    const events = [
+      signal({ n: 1, session: "a" }),
+      signal({ n: 2, session: "b" }),
+      row(3, { decision: "not-ours", belongsTo: "pi-core", reason: "Built in" }),
+    ];
+    const output = async (...args: Array<string>) => {
+      await writeFile(ledger, events.map((event) => JSON.stringify(event)).join("\n"));
+      await runCli(["queue", "--json", ...args], {
+        ledger,
+        out: (text) => {
+          stdout = text;
+        },
+        err: (text) => assert.fail(text),
+      });
+
+      return stdout;
+    };
+    await expect(output()).resolves.toBe("[]\n");
+    expect(JSON.parse(await output("--all"))).toMatchObject([{ id: GROUP, ready: false }]);
+    events.push(signal({ n: 4, session: "c" }));
+    expect(JSON.parse(await output())).toMatchObject([{ id: GROUP, ready: true }]);
+  });
+
   test("log lists every kind of verdict, newest first, or says there are none", async () => {
     await expect(run("log")).resolves.toBe(0);
     expect(stdout).toBe("No triage runs.\n");

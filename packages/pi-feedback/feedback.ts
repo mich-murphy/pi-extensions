@@ -297,23 +297,24 @@ type LinkedReport = {
   readonly owner: string;
 };
 
-function sameArea(failure: RunFailure, report: LinkedReport): boolean {
-  return (
-    failure.area === report.area &&
-    (report.area !== PI_AREA || failure.tool === report.component.trim().toLowerCase())
-  );
-}
-
 function linkedCalls(
   failures: ReadonlyArray<RunFailure>,
   report: LinkedReport,
+  ownPackages: ReadonlyArray<string>,
 ): ReadonlyArray<string> {
-  return failures.flatMap((failure) =>
-    failure.session === report.session &&
-    (sameArea(failure, report) || (report.owner !== UNATTRIBUTED && failure.owner === report.owner))
-      ? [failure.toolCallId]
-      : [],
+  const component = report.component.trim().toLowerCase();
+  const matches = failures.filter(
+    (failure) =>
+      failure.session === report.session &&
+      (failure.area === report.area ||
+        (report.owner !== UNATTRIBUTED && failure.owner === report.owner)),
   );
+  const named = matches.filter((failure) => failure.tool.toLowerCase() === component);
+  const candidates = named.length === 0 && ownPackages.includes(report.area) ? matches : named;
+
+  return new Set(candidates.map((failure) => failure.group)).size === 1
+    ? candidates.map((failure) => failure.toolCallId)
+    : [];
 }
 
 function recordProvenance(
@@ -703,12 +704,16 @@ export function registerFeedback(
 
       const named = owners.forReport(params.area, params.actual, params.area === PI_AREA);
       const attribution = await withPathFact(named, owners.piPathsIn(params.actual));
-      const toolCallIds = linkedCalls(failures, {
-        session: facts.session,
-        area: params.area,
-        component: params.component,
-        owner: attribution.owner,
-      });
+      const toolCallIds = linkedCalls(
+        failures,
+        {
+          session: facts.session,
+          area: params.area,
+          component: params.component,
+          owner: attribution.owner,
+        },
+        dependencies.ownPackages,
+      );
       const event = await appendEvent(
         ledger,
         reportDraft(ctx, piVersion, params, {
