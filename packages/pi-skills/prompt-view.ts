@@ -93,10 +93,7 @@ export function promptResources(
   return [...unique.values()];
 }
 
-export function sectionRenders(
-  content: string,
-  resource: Pick<PromptResource, "kind" | "path">,
-): boolean {
+function sectionRenders(content: string, resource: Pick<PromptResource, "kind" | "path">): boolean {
   return content.includes(
     resource.kind === "skill"
       ? `<location>${escapeXml(resource.path)}</location>`
