@@ -121,7 +121,6 @@ export const SAMPLE_READ = {
 const OK_RESULT = { type: "ok" } as const;
 
 const DEFAULT_HANDLERS = new Map<string, (request: RecordedRequest) => Schema.Json>([
-  ["ping", () => ({ type: "pong", version: "0.9.5", protocol: 22 })],
   [
     "session.snapshot",
     () => ({

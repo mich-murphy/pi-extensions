@@ -1,5 +1,5 @@
 import type { Types } from "effect";
-import { models, undatedModelId } from "../models";
+import { modelFamilyOf, models, undatedModelId } from "../models";
 import type { ModelUsage } from "./messages";
 import { safeApiError } from "./result-failure";
 
@@ -31,14 +31,12 @@ export type QueryDiagnostics = {
 
 const MAX_MODEL_ENTRIES = 8;
 
-const PUBLIC_MODELS = new Set(
-  models.flatMap(({ id, sdkModel, canonicalModel }) => [id, sdkModel, canonicalModel]),
-);
+const PUBLIC_MODELS = new Set(models.flatMap(({ id, sdkModel }) => [id, sdkModel]));
 
 function publicModel(name: string): string | undefined {
   const undated = undatedModelId(name);
 
-  return PUBLIC_MODELS.has(undated) ? undated : undefined;
+  return PUBLIC_MODELS.has(undated) || modelFamilyOf(undated) !== undefined ? undated : undefined;
 }
 
 function safeCount(count: number | undefined): number | undefined {

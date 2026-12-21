@@ -17,7 +17,6 @@ import {
   PaneLayoutResponseSchema,
   PaneListResponseSchema,
   PaneReadResponseSchema,
-  PongResponseSchema,
   SessionSnapshotResponseSchema,
   TabCreatedResponseSchema,
   WireEnvelopeSchema,
@@ -33,7 +32,6 @@ import type {
   PaneInfo,
   PaneLayoutSnapshot,
   PaneReadResult,
-  PongResponse,
   ReadFormat,
   ReadSource,
   SessionSnapshot,
@@ -57,10 +55,7 @@ export type CallerContext = {
 };
 
 export type HerdrEnvironment =
-  | {
-      readonly active: false;
-      readonly reason: string;
-    }
+  | { readonly active: false }
   | {
       readonly active: true;
       readonly endpoint: string;
@@ -69,7 +64,6 @@ export type HerdrEnvironment =
 
 export type RequestOptions = {
   readonly signal?: AbortSignal | undefined;
-  readonly timeoutMs?: number | null | undefined;
 };
 
 type HerdrParams = Readonly<Record<string, Schema.Json | undefined>>;
@@ -78,12 +72,11 @@ export type HerdrTransport = {
   readonly request: (
     method: string,
     params: Readonly<Record<string, Schema.Json | undefined>>,
-    options?: RequestOptions,
+    options?: RequestOptions & { readonly timeoutMs?: number | null | undefined },
   ) => Effect.Effect<unknown, HerdrError>;
 };
 
 export type HerdrClient = {
-  readonly ping: (options?: RequestOptions) => Effect.Effect<PongResponse, HerdrError>;
   readonly snapshot: (options?: RequestOptions) => Effect.Effect<SessionSnapshot, HerdrError>;
   readonly workspace: {
     readonly create: (
@@ -258,13 +251,13 @@ export function resolveHerdrEnvironment(
   platform: NodeJS.Platform = process.platform,
 ): HerdrEnvironment {
   if (env.HERDR_ENV !== "1") {
-    return { active: false, reason: "not running inside a Herdr pane" };
+    return { active: false };
   }
 
   const socketPath = nonEmpty(env.HERDR_SOCKET_PATH);
 
   if (socketPath === null) {
-    return { active: false, reason: "HERDR_SOCKET_PATH is unset" };
+    return { active: false };
   }
 
   const endpoint =
@@ -346,13 +339,6 @@ function waitTimeout(requestedMs: number | null | undefined): number | null {
   }
 
   return clampTimerMs(requestedMs + WAIT_TIMEOUT_BUFFER_MS);
-}
-
-function resolveWaitTimeout(
-  options: RequestOptions | undefined,
-  fallback: number | null,
-): number | null {
-  return options?.timeoutMs === undefined ? fallback : options.timeoutMs;
 }
 
 function decodeUtf8Strict(
@@ -563,36 +549,31 @@ function call<T, I>(
   method: string,
   params: HerdrParams,
   schema: Schema.Codec<T, I>,
-  options?: RequestOptions,
+  options?: Parameters<HerdrTransport["request"]>[2],
 ): Effect.Effect<T, HerdrError> {
   return transport
     .request(method, params, options)
     .pipe(Effect.flatMap((raw) => decodeResult(method, schema, raw)));
 }
 
-function verifyProtocolVersion<T extends { readonly protocol: number }>(
-  method: string,
-  value: T,
-): Effect.Effect<T, HerdrProtocolError> {
-  return value.protocol < MIN_PROTOCOL_VERSION
+function verifyProtocolVersion(
+  snapshot: SessionSnapshot,
+): Effect.Effect<SessionSnapshot, HerdrProtocolError> {
+  return snapshot.protocol < MIN_PROTOCOL_VERSION
     ? Effect.fail(
         new HerdrProtocolError({
-          method,
-          reason: `Herdr protocol ${value.protocol} is older than required protocol ${MIN_PROTOCOL_VERSION}`,
+          method: "session.snapshot",
+          reason: `Herdr protocol ${snapshot.protocol} is older than required protocol ${MIN_PROTOCOL_VERSION}`,
         }),
       )
-    : Effect.succeed(value);
+    : Effect.succeed(snapshot);
 }
 
 export function createHerdrClient(transport: HerdrTransport): HerdrClient {
   return {
-    ping: (options) =>
-      call(transport, "ping", {}, PongResponseSchema, options).pipe(
-        Effect.flatMap((pong) => verifyProtocolVersion("ping", pong)),
-      ),
     snapshot: (options) =>
       call(transport, "session.snapshot", {}, SessionSnapshotResponseSchema, options).pipe(
-        Effect.flatMap((response) => verifyProtocolVersion("session.snapshot", response.snapshot)),
+        Effect.flatMap((response) => verifyProtocolVersion(response.snapshot)),
       ),
     workspace: {
       create: (params, options) =>
@@ -637,7 +618,7 @@ export function createHerdrClient(transport: HerdrTransport): HerdrClient {
       waitOutput: (params, options) =>
         call(transport, "pane.wait_for_output", params, OutputMatchedResponseSchema, {
           ...options,
-          timeoutMs: resolveWaitTimeout(options, waitTimeout(params.timeout_ms)),
+          timeoutMs: waitTimeout(params.timeout_ms),
         }),
       focus: (params, options) =>
         call(transport, "pane.focus", params, PaneInfoResponseSchema, options).pipe(
@@ -661,25 +642,20 @@ export function createHerdrClient(transport: HerdrTransport): HerdrClient {
       start: (params, options) =>
         call(transport, "agent.start", params, AgentStartedResponseSchema, {
           ...options,
-          timeoutMs: resolveWaitTimeout(
-            options,
-            waitTimeout(params.timeout_ms ?? DEFAULT_TIMEOUT_MS),
-          ),
+          timeoutMs: waitTimeout(params.timeout_ms ?? DEFAULT_TIMEOUT_MS),
         }),
       prompt: (params, options) =>
         call(transport, "agent.prompt", params, AgentPromptedResponseSchema, {
           ...options,
-          timeoutMs: resolveWaitTimeout(
-            options,
+          timeoutMs:
             params.wait !== undefined && params.wait !== null
               ? waitTimeout(params.wait.timeout_ms)
               : DEFAULT_TIMEOUT_MS,
-          ),
         }).pipe(Effect.map((response) => response.agent)),
       wait: (params, options) =>
         call(transport, "agent.wait", params, AgentInfoResponseSchema, {
           ...options,
-          timeoutMs: resolveWaitTimeout(options, waitTimeout(params.timeout_ms)),
+          timeoutMs: waitTimeout(params.timeout_ms),
         }).pipe(Effect.map((response) => response.agent)),
       read: (params, options) =>
         call(transport, "agent.read", params, PaneReadResponseSchema, options).pipe(

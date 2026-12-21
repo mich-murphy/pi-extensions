@@ -48,8 +48,6 @@ The configuration is strict JSON, 32 KiB or smaller, with no unknown fields.
 
 Without `remote.tailscale`, the gateway tries `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`, `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, `/usr/bin/tailscale`, `/run/current-system/sw/bin/tailscale`, and `/nix/var/nix/profiles/default/bin/tailscale`. It never searches `PATH`.
 
-A configuration from before 0.4.0 doesn't start, and `--diagnose` reports `{"state":"retired-certificates"}`.
-
 ## Tailscale identity
 
 The remote link uses capability `tailscale-identity-v1`. The peer's identity and permissions come only from `tailscale whois --json <ip>` and `tailscale status --json --peers=false`.
@@ -76,7 +74,6 @@ The destination decides. The gateway rereads `whois` every 15 seconds by default
 | Item | Value |
 | --- | --- |
 | Link setup | 5 seconds, and 2 seconds for each `tailscale` call |
-| Identity refresh | 15 seconds by default, closing after 2 failures |
 | Ping, close after silence | 30 seconds, 90 seconds |
 | Reconnect | 6 attempts in 60 seconds from 250 ms, then the breaker opens |
 | Breaker probe | 30 seconds to 5 minutes with jitter, forever |
@@ -103,7 +100,7 @@ A failed start prints one `pi-gateway: <reason>` line and exits 1.
 | --- | --- |
 | `invalid gateway configuration` | Remove unknown fields, duplicates, over-limit arrays, policies for other machines, and pre-0.4.0 `remote` fields. |
 | `a folder above the socket or lock is a link, or others can write to it` | Use a private path with no links. |
-| `the socket folder must be yours with mode 0700 and no links` | Run `chmod 700` on it, or choose another `socketPath`. |
+| `the folder holding the socket or lock must be yours with mode 0700` | Run `chmod 700` on it, or use another path. |
 | `socket path is longer than 100 bytes` | Shorten `socketPath`. |
 | `another gateway already runs for this socket` | None. Sessions that start together run one gateway. |
 | `socket path is already in use` | Stop the other listener, or choose another `socketPath`. |

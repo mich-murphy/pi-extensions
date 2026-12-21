@@ -9,7 +9,7 @@ import type { SdkModelConfig } from "../models";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import { drain, modelFixture, requestFixture, resultMessage, streamEvent } from "./fixtures";
 
-const routes = ["dated", "mismatch", "canonical"] as const;
+const routes = ["dated", "wrong-family", "unknown", "canonical"] as const;
 
 function drawTrace(tc: TestCase) {
   const first = tc.draw(sampledFrom(models), "first selector");
@@ -17,7 +17,7 @@ function drawTrace(tc: TestCase) {
     sampledFrom(models.filter(({ sdkModel }) => sdkModel !== first.sdkModel)),
     "other selector",
   );
-  const tail = tc.draw(integers({ minValue: 0, maxValue: 4 }), "additional observations");
+  const tail = tc.draw(integers({ minValue: 1, maxValue: 4 }), "additional observations");
   const order = [
     first,
     other,
@@ -26,13 +26,21 @@ function drawTrace(tc: TestCase) {
   ];
   return order.map((model, index) => {
     const mode =
-      (["mismatch", undefined, "dated"] as const)[index] ??
+      (["wrong-family", "unknown", "dated", "canonical"] as const)[index] ??
       tc.draw(sampledFrom(routes), "observation kind");
+    const major = tc.draw(integers({ minValue: 5, maxValue: 9 }), "major version");
+    const minor = tc.draw(integers({ minValue: 0, maxValue: 9 }), "minor version");
     const date = tc.draw(integers({ minValue: 1, maxValue: 28 }), "dated variant day");
+    const different = tc.draw(
+      sampledFrom(models.filter(({ sdkModel }) => sdkModel !== model.sdkModel)),
+      "mismatched family",
+    );
+    const canonical = `claude-${model.sdkModel}-${major}-${minor}`;
     const value = {
-      mismatch: `claude-other-variant-${date}`,
-      dated: `${model.canonicalModel}-202601${String(date).padStart(2, "0")}`,
-      canonical: model.canonicalModel,
+      "wrong-family": `claude-${different.sdkModel}-${major}-${minor}`,
+      unknown: `claude-other-variant-${date}`,
+      dated: `${canonical}-202601${String(date).padStart(2, "0")}`,
+      canonical,
     }[mode];
     return { model, mode, value };
   });
@@ -41,7 +49,8 @@ function drawTrace(tc: TestCase) {
 type Observation = ReturnType<typeof drawTrace>[number];
 
 function expectedRow(model: SdkModelConfig, seen: Observation | undefined) {
-  const expected = seen?.mode === "mismatch" ? ` (expected ${model.canonicalModel})` : "";
+  const mismatched = seen?.mode === "wrong-family" || seen?.mode === "unknown";
+  const expected = mismatched ? ` (expected ${model.sdkModel} family)` : "";
   return `  ${model.id} → ${model.sdkModel} → ${seen?.value ?? "not observed yet"}${expected}`;
 }
 

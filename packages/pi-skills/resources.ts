@@ -19,29 +19,32 @@ export function emptyOverrides(): ToggleOverrides {
   return { files: new Map(), repositories: new Map() };
 }
 
-export function isGlobalResourcePath(path: string): boolean {
+function isGlobalResourcePath(path: string): boolean {
   return (
     pathIsInsideOrEqual(path, getAgentDir()) ||
     pathIsInsideOrEqual(path, join(homedir(), ".agents", "skills"))
   );
 }
 
+export function repositoryLocation(path: string): RepositoryLocation | undefined {
+  return isGlobalResourcePath(path) ? undefined : new RepositoryLocator().locate(path);
+}
+
 export class ResourcePolicy {
-  private readonly locator = new RepositoryLocator();
   private readonly locations = new Map<string, RepositoryLocation | undefined>();
 
   constructor(readonly overrides: ToggleOverrides) {}
 
-  override(path: ResourcePath, origin?: ToggleResource["origin"]): ToggleValue | undefined {
-    const location = this.location(path, origin);
+  override(path: ResourcePath): ToggleValue | undefined {
+    const location = this.location(path);
 
     return location === undefined
       ? this.overrides.files.get(path)
       : this.overrides.repositories.get(location.repository)?.get(location.path);
   }
 
-  repositoryWide(resource: Pick<ToggleResource, "id" | "origin">): boolean {
-    return this.location(resource.id, resource.origin) !== undefined;
+  repositoryWide(resource: Pick<ToggleResource, "id">): boolean {
+    return this.location(resource.id) !== undefined;
   }
 
   locationKey(path: string): string | undefined {
@@ -50,13 +53,9 @@ export class ResourcePolicy {
     return location === undefined ? undefined : `${location.repository}\0${location.path}`;
   }
 
-  private location(path: string, origin?: ToggleResource["origin"]) {
-    if (origin === "global") {
-      return undefined;
-    }
-
+  private location(path: string): RepositoryLocation | undefined {
     if (!this.locations.has(path)) {
-      this.locations.set(path, isGlobalResourcePath(path) ? undefined : this.locator.locate(path));
+      this.locations.set(path, repositoryLocation(path));
     }
 
     return this.locations.get(path);
@@ -65,7 +64,7 @@ export class ResourcePolicy {
   value(resource: ToggleResource): ToggleValue {
     return resource.editability === "manual-only"
       ? "disabled"
-      : (this.override(resource.id, resource.origin) ?? defaultToggleValue(resource));
+      : (this.override(resource.id) ?? defaultToggleValue(resource));
   }
 }
 

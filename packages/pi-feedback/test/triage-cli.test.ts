@@ -23,7 +23,7 @@ function row(n: number, verdict: Triage["verdict"]): Triage {
     group: GROUP,
     promptVersion: "0123456789abcdef",
     ledgerDigest: "a".repeat(64),
-    model: "claude/claude-5.5-opus",
+    model: "claude/claude-opus",
     outcome: verdict === undefined ? "invalid-verdict" : "recorded",
     extensions: [],
     trace: "/trace",

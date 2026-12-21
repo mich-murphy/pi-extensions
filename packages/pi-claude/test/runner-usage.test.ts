@@ -262,7 +262,7 @@ function lookupAnswer(kind: LookupKind): ReturnType<UsageLookup> {
   return kind === "available" ? Effect.succeed(0) : failedLookup(kind);
 }
 
-const opus = { ...sonnet, id: "claude-5.5-opus" };
+const opus = { ...sonnet, id: "claude-opus" };
 
 function drawPlanTurn(tc: TestCase) {
   return {
@@ -755,7 +755,7 @@ describe("cache diagnostics", () => {
 
   test("records the request and the final usage of a completed turn", async () => {
     await expect(diagnose(usage, resultMessage())).resolves.toMatchObject([
-      { type: "request", turn: 1, model: "claude/claude-5.5-sonnet", breakpoints: [0] },
+      { type: "request", turn: 1, model: "claude/claude-sonnet", breakpoints: [0] },
       { type: "usage", turn: 1, input: 5, cacheRead: 95, cacheReadPercent: 95 },
     ]);
   });

@@ -2243,6 +2243,16 @@
       }
     },
     {
+      "name": "discover-scope-name",
+      "boundary": "frame",
+      "role": "local-client",
+      "hexFile": "wire/discover-scope-name.hex",
+      "expected": {
+        "tag": "rejected",
+        "connection": "closed"
+      }
+    },
+    {
       "name": "session-control",
       "boundary": "frame",
       "role": "local-client",

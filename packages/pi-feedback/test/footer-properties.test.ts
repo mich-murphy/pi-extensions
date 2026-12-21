@@ -35,7 +35,7 @@ function verdict(n: number, group: string): LedgerEvent {
     },
     promptVersion: "0123456789abcdef",
     ledgerDigest: "a".repeat(64),
-    model: "claude/claude-5.5-opus",
+    model: "claude/claude-opus",
     outcome: "recorded",
     extensions: [],
     trace: "/trace",

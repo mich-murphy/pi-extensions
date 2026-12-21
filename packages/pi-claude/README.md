@@ -11,7 +11,7 @@ Runs Claude models in Pi through the Claude Agent SDK and your Claude Code subsc
 
 Open `/model` and pick a `claude/...` model, or run `pi --list-models claude`.
 
-The 5.x models can't turn thinking off. Fable sends `minimal` as `low`; Haiku 4.5 uses manual budgets and ranks below newer models. Search for `Agent SDK` to find the provider.
+The provider exposes one moving alias per family (`claude-sonnet`, `claude-opus`, `claude-fable`, `claude-haiku`), so each entry follows whatever version the installed Claude Code resolves that alias to. They use adaptive thinking and can't turn thinking off. Search for `Agent SDK` to find the provider.
 
 > [!WARNING]
 > By default, a turn fails when Claude reports it would bill to Extra Usage. Claude Code reports this after it sends the request, so that request can already be billed. The guard stops only later requests. To continue before the plan resets, run `/claude extra-usage on` and send a message. This permits pay-as-you-go billing until you turn it off, reload or exit Pi, if your organisation allows it.
@@ -55,13 +55,13 @@ Set these variables before starting Pi. Unset `PI_CLAUDE_` variables fall back t
 
 ## Troubleshoot
 
-- **`ENOENT` or "session working directory is unavailable"**: the start worktree is gone. From an existing worktree, run `pi --session <path>.jsonl`, or `pi --fork` to keep the original.
+- **"This session's folder is missing or unreadable"**: from an existing folder, run `pi --session <path>.jsonl`, or `pi --fork <path>.jsonl` to keep the original.
 - **"Claude Code is too old"**: run `claude update`, then `/claude status`.
 - **Usage limit**: run `/claude usage` to see when the window reopens.
 - **“The response stream was interrupted”**: let Pi retry if automatic retries are enabled.
 - **“Claude kept going without Pi”** (`internal-continuation`): Pi stops without retrying. First review completed tools and file changes, then send `continue`. Don't repeat commands with side effects.
 - **`Tool pi_claude_sdk_validation_error not found` in a child**: the rejected call didn't run, and replay supplies the correction.
-- **Fable missing from the picker**: settings can still name the removed Fable 5.1. Change them to `claude/claude-5.2-fable`, then reload.
+- **Old versioned model missing from the picker**: settings can still name a removed versioned ID such as `claude/claude-5.5-opus`, `claude/claude-5.2-fable`, or `claude/claude-4.5-haiku`. Change it to the matching family ID (`claude/claude-sonnet`, `claude/claude-opus`, `claude/claude-fable`, or `claude/claude-haiku`), then reload.
 - **Unexpected SDK error**: check `/claude status`, then completed work, then send `continue`.
 
 ## Migrate from `pi-claude-sdk`

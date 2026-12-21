@@ -132,16 +132,15 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 - Each connection sends the SHA-256 of the reviewed configuration. The gateway admits it only if that matches the configuration it loaded.
 - Setup sends at most one restart request, only when the known running name matches the saved name. A differently named gateway that receives the request refuses it. An uncertain restart is never replayed. If the running name is different or unknown, close all Pi sessions using that socket and reopen Pi. Stop manually started gateways first. If the saved settings are already live, choose Setup › **Activate saved configuration** › **Connect and activate**.
 - New remote permissions apply to this Pi only after review. Other open sessions keep their earlier grants.
-- If a setup-owned gateway executable disappears or changes, Setup offers **installation repair**. It never runs the broken file.
+- If a setup-owned gateway executable disappears or changes, Setup offers **Repair installation**. It never runs the broken file.
 - Each gateway start writes `startup-*.log` in the `pi-peers` folder. The launcher keeps up to 20 logs. It deletes logs older than 14 days, except the newest. It also removes unused `install-*` folders older than an hour.
-- When several sessions start at once, extra gateways log `another gateway already runs for this socket` and exit. That's expected.
 
 ### Run the gateway by hand
 
 If Apply reports `Blocked`, do the following:
 
 1. In a trusted checkout, run `cd packages/pi-peers/gateway && cargo build --locked --release`. `nix develop` provides the toolchain.
-2. Write a gateway configuration with the Pi fields, without `label`. See the [gateway reference](gateway/README.md#configuration).
+2. Write a gateway configuration. Of the Pi fields, use only `machineId`, `socketPath`, `scopeIds`, and `policies`; the gateway rejects the others. See the [gateway reference](gateway/README.md#configuration).
 3. Run `pi-gateway --config /absolute/path/to/gateway.json`.
 4. Write `pi-peers.json` and run `/peers reconnect`.
 

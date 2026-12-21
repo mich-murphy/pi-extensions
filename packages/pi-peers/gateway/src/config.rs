@@ -112,14 +112,7 @@ impl Config {
         let bytes = read_bounded(path).ok_or(ReadConfigError)?;
         let mut config = Self::parse(&bytes)?;
         let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
-        config.loaded_config_sha256 = Some(digest.as_ref().iter().fold(
-            String::with_capacity(64),
-            |mut output, byte| {
-                use std::fmt::Write;
-                write!(output, "{byte:02x}").expect("writing to String cannot fail");
-                output
-            },
-        ));
+        config.loaded_config_sha256 = Some(wire::hex(digest.as_ref()));
         Ok(config)
     }
 

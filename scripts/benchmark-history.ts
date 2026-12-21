@@ -41,7 +41,11 @@ function fingerprint(model: string) {
   const shared = ["packages/shared/on-off-command.ts"];
   if (model.startsWith("claude/")) {
     packages.push("packages/pi-claude");
-    shared.push("packages/shared/usage-limit.ts", "packages/shared/errno.ts");
+    shared.push(
+      "packages/shared/usage-limit.ts",
+      "packages/shared/errno.ts",
+      "packages/shared/unexplained-claude-failures.ts",
+    );
   }
   const files = [
     "package-lock.json",
@@ -73,12 +77,12 @@ function argumentsForStudy() {
   const valid = Schema.is(
     Schema.Tuple([
       Schema.Literals(["pilot", "development", "holdout", "release", "confirmation"]),
-      Schema.Literals(["openai/gpt-6.2-sol", "claude/claude-5.5-opus"]),
+      Schema.Literals(["openai/gpt-6.2-sol", "claude/claude-opus"]),
     ]),
   );
   if (!valid(args)) {
     throw new Error(
-      "Expected: <pilot|development|holdout|release|confirmation> <openai/gpt-6.2-sol|claude/claude-5.5-opus>",
+      "Expected: <pilot|development|holdout|release|confirmation> <openai/gpt-6.2-sol|claude/claude-opus>",
     );
   }
   const [stage, model] = args;

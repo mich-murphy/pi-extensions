@@ -3,23 +3,16 @@ import { assert, describe, expect, test } from "vitest";
 import { models } from "../models";
 import { assertModelMetadata } from "./sdk-model-metadata";
 
-function catalog(): Array<ModelInfo> {
-  return models.map((entry) => {
-    const info: ModelInfo = {
-      value: entry.sdkModel === "claude-fable-5-2" ? "fable" : entry.sdkModel,
-      resolvedModel: entry.canonicalModel,
-      displayName: entry.name,
-      description: "Metadata contract fixture",
-    };
-
-    if (entry.canonicalModel !== "claude-haiku-4-5") {
-      info.supportsAdaptiveThinking = true;
-      info.supportsEffort = true;
-      info.supportedEffortLevels = ["low", "medium", "high", "xhigh", "max"];
-    }
-
-    return info;
-  });
+function catalog(version = "5-6"): Array<ModelInfo> {
+  return models.map((entry) => ({
+    value: entry.sdkModel,
+    resolvedModel: `claude-${entry.sdkModel}-${version}`,
+    displayName: entry.name,
+    description: "Metadata contract fixture",
+    supportsAdaptiveThinking: true,
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+  }));
 }
 
 function rowAt(rows: Array<ModelInfo>, index: number): ModelInfo {
@@ -29,29 +22,24 @@ function rowAt(rows: Array<ModelInfo>, index: number): ModelInfo {
   return row;
 }
 
-function fableRow(rows: Array<ModelInfo>): ModelInfo {
-  return rowAt(rows, 2);
-}
-
 describe("advertised SDK model metadata", () => {
-  test("matches concrete Fable to its supported alias resolution without losing any models", () => {
-    const rows = catalog();
-    rowAt(rows, 4).value = "claude-haiku-4-5-20251001";
-    rowAt(rows, 4).resolvedModel = "claude-haiku-4-5-20251001";
-    expect(() => {
-      assertModelMetadata(rows);
-    }).not.toThrow();
+  test("accepts any version within each family and returns undated resolved ids", () => {
+    const rows = catalog("6-0");
+    rowAt(rows, 0).resolvedModel = "claude-sonnet-5-7-20270115";
+    rowAt(rows, 2).resolvedModel = "claude-fable-5-3";
+    rowAt(rows, 3).resolvedModel = "claude-haiku-5-5";
+
+    const resolved = assertModelMetadata(rows);
+
+    expect(Object.fromEntries(resolved)).toStrictEqual({
+      sonnet: "claude-sonnet-5-7",
+      opus: "claude-opus-6-0",
+      fable: "claude-fable-5-3",
+      haiku: "claude-haiku-5-5",
+    });
   });
 
-  test("accepts a direct concrete selector row", () => {
-    const rows = catalog();
-    fableRow(rows).value = "claude-fable-5-2";
-    expect(() => {
-      assertModelMetadata(rows);
-    }).not.toThrow();
-  });
-
-  test("rejects a missing advertised model", () => {
+  test("rejects a missing advertised family alias", () => {
     for (let index = 0; index < models.length; index++) {
       expect(() => {
         assertModelMetadata(catalog().filter((_, row) => row !== index));
@@ -59,76 +47,79 @@ describe("advertised SDK model metadata", () => {
     }
   });
 
-  test("does not infer capabilities from a model family or an older alias resolution", () => {
+  test("rejects an alias that resolves to a different family", () => {
     const rows = catalog();
-    fableRow(rows).resolvedModel = "claude-fable-5-1";
-    expect(() => {
-      assertModelMetadata(rows);
-    }).toThrow("missing model metadata");
-  });
-
-  test("does not mask moving alias drift with another correctly resolved row", () => {
-    const rows = catalog();
-    rows.push({ ...rowAt(rows, 0), value: "default" });
-    rowAt(rows, 0).resolvedModel = "claude-sonnet-5";
+    rowAt(rows, 0).resolvedModel = "claude-opus-5-6";
     expect(() => {
       assertModelMetadata(rows);
     }).toThrow("metadata resolution");
+
+    const fableSwap = catalog();
+    rowAt(fableSwap, 2).resolvedModel = "claude-sonnet-5-6";
+    expect(() => {
+      assertModelMetadata(fableSwap);
+    }).toThrow("metadata resolution");
+  });
+
+  test("rejects missing, empty, unresolved-alias, or unrecognized resolutions", () => {
+    const missing = catalog();
+    delete rowAt(missing, 0).resolvedModel;
+    expect(() => {
+      assertModelMetadata(missing);
+    }).toThrow("missing resolution");
+
+    const empty = catalog();
+    rowAt(empty, 0).resolvedModel = "   ";
+    expect(() => {
+      assertModelMetadata(empty);
+    }).toThrow("missing resolution");
+
+    for (const bad of ["sonnet", "claude-sonnet", "claude-other-5-6"]) {
+      const rows = catalog();
+      rowAt(rows, 0).resolvedModel = bad;
+      expect(() => {
+        assertModelMetadata(rows);
+      }).toThrow("metadata resolution");
+    }
+  });
+
+  test("does not mask a missing or wrong-family alias row with another row", () => {
+    const rows = catalog();
+    rows.push({ ...rowAt(rows, 0), value: "default" });
+    rowAt(rows, 0).resolvedModel = "claude-opus-5-6";
+    expect(() => {
+      assertModelMetadata(rows);
+    }).toThrow("metadata resolution");
+
     rows.shift();
     expect(() => {
       assertModelMetadata(rows);
     }).toThrow("missing model metadata for sonnet");
   });
 
-  test("prefers direct selectors even when an alias has the expected resolution", () => {
-    const rows = catalog();
-    rows.push({ ...fableRow(rows), value: "claude-fable-5-2", resolvedModel: "claude-fable-5-1" });
-    expect(() => {
-      assertModelMetadata(rows);
-    }).toThrow("metadata resolution");
-    delete rowAt(rows, -1).resolvedModel;
-    expect(() => {
-      assertModelMetadata(rows);
-    }).toThrow("missing resolution");
-  });
-
-  test("requires resolution rather than trusting the selector name", () => {
-    const rows = catalog();
-    delete rowAt(rows, 0).resolvedModel;
-    expect(() => {
-      assertModelMetadata(rows);
-    }).toThrow("missing resolution");
-    delete fableRow(rows).resolvedModel;
-    expect(() => {
-      assertModelMetadata(rows.slice(1), models.slice(1));
-    }).toThrow("missing model metadata");
-  });
-
-  test("rejects absent or incomplete native capabilities on a canonical alias match", () => {
+  test("rejects absent or changed native thinking capabilities", () => {
     for (const field of [
       "supportsAdaptiveThinking",
       "supportsEffort",
       "supportedEffortLevels",
     ] as const) {
       const rows = catalog();
-      Object.assign(fableRow(rows), { [field]: undefined });
+      Object.assign(rowAt(rows, 2), { [field]: undefined });
       expect(() => {
         assertModelMetadata(rows);
       }).toThrow("native thinking metadata");
     }
 
-    const rows = catalog();
-    fableRow(rows).supportedEffortLevels = ["low", "medium", "high"];
+    const narrowed = catalog();
+    rowAt(narrowed, 2).supportedEffortLevels = ["low", "medium", "high"];
     expect(() => {
-      assertModelMetadata(rows);
+      assertModelMetadata(narrowed);
     }).toThrow("native thinking metadata");
-  });
 
-  test("does not grant legacy Haiku adaptive thinking or native effort", () => {
-    const rows = catalog();
-    rowAt(rows, 4).supportsEffort = true;
+    const noAdaptive = catalog();
+    rowAt(noAdaptive, 3).supportsAdaptiveThinking = false;
     expect(() => {
-      assertModelMetadata(rows);
+      assertModelMetadata(noAdaptive);
     }).toThrow("native thinking metadata");
   });
 });

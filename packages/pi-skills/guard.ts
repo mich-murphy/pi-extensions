@@ -152,7 +152,7 @@ function resourceIndex(
   const byLocation = new Map<string, number>();
 
   for (const [index, resource] of resources.entries()) {
-    const location = resource.origin === "global" ? undefined : policy.locationKey(resource.id);
+    const location = policy.locationKey(resource.id);
     const target = location === undefined ? byId : byLocation;
     const key = onDiskKey(resource.kind, location ?? resource.id);
 

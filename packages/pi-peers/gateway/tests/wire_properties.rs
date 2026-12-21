@@ -50,7 +50,7 @@ fn framed(body: &[u8], declared: usize) -> Vec<u8> {
 }
 
 fn json_body(body: &str) -> Result<Value, pi_gateway::wire::DecodeError> {
-    decode_json(body.as_bytes(), Role::LocalClient)
+    decode_json(body.as_bytes())
 }
 
 fn nested(mut body: String, mut value: Value, shape: &[bool]) -> (String, Value) {
@@ -109,10 +109,7 @@ fn check_json_tokens(n: u16, shape: &[bool]) {
     }
     let mut invalid = format!(r#"{{"data":"{n}"}}"#).into_bytes();
     invalid[9] = 0xff;
-    assert!(
-        decode_json(&invalid, Role::LocalClient).is_err(),
-        "invalid UTF-8 in a string"
-    );
+    assert!(decode_json(&invalid).is_err(), "invalid UTF-8 in a string");
 }
 
 #[hegel::test(support::property_settings(128, 12345))]

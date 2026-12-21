@@ -50,7 +50,7 @@ function messageFixture(input: MessageFixture): Message {
     return {
       api: "claude",
       provider: "claude",
-      model: "claude-5.5-sonnet",
+      model: "claude-sonnet",
       stopReason: "stop",
       timestamp: 0,
       usage: {
@@ -104,7 +104,7 @@ export function modelFixture({
   };
 }
 
-export const sonnet = modelFixture({ id: "claude-5.5-sonnet" });
+export const sonnet = modelFixture({ id: "claude-sonnet" });
 
 export async function unsettled<T>(): Promise<T> {
   return Promise.withResolvers<T>().promise;
