@@ -1,8 +1,11 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { BridgeEvent } from "../bridge";
 import { subscriptionEnvironment } from "../sdk/subscription-environment";
 import { attemptSchema, offlineApiKey } from "./offline-sdk-transport";
+
+const CLEANUP_LIMIT_MS = 2000;
 
 export const ledgerSchema = z.object({ count: z.number(), attempts: z.array(attemptSchema) });
 
@@ -45,6 +48,7 @@ export function summarizeResult(message: SDKResultMessage) {
 
 export async function eventsThroughTerminal(
   events: AsyncIterable<BridgeEvent>,
+  cleanups: Array<Promise<void>>,
 ): Promise<Array<BridgeEvent>> {
   const seen: Array<BridgeEvent> = [];
   const terminal = Promise.withResolvers<undefined>();
@@ -59,9 +63,15 @@ export async function eventsThroughTerminal(
     }
   };
 
-  await Promise.race([terminal.promise, consume()]);
+  const consumed = consume();
+  cleanups.push(consumed);
+  await Promise.race([terminal.promise, consumed]);
 
   return seen;
+}
+
+export async function joinCleanups(cleanups: ReadonlyArray<Promise<void>>): Promise<void> {
+  await Promise.race([Promise.allSettled(cleanups), delay(CLEANUP_LIMIT_MS)]);
 }
 
 export function offlineEnvironment(baseUrl: string) {

@@ -4,17 +4,21 @@ The benchmark checks whether the history tools recover facts that a compaction s
 
 ## Run it
 
-These commands use subscription allowance and need a local Pi or Claude Code login. They don't run in CI. Use a clean checkout and keep the outputs private.
+These commands use subscription allowance and need a local Pi or Claude Code login. They don't run in CI. Use a clean checkout and keep the outputs private. Don't enable Extra Usage: these runs could then bill you, so unset `PI_CLAUDE_ALLOW_EXTRA_USAGE` first.
+
+Start with `pilot`, which runs four trials per model to check the wiring:
 
 ```sh
 umask 077
 out=$(mktemp -d)
-npm run -s bench:history -- confirmation openai/gpt-6.2-sol > "$out/sol.jsonl"
+npm run -s bench:history -- pilot openai/gpt-6.2-sol > "$out/sol.jsonl"
 PI_CLAUDE_CACHE_DIAGNOSTICS_FILE="$out/opus.diag" \
-  npm run -s bench:history -- confirmation claude/claude-opus > "$out/opus.jsonl"
+  npm run -s bench:history -- pilot claude/claude-opus > "$out/opus.jsonl"
 ```
 
-Run `pilot` first to check the wiring. In the last line of each file, `baseline` has no history tools and `registered` has this checkout's. `first` and `consistent` list counts in that order. `regressions` lists control answers that search made worse. Check `query.models` in the [Claude diagnostics](../../pi-claude/docs/diagnostics.md) for the model that answered.
+If both pilots finish, run `confirmation` with new output files. It runs 72 trials per model.
+
+In the last line of each file, `baseline` has no history tools and `registered` has this checkout's. `first` and `consistent` list counts in that order. `regressions` lists control answers that search made worse. Check `query.models` in the [Claude diagnostics](../../pi-claude/docs/diagnostics.md) for the model that answered.
 
 ## Change the default or a tool description
 
@@ -26,7 +30,7 @@ Every existing case has been inspected, so use them only as regression checks. T
 
 ## Results behind the default
 
-On Pi 1.10.0 at medium effort, with 18 trials per arm:
+On Pi 1.10.0 at medium effort, with 18 omitted-fact trials and 18 control trials per arm:
 
 | Model | Omitted facts, without → with search | Controls, without → with search | Median recall seconds |
 | --- | --- | --- | --- |
