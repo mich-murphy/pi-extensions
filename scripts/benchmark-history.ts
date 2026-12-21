@@ -45,8 +45,6 @@ function fingerprint(model: string) {
   }
   const files = [
     "package-lock.json",
-    "packages/pi-search/docs/benchmark.md",
-    "packages/pi-search/docs/defaults.md",
     "test-support/pi-manifest.ts",
     ...packages.map((directory) => `${directory}/package.json`),
     ...shared,

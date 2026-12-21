@@ -110,7 +110,7 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 | Limit | Value |
 | --- | --- |
 | Frame size | 32 KiB |
-| Message `content` | 24,576 characters |
+| Message `content` | 24,576 bytes of UTF-8 |
 | `refs` per message | 8 |
 | Inbox | 64 messages, 1 MiB |
 | Receipts kept | 1,024, for at least 10 minutes |
@@ -133,7 +133,7 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 - Setup sends at most one restart request, only when the known running name matches the saved name. A differently named gateway that receives the request refuses it. An uncertain restart is never replayed. If the running name is different or unknown, close all Pi sessions using that socket and reopen Pi. Stop manually started gateways first. If the saved settings are already live, choose Setup › **Activate saved configuration** › **Connect and activate**.
 - New remote permissions apply to this Pi only after review. Other open sessions keep their earlier grants.
 - If a setup-owned gateway executable disappears or changes, Setup offers **installation repair**. It never runs the broken file.
-- Each gateway start writes `startup-*.log` in the `pi-peers` folder. The launcher keeps the newest 20 and deletes others older than 14 days. It also removes unused `install-*` folders older than an hour.
+- Each gateway start writes `startup-*.log` in the `pi-peers` folder. The launcher keeps up to 20 logs. It deletes logs older than 14 days, except the newest. It also removes unused `install-*` folders older than an hour.
 - When several sessions start at once, extra gateways log `another gateway already runs for this socket` and exit. That's expected.
 
 ### Run the gateway by hand
