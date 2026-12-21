@@ -134,7 +134,6 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 - New remote permissions apply to this Pi only after review. Other open sessions keep their earlier grants.
 - If a setup-owned gateway executable disappears or changes, Setup offers **Repair installation**. It never runs the broken file.
 - Each gateway start writes `startup-*.log` in the `pi-peers` folder. The launcher keeps up to 20 logs. It deletes logs older than 14 days, except the newest. It also removes unused `install-*` folders older than an hour.
-- When several sessions start at once, extra gateways log `another gateway already runs for this socket` and exit. That's expected.
 
 ### Run the gateway by hand
 
