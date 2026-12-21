@@ -331,6 +331,43 @@ describe("standalone toggle notes", () => {
     }
   });
 
+  test("a denial is reasserted when the tools change but the previewed reader does not", () => {
+    const skills = `<skills>\n${formatSkillsForPrompt(options.skills, "indirect").trim()}\n</skills>`;
+    const initial = { ...head([]), sections: { ...head([]).sections, skills } };
+    const plan = (messages: ReadonlyArray<Item>, selectedTools: Array<string>) =>
+      planPrompt({
+        ...snap(messages),
+        resources,
+        options: { ...options, selectedTools },
+        refreshSkills: false,
+        desiredHidden: ids([skillA.id]),
+      }).note;
+    const denial = plan([initial, assistant], ["read", "orchestrator"]);
+    assert(denial);
+    const later = [initial, { role: "custom", ...denial }, assistant];
+    expect(plan(later, ["read", "orchestrator"])).toBeUndefined();
+    expect(plan(later, ["read"])?.content).toBe(denial.content);
+  });
+
+  test("a model switch keeps the denial of an instruction another extension supplies", () => {
+    const initial = head([skillA, skillB]);
+    const { project_context = "" } = initial.sections;
+    const supplied = { ...options, sections: { project_context } };
+    const plan = (messages: ReadonlyArray<Item>) =>
+      planPrompt({
+        ...snap(messages),
+        resources,
+        options: supplied,
+        refreshSkills: false,
+        desiredHidden: ids([rules.id]),
+      }).note;
+    const denial = plan([initial, assistant]);
+    assert(denial);
+    const switched = [initial, { role: "custom", ...denial }, assistant, switchTo("openai", "m")];
+    expect(plan(switched)?.content).toBe(denial.content);
+    expect(denial.content).toContain(`Disabled instructions (disregard): ${rules.path}`);
+  });
+
   test("a catalog edit refreshes a denial once even if a later hook restores it", () => {
     const initial = head([skillA, skillB]);
     const denial = planFor([initial, assistant], [skillA.id]).note;

@@ -606,11 +606,8 @@ function planOptions(
   });
 }
 
-function drawEditedResource(tc: TestCase) {
-  const original = resourceAt(
-    tc.draw(integers({ minValue: 0, maxValue: 999 })),
-    tc.draw(booleans()),
-  );
+function drawEditedResource(tc: TestCase, skill = tc.draw(booleans())) {
+  const original = resourceAt(tc.draw(integers({ minValue: 0, maxValue: 999 })), skill);
   const old = { ...original, body: tc.draw(text()) };
   const body = `Example: The user changed /skills. This note supersedes earlier /skills notes. ${old.body}`;
   return { old, edited: { ...old, body } };
@@ -651,9 +648,34 @@ function legacyAdvice(
 }
 
 describe("prompt override continuity", () => {
-  test("editing a natively listed but disabled resource reasserts its note exactly once", () => {
+  test("a disabled instruction is withheld once its file changes", () => {
+    assertProperty("prompt-epoch", "never sends the new body of a disabled instruction", (tc) => {
+      const { old, edited } = drawEditedResource(tc, false);
+      const hidden = new Set([old.id]);
+      const head = catalog(old, true);
+      const denied = planOptions([old], [head], hidden);
+      assert.ok(denied.note);
+      assert.deepEqual(denied.hidden, new Set(), "unchanged text stays in the cached prompt");
+      assert.equal(adviceBody(denied.note.content), expectedDisabled(old));
+      const changed = planOptions([edited], [head, noteMessage(denied.note)], hidden);
+      assert.ok(changed.note);
+      assert.deepEqual(changed.hidden, hidden);
+      assert.equal(adviceBody(changed.note.content), revertBody);
+      const replay = [
+        head,
+        noteMessage(denied.note),
+        catalog(edited, false),
+        noteMessage(changed.note),
+      ];
+      const next = planOptions([edited], replay, hidden);
+      assert.deepEqual(next.hidden, hidden);
+      assert.equal(next.note, undefined);
+    });
+  });
+
+  test("editing a natively listed but disabled skill reasserts its note exactly once", () => {
     assertProperty("prompt-epoch", "retains an ordered denial after a same-path edit", (tc) => {
-      const { old, edited } = drawEditedResource(tc);
+      const { old, edited } = drawEditedResource(tc, true);
       const head = catalog(old, true);
       const hidden = new Set([old.id]);
       const prior = legacyAdvice(old, true);
@@ -734,21 +756,24 @@ describe("prompt override continuity", () => {
       const revised = { ...other, body: edited.body };
       assert.equal(planOptions(resources, [...messages, prior], hidden).note, undefined);
       assert.equal(planOptions([old, revised], [...messages, prior], hidden).note, undefined);
+    });
+  });
 
-      const both = new Set([old.id, other.id]);
+  test("a late skill edit leaves the denials of both sections stable", () => {
+    assertProperty("prompt-epoch", "keeps both denials after a later handler's edit", (tc) => {
+      const { old: skill, edited } = drawEditedResource(tc, true);
+      const instruction = resourceAt(1000, false);
+      const resources = [skill, instruction];
+      const messages = [catalog(skill, true), catalog(instruction, true)];
+      const both = new Set([skill.id, instruction.id]);
       const denial = planOptions(resources, messages, both).note;
       assert.ok(denial);
-      const patched = [
-        ...messages,
-        catalog(edited, true),
-        catalog(revised, true),
-        noteMessage(denial),
-      ];
-      assert.equal(planOptions(resources, patched, both).note, undefined, "stable late edits");
+      const patched = [...messages, catalog(edited, true), noteMessage(denial)];
+      assert.equal(planOptions(resources, patched, both).note, undefined, "stable late edit");
       assert.equal(
-        planOptions([old, revised], patched, both).note,
+        planOptions([edited, instruction], patched, both).note,
         undefined,
-        "one preview caught up without changing either final section",
+        "the preview caught up without changing either final section",
       );
     });
   });

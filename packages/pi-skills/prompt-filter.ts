@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { BuildSystemPromptOptions, Skill, SourceInfo } from "@earendil-works/pi-coding-agent";
-import { RESOURCE_SECTIONS, selectedReaders, skillReader } from "./prompt-view";
+import { renderInstruction, RESOURCE_SECTIONS, selectedReaders, skillReader } from "./prompt-view";
 import type { PromptResource, SkillReader } from "./prompt-view";
 import { resourcePathId } from "./resource-path";
 import type { ResourcePath } from "./resource-path";
@@ -85,10 +85,7 @@ function projectContext(files: ReadonlyArray<ContextFile>): string {
     ? ""
     : [
         "Project-specific instructions and guidelines:",
-        ...files.map(
-          ({ path, content }) =>
-            `<project_instructions path="${path}">\n${content}\n</project_instructions>`,
-        ),
+        ...files.map(({ path, content }) => renderInstruction(path, content)),
       ].join("\n\n");
 }
 
@@ -111,8 +108,8 @@ export function sectionPreview(
 ) {
   const key = RESOURCE_SECTIONS[kind];
   const wrap = (body: string) => (body === "" ? null : `<${key}>\n${body}\n</${key}>`);
-  const check = (body: string, readers: ReadonlyArray<string> = []) => {
-    const id = hash("sha256", JSON.stringify([readers, body]));
+  const check = (body: string, tools: ReadonlyArray<unknown> = []) => {
+    const id = hash("sha256", JSON.stringify([tools, body]));
     return { kind, id, changed: previousId !== id && previous !== wrap(body) };
   };
 
@@ -131,5 +128,5 @@ export function sectionPreview(
   if (!body) {
     return check("");
   }
-  return check(body, selected);
+  return check(body, [options.selectedTools, options.hiddenTools]);
 }

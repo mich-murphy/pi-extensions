@@ -3,7 +3,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { BuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
 import { Option, Schema } from "effect";
 import { sectionPreview } from "./prompt-filter";
-import { isInPrompt, RESOURCE_SECTIONS, skillReader } from "./prompt-view";
+import { isInPrompt, renderInstruction, RESOURCE_SECTIONS, skillReader } from "./prompt-view";
 import type { PromptResource } from "./prompt-view";
 import type { ResourcePath } from "./resource-path";
 import { currentNoteText, noteView, toggleChanges, toggleNote } from "./toggle-note";
@@ -204,7 +204,8 @@ export function planPrompt(input: PromptPlanInput): PromptPlan {
     new Set(resources.filter(({ id }) => !hidden.has(id)).map(({ id }) => id));
   const desiredVisible = visible(desiredHidden);
   const hidden = epoch === "frozen" ? frozenHidden(input, desiredHidden) : desiredHidden;
-  const listed = visible(hidden);
+  const supplied = resources.filter((resource) => isInPrompt(options.sections ?? {}, resource));
+  const listed = new Set([...visible(hidden), ...supplied.map(({ id }) => id)]);
   const changes = toggleChanges(resources, listed, desiredVisible);
 
   const overrides = [...changes.enabled, ...changes.disabled];
@@ -246,6 +247,16 @@ function notInPrompt(input: PromptPlanInput): Set<ResourcePath> {
   );
 }
 
+function instructionChanged(
+  sections: PromptSections,
+  { kind, path, body }: PromptResource,
+): boolean {
+  return (
+    kind === "instruction" &&
+    sections[RESOURCE_SECTIONS.instruction]?.includes(renderInstruction(path, body)) !== true
+  );
+}
+
 function frozenHidden(
   input: PromptPlanInput,
   desiredHidden: ReadonlySet<ResourcePath>,
@@ -255,7 +266,10 @@ function frozenHidden(
     if (canRefresh(input, resource.kind)) {
       continue;
     }
-    if (isInPrompt(input.sections, resource)) {
+    if (
+      isInPrompt(input.sections, resource) &&
+      !(desiredHidden.has(resource.id) && instructionChanged(input.sections, resource))
+    ) {
       hidden.delete(resource.id);
     } else {
       hidden.add(resource.id);

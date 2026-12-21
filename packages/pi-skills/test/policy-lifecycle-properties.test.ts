@@ -87,7 +87,7 @@ function lifecycle(root: string, suffix: number) {
     freeze(visibility: Visibility) {
       const sections = {
         project_context: visibility[0]
-          ? `<project_instructions path="${path}">Project guidance</project_instructions>`
+          ? `<project_instructions path="${path}">\nProject guidance\n</project_instructions>`
           : null,
         skills: formatSkillsForPrompt(skills.filter((_, i) => visibility[i + 1] === true)),
       };

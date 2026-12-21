@@ -93,6 +93,10 @@ export function promptResources(
   return [...unique.values()];
 }
 
+export function renderInstruction(path: string, content: string): string {
+  return `<project_instructions path="${path}">\n${content}\n</project_instructions>`;
+}
+
 function sectionRenders(content: string, resource: Pick<PromptResource, "kind" | "path">): boolean {
   return content.includes(
     resource.kind === "skill"
