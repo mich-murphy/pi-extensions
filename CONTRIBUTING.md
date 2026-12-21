@@ -74,6 +74,7 @@ Run the helper for what you changed.
 - Run every Cargo command with `--locked`.
 - Renovate updates npm lockfiles without installing dependencies. When Renovate or npm changes major version, or the `file:` overrides change, check that an npm update followed by lock file maintenance leaves no installed tree. Both lockfiles must pass the CI provenance check.
 - For a Claude Agent SDK update, follow the [SDK upgrade steps](packages/pi-claude/docs/sdk-upgrade.md).
+- To publish a gateway release or change its pin, follow the [gateway release steps](packages/pi-peers/docs/distribution.md).
 
 ## Naming
 

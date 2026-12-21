@@ -4,7 +4,7 @@ Lets the agent search the current session's full history after compaction, inclu
 
 The root package enables search by default. You don't need to load it separately. Use `/search off` to disable it for the session, even before the first compaction.
 
-See the [default-on comparison](docs/defaults.md) for measured benefits and costs.
+See the [benchmark](docs/benchmark.md#results-behind-the-default) for measured benefits and costs.
 
 ## Commands
 
