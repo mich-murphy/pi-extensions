@@ -48,7 +48,7 @@ A grant with only `app` opens no network path. Each direction needs its own gran
 
 ## Link with guided setup
 
-On each machine, run `/peers` and choose Setup › **Link a remote computer**. See the [README](../README.md#link-a-remote-computer). The machine name must equal the first label of the node's MagicDNS name. Link checks this. To see the Tailscale state, endpoint, and the peer's grants, run `/peers doctor`.
+On each machine, run `/peers` and choose Setup › **Link a remote computer**. See the [README](../README.md#link-a-remote-computer). To see the Tailscale state, endpoint, and the peer's grants, run `/peers doctor`.
 
 ## Limits
 
@@ -69,7 +69,7 @@ On each machine, run `/peers` and choose Setup › **Link a remote computer**. S
    cargo build --locked --release
    ```
 
-2. Write the listener's configuration. Keep the socket path under 100 bytes:
+2. Write the listener's configuration. `machineId` must equal the first label of the machine's MagicDNS name:
 
    ```json
    {
