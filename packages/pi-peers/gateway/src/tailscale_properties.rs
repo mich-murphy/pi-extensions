@@ -1,7 +1,6 @@
 use super::{Failure, fake, identify, parse_status};
 use hegel::{TestCase, generators as gs};
 use serde_json::{Value, json};
-use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -118,7 +117,6 @@ fn prepared(fake: &fake::Fake, mode: &str, address: SocketAddr, machine: &str) -
 
 async fn check_setup_name(fake: &fake::Fake, name: &str, machine: &str) {
     let target = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback target");
-    target.set_nonblocking(true).expect("nonblocking");
     let expected = |other| Failure::Refused(if name == machine { other } else { "own-name" });
     fake.write("status.json", &fake::status(name, "nOwn", "100.64.0.1"));
     let peer = if machine == "peer" { "other" } else { "peer" };
@@ -138,15 +136,18 @@ async fn check_setup_name(fake: &fake::Fake, name: &str, machine: &str) {
         .expect_err("non-tailnet local address")
         .failure;
     assert_eq!(failure, expected("local-address"), "connector");
-    let dialed = target.accept();
-    if name == machine {
-        assert!(dialed.is_ok(), "matching name attempted TCP");
-    } else {
-        assert_eq!(
-            dialed.expect_err("must not dial").kind(),
-            io::ErrorKind::WouldBlock
-        );
+    let sentinel =
+        std::net::TcpStream::connect(target.local_addr().expect("bound")).expect("sentinel dial");
+    let marker = sentinel.local_addr().expect("sentinel address");
+    let mut dialed = 0;
+    while target.accept().expect("accept").1 != marker {
+        dialed += 1;
     }
+    assert_eq!(
+        dialed,
+        usize::from(name == machine),
+        "TCP dials before the sentinel"
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
