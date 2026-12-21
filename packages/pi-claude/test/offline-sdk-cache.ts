@@ -6,11 +6,15 @@ import type { AgentRequest } from "../agent-request";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunSdkQuery } from "../sdk/runner";
 import { testClaudeExecutable } from "./claude-cli";
-import { contextFixture, drain, sonnet } from "./fixtures";
+import { contextFixture, sonnet } from "./fixtures";
 import type { MessageFixture } from "./fixtures";
 import { captureCacheWire, compareCachePrefix } from "./offline-sdk-cache-wire";
 import type { Capture } from "./offline-sdk-cache-wire";
-import { offlineEnvironment, summarizeResult } from "./offline-sdk-observations";
+import {
+  eventsThroughTerminal,
+  offlineEnvironment,
+  summarizeResult,
+} from "./offline-sdk-observations";
 import { replySse } from "./offline-sdk-sse";
 import { startOfflineTransport } from "./offline-sdk-transport";
 
@@ -119,7 +123,7 @@ async function runCacheTurns(
   for (const [index, request] of requests.entries()) {
     enter(index + 1);
     results.length = 0;
-    const events = await drain(
+    const events = await eventsThroughTerminal(
       run(request, sonnet, { reasoning: "low", signal: AbortSignal.timeout(4000) }),
     );
     const terminal = events.at(-1);

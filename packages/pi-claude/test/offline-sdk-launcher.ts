@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -61,12 +61,19 @@ export function offlineSdkSkipReason(): string | undefined {
   return reason;
 }
 
-export async function sandboxedOutput(
+type SandboxedCommand = {
+  readonly file: string;
+  readonly args: ReadonlyArray<string>;
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+};
+
+async function withSandbox<T>(
   command: string,
   args: ReadonlyArray<string>,
   variables: Readonly<Record<string, string | undefined>>,
-  timeout: number,
-): Promise<string> {
+  run: (sandboxed: SandboxedCommand) => Promise<T>,
+): Promise<T> {
   const home = await mkdtemp(resolve(tmpdir(), "pi-sdk-contract-"));
 
   try {
@@ -76,10 +83,11 @@ export async function sandboxedOutput(
       '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))',
     );
 
-    const [jail = "", ...jailArgs] = networkJail(profile) ?? [];
-    const result = await execute(jail, [...jailArgs, command, ...args], {
-      timeout,
-      maxBuffer: 65_536,
+    const [file = "", ...jailArgs] = networkJail(profile) ?? [];
+
+    return await run({
+      file,
+      args: [...jailArgs, command, ...args],
       cwd: home,
       env: {
         PATH: process.env.PATH,
@@ -91,13 +99,68 @@ export async function sandboxedOutput(
         PI_TELEMETRY: "0",
         ...variables,
       },
-    }).catch(() => {
-      throw new Error("sandboxed SDK fixture failed to return a report");
     });
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+export async function sandboxedOutput(
+  command: string,
+  args: ReadonlyArray<string>,
+  variables: Readonly<Record<string, string | undefined>>,
+  timeout: number,
+): Promise<string> {
+  return withSandbox(command, args, variables, async ({ file, args: jailed, cwd, env }) => {
+    const result = await execute(file, jailed, { timeout, maxBuffer: 65_536, cwd, env }).catch(
+      () => {
+        throw new Error("sandboxed SDK fixture failed to return a report");
+      },
+    );
 
     return result.stdout;
+  });
+}
+
+function killGroup(leader: number | undefined): void {
+  try {
+    if (leader !== undefined) {
+      process.kill(-leader, "SIGKILL");
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function firstLineThenKill(
+  { file, args, cwd, env }: SandboxedCommand,
+  timeout: number,
+): Promise<string> {
+  const child = spawn(file, args, {
+    cwd,
+    env,
+    detached: true,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  child.once("error", () => undefined);
+  const timer = setTimeout(killGroup, timeout, child.pid);
+
+  try {
+    let output = "";
+
+    for await (const chunk of child.stdout.setEncoding("utf8")) {
+      output += String(chunk);
+      const end = output.indexOf("\n");
+
+      if (end !== -1) {
+        return output.slice(0, end);
+      }
+    }
+
+    throw new Error("sandboxed SDK fixture failed to return a report");
   } finally {
-    await rm(home, { recursive: true, force: true });
+    clearTimeout(timer);
+    killGroup(child.pid);
   }
 }
 
@@ -128,7 +191,7 @@ export async function runOfflineSdk<T>(
     throw new Error("the offline fixture requires a Claude Code executable");
   }
 
-  const output = await sandboxedOutput(
+  const output = await withSandbox(
     process.execPath,
     [resolve("node_modules/jiti/lib/jiti-cli.mjs"), offlineContractPath],
     {
@@ -136,7 +199,7 @@ export async function runOfflineSdk<T>(
       PI_SDK_OFFLINE_CHILD: "1",
       PI_SDK_OFFLINE_PLAN: JSON.stringify(input),
     },
-    timeout,
+    async (sandboxed) => firstLineThenKill(sandboxed, timeout),
   );
 
   return report.parse(JSON.parse(output));
