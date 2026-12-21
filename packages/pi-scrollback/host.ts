@@ -366,7 +366,12 @@ function attachRoot(
 ) {
   const own = Object.getOwnPropertyDescriptor(root, LAYOUT_NODE);
   const inherited = inheritedLayout(root);
-  const method: unknown = (own ?? inherited)?.value;
+  let method: unknown;
+  try {
+    method = LAYOUT_NODE in root ? root[LAYOUT_NODE] : undefined;
+  } catch {
+    return undefined;
+  }
 
   if (
     typeof method !== "function" ||
@@ -473,11 +478,12 @@ export function createHostAdapter(
       lease = undefined;
     }
     if (root !== undefined && lease === undefined) {
-      lease = attachRoot(root, muted, () => {
+      const attached = attachRoot(root, muted, () => {
         const latest = decodeHost(tui);
         return !disposed && Option.isSome(latest) && latest.value.layoutRoot === root;
       });
-      if (lease !== undefined) {
+      if (attached !== undefined) {
+        lease = attached;
         tui.requestRender();
       }
     }

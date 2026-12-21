@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, test } from "vitest";
+import { describe, test, vi } from "vitest";
 import { LAYOUT_NODE } from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
 import { createHostAdapter } from "../host";
 import { propertyTui, propertyViewport } from "./fixtures/property-viewport";
@@ -159,6 +159,44 @@ describe("scrollback layout ownership", () => {
     adapter.render(40);
     assert.equal(root[LAYOUT_NODE], stop);
     assert.equal(root[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a render nested in discovery leaves no header behind after disposal", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const { root } = propertyViewport();
+    const native = root[LAYOUT_NODE];
+    const renderOnce = vi
+      .fn<() => ReturnType<typeof native>>(() => native.call(root))
+      .mockImplementationOnce(() => {
+        adapter.render(40);
+        return native.call(root);
+      });
+    Object.defineProperty(root, LAYOUT_NODE, { configurable: true, value: renderOnce });
+    tui.setLayoutRoot(root);
+    adapter.render(40);
+    assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    assert.equal(root[LAYOUT_NODE], renderOnce);
+    assert.equal(root[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a layout exposed through a getter shows the header and is restored", () => {
+    const f = propertyViewport("FIRST");
+    const { tui } = propertyTui();
+    const native = f.root[LAYOUT_NODE];
+    Object.defineProperty(f.root, LAYOUT_NODE, { get: () => native, configurable: true });
+    const descriptor = Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE);
+    tui.setLayoutRoot(f.root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    try {
+      f.render();
+      f.transcript.scrollTo(6);
+      assert.equal(f.render()[0], "❯ FIRST");
+    } finally {
+      adapter.dispose();
+    }
+    assert.deepEqual(Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE), descriptor);
   });
 
   test("discovery never clobbers a hook that replaces itself during compatibility probing", () => {
