@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Result } from "effect";
 import type { Schema } from "effect";
+import { lockSync } from "proper-lockfile";
 import { afterEach, assert, describe, expect, test } from "vitest";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
@@ -206,6 +207,29 @@ describe("toggleStateFile", () => {
       operation: "update",
       code: "EISDIR",
     });
+  });
+
+  test("refuses a save while another session holds the lock and keeps both choices on retry", () => {
+    const context = testContext();
+    const first = context.resourceFile("a");
+    const second = context.resourceFile("b");
+    overrides(context.store.set(first, "disabled"));
+    const before = readFileSync(context.statePath, "utf8");
+    const release = lockSync(context.statePath, { realpath: false });
+
+    const failure = failureOf(new ToggleStateFile(context.statePath).set(second, "disabled"));
+
+    assert(failure._tag === "ToggleStateUnavailable");
+    expect(failure).toMatchObject({ operation: "update", code: "ELOCKED" });
+    expect(failure.message).toBe(
+      `Could not update pi-skills state at ${context.statePath}: another Pi session is saving its /skills choices. Try again.`,
+    );
+    expect(readFileSync(context.statePath, "utf8")).toBe(before);
+    release();
+    expect([...overrides(context.store.set(second, "disabled"))]).toStrictEqual([
+      [first, "disabled"],
+      [second, "disabled"],
+    ]);
   });
 
   test("propagates a bug instead of reporting it as a state failure", () => {

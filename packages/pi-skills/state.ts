@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Predicate, Result, Schema } from "effect";
+import { lockSync } from "proper-lockfile";
 import { errnoCode } from "../shared/errno";
 import { diagnosticText } from "./diagnostic-text";
 import { RepositoryLocator } from "./repository";
@@ -16,6 +17,7 @@ const RESET_ADVICE = "Fix the file, or remove it to reset all toggles.";
 
 const SYSTEM_ERROR_REASONS = new Map(
   Object.entries({
+    ELOCKED: "another Pi session is saving its /skills choices. Try again.",
     EACCES: "permission denied. Check the file and folder permissions.",
     EPERM: "operation not permitted. Check the file and folder permissions.",
     ENOSPC: "the disk is full. Free some space and try again.",
@@ -131,6 +133,27 @@ export class ToggleStateFile implements ToggleStateStore {
     value: ToggleValue | "default",
     origin?: "global" | "project",
   ): ToggleStateResult {
+    const lock = fileSystem("update", this.path, () => {
+      mkdirSync(dirname(this.path), { recursive: true });
+      return lockSync(this.path, { realpath: false });
+    });
+
+    if (Result.isFailure(lock)) {
+      return Result.fail(lock.failure);
+    }
+
+    try {
+      return this.update(id, value, origin);
+    } finally {
+      release(lock.success);
+    }
+  }
+
+  private update(
+    id: ResourcePath,
+    value: ToggleValue | "default",
+    origin: "global" | "project" | undefined,
+  ): ToggleStateResult {
     const stored = this.read("update");
 
     if (Result.isFailure(stored)) {
@@ -238,11 +261,21 @@ function fileSystem<A>(
   } catch (error) {
     const code = errnoCode(error);
 
-    if (code !== undefined && Predicate.hasProperty(error, "syscall")) {
+    if (code === "ELOCKED" || (code !== undefined && Predicate.hasProperty(error, "syscall"))) {
       return Result.fail(new ToggleStateUnavailable(operation, path, code, error));
     }
 
     throw error;
+  }
+}
+
+function release(unlock: () => void): void {
+  try {
+    unlock();
+  } catch (error) {
+    if (errnoCode(error) === undefined) {
+      throw error;
+    }
   }
 }
 
