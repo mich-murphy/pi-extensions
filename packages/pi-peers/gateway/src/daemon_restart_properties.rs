@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 
 #[hegel::test(crate::transport::transport_properties::support::property_settings(200, 57_631))]
 fn restart_does_not_replace_a_pending_request(tc: hegel::TestCase) {

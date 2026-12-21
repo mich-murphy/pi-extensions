@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use crate::wire::{self, Role};
+use crate::wire;
 
 /// The app capability name granted in the tailnet policy file.
 pub(crate) const CAPABILITY: &str = "github.com/mich-murphy/cap/pi-peers";
@@ -102,7 +102,7 @@ impl Caps {
             {
                 return Err(Bounds);
             }
-            let strict = wire::decode_json(entry.get().as_bytes(), Role::RemoteLink).is_ok();
+            let strict = wire::decode_json(entry.get().as_bytes()).is_ok();
             let (true, Some(scopes), Some(allow)) =
                 (strict, strings(&value["scopes"]), strings(&value["allow"]))
             else {
@@ -168,13 +168,7 @@ impl Caps {
     pub(crate) fn digest(&self) -> String {
         let text = self.report().to_string();
         let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
-        digest.as_ref()[..8]
-            .iter()
-            .fold(String::new(), |mut output, byte| {
-                use std::fmt::Write;
-                write!(output, "{byte:02x}").expect("writing to String cannot fail");
-                output
-            })
+        wire::hex(&digest.as_ref()[..8])
     }
 }
 

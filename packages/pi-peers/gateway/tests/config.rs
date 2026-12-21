@@ -47,9 +47,12 @@ fn unknown_duplicate_and_ambiguous_policy_is_rejected() {
     let mut value = valid();
     value["policies"] = json!([value["policies"][0], value["policies"][0]]);
     invalid.push(value);
-    let mut value = valid();
-    value["machineId"] = json!("Alpha");
-    invalid.push(value);
+    for name in ["Alpha", "alPha"] {
+        let mut value = valid();
+        value["machineId"] = json!(name);
+        value["policies"] = json!([]);
+        invalid.push(value);
+    }
     let mut value = valid();
     value["socketPath"] = json!("relative.sock");
     invalid.push(value);

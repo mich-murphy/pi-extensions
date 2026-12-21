@@ -2,6 +2,7 @@ use super::*;
 use crate::transport::transport_properties::{reach, support};
 use hegel::generators as gs;
 use std::os::unix::fs::DirBuilderExt as _;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const ID: ConnectionId = ConnectionId(1);
