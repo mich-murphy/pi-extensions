@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { formatSkillsForPrompt, getAgentDir, initTheme } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, initTheme } from "@earendil-works/pi-coding-agent";
 import type {
   BuildSystemPromptOptions,
   ExtensionCommandContext,
@@ -31,7 +31,7 @@ const research: Skill = {
   disableModelInvocation: false,
 };
 
-const options: BuildSystemPromptOptions = { cwd, skills: [research] };
+const options: BuildSystemPromptOptions = { cwd, sections: {}, skills: [research] };
 
 const temporaryDirectories: Array<string> = [];
 
@@ -271,11 +271,9 @@ describe("extension lifecycle", () => {
 
     piSkills(piMock);
 
-    const result = handlers.before_agent_start?.(
-      {
-        systemPrompt: `base${formatSkillsForPrompt([skill])}`,
-        systemPromptOptions: { cwd, skills: [skill] },
-      },
+    const systemPromptOptions = { cwd, sections: {}, skills: [skill] };
+    handlers.before_agent_start?.(
+      { systemPrompt: "base", systemPromptOptions },
       {
         ui: { notify: () => undefined },
         model: undefined,
@@ -286,7 +284,7 @@ describe("extension lifecycle", () => {
       },
     );
 
-    expect(result).toStrictEqual({ systemPrompt: "base" });
+    expect(systemPromptOptions.skills).toStrictEqual([]);
   });
 
   test("rejects command arguments and non-TUI sessions", async () => {
@@ -381,9 +379,15 @@ describe("extension lifecycle", () => {
   test("contributes trusted project skills and hides them until enabled", async () => {
     const project = projectWithSkill();
 
-    const event = {
-      systemPrompt: `base${formatSkillsForPrompt([project.skill])}`,
-      systemPromptOptions: { cwd: project.directory, skills: [project.skill] },
+    const start = async (testHarness: ReturnType<typeof harness>) => {
+      const systemPromptOptions = {
+        cwd: project.directory,
+        sections: {},
+        skills: [project.skill],
+      };
+      await testHarness.emit("before_agent_start", { systemPrompt: "base", systemPromptOptions });
+
+      return systemPromptOptions.skills;
     };
 
     const hidden = harness(storeWith(), project.directory);
@@ -392,35 +396,21 @@ describe("extension lifecycle", () => {
     await expect(hidden.emit("resources_discover")).resolves.toStrictEqual({
       skillPaths: [project.skill.filePath],
     });
-    await expect(hidden.emit("before_agent_start", event)).resolves.toStrictEqual({
-      systemPrompt: "base",
-    });
+    await expect(start(hidden)).resolves.toStrictEqual([]);
     await enabled.emit("resources_discover");
-    await expect(enabled.emit("before_agent_start", event)).resolves.toBeUndefined();
-  });
-
-  test("reports prompt sections that cannot be updated and deduplicates the warning", async () => {
-    const testHarness = harness(storeWith({ [skillPath]: "disabled" }));
-    const event = { systemPrompt: "base", systemPromptOptions: options };
-
-    await expect(testHarness.emit("before_agent_start", event)).resolves.toBeUndefined();
-    await expect(testHarness.emit("before_agent_start", event)).resolves.toBeUndefined();
-    expect(testHarness.notifications).toStrictEqual([
-      "pi-skills could not hide disabled skills: another extension may have changed the prompt.",
-    ]);
+    await expect(start(enabled)).resolves.toStrictEqual([project.skill]);
   });
 
   test("leaves the prompt unchanged, reports a state failure once, and again after it recovers", async () => {
     let result: ReturnType<ToggleStateStore["load"]> = failure("load");
     const testHarness = harness({ load: () => result, set: () => failure("update") });
 
-    const event = {
-      systemPrompt: `base${formatSkillsForPrompt([research])}`,
-      systemPromptOptions: options,
-    };
+    const systemPromptOptions = { cwd, sections: {}, skills: [research] };
+    const event = { systemPrompt: "base", systemPromptOptions };
 
     await expect(testHarness.emit("before_agent_start", event)).resolves.toBeUndefined();
     await expect(testHarness.emit("before_agent_start", event)).resolves.toBeUndefined();
+    expect(systemPromptOptions.skills).toStrictEqual([research]);
     expect(testHarness.notifications).toHaveLength(1);
 
     result = Result.succeed(overrides());

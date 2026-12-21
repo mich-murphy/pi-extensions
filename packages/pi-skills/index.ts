@@ -73,7 +73,7 @@ export type PromptContext = UiContext & {
   };
 };
 
-export type PromptFilterResult = { systemPrompt: string } | { message: ToggleNote } | undefined;
+export type PromptFilterResult = { message: ToggleNote } | undefined;
 
 export type GuardedToolCall = Readonly<Pick<ToolCallEvent, "toolName" | "input">>;
 
@@ -199,7 +199,6 @@ class PiSkills {
   private resources: ReadonlyArray<ToggleResource> = [];
   private readonly manualSkills = new Set<string>();
   private readonly reportStateFailure = createFailureReporter();
-  private readonly reportPromptFailure = createFailureReporter();
   private sessionId: string | undefined;
   private parentId: string | undefined;
   private answering = false;
@@ -302,30 +301,19 @@ class PiSkills {
     const hidden =
       loaded === undefined ? undefined : this.desiredHidden(disabledIds(loaded, resources));
 
-    return "sections" in options
-      ? this.filterSections(event, ctx, { hidden, started })
-      : this.filterLegacy(event, ctx, hidden);
-  }
-
-  private filterSections(
-    event: PromptFilterEvent,
-    ctx: PromptContext,
-    run: { readonly hidden: ReadonlySet<ResourcePath> | undefined; readonly started: number },
-  ): PromptFilterResult {
-    const options = event.systemPromptOptions;
-    const resources = promptResources(options, this.resources);
-    const snapshot = promptSnapshot(ctx.sessionManager.buildSessionProjection(), resources);
+    const editable = promptResources(options, resources);
+    const snapshot = promptSnapshot(ctx.sessionManager.buildSessionProjection(), editable);
 
     const plan = planPrompt({
       ...snapshot,
       refreshSkills: canRefreshSkills(ctx.model, options),
-      resources,
-      desiredHidden: run.hidden,
+      resources: editable,
+      desiredHidden: hidden,
       options,
     });
 
     if (plan.hidden.size > 0) {
-      hideResources(event, (path) => plan.hidden.has(resourcePathId(path, options.cwd)));
+      hideResources(options, (path) => plan.hidden.has(resourcePathId(path, options.cwd)));
     }
 
     this.debug?.(
@@ -334,43 +322,14 @@ class PiSkills {
         model: ctx.model,
         snapshot,
         plan,
-        resources,
-        desiredHidden: run.hidden,
+        resources: editable,
+        desiredHidden: hidden,
         options,
-        durationMs: performance.now() - run.started,
+        durationMs: performance.now() - started,
       }),
     );
 
     return plan.note === undefined ? undefined : { message: plan.note };
-  }
-
-  private filterLegacy(
-    event: PromptFilterEvent,
-    ctx: UiContext,
-    hidden: ReadonlySet<ResourcePath> | undefined,
-  ): PromptFilterResult {
-    if (hidden === undefined || hidden.size === 0) {
-      return undefined;
-    }
-
-    const result = hideResources(event, (path) =>
-      hidden.has(resourcePathId(path, event.systemPromptOptions.cwd)),
-    );
-
-    if (result._tag === "options-filtered") {
-      return undefined;
-    }
-
-    this.reportPromptFailure(
-      ctx,
-      result.unmatched.length > 0
-        ? `pi-skills could not hide disabled ${result.unmatched.join(" and ")}: another extension may have changed the prompt.`
-        : undefined,
-    );
-
-    return result.systemPrompt === event.systemPrompt
-      ? undefined
-      : { systemPrompt: result.systemPrompt };
   }
 
   async guardToolCall(

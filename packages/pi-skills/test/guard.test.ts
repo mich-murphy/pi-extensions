@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { formatSkillsForPrompt, initTheme } from "@earendil-works/pi-coding-agent";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { afterEach, assert, describe, expect, test } from "vitest";
@@ -139,16 +139,15 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
     sessionManager: { getHeader: () => headerFor(parentSession) },
   });
 
-  const start = (skills: ReadonlyArray<Skill>, contextPaths: ReadonlyArray<string>) =>
+  const start = (skills: ReadonlyArray<Skill>, contextPaths: ReadonlyArray<string>) => {
+    const systemPromptOptions = {
+      cwd,
+      sections: {},
+      skills: [...skills],
+      contextFiles: contextPaths.map((path) => ({ path, content: "rules" })),
+    };
     handlers.before_agent_start?.(
-      {
-        systemPrompt: `base${formatSkillsForPrompt([...skills])}`,
-        systemPromptOptions: {
-          cwd,
-          skills: [...skills],
-          contextFiles: contextPaths.map((path) => ({ path, content: "rules" })),
-        },
-      },
+      { systemPrompt: "base", systemPromptOptions },
       {
         ...context(),
         model: undefined,
@@ -159,6 +158,9 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
         },
       },
     );
+
+    return systemPromptOptions.skills.map(({ name }) => name);
+  };
 
   const call = async (
     toolName: string,
@@ -592,33 +594,33 @@ describe("pi-skills guard", () => {
             press("\u001b[B");
             press("\r");
 
-            for (const { expected, label, other, expectedPrompt, read } of [
+            for (const { expected, label, other, listed, read } of [
               {
                 expected: "disabled",
                 label: "Off",
                 other: "On",
-                expectedPrompt: { systemPrompt: "base" },
+                listed: [],
                 read: true,
               },
               {
                 expected: "enabled",
                 label: "On",
                 other: "Off",
-                expectedPrompt: undefined,
+                listed: ["deploy"],
                 read: false,
               },
               {
                 expected: "disabled",
                 label: "Off",
                 other: "On",
-                expectedPrompt: { systemPrompt: "base" },
+                listed: [],
                 read: true,
               },
               {
                 expected: "enabled",
                 label: "On",
                 other: "Off",
-                expectedPrompt: undefined,
+                listed: ["deploy"],
                 read: false,
               },
             ]) {
@@ -634,8 +636,7 @@ describe("pi-skills guard", () => {
                 const policy = new ResourcePolicy(saved);
                 expect(policy.value(skillResource(skill.filePath, "deploy"))).toBe(expected);
                 const guard = guarded(store, checkout);
-                const prompt = guard.start([skill], []);
-                expect(prompt).toStrictEqual(expectedPrompt);
+                expect(guard.start([skill], [])).toStrictEqual(listed);
                 expect(Boolean(await guard.call("read", { path: skill.filePath }))).toBe(read);
               }
 
