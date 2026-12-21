@@ -53,14 +53,20 @@ function textKind(text: string): SdkFailureKind {
   return TEXT_KINDS.find(([, pattern]) => pattern.test(text))?.[0] ?? "provider";
 }
 
+const REASONS_EXPLAINED_BY_TEXT: ReadonlySet<SdkQueryError["reason"]["_tag"]> = new Set([
+  "ProcessExited",
+  "ProcessKilled",
+  "Unclassified",
+]);
+
 function queryFailureKind({ cause, reason }: SdkQueryError): SdkFailureKind {
-  if (reason._tag === "WorkingDirectoryUnavailable") {
-    return "provider";
+  if (reason._tag === "Cancelled") {
+    return "cancelled";
   }
 
-  return reason._tag === "Cancelled"
-    ? "cancelled"
-    : textKind(cause instanceof Error ? cause.message : String(cause));
+  return REASONS_EXPLAINED_BY_TEXT.has(reason._tag)
+    ? textKind(cause instanceof Error ? cause.message : String(cause))
+    : "provider";
 }
 
 type ResultKind =
