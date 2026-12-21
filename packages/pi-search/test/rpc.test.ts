@@ -6,7 +6,7 @@ import { RpcClient } from "@earendil-works/pi-coding-agent";
 import { Option, Schema } from "effect";
 import { Value } from "typebox/value";
 import { describe, expect, test } from "vitest";
-import { READ_OUTPUT, SEARCH_OUTPUT } from "./fake-pi.ts";
+import { EXPECTED_READ_OUTPUT, EXPECTED_SEARCH_OUTPUT } from "./fake-pi.ts";
 
 const SEARCH_TOOL = "search_history";
 const READ_TOOL = "read_history";
@@ -184,10 +184,10 @@ function expectStructuredScriptResult(
   const [hit] = returned.found.hits;
   const [part] = returned.entry.parts;
 
-  expect(Value.Check(SEARCH_OUTPUT, searchEnd?.result.structuredContent)).toBe(true);
-  expect(Value.Check(READ_OUTPUT, readEnd?.result.structuredContent)).toBe(true);
-  expect(Value.Check(SEARCH_OUTPUT, returned.found)).toBe(true);
-  expect(Value.Check(READ_OUTPUT, returned.entry)).toBe(true);
+  expect(Value.Check(EXPECTED_SEARCH_OUTPUT, searchEnd?.result.structuredContent)).toBe(true);
+  expect(Value.Check(EXPECTED_READ_OUTPUT, readEnd?.result.structuredContent)).toBe(true);
+  expect(Value.Check(EXPECTED_SEARCH_OUTPUT, returned.found)).toBe(true);
+  expect(Value.Check(EXPECTED_READ_OUTPUT, returned.entry)).toBe(true);
   expect(codemodeEnd?.isError).toBe(false);
   expect(returned.found.hits.map(({ source }) => source)).not.toContain("tool_call");
   expect(hit).toMatchObject({ source: "user", beforeCompaction: true });
@@ -222,7 +222,7 @@ describe("search_history in a real Pi session", () => {
         expect(ends.map((end) => end.toolName)).toStrictEqual([SEARCH_TOOL]);
         expect(ends[0]?.result.content[0]?.text).toContain(DETAIL);
         expect(ends[0]?.result.content[0]?.text).toContain("· before compaction");
-        expect(Value.Check(SEARCH_OUTPUT, ends[0]?.result.structuredContent)).toBe(true);
+        expect(Value.Check(EXPECTED_SEARCH_OUTPUT, ends[0]?.result.structuredContent)).toBe(true);
 
         await expect(client.prompt("/search off")).resolves.toBe("handled");
         await client.promptAndWait("Carry on.", undefined, TIMEOUT);

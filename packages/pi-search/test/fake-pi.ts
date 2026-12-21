@@ -13,7 +13,7 @@ const HISTORY_SOURCE = Type.Union([
   Type.Literal("summary"),
 ]);
 
-export const SEARCH_OUTPUT = Type.Object({
+export const EXPECTED_SEARCH_OUTPUT = Type.Object({
   total: Type.Number(),
   hits: Type.Array(
     Type.Object({
@@ -30,7 +30,7 @@ export const SEARCH_OUTPUT = Type.Object({
   error: Type.Optional(Type.String()),
 });
 
-export const READ_OUTPUT = Type.Object({
+export const EXPECTED_READ_OUTPUT = Type.Object({
   found: Type.Boolean(),
   parts: Type.Array(
     Type.Object({

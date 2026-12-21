@@ -1,4 +1,6 @@
 import type { SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import type { Static } from "typebox";
 
 const SEPARATOR = "\u0000";
 const BLOCK_CHARS = 1_048_576;
@@ -25,52 +27,51 @@ const READ_TOTAL_CHARS = 9000;
 const MAX_NEIGHBOURS = 10;
 const DEFAULT_AFTER = 2;
 
-export type HistorySource =
-  | "user"
-  | "assistant"
-  | "tool_call"
-  | "tool_result"
-  | "user_bash"
-  | "custom"
-  | "summary";
+const HISTORY_SOURCE = Type.Union([
+  Type.Literal("user"),
+  Type.Literal("assistant"),
+  Type.Literal("tool_call"),
+  Type.Literal("tool_result"),
+  Type.Literal("user_bash"),
+  Type.Literal("custom"),
+  Type.Literal("summary"),
+]);
 
-export type SearchHit = {
-  readonly id: string;
-  readonly source: HistorySource;
-  readonly tool?: string;
-  readonly isError?: boolean;
-  readonly timestamp: string;
-  readonly beforeCompaction: boolean;
-  readonly score: number;
-  readonly excerpt: string;
-};
+const PART_META = Type.Object({
+  id: Type.String(),
+  source: HISTORY_SOURCE,
+  tool: Type.Optional(Type.String()),
+  isError: Type.Optional(Type.Boolean()),
+  timestamp: Type.String(),
+  beforeCompaction: Type.Boolean(),
+});
 
-export type SearchData = {
-  readonly total: number;
-  readonly hits: Array<SearchHit>;
-  readonly error?: string;
-};
+export const SEARCH_OUTPUT = Type.Object({
+  total: Type.Number(),
+  hits: Type.Array(
+    Type.Object({ ...PART_META.properties, score: Type.Number(), excerpt: Type.String() }),
+  ),
+  error: Type.Optional(Type.String()),
+});
+
+export const READ_OUTPUT = Type.Object({
+  found: Type.Boolean(),
+  parts: Type.Array(
+    Type.Object({ ...PART_META.properties, text: Type.String(), truncated: Type.Boolean() }),
+  ),
+  truncated: Type.Boolean(),
+});
+
+type HistorySource = Static<typeof HISTORY_SOURCE>;
+type PartMeta = Static<typeof PART_META>;
+export type SearchData = Static<typeof SEARCH_OUTPUT>;
+export type SearchHit = SearchData["hits"][number];
+export type ReadData = Static<typeof READ_OUTPUT>;
+type ReadPart = ReadData["parts"][number];
 
 export type SearchOutput = {
   readonly text: string;
   readonly data: SearchData;
-};
-
-export type ReadPart = {
-  readonly id: string;
-  readonly source: HistorySource;
-  readonly tool?: string;
-  readonly isError?: boolean;
-  readonly timestamp: string;
-  readonly beforeCompaction: boolean;
-  readonly text: string;
-  readonly truncated: boolean;
-};
-
-export type ReadData = {
-  readonly found: boolean;
-  readonly parts: Array<ReadPart>;
-  readonly truncated: boolean;
 };
 
 export type ReadOutput = {
@@ -738,15 +739,6 @@ function linkFor(index: HistoryIndex, part: Part): string {
 
   return "";
 }
-
-type PartMeta = {
-  id: string;
-  source: HistorySource;
-  tool?: string;
-  isError?: boolean;
-  timestamp: string;
-  beforeCompaction: boolean;
-};
 
 function partMeta(part: Part, kept: number): PartMeta {
   const meta: PartMeta = {

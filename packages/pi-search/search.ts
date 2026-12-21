@@ -4,7 +4,13 @@ import { Type } from "typebox";
 import type { Static, TSchema } from "typebox";
 import { onOffCommand } from "../shared/on-off-command.ts";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
-import { readHistoryOutput, searchHistoryOutput, warmIndex } from "./history.ts";
+import {
+  READ_OUTPUT,
+  readHistoryOutput,
+  SEARCH_OUTPUT,
+  searchHistoryOutput,
+  warmIndex,
+} from "./history.ts";
 import type { ReadData, SearchData } from "./history.ts";
 
 const SEARCH_TOOL = "search_history";
@@ -35,50 +41,6 @@ const READ_PARAMETERS = Type.Object({
   id: Type.String({ description: "Entry id from search_history" }),
   before: Type.Optional(Type.Number({ description: "Entries before (max 10)" })),
   after: Type.Optional(Type.Number({ description: "Entries after (max 10)" })),
-});
-
-const HISTORY_SOURCE = Type.Union([
-  Type.Literal("user"),
-  Type.Literal("assistant"),
-  Type.Literal("tool_call"),
-  Type.Literal("tool_result"),
-  Type.Literal("user_bash"),
-  Type.Literal("custom"),
-  Type.Literal("summary"),
-]);
-
-const SEARCH_OUTPUT = Type.Object({
-  total: Type.Number(),
-  hits: Type.Array(
-    Type.Object({
-      id: Type.String(),
-      source: HISTORY_SOURCE,
-      tool: Type.Optional(Type.String()),
-      isError: Type.Optional(Type.Boolean()),
-      timestamp: Type.String(),
-      beforeCompaction: Type.Boolean(),
-      score: Type.Number(),
-      excerpt: Type.String(),
-    }),
-  ),
-  error: Type.Optional(Type.String()),
-});
-
-const READ_OUTPUT = Type.Object({
-  found: Type.Boolean(),
-  parts: Type.Array(
-    Type.Object({
-      id: Type.String(),
-      source: HISTORY_SOURCE,
-      tool: Type.Optional(Type.String()),
-      isError: Type.Optional(Type.Boolean()),
-      timestamp: Type.String(),
-      beforeCompaction: Type.Boolean(),
-      text: Type.String(),
-      truncated: Type.Boolean(),
-    }),
-  ),
-  truncated: Type.Boolean(),
 });
 
 const READ_ONLY = {
