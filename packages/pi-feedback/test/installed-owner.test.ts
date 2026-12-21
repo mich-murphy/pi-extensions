@@ -110,6 +110,18 @@ describe("owners for installed extension packages", () => {
     );
   });
 
+  test("a worker lifecycle report does not mark a model approval refusal blocked", async () => {
+    const area = "@gotgenes/pi-subagents";
+    pi.runStart();
+    await pi.end("get_subagent_result", true, "Operator approval required", "approval");
+    await pi.call({ ...reportParams, area, component: "worker lifecycle", impact: "blocked" });
+    const { events } = await readLedger(ledger);
+    expect(deriveGroups(events)).toMatchObject([
+      { tool: null, blocked: true },
+      { tool: "get_subagent_result", blocked: false },
+    ]);
+  });
+
   test("a report naming an installed package's area is owned by it; others stay as before", async () => {
     let session = 0;
     const areas = [...INSTALLED.map(({ name }) => name), "pi", "instructions", "pi-claude"];

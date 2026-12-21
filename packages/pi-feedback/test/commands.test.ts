@@ -104,6 +104,42 @@ describe("pi-feedback commands", () => {
     );
   });
 
+  test("keeps unowned and excluded signals in --all without assigning the MCP server blame", async () => {
+    const owner = "unattributed";
+    const tool = "mcp__device_mcp__wait";
+    const fingerprint = `${tool}: invalid input`;
+    const mcp = signal({ n: 3, session: "a", owner, tool, fingerprint });
+    const excluded = signal({ n: 4, session: "a", cause: "parallel-batch", fingerprint: "batch" });
+    const area = "environment";
+    const written = { ...report({ n: 5, session: "a", owner }), area };
+    write(io.ledger, [mcp, excluded, written]);
+
+    await run("queue", "--json");
+    expect(JSON.parse(io.stdout)).toMatchObject([{ id: claudeGroup }, { owner, area }]);
+    await run("queue");
+    expect(io.stdout).toContain(area);
+    expect(io.stdout).not.toContain(groupId(owner, fingerprint));
+    await run("queue", "--all", "--json");
+    expect(JSON.parse(io.stdout)).toMatchObject([
+      { id: claudeGroup },
+      { owner, area },
+      { owner, area: "mcp:device_mcp", fixedIn: null, ready: false },
+      { records: 0, excluded: 1 },
+    ]);
+  });
+
+  test("a report brings an unowned signal into view even when the failure was excluded", async () => {
+    const owner = "unattributed";
+    const failure = signal({ n: 3, session: "a", owner, cause: "parallel-batch" });
+    const linked = { ...report({ n: 4, session: "a", owner }), toolCallIds: ["failed"] };
+    write(io.ledger, [{ ...failure, toolCallId: "failed" }, linked]);
+    await run("queue", "--json");
+    expect(JSON.parse(io.stdout)).toMatchObject([
+      { id: claudeGroup },
+      { owner, records: 0, linkedReports: [linked.id] },
+    ]);
+  });
+
   test("reads several ledgers together and reports unreadable lines", async () => {
     const other = join(root, "other.jsonl");
     write(other, [{ ...signal({ n: 3, session: "c" }), parentOrSelf: "c" }]);
