@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
-import { booleans, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
-import { describe, test } from "vitest";
+import { booleans, integers, oneOf, sampledFrom, text } from "@hegeldev/hegel/generators";
+import { describe, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import type { Hit } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { readUsageLimitNotice } from "../usage-limit";
+import { ceilMinute, formatLocalTime, readUsageLimitNotice } from "../usage-limit";
 
 const MAX = 8_640_000_000_000_000;
 const REQUIRED = [
@@ -100,5 +101,57 @@ describe("usage-limit notices", () => {
     await reachRun(propertySettings(), REQUIRED, (tc, hit) => {
       assertEpoch(tc, hit);
     });
+  });
+});
+
+const minute = 60_000;
+const instants = [
+  "2026-04-04T16:00:00Z",
+  "2026-10-03T16:00:00Z",
+  "2026-10-04T13:00:00Z",
+  "2026-10-05T00:00:00Z",
+].map((iso) => Date.parse(iso));
+
+function assertReset(tc: TestCase): void {
+  const zone = tc.draw(sampledFrom(["Australia/Melbourne", "Etc/UTC"]));
+  const anchor = tc.draw(sampledFrom(instants));
+  const offset = tc.draw(
+    oneOf(
+      integers({ minValue: -120 * minute, maxValue: 120 * minute }),
+      sampledFrom([-minute, -1, 0, 1]),
+    ),
+  );
+  const reset = anchor + offset;
+  vi.stubEnv("TZ", zone);
+  try {
+    const shown = formatLocalTime(ceilMinute(reset)).replaceAll(/\s/gu, " ");
+    const clock = new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    });
+    const before = reset - (reset % minute);
+    const parsed = [before, before + minute].find((epoch) =>
+      shown.includes(clock.format(epoch).replaceAll(/\s/gu, " ")),
+    );
+    assert.ok(parsed !== undefined && parsed >= reset && parsed < reset + minute, shown);
+    const dates = new Intl.DateTimeFormat(undefined, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    });
+    assert.ok(shown.includes(dates.format(parsed)), shown);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
+
+describe("reset time formatting", () => {
+  test("formats the rounded minute including its own date and zone across DST", async () => {
+    await new Hegel((tc) => {
+      assertReset(tc);
+    })
+      .settings(propertySettings())
+      .run();
   });
 });

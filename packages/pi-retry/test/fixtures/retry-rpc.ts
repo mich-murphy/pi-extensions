@@ -88,6 +88,7 @@ function controlledRetry(pi: ExtensionAPI) {
         timers.delete(once);
       };
     },
+    random: () => 0,
     formatTime: String,
     writeStderr: (line) => {
       process.stderr.write(line);

@@ -134,7 +134,7 @@ def main():
                 time.sleep(.2)
             assert len(records(name)) == 1, name
             time.sleep(.5)
-            deadlines.append(time.monotonic() + 64)
+            deadlines.append(time.monotonic() + 137)
             if scenario == "aborted":
                 actions.append({"case": name, "at": time.time(), "input": "<Escape>"})
                 t("send-keys", "-t", name, "Escape")
@@ -170,7 +170,8 @@ def main():
             assert len(rows) == expected_count, f"{name}: expected {expected_count} requests, got {len(rows)}"
             assert "/retry off to cancel" not in text, name
             if name == "resume":
-                assert rows[0]["resetsAt"] <= rows[1]["at"] < rows[0]["resetsAt"] + 15000
+                rounded_reset = ((rows[0]["resetsAt"] + 59_999) // 60_000) * 60_000
+                assert rounded_reset <= rows[1]["at"] < rounded_reset + 75_000
                 serialized = json.dumps(rows[1]["messages"])
                 assert "FAILED_ATTEMPT_SENTINEL" not in serialized
                 assert "Retried" not in serialized and '"customType": "retry"' not in serialized

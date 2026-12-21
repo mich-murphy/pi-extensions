@@ -13,8 +13,9 @@ import { assistantEntry, fakePi, userEntry } from "./fake-pi";
 
 const RETRY_TYPE = "retry";
 const LEGACY_RETRY_TYPE = "auto-resume";
-const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
+const MAX_WAIT_MS = 24 * 60 * 60 * 1000;
 const MINUTE = 60_000;
+const round = (epoch: number) => Math.ceil(epoch / MINUTE) * MINUTE;
 const CONNECTION_ERROR = "Connection error.";
 const reasons = ["usage", "transient"] as const;
 type Reason = (typeof reasons)[number];
@@ -37,10 +38,10 @@ function fail(pi: Host, reason: Reason, due: number) {
   return pi.settle("error", [assistantEntry("failed", "error", CONNECTION_ERROR)]);
 }
 
-function marker(reason: Reason, due: number, attempt: number): Marker {
+function marker(reason: Reason, reset: number, attempt: number): Marker {
   const content =
     reason === "usage"
-      ? `Retried after the usage limit reset at t+${String(due / MINUTE)}m`
+      ? `Retried after the usage limit reset at t+${String(round(reset) / MINUTE)}m`
       : `Retried after a transient provider error (attempt ${String(attempt)})`;
   return {
     message: { customType: RETRY_TYPE, display: true, content },
@@ -63,10 +64,11 @@ function lifecycle(pi: Host, start: number) {
 
   return {
     acquire(reason: Reason, delay: number) {
-      const due = now + delay;
+      const reset = now + delay;
+      const due = reason === "usage" ? round(reset) : reset;
       attempt = reason === "transient" ? attempt + 1 : 0;
-      assert.ok(fail(pi, reason, due), "retry wait acquired");
-      pending = { due, marker: marker(reason, due, attempt) };
+      assert.ok(fail(pi, reason, reset), "retry wait acquired");
+      pending = { due, marker: marker(reason, reset, attempt) };
       checkWait(pi, true, sent);
       return due;
     },
@@ -175,7 +177,6 @@ const noticeSources = [
 const noticeLabels = [
   ...pairings.map(({ label }) => label),
   ...noticeSources,
-  "notice-at-cap",
   "aborted-with-error",
   "stale-suppresses",
   "far-suppresses",
@@ -185,7 +186,9 @@ function drawNoticeTrace(tc: TestCase) {
   const pairing = tc.draw(sampledFrom(pairings));
   const source = tc.draw(sampledFrom(noticeSources));
   const now = tc.draw(integers({ minValue: 1000, maxValue: 10_000_000 }));
-  const delta = tc.draw(sampledFrom([-1, 0, 1, MAX_WAIT_MS, MAX_WAIT_MS + 1]));
+  const delta = tc.draw(
+    sampledFrom([-2 * MINUTE - 1, -2 * MINUTE, -1, 0, 1, MAX_WAIT_MS, MAX_WAIT_MS + 1]),
+  );
   const outcome = tc.draw(
     sampledFrom(["error", "error", "error", "aborted", "completed"] as const),
   );
@@ -236,10 +239,7 @@ function expectedNoticeWait({
   if (source !== "current" && source !== "replace-notice") {
     return "transient";
   }
-  if (pairing.matches && delta > 0 && delta <= MAX_WAIT_MS) {
-    return "usage";
-  }
-  return undefined;
+  return pairing.matches && delta >= -2 * MINUTE && delta <= MAX_WAIT_MS ? "usage" : undefined;
 }
 
 function omission(id: string) {
@@ -264,8 +264,8 @@ function checkNoticeTrace(pi: Host, trace: NoticeTrace, lateReset: boolean): voi
   checkWait(pi, expected !== undefined, []);
   assert.deepStrictEqual(pi.appended, []);
   assert.equal(pi.notifications.length, Number(expected !== undefined));
-  const prefix = expected === "usage" ? "Usage limit reached." : "Provider error.";
   if (expected !== undefined) {
+    const prefix = expected === "usage" ? "Usage limit reached." : "Provider error.";
     assert.ok(
       pi.notifications[0]?.message.startsWith(prefix) === true,
       `expected a ${expected} wait: ${JSON.stringify(pi.notifications)}`,
@@ -290,16 +290,13 @@ function markCurrentNotice(
   delta: number,
   hit: Hit<(typeof noticeLabels)[number]>,
 ): void {
-  if (delta > 0 && delta <= MAX_WAIT_MS) {
+  if (delta >= -2 * MINUTE && delta <= MAX_WAIT_MS) {
     hit(pairing.label);
   }
   if (!pairing.matches) {
     return;
   }
-  if (delta === MAX_WAIT_MS) {
-    hit("notice-at-cap");
-  }
-  if (delta <= 0) {
+  if (delta < -2 * MINUTE) {
     hit("stale-suppresses");
   }
   if (delta > MAX_WAIT_MS) {
@@ -418,7 +415,7 @@ describe("retry lifecycle properties", () => {
       const due = tc.draw(integers({ minValue: MINUTE + 1, maxValue: MAX_WAIT_MS }));
       const sleptAt = tc.draw(integers({ minValue: 0, maxValue: due - MINUTE - 1 }));
       const nextCheck = (Math.floor(sleptAt / MINUTE) + 1) * MINUTE;
-      const jumpedBy = due - sleptAt + duration(tc);
+      const jumpedBy = round(due) - sleptAt + duration(tc);
       const pi = host(tc.draw(sampledFrom(["tui", "rpc"])));
       assert.ok(fail(pi, "usage", due));
       pi.advanceTo(sleptAt, "scheduled");
@@ -443,7 +440,7 @@ describe("retry lifecycle properties", () => {
       assert.ok(fail(pi, "usage", due));
       assert.deepEqual(pi.notifications[0], {
         level: "warning",
-        message: `Usage limit reached. Retry planned for ${pi.deps.formatTime(due)}; \`/retry off\` cancels.`,
+        message: `Usage limit reached. Retry planned for ${pi.deps.formatTime(round(due))}; \`/retry off\` cancels.`,
       });
       pi.advanceTo(correctAt, "scheduled");
       pi.jumpWallBy(-rollback);
@@ -457,7 +454,7 @@ describe("retry lifecycle properties", () => {
         elapsed += duration(tc);
         pi.advanceTo(elapsed, "scheduled");
       }
-      pi.advanceTo(elapsed + Math.max(0, due - pi.deps.now()) + MINUTE, "scheduled");
+      pi.advanceTo(elapsed + Math.max(0, round(due) - pi.deps.now()) + MINUTE, "scheduled");
       checkWait(pi, false, [marker("usage", due, 1)]);
       assert.ok(
         pi.sentTimes.every((at) => at >= due),
@@ -579,6 +576,28 @@ describe("retry lifecycle properties", () => {
 
   test("RT06 submits each marker exactly once on the first due idle tick", async () => {
     await assertLifecycle();
+  });
+
+  test("a reset up to two minutes old waits a full minute before resuming", () => {
+    const pi = host("rpc");
+    pi.advanceTo(2 * MINUTE);
+    assert.equal(fail(pi, "usage", -1), undefined);
+    assert.ok(fail(pi, "usage", 0));
+    pi.advanceTo(3 * MINUTE - 1, "scheduled");
+    assert.deepEqual(pi.sentTimes, []);
+    pi.advanceTo(3 * MINUTE, "scheduled");
+    assert.deepEqual(pi.sentTimes, [3 * MINUTE]);
+  });
+
+  test("turning retry off clears an exhausted transient streak", async () => {
+    const pi = host("tui", 1);
+    assert.ok(fail(pi, "transient", MINUTE));
+    pi.advanceTo(MINUTE);
+    await pi.command("off");
+    await pi.command("on");
+    assert.ok(fail(pi, "transient", 2 * MINUTE));
+    pi.advanceTo(2 * MINUTE);
+    assert.deepEqual(pi.sent, [marker("transient", MINUTE, 1), marker("transient", 2 * MINUTE, 1)]);
   });
 
   test("RT08 abort at settlement cancels the wait and resets the transient streak", () => {
