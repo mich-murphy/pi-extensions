@@ -55,7 +55,7 @@ Set these variables before starting Pi. Unset `PI_CLAUDE_` variables fall back t
 
 ## Troubleshoot
 
-- **`ENOENT` or "session working directory is unavailable"**: the start worktree is gone. From an existing worktree, run `pi --session <path>.jsonl`, or `pi --fork` to keep the original.
+- **"This session's folder is missing or unreadable"**: from an existing folder, run `pi --session <path>.jsonl`, or `pi --fork <path>.jsonl` to keep the original.
 - **"Claude Code is too old"**: run `claude update`, then `/claude status`.
 - **Usage limit**: run `/claude usage` to see when the window reopens.
 - **“The response stream was interrupted”**: let Pi retry if automatic retries are enabled.
