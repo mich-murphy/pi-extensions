@@ -14,7 +14,7 @@ import {
 } from "../../../test-support/hegel-settings.ts";
 import { readHistoryOutput, searchHistoryOutput } from "../history.ts";
 import type { ReadOutput, SearchHit, SearchOutput } from "../history.ts";
-import { READ_OUTPUT, SEARCH_OUTPUT } from "./fake-pi.ts";
+import { EXPECTED_READ_OUTPUT, EXPECTED_SEARCH_OUTPUT } from "./fake-pi.ts";
 import { clampLimit, headers, keptPosition, naiveNeedles, regexOf } from "./naive.ts";
 import { assistant, newSession, toolResult, user } from "./session.ts";
 
@@ -117,7 +117,7 @@ function verifyReadResult(
   readOut: ReadOutput,
   hit: Hit<ReachLabel>,
 ): void {
-  assert.equal(Value.Check(READ_OUTPUT, readOut.data), true);
+  assert.equal(Value.Check(EXPECTED_READ_OUTPUT, readOut.data), true);
   const positions = entryPositions(branch);
   const kept = keptPosition(branch);
 
@@ -211,7 +211,7 @@ class OutputDriver {
     const branch = this.branch();
     const output = searchHistoryOutput(branch, { query, limit });
 
-    assert.equal(Value.Check(SEARCH_OUTPUT, output.data), true);
+    assert.equal(Value.Check(EXPECTED_SEARCH_OUTPUT, output.data), true);
 
     if (isErrorQuery(query)) {
       assert.deepEqual(output.data.hits, []);

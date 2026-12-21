@@ -4,7 +4,13 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 import piSearch from "../index.ts";
 import { registerSearch } from "../search.ts";
 import type { SearchRegistration } from "../search.ts";
-import { compacted, fakePi, manualScheduler, READ_OUTPUT, SEARCH_OUTPUT } from "./fake-pi.ts";
+import {
+  compacted,
+  fakePi,
+  manualScheduler,
+  EXPECTED_READ_OUTPUT,
+  EXPECTED_SEARCH_OUTPUT,
+} from "./fake-pi.ts";
 import { assistant, idAt, newSession, toolResult, user } from "./session.ts";
 
 const SEARCH_TOOL = "search_history";
@@ -54,8 +60,8 @@ describe("registerSearch", () => {
       expect(tool).not.toHaveProperty("promptGuidelines");
     }
 
-    expect(fake.tools.get(SEARCH_TOOL)?.outputSchema).toStrictEqual(SEARCH_OUTPUT);
-    expect(fake.tools.get(READ_TOOL)?.outputSchema).toStrictEqual(READ_OUTPUT);
+    expect(fake.tools.get(SEARCH_TOOL)?.outputSchema).toStrictEqual(EXPECTED_SEARCH_OUTPUT);
+    expect(fake.tools.get(READ_TOOL)?.outputSchema).toStrictEqual(EXPECTED_READ_OUTPUT);
 
     expect(fake.active()).toStrictEqual(NEITHER);
   });
@@ -89,7 +95,7 @@ describe("registerSearch", () => {
         sessionManager: session,
       });
     expect(search?.content[0]?.text).toContain("· before compaction");
-    expect(Value.Check(SEARCH_OUTPUT, search?.structuredContent)).toBe(true);
+    expect(Value.Check(EXPECTED_SEARCH_OUTPUT, search?.structuredContent)).toBe(true);
 
     const read = await fake.tools
       .get(READ_TOOL)
@@ -97,7 +103,7 @@ describe("registerSearch", () => {
         sessionManager: session,
       });
     expect(read?.content[0]?.text).toContain("/nix/var/cache");
-    expect(Value.Check(READ_OUTPUT, read?.structuredContent)).toBe(true);
+    expect(Value.Check(EXPECTED_READ_OUTPUT, read?.structuredContent)).toBe(true);
   });
 
   test("the executing search cannot crowd out a match or count itself as evidence", async () => {
@@ -151,7 +157,7 @@ describe("registerSearch", () => {
     const invalid = await callSearch({ query: "/(/" });
 
     for (const outcome of [matched, missed, empty, invalid]) {
-      expect(Value.Check(SEARCH_OUTPUT, outcome?.structuredContent)).toBe(true);
+      expect(Value.Check(EXPECTED_SEARCH_OUTPUT, outcome?.structuredContent)).toBe(true);
     }
 
     expect(matched?.structuredContent).toMatchObject({
@@ -179,7 +185,7 @@ describe("registerSearch", () => {
       error: invalid?.content[0]?.text,
     });
     expect(invalid?.content[0]?.text).toMatch(/^Invalid regex: /u);
-    expect(Value.Check(SEARCH_OUTPUT, { total: "bad" })).toBe(false);
+    expect(Value.Check(EXPECTED_SEARCH_OUTPUT, { total: "bad" })).toBe(false);
   });
 
   test("returns schema-valid structured content for read_history outcomes", async () => {
@@ -199,8 +205,8 @@ describe("registerSearch", () => {
     const found = await callRead({ id: idAt(session, 2), after: 0 });
     const missing = await callRead({ id: "missing-id" });
 
-    expect(Value.Check(READ_OUTPUT, found?.structuredContent)).toBe(true);
-    expect(Value.Check(READ_OUTPUT, missing?.structuredContent)).toBe(true);
+    expect(Value.Check(EXPECTED_READ_OUTPUT, found?.structuredContent)).toBe(true);
+    expect(Value.Check(EXPECTED_READ_OUTPUT, missing?.structuredContent)).toBe(true);
     expect(found?.structuredContent).toMatchObject({
       found: true,
       truncated: false,
@@ -216,7 +222,7 @@ describe("registerSearch", () => {
       ],
     });
     expect(missing?.structuredContent).toStrictEqual({ found: false, parts: [], truncated: false });
-    expect(Value.Check(READ_OUTPUT, { found: true })).toBe(false);
+    expect(Value.Check(EXPECTED_READ_OUTPUT, { found: true })).toBe(false);
   });
 
   test("shutdown stops a pending warm-up before it reads the branch", () => {
