@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Schema } from "effect";
 import { decodeConfiguration } from "../adapter/config.js";
 import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
-import { executableDigest, setupPaths } from "./backend.js";
+import { changedSetupFile, executableDigest, setupPaths } from "./backend.js";
 import type { SetupBackend } from "./backend.js";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
@@ -134,16 +134,14 @@ async function ownedDirectory(path: string): Promise<void> {
 function verifyProjections(
   paths: ReturnType<typeof setupPaths>,
   record: ReturnType<typeof decodeManaged>,
-  { adapter, gateway, pairing }: { adapter: Buffer; gateway: Buffer; pairing: Buffer | undefined },
+  files: { adapter: Buffer; gateway: Buffer; pairing: Buffer | undefined },
 ): void {
-  const config = decodeConfiguration(parseJson(adapter));
+  const config = decodeConfiguration(parseJson(files.adapter));
 
   if (
     record.gatewayPath !== paths.gateway ||
     record.socketPath !== config.socketPath ||
-    digest(adapter) !== record.adapterSha256 ||
-    digest(gateway) !== record.gatewaySha256 ||
-    (pairing === undefined ? undefined : digest(pairing)) !== record.pairingSha256
+    changedSetupFile(paths, record, files) !== undefined
   ) {
     throw new Error("The setup files were edited by hand, so repair stopped");
   }

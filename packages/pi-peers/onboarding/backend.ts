@@ -100,6 +100,27 @@ export async function executableDigest(path: string): Promise<string> {
   }
 }
 
+export function changedSetupFile(
+  paths: ReturnType<typeof setupPaths>,
+  record: ManagedSetup,
+  {
+    adapter,
+    gateway,
+    pairing,
+  }: Readonly<Record<"adapter" | "gateway" | "pairing", Buffer | undefined>>,
+): { readonly path: string; readonly missing: boolean } | undefined {
+  const files = [
+    { path: paths.adapter, bytes: adapter, sha256: record.adapterSha256 },
+    { path: paths.gateway, bytes: gateway, sha256: record.gatewaySha256 },
+    { path: join(paths.directory, "pairing.json"), bytes: pairing, sha256: record.pairingSha256 },
+  ];
+  const changed = files.find(
+    ({ bytes, sha256 }) => (bytes === undefined ? undefined : digest(bytes)) !== sha256,
+  );
+
+  return changed && { path: changed.path, missing: changed.bytes === undefined };
+}
+
 export async function readManaged(
   agentDir: string,
   config: Configuration,

@@ -1,4 +1,5 @@
 import { lstat, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { Schema } from "effect";
 import { errnoCode } from "../../shared/errno.js";
 import {
@@ -12,11 +13,11 @@ import {
 import type { Configuration, Permission } from "../adapter/config.js";
 import { stateLocations } from "../adapter/locations.js";
 import type { StateSet } from "../adapter/locations.js";
-import { readManaged } from "./backend.js";
+import { changedSetupFile, readManaged, setupPaths } from "./backend.js";
 import { regularBytes } from "./files.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
-import { decodeGateway, isRetiredRemote, parseJson } from "./schema.js";
+import { decodeGateway, decodeManaged, isRetiredRemote, parseJson } from "./schema.js";
 import { degradedText, tailnetNameMismatch } from "./tailscale.js";
 
 type Inspection =
@@ -362,6 +363,41 @@ async function socketCheck(socketPath: string): Promise<Check> {
   }
 }
 
+async function setupFilesRow(agentDir: string): Promise<DoctorRow | undefined> {
+  try {
+    const paths = setupPaths(agentDir);
+    const [metadata, unfinished, adapter, gateway, pairing] = await Promise.all(
+      [
+        paths.metadata,
+        paths.journal,
+        paths.adapter,
+        paths.gateway,
+        join(paths.directory, "pairing.json"),
+      ].map(async (path) => regularBytes(path)),
+    );
+
+    if (metadata === undefined || unfinished !== undefined) {
+      return undefined;
+    }
+
+    const record = decodeManaged(parseJson(metadata));
+    const changed = changedSetupFile(paths, record, { adapter, gateway, pairing });
+
+    return (
+      changed &&
+      line(
+        "Setup files",
+        changed.missing
+          ? `${visibleText(changed.path)} is missing. Choose Reset in /peers, then Setup again.`
+          : `${visibleText(changed.path)} changed after setup. Undo the change, or move the file aside and choose Reset in /peers, then Setup again.`,
+        "error",
+      )
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 async function describeValid(
   config: Configuration,
   agentDir: string,
@@ -378,6 +414,7 @@ async function describeValid(
     line("Scopes", config.scopeIds.map((scope) => visibleText(scope)).join(", ")),
   ];
 
+  const setupFiles = await setupFilesRow(agentDir);
   const socket = await socketCheck(config.socketPath);
   technical.push(socket.detail);
   const actions: ReadonlyArray<Permission> = ["discover", "push"];
@@ -401,6 +438,7 @@ async function describeValid(
   return {
     rows: [
       ...rows,
+      ...(setupFiles === undefined ? [] : [setupFiles]),
       ...(socket.row === undefined ? [] : [socket.row]),
       missing.length === 0
         ? line("Permissions", "All actions allowed on this machine")
