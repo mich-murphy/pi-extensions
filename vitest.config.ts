@@ -33,7 +33,7 @@ export default defineConfig({
     fileParallelism: !SERIALIZE_CPU_HEAVY_NATIVE_CLI_BOOT_FILES_ON_SHARED_CI_RUNNERS,
     maxWorkers: 2,
     coverage: {
-      provider: "v8",
+      provider: "istanbul",
       reporter: ["text", "json", "json-summary"],
       reportsDirectory: "coverage",
       include: ["packages/**/*.ts"],
