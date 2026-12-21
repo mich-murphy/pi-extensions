@@ -13,8 +13,8 @@ import {
 } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import { linkedSignalIds } from "./links.ts";
-import { exampleOf } from "./queue.ts";
-import { sessionCreatedAt, sessionStarts } from "./triage-select.ts";
+import { exampleOf, groupRecords } from "./queue.ts";
+import { isRecord, sessionCreatedAt, sessionStarts } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
 const DAY = 86_400_000;
@@ -127,10 +127,6 @@ function readRows(text: string): ReadRows {
   return { rows, removed };
 }
 
-function isRecord(event: LedgerEvent | undefined): event is RecordEvent {
-  return event?.type === "report" || event?.type === "user" || event?.type === "signal";
-}
-
 function newest<T extends Stamp>(current: T | undefined, next: T): T {
   return current === undefined || earlier(current, next) ? next : current;
 }
@@ -139,7 +135,10 @@ function oldest<T extends Stamp>(current: T | undefined, next: T): T {
   return current === undefined || earlier(next, current) ? next : current;
 }
 
-function groupFacts(events: ReadonlyArray<LedgerEvent>): Map<string, GroupFacts> {
+function groupFacts(
+  events: ReadonlyArray<LedgerEvent>,
+  records: ReadonlyArray<RecordEvent>,
+): Map<string, GroupFacts> {
   const facts = new Map<string, GroupFacts>();
   const factsOf = (group: string): GroupFacts => {
     const known = facts.get(group) ?? {};
@@ -148,11 +147,9 @@ function groupFacts(events: ReadonlyArray<LedgerEvent>): Map<string, GroupFacts>
     return known;
   };
 
-  for (const event of events) {
-    if (isRecord(event)) {
-      const known = factsOf(groupId(event.owner, event.fingerprint));
-      known.firstRecord = oldest(known.firstRecord, event);
-    }
+  for (const record of records) {
+    const known = factsOf(groupId(record.owner, record.fingerprint));
+    known.firstRecord = oldest(known.firstRecord, record);
   }
 
   for (const event of events) {
@@ -277,8 +274,8 @@ function decide(row: Row, kept: ReadonlySet<string>, now: number): Decision {
 function compactText(text: string, now: number): Compacted {
   const { rows, removed: unreadable } = readRows(text);
   const events = rows.flatMap((row) => row.event ?? []);
-  const facts = groupFacts(events);
-  const records = events.filter((event) => isRecord(event));
+  const records = groupRecords(events).flatMap(({ all }) => all);
+  const facts = groupFacts(events, records);
   const kept = new Set([
     ...protectedIds(records, facts),
     ...linkedSignalIds(events),

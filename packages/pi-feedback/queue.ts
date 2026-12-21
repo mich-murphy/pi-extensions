@@ -42,6 +42,12 @@ export type Group = {
   readonly rateBeforeResolve: Rate | null;
 };
 
+export type GroupRecords = {
+  readonly group: Group;
+  readonly live: ReadonlyArray<RecordEvent>;
+  readonly all: ReadonlyArray<RecordEvent>;
+};
+
 type Stamp = { readonly at: string; readonly id: string };
 
 type Builder = {
@@ -51,6 +57,7 @@ type Builder = {
   readonly fingerprints: Set<string>;
   tool: string | undefined;
   status: GroupStatus;
+  readonly all: Array<RecordEvent>;
   live: Array<RecordEvent>;
   linked: Array<Report>;
   users: Array<UserReport>;
@@ -81,10 +88,6 @@ function canonical<Event extends LedgerEvent>(events: ReadonlyArray<Event>): Rea
   return [...byId.values()].toSorted((a, b) => order(a.at, b.at) || order(a.id, b.id));
 }
 
-function isRecord(event: LedgerEvent): event is RecordEvent {
-  return event.type === "report" || event.type === "signal";
-}
-
 function builderFor(
   builders: Map<string, Builder>,
   key: { readonly id: string; readonly owner: string; readonly fingerprint: string },
@@ -100,6 +103,7 @@ function builderFor(
     fingerprints: new Set<string>(),
     tool: undefined,
     status: "open",
+    all: [],
     live: [],
     linked: [],
     users: [],
@@ -126,6 +130,7 @@ function addRecord(builders: Map<string, Builder>, event: RecordEvent): void {
   }
 
   builder.fingerprints.add(event.fingerprint);
+  builder.all.push(event);
   builder.live.push(event);
 }
 
@@ -171,7 +176,7 @@ function apply(builders: Map<string, Builder>, event: LedgerEvent, indexes: Inde
     return;
   }
 
-  if (isRecord(event)) {
+  if (event.type === "signal") {
     addRecord(builders, event);
 
     return;
@@ -299,7 +304,7 @@ function byPriority(a: Group, b: Group): number {
   );
 }
 
-export function deriveGroups(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<Group> {
+export function groupRecords(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<GroupRecords> {
   const builders = new Map<string, Builder>();
   const unique = canonical(events);
   const indexes: Indexes = { links: linkIndex(unique), calls: callIndex(unique) };
@@ -309,8 +314,16 @@ export function deriveGroups(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<
   }
 
   return [...builders.values()]
-    .map((builder) => finish(builder, indexes.calls))
-    .toSorted(byPriority);
+    .map((builder) => ({
+      group: finish(builder, indexes.calls),
+      live: builder.live,
+      all: builder.all,
+    }))
+    .toSorted((a, b) => byPriority(a.group, b.group));
+}
+
+export function deriveGroups(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<Group> {
+  return groupRecords(events).map(({ group }) => group);
 }
 
 export function listReports(events: ReadonlyArray<LedgerEvent>) {

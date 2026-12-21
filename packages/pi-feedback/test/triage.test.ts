@@ -186,6 +186,31 @@ describe("selectCandidate", () => {
     );
   });
 
+  test("a later session's record still lifts a verdict after the group is resolved", () => {
+    const events = [
+      ...ready,
+      triageRow(3, "recorded"),
+      signal({ n: 4, session: "z" }),
+      resolveEvent(5, GROUP),
+      signal({ n: 6, session: "a" }),
+      signal({ n: 7, session: "b" }),
+    ];
+
+    expect(selectCandidate(events, GROUP)?.why).toBe("regressed");
+  });
+
+  test("a later session's report linked to another group's failure doesn't lift a verdict", () => {
+    const failure = { ...signal({ n: 4, session: "z", owner: "pi-skills" }), toolCallId: "call-1" };
+    const linked = {
+      ...report({ n: 5, session: "z", fingerprint: "read: ENOENT" }),
+      toolCallIds: ["call-1"],
+    };
+
+    expect(
+      selectCandidate([...ready, triageRow(3, "recorded"), failure, linked], GROUP),
+    ).toBeUndefined();
+  });
+
   test("a session dates from the time in its UUIDv7 ID, not its first ledger row", () => {
     const verdict = triageRow(3, "recorded");
     const verdictMs = Date.parse(verdict.at);
