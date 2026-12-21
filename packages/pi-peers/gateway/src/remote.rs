@@ -412,6 +412,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connect_dials_before_it_checks_the_local_address() {
+        let fake = Fake::new(SCRIPT);
+        fake.write("status.json", &fake::status("beta", "nBeta", "100.64.0.1"));
+        fake.write(
+            "whois-127.0.0.1.json",
+            &fake::whois("alpha", "nAlpha", "127.0.0.1", &serde_json::json!([])),
+        );
+        let refused = settings(&fake, "connect", "127.0.0.1:1")
+            .prepare("beta")
+            .expect("trusted fake")
+            .connect()
+            .await
+            .expect_err("nothing listens on port 1");
+        assert_eq!(refused.failure, Failure::Refused("unreachable"));
+    }
+
+    #[tokio::test]
     async fn accept_refuses_before_reading_unless_the_peer_is_a_known_other_node() {
         let fake = Fake::new(SCRIPT);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
