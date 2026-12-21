@@ -471,11 +471,7 @@ class PiSkills {
         save: (resource, value) => {
           const stored = value === defaultToggleValue(resource) ? "default" : value;
 
-          const saved = this.overridesFrom(
-            "update",
-            this.store.set(resource.id, stored, resource.origin),
-            ctx,
-          );
+          const saved = this.overridesFrom("update", this.store.set(resource.id, stored), ctx);
 
           if (saved !== undefined) {
             policy = new ResourcePolicy(saved);

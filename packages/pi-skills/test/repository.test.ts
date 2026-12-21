@@ -176,7 +176,7 @@ describe(
       });
     });
 
-    test("memoizes locations only within one policy evaluation and keeps global scope separate", () => {
+    test("memoizes locations only within one policy evaluation", () => {
       const repo = scratch();
       const path = resourcePathId(join(repo.root, "new-repo/AGENTS.md"), "/");
 
@@ -196,7 +196,6 @@ describe(
       const refreshed = new ResourcePolicy(choices);
       expect(refreshed.override(path)).toBe("disabled");
       expect(refreshed.override(path)).toBe("disabled");
-      expect(refreshed.override(path, "global")).toBeUndefined();
       expect(locate).toHaveBeenCalledTimes(2);
     });
 
@@ -274,8 +273,8 @@ describe(
         const loaded = value(repo.store.load());
         expect(loaded.files.get(mainPath)).toBe("disabled");
         expect(loaded.repositories.size).toBe(0);
-        const policy = new ResourcePolicy(value(repo.store.set(mainPath, "disabled", "global")));
-        expect(policy.override(mainPath, "global")).toBe("disabled");
+        const policy = new ResourcePolicy(value(repo.store.set(mainPath, "disabled")));
+        expect(policy.override(mainPath)).toBe("disabled");
         expect(policy.override(childPath)).toBeUndefined();
       },
     );
