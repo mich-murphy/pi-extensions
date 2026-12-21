@@ -8,7 +8,7 @@ import { groupId } from "../fingerprint.ts";
 import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
-import { fakeClock, report, resolveEvent, signal } from "./events.ts";
+import { fakeClock, report, resolveEvent, signal, v7Session } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 
 const LATER = new Date("2027-01-01T00:00:00.000Z");
@@ -185,6 +185,26 @@ describe("ledger compaction", () => {
     const { events } = await readLedger(file);
     expect(events).toStrictEqual([calls, linked, newest, linking]);
     expect(deriveGroups(events)).toStrictEqual(before);
+  });
+
+  test("a report linked to another group doesn't replace the old signal that a resolve follows", async () => {
+    const start = Date.UTC(2026, 10, 25);
+    const rows: Array<LedgerEvent> = [
+      signal({ n: 1, session: v7Session(start, 1), ...OUTSIDE }),
+      { ...signal({ n: 2, session: "a", owner: "pi-skills" }), toolCallId: "call-1" },
+      {
+        ...report({ n: 3, session: "a", fingerprint: "read: ENOENT" }),
+        toolCallIds: ["call-1"],
+      },
+      resolveEvent(4, groupId("pi-claude", "read: ENOENT")),
+      signal({ n: 5, session: v7Session(start + 1, 2), ...OUTSIDE }),
+    ];
+    await write(rows);
+
+    await compactLedger(file, LATER, true);
+
+    const { events } = await readLedger(file);
+    expect(deriveGroups(events)).toStrictEqual(deriveGroups(rows));
   });
 
   test("keeps triage rows, so verdicts and their suppression survive compaction", async () => {

@@ -2,10 +2,9 @@ import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Option, Schema } from "effect";
-import { groupId } from "./fingerprint.ts";
 import { cleanLedgerText, keepEnds } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
-import { deriveGroups } from "./queue.ts";
+import { groupRecords } from "./queue.ts";
 import type { Group } from "./queue.ts";
 import { redact } from "./redact.ts";
 import { run, TRIAGE_TIMEOUT } from "./triage-exec.ts";
@@ -52,27 +51,9 @@ export function digest(bytes: string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function isRecord(event: LedgerEvent): event is RecordEvent {
-  return event.type === "signal" || event.type === "report" || event.type === "user";
-}
-
-function liveRecords(events: ReadonlyArray<LedgerEvent>, group: Group): Array<RecordEvent> {
-  const since = group.resolution?.at ?? "";
-
-  return events.filter(
-    (event): event is RecordEvent =>
-      isRecord(event) &&
-      groupId(event.owner, event.fingerprint) === group.id &&
-      event.at > since &&
-      !isExcluded(event),
-  );
-}
-
-function examplesOf(events: ReadonlyArray<LedgerEvent>, group: Group): Array<RecordEvent> {
+function examplesOf(live: ReadonlyArray<RecordEvent>): Array<RecordEvent> {
   const seen = new Set<string>();
-  const newest = liveRecords(events, group).toSorted(
-    (a, b) => Number(b.at > a.at) - Number(b.at < a.at),
-  );
+  const newest = live.filter((event) => !isExcluded(event)).toReversed();
 
   return newest
     .filter((event) => !seen.has(event.session) && Boolean(seen.add(event.session)))
@@ -237,12 +218,12 @@ function overlap(left: string, right: string): number {
 }
 
 function relatedGroupsOf(
-  events: ReadonlyArray<LedgerEvent>,
+  groups: ReadonlyArray<Group>,
   group: Group,
 ): EvidenceBundle["relatedGroups"] {
   const target = fingerprintBody(group.fingerprint);
 
-  return deriveGroups(events)
+  return groups
     .flatMap((candidate) => {
       if (
         candidate.id === group.id ||
@@ -278,7 +259,8 @@ export async function gatherEvidence(options: {
   readonly gitLog?: (args: ReadonlyArray<string>) => Promise<{ readonly stdout: string }>;
 }): Promise<EvidenceBundle> {
   const { events, group } = options;
-  const examples = examplesOf(events, group);
+  const queue = groupRecords(events);
+  const examples = examplesOf(queue.find((known) => known.group.id === group.id)?.live ?? []);
   const linked = new Set([...group.linkedReports, ...group.userReports]);
   const gitLog =
     options.gitLog ??
@@ -305,7 +287,10 @@ export async function gatherEvidence(options: {
     priorResolutions: events.filter(
       (event) => (event.type === "resolve" || event.type === "triage") && event.group === group.id,
     ),
-    relatedGroups: relatedGroupsOf(events, group),
+    relatedGroups: relatedGroupsOf(
+      queue.map((known) => known.group),
+      group,
+    ),
     ledgerDigest: options.ledgerDigest,
   };
 

@@ -1,13 +1,12 @@
-import { groupId } from "./fingerprint.ts";
 import type { LedgerEvent, RecordEvent, Triage } from "./ledger.ts";
-import { deriveGroups } from "./queue.ts";
-import type { Group } from "./queue.ts";
+import { groupRecords } from "./queue.ts";
+import type { Group, GroupRecords } from "./queue.ts";
 
 export type Candidate = { readonly group: Group; readonly why: "ready" | "regressed" };
 
 const SUPPRESSING: ReadonlySet<Triage["outcome"]> = new Set(["recorded", "pr-opened"]);
 
-function isRecord(event: LedgerEvent): event is RecordEvent {
+export function isRecord(event: LedgerEvent): event is RecordEvent {
   return event.type === "signal" || event.type === "report" || event.type === "user";
 }
 
@@ -63,8 +62,8 @@ function lastSuppressing(events: ReadonlyArray<LedgerEvent>, group: string): str
   return last;
 }
 
-function isSuppressed(events: ReadonlyArray<LedgerEvent>, group: string): boolean {
-  const verdictAt = lastSuppressing(events, group);
+function isSuppressed(events: ReadonlyArray<LedgerEvent>, { group, all }: GroupRecords): boolean {
+  const verdictAt = lastSuppressing(events, group.id);
 
   if (verdictAt === undefined) {
     return false;
@@ -72,22 +71,19 @@ function isSuppressed(events: ReadonlyArray<LedgerEvent>, group: string): boolea
 
   const starts = sessionStarts(events);
 
-  return !events.some(
-    (event) =>
-      isRecord(event) &&
-      groupId(event.owner, event.fingerprint) === group &&
-      (starts.get(event.session) ?? event.at) > verdictAt,
-  );
+  return !all.some((event) => (starts.get(event.session) ?? event.at) > verdictAt);
 }
 
 export function selectCandidate(
   events: ReadonlyArray<LedgerEvent>,
   only?: string,
 ): Candidate | undefined {
-  const group = deriveGroups(events).find(
+  const group = groupRecords(events).find(
     (known) =>
-      known.ready && (only === undefined || known.id === only) && !isSuppressed(events, known.id),
-  );
+      known.group.ready &&
+      (only === undefined || known.group.id === only) &&
+      !isSuppressed(events, known),
+  )?.group;
 
   return group === undefined
     ? undefined

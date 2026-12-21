@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,10 +6,10 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
 import { groupId } from "../fingerprint.ts";
-import type { Triage } from "../ledger.ts";
+import type { LedgerEvent, Triage } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { gatherEvidence, renderPrompt } from "../triage-evidence.ts";
-import { resolveEvent, signal } from "./events.ts";
+import { report, resolveEvent, signal } from "./events.ts";
 
 const TEMPLATE = fileURLToPath(new URL("../prompts/triage.md", import.meta.url));
 
@@ -220,6 +221,36 @@ describe("gatherEvidence", () => {
       },
     ]);
     expect(bundle.ownerPackage).toBeUndefined();
+  });
+
+  test("takes examples only from the records the queue counts in the group", async () => {
+    const earlier = signal({ n: 1, session: "s-1" });
+    const resolved = resolveEvent(2, GROUP);
+    const recurrence = { ...signal({ n: 3, session: "s-2" }), at: resolved.at };
+    const failure = {
+      ...signal({ n: 4, session: "s-3", owner: "pi-skills" }),
+      toolCallId: "call-1",
+    };
+    const linked = {
+      ...report({ n: 5, session: "s-3", fingerprint: "read: ENOENT" }),
+      toolCallIds: ["call-1"],
+    };
+    const examplesFor = async (events: ReadonlyArray<LedgerEvent>) => {
+      const group = deriveGroups(events).find((known) => known.id === GROUP);
+      assert.ok(group !== undefined);
+      const bundle = await gatherEvidence({
+        events,
+        ledgerDigest: "b".repeat(64),
+        group,
+        agentDir: join(root, "agent"),
+        repo: root,
+      });
+
+      return bundle.examples;
+    };
+
+    await expect(examplesFor([earlier, resolved, recurrence])).resolves.toStrictEqual([recurrence]);
+    await expect(examplesFor([earlier, failure, linked])).resolves.toStrictEqual([earlier]);
   });
 
   test("redacts a token in a tool argument that follows a newline or tab", async () => {
