@@ -1,6 +1,7 @@
 import { AbortError } from "@anthropic-ai/claude-agent-sdk";
 import { Match, Option, Schema } from "effect";
 import { errnoCode } from "../../shared/errno";
+import { ceilMinute, formatLocalTime } from "../../shared/usage-limit";
 import { MIN_CLAUDE_CODE_VERSION } from "./claude-executable";
 import { lenientOptional } from "./lenient-schema";
 import {
@@ -42,9 +43,11 @@ export class SdkResultError extends Schema.TaggedError<SdkResultError>()("SdkRes
   terminalReason: Schema.UndefinedOr(Schema.String),
   category: ResultFailureCategory,
   apiError: Schema.optional(Schema.String),
+  usageCheckProblem: Schema.optional(Schema.String),
 }) {
   override get message(): string {
-    return resultFailureMessage(effectiveResultCategory(this.category, this.apiError));
+    const problem = this.usageCheckProblem;
+    return problem ?? resultFailureMessage(effectiveResultCategory(this.category, this.apiError));
   }
 }
 
@@ -199,12 +202,9 @@ export class SdkOverageError extends Schema.TaggedError<SdkOverageError>()("SdkO
   resetsAt: Schema.UndefinedOr(Schema.Number),
 }) {
   override get message(): string {
-    const until =
-      this.resetsAt === undefined
-        ? "it resets"
-        : `${new Date(this.resetsAt).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-
-    return `Plan limit hit until ${until}; stopped to avoid Extra Usage. To allow it, run \`/claude extra-usage on\`.`;
+    const reset =
+      this.resetsAt === undefined ? "" : `; resets ${formatLocalTime(ceilMinute(this.resetsAt))}`;
+    return `Plan limit reached${reset}. Stopped to avoid Extra Usage: run /claude extra-usage on and send a message to continue now.`;
   }
 }
 

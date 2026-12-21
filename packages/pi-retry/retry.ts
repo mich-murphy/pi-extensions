@@ -13,12 +13,15 @@ import type {
   InputEventResult,
   MessageRenderOptions,
   MessageRenderer,
+  ModelSelectEvent,
   RegisteredCommand,
   SessionStartEvent,
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { Component, TUI } from "@earendil-works/pi-tui";
+import { formatIsoOffset, makeZoned, zoneMakeLocal } from "effect/DateTime";
+import { isSome } from "effect/Option";
 import { isFailure, try as tryResult } from "effect/Result";
 import {
   Boolean as SchemaBoolean,
@@ -33,7 +36,7 @@ import {
   makeFilter,
 } from "effect/Schema";
 import { onOffCommand } from "../shared/on-off-command";
-import { USAGE_LIMIT_CHANNEL, readUsageLimitNotice } from "../shared/usage-limit";
+import { USAGE_LIMIT_CHANNEL, ceilMinute, readUsageLimitNotice } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
 
 const RETRY_TYPE = "retry";
@@ -46,7 +49,9 @@ const MARKER_TYPES: ReadonlySet<string> = new Set([RETRY_TYPE, LEGACY_RETRY_TYPE
 
 const CLAUDE_PROVIDER_IDS: ReadonlySet<string> = new Set(["claude", "claude-sdk"]);
 
-const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
+const MAX_WAIT_MS = 24 * 60 * 60 * 1000;
+
+const CLOCK_SKEW_MS = 2 * 60 * 1000;
 
 const CHECK_INTERVAL_MS = 60 * 1000;
 
@@ -94,6 +99,10 @@ export type RetryHandlers = {
   agent_start: (event: { readonly type: "agent_start" }) => void;
   turn_start: (event: { readonly type: "turn_start" }) => void;
   turn_end: (event: { readonly type: "turn_end" }, ctx: RetryContext) => void;
+  model_select: (event: {
+    readonly type: "model_select";
+    readonly model: Pick<ModelSelectEvent["model"], "provider">;
+  }) => void;
   session_tree: (event: { readonly type: "session_tree" }) => void;
   agent_before_settle: (
     event: Pick<AgentBeforeSettleEvent, "type" | "outcome" | "context" | "entries">,
@@ -120,6 +129,7 @@ export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"
     (name: "agent_start", handler: RetryHandlers["agent_start"]): void;
     (name: "turn_start", handler: RetryHandlers["turn_start"]): void;
     (name: "turn_end", handler: RetryHandlers["turn_end"]): void;
+    (name: "model_select", handler: RetryHandlers["model_select"]): void;
     (name: "session_tree", handler: RetryHandlers["session_tree"]): void;
     (name: "agent_before_settle", handler: RetryHandlers["agent_before_settle"]): void;
     (name: "agent_settled", handler: RetryHandlers["agent_settled"]): void;
@@ -134,12 +144,13 @@ export type RetryDependencies = {
   readonly monotonicNow: () => number;
   readonly every: (intervalMs: number, tick: () => void) => () => void;
   readonly after: (delayMs: number, fire: () => void) => () => void;
+  readonly random: () => number;
   readonly formatTime: (epochMs: number) => string;
   readonly writeStderr: (line: string) => void;
 };
 
 type WaitPlan = { readonly dueAt: number } & (
-  | { readonly reason: "usage-limit" }
+  | { readonly reason: "usage-limit"; readonly resetsAt: number }
   | { readonly reason: "transient"; readonly attempt: number; readonly expiresAt: number }
 );
 
@@ -303,11 +314,12 @@ const renderMarker: MarkerRenderer = (message, _options, theme) =>
   );
 
 export function registerRetry(pi: RetryRegistration, dependencies: RetryDependencies): void {
-  const { now, monotonicNow, every, after, formatTime, writeStderr } = dependencies;
+  const { now, monotonicNow, every, after, random, formatTime, writeStderr } = dependencies;
   const timeFor = (plan: WaitPlan): number =>
     plan.reason === "usage-limit" ? now() : monotonicNow();
   let enabled = true;
   let acceptingNotice = false;
+  let switchedAway = false;
   let publishedThisTurn: UsageLimitNotice | undefined;
   let wait: Wait | undefined;
   let streak: Streak | undefined;
@@ -354,7 +366,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
 
     const content =
       pending.reason === "usage-limit"
-        ? `Retried after the usage limit reset at ${formatTime(dueAt)}`
+        ? `Retried after the usage limit reset at ${formatTime(pending.resetsAt)}`
         : `Retried after a transient provider error (attempt ${String(pending.attempt)})`;
 
     cancel();
@@ -426,7 +438,9 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     if (ctx.mode === "json") {
       pi.appendEntry(RETRY_TYPE, { resetsAt });
     } else {
-      writeStderr(`Usage limit resets at ${new Date(resetsAt).toISOString()}`);
+      const local = makeZoned(resetsAt, { timeZone: zoneMakeLocal() });
+      const time = isSome(local) ? formatIsoOffset(local.value) : new Date(resetsAt).toISOString();
+      writeStderr(`Usage limit resets at ${time}`);
     }
   };
 
@@ -456,14 +470,17 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
-    const delay = resetsAt - now();
+    const current = now();
+    const delay = resetsAt - current;
 
-    if (!enabled || delay <= 0 || delay > MAX_WAIT_MS) {
+    if (!enabled || delay < -CLOCK_SKEW_MS || delay > MAX_WAIT_MS) {
       return undefined;
     }
 
     streak = undefined;
-    startWait({ dueAt: resetsAt, reason: "usage-limit" }, ctx, resetsAt);
+    const resumesAt = delay > 0 ? ceilMinute(resetsAt) : current + MINUTE_MS;
+    const dueAt = resumesAt + random() * MINUTE_MS;
+    startWait({ dueAt, reason: "usage-limit", resetsAt: ceilMinute(resetsAt) }, ctx, resumesAt);
 
     return omit(targetId);
   };
@@ -528,11 +545,19 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
 
   pi.on("turn_start", () => {
     acceptingNotice = true;
+    switchedAway = false;
     publishedThisTurn = undefined;
   });
 
   pi.on("turn_end", (_event, ctx) => {
     acceptingNotice = reportOnly(ctx);
+  });
+
+  pi.on("model_select", ({ model }) => {
+    if (!CLAUDE_PROVIDER_IDS.has(model.provider)) {
+      cancel();
+      switchedAway = true;
+    }
   });
 
   pi.on("session_tree", () => {
@@ -553,7 +578,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
 
     const failed = event.outcome === "error" ? failedAttempt(event, ctx) : undefined;
 
-    if (failed === undefined) {
+    if (failed === undefined || switchedAway) {
       return undefined;
     }
 
@@ -621,6 +646,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
 
         if (!enabled) {
           cancel();
+          streak = undefined;
         }
 
         unsaved = isFailure(

@@ -95,11 +95,11 @@ export default function synthetic(pi: ExtensionAPI): void {
         let resetsAt = at + 2000;
 
         if (scenario === "past") {
-          resetsAt = at - 1000;
+          resetsAt = at - 121_000;
         }
 
         if (scenario === "far") {
-          resetsAt = at + 18_060_000;
+          resetsAt = at + 86_460_000;
         }
 
         const payload = { index, at, resetsAt, scenario, messages: context.messages };

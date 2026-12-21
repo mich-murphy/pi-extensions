@@ -15,7 +15,7 @@ import { Effect } from "effect";
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { ClaudeUsageQueries, inspectClaudeUsage } from "../sdk-usage";
+import { blockedUntil, ClaudeUsageQueries, inspectClaudeUsage } from "../sdk-usage";
 import type { ClaudeUsageStatus } from "../sdk-usage";
 
 const settings = propertySettings(200);
@@ -286,7 +286,76 @@ async function assertTimestamp(
   hit(utilization.variant);
 }
 
+const FAMILIES = ["opus", "sonnet", "fable", "haiku"];
+
+async function lookUp(modelId: string, rate_limits: Schema.Json, rate_limits_available = true) {
+  const layer = ClaudeUsageQueries.fromStart(() => ({
+    readUsage: async () => ({ subscription_type: null, rate_limits_available, rate_limits }),
+    close: async () => undefined,
+  }));
+  return Effect.runPromise(
+    blockedUntil(modelId).pipe(
+      Effect.catch(({ message }) => Effect.succeed(message)),
+      Effect.provide(layer),
+    ),
+  );
+}
+
+async function assertBlockedUntil(tc: TestCase): Promise<void> {
+  const family = tc.draw(sampledFrom(FAMILIES));
+  const available = tc.draw(sampledFrom([true, true, true, false]));
+  const scoped = tc.draw(arrays(sampledFrom(SCOPED_NAMES), { maxSize: 5 }));
+  const draw = (rank: number) => ({
+    utilization: tc.draw(sampledFrom([null, 50, 99, 100, 100])),
+    utilization_precise: 99.9,
+    resets_at: tc.draw(sampledFrom([true, true, true, false]))
+      ? new Date(tc.draw(integers({ minValue: 0, maxValue: 100 })) * 1000 + rank).toISOString()
+      : null,
+  });
+  const fixed = FIXED.map(([key, name], index) => ({ key, name, window: draw(index) }));
+  const model_scoped = scoped.map((display_name, index) => ({ display_name, ...draw(index + 5) }));
+  const actual = await lookUp(
+    `claude-5.5-${family}`,
+    { ...Object.fromEntries(fixed.map(({ key, window }) => [key, window])), model_scoped },
+    available,
+  );
+  const blocking = [
+    ...fixed,
+    ...model_scoped.map((window) => ({ name: window.display_name, window })),
+  ].filter(({ name, window }) => {
+    const owner = FAMILIES.find((candidate) => name.toLowerCase().startsWith(candidate));
+    return window.utilization === 100 && (owner === undefined || owner === family);
+  });
+  if (!available || blocking.some(({ window }) => window.resets_at === null)) {
+    assert.equal(actual, "Claude plan usage is unavailable.");
+    return;
+  }
+  assert.equal(
+    actual,
+    Math.max(0, ...blocking.map(({ window }) => Date.parse(window.resets_at ?? ""))),
+  );
+}
+
 describe("usage response parsing properties", () => {
+  test("waits for the latest exhausted window that applies to the model", async () => {
+    await new Hegel(async (tc) => assertBlockedUntil(tc)).settings(settings).run();
+  });
+
+  test("an exhausted Fable week does not delay an Opus session", async () => {
+    const limits = {
+      five_hour: { utilization: 100, resets_at: "2026-12-19T02:40:00Z" },
+      model_scoped: [
+        { display_name: "Fable", utilization: 100, resets_at: "2026-12-24T00:00:00Z" },
+      ],
+    };
+    assert.equal(await lookUp("claude-5.5-opus", limits), Date.parse("2026-12-19T02:40:00Z"));
+    assert.equal(await lookUp("claude-5.2-fable", limits), Date.parse("2026-12-24T00:00:00Z"));
+  });
+
+  test("missing plan data is unavailable, not unblocked", async () => {
+    assert.equal(await lookUp("claude-5.5-opus", null), "Claude plan usage is unavailable.");
+  });
+
   test("window names are unique case-insensitively, first wins, model-scoped last", async () => {
     await new Hegel(async (tc) => assertDedupe(tc)).settings(settings).run();
   });

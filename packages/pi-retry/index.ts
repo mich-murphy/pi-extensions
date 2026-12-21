@@ -1,8 +1,7 @@
 import process from "node:process";
+import { formatLocalTime } from "../shared/usage-limit";
 import type { RetryRegistration } from "./retry";
 import { registerRetry } from "./retry";
-
-const clockTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 export default function retry(pi: RetryRegistration): void {
   registerRetry(pi, {
@@ -22,7 +21,8 @@ export default function retry(pi: RetryRegistration): void {
         clearTimeout(timer);
       };
     },
-    formatTime: (epochMs) => clockTime.format(epochMs),
+    random: Math.random,
+    formatTime: formatLocalTime,
     writeStderr: (line) => {
       process.stderr.write(`${line}\n`);
     },

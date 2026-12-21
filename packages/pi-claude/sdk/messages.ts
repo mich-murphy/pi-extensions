@@ -83,7 +83,7 @@ export type SdkMessage =
       readonly type: "usage_limit";
       readonly resetsAt: number | undefined;
       readonly rejected: boolean;
-      readonly overage?: { readonly resetsAt: number | undefined };
+      readonly overage?: true;
     }
   | {
       readonly type: "result";
@@ -213,20 +213,18 @@ const decodeRateLimit = Schema.decodeUnknownOption(
       resetsAt: lenientOptional(EpochSeconds),
       rateLimitType: lenientOptional(Schema.String),
       isUsingOverage: lenientOptional(Schema.Boolean),
-      overageResetsAt: lenientOptional(EpochSeconds),
     }),
   }),
 );
 
 function rateLimitMessage(input: unknown): Result.Result<SdkMessage, string> {
   const info = Option.getOrUndefined(decodeRateLimit(input))?.rate_limit_info;
-  const overageReset = info?.overageResetsAt ?? info?.resetsAt;
 
   const message: Types.Mutable<Extract<SdkMessage, { type: "usage_limit" }>> = {
     type: "usage_limit",
     rejected: info?.status === "rejected",
     resetsAt:
-      info?.status === "rejected" && info.resetsAt !== undefined
+      info?.status === "rejected" && info.rateLimitType !== "overage" && info.resetsAt !== undefined
         ? info.resetsAt * MILLISECONDS_PER_SECOND
         : undefined,
   };
@@ -235,9 +233,7 @@ function rateLimitMessage(input: unknown): Result.Result<SdkMessage, string> {
     info?.isUsingOverage === true ||
     (info?.rateLimitType === "overage" && info.status !== "rejected")
   ) {
-    message.overage = {
-      resetsAt: overageReset === undefined ? undefined : overageReset * MILLISECONDS_PER_SECOND,
-    };
+    message.overage = true;
   }
 
   return Result.succeed(message);

@@ -32,13 +32,18 @@ import {
 import { isClaudeProvider } from "./provider-id";
 import { prepareScratchDirectory } from "./scratch-directory";
 import type { ScratchSession } from "./scratch-directory";
-import { ClaudeUsageQueries, formatClaudeUsageStatus, inspectClaudeUsage } from "./sdk-usage";
+import {
+  blockedUntil,
+  ClaudeUsageQueries,
+  formatClaudeUsageStatus,
+  inspectClaudeUsage,
+} from "./sdk-usage";
 import {
   ClaudeSdkVersionSources,
   formatClaudeSdkVersionStatus,
   inspectClaudeSdkVersions,
 } from "./sdk-version-status";
-import { createClaudeAgentSdkRunner } from "./sdk/runner";
+import { createPlanLimitedRunner } from "./sdk/plan-limits";
 import type { UsageLimitObservation } from "./sdk/runner";
 import { extraUsageAllowed } from "./sdk/subscription-environment";
 import {
@@ -302,7 +307,7 @@ export default function registerClaudeProvider(pi: ClaudeRegistration): void {
   const observedModels = new Map<string, string>();
   const extraUsage: ExtraUsageSwitch = { allowed: extraUsageAllowed(process.env) };
 
-  const runClaudeAgentSdk = createClaudeAgentSdkRunner({
+  const runClaudeAgentSdk = createPlanLimitedRunner({
     validationRecovery: "pi-tool-loop",
     cacheDiagnostics: Effect.runSync(
       cacheDiagnosticsTracker(parseCacheDiagnosticsMode(process.env)),
@@ -310,6 +315,7 @@ export default function registerClaudeProvider(pi: ClaudeRegistration): void {
     modelObserver: (observation) => {
       observedModels.set(observation.selector, observation.canonicalModel);
     },
+    usageLookup: (modelId) => blockedUntil(modelId).pipe(Effect.provide(ClaudeUsageQueries.layer)),
     usageLimitObserver: usageLimitPublisher(pi.events),
     allowExtraUsage: () => extraUsage.allowed,
   });

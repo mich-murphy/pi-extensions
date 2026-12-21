@@ -5,14 +5,27 @@ import { assistantEntry, fakePi } from "./fake-pi";
 
 const CHECK_INTERVAL_MS = 60_000;
 
+function localLabel(time: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(time);
+}
+
 describe("extension factory", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   test("requests one retry when the timer reaches the reset", () => {
     vi.useFakeTimers({ now: 0 });
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const pi = fakePi();
     piRetry(pi.pi);
     pi.startRun();
@@ -22,10 +35,7 @@ describe("extension factory", () => {
     vi.advanceTimersByTime(CHECK_INTERVAL_MS);
     expect(pi.sent).toHaveLength(0);
     vi.advanceTimersByTime(CHECK_INTERVAL_MS);
-    const reset = new Date(2 * CHECK_INTERVAL_MS).toLocaleTimeString(undefined, {
-      hour: "numeric",
-      minute: "2-digit",
-    });
+    const reset = localLabel(2 * CHECK_INTERVAL_MS);
     expect(pi.sent).toStrictEqual([
       {
         message: {
@@ -43,6 +53,7 @@ describe("extension factory", () => {
 
   test("clears scheduled retries on tree navigation and shutdown", () => {
     vi.useFakeTimers({ now: 0 });
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const pi = fakePi();
     piRetry(pi.pi);
 
@@ -67,20 +78,62 @@ describe("extension factory", () => {
     expect(pi.sent).toHaveLength(0);
   });
 
-  test("resumes at the reset time inside the last check interval", () => {
+  test("resumes once after rounding the reset and adding jitter", () => {
     vi.useFakeTimers({ now: 0 });
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
     const pi = fakePi();
     piRetry(pi.pi);
     pi.startRun();
     pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 1.5 * CHECK_INTERVAL_MS });
     pi.settle("error", [assistantEntry("a1", "error")]);
 
-    vi.advanceTimersByTime(1.5 * CHECK_INTERVAL_MS - 1);
+    vi.advanceTimersByTime(2.5 * CHECK_INTERVAL_MS - 1);
     expect(pi.sent).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(1);
     vi.advanceTimersByTime(1);
     expect(pi.sent).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test.each([
+    ["a transient retry", null, 1000, 61_000, 61_000],
+    ["a reset two minutes old", { resetsAt: 1000 }, 121_000, 181_000, 211_000],
+  ] as const)("%s shows a minute it never resumes before", (_case, notice, now, shown, due) => {
+    vi.stubEnv("TZ", "Etc/UTC");
+    vi.useFakeTimers({ now });
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const pi = fakePi();
+    piRetry(pi.pi);
+    pi.startRun();
+    pi.publish(USAGE_LIMIT_CHANNEL, notice);
+    pi.settle("error", [assistantEntry("a1", "error", "Connection error.")]);
+    const minute = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+    expect(pi.notifications.at(-1)?.message).toContain(` ${minute.format(shown)} UTC`);
+    vi.advanceTimersByTime(due - now - 1);
+    expect(pi.sent).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(pi.sent).toHaveLength(1);
+  });
+
+  test("shows the rounded reset minute, not the later jittered resume time", () => {
+    vi.stubEnv("TZ", "Etc/UTC");
+    vi.useFakeTimers({ now: 0 });
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const pi = fakePi();
+    piRetry(pi.pi);
+    const resetMinute = 2 * CHECK_INTERVAL_MS;
+    const label = localLabel(resetMinute);
+    pi.startRun();
+    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 1.5 * CHECK_INTERVAL_MS });
+    pi.settle("error", [assistantEntry("a1", "error")]);
+
+    expect(pi.notifications.at(-1)?.message).toContain(`planned for ${label};`);
+    expect(pi.widgetText("retry")).toContain(`target ${label} ·`);
+    vi.advanceTimersByTime(resetMinute);
+    expect(pi.sent).toStrictEqual([]);
+    vi.advanceTimersByTime(0.5 * CHECK_INTERVAL_MS);
+    expect(pi.sent).toHaveLength(1);
+    expect(pi.sent[0]?.message.content).toBe(`Retried after the usage limit reset at ${label}`);
   });
 
   test.each<readonly [string, (pi: ReturnType<typeof fakePi>) => Promise<void>]>([
@@ -116,6 +169,7 @@ describe("extension factory", () => {
     ],
   ])("clears the due-time timer on %s", async (_case, stop) => {
     vi.useFakeTimers({ now: 0 });
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const pi = fakePi();
     piRetry(pi.pi);
     pi.startRun();
@@ -131,14 +185,27 @@ describe("extension factory", () => {
     expect(pi.sent).toHaveLength(0);
   });
 
-  test("prints the reset time on stderr in print mode", () => {
+  test("print mode handles the maximum accepted reset in a positive zone", () => {
+    vi.stubEnv("TZ", "Asia/Tokyo");
     const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const pi = fakePi("print");
     piRetry(pi.pi);
     pi.startRun();
-    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 0 });
+    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 8_640_000_000_000_000 });
+    expect(() => pi.settle("error", [assistantEntry("a1", "error")])).not.toThrow();
+    expect(write).toHaveBeenCalledWith("Usage limit resets at +275760-09-13T00:00:00.000Z\n");
+  });
+
+  test("prints a reset more than 24 h out using its local offset on stderr", () => {
+    vi.stubEnv("TZ", "Australia/Melbourne");
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 1) });
+    const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const pi = fakePi("print");
+    piRetry(pi.pi);
+    pi.startRun();
+    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: Date.parse("2026-12-19T02:40:00Z") });
     pi.settle("error", [assistantEntry("a1", "error")]);
 
-    expect(write).toHaveBeenCalledWith("Usage limit resets at 1970-01-01T00:00:00.000Z\n");
+    expect(write).toHaveBeenCalledWith("Usage limit resets at 2026-12-19T13:40:00.000+11:00\n");
   });
 });

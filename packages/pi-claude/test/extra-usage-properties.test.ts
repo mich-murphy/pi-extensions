@@ -1,13 +1,18 @@
+import { isRetryableAssistantError } from "@earendil-works/pi-ai";
+import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { Effect } from "effect";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import { ceilMinute, formatLocalTime } from "../../shared/usage-limit";
 import type { BridgeEvent } from "../bridge";
 import registerClaudeProvider from "../index";
 import type { ClaudeRegistration } from "../index";
+import { SdkOverageError } from "../sdk/errors";
+import { createPlanLimitedRunner } from "../sdk/plan-limits";
 import type { RunSdkQuery } from "../sdk/runner";
-import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import {
   deliverToolUse,
   installedHook,
@@ -15,6 +20,7 @@ import {
   resultMessage,
   sonnet,
   textDelta,
+  transcriptFixture,
 } from "./fixtures";
 
 type Command = Parameters<ClaudeRegistration["registerCommand"]>[1];
@@ -185,9 +191,11 @@ async function playBilling(initial: boolean, steps: ReadonlyArray<Step>) {
   let signal: AbortSignal | undefined;
   const noticed: Array<unknown> = [];
   const seen: Array<unknown> = [];
+  const planReset = (reset - 3600) * 1000;
   const frames = steps.map(({ encoding }) => limit(encoding));
   async function* query(params: Parameters<RunSdkQuery>[0]) {
     signal = params.options?.abortController?.signal;
+    signal?.addEventListener("abort", () => noticed.push("abort"), { once: true });
     try {
       await deliverToolUse(installedHook(params), { id: "deferred", input: { path: "/offline" } });
       yield textDelta("prefix");
@@ -201,7 +209,7 @@ async function playBilling(initial: boolean, steps: ReadonlyArray<Step>) {
       closed++;
     }
   }
-  const run = createClaudeAgentSdkRunner({
+  const run = createPlanLimitedRunner({
     runSdkQuery: query,
     claudeExecutable: "/offline/claude",
     sdkEnvironment: {},
@@ -209,6 +217,11 @@ async function playBilling(initial: boolean, steps: ReadonlyArray<Step>) {
       reads++;
       return allowed;
     },
+    usageLookup: () =>
+      Effect.sync(() => {
+        noticed.push("lookup");
+        return planReset;
+      }),
     usageLimitObserver: (notice) => {
       noticed.push(notice);
     },
@@ -230,6 +243,7 @@ async function playBilling(initial: boolean, steps: ReadonlyArray<Step>) {
   return {
     events,
     noticed,
+    planReset,
     reads,
     seen: seen.filter((item) => frames.some((frame) => frame === item)),
     frames,
@@ -253,7 +267,7 @@ function billingOracle(initial: boolean, steps: ReadonlyArray<Step>) {
 
 async function assertBilling({ initial, steps }: ReturnType<typeof drawBilling>) {
   const model = billingOracle(initial, steps);
-  const { events, seen, frames, reads } = await playBilling(initial, steps);
+  const { events, seen, frames, reads, planReset } = await playBilling(initial, steps);
   expect(reads).toBe(model.reads);
   expect(seen).toStrictEqual(frames.slice(0, model.accepted + Number(model.blocked)));
   const text = events.flatMap((event) => (event.type === "text_delta" ? [event.text] : []));
@@ -261,10 +275,14 @@ async function assertBilling({ initial, steps }: ReturnType<typeof drawBilling>)
     "prefix",
     ...steps.slice(0, model.accepted).map((_, index) => `:${index}`),
   ]);
-  assertBillingTerminal(events, model.blocked);
+  assertBillingTerminal(events, model.blocked, planReset);
 }
 
-function assertBillingTerminal(events: ReadonlyArray<BridgeEvent>, blocked: boolean) {
+function assertBillingTerminal(
+  events: ReadonlyArray<BridgeEvent>,
+  blocked: boolean,
+  planReset: number,
+) {
   const terminals = events.filter(
     (event) => event.type === "failed" || event.type === "tool_calls",
   );
@@ -272,9 +290,7 @@ function assertBillingTerminal(events: ReadonlyArray<BridgeEvent>, blocked: bool
   const terminal = terminals[0];
   expect(terminal?.type).toBe(blocked ? "failed" : "tool_calls");
   const error = terminal?.type === "failed" ? terminal.error : undefined;
-  expect(overageReset(error)).toStrictEqual(
-    blocked ? ["SdkOverageError", reset * 1000] : undefined,
-  );
+  expect(overageReset(error)).toStrictEqual(blocked ? ["SdkOverageError", planReset] : undefined);
 }
 
 function overageReset(error: Extract<BridgeEvent, { type: "failed" }>["error"] | undefined) {
@@ -316,8 +332,37 @@ describe("Claude command and Extra Usage properties", () => {
     },
   );
 
-  test("reports only the Extra Usage guard failure even with a known reset time", async () => {
-    const { noticed } = await playBilling(false, [{ toggle: "status", encoding: "flag" }]);
-    expect(noticed).toStrictEqual(["SdkOverageError"]);
+  test("aborts before lookup and publishes exactly one plan reset before failing", async () => {
+    const { noticed, planReset } = await playBilling(false, [
+      { toggle: "status", encoding: "flag" },
+    ]);
+    expect(noticed).toStrictEqual(["abort", "lookup", { resetsAt: planReset }, "SdkOverageError"]);
+  });
+
+  test("the guard error shows the continuation hint without triggering Pi's retry classifier", async () => {
+    await new Hegel((tc) => {
+      const epoch = tc.draw(integers({ minValue: 1_700_000_000_000, maxValue: 2_000_000_000_000 }));
+      const zone = tc.draw(
+        sampledFrom(["Etc/UTC", "Australia/Melbourne", "America/New_York", "Asia/Kathmandu"]),
+      );
+      vi.stubEnv("TZ", zone);
+      for (const [resetsAt, suffix] of [
+        [epoch, `; resets ${formatLocalTime(ceilMinute(epoch))}`],
+        [undefined, ""],
+      ] as const) {
+        const { message } = new SdkOverageError({ resetsAt });
+        const [assistant] = transcriptFixture([
+          { role: "assistant", content: [], stopReason: "error", errorMessage: message },
+        ]).messages;
+        assert(assistant?.role === "assistant");
+        expect(isRetryableAssistantError(assistant)).toBe(false);
+        expect(message).not.toMatch(/rate limit|429|timeout|temporarily/iu);
+        expect(message).toMatch(/^Plan limit reached[.;]/u);
+        expect(message).toContain("/claude extra-usage on and send a message to continue now");
+        expect(message.split(". Stopped")[0]).toBe(`Plan limit reached${suffix}`);
+      }
+    })
+      .settings(propertySettings(60))
+      .run();
   });
 });

@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import { registerRetry } from "../retry";
 import { assistantEntry, fakePi, userEntry } from "./fake-pi";
@@ -8,13 +8,13 @@ import type { TestUsageNotice } from "./fake-pi";
 
 const RETRY_TYPE = "retry";
 const MINUTE = 60_000;
-const MAX_WAIT_MS = 5 * 60 * 60 * 1000;
+const MAX_WAIT_MS = 24 * 60 * 60 * 1000;
 const RESETS_AT = 90 * MINUTE;
 const NOTICE = { provider: "claude", resetsAt: RESETS_AT };
 
-function harness(mode: ExtensionContext["mode"] = "tui") {
+function harness(mode: ExtensionContext["mode"] = "tui", random = () => 0) {
   const pi = fakePi(mode);
-  registerRetry(pi.pi, pi.deps);
+  registerRetry(pi.pi, { ...pi.deps, random });
 
   return pi;
 }
@@ -126,7 +126,65 @@ describe("waiting for a usage limit to reset", () => {
   });
 });
 
+describe("usage reset deadlines", () => {
+  test.each([MAX_WAIT_MS - 15_000, MAX_WAIT_MS])(
+    "waits for minute rounding and jitter at reset %d",
+    (resetsAt) => {
+      const pi = harness("tui", () => 0.75);
+      expect(failOnUsageLimit(pi, { resetsAt })).toBeDefined();
+      const due = MAX_WAIT_MS + 45_000;
+      pi.advanceTo(due - 1, "scheduled");
+      expect(pi.sentTimes).toStrictEqual([]);
+      pi.advanceTo(due + 2 * MINUTE, "scheduled");
+      expect(pi.sentTimes).toStrictEqual([due]);
+    },
+  );
+
+  test("leaves a reset more than 24 h away visible without waiting", () => {
+    const pi = harness();
+    expect(failOnUsageLimit(pi, { resetsAt: MAX_WAIT_MS + 1 })).toBeUndefined();
+    expect(pi.timerCount()).toBe(0);
+    expect(pi.notifications).toStrictEqual([]);
+  });
+});
+
 describe("cancelling a scheduled resume", () => {
+  test("switching providers during a Claude lookup prevents a later wait", () => {
+    const pi = harness("rpc");
+    pi.startRun();
+    pi.selectModel("different-provider");
+    pi.publish(USAGE_LIMIT_CHANNEL, NOTICE);
+    pi.settle("error", [assistantEntry("a1", "error")]);
+    expect(pi.timerCount()).toBe(0);
+    pi.advanceTo(RESETS_AT + MINUTE);
+    expect(pi.sent).toStrictEqual([]);
+  });
+
+  test("switching providers during a failing Claude turn prevents a transient retry", () => {
+    const pi = harness("rpc");
+    pi.startRun();
+    pi.selectModel("different-provider");
+    pi.endTurn();
+    pi.settle("error", [assistantEntry("a1", "error", "Connection error.")]);
+    expect(pi.timerCount()).toBe(0);
+    pi.startRun();
+    pi.endTurn();
+    pi.settle("error", [assistantEntry("a2", "error", "Connection error.", "different-provider")]);
+    expect(pi.timerCount()).toBe(1);
+  });
+
+  test("only a switch away from the Claude providers cancels a wait", () => {
+    const pi = harness();
+    failOnUsageLimit(pi);
+    pi.selectModel("claude-sdk");
+    expect(pi.timerCount()).toBe(1);
+    pi.selectModel("different-provider");
+    expect(pi.timerCount()).toBe(0);
+    expect(pi.widgetText(RETRY_TYPE)).toBeUndefined();
+    pi.advanceTo(RESETS_AT + MINUTE);
+    expect(pi.sent).toStrictEqual([]);
+  });
+
   test("a new prompt takes over", () => {
     const pi = harness();
     failOnUsageLimit(pi);
@@ -208,7 +266,7 @@ describe("print and JSON modes", () => {
   test.each([
     {
       mode: "print",
-      stderr: [`Usage limit resets at ${new Date(RESETS_AT).toISOString()}`],
+      stderr: [`Usage limit resets at 1970-01-01T01:30:00.000+00:00`],
       entries: [],
     },
     {
@@ -219,6 +277,7 @@ describe("print and JSON modes", () => {
   ] as const)(
     "still reports the provider reset after a failed summary in $mode mode",
     ({ mode, stderr, entries }) => {
+      vi.stubEnv("TZ", "Etc/UTC");
       const pi = harness(mode);
       pi.startRun();
       pi.endTurn();
@@ -227,11 +286,12 @@ describe("print and JSON modes", () => {
       expect(pi.settle("error", [{ ...overflow, messages: [] }])).toBeUndefined();
       expect(pi.timerCount()).toBe(0);
       expect(pi.stderr).toStrictEqual(stderr);
+      vi.unstubAllEnvs();
       expect(pi.appended).toStrictEqual(entries);
     },
   );
 
-  test("JSON mode records the reset as a session entry", () => {
+  test("JSON mode records a far reset as a session entry", () => {
     const pi = harness("json");
 
     expect(failOnUsageLimit(pi, { resetsAt: MAX_WAIT_MS * 2 })).toBeUndefined();

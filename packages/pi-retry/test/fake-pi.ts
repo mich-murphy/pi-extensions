@@ -224,6 +224,7 @@ export function fakePi(
     deps: {
       now: wallNow,
       monotonicNow: () => clock,
+      random: () => 0,
       every: (intervalMs: number, fire: () => void) =>
         registerTimer({ at: clock + intervalMs, fire, intervalMs }),
       after: (delayMs: number, fire: () => void) => {
@@ -255,6 +256,9 @@ export function fakePi(
     },
     navigateTree: () => {
       handler("session_tree")({ type: "session_tree" });
+    },
+    selectModel: (provider: string) => {
+      handler("model_select")({ type: "model_select", model: { provider } });
     },
     beforeSettle,
     agentSettled,

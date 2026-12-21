@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
 import type { Duration, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { ClaudeUsageQueries, inspectClaudeUsage } from "../sdk-usage";
+import { blockedUntil, ClaudeUsageQueries, inspectClaudeUsage } from "../sdk-usage";
 import type { ClaudeUsageQuery, StartClaudeUsageQuery } from "../sdk-usage";
 import { unsettled } from "./fixtures";
 
@@ -96,6 +96,48 @@ describe("claude SDK usage", () => {
       expect(close.message).toBe(
         "Could not close the Claude usage session. Restart Pi if `claude` keeps running.",
       );
+    }),
+  );
+
+  it.effect("keeps a blocked result when closing the inspection fails", () =>
+    Effect.gen(function* () {
+      const limits = {
+        ...usageResponse.rate_limits,
+        five_hour: { ...usageResponse.rate_limits.five_hour, utilization: 100 },
+      };
+      const resetsAt = yield* blockedUntil("claude-5.5-opus").pipe(
+        Effect.provide(
+          ClaudeUsageQueries.fromStart(() => ({
+            readUsage: async () => ({ ...usageResponse, rate_limits: limits }),
+            close: async () => {
+              throw new Error("offline close failure");
+            },
+          })),
+        ),
+      );
+      expect(resetsAt).toBe(Date.parse(limits.five_hour.resets_at));
+    }),
+  );
+
+  it.effect("bounds read and cleanup by the existing timeouts", () =>
+    Effect.gen(function* () {
+      const lookup = blockedUntil("claude-5.5-opus").pipe(
+        Effect.provide(
+          ClaudeUsageQueries.fromStart(() => ({
+            readUsage: async () => unsettled(),
+            close: async () => unsettled(),
+          })),
+        ),
+        Effect.flip,
+      );
+      const fiber = yield* Effect.forkChild(lookup);
+      yield* TestClock.adjust("10 seconds");
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("10 seconds");
+      expect(fiber.pollUnsafe()).toMatchObject({
+        _tag: "Success",
+        value: { _tag: "ClaudeUsageTimeoutError" },
+      });
     }),
   );
 
