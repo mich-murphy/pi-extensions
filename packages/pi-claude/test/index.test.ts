@@ -111,17 +111,17 @@ describe("extension entry point", () => {
     const provider = loadExtension().providers.get("claude");
 
     expect(provider?.models?.map((model) => model.id)).toStrictEqual([
-      "claude-5.5-sonnet",
-      "claude-5.5-opus",
-      "claude-5.2-fable",
-      "claude-5.5-haiku",
-      "claude-4.5-haiku",
+      "claude-sonnet",
+      "claude-opus",
+      "claude-fable",
+      "claude-haiku",
     ]);
     assert(provider?.models !== undefined, "test setup: provider not registered");
 
     for (const model of provider.models) {
       expect(model).not.toHaveProperty("sdkModel");
       expect(model).not.toHaveProperty("canonicalModel");
+      expect(model).not.toHaveProperty("minimumCacheableTokens");
     }
   });
 });

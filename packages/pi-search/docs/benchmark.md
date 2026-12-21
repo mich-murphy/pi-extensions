@@ -11,7 +11,7 @@ umask 077
 out=$(mktemp -d)
 npm run -s bench:history -- confirmation openai/gpt-6.2-sol > "$out/sol.jsonl"
 PI_CLAUDE_CACHE_DIAGNOSTICS_FILE="$out/opus.diag" \
-  npm run -s bench:history -- confirmation claude/claude-5.5-opus > "$out/opus.jsonl"
+  npm run -s bench:history -- confirmation claude/claude-opus > "$out/opus.jsonl"
 ```
 
 Run `pilot` first to check the wiring. In the last line of each file, `baseline` has no history tools and `registered` has this checkout's. `first` and `consistent` list counts in that order. `regressions` lists control answers that search made worse. Check `query.models` in the [Claude diagnostics](../../pi-claude/docs/diagnostics.md) for the model that answered.

@@ -219,7 +219,7 @@ function failedAssistant(
     content: [],
     api: "claude",
     provider: "claude",
-    model: "claude-5.5-sonnet",
+    model: "claude-sonnet",
     usage: {
       input: 0,
       output: 0,

@@ -80,7 +80,7 @@ describe("linked reports and call counts", () => {
       {
         type: "calls",
         session: "session-a",
-        model: "claude/claude-opus-5-5",
+        model: "claude/claude-opus",
         piVersion: "1.10.0",
         tools: { read: { calls: 2, failures: 1 } },
       },

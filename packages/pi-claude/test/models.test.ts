@@ -69,7 +69,7 @@ async function listPiModels(agentDir: string, query: string): Promise<Array<stri
 }
 
 describe("model table", () => {
-  test("offers the thinking levels each model's effort setting supports, matching Pi's anthropic catalog", () => {
+  test("offers the adaptive thinking levels each family alias supports", () => {
     const levels = Object.fromEntries(
       models.map(({ id, reasoning, thinkingLevelMap }) => [
         id,
@@ -79,11 +79,10 @@ describe("model table", () => {
 
     const adaptive = ["low", "medium", "high", "xhigh", "max"];
     expect(levels).toStrictEqual({
-      "claude-5.5-sonnet": adaptive,
-      "claude-5.5-opus": adaptive,
-      "claude-5.2-fable": ["minimal", ...adaptive],
-      "claude-5.5-haiku": adaptive,
-      "claude-4.5-haiku": ["off", "minimal", "low", "medium", "high"],
+      "claude-sonnet": adaptive,
+      "claude-opus": adaptive,
+      "claude-fable": adaptive,
+      "claude-haiku": adaptive,
     });
   });
 
@@ -103,21 +102,20 @@ function findClaudeModel(available: ReadonlyArray<Model<Api>>, id: string): Mode
   return match;
 }
 
-describe("real Pi model listing and /model search ranking", () => {
-  test("lists claude-5.5-haiku before claude-4.5-haiku, lists all five claude IDs, and matches Agent SDK label", async () => {
+describe("real Pi model listing and /model search", () => {
+  test("lists one entry per family and matches Agent SDK label", async () => {
     const agentDir = realpathSync(mkdtempSync(join(tmpdir(), "pi-claude-models-")));
 
     try {
       const haikuIds = await listPiModels(agentDir, "haiku");
-      expect(haikuIds).toStrictEqual(["claude-5.5-haiku", "claude-4.5-haiku"]);
+      expect(haikuIds).toStrictEqual(["claude-haiku"]);
 
       const claudeIds = await listPiModels(agentDir, "claude");
       expect(claudeIds).toStrictEqual([
-        "claude-5.2-fable",
-        "claude-5.5-haiku",
-        "claude-5.5-opus",
-        "claude-5.5-sonnet",
-        "claude-4.5-haiku",
+        "claude-fable",
+        "claude-haiku",
+        "claude-opus",
+        "claude-sonnet",
       ]);
 
       const labeledIds = await listPiModels(agentDir, "Agent SDK");
@@ -127,7 +125,7 @@ describe("real Pi model listing and /model search ranking", () => {
     }
   }, 20_000);
 
-  test("ranks claude-5.5-haiku first in Pi's /model selector search for haiku", async () => {
+  test("finds claude-haiku in Pi's /model selector search for haiku", async () => {
     initTheme();
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-claude-selector-")));
     const settingsManager = SettingsManager.inMemory({});
@@ -157,13 +155,13 @@ describe("real Pi model listing and /model search ranking", () => {
       }));
 
       const available = await session.modelRuntime.getAvailable();
-      const legacyHaiku = findClaudeModel(available, "claude-4.5-haiku");
+      const sonnet = findClaudeModel(available, "claude-sonnet");
 
       let selected: Model<Api> | undefined;
 
       selector = new ModelSelectorComponent(
         testTui(),
-        legacyHaiku,
+        sonnet,
         session.modelRuntime,
         [],
         (model) => {
@@ -174,16 +172,13 @@ describe("real Pi model listing and /model search ranking", () => {
       );
 
       const rendered = stripVTControlCharacters(selector.render(120).join("\n"));
-      const haiku55Index = rendered.indexOf("claude-5.5-haiku · Agent SDK");
-      const haiku45Index = rendered.indexOf("claude-4.5-haiku · Agent SDK");
-      expect(haiku55Index).toBeGreaterThan(-1);
-      expect(haiku45Index).toBeGreaterThan(haiku55Index);
+      expect(rendered).toContain("claude-haiku · Agent SDK");
 
       selector.handleInput("\r");
       expect(selected).toMatchObject({
         provider: "claude",
-        id: "claude-5.5-haiku",
-        name: "Claude Haiku 5.5",
+        id: "claude-haiku",
+        name: "Claude Haiku",
         label: "Agent SDK",
       });
     } finally {

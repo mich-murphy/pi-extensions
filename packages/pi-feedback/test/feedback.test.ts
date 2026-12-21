@@ -156,7 +156,7 @@ describe("harness feedback extension", () => {
         parentOrSelf: "session-a",
         owner: "pi-claude",
         workaround: "Re-created the file",
-        model: "claude/claude-opus-5-5",
+        model: "claude/claude-opus",
         piVersion: "1.6.0",
       },
     ]);

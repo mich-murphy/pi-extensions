@@ -68,8 +68,8 @@ describe("cache diagnostics", () => {
   );
 
   test.each([
-    ["claude/claude-4.5-haiku", 4096, 4096, "first"],
-
+    ["claude/claude-haiku-4-5", 4096, 4096, "first"],
+    ["claude/claude-haiku", 512, 512, "first"],
     ["custom", 10, undefined, "first"],
   ] as const)(
     "uses the model minimum for %s with %i prompt tokens",
@@ -116,7 +116,7 @@ describe("cache diagnostics", () => {
         }),
       );
 
-      tracker("claude/claude-4.5-haiku", {
+      tracker("claude/claude-haiku-4-5", {
         promptBlocks: [textBlock("prompt")],
         cacheBreakpoints: [0],
       })(usage);

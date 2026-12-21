@@ -30,11 +30,11 @@ async function optionsFor(
 }
 
 const selectors = [
-  ["claude-5.5-sonnet", "sonnet", "adaptive"],
-  ["claude-5.5-opus", "opus", "adaptive"],
-  ["claude-5.2-fable", "claude-fable-5-2", "adaptive"],
-  ["claude-5.5-haiku", "haiku", "adaptive"],
-  ["claude-4.5-haiku", "claude-haiku-4-5", "manual"],
+  ["claude-sonnet", "sonnet", "adaptive"],
+  ["claude-opus", "opus", "adaptive"],
+  ["claude-fable", "fable", "adaptive"],
+  ["claude-haiku", "haiku", "adaptive"],
+  ["claude-haiku-4-5", "claude-haiku-4-5", "manual"],
   ["custom", "custom", "non-reasoning"],
 ] as const;
 

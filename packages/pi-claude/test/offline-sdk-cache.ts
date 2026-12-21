@@ -172,10 +172,11 @@ export async function runCachePlan(plan: z.infer<typeof cachePlanSchema>) {
       }
 
       captures[current - 1] = captureCacheWire(body, request);
+      const { model } = z.object({ model: z.string() }).parse(body);
       const turn = [1, 2, 3, 1, 1, 2, 3][current - 1];
       replySse(response, {
         serial: current,
-        model: "claude-sonnet-5-5",
+        model,
         stop: "end_turn",
         blocks: [{ kind: "text", parts: [`ACK${String(turn)}`] }],
         usage: tokenFixture(plan, current),

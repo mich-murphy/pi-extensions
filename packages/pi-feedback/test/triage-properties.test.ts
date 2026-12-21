@@ -583,7 +583,7 @@ function verdictRow(n: number, t: number, outcome: Triage["outcome"]): Triage {
     verdict: { decision: "cannot-reproduce", tried: "ran the tests", missing: "the restart" },
     promptVersion: "0123456789abcdef",
     ledgerDigest: "a".repeat(64),
-    model: "claude/claude-5.5-opus",
+    model: "claude/claude-opus",
     outcome,
     extensions: [],
     trace: "/trace",
