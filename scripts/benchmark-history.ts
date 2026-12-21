@@ -41,7 +41,11 @@ function fingerprint(model: string) {
   const shared = ["packages/shared/on-off-command.ts"];
   if (model.startsWith("claude/")) {
     packages.push("packages/pi-claude");
-    shared.push("packages/shared/usage-limit.ts", "packages/shared/errno.ts");
+    shared.push(
+      "packages/shared/usage-limit.ts",
+      "packages/shared/errno.ts",
+      "packages/shared/unexplained-claude-failures.ts",
+    );
   }
   const files = [
     "package-lock.json",

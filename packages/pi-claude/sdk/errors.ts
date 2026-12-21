@@ -1,6 +1,7 @@
 import { AbortError } from "@anthropic-ai/claude-agent-sdk";
 import { Match, Option, Schema } from "effect";
 import { errnoCode } from "../../shared/errno";
+import { UNEXPLAINED_CLAUDE_FAILURES } from "../../shared/unexplained-claude-failures";
 import { ceilMinute, formatLocalTime } from "../../shared/usage-limit";
 import { MIN_CLAUDE_CODE_VERSION } from "./claude-executable";
 import { lenientOptional } from "./lenient-schema";
@@ -139,7 +140,7 @@ function describeQueryFailure(
     ProcessKilled: ({ signal }) => `Claude Code was stopped by signal ${signal}.`,
     Unclassified: () =>
       operation === "start"
-        ? "Claude Code failed to start with an unexpected error."
+        ? UNEXPLAINED_CLAUDE_FAILURES.start
         : "Claude Code stopped mid-turn with an unexpected error.",
   });
 }
