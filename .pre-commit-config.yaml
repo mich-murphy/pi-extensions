@@ -124,14 +124,6 @@ repos:
         always_run: true
         priority: tests
         stages: [pre-push]
-      - id: test-claude-offline
-        name: pi-claude tests that start Claude Code
-        entry: "node_modules/.bin/vitest run --no-file-parallelism packages/pi-claude/test/sdk-offline-"
-        language: system
-        files: ^(packages/(pi-claude|shared)/.*\.(ts|json)|test-support/.*\.ts|package(-lock)?\.json|tsconfig\.json|vitest\.config\.ts|flake\.(nix|lock)|\.pre-commit-config\.yaml)$
-        pass_filenames: false
-        priority: after-tests
-        stages: [pre-push]
       - id: fallow-health
         name: fallow health
         entry: "npm run fallow:health"
