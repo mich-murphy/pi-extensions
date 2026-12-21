@@ -36,6 +36,7 @@ import {
   makeFilter,
 } from "effect/Schema";
 import { onOffCommand } from "../shared/on-off-command";
+import { UNEXPLAINED_CLAUDE_FAILURES } from "../shared/unexplained-claude-failures";
 import { USAGE_LIMIT_CHANNEL, ceilMinute, readUsageLimitNotice } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
 
@@ -57,10 +58,9 @@ const CHECK_INTERVAL_MS = 60 * 1000;
 
 const MINUTE_MS = 60 * 1000;
 
-const TRANSIENT_ERROR_MESSAGES: ReadonlySet<string> = new Set([
-  "Claude Code stopped with an error but did not say why.",
-  "Claude Code failed to start with an unexpected error.",
-]);
+const TRANSIENT_ERROR_MESSAGES: ReadonlySet<string> = new Set(
+  Object.values(UNEXPLAINED_CLAUDE_FAILURES),
+);
 
 export type TransientSettings = {
   readonly enabled: boolean;

@@ -1,5 +1,6 @@
 import type { SDKAssistantMessageError, TerminalReason } from "@anthropic-ai/claude-agent-sdk";
 import { Schema } from "effect";
+import { UNEXPLAINED_CLAUDE_FAILURES } from "../../shared/unexplained-claude-failures";
 
 export const ResultFailureCategory = Schema.Literals([
   "provider",
@@ -21,7 +22,7 @@ export const ResultFailureCategory = Schema.Literals([
 type FailureCategory = typeof ResultFailureCategory.Type;
 
 const MESSAGES: Readonly<Record<FailureCategory, string>> = {
-  provider: "Claude Code stopped with an error but did not say why.",
+  provider: UNEXPLAINED_CLAUDE_FAILURES.result,
   authentication:
     "Claude could not verify your account or cloud credentials. Run `claude auth login` to sign in.",
   "usage-limit": "Claude usage or billing limit reached; `/claude usage` shows your limits.",
