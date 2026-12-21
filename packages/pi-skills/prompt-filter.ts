@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { BuildSystemPromptOptions, Skill, SourceInfo } from "@earendil-works/pi-coding-agent";
-import { RESOURCE_SECTIONS, selectedReaders } from "./prompt-view";
+import { RESOURCE_SECTIONS, selectedReaders, skillReader } from "./prompt-view";
 import type { PromptResource, SkillReader } from "./prompt-view";
 import { resourcePathId } from "./resource-path";
 import type { ResourcePath } from "./resource-path";
@@ -115,31 +115,21 @@ export function sectionPreview(
     const id = hash("sha256", JSON.stringify([readers, body]));
     return { kind, id, changed: previousId !== id && previous !== wrap(body) };
   };
-  const authored = options.sections?.[key];
-  if (authored !== undefined && authored !== "") {
-    return check(authored);
-  }
 
   const shown = (path: string) => !hidden.has(resourcePathId(path, options.cwd));
   if (kind === "instruction") {
     return check(projectContext((options.contextFiles ?? []).filter(({ path }) => shown(path))));
   }
   const selected = selectedReaders(options.selectedTools);
-  const [first, ...rest] = selected;
-  if (first === undefined) {
+  if (selected.length === 0) {
     return check("");
   }
 
   const skills = (options.skills ?? []).filter(({ filePath }) => shown(filePath));
   const render = (reader: SkillReader) => formatSkillsForPrompt(skills, reader).trim();
-  const body = render(first);
+  const body = render(skillReader(options));
   if (!body) {
     return check("");
   }
-  const primary = check(body, selected);
-  const alternates: Array<SkillReader> = [...rest, "indirect"];
-  return {
-    ...primary,
-    changed: primary.changed && !alternates.some((reader) => wrap(render(reader)) === previous),
-  };
+  return check(body, selected);
 }

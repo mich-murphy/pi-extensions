@@ -319,85 +319,32 @@ describe("standalone toggle notes", () => {
     };
     const initial = head([skillA, skillB]);
     expect(planFor([initial, earlier, assistant], [skillA.id]).note).toBeUndefined();
+  });
+
+  test("a denial is reasserted when Pi re-renders the skills for another reader", () => {
+    const denial = planFor([head([skillA, skillB]), assistant], [skillA.id]).note?.content;
     for (const reader of ["bash", "indirect"] as const) {
       const skills = `<skills>\n${formatSkillsForPrompt(options.skills, reader).trim()}\n</skills>`;
-      const alternate = { ...initial, sections: { ...initial.sections, skills } };
-      expect(planFor([alternate, earlier, assistant], [skillA.id]).note).toBeUndefined();
+      const earlier = { ...head([skillA, skillB]), sections: { ...head([]).sections, skills } };
+      const prior = { ...legacyNote([skillB.id, rules.id]), content: denial };
+      expect(planFor([earlier, prior, assistant], [skillA.id]).note?.content).toBe(denial);
     }
   });
 
-  test("a switch retires only advice superseded by generated sections", () => {
-    const sections = {
-      skills: "Other skills",
-      project_context: `<project_instructions path="${rules.path}">\nBe careful\n</project_instructions>`,
-    };
-    const initial = {
-      ...head([]),
-      sections: {
-        skills: `<skills>\n${sections.skills}\n</skills>`,
-        project_context: `<project_context>\n${sections.project_context}\n</project_context>`,
-      },
-    };
-    const render = (authored: Partial<typeof sections>, ...history: Array<Item>) =>
-      planPrompt({
-        ...snap([initial, assistant, ...history]),
-        options: { ...options, sections: authored },
-        resources: [skillA, rules],
-        refreshSkills: false,
-        desiredHidden: new Set([rules.id]),
-      }).note;
-    const prior = render(sections);
-    assert(prior);
-    const advice = { role: "custom", ...prior };
-    const header =
-      "This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.";
-    const grant = `Enabled skills:\n${formatSkillsForPrompt([skill(skillA)]).trim()}`;
-    const denial = `Disabled instructions (disregard): ${rules.path}`;
-    expect(prior.content).toBe([header, denial, grant].join("\n"));
-    const change = switchTo("q", "m");
-    const switched = (authored: Partial<typeof sections>, previous = advice) =>
-      render(authored, previous, assistant, change);
-    expect(switched(sections)).toBeUndefined();
-    expect(switched({ project_context: "" })?.content).toBe(REVERT_NOTE);
-    expect(switched({ project_context: "Pending replacement" })?.content).toBe(
-      `${header}\n${denial}`,
-    );
-    const updated = { skills: "Updated", project_context: "Updated" };
-    const patch = {
-      ...head([]),
-      sections: {
-        skills: "<skills>\nUpdated\n</skills>",
-        project_context: "<project_context>\nUpdated\n</project_context>",
-      },
-    };
-    expect(render(updated, advice, patch, assistant, change)?.content).toBe(REVERT_NOTE);
-    const relisted = { ...updated, project_context: sections.project_context };
-    expect(render(relisted, advice, patch, assistant, change)?.content).toBe(
-      `${header}\n${denial}`,
-    );
-    expect(render(relisted, head([skillA]), assistant, change)?.details.visible).toStrictEqual([]);
-    expect(switched({ skills: sections.skills })?.content).toBe(`${header}\n${grant}`);
-    expect(switched({ project_context: sections.project_context })?.content).toBe(
-      `${header}\n${denial}`,
-    );
-    expect(switched({ skills: "Replacement" })?.content).toBe(REVERT_NOTE);
-    const onlyDenial = { ...advice, content: `${header}\n${denial}` };
-    expect(switched({ skills: sections.skills }, onlyDenial)?.content).toBe(REVERT_NOTE);
-  });
-
-  test("an authored catalog change refreshes a denial once even if a later hook restores it", () => {
+  test("a catalog edit refreshes a denial once even if a later hook restores it", () => {
     const initial = head([skillA, skillB]);
     const denial = planFor([initial, assistant], [skillA.id]).note;
     assert(denial);
-    const preview = (prior: typeof denial, skills = "Updated catalog") =>
+    const edited = { ...options, skills: [skill({ ...skillA, body: "Updated" }), skill(skillB)] };
+    const preview = (prior: typeof denial, current: typeof options = edited) =>
       planPrompt({
         ...snap([initial, { role: "custom", ...prior }, assistant]),
         resources,
-        options: { ...options, sections: { skills } },
+        options: current,
         refreshSkills: false,
         desiredHidden: new Set([skillA.id]),
       });
-    expect(preview(denial, "").note).toBeUndefined();
+    expect(preview(denial, options).note).toBeUndefined();
     const plan = preview(denial);
     assert(plan.note);
     expect(plan.note.content).toBe(denial.content);
