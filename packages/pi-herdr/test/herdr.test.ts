@@ -72,13 +72,9 @@ describe("pi-herdr", () => {
   });
 
   test("resolves inactive outside Herdr and formats Windows named pipes", () => {
-    expect(resolveHerdrEnvironment({})).toStrictEqual({
-      active: false,
-      reason: "not running inside a Herdr pane",
-    });
+    expect(resolveHerdrEnvironment({})).toStrictEqual({ active: false });
     expect(resolveHerdrEnvironment({ HERDR_ENV: "1", HERDR_SOCKET_PATH: "   " })).toStrictEqual({
       active: false,
-      reason: "HERDR_SOCKET_PATH is unset",
     });
     expect(
       resolveHerdrEnvironment({ HERDR_ENV: "1", HERDR_SOCKET_PATH: "herdr-pipe" }, "win32"),
