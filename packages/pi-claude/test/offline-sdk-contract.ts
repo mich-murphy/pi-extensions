@@ -618,6 +618,7 @@ async function runContract(): Promise<void> {
 if (process.env.PI_SDK_OFFLINE_CHILD === "1") {
   try {
     await runContract();
+    process.stdout.write("\n");
   } catch {
     process.exitCode = 1;
   }

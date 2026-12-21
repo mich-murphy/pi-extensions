@@ -1,5 +1,6 @@
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import type { BridgeEvent } from "../bridge";
 import { subscriptionEnvironment } from "../sdk/subscription-environment";
 import { attemptSchema, offlineApiKey } from "./offline-sdk-transport";
 
@@ -40,6 +41,27 @@ export function summarizeResult(message: SDKResultMessage) {
       0,
     ),
   });
+}
+
+export async function eventsThroughTerminal(
+  events: AsyncIterable<BridgeEvent>,
+): Promise<Array<BridgeEvent>> {
+  const seen: Array<BridgeEvent> = [];
+  const terminal = Promise.withResolvers<undefined>();
+  const consume = async () => {
+    for await (const event of events) {
+      seen.push(event);
+
+      if (event.type === "done" || event.type === "tool_calls" || event.type === "failed") {
+        terminal.resolve(undefined);
+        return;
+      }
+    }
+  };
+
+  await Promise.race([terminal.promise, consume()]);
+
+  return seen;
 }
 
 export function offlineEnvironment(baseUrl: string) {

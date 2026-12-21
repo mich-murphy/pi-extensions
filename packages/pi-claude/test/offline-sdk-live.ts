@@ -9,8 +9,9 @@ import { models, undatedModelId } from "../models";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { ModelObservation, RunSdkQuery } from "../sdk/runner";
 import { testClaudeExecutable } from "./claude-cli";
-import { drain, modelFixture, requestFixture, textBlock } from "./fixtures";
+import { modelFixture, requestFixture, textBlock } from "./fixtures";
 import {
+  eventsThroughTerminal,
   ledgerSchema,
   offlineEnvironment,
   resultSchema,
@@ -197,7 +198,7 @@ async function observeProbe(probe: Probe, baseUrl: string, executable: string, v
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     },
   });
-  const events = await drain(
+  const events = await eventsThroughTerminal(
     run(
       requestFor(probe),
       {
