@@ -13,7 +13,7 @@ import {
 import type { Configuration, Permission } from "../adapter/config.js";
 import { stateLocations } from "../adapter/locations.js";
 import type { StateSet } from "../adapter/locations.js";
-import { changedSetupFile, readManaged, setupPaths } from "./backend.js";
+import { changedSetupFiles, readManaged, setupPaths } from "./backend.js";
 import { regularBytes } from "./files.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
@@ -186,11 +186,20 @@ export async function doctorReport(
   const { active, ignored } = stateLocations(agentDir);
   const path = visibleText(inspection.path);
   const technical = [`User-agent config: ${path}`, ...stateSetLines(active, ignored)];
-  const rows: Array<DoctorRow> = [];
+  const setupFiles = await setupFilesRow(agentDir);
+  const rows: Array<DoctorRow> = setupFiles === undefined ? [] : [setupFiles];
 
   switch (inspection.kind) {
     case "missing": {
-      rows.push(line("Config file", `Not found at ${path}. ${SETUP} to create it.`, "warn"));
+      rows.push(
+        line(
+          "Config file",
+          setupFiles === undefined
+            ? `Not found at ${path}. ${SETUP} to create it.`
+            : `Not found at ${path}.`,
+          "warn",
+        ),
+      );
       technical.push(
         "Configuration: pi-peers.json is missing on disk; new sessions will not connect. This session may still be connected.",
       );
@@ -243,7 +252,7 @@ export async function doctorReport(
       rows.push(
         line(
           "Config file",
-          `${path} has invalid settings: ${inspection.fields.join(", ")}. Fix them, or ${setupClause(options)} to write new ones.`,
+          `${path} has invalid settings: ${inspection.fields.join(", ")}. ${setupFiles === undefined ? `Fix them, or ${setupClause(options)} to write new ones.` : "Fix them."}`,
           "error",
         ),
       );
@@ -366,14 +375,8 @@ async function socketCheck(socketPath: string): Promise<Check> {
 async function setupFilesRow(agentDir: string): Promise<DoctorRow | undefined> {
   try {
     const paths = setupPaths(agentDir);
-    const [metadata, unfinished, adapter, gateway, pairing] = await Promise.all(
-      [
-        paths.metadata,
-        paths.journal,
-        paths.adapter,
-        paths.gateway,
-        join(paths.directory, "pairing.json"),
-      ].map(async (path) => regularBytes(path)),
+    const [metadata, unfinished] = await Promise.all(
+      [paths.metadata, paths.journal].map(async (path) => regularBytes(path)),
     );
 
     if (metadata === undefined || unfinished !== undefined) {
@@ -381,17 +384,36 @@ async function setupFilesRow(agentDir: string): Promise<DoctorRow | undefined> {
     }
 
     const record = decodeManaged(parseJson(metadata));
-    const changed = changedSetupFile(paths, record, { adapter, gateway, pairing });
+    const [adapter, gateway, pairing] = await Promise.all(
+      [paths.adapter, paths.gateway, join(paths.directory, "pairing.json")].map(async (path) =>
+        regularBytes(path).catch(() => "unreadable" as const),
+      ),
+    );
+    const files = changedSetupFiles(paths, record, { adapter, gateway, pairing });
 
-    return (
-      changed &&
-      line(
-        "Setup files",
-        changed.missing
-          ? `${visibleText(changed.path)} is missing. Choose Reset in /peers, then Setup again.`
-          : `${visibleText(changed.path)} changed after setup. Undo the change, or move the file aside and choose Reset in /peers, then Setup again.`,
-        "error",
-      )
+    if (files.length === 0) {
+      return undefined;
+    }
+
+    const named = (missing: boolean) =>
+      files
+        .flatMap((file) => (file.missing === missing ? [visibleText(file.path)] : []))
+        .join(", ");
+    const missing = named(true);
+    const changed = named(false);
+
+    return line(
+      "Setup files",
+      [
+        ...(missing === "" ? [] : [`Missing: ${missing}.`]),
+        ...(changed === ""
+          ? ["Choose Reset in /peers, then Setup again."]
+          : [
+              `Changed since setup, or unreadable: ${changed}.`,
+              "Undo each change, or move those files aside and choose Reset in /peers, then Setup again.",
+            ]),
+      ].join(" "),
+      "error",
     );
   } catch {
     return undefined;
@@ -414,7 +436,6 @@ async function describeValid(
     line("Scopes", config.scopeIds.map((scope) => visibleText(scope)).join(", ")),
   ];
 
-  const setupFiles = await setupFilesRow(agentDir);
   const socket = await socketCheck(config.socketPath);
   technical.push(socket.detail);
   const actions: ReadonlyArray<Permission> = ["discover", "push"];
@@ -438,7 +459,6 @@ async function describeValid(
   return {
     rows: [
       ...rows,
-      ...(setupFiles === undefined ? [] : [setupFiles]),
       ...(socket.row === undefined ? [] : [socket.row]),
       missing.length === 0
         ? line("Permissions", "All actions allowed on this machine")

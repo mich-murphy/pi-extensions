@@ -881,6 +881,30 @@ fn an_unsafe_socket_folder_is_refused_with_the_reason() {
 }
 
 #[test]
+fn a_socket_path_in_a_shared_folder_is_refused_before_a_lock_is_made() {
+    let mut fixture = Fixture::new();
+    let shared = fixture.directory.join("shared");
+    let private = shared.join("private");
+    fs::create_dir_all(&private).expect("folders");
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("shared folder");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).expect("private folder");
+    let socket = format!("{}/", private.display());
+    fs::write(
+        fixture.directory.join("config"),
+        serde_json::to_vec(
+            &json!({"machineId":"alpha","socketPath":socket,"scopeIds":["team"],"policies":[]}),
+        )
+        .expect("config JSON"),
+    )
+    .expect("write config");
+    plain(
+        &fixture.diagnostic(&["--managed"]),
+        "the folder holding the socket or lock must be yours with mode 0700; run chmod 700 on it, or use another path",
+    );
+    assert_eq!(fs::read_dir(&private).expect("private folder").count(), 0);
+}
+
+#[test]
 fn a_lock_file_that_is_not_private_is_refused() {
     let mut fixture = Fixture::new();
     let lock = fixture.directory.join("s.managed.lock");

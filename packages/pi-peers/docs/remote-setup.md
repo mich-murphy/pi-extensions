@@ -56,7 +56,7 @@ On each machine, run `/peers` and choose Setup › **Link a remote computer**. S
 - Tailscale userspace networking isn't supported.
 - Capabilities belong to a node's IP, so every user on a machine shares them.
 - `discover` shares session labels: the configured label, session name, working directory name, and optional Git branch.
-- A removed grant stops working at the next identity refresh, every 15 seconds by default, after Tailscale distributes the policy.
+- After Tailscale distributes the policy, a removed grant stops working at the next successful identity refresh. Refreshes run every 15 seconds by default, and two failures in a row close the link.
 - Whoever controls the tailnet's coordination server or policy file controls identity and permissions. Tailnet Lock doesn't sign policy.
 
 ## Set up by hand
@@ -81,7 +81,7 @@ On each machine, run `/peers` and choose Setup › **Link a remote computer**. S
    }
    ```
 
-   For the connector, set `machineId` to its own name and `endpoint` to `{ "mode": "connect", "address": "100.64.0.1:7443" }`. Addresses are always IP and port. `policies` cover this machine only.
+   For the connector, set both `machineId` fields to its own name and `endpoint` to `{ "mode": "connect", "address": "100.64.0.1:7443" }`. Addresses are always IP and port. `policies` cover this machine only.
 
    For the optional reply window and refresh interval, see the [gateway configuration](../gateway/README.md#configuration).
 

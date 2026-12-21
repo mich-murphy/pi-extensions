@@ -100,25 +100,26 @@ export async function executableDigest(path: string): Promise<string> {
   }
 }
 
-export function changedSetupFile(
+export function changedSetupFiles(
   paths: ReturnType<typeof setupPaths>,
   record: ManagedSetup,
   {
     adapter,
     gateway,
     pairing,
-  }: Readonly<Record<"adapter" | "gateway" | "pairing", Buffer | undefined>>,
-): { readonly path: string; readonly missing: boolean } | undefined {
+  }: Readonly<Record<"adapter" | "gateway" | "pairing", Buffer | "unreadable" | undefined>>,
+): ReadonlyArray<{ readonly path: string; readonly missing: boolean }> {
   const files = [
     { path: paths.adapter, bytes: adapter, sha256: record.adapterSha256 },
     { path: paths.gateway, bytes: gateway, sha256: record.gatewaySha256 },
     { path: join(paths.directory, "pairing.json"), bytes: pairing, sha256: record.pairingSha256 },
   ];
-  const changed = files.find(
-    ({ bytes, sha256 }) => (bytes === undefined ? undefined : digest(bytes)) !== sha256,
-  );
 
-  return changed && { path: changed.path, missing: changed.bytes === undefined };
+  return files.flatMap(({ path, bytes, sha256 }) => {
+    const actual = bytes === undefined || bytes === "unreadable" ? bytes : digest(bytes);
+
+    return actual === sha256 ? [] : [{ path, missing: bytes === undefined }];
+  });
 }
 
 export async function readManaged(

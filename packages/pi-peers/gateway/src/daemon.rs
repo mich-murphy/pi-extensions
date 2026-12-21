@@ -146,7 +146,6 @@ impl Daemon {
     /// # Errors
     /// Rejects unsafe directory ancestry, existing socket paths, overlong paths and bind errors.
     pub fn bind(config: Config) -> io::Result<Self> {
-        crate::paths::private_parent(&config.socket_path)?;
         let (link, remote_degraded) = match config
             .remote
             .as_ref()
@@ -162,6 +161,7 @@ impl Daemon {
                 },
             },
         };
+        crate::paths::private_parent(&config.socket_path)?;
         if config.socket_path.as_os_str().len() > 100 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
