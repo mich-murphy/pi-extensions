@@ -213,7 +213,9 @@ function messageParts(message: SessionMessageEntry["message"]): ReadonlyArray<Pa
       ];
     }
     case "bashExecution": {
-      return [plain("user_bash", `${message.command}\n${message.output}`)];
+      return message.excludeFromContext === true
+        ? []
+        : [plain("user_bash", `${message.command}\n${message.output}`)];
     }
     case "branchSummary":
     case "compactionSummary":
