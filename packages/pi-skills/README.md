@@ -2,7 +2,7 @@
 
 ## Usage
 
-Put project skills in `.pi/skills`, `.agents/skills`, `.claude/skills` or `.codex/skills` between the working directory and the Git root. Run `/skills` in the terminal UI and choose a category. Type to filter and use the menu's key hints to toggle or go back. Changes save immediately. If two sessions save at the same time, one can overwrite the other's changes. Project skills start off; manual-only skills and global instructions marked **Always on** cannot be toggled. Nested instruction toggles control reads only. Repository choices apply across worktrees; other choices use absolute paths.
+Put project skills in `.pi/skills`, `.agents/skills`, `.claude/skills` or `.codex/skills` between the working directory and the Git root. Run `/skills` in the terminal UI and choose a category. Type to filter and use the menu's key hints to toggle or go back. Changes save immediately. If another session is saving at the same moment, the toggle isn't saved and you can try again. Project skills start off; manual-only skills and global instructions marked **Always on** cannot be toggled. Nested instruction toggles control reads only. Repository choices apply across worktrees; other choices use absolute paths.
 
 ## Behaviour
 
