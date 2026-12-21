@@ -30,7 +30,7 @@ function opened(at: string, n = 3): Triage {
     verdict: { decision: "fix", layer: "test", summary: "cover it", files: ["a.ts"] },
     promptVersion: "0123456789abcdef",
     ledgerDigest: "a".repeat(64),
-    model: "claude/claude-5.5-opus",
+    model: "claude/claude-opus",
     outcome: "pr-opened",
     extensions: [],
     trace: "/trace",

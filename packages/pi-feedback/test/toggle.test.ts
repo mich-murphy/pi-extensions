@@ -246,11 +246,11 @@ describe("/feedback triage", () => {
 
     await pi.command(" triage ");
 
-    expect(calls).toStrictEqual(["claude/claude-opus-5-5"]);
+    expect(calls).toStrictEqual(["claude/claude-opus"]);
     await expect(readLedger(ledgerPath(root))).resolves.toStrictEqual({ events: [], skipped: 0 });
     expect(pi.notifications).toStrictEqual([
       {
-        message: "Triaging the top ready group with claude/claude-opus-5-5.",
+        message: "Triaging the top ready group with claude/claude-opus.",
         level: "info",
       },
       { message: "Triage fc0ed2e59d4b: recorded", level: "info" },

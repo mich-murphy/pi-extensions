@@ -315,7 +315,7 @@ async function assertBlockedUntil(tc: TestCase): Promise<void> {
   const fixed = FIXED.map(([key, name], index) => ({ key, name, window: draw(index) }));
   const model_scoped = scoped.map((display_name, index) => ({ display_name, ...draw(index + 5) }));
   const actual = await lookUp(
-    `claude-5.5-${family}`,
+    `claude-${family}`,
     { ...Object.fromEntries(fixed.map(({ key, window }) => [key, window])), model_scoped },
     available,
   );
@@ -348,12 +348,12 @@ describe("usage response parsing properties", () => {
         { display_name: "Fable", utilization: 100, resets_at: "2026-12-24T00:00:00Z" },
       ],
     };
-    assert.equal(await lookUp("claude-5.5-opus", limits), Date.parse("2026-12-19T02:40:00Z"));
-    assert.equal(await lookUp("claude-5.2-fable", limits), Date.parse("2026-12-24T00:00:00Z"));
+    assert.equal(await lookUp("claude-opus", limits), Date.parse("2026-12-19T02:40:00Z"));
+    assert.equal(await lookUp("claude-fable", limits), Date.parse("2026-12-24T00:00:00Z"));
   });
 
   test("missing plan data is unavailable, not unblocked", async () => {
-    assert.equal(await lookUp("claude-5.5-opus", null), "Claude plan usage is unavailable.");
+    assert.equal(await lookUp("claude-opus", null), "Claude plan usage is unavailable.");
   });
 
   test("window names are unique case-insensitively, first wins, model-scoped last", async () => {

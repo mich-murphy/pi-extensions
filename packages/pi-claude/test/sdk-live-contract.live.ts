@@ -6,7 +6,7 @@ import { Schema } from "effect";
 import { assert, describe, expect, test } from "vitest";
 import type { AgentRequest } from "../agent-request";
 import type { BridgeEvent } from "../bridge";
-import { models, undatedModelId } from "../models";
+import { modelFamilyOf, models, undatedModelId } from "../models";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { ModelObservation, RunnerOptions, RunSdkQuery } from "../sdk/runner";
 import { subscriptionEnvironment } from "../sdk/subscription-environment";
@@ -15,8 +15,8 @@ import { drain, modelFixture, requestFixture, textBlock } from "./fixtures";
 import { assertModelMetadata } from "./sdk-model-metadata";
 
 const model: Model<Api> = {
-  id: "claude-5.5-opus",
-  name: "Claude Opus 5.5 live contract",
+  id: "claude-opus",
+  name: "Claude Opus live contract",
   api: "claude",
   provider: "claude",
   baseUrl: "agent-sdk://local-claude-code",
@@ -217,8 +217,8 @@ describe("installed Claude Agent SDK live contract", () => {
       type: "tool_calls",
       calls: [{ name: "read", arguments: { path: "package.json" } }],
     });
-    const legacyHaiku = models.find((entry) => entry.id === "claude-4.5-haiku");
-    assert(legacyHaiku !== undefined, "missing legacy Haiku model");
+    const haiku = models.find((entry) => entry.id === "claude-haiku");
+    assert(haiku !== undefined, "missing Haiku model");
     const command = String.raw`find . -type f \( -name '*.ts' -o -name '*.md' \) -print`;
 
     const bashRequest = request(
@@ -232,7 +232,7 @@ describe("installed Claude Agent SDK live contract", () => {
         toolDescription:
           'Available Pi tools: [{"name":"bash","description":"Run a shell command","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]',
       },
-      modelFixture(legacyHaiku),
+      modelFixture(haiku),
       {},
       { reasoning: "medium" },
     );
@@ -243,8 +243,8 @@ describe("installed Claude Agent SDK live contract", () => {
     });
   });
 
-  test("serves the advertised model id and limits for every registered selector", async () => {
-    for (const entry of models.filter((candidate) => candidate.id !== "claude-5.2-fable")) {
+  test("serves the advertised model family and limits for every registered selector", async () => {
+    for (const entry of models.filter((candidate) => candidate.id !== "claude-fable")) {
       const observations: Array<ModelObservation> = [];
 
       const events = await collect(
@@ -262,9 +262,10 @@ describe("installed Claude Agent SDK live contract", () => {
       expect(observations).toHaveLength(1);
       const [observation] = observations;
       assert(observation !== undefined, "test setup: no model observation recorded");
-      expect(undatedModelId(observation.canonicalModel), `${entry.id} resolution`).toBe(
-        entry.canonicalModel,
-      );
+      expect(
+        modelFamilyOf(undatedModelId(observation.canonicalModel)),
+        `${entry.id} resolution`,
+      ).toBe(entry.sdkModel);
       expect(observation.contextWindow, `${entry.id} context window`).toBe(entry.contextWindow);
       expect(observation.maxOutputTokens, `${entry.id} output limit`).toBe(entry.maxTokens);
     }

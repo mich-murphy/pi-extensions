@@ -66,7 +66,7 @@ async function runWireTurn(
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     },
   });
-  const model = modelFixture({ id: "claude-4.5-haiku", reasoning: false });
+  const model = modelFixture({ id: "claude-haiku", reasoning: false });
   const events = await drain(
     run(request, model, { maxRetries: 0, signal: AbortSignal.timeout(8500) }),
   );
