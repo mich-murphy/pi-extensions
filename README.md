@@ -19,7 +19,6 @@ Then restart Pi or run `/reload`. To turn individual extensions on or off, run `
 | [pi-claude](packages/pi-claude/README.md) | Sign in to Claude Code, then use `/model` |
 | [pi-retry](packages/pi-retry/README.md) | `/retry off` cancels a pending retry |
 | [pi-coffee](packages/pi-coffee/README.md) | Prevents idle sleep on macOS; `/coffee off` disables it |
-| [pi-diagrams](packages/pi-diagrams/README.md) | Fits Mermaid diagrams to narrow panes. Interactive and RPC sessions may request one redraw per prompt. |
 | [pi-skills](packages/pi-skills/README.md) | `/skills` toggles skills and instructions. It isn't a sandbox. |
 | [pi-vim](packages/pi-vim/README.md) | Press `Esc` for Normal mode; `/vim off` restores Pi keys |
 | [pi-scrollback](packages/pi-scrollback/README.md) | Shows the prompt while scrolling back in fullscreen mode |

@@ -115,8 +115,7 @@
       "./packages/pi-peers/index.ts",
       "./packages/pi-feedback/index.ts",
       "./packages/pi-search/index.ts",
-      "./packages/pi-herdr/index.ts",
-      "./packages/pi-diagrams/index.ts"
+      "./packages/pi-herdr/index.ts"
     ]
   }
 }
