@@ -19,6 +19,7 @@ import { formatSdkRunError, writeSdkFailureDiagnostic } from "../sdk/failure-dia
 import { ResultFailureCategory } from "../sdk/result-failure";
 
 type ProcessFailure = {
+  readonly code?: string;
   readonly errorClass: string;
   readonly exitCode?: number;
   readonly signal?: string;
@@ -139,6 +140,7 @@ describe("claude SDK failure diagnostics", () => {
     ],
     [
       sdkRejection("Claude Code native binary exists at /secret but failed to launch", {
+        code: "ENOENT",
         errorClass: "executable_launch_failed",
       }),
       "Claude Code is installed but would not launch. Check `claude` or `PI_CLAUDE_PATH`.",
@@ -157,6 +159,27 @@ describe("claude SDK failure diagnostics", () => {
 
     expect(error.message).toBe(expected);
     expect(error.cause).toBe(cause);
+  });
+
+  test.each([
+    ["no label", { code: "ENOENT" }],
+    ["an unknown label", { code: "ENOENT", errorClass: "future_label" }],
+    ["a missing executable", { errorClass: "executable_not_found" }],
+    ["a failed launch", { errorClass: "executable_launch_failed" }],
+  ])("words in the path don't change the kind of a launch failure with %s", (_name, fields) => {
+    const cause = new Error("Claude Code failed at /network/timeout/abort/claude");
+    const error = SdkQueryError.fromCause("start", Object.assign(cause, fields));
+
+    expect(diagnosticFor(error).kind).toBe("provider");
+  });
+
+  test.each([
+    ["it exited", { errorClass: "process_exited_nonzero", exitCode: 2 }],
+    ["a signal stopped it", { errorClass: "process_killed_by_signal", signal: "SIGTERM" }],
+  ])("takes the kind from what Claude Code printed before %s", (_name, fields) => {
+    const cause = sdkRejection("Claude Code stopped. stderr: fetch failed: ECONNREFUSED", fields);
+
+    expect(diagnosticFor(SdkQueryError.fromCause("iterate", cause)).kind).toBe("network");
   });
 
   test("keeps working-directory failures actionable, private and non-retryable", () => {

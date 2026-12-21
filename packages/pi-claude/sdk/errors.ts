@@ -77,14 +77,13 @@ function classifyQueryCause(cause: unknown): SdkQueryFailureReason {
     return { _tag: "Cancelled" };
   }
 
-  if (errnoCode(cause) === "ENOENT") {
-    return { _tag: "ExecutableNotFound" };
-  }
-
+  const unlabelled: SdkQueryFailureReason = {
+    _tag: errnoCode(cause) === "ENOENT" ? "ExecutableNotFound" : "Unclassified",
+  };
   const tagged = Option.getOrUndefined(decodeSdkRejection(cause));
 
   if (tagged === undefined) {
-    return { _tag: "Unclassified" };
+    return unlabelled;
   }
 
   switch (tagged.errorClass) {
@@ -116,7 +115,7 @@ function classifyQueryCause(cause: unknown): SdkQueryFailureReason {
     }
 
     default: {
-      return { _tag: "Unclassified" };
+      return unlabelled;
     }
   }
 }
