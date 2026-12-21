@@ -14,7 +14,7 @@ Open `/model` and pick a `claude/...` model, or run `pi --list-models claude`.
 The 5.x models can't turn thinking off. Fable sends `minimal` as `low`; Haiku 4.5 uses manual budgets and ranks below newer models. Search for `Agent SDK` to find the provider.
 
 > [!WARNING]
-> By default, a turn fails when Claude reports it would bill to Extra Usage. Claude Code reports this after it sends the request, so that request can already be billed. The guard stops only later requests. Your organisation's Extra Usage setting still decides whether Claude bills or rejects a request.
+> By default, a turn fails when Claude reports it would bill to Extra Usage. Claude Code reports this after it sends the request, so that request can already be billed. The guard stops only later requests. To continue before the plan resets, run `/claude extra-usage on` and send a message. This permits pay-as-you-go billing until you turn it off, reload or exit Pi, if your organisation allows it.
 
 | Command | Effect |
 | --- | --- |
@@ -42,7 +42,7 @@ Set these variables before starting Pi. Unset `PI_CLAUDE_` variables fall back t
 - Pi owns the conversation, approvals, and tool execution. Claude Code settings, `CLAUDE.md`, hooks, MCP servers, and built-in tools aren't loaded.
 - Pi owns retries. Claude Code retries a request only as often as Pi's `retry.provider.maxRetries` allows, and not at all when it's unset.
 - To inspect a failure without raw SDK output, [capture failure records](docs/diagnostics.md#failure-records).
-- On a usage limit with a known reset time, the provider publishes `{ provider: "claude", resetsAt }` on Pi's `usage-limit` event channel; a turn stopped by the Extra Usage guard publishes no reset time, so `pi-retry` doesn't wait for that reset.
+- After a usage-limit stop, including an Extra Usage guard stop, the provider checks plan usage and publishes the latest blocking reset on Pi’s `usage-limit` channel when known. With Extra Usage off, it checks again before sending the next request. If the plan still reports a block, it sends no request unless the reported reset is more than two minutes old.
 - The extension replaces suspected binary or long base64 `bash` output across all providers, including the structured `output` field. It preserves the exit status. It's a best-effort guard, not a sandbox. Pi tells the model not to dump executables or raw binary or base64 even without a shell. It suggests alternatives only if the current Pi tools provide shell access, including through codemode.
 
 ## Limitations

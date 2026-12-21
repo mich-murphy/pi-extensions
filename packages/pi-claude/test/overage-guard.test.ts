@@ -70,7 +70,7 @@ describe("Extra Usage guard", () => {
     const error = lastFailure(events);
     expect(error).toBeInstanceOf(SdkOverageError);
     expect(error.message).toBe(
-      `Plan limit hit until ${new Date(RESET * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC; stopped to avoid Extra Usage. To allow it, run \`/claude extra-usage on\`.`,
+      "Plan limit reached. Stopped to avoid Extra Usage: run /claude extra-usage on and send a message to continue now.",
     );
     const lines: Array<string> = [];
     writeSdkFailureDiagnostic(error, (line) => {

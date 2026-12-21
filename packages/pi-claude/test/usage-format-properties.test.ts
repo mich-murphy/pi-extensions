@@ -53,6 +53,7 @@ function statusFor(
     subscriptionType: "synthetic plan",
     rateLimitsAvailable: mode !== "unavailable",
     extraUsageEnabled: { enabled: true, disabled: false, unknown: null }[flag],
+    reportedWindows: [],
     windows: rows.map((row, i) => ({
       name: `Window ${i + 1}`,
       usedPercent: row.usedPercent,
@@ -117,6 +118,7 @@ describe("formatClaudeUsageStatus properties", () => {
       const text = formatClaudeUsageStatus({
         subscriptionType: null,
         rateLimitsAvailable: true,
+        reportedWindows: [],
         windows: [{ name: "W", usedPercent: used, resetsAt: null }],
         extraUsageEnabled: null,
       });

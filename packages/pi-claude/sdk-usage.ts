@@ -53,16 +53,24 @@ export type ClaudeUsageStatus = {
   readonly subscriptionType: string | null;
   readonly rateLimitsAvailable: boolean;
   readonly windows: ReadonlyArray<ClaudeUsageWindow>;
+  readonly reportedWindows: ReadonlyArray<ClaudeUsageWindow>;
   readonly extraUsageEnabled: boolean | null;
 };
 
-const UsageInspectionOperation = Schema.Literals(["start", "read", "parse", "close"]);
+const UsageInspectionOperation = Schema.Literals([
+  "start",
+  "read",
+  "parse",
+  "close",
+  "unavailable",
+]);
 
 const USAGE_FAILURE_MESSAGES: Readonly<Record<typeof UsageInspectionOperation.Type, string>> = {
   start: "Could not start a Claude session to read usage.",
   read: "Claude did not return usage data.",
   parse: "Claude returned usage data in a format pi-claude does not recognize.",
   close: "Could not close the Claude usage session. Restart Pi if `claude` keeps running.",
+  unavailable: "Claude plan usage is unavailable.",
 };
 
 class ClaudeUsageInspectionError extends Schema.TaggedError<ClaudeUsageInspectionError>()(
@@ -208,12 +216,14 @@ function parseUsageResponse(
     subscriptionType: parsed.success.subscription_type,
     rateLimitsAvailable: parsed.success.rate_limits_available,
     windows,
+    reportedWindows,
     extraUsageEnabled: limits?.extra_usage?.is_enabled ?? null,
   });
 }
 
 export const inspectClaudeUsage = Effect.fn("inspectClaudeUsage")(function* (
   timeout: Duration.Input = "10 seconds",
+  ignoreCloseFailure?: boolean,
 ) {
   const queries = yield* ClaudeUsageQueries;
 
@@ -246,9 +256,39 @@ export const inspectClaudeUsage = Effect.fn("inspectClaudeUsage")(function* (
         Effect.andThen(Effect.tryPromise(async () => usageQuery.close())),
         Effect.timeout(timeout),
         Effect.mapError((cause) => new ClaudeUsageInspectionError({ operation: "close", cause })),
+        (close) => (ignoreCloseFailure === true ? Effect.ignore(close) : close),
       ),
   );
 });
+
+export const blockedUntil = Effect.fn("blockedUntil")(function* (modelId: string) {
+  const status = yield* inspectClaudeUsage("10 seconds", true);
+  const resets = status.reportedWindows
+    .filter(({ name, usedPercent }) => {
+      const families = name.toLowerCase().match(/fable|haiku|opus|sonnet/gu);
+      const applies = families?.some((family) => modelId.includes(family)) ?? true;
+      return applies && (usedPercent ?? 0) >= 100;
+    })
+    .map(({ resetsAt }) => Date.parse(resetsAt ?? ""));
+
+  if (
+    !status.rateLimitsAvailable ||
+    status.reportedWindows.length === 0 ||
+    resets.some((reset) => Number.isNaN(reset))
+  ) {
+    return yield* new ClaudeUsageInspectionError({ operation: "unavailable" });
+  }
+
+  return Math.max(0, ...resets);
+});
+
+export type UsageLookup = (
+  modelId: string,
+) => Effect.Effect<number, Effect.Error<ReturnType<typeof blockedUntil>>>;
+
+export function isTemporaryUsageError(error: Effect.Error<ReturnType<UsageLookup>>): boolean {
+  return error._tag === "ClaudeUsageTimeoutError" || error.operation === "read";
+}
 
 function remainingPercent(usedPercent: number): number {
   return Math.round((100 - usedPercent) * 100) / 100;
