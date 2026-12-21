@@ -1,6 +1,7 @@
 use super::*;
 use crate::caps::Verb;
 use crate::replies::Denied;
+use std::path::PathBuf;
 
 #[tokio::test]
 async fn managed_runtime_without_loaded_file_fingerprint_refuses_guarded_registration() {

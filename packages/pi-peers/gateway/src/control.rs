@@ -1,7 +1,6 @@
 //! Explicit local maintenance helpers. No PID signalling, socket unlink or retry.
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,47 +12,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// # Errors
 /// Rejects unsafe paths/files, contention, identity replacement and I/O failures.
 pub fn setup_lock(path: &Path) -> io::Result<()> {
-    crate::paths::private_parent(path)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(
-            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
-                .bits()
-                .cast_signed(),
-        )
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
-        || meta.nlink() != 1
-    {
-        return Err(io::Error::other(
-            "setup lock file is not a private file you own; give it your ownership and mode 0600, and never delete it",
-        ));
-    }
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-        |error| {
-            if error == rustix::io::Errno::WOULDBLOCK {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "another Pi is changing the setup; wait for it to finish, then try again",
-                )
-            } else {
-                error.into()
-            }
-        },
+    let file = crate::paths::private_lock(
+        path,
+        "setup",
+        "another Pi is changing the setup; wait for it to finish, then try again",
     )?;
-    let named = std::fs::symlink_metadata(path)?;
-    if named.dev() != meta.dev() || named.ino() != meta.ino() {
-        return Err(io::Error::other(
-            "setup lock file was replaced while it was being locked; try again",
-        ));
-    }
     file.sync_all()?;
     File::open(path.parent().ok_or_else(|| {
         io::Error::other("setup lock path has no parent folder; use an absolute path")
@@ -95,7 +58,7 @@ pub async fn request_restart(config: &crate::config::Config) -> io::Result<()> {
         if stream.peer_cred()?.uid() != rustix::process::geteuid().as_raw() { return Err(io::Error::other("the gateway socket belongs to another user; nothing was restarted")); }
         let mut nonce = [0; 16];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| io::Error::other("no system randomness for the restart request; nothing was restarted, try again"))?;
-        let rid = nonce.iter().fold(String::new(), |mut output, byte| { use std::fmt::Write; write!(output,"{byte:02x}").expect("writing to String"); output });
+        let rid = crate::wire::hex(&nonce);
         let body = serde_json::to_vec(&json!({"v":1,"op":"gateway.restart","rid":rid,"expectedMachineId":config.machine_id}))?;
         stream.write_all(&u32::try_from(body.len()).map_err(io::Error::other)?.to_be_bytes()).await?;
         stream.write_all(&body).await?;
@@ -103,7 +66,7 @@ pub async fn request_restart(config: &crate::config::Config) -> io::Result<()> {
         let length = crate::wire::body_length(length.to_be_bytes()).map_err(io::Error::other)?;
         let mut body = vec![0;length];
         stream.read_exact(&mut body).await.map_err(restart_reply_read_error)?;
-        let value = crate::wire::decode_json(&body, crate::wire::Role::LocalClient).map_err(io::Error::other)?;
+        let value = crate::wire::decode_json(&body).map_err(io::Error::other)?;
         if ![1, 2].into_iter().any(|version| value == json!({"v":version,"op":"result","rid":rid,"forOp":"gateway.restart","outcome":{"tag":"ok","value":{}}})) { return Err(io::Error::other("the gateway sent an unexpected restart reply; the outcome is uncertain, reconnect and check before trying again")); }
         if stream.read(&mut [0;1]).await? != 0 { return Err(io::Error::other("the gateway stayed connected after its restart reply; the outcome is uncertain, reconnect and check before trying again")); }
         Ok(())

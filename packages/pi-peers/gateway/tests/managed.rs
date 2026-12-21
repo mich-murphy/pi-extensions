@@ -847,3 +847,48 @@ fn startup_and_control_failures_print_one_plain_line() {
     drop(owner.stdin.take());
     owner.wait().expect("EOF release");
 }
+
+#[test]
+fn an_unsafe_socket_folder_is_refused_with_the_reason() {
+    let mut fixture = Fixture::new();
+    let open = fixture.directory.join("open");
+    let real = fixture.directory.join("real");
+    let link = fixture.directory.join("link");
+    for (folder, mode) in [(&open, 0o755), (&real, 0o700), (&real.join("inner"), 0o700)] {
+        fs::create_dir(folder).expect("fixture directory");
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).expect("fixture mode");
+    }
+    std::os::unix::fs::symlink(&real, &link).expect("symlink fixture");
+    for (folder, refusal) in [
+        (
+            open,
+            "the folder holding the socket or lock must be yours with mode 0700; run chmod 700 on it, or use another path",
+        ),
+        (
+            link.join("inner"),
+            "a folder above the socket or lock is a link, or others can write to it; use a private path with no links",
+        ),
+    ] {
+        fs::write(
+            fixture.directory.join("config"),
+            serde_json::to_vec(&json!({"machineId":"alpha","socketPath":folder.join("s"),"scopeIds":["team"],"policies":[]}))
+                .expect("config JSON"),
+        )
+        .expect("fixture config");
+        plain(&fixture.diagnostic(&["--managed"]), refusal);
+        plain(&fixture.diagnostic(&[]), refusal);
+    }
+}
+
+#[test]
+fn a_lock_file_that_is_not_private_is_refused() {
+    let mut fixture = Fixture::new();
+    let lock = fixture.directory.join("s.managed.lock");
+    let refusal = "managed lock file is not a private file you own; give it your ownership and mode 0600, and never delete it";
+    fs::write(&lock, b"").expect("fixture lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).expect("readable lock");
+    plain(&fixture.diagnostic(&["--managed"]), refusal);
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).expect("private lock");
+    fs::hard_link(&lock, fixture.directory.join("second-name")).expect("second name");
+    plain(&fixture.diagnostic(&["--managed"]), refusal);
+}

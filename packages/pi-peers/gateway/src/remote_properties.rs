@@ -2,6 +2,7 @@ use super::*;
 use hegel::{TestCase, generators as gs};
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt as _;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::transport::transport_properties::{reach, support};

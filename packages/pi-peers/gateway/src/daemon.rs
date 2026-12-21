@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
@@ -138,13 +138,6 @@ pub struct Daemon {
     next_watch_generation: u64,
 }
 
-fn denied() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "the socket folder must be yours with mode 0700 and no links; run chmod 700 on it, or choose another socketPath",
-    )
-}
-
 impl Daemon {
     /// Binds a new socket only within an existing private directory owned by this user.
     ///
@@ -169,17 +162,6 @@ impl Daemon {
                 },
             },
         };
-        let parent = config.socket_path.parent().ok_or_else(denied)?;
-        let owner = current_uid();
-        let metadata = std::fs::symlink_metadata(parent)?;
-        if !metadata.is_dir()
-            || metadata.file_type().is_symlink()
-            || metadata.uid() != owner
-            || metadata.mode() & 0o077 != 0
-        {
-            return Err(denied());
-        }
-        reject_symlink_ancestors(parent)?;
         if config.socket_path.as_os_str().len() > 100 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -642,15 +624,10 @@ fn matches_result(forward: &Forward, outcome: &Value) -> bool {
                 == forward.request["message"].get("replyTo").is_none())
 }
 fn random_id() -> io::Result<String> {
-    use std::fmt::Write;
     use std::io::Read;
     let mut bytes = [0_u8; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    let mut id = String::with_capacity(32);
-    for byte in bytes {
-        write!(id, "{byte:02x}").map_err(io::Error::other)?;
-    }
-    Ok(id)
+    Ok(wire::hex(&bytes))
 }
 struct Counter(usize);
 impl io::Write for Counter {
@@ -670,25 +647,6 @@ fn encoded_length(value: &Value) -> Option<usize> {
     let mut counter = Counter(0);
     serde_json::to_writer(&mut counter, value).ok()?;
     Some(counter.0)
-}
-fn reject_symlink_ancestors(path: &Path) -> io::Result<()> {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        if matches!(
-            component,
-            std::path::Component::ParentDir | std::path::Component::CurDir
-        ) {
-            return Err(denied());
-        }
-        current.push(component);
-        if std::fs::symlink_metadata(&current)?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(denied());
-        }
-    }
-    Ok(())
 }
 fn current_uid() -> u32 {
     rustix::process::geteuid().as_raw()

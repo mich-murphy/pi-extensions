@@ -7,6 +7,7 @@ use super::*;
 use crate::remote::{Authenticated, Refusal};
 use crate::replies::{Answer, Denied, MAX_UPDATES};
 use crate::tailscale::{Failure, Peer};
+use std::path::PathBuf;
 use tokio::net::{TcpListener, TcpStream};
 
 /// Connection assigned by the fixture.

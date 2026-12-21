@@ -100,7 +100,7 @@ A failed start prints one `pi-gateway: <reason>` line and exits 1.
 | --- | --- |
 | `invalid gateway configuration` | Remove unknown fields, duplicates, over-limit arrays, policies for other machines, and pre-0.4.0 `remote` fields. |
 | `a folder above the socket or lock is a link, or others can write to it` | Use a private path with no links. |
-| `the socket folder must be yours with mode 0700 and no links` | Run `chmod 700` on it, or choose another `socketPath`. |
+| `the folder holding the socket or lock must be yours with mode 0700` | Run `chmod 700` on it, or use another path. |
 | `socket path is longer than 100 bytes` | Shorten `socketPath`. |
 | `another gateway already runs for this socket` | None. Sessions that start together run one gateway. |
 | `socket path is already in use` | Stop the other listener, or choose another `socketPath`. |
