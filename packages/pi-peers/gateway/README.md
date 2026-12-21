@@ -63,11 +63,7 @@ Before any byte moves, both sides check the following:
 - The node's MagicDNS name is in this tailnet. Its first label is the peer's `machineId`.
 - On the listening side, the peer holds at least one `github.com/mich-murphy/cap/pi-peers` grant toward this node.
 
-Each grant entry is `{"scopes":[…],"allow":[…]}` and grants its actions on its scopes only. `push` implies `reply`. `*`, invalid scopes, and unknown actions grant nothing. Over 64 entries, 64 scopes in one entry, or 16 KiB of JSON refuses the link.
-
-- `discover`: the peer receives roster entries for your sessions in those scopes.
-- `push`: the peer delivers `request`, `update`, and `reply`.
-- `reply`: the peer can answer a message your session sent it, with one reply and up to 8 updates within the receiving gateway's reply window (2 hours by default). The gateway records local sends to the linked peer, including peers with `push`. Answered entries count towards the 4,096-entry limit until their window ends. When the table is full, new sends to that peer fail with `overloaded`.
+For the grant format and actions, see [Grants](../docs/remote-setup.md#grants). The gateway records local sends to the linked peer, including peers with `push`. Answered entries count towards the 4,096-entry limit until their window ends. When the table is full, new sends to that peer fail with `overloaded`.
 
 Only the last linked peer's reply windows survive a disconnect. To recover them, the peer must reconnect with the same Tailscale StableID and machine name. A link to another peer discards the previous peer's windows. A gateway restart forgets all entries. A link revocation discards them, including an identity change, a vanished node, an expired key, two failed identity refreshes, or a listener losing all grants for the peer. A transport drop alone doesn't revoke the link. Each answer still needs a current grant.
 

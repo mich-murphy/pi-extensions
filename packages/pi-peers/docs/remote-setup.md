@@ -10,7 +10,7 @@ Your tailnet policy file grants permissions through the app capability `github.c
 
 - `discover`: see this machine's session labels and scopes.
 - `push`: send requests, updates, and replies. Implies `reply`.
-- `reply`: lets the remote send one reply and up to 8 updates to a message that a local session sent. The destination's reply window starts at the original send and lasts 2 hours by default. Only the last linked peer's reply windows survive a disconnect. To recover them, the peer must reconnect with the same Tailscale StableID and machine name. A gateway restart at the destination forgets them.
+- `reply`: lets the remote send one reply and up to 8 updates to a message that a local session sent. The destination's reply window starts at the original send and lasts 2 hours by default. See the [gateway reference](../gateway/README.md#tailscale-identity) for the reply table and what survives a disconnect.
 
 Each entry grants its actions on its scopes only:
 
@@ -21,7 +21,7 @@ Each entry grants its actions on its scopes only:
 ]
 ```
 
-Actions are case-sensitive, and unknown actions are ignored. `"*"` grants nothing. A malformed entry is ignored. More than 64 entries, 64 scopes in one entry, or 16 KiB of JSON grants nothing and closes the link.
+Actions are case-sensitive, and unknown actions and invalid scopes are ignored. `"*"` grants nothing. A malformed entry is ignored. More than 64 entries, 64 scopes in one entry, or 16 KiB of JSON grants nothing and refuses or closes the link.
 
 A trusted laptop that opens the link and can use the dev machines fully:
 
@@ -53,11 +53,10 @@ On each machine, run `/peers` and choose Setup › **Link a remote computer**. S
 ## Limits
 
 - Policy `tests` can't check app capabilities. Review grants by hand, or lint them in your policy repository's CI.
-- The gateway records up to 4,096 local sends to the linked peer, including peers with `push`. Answered entries count towards this limit until their window ends. When the table is full, new sends to that peer fail until entries expire.
 - Tailscale userspace networking isn't supported.
 - Capabilities belong to a node's IP, so every user on a machine shares them.
 - `discover` shares session labels: the configured label, session name, working directory name, and optional Git branch.
-- A revoked grant stops working within about 30 seconds, plus Tailscale's policy distribution time.
+- A removed grant stops working at the next identity refresh, every 15 seconds by default, after Tailscale distributes the policy.
 - Whoever controls the tailnet's coordination server or policy file controls identity and permissions. Tailnet Lock doesn't sign policy.
 
 ## Set up by hand
@@ -84,9 +83,7 @@ On each machine, run `/peers` and choose Setup › **Link a remote computer**. S
 
    For the connector, set `machineId` to its own name and `endpoint` to `{ "mode": "connect", "address": "100.64.0.1:7443" }`. Addresses are always IP and port. `policies` cover this machine only.
 
-   To change this gateway's reply window, set `remote.replyWindowSeconds` to an integer from `60` to `86400`. Leave the field unset if the gateway doesn't recognise it.
-
-   To change how often the gateway asks Tailscale again who a linked peer is and what it can do, set `remote.refreshMilliseconds` to an integer from `250` to `3600000`. The default is `15000` (15 seconds). A revocation takes effect within one interval. Lower values are mainly for tests and add `tailscale` command calls. Leave the field unset if the gateway doesn't recognise it.
+   For the optional reply window and refresh interval, see the [gateway configuration](../gateway/README.md#configuration).
 
 3. Check the configuration:
 
