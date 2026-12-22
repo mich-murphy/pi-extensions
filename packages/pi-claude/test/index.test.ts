@@ -111,10 +111,10 @@ describe("extension entry point", () => {
     const provider = loadExtension().providers.get("claude");
 
     expect(provider?.models?.map((model) => model.id)).toStrictEqual([
-      "claude-sonnet",
-      "claude-opus",
-      "claude-fable",
-      "claude-haiku",
+      "claude-sonnet-5-6",
+      "claude-opus-5-6",
+      "claude-fable-5-2",
+      "claude-haiku-5-5",
     ]);
     assert(provider?.models !== undefined, "test setup: provider not registered");
 

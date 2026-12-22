@@ -87,14 +87,14 @@ describe("extension wiring", () => {
       const { commands, providers } = loadExtension();
       const config = providers.get("claude");
       assert(config?.streamSimple !== undefined, "test setup: provider not registered");
-      const opus = { ...sonnet, id: "claude-opus" };
+      const opus = { ...sonnet, id: "claude-opus-5-6" };
       const context = contextFixture({ messages: [{ role: "user", content: "hi" }], tools: [] });
 
       const events = await drain(config.streamSimple(opus, context, {}));
       const [status] = await notices(commands.get("claude"));
 
       expect(events.at(-1)?.type).toBe("done");
-      expect(status).toContain("  claude-opus → opus → claude-opus-5-5\n");
+      expect(status).toContain("  claude-opus-5-6 → opus → claude-opus-5-5\n");
     },
   );
 

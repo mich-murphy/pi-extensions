@@ -110,10 +110,10 @@ type Probe = SelectorCase & {
   readonly tool?: { readonly name: string; readonly field: string; readonly value: string };
 };
 
-function findSelector(id: string): SelectorCase {
-  const entry = selectorCases.find((candidate) => candidate.id === id);
+function findSelector(family: ModelFamily): SelectorCase {
+  const entry = selectorCases.find((candidate) => candidate.family === family);
   if (entry === undefined) {
-    throw new Error(`missing selector ${id}`);
+    throw new Error(`missing selector ${family}`);
   }
 
   return entry;
@@ -125,8 +125,8 @@ function modelProbes(): ReadonlyArray<Probe> {
 
 function probes(plan: LivePlan): ReadonlyArray<Probe> {
   const marker = `OFFLINE_TEXT_${plan.suffix}`;
-  const fable = findSelector("claude-fable");
-  const haiku = findSelector("claude-haiku");
+  const fable = findSelector("fable");
+  const haiku = findSelector("haiku");
 
   return [
     ...selectorCases.map((selector) => ({ ...selector, marker })),
