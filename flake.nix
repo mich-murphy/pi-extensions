@@ -20,6 +20,8 @@
     toolchainFor = pkgs: (pkgs.extend (import rust-overlay)).rust-bin.stable.${rustVersion}.minimal;
     gatewayChannel = (builtins.fromTOML (builtins.readFile ./packages/pi-peers/gateway/rust-toolchain.toml)).toolchain.channel;
   in {
+    homeModules.default = import ./home-module.nix self;
+
     packages = forAllSystems (pkgs: let
       rustPlatform = pkgs.makeRustPlatform {
         cargo = toolchainFor pkgs;
@@ -41,6 +43,16 @@
         };
     in {
       pi-gateway = gateway;
+      pi-extensions = pkgs.buildNpmPackage {
+        pname = "pi-extensions";
+        version = self.shortRev or self.dirtyShortRev or "dirty";
+        src = self;
+        npmDeps = pkgs.importNpmLock {npmRoot = self;};
+        inherit (pkgs.importNpmLock) npmConfigHook;
+        npmFlags = ["--omit=dev" "--ignore-scripts" "--legacy-peer-deps"];
+        dontNpmBuild = true;
+        installPhase = "cp -R . $out";
+      };
       default = gateway;
     });
 

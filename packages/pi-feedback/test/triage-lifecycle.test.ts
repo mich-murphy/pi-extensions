@@ -51,6 +51,18 @@ describe("triage workspace lifecycle, offline", () => {
     await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
   });
 
+  test("an installed copy without git is refused before a trace or workspace exists", async () => {
+    const before = await readFile(state.ledger, "utf8");
+    await rm(join(state.repo, ".git"), { recursive: true });
+
+    await expect(triage([[fix]])).rejects.toThrow(/^Triage needs a git checkout/u);
+    expect(state.output).toBe("");
+    await expect(present(join(dirname(state.ledger), "triage"))).resolves.toBe(false);
+    const temps = await readdir(state.scratch);
+    expect(temps.filter((name) => name.startsWith("pi-feedback-triage-"))).toStrictEqual([]);
+    await expect(readFile(state.ledger, "utf8")).resolves.toBe(before);
+  });
+
   test(
     "a failed dependency install leaves a diagnostic trace and no workspace",
     async () => {

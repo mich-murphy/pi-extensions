@@ -172,7 +172,7 @@ export async function validateExecutable(
   ) {
     throw new RefusalError(
       `the gateway program is out of date: it does not speak peers protocol v${String(GATEWAY_WIRE_VERSION)}`,
-      "Run pi update to update the gateway, then choose Setup in /peers",
+      "Update pi-extensions, then choose Setup in /peers",
     );
   }
 
@@ -185,7 +185,7 @@ export async function validateExecutable(
   ) {
     throw new RefusalError(
       "the gateway program is out of date",
-      "Run pi update, then choose Setup in /peers",
+      "Update pi-extensions, then choose Setup in /peers",
     );
   }
 }

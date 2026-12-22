@@ -1,4 +1,5 @@
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import modelIds from "./model-ids.json" with { type: "json" };
 
 const subscriptionCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
@@ -30,7 +31,7 @@ export type SdkModelConfig = {
 
 export const models: ReadonlyArray<SdkModelConfig> = [
   {
-    id: "claude-sonnet-5-6",
+    id: modelIds.sonnet,
     name: "Claude Sonnet 5.6",
     label: "Agent SDK",
     sdkModel: "sonnet",
@@ -43,7 +44,7 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     maxTokens: 128_000,
   },
   {
-    id: "claude-opus-5-6",
+    id: modelIds.opus,
     name: "Claude Opus 5.6",
     label: "Agent SDK",
     sdkModel: "opus",
@@ -56,7 +57,7 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     maxTokens: 128_000,
   },
   {
-    id: "claude-fable-5-2",
+    id: modelIds.fable,
     name: "Claude Fable 5.2",
     label: "Agent SDK",
     sdkModel: "fable",
@@ -69,7 +70,7 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     maxTokens: 128_000,
   },
   {
-    id: "claude-haiku-5-5",
+    id: modelIds.haiku,
     name: "Claude Haiku 5.5",
     label: "Agent SDK",
     sdkModel: "haiku",
