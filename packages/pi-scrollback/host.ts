@@ -377,12 +377,7 @@ function attachRoot(
 ) {
   const own = Object.getOwnPropertyDescriptor(root, LAYOUT_NODE);
   const inherited = inheritedLayout(root);
-  let method: unknown;
-  try {
-    method = LAYOUT_NODE in root ? root[LAYOUT_NODE] : undefined;
-  } catch {
-    return undefined;
-  }
+  const method: unknown = (own ?? inherited)?.value;
 
   if (
     typeof method !== "function" ||
@@ -392,13 +387,7 @@ function attachRoot(
   ) {
     return undefined;
   }
-  const source = own ?? inherited;
-  const delegate = (target: RenderComponent) => {
-    const live: unknown = source?.get === undefined ? method : source.get.call(target);
-    const node: unknown =
-      typeof live === "function" ? Function.prototype.call.call(live, target) : undefined;
-    return node;
-  };
+  const delegate = Function.prototype.call.bind(method);
   const base = nativeStackLayout;
   let callingPredecessor = false;
   try {
@@ -439,7 +428,11 @@ function attachRoot(
       callingPredecessor = false;
     }
 
+    if (!active) {
+      return node;
+    }
     const layout = nativeLayout(node);
+    const copy = { ...layout?.node };
     if (!active || layout === undefined) {
       current = undefined;
       return node;
@@ -450,7 +443,7 @@ function attachRoot(
       current = { scroll: layout.scroll, dock: layout.dock, entry };
     }
 
-    return { ...layout.node, entries: [current.entry, ...layout.node.entries] };
+    return { ...copy, entries: [current.entry, ...layout.node.entries] };
   }
 
   const installed = { value: patched, configurable: true, writable: true, enumerable };
@@ -485,27 +478,30 @@ export function createHostAdapter(
     lease = undefined;
   }
 
+  function currentRoot(): RenderComponent | undefined {
+    return disposed ? undefined : Option.getOrUndefined(decodeHost(tui))?.layoutRoot;
+  }
+
+  function releaseStale(): void {
+    if (lease !== undefined && lease.root !== currentRoot()) {
+      release();
+    }
+  }
+
   function discover(): void {
-    if (disposed) {
+    releaseStale();
+    const root = currentRoot();
+    if (root === undefined || lease !== undefined) {
       return;
     }
 
-    const host = decodeHost(tui);
-    const root = Option.isSome(host) ? host.value.layoutRoot : undefined;
-    if (lease !== undefined && lease.root !== root) {
+    const attached = attachRoot(root, muted, () => currentRoot() === root);
+    if (attached !== undefined) {
       release();
+      lease = attached;
+      tui.requestRender();
     }
-    if (root !== undefined && lease === undefined) {
-      const attached = attachRoot(root, muted, () => {
-        const latest = decodeHost(tui);
-        return !disposed && Option.isSome(latest) && latest.value.layoutRoot === root;
-      });
-      if (attached !== undefined) {
-        release();
-        lease = attached;
-        tui.requestRender();
-      }
-    }
+    releaseStale();
   }
 
   discover();
