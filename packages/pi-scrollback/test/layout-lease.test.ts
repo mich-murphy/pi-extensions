@@ -281,6 +281,67 @@ describe("scrollback layout ownership", () => {
     adapter.dispose();
   });
 
+  test("a render during release keeps the hook it installs", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const a = propertyViewport("A").root;
+    const native = a[LAYOUT_NODE];
+    const b = new Proxy(propertyViewport("B").root, {
+      deleteProperty: (target, key) => {
+        const removed = Reflect.deleteProperty(target, key);
+        adapter.render(40);
+        return removed;
+      },
+    });
+    const failOnce = vi
+      .fn<() => ReturnType<typeof native>>(() => native.call(a))
+      .mockImplementationOnce(() => {
+        tui.setLayoutRoot(b);
+        adapter.render(40);
+        tui.setLayoutRoot(a);
+        throw new Error("A probe failed");
+      });
+    Object.defineProperty(a, LAYOUT_NODE, { configurable: true, value: failOnce });
+    tui.setLayoutRoot(a);
+    adapter.render(40);
+    assert.equal(a[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    assert.equal(a[LAYOUT_NODE]().entries.length, 2);
+    assert.equal(b[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a layout isn't read again after disposal while it is checked", () => {
+    const { root } = propertyViewport();
+    const { tui } = propertyTui();
+    const native = root[LAYOUT_NODE];
+    const onGap = vi.fn<() => void>();
+    const onCopy = vi.fn<() => void>();
+    const layout = () =>
+      Object.defineProperties(
+        { ...native.call(root) },
+        {
+          gap: {
+            enumerable: true,
+            get: () => {
+              onGap();
+              return 0;
+            },
+          },
+          metadata: { enumerable: true, get: onCopy },
+        },
+      );
+    Object.defineProperty(root, LAYOUT_NODE, { configurable: true, value: layout });
+    tui.setLayoutRoot(root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+    onCopy.mockClear();
+    onGap.mockImplementationOnce(() => {
+      adapter.dispose();
+    });
+    root[LAYOUT_NODE]();
+    assert.equal(onCopy.mock.calls.length, 0);
+  });
+
   test("a root visited while another is probed is released", () => {
     const { tui } = propertyTui();
     const adapter = createHostAdapter(tui, (text) => text);

@@ -432,7 +432,7 @@ function attachRoot(
       return node;
     }
     const layout = nativeLayout(node);
-    const copy = { ...layout?.node };
+    const copy = active ? { ...layout?.node } : undefined;
     if (!active || layout === undefined) {
       current = undefined;
       return node;
@@ -473,9 +473,10 @@ export function createHostAdapter(
   let disposed = false;
   let lease: ReturnType<typeof attachRoot>;
 
-  function release(): void {
-    lease?.release();
-    lease = undefined;
+  function replaceLease(next: typeof lease): void {
+    const held = lease;
+    lease = next;
+    held?.release();
   }
 
   function currentRoot(): RenderComponent | undefined {
@@ -484,7 +485,7 @@ export function createHostAdapter(
 
   function releaseStale(): void {
     if (lease !== undefined && lease.root !== currentRoot()) {
-      release();
+      replaceLease(undefined);
     }
   }
 
@@ -497,8 +498,7 @@ export function createHostAdapter(
 
     const attached = attachRoot(root, muted, () => currentRoot() === root);
     if (attached !== undefined) {
-      release();
-      lease = attached;
+      replaceLease(attached);
       tui.requestRender();
     }
     releaseStale();
@@ -518,7 +518,7 @@ export function createHostAdapter(
         return;
       }
       disposed = true;
-      release();
+      replaceLease(undefined);
       tui.requestRender();
     },
   };
