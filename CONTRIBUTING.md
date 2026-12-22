@@ -29,12 +29,14 @@ Fix findings instead of silencing them. Don't raise Fallow thresholds or exclude
 
 - It's the regression test of a fixed defect or a property counterexample.
 - It's the readable example of a contract that a property or large test covers.
-- It's a property test.
+- It's a property test, unless planted faults clear it.
 - It's a boundary case that a property's generator doesn't draw.
 - It checks behaviour mutants can't reach: a child process, a real terminal, the gateway binary, a type-level contract, or a user-facing error message.
 - Only other candidates share its detections. Remove at most one of those.
-- Its evidence is incomplete: a covering mutant timed out or broke the file, or `kill_matrix_complete` is `false`.
+- Its evidence is incomplete, unless planted faults clear it. Evidence is incomplete when a covering mutant timed out or broke the file, or `kill_matrix_complete` is `false`.
 - Only another package's tests share its detections.
+
+To clear a test with planted faults, break each behaviour it guards, one at a time, and run the package's tests. The test is cleared if other tests catch every fault it catches.
 
 ```sh
 npm run mutation -- packages/pi-retry --kill-matrix --format json --quiet > .fallow/reports/pi-retry.json
