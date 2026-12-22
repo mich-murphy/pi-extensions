@@ -28,11 +28,11 @@ const refusedLoad = Result.fail(
   new ToggleStateUnavailable("load", "/fixture/state.json", "EACCES", new Error("fixture")),
 );
 
-function isolatedRegistry(run: () => void) {
+async function isolatedRegistry(run: () => void | Promise<void>) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, registryKey);
   Reflect.deleteProperty(globalThis, registryKey);
   try {
-    run();
+    await run();
   } finally {
     if (previous === undefined) {
       Reflect.deleteProperty(globalThis, registryKey);
@@ -97,7 +97,7 @@ function actor(cwd: string, id: string, parent: string | undefined, skills: Read
     input(text: string, source: Parameters<ToggleHandlers["input"]>[0]["source"]) {
       handlers.input?.({ text, source }, ctx);
     },
-    read(path: string) {
+    async read(path: string) {
       return handlers.tool_call?.({ toolName: "read", input: { path } }, ctx);
     },
     close: () => handlers.session_shutdown?.(),
@@ -119,7 +119,7 @@ type ManualWorld = {
   enabled: Array<string>;
 };
 
-function runManualAction(world: ManualWorld, action: ManualAction, name: string) {
+async function runManualAction(world: ManualWorld, action: ManualAction, name: string) {
   if (action === "policy") {
     world.enabled = world.enabled.includes(name) ? [] : [name];
     world.main.set(world.enabled);
@@ -134,12 +134,12 @@ function runManualAction(world: ManualWorld, action: ManualAction, name: string)
   assert.deepEqual(world.main.prompt(), world.enabled);
   for (const skill of world.skills) {
     const allowed = world.invoked.has(skill.name) || world.enabled.includes(skill.name);
-    assert.equal(world.main.read(reference(skill)) === undefined, allowed, skill.name);
+    assert.equal((await world.main.read(reference(skill))) === undefined, allowed, skill.name);
   }
   assert.equal(world.main.writes(), 0);
 }
 
-function manualHistory(
+async function manualHistory(
   tc: TestCase,
   root: string,
   hit: (label: "uninvoked-extension-input" | "policy-re-disabled" | "replacement-session") => void,
@@ -152,21 +152,22 @@ function manualHistory(
   child.prompt();
   child.input(`/skill:${name}`, "interactive");
   for (const skill of skills) {
-    assert.equal(child.read(reference(skill))?.block, true, "child input with no parent policy");
+    const refusal = await child.read(reference(skill));
+    assert.equal(refusal?.block, true, "child input with no parent policy");
   }
   assert.equal(child.writes(), 0);
-  runManualAction(world, "extension", name);
+  await runManualAction(world, "extension", name);
   hit("uninvoked-extension-input");
-  runManualAction(world, tc.draw(sampledFrom(["interactive", "rpc"])), name);
-  runManualAction(world, "policy", name);
-  runManualAction(world, "policy", name);
+  await runManualAction(world, tc.draw(sampledFrom(["interactive", "rpc"])), name);
+  await runManualAction(world, "policy", name);
+  await runManualAction(world, "policy", name);
   hit("policy-re-disabled");
-  stateful.run(
+  await stateful.runAsync(
     tc,
     {
       rules: {
-        act: (step, state) => {
-          runManualAction(
+        act: async (step, state) => {
+          await runManualAction(
             state,
             step.draw(sampledFrom(manualActions)),
             step.draw(sampledFrom(skillPair)),
@@ -180,17 +181,19 @@ function manualHistory(
   main.set([]);
   main.start(rootId);
   for (const skill of skills) {
-    assert.equal(main.read(reference(skill)) === undefined, world.invoked.has(skill.name));
+    assert.equal((await main.read(reference(skill))) === undefined, world.invoked.has(skill.name));
   }
   main.start(middleId);
   for (const skill of skills) {
-    assert.equal(main.read(reference(skill))?.block, true, "changed session has no waiver");
+    const refusal = await main.read(reference(skill));
+    assert.equal(refusal?.block, true, "changed session has no waiver");
   }
   main.close();
   const replacement = actor(root, middleId, undefined, skills);
   replacement.prompt();
   for (const skill of skills) {
-    assert.equal(replacement.read(reference(skill))?.block, true, "new session has no waiver");
+    const refusal = await replacement.read(reference(skill));
+    assert.equal(refusal?.block, true, "new session has no waiver");
   }
   hit("replacement-session");
 }
@@ -227,7 +230,7 @@ function familyWorld(root: string, leafEnabled: boolean): FamilyWorld {
   };
 }
 
-function checkLeaf(world: FamilyWorld) {
+async function checkLeaf(world: FamilyWorld) {
   const chain = world.middle.active ? [world.top, world.middle] : [];
   const known = chain.find((node) => node.active && !node.failing)?.enabled ?? world.leafEnabled;
   const desired = [known, world.leafEnabled];
@@ -238,7 +241,7 @@ function checkLeaf(world: FamilyWorld) {
   );
   const mirror = world.leafSkills[0];
   assert.ok(mirror);
-  assert.equal(world.leaf.read(reference(mirror)) === undefined, known, "live mirror read");
+  assert.equal((await world.leaf.read(reference(mirror))) === undefined, known, "live mirror read");
 }
 
 function updateParent(target: ReturnType<typeof actor>, model: FamilyState, wasActive: boolean) {
@@ -268,8 +271,8 @@ const familyMachine: stateful.StateMachine<FamilyWorld> = {
     },
   },
   invariants: {
-    leafFollowsLiveChain: (_tc, world) => {
-      checkLeaf(world);
+    leafFollowsLiveChain: async (_tc, world) => {
+      await checkLeaf(world);
     },
   },
 };
@@ -281,7 +284,7 @@ const familyLabels = [
   "child-only-fallback",
 ] as const;
 
-function familyHistory(
+async function familyHistory(
   tc: TestCase,
   root: string,
   hit: (label: (typeof familyLabels)[number]) => void,
@@ -289,19 +292,19 @@ function familyHistory(
   const world = familyWorld(root, tc.draw(booleans(), "child local policy"));
   updateParent(world.ancestor, world.top, false);
   updateParent(world.parent, world.middle, false);
-  checkLeaf(world);
+  await checkLeaf(world);
   const childOnly = world.leafSkills[1];
   assert.ok(childOnly);
-  assert.equal(world.leaf.read(reference(childOnly)) === undefined, world.leafEnabled);
+  assert.equal((await world.leaf.read(reference(childOnly))) === undefined, world.leafEnabled);
   hit("child-only-fallback");
   world.top.enabled = false;
   world.ancestor.set([]);
-  checkLeaf(world);
+  await checkLeaf(world);
   hit("disabled-live-ancestor");
   world.top = { active: true, failing: true, enabled: true };
   updateParent(world.ancestor, world.top, true);
   for (const skill of world.ancestorSkills) {
-    const refusal = world.leaf.read(reference(skill));
+    const refusal = await world.leaf.read(reference(skill));
     assert.equal(refusal?.block, true, "known ancestor path fails closed");
     assert.equal(
       refusal.reason,
@@ -311,9 +314,9 @@ function familyHistory(
   hit("parent-fault");
   world.top.active = false;
   updateParent(world.ancestor, world.top, true);
-  checkLeaf(world);
+  await checkLeaf(world);
   hit("grandparent-detached");
-  stateful.run(tc, familyMachine, world, { stepCount: 2 });
+  await stateful.runAsync(tc, familyMachine, world, { stepCount: 2 });
 }
 
 const registryResource = { id: "/known", kind: "skill", name: "known" } as const;
@@ -419,9 +422,9 @@ describe("subagent policy properties", () => {
         reachRun(
           propertySettings(cases),
           ["uninvoked-extension-input", "policy-re-disabled", "replacement-session"],
-          (tc, hit) => {
-            isolatedRegistry(() => {
-              manualHistory(tc, root, hit);
+          async (tc, hit) => {
+            await isolatedRegistry(async () => {
+              await manualHistory(tc, root, hit);
             });
           },
         ),
@@ -435,9 +438,9 @@ describe("subagent policy properties", () => {
     "descendants re-evaluate ancestor policy on every prompt and read",
     async () => {
       await withPolicyDirectory(async (root) =>
-        reachRun(propertySettings(cases), familyLabels, (tc, hit) => {
-          isolatedRegistry(() => {
-            familyHistory(tc, root, hit);
+        reachRun(propertySettings(cases), familyLabels, async (tc, hit) => {
+          await isolatedRegistry(async () => {
+            await familyHistory(tc, root, hit);
           });
         }),
       );
@@ -449,8 +452,8 @@ describe("subagent policy properties", () => {
   test(
     "registry histories contain bad entries and stale owner removals",
     async () => {
-      await reachRun(propertySettings(cases), registryLabels, (tc, hit) => {
-        isolatedRegistry(() => {
+      await reachRun(propertySettings(cases), registryLabels, async (tc, hit) => {
+        await isolatedRegistry(async () => {
           registryHistory(tc, hit);
         });
       });

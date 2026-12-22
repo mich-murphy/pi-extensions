@@ -50,16 +50,11 @@ describe("SDK query parameters", () => {
     expect(Object.keys(options.mcpServers)).toStrictEqual(["pi"]);
   });
 
-  test("maps Pi reasoning levels to SDK effort, and omits effort for Haiku 4.5 and for unset reasoning", async () => {
+  test("maps Pi reasoning levels to SDK effort, and omits effort for custom Haiku 4.5 and for unset reasoning", async () => {
     const levels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
     const efforts = ["low", "low", "medium", "high", "xhigh", "max"];
 
-    const reasoningModels = [
-      "claude-5.5-sonnet",
-      "claude-5.5-opus",
-      "claude-5.2-fable",
-      "claude-5.5-haiku",
-    ];
+    const reasoningModels = models.map(({ id }) => id);
 
     const observed = await Promise.all(
       reasoningModels.map(async (id) => [
@@ -71,19 +66,38 @@ describe("SDK query parameters", () => {
     expect(Object.fromEntries(observed)).toStrictEqual(
       Object.fromEntries(reasoningModels.map((id) => [id, efforts])),
     );
-    await expect(effortFor("claude-5.5-sonnet", undefined)).resolves.toBe("omitted");
+    await expect(effortFor("claude-sonnet", undefined)).resolves.toBe("omitted");
     await expect(
-      Promise.all(levels.map(async (level) => effortFor("claude-4.5-haiku", level))),
+      Promise.all(levels.map(async (level) => effortFor("claude-haiku-4-5", level))),
     ).resolves.toStrictEqual(levels.map(() => "omitted"));
+  });
+
+  test.each([
+    ["claude-5.5-sonnet", "sonnet"],
+    ["claude-5.5-opus", "opus"],
+    ["claude-5.2-fable", "fable"],
+    ["claude-5.1-fable", "fable"],
+    ["claude-5.5-haiku", "haiku"],
+    ["claude-4.5-haiku", "haiku"],
+  ] as const)("maps legacy versioned Pi model ID %s to family alias %s", async (id, selector) => {
+    const { options } = await capturedParameters(
+      requestFixture(),
+      modelFixture({ id, reasoning: true }),
+      { reasoning: "medium" },
+    );
+
+    expect(options?.model).toBe(selector);
+    expect(options?.effort).toBe("medium");
+    expect(options?.thinking).toBeUndefined();
   });
 
   test.each([
     ["xhigh", 16_384],
     ["max", 16_384],
   ] as const)(
-    "uses a manual thinking budget for Haiku 4.5 at %s",
+    "uses a manual thinking budget for custom Haiku 4.5 at %s",
     async (reasoning, budgetTokens) => {
-      const model = modelFixture({ id: "claude-4.5-haiku", reasoning: true });
+      const model = modelFixture({ id: "claude-haiku-4-5", reasoning: true });
       const { options } = await capturedParameters(requestFixture(), model, { reasoning });
 
       expect(options?.thinking).toStrictEqual({ type: "enabled", budgetTokens });
@@ -111,7 +125,7 @@ describe("SDK query parameters", () => {
   ])("bounds the custom manual thinking budget %s", async (budget, expected) => {
     const { options } = await capturedParameters(
       requestFixture(),
-      { ...modelFixture({ id: "claude-4.5-haiku", reasoning: true }), maxTokens: 32_000 },
+      { ...modelFixture({ id: "claude-haiku-4-5", reasoning: true }), maxTokens: 32_000 },
       { reasoning: "low", thinkingBudgets: { low: budget } },
     );
 

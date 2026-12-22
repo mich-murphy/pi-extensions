@@ -22,6 +22,8 @@ const randomScrollActions = weighted([
   [3, actions(() => [{ Resize: { columns: [40, 160], rows: [15, 50] } }])],
 ]);
 
+const JUMP_HINT = "↓ Jump to latest message · F9";
+const LAST_WORD = "models.md";
 const CONTEXT = /^❯ P(?<turn>\d\d):/u;
 const PROMPT_ROW = /^\s*P(?<turn>\d\d):/u;
 const REPLY_ROW = /^\s*T(?<turn>\d\d)L\d{3}/u;
@@ -65,7 +67,7 @@ function readView(state: State): View | null {
     contextTurn: Number(CONTEXT.exec(first)?.groups?.turn ?? "0"),
     contextRows: rows.filter((row) => row.includes("❯ P") && /❯ P\d\d:/u.test(row)).length,
     transcript: rows.slice(context === null ? 0 : 1, editorTop < 0 ? rows.length : editorTop),
-    behind: rows.some((row) => row.includes("Jump to latest message")),
+    behind: rows.some((row) => row.includes(JUMP_HINT)),
   };
 }
 
@@ -159,10 +161,23 @@ export const hiddenAtLiveEnd: Formula = always(() => {
   return current === null || current.behind || current.context === null;
 });
 
+function heldAtEnd(transcript: ReadonlyArray<string>): boolean {
+  const bottom = transcript.findIndex((row) => row.includes(JUMP_HINT));
+  const above = squash(transcript.slice(0, Math.max(0, bottom)).join(""));
+  const [before = "", after = ""] = (transcript[bottom] ?? "").split(JUMP_HINT);
+  const rest = after.trim();
+
+  return (
+    above.includes("docs/providers.md") &&
+    before.trim() !== "" &&
+    (LAST_WORD.endsWith(rest) || rest.endsWith(LAST_WORD))
+  );
+}
+
 export const shownOverReply: Formula = always(() => {
   const current = view.current;
 
-  if (current === null || !current.behind) {
+  if (current === null || !current.behind || heldAtEnd(current.transcript)) {
     return true;
   }
 

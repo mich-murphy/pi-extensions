@@ -301,12 +301,12 @@ export function fakePi(
 
   const ctx = (): FeedbackContext => ({
     sessionManager,
-    model: { provider: "claude", id: "claude-opus-5-5" },
+    model: { provider: "claude", id: "claude-opus" },
   });
 
   const commandCtx: FeedbackCommandContext = {
     sessionManager,
-    model: { provider: "claude", id: "claude-opus-5-5" },
+    model: { provider: "claude", id: "claude-opus" },
     ui: {
       notify: (message, level) => {
         notifications.push({ message, level });

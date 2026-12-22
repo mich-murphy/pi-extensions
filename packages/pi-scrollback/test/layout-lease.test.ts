@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, test } from "vitest";
+import { describe, test, vi } from "vitest";
 import { LAYOUT_NODE } from "../../../node_modules/@earendil-works/pi-tui/dist/layout-node";
 import { createHostAdapter } from "../host";
 import { propertyTui, propertyViewport } from "./fixtures/property-viewport";
@@ -159,6 +159,111 @@ describe("scrollback layout ownership", () => {
     adapter.render(40);
     assert.equal(root[LAYOUT_NODE], stop);
     assert.equal(root[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a render nested in discovery leaves no header behind after disposal", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const { root } = propertyViewport();
+    const native = root[LAYOUT_NODE];
+    const renderOnce = vi
+      .fn<() => ReturnType<typeof native>>(() => native.call(root))
+      .mockImplementationOnce(() => {
+        adapter.render(40);
+        return native.call(root);
+      });
+    Object.defineProperty(root, LAYOUT_NODE, { configurable: true, value: renderOnce });
+    tui.setLayoutRoot(root);
+    adapter.render(40);
+    assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    assert.equal(root[LAYOUT_NODE], renderOnce);
+    assert.equal(root[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a layout exposed through a getter shows the header and is restored", () => {
+    const f = propertyViewport("FIRST");
+    const { tui } = propertyTui();
+    const native = f.root[LAYOUT_NODE];
+    Object.defineProperty(f.root, LAYOUT_NODE, { get: () => native, configurable: true });
+    const descriptor = Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE);
+    tui.setLayoutRoot(f.root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    try {
+      f.render();
+      f.transcript.scrollTo(6);
+      assert.equal(f.render()[0], "❯ FIRST");
+    } finally {
+      adapter.dispose();
+    }
+    assert.deepEqual(Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE), descriptor);
+  });
+
+  test("a getter that returns a new layout method is followed", () => {
+    const { root } = propertyViewport();
+    const { tui } = propertyTui();
+    const native = root[LAYOUT_NODE];
+    let current = native;
+    Object.defineProperty(root, LAYOUT_NODE, { get: () => current, configurable: true });
+    tui.setLayoutRoot(root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    try {
+      assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+      const wideGap = { ...native.call(root), gap: 2 };
+      current = () => wideGap;
+      assert.strictEqual(root[LAYOUT_NODE](), wideGap);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
+  test("a root visited while another is probed is released", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const a = propertyViewport("A").root;
+    const b = propertyViewport("B").root;
+    const native = a[LAYOUT_NODE];
+    const visitB = vi
+      .fn<() => ReturnType<typeof native>>(() => native.call(a))
+      .mockImplementationOnce(() => {
+        tui.setLayoutRoot(b);
+        adapter.render(40);
+        tui.setLayoutRoot(a);
+        return native.call(a);
+      });
+    Object.defineProperty(a, LAYOUT_NODE, { configurable: true, value: visitB });
+    tui.setLayoutRoot(a);
+    adapter.render(40);
+    assert.equal(a[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    assert.equal(a[LAYOUT_NODE]().entries.length, 2);
+    assert.equal(b[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("disposal while a layout is checked adds no header", () => {
+    const { root } = propertyViewport();
+    const { tui } = propertyTui();
+    const native = root[LAYOUT_NODE];
+    const onGap = vi.fn<() => void>();
+    const layout = () => {
+      const node = native.call(root);
+      return Object.defineProperty({ ...node }, "gap", {
+        enumerable: true,
+        get: () => {
+          onGap();
+          return node.gap;
+        },
+      });
+    };
+    Object.defineProperty(root, LAYOUT_NODE, { configurable: true, value: layout });
+    tui.setLayoutRoot(root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+    onGap.mockImplementationOnce(() => {
+      adapter.dispose();
+    });
+    const patched = root[LAYOUT_NODE];
+    assert.equal(patched.call(root).entries.length, 2);
   });
 
   test("discovery never clobbers a hook that replaces itself during compatibility probing", () => {

@@ -5,7 +5,8 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { BridgeEvent } from "../bridge";
-import { models, undatedModelId } from "../models";
+import { modelFamilyOf, models, undatedModelId } from "../models";
+import type { ModelFamily } from "../models";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { ModelObservation, RunSdkQuery } from "../sdk/runner";
 import { testClaudeExecutable } from "./claude-cli";
@@ -92,14 +93,14 @@ type LivePlan = z.infer<typeof livePlanSchema>;
 
 type SelectorCase = {
   readonly id: string;
-  readonly canonical: string;
+  readonly family: ModelFamily;
   readonly contextWindow: number;
   readonly maxTokens: number;
 };
 
 const selectorCases: ReadonlyArray<SelectorCase> = models.map((entry) => ({
   id: entry.id,
-  canonical: entry.canonicalModel,
+  family: entry.sdkModel,
   contextWindow: entry.contextWindow,
   maxTokens: entry.maxTokens,
 }));
@@ -109,10 +110,10 @@ type Probe = SelectorCase & {
   readonly tool?: { readonly name: string; readonly field: string; readonly value: string };
 };
 
-function findSelector(id: string): SelectorCase {
-  const entry = selectorCases.find((candidate) => candidate.id === id);
+function findSelector(family: ModelFamily): SelectorCase {
+  const entry = selectorCases.find((candidate) => candidate.family === family);
   if (entry === undefined) {
-    throw new Error(`missing selector ${id}`);
+    throw new Error(`missing selector ${family}`);
   }
 
   return entry;
@@ -124,8 +125,8 @@ function modelProbes(): ReadonlyArray<Probe> {
 
 function probes(plan: LivePlan): ReadonlyArray<Probe> {
   const marker = `OFFLINE_TEXT_${plan.suffix}`;
-  const fable = findSelector("claude-5.2-fable");
-  const legacy = findSelector("claude-4.5-haiku");
+  const fable = findSelector("fable");
+  const haiku = findSelector("haiku");
 
   return [
     ...selectorCases.map((selector) => ({ ...selector, marker })),
@@ -136,7 +137,7 @@ function probes(plan: LivePlan): ReadonlyArray<Probe> {
       tool: { name: "read", field: "path", value: `nested/probe-${plan.suffix}.txt` },
     },
     {
-      ...legacy,
+      ...haiku,
       marker,
       tool: {
         name: "bash",
@@ -321,7 +322,7 @@ function observeWire(probe: Probe, request: z.infer<typeof wireRequest>) {
   return {
     id: probe.id,
     model: canonicalWireModel,
-    modelMatches: canonicalWireModel === probe.canonical,
+    modelMatches: modelFamilyOf(canonicalWireModel) === probe.family,
     toolAdvertised:
       probe.tool === undefined || request.tools?.some((item) => item.name === toolName) === true,
     maxTokens: request.max_tokens ?? null,

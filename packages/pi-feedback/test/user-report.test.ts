@@ -66,7 +66,7 @@ describe("/feedback <reason>", () => {
       fingerprint: "user/the read kept failing",
       reason: "the read kept failing",
       piVersion: "1.10.0",
-      model: "claude/claude-opus-5-5",
+      model: "claude/claude-opus",
       toolCallIds: ["read-1", "bash-1"],
     });
     const bashGroup = groupId(

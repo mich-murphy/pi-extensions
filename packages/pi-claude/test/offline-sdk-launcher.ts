@@ -93,6 +93,7 @@ async function withSandbox<T>(
         PATH: process.env.PATH,
         HOME: home,
         TMPDIR: process.env.TMPDIR,
+        CLAUDE_CODE_TMPDIR: home,
         PI_CODING_AGENT_DIR: resolve(home, "agent"),
         PI_OFFLINE: "1",
         PI_SKIP_VERSION_CHECK: "1",

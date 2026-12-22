@@ -18,15 +18,12 @@ import { assertModelMetadata } from "./sdk-model-metadata";
 type LiveReport = z.infer<typeof liveReportSchema>;
 type LiveModelsReport = z.infer<typeof liveModelsReportSchema>;
 
-const textLabels = ["sonnet", "opus", "fable", "haiku", "legacy-haiku"] as const;
-const toolLabels = ["contract-deferred", "coding-read-deferred", "legacy-bash-deferred"] as const;
+const textLabels = ["sonnet", "opus", "fable", "haiku"] as const;
+const toolLabels = ["contract-deferred", "coding-read-deferred", "bash-deferred"] as const;
 const probes = [...textLabels, ...toolLabels];
 
 function assertModelContracts(report: LiveModelsReport) {
-  assertModelMetadata(
-    report.supportedModels,
-    models.filter((entry) => entry.canonicalModel !== "claude-haiku-4-5"),
-  );
+  const resolvedByAlias = assertModelMetadata(report.supportedModels);
   expectRequestLedger(report.ledger, models.length);
   expect(report.observed).toHaveLength(models.length);
   expect(report.wire).toHaveLength(models.length);
@@ -34,10 +31,11 @@ function assertModelContracts(report: LiveModelsReport) {
   for (const [index, entry] of models.entries()) {
     const turn = report.observed[index];
     const wire = report.wire[index];
-    const adaptive = entry.canonicalModel !== "claude-haiku-4-5";
+    const resolved = resolvedByAlias.get(entry.sdkModel);
 
     assert(turn !== undefined, `${entry.id}: missing model probe observation`);
     assert(wire !== undefined, `${entry.id}: missing wire request`);
+    assert(resolved !== undefined, `${entry.id}: missing resolved model metadata`);
     expect(turn.id, `${entry.id}: probe identity`).toBe(entry.id);
     expect(turn.initMatches, `${entry.id}: CLI version from actual system/init`).toBe(true);
     expect(turn.results, `${entry.id}: clean SDK result`).toMatchObject([
@@ -45,25 +43,27 @@ function assertModelContracts(report: LiveModelsReport) {
     ]);
     expect(turn.observationCount, `${entry.id}: modelObserver count`).toBe(1);
     expect(turn.observation, `${entry.id}: modelObserver limits`).toStrictEqual({
-      canonicalModel: entry.canonicalModel,
+      canonicalModel: resolved,
       contextWindow: entry.contextWindow,
       maxOutputTokens: entry.maxTokens,
     });
     expect(
       {
         model: wire.model,
+        modelMatches: wire.modelMatches,
         maxTokens: wire.maxTokens,
         thinkingType: wire.thinkingType,
         thinkingBudget: wire.thinkingBudget,
         effort: wire.effort,
       },
-      `${entry.id}: outbound canonical model, max_tokens, thinking, and effort`,
+      `${entry.id}: outbound resolved model, max_tokens, thinking, and effort`,
     ).toStrictEqual({
-      model: entry.canonicalModel,
+      model: resolved,
+      modelMatches: true,
       maxTokens: entry.maxTokens,
-      thinkingType: adaptive ? "adaptive" : "enabled",
-      thinkingBudget: adaptive ? null : 8192,
-      effort: adaptive ? "medium" : null,
+      thinkingType: "adaptive",
+      thinkingBudget: null,
+      effort: "medium",
     });
   }
 }
@@ -72,7 +72,7 @@ function assertWire(wire: LiveReport["wire"]) {
   for (const [index, request] of wire.entries()) {
     assert(
       request.modelMatches,
-      `${probes[index] ?? "unexpected probe"}: outbound canonical model`,
+      `${probes[index] ?? "unexpected probe"}: outbound model family (${request.model})`,
     );
     assert(request.toolAdvertised, `${probes[index] ?? "unexpected probe"}: tool advertised`);
   }
@@ -132,7 +132,7 @@ describe("offline SDK live-contract proxies", () => {
           tc.note(JSON.stringify(plan));
           const { observed, wire, ledger } = await runOfflineSdk(plan, liveReportSchema);
           assertWire(wire);
-          expectRequestLedger(ledger, 8);
+          expectRequestLedger(ledger, probes.length);
           assertCleanResults(observed);
 
           for (const [index, label] of textLabels.entries()) {

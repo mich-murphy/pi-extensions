@@ -37,7 +37,7 @@ function triageRow(n: number, outcome: Triage["outcome"], group = GROUP): Triage
     },
     promptVersion: "0123456789abcdef",
     ledgerDigest: DIGEST,
-    model: "claude/claude-5.5-opus",
+    model: "claude/claude-opus",
     outcome,
     extensions: [],
     trace: "/trace",
@@ -296,7 +296,7 @@ describe("model choice", () => {
     );
     expect(latestSol([{ provider: "openai", id: "gpt-9-sol-healthcare" }])).toBeUndefined();
     expect(latestSol([{ provider: "azure", id: "gpt-9-sol" }])).toBeUndefined();
-    expect(latestSol([{ provider: "claude", id: "claude-5.5-opus" }])).toBeUndefined();
+    expect(latestSol([{ provider: "claude", id: "claude-opus" }])).toBeUndefined();
   });
 
   test("the chosen model always matches gpt-<version>-sol and has the highest version", () => {

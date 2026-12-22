@@ -58,6 +58,9 @@ const isNativeScroll = Schema.is(
     scrollTo: Schema.declare<ScrollView["scrollTo"]>((value): value is ScrollView["scrollTo"] =>
       Predicate.isFunction(value),
     ),
+    updateLayout: Schema.declare<ScrollView["updateLayout"]>(
+      (value): value is ScrollView["updateLayout"] => Predicate.isFunction(value),
+    ),
     children: Schema.Array(Schema.Unknown),
   }),
 );
@@ -298,6 +301,7 @@ function stickyEntry(
 ): StackEntry {
   let text: string | undefined;
   let shown = false;
+  let laidOutWidth: number | undefined;
   const promptsFor = promptIndexCache();
   let header: { text: string | undefined; component: Component } | undefined;
 
@@ -330,6 +334,10 @@ function stickyEntry(
       shown = false;
       text = undefined;
 
+      const width = scroll.getContentWidth(viewport.width);
+      const rewrapped = width !== laidOutWidth;
+      laidOutWidth = width;
+
       if (scroll.isFollowingEnd || viewport.height < 3) {
         return false;
       }
@@ -340,12 +348,15 @@ function stickyEntry(
         return false;
       }
 
-      const width = scroll.getContentWidth(viewport.width);
       const lines = document.render(width);
 
       const height = Math.max(1, viewport.height - Math.max(1, dock.render(viewport.width).length));
 
-      const currentHeight = Math.max(1, height - (wasShown ? 1 : 0));
+      if (rewrapped) {
+        scroll.updateLayout(lines.length, height, () => undefined);
+      }
+
+      const currentHeight = Math.max(1, height - (wasShown && !rewrapped ? 1 : 0));
 
       if (height < 2 || scroll.scrollTop >= Math.max(0, lines.length - currentHeight)) {
         return false;
@@ -366,7 +377,12 @@ function attachRoot(
 ) {
   const own = Object.getOwnPropertyDescriptor(root, LAYOUT_NODE);
   const inherited = inheritedLayout(root);
-  const method: unknown = (own ?? inherited)?.value;
+  let method: unknown;
+  try {
+    method = LAYOUT_NODE in root ? root[LAYOUT_NODE] : undefined;
+  } catch {
+    return undefined;
+  }
 
   if (
     typeof method !== "function" ||
@@ -376,7 +392,13 @@ function attachRoot(
   ) {
     return undefined;
   }
-  const delegate = Function.prototype.call.bind(method);
+  const source = own ?? inherited;
+  const delegate = (target: RenderComponent) => {
+    const live: unknown = source?.get === undefined ? method : source.get.call(target);
+    const node: unknown =
+      typeof live === "function" ? Function.prototype.call.call(live, target) : undefined;
+    return node;
+  };
   const base = nativeStackLayout;
   let callingPredecessor = false;
   try {
@@ -417,11 +439,8 @@ function attachRoot(
       callingPredecessor = false;
     }
 
-    if (!active) {
-      return node;
-    }
     const layout = nativeLayout(node);
-    if (layout === undefined) {
+    if (!active || layout === undefined) {
       current = undefined;
       return node;
     }
@@ -461,6 +480,11 @@ export function createHostAdapter(
   let disposed = false;
   let lease: ReturnType<typeof attachRoot>;
 
+  function release(): void {
+    lease?.release();
+    lease = undefined;
+  }
+
   function discover(): void {
     if (disposed) {
       return;
@@ -469,15 +493,16 @@ export function createHostAdapter(
     const host = decodeHost(tui);
     const root = Option.isSome(host) ? host.value.layoutRoot : undefined;
     if (lease !== undefined && lease.root !== root) {
-      lease.release();
-      lease = undefined;
+      release();
     }
     if (root !== undefined && lease === undefined) {
-      lease = attachRoot(root, muted, () => {
+      const attached = attachRoot(root, muted, () => {
         const latest = decodeHost(tui);
         return !disposed && Option.isSome(latest) && latest.value.layoutRoot === root;
       });
-      if (lease !== undefined) {
+      if (attached !== undefined) {
+        release();
+        lease = attached;
         tui.requestRender();
       }
     }
@@ -497,8 +522,7 @@ export function createHostAdapter(
         return;
       }
       disposed = true;
-      lease?.release();
-      lease = undefined;
+      release();
       tui.requestRender();
     },
   };
