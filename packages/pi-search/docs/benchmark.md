@@ -13,7 +13,7 @@ umask 077
 out=$(mktemp -d)
 npm run -s bench:history -- pilot openai/gpt-6.2-sol > "$out/sol.jsonl"
 PI_CLAUDE_CACHE_DIAGNOSTICS_FILE="$out/opus.diag" \
-  npm run -s bench:history -- pilot claude/claude-opus > "$out/opus.jsonl"
+  npm run -s bench:history -- pilot claude/claude-opus-5-6 > "$out/opus.jsonl"
 ```
 
 If both pilots finish, run `confirmation` with new output files. It runs 72 trials per model.
