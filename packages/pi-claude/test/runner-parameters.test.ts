@@ -54,7 +54,7 @@ describe("SDK query parameters", () => {
     const levels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
     const efforts = ["low", "low", "medium", "high", "xhigh", "max"];
 
-    const reasoningModels = ["claude-sonnet", "claude-opus", "claude-fable", "claude-haiku"];
+    const reasoningModels = models.map(({ id }) => id);
 
     const observed = await Promise.all(
       reasoningModels.map(async (id) => [

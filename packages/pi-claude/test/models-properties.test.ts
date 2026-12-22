@@ -113,7 +113,7 @@ function assertFamilyAndSelectorRouting(tc: TestCase): void {
   const minor = tc.draw(integers({ minValue: 0, maxValue: 9 }));
   const date = drawDate(tc);
 
-  assert.equal(sdkModelSelectorFor(entry.id), entry.sdkModel);
+  assert.equal(sdkModelSelectorFor(entry.id), entry.id);
   assert.equal(sdkModelSelectorFor(`claude-${major}.${minor}-${entry.sdkModel}`), entry.sdkModel);
 
   const concrete = `claude-${entry.sdkModel}-${major}-${minor}`;
@@ -127,7 +127,7 @@ function assertFamilyAndSelectorRouting(tc: TestCase): void {
   assert.equal(modelFamilyOf(dated), entry.sdkModel);
   assert.equal(modelFamilyOf(legacyConcrete), entry.sdkModel);
   assert.equal(modelFamilyOf(entry.sdkModel), undefined);
-  assert.equal(modelFamilyOf(entry.id), undefined);
+  assert.equal(modelFamilyOf(entry.id), entry.sdkModel);
   assert.equal(modelFamilyOf(`claude-${major}.${minor}-${entry.sdkModel}`), undefined);
   assert.equal(modelFamilyOf(`claude-other-${major}-${minor}`), undefined);
 }

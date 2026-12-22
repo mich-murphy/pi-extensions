@@ -17,7 +17,7 @@ const DATE_SUFFIX = /-\d{8}$/u;
 const CONCRETE_MODEL_FAMILY =
   /^claude-(?:(?<family>sonnet|opus|fable|haiku)-\d+(?:-\d+)*|\d+(?:-\d+)*-(?<legacyFamily>sonnet|opus|fable|haiku))$/u;
 
-const LEGACY_PI_MODEL = /^claude-\d+\.\d+-(?<family>sonnet|opus|fable|haiku)$/u;
+const LEGACY_PI_MODEL = /^claude-(?:\d+\.\d+-)?(?<family>sonnet|opus|fable|haiku)$/u;
 
 export type ModelFamily = "sonnet" | "opus" | "fable" | "haiku";
 
@@ -30,8 +30,8 @@ export type SdkModelConfig = {
 
 export const models: ReadonlyArray<SdkModelConfig> = [
   {
-    id: "claude-sonnet",
-    name: "Claude Sonnet",
+    id: "claude-sonnet-5-6",
+    name: "Claude Sonnet 5.6",
     label: "Agent SDK",
     sdkModel: "sonnet",
     minimumCacheableTokens: 512,
@@ -43,8 +43,8 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     maxTokens: 128_000,
   },
   {
-    id: "claude-opus",
-    name: "Claude Opus",
+    id: "claude-opus-5-6",
+    name: "Claude Opus 5.6",
     label: "Agent SDK",
     sdkModel: "opus",
     minimumCacheableTokens: 512,
@@ -56,8 +56,8 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     maxTokens: 128_000,
   },
   {
-    id: "claude-fable",
-    name: "Claude Fable",
+    id: "claude-fable-5-2",
+    name: "Claude Fable 5.2",
     label: "Agent SDK",
     sdkModel: "fable",
     minimumCacheableTokens: 512,
@@ -69,8 +69,8 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     maxTokens: 128_000,
   },
   {
-    id: "claude-haiku",
-    name: "Claude Haiku",
+    id: "claude-haiku-5-5",
+    name: "Claude Haiku 5.5",
     label: "Agent SDK",
     sdkModel: "haiku",
     minimumCacheableTokens: 512,
@@ -96,12 +96,6 @@ export function providerModel({
 }
 
 export function sdkModelSelectorFor(piModelId: string): string {
-  const registered = models.find((model) => model.id === piModelId);
-
-  if (registered !== undefined) {
-    return registered.sdkModel;
-  }
-
   const legacyFamily = LEGACY_PI_MODEL.exec(piModelId)?.groups?.family;
 
   return isModelFamily(legacyFamily) ? legacyFamily : piModelId;
@@ -162,7 +156,7 @@ export function minimumCacheableTokensFor(modelId: string): number | undefined {
 
 export function formatModelStatus(observed: ReadonlyMap<string, string>): string {
   const lines = models.map((model) => {
-    const seen = observed.get(model.sdkModel);
+    const seen = observed.get(model.id);
 
     const mismatch =
       seen !== undefined && modelFamilyOf(seen) !== model.sdkModel

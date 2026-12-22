@@ -79,10 +79,10 @@ describe("model table", () => {
 
     const adaptive = ["low", "medium", "high", "xhigh", "max"];
     expect(levels).toStrictEqual({
-      "claude-sonnet": adaptive,
-      "claude-opus": adaptive,
-      "claude-fable": adaptive,
-      "claude-haiku": adaptive,
+      "claude-sonnet-5-6": adaptive,
+      "claude-opus-5-6": adaptive,
+      "claude-fable-5-2": adaptive,
+      "claude-haiku-5-5": adaptive,
     });
   });
 
@@ -108,14 +108,14 @@ describe("real Pi model listing and /model search", () => {
 
     try {
       const haikuIds = await listPiModels(agentDir, "haiku");
-      expect(haikuIds).toStrictEqual(["claude-haiku"]);
+      expect(haikuIds).toStrictEqual(["claude-haiku-5-5"]);
 
       const claudeIds = await listPiModels(agentDir, "claude");
       expect(claudeIds).toStrictEqual([
-        "claude-fable",
-        "claude-haiku",
-        "claude-opus",
-        "claude-sonnet",
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
       ]);
 
       const labeledIds = await listPiModels(agentDir, "Agent SDK");
@@ -155,7 +155,7 @@ describe("real Pi model listing and /model search", () => {
       }));
 
       const available = await session.modelRuntime.getAvailable();
-      const sonnet = findClaudeModel(available, "claude-sonnet");
+      const sonnet = findClaudeModel(available, "claude-sonnet-5-6");
 
       let selected: Model<Api> | undefined;
 
@@ -172,13 +172,13 @@ describe("real Pi model listing and /model search", () => {
       );
 
       const rendered = stripVTControlCharacters(selector.render(120).join("\n"));
-      expect(rendered).toContain("claude-haiku · Agent SDK");
+      expect(rendered).toContain("claude-haiku-5-5 · Agent SDK");
 
       selector.handleInput("\r");
       expect(selected).toMatchObject({
         provider: "claude",
-        id: "claude-haiku",
-        name: "Claude Haiku",
+        id: "claude-haiku-5-5",
+        name: "Claude Haiku 5.5",
         label: "Agent SDK",
       });
     } finally {

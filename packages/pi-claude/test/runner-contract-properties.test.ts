@@ -411,7 +411,7 @@ async function assertObservation(tc: TestCase, hit: ObservationHit): Promise<voi
   await drain(runner(requestFixture(), modelFixture({ id: selected.id }), {}));
   const expected =
     named && hasResult
-      ? [{ selector: selected.sdkModel, canonicalModel: model, contextWindow, maxOutputTokens }]
+      ? [{ selector: selected.id, canonicalModel: model, contextWindow, maxOutputTokens }]
       : [];
   tc.note(
     `first model: ${named ? model : "none"}; later decoy: ${other}; result: ${String(hasResult)}`,
@@ -436,7 +436,7 @@ function markObservation(observation: Observation, observationCount: number, hit
     if (dated) {
       hit("dated-match");
     }
-    if (selected.sdkModel !== model) {
+    if (selected.id !== model) {
       hit("different-selector");
     }
     if (maxOutputTokens === undefined) {

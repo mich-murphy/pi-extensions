@@ -217,7 +217,7 @@ describe("installed Claude Agent SDK live contract", () => {
       type: "tool_calls",
       calls: [{ name: "read", arguments: { path: "package.json" } }],
     });
-    const haiku = models.find((entry) => entry.id === "claude-haiku");
+    const haiku = models.find((entry) => entry.sdkModel === "haiku");
     assert(haiku !== undefined, "missing Haiku model");
     const command = String.raw`find . -type f \( -name '*.ts' -o -name '*.md' \) -print`;
 
@@ -244,7 +244,7 @@ describe("installed Claude Agent SDK live contract", () => {
   });
 
   test("serves the advertised model family and limits for every registered selector", async () => {
-    for (const entry of models.filter((candidate) => candidate.id !== "claude-fable")) {
+    for (const entry of models.filter((candidate) => candidate.sdkModel !== "fable")) {
       const observations: Array<ModelObservation> = [];
 
       const events = await collect(
