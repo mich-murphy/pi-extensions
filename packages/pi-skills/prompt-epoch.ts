@@ -192,12 +192,9 @@ const NO_CHANGES: ToggleChanges = { enabled: [], disabled: [] };
 export function planPrompt(input: PromptPlanInput): PromptPlan {
   const { epoch, desiredHidden, resources, previousNote, options } = input;
 
-  if (epoch === "initial") {
-    return { hidden: desiredHidden ?? new Set(), changes: NO_CHANGES, note: undefined };
-  }
-
   if (desiredHidden === undefined) {
-    return { hidden: notInPrompt(input), changes: NO_CHANGES, note: undefined };
+    const hidden = epoch === "initial" ? new Set<ResourcePath>() : hiddenWithoutPolicy(input);
+    return { hidden, changes: NO_CHANGES, note: undefined };
   }
 
   const visible = (hidden: ReadonlySet<ResourcePath>) =>
@@ -241,9 +238,15 @@ function canRefresh(input: PromptPlanInput, kind: PromptResource["kind"]): boole
   return input.epoch === "model-change" || (input.refreshSkills && kind === "skill");
 }
 
-function notInPrompt(input: PromptPlanInput): Set<ResourcePath> {
+function hiddenWithoutPolicy(input: PromptPlanInput): Set<ResourcePath> {
   return new Set(
-    input.resources.filter((resource) => !isInPrompt(input.sections, resource)).map(({ id }) => id),
+    input.resources
+      .filter(
+        (resource) =>
+          !isInPrompt(input.sections, resource) ||
+          (!input.view.has(resource.id) && instructionChanged(input.sections, resource)),
+      )
+      .map(({ id }) => id),
   );
 }
 

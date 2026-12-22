@@ -108,10 +108,15 @@ export function sectionPreview(
 ) {
   const key = RESOURCE_SECTIONS[kind];
   const wrap = (body: string) => (body === "" ? null : `<${key}>\n${body}\n</${key}>`);
-  const check = (body: string, tools: ReadonlyArray<unknown> = []) => {
+  const check = (body: string, tools: ReadonlyArray<ReadonlyArray<string>> = []) => {
     const id = hash("sha256", JSON.stringify([tools, body]));
     return { kind, id, changed: previousId !== id && previous !== wrap(body) };
   };
+
+  const supplied = options.sections?.[key] ?? "";
+  if (supplied !== "") {
+    return check(supplied);
+  }
 
   const shown = (path: string) => !hidden.has(resourcePathId(path, options.cwd));
   if (kind === "instruction") {
@@ -128,5 +133,8 @@ export function sectionPreview(
   if (!body) {
     return check("");
   }
-  return check(body, [options.selectedTools, options.hiddenTools]);
+  return check(body, [
+    (options.selectedTools ?? []).toSorted(),
+    (options.hiddenTools ?? []).toSorted(),
+  ]);
 }

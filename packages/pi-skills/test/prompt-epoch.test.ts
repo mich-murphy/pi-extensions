@@ -346,6 +346,7 @@ describe("standalone toggle notes", () => {
     assert(denial);
     const later = [initial, { role: "custom", ...denial }, assistant];
     expect(plan(later, ["read", "orchestrator"])).toBeUndefined();
+    expect(plan(later, ["orchestrator", "read"])).toBeUndefined();
     expect(plan(later, ["read"])?.content).toBe(denial.content);
   });
 
@@ -364,8 +365,45 @@ describe("standalone toggle notes", () => {
     const denial = plan([initial, assistant]);
     assert(denial);
     const switched = [initial, { role: "custom", ...denial }, assistant, switchTo("openai", "m")];
-    expect(plan(switched)?.content).toBe(denial.content);
+    expect(plan(switched)).toBeUndefined();
     expect(denial.content).toContain(`Disabled instructions (disregard): ${rules.path}`);
+  });
+
+  test("a disabled instruction another extension supplies is denied at once and after each edit", () => {
+    const plan = (messages: ReadonlyArray<Item>, body: string) =>
+      planPrompt({
+        ...snap(messages),
+        resources,
+        options: {
+          ...options,
+          sections: {
+            project_context: `<project_instructions path="${rules.path}">\n${body}\n</project_instructions>`,
+          },
+        },
+        refreshSkills: false,
+        desiredHidden: ids([rules.id]),
+      }).note;
+    const denial = plan([], "First");
+    assert(denial);
+    expect(denial.content).toContain(`Disabled instructions (disregard): ${rules.path}`);
+    const later = [head([skillA, skillB]), { role: "custom", ...denial }, assistant];
+    expect(plan(later, "First")).toBeUndefined();
+    expect(plan(later, "Second")?.content).toBe(denial.content);
+  });
+
+  test("an edited instruction the last note denied stays out when the settings can't be read", () => {
+    const denied = [head([skillA, skillB]), note([skillA.id, skillB.id]), assistant];
+    const hidden = (body: string) => [
+      ...planPrompt({
+        ...snap(denied),
+        resources: [skillA, skillB, { ...rules, body }],
+        options,
+        refreshSkills: false,
+        desiredHidden: undefined,
+      }).hidden,
+    ];
+    expect(hidden(rules.body)).toStrictEqual([]);
+    expect(hidden("Edited")).toStrictEqual([rules.id]);
   });
 
   test("a catalog edit refreshes a denial once even if a later hook restores it", () => {
