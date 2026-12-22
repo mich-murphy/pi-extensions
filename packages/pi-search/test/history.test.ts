@@ -191,21 +191,23 @@ describe("searchHistory sources", () => {
     expect(searchHistoryOutput(branch, { query: "osprey" }).text).toContain("summary");
   });
 
-  test("never returns a shell run the user kept out of context", () => {
+  test.each([true, 1])("never returns a shell run kept out of context with %j", (excluded) => {
     const session = newSession();
     const before = user(session, "start");
-    const shell = (command: string, excludeFromContext: boolean) =>
-      session.appendMessage({
-        role: "bashExecution",
+    const shell = (command: string, excludeFromContext: boolean | number) => {
+      const message = {
+        role: "bashExecution" as const,
         command,
         output: `${command} output`,
         exitCode: 0,
         cancelled: false,
         truncated: false,
-        excludeFromContext,
+        excludeFromContext: false,
         timestamp: 0,
-      });
-    const hidden = shell("private-canary", true);
+      };
+      return session.appendMessage(Object.assign(message, { excludeFromContext }));
+    };
+    const hidden = shell("private-canary", excluded);
     shell("shared-canary", false);
     const branch = session.getBranch();
 

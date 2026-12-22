@@ -213,7 +213,7 @@ function messageParts(message: SessionMessageEntry["message"]): ReadonlyArray<Pa
       ];
     }
     case "bashExecution": {
-      return message.excludeFromContext === true
+      return (message.excludeFromContext ?? false)
         ? []
         : [plain("user_bash", `${message.command}\n${message.output}`)];
     }
