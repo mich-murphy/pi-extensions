@@ -45,14 +45,14 @@ export function sessionStarts(events: ReadonlyArray<LedgerEvent>): ReadonlyMap<s
   return starts;
 }
 
+export function settles(event: LedgerEvent): event is Triage {
+  return event.type === "triage" && SUPPRESSING.has(event.outcome);
+}
+
 export function suppressionCheck(events: ReadonlyArray<LedgerEvent>) {
   const verdicts = new Map<string, string>();
   for (const event of events) {
-    if (
-      event.type === "triage" &&
-      SUPPRESSING.has(event.outcome) &&
-      event.at > (verdicts.get(event.group) ?? "")
-    ) {
+    if (settles(event) && event.at > (verdicts.get(event.group) ?? "")) {
       verdicts.set(event.group, event.at);
     }
   }

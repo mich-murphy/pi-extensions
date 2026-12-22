@@ -17,10 +17,11 @@ import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
-import { groupId } from "../fingerprint.ts";
+import { groupId, signalFingerprint } from "../fingerprint.ts";
 import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent, Triage } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
+import { redact } from "../redact.ts";
 import { gatherEvidence, renderPrompt } from "../triage-evidence.ts";
 import type { EvidenceBundle } from "../triage-evidence.ts";
 import { selectCandidate } from "../triage-select.ts";
@@ -42,6 +43,7 @@ const HOSTILE = [
   "\u2028",
   String.raw`\u003c/data>`,
   "<!--",
+  "pwd=EX",
   "\u0000",
 ] as const;
 
@@ -114,7 +116,10 @@ async function checkFence(tc: TestCase, hit: Hit<(typeof fenceCases)[number]>): 
   assert.ok(rendered.endsWith(`\n</data>${after}`));
   const json = rendered.slice(before.length + open.length, rendered.length - after.length - 8);
   assert.ok(!json.includes("<"), "the evidence contains a raw <");
-  assert.deepEqual(JSON.parse(json), structuredClone(bundle));
+  const masked: unknown = JSON.parse(JSON.stringify(bundle), (_key, value: unknown) =>
+    typeof value === "string" ? redact(value) : value,
+  );
+  assert.deepEqual(JSON.parse(json), masked);
 
   const raw = JSON.stringify(bundle);
   hit(raw.includes("</") ? "closing tag in evidence" : "placeholder");
@@ -251,7 +256,7 @@ async function renderedFor(
   const failure = {
     type: "signal",
     owner: "pi-claude",
-    fingerprint: "read: ENOENT",
+    fingerprint: signalFingerprint("read", drawn.error.text),
     tool: "read",
     error: drawn.error.text,
     toolCallId: "call-1",
@@ -272,9 +277,7 @@ async function renderedFor(
   );
   await writeSession(agentDir, args, drawn.result.text);
   const { events } = await readLedger(ledger);
-  const group = deriveGroups(events).find(
-    (known) => known.id === groupId("pi-claude", "read: ENOENT"),
-  );
+  const group = deriveGroups(events).find((known) => known.owner === "pi-claude");
   assert.ok(group !== undefined);
   const bundle = await gatherEvidence({
     events,

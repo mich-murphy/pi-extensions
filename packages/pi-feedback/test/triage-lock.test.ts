@@ -226,6 +226,28 @@ describe("triage lock", () => {
     }
   });
 
+  test("the next heartbeat tells a displaced run that it lost the lock", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await withTriageLock(
+        ledger,
+        "run",
+        () => undefined,
+        async (_requireOwner, lost) => {
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(lost.aborted).toBe(false);
+          await writeFile(lock, "replacement");
+          await vi.advanceTimersByTimeAsync(30_000);
+          await vi.waitFor(() => {
+            expect(lost.reason).toMatchObject({ _tag: "TriageBusy" });
+          });
+        },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("the lock is released when the body throws", async () => {
     await expect(
       withTriageLock(

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +9,7 @@ import { integers } from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings.ts";
 import { ledgerPath } from "../ledger.ts";
+import { sweepKilledRuns } from "../triage-sweep.ts";
 import { syncTriage } from "../triage-sync.ts";
 import triagePipeline from "./fixtures/triage-pipeline.ts";
 
@@ -26,6 +28,15 @@ function tracePath(output: string): string {
   return /^Trace: (?<trace>.+)$/mu.exec(output)?.groups?.trace ?? "";
 }
 
+function displaceAtPrompt(lock: string, before: () => void = () => undefined) {
+  return (text: string): void => {
+    if (text.startsWith("Prompt: ")) {
+      before();
+      writeFileSync(lock, "replacement");
+    }
+  };
+}
+
 describe("triage workspace lifecycle, offline", () => {
   const {
     state,
@@ -42,6 +53,154 @@ describe("triage workspace lifecycle, offline", () => {
     notOursCall,
     timeout,
   } = triagePipeline("synthetic");
+
+  test("a run that loses its lock before the model starts never calls the model", async () => {
+    const invocations = join(state.root, "pi.jsonl");
+    const lock = join(dirname(state.ledger), "triage.lock");
+    state.env.FEEDBACK_TEST_INVOCATIONS = invocations;
+    state.onOutput = displaceAtPrompt(lock);
+
+    await expect(triage([[notOursCall]])).rejects.toThrow(/no longer owns/u);
+
+    expect(state.output).toContain("Prompt: ");
+    await expect(readFile(invocations, "utf8").catch(() => "")).resolves.not.toContain(
+      '"listing":false',
+    );
+    await expect(readFile(lock, "utf8")).resolves.toBe("replacement");
+    await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
+  });
+
+  test.each([
+    {
+      when: "just before",
+      stop: (send: () => void) => {
+        send();
+      },
+    },
+    {
+      when: "during",
+      stop: (send: () => void) => {
+        queueMicrotask(send);
+      },
+    },
+  ])(
+    "a run stopped $when the check that finds its lock lost reports the stop",
+    async ({ stop }) => {
+      state.onOutput = displaceAtPrompt(join(dirname(state.ledger), "triage.lock"), () => {
+        stop(() => process.emit("SIGINT", "SIGINT"));
+      });
+
+      await expect(triage([[notOursCall]])).rejects.toThrow("Triage was stopped by SIGINT");
+    },
+  );
+
+  test(
+    "a run that loses its lock while the model runs stops the model",
+    async () => {
+      const started = join(state.root, "model.pid");
+      state.env.FEEDBACK_TEST_HANG_MODEL = started;
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const refused = triage([[notOursCall]]).catch((error: unknown) => error);
+      try {
+        const model = Number(
+          await vi.waitUntil(async () => readFile(started, "utf8").catch(() => ""), { timeout }),
+        );
+        expect(running(model)).toBe(true);
+        await writeFile(join(dirname(state.ledger), "triage.lock"), "replacement");
+        await vi.advanceTimersByTimeAsync(30_000);
+        await vi.waitFor(
+          () => {
+            expect(running(model)).toBe(false);
+          },
+          { timeout: 10_000 },
+        );
+      } finally {
+        await refused;
+        vi.useRealTimers();
+      }
+
+      await expect(refused).resolves.toMatchObject({ _tag: "TriageBusy" });
+      expect(state.output).not.toContain("No verdict");
+      await expect(leftovers()).resolves.toStrictEqual({ worktrees: 1, branches: "", temps: [] });
+    },
+    timeout,
+  );
+
+  test(
+    "a displaced run doesn't sweep another run's workspace",
+    async () => {
+      await terminate(await startWaitingRun(state.ledger, state.agentDir), "SIGKILL");
+      const left = await leftovers();
+
+      await expect(
+        sweepKilledRuns(
+          state.ledger,
+          () => undefined,
+          async () => {
+            throw new Error("displaced");
+          },
+        ),
+      ).rejects.toThrow("displaced");
+      expect(left.worktrees).toBe(2);
+      await expect(leftovers()).resolves.toStrictEqual(left);
+    },
+    timeout,
+  );
+
+  test("a stop during a sweep starts no further cleanup", async () => {
+    const records = ["a", "b"].map((name) =>
+      join(dirname(state.ledger), "triage", name, "workspace.json"),
+    );
+    for (const record of records) {
+      await mkdir(dirname(record), { recursive: true });
+      await writeFile(
+        record,
+        JSON.stringify({
+          repo: state.repo,
+          worktree: join(state.scratch, "pi-feedback-triage-gone", "triage-x"),
+          branch: "feedback-triage/x-gone0000",
+        }),
+      );
+    }
+    state.onOutput = vi.fn<(line: string) => void>().mockImplementationOnce(() => {
+      process.emit("SIGINT", "SIGINT");
+    });
+
+    await expect(triage([[notOursCall]])).rejects.toThrow("Triage was stopped by SIGINT");
+    await expect(Promise.all(records.map(async (file) => present(file)))).resolves.toStrictEqual([
+      false,
+      true,
+    ]);
+  });
+
+  test("publishes a verdict only after redacting it", async () => {
+    const upstream = {
+      decision: "upstream",
+      package: "outside-pkg",
+      title: "password=CARDINAL",
+      body: "Steps",
+    };
+
+    const row = await triage([[{ name: "triage_verdict", arguments: upstream }]]);
+
+    await expect(readFile(join(String(row?.trace), "upstream.md"), "utf8")).resolves.toContain(
+      "# password=<secret>",
+    );
+  });
+
+  test("drops a verdict that redaction makes invalid", async () => {
+    const upstream = {
+      decision: "upstream",
+      package: `sk-${"a".repeat(20)}`,
+      title: "password=CARDINAL",
+      body: "Steps",
+    };
+
+    const row = await triage([[{ name: "triage_verdict", arguments: upstream }]]);
+
+    expect(row).toMatchObject({ outcome: "invalid-verdict" });
+    expect(row).not.toHaveProperty("verdict");
+  });
 
   test("a worktree that can't be added leaves no worktree, branch or temp dir", async () => {
     git(state.repo, "remote", "set-url", "origin", join(state.root, "missing.git"));

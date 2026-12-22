@@ -39,7 +39,8 @@ const PR_URL = "https://github.com/example/repo/pull/7";
 const FAKE_GH = `#!/bin/sh
 printf '%s\\n' "$1 $2 $3 $4 $5 $6" >> "$FAKE_GH_LOG"
 case "$1 $2" in
-  "pr create") [ -z "$FAKE_GH_CREATE_FAILS" ] || exit 1; echo "${PR_URL}" ;;
+  "pr create") [ -z "$FAKE_GH_CREATE_FAILS" ] || exit 1; echo "${PR_URL}"
+    [ -z "$FAKE_GH_WAIT" ] || until [ -e "$FAKE_GH_WAIT" ] || [ ! -e "$FAKE_GH_LOG" ]; do sleep 0.05; done ;;
   "pr view") cat "$FAKE_GH_VIEW" ;;
   *) exit 1 ;;
 esac
@@ -91,6 +92,7 @@ if (env.PI_FEEDBACK_WAIT) {
   writeFileSync(env.PI_FEEDBACK_WAIT, String(process.pid));
   setTimeout(() => process.exit(2), 20000);
 } else if (env.FEEDBACK_TEST_HANG_MODEL && !listing) {
+  writeFileSync(env.FEEDBACK_TEST_HANG_MODEL, String(process.pid));
   console.log('{"type":"partial"}');
   console.error("fixture model diagnostic");
   setTimeout(() => process.exit(2), 20000);

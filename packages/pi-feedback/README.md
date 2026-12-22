@@ -22,7 +22,7 @@ The queue labels a group `repo`, `upstream`, or neither. Use the recorded owner 
 
 The local ledger is `harness-feedback/ledger.jsonl` under `PI_CODING_AGENT_DIR` (normally `~/.pi/agent`). Restrict it and its backups to yourself. Text is shortened and common credentials become `<secret>`, but redaction misses secrets written in plain text. Local recording does not transmit the ledger. Triage can send evidence to your provider.
 
-Compaction retains counted records, reports, call counts and resolution history. It can remove old excluded failures and shorten old error text. Copy the ledger before investigating an incident if you need the original evidence. Use `compact` through the CLI rather than editing it in place.
+Compaction retains counted records, reports, call counts and resolution history. It can remove old excluded failures and shorten old error text. A report's link to a failure ends when that failure is removed. A failure linked to a report stays if the report's own group, or any group it links to, has ever been resolved or dismissed in the same ledger file, or has a triage row there whose outcome is `recorded` or `pr-opened`. Compaction doesn't see rows added while it runs. Copy the ledger before investigating an incident if you need the original evidence. Use `compact` through the CLI rather than editing it in place.
 
 ## Triage the ledger
 

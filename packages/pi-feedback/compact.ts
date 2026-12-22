@@ -12,9 +12,9 @@ import {
   stagedPath,
 } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
-import { linkedSignalIds } from "./links.ts";
+import { linkedSignals, linkIndex } from "./links.ts";
 import { exampleOf, groupRecords } from "./queue.ts";
-import { isRecord, sessionCreatedAt, sessionStarts } from "./triage-select.ts";
+import { isRecord, sessionCreatedAt, sessionStarts, settles } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
 const DAY = 86_400_000;
@@ -97,7 +97,7 @@ function parseRow(line: string): Parsed | undefined {
 
 function readRows(text: string): ReadRows {
   const rows: Array<Row> = [];
-  const ids = new Set<string>();
+  const seen = new Set<string>();
   let removed = 0;
 
   for (const line of text.split("\n")) {
@@ -106,22 +106,26 @@ function readRows(text: string): ReadRows {
     }
 
     const parsed = parseRow(line);
-    const id = parsed?.head.id;
 
-    if (
-      parsed === undefined ||
-      RETIRED.has(parsed.head.type) ||
-      (id !== undefined && ids.has(id))
-    ) {
+    if (parsed === undefined || RETIRED.has(parsed.head.type)) {
       removed += 1;
       continue;
     }
 
-    if (id !== undefined) {
-      ids.add(id);
+    const { event, head } = parsed;
+    const kept = rewrite(line);
+    const key = event?.id ?? (head.id === undefined ? undefined : kept);
+
+    if (key !== undefined) {
+      if (seen.has(key)) {
+        removed += 1;
+        continue;
+      }
+
+      seen.add(key);
     }
 
-    rows.push({ line: rewrite(line), event: parsed.event });
+    rows.push({ line: kept, event });
   }
 
   return { rows, removed };
@@ -238,6 +242,28 @@ function latestStartIds(
   return [...chosen.values()].map(({ record }) => record.id);
 }
 
+function settledLinkIds(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<string> {
+  const settled = new Set(
+    events.flatMap((event) =>
+      event.type === "resolve" || event.type === "dismiss" || settles(event) ? [event.group] : [],
+    ),
+  );
+  const links = linkIndex(events);
+
+  return events.flatMap((event) => {
+    if (event.type !== "report" && event.type !== "user") {
+      return [];
+    }
+
+    const signals = linkedSignals(event, links);
+    const involved = [event, ...signals].some(({ owner, fingerprint }) =>
+      settled.has(groupId(owner, fingerprint)),
+    );
+
+    return involved ? signals.map(({ id }) => id) : [];
+  });
+}
+
 function shortError(signal: Signal): string | undefined {
   const error = keepEnds(signal.error, SHORT_ERROR, SHORT_ERROR_TAIL);
 
@@ -278,9 +304,9 @@ function compactText(text: string, now: number): Compacted {
   const facts = groupFacts(events, records);
   const kept = new Set([
     ...protectedIds(records, facts),
-    ...linkedSignalIds(events),
     ...latestStartIds(events, records),
     ...sessionFirstIds(events),
+    ...settledLinkIds(events),
   ]);
   const out: Array<string> = [];
   let removed = unreadable;

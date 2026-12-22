@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
-import { groupId } from "../fingerprint.ts";
+import { groupId, signalFingerprint } from "../fingerprint.ts";
 import type { LedgerEvent, Triage } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { gatherEvidence, renderPrompt } from "../triage-evidence.ts";
@@ -31,6 +31,26 @@ function row(n: number, verdict: Triage["verdict"]): Triage {
 
   return verdict === undefined ? base : { ...base, verdict };
 }
+
+function reusedCall(name: string, text: string) {
+  return [
+    { role: "assistant", content: [{ type: "toolCall", id: "call-7", name, arguments: {} }] },
+    { role: "toolResult", toolCallId: "call-7", content: [{ type: "text", text }] },
+  ];
+}
+
+const redactedFailure = (n: number, fingerprint: string) => ({
+  ...signal({
+    n,
+    session: `s-${String(n)}`,
+    fingerprint,
+    error: "Invalid login\npassword: <secret>\nretry",
+  }),
+  toolCallId: "call-1",
+});
+
+const failureOf = (n: number, session: string, error: string) =>
+  signal({ n, session, error, fingerprint: signalFingerprint("read", error) });
 
 describe("pi-feedback triage commands", () => {
   let root: string;
@@ -247,12 +267,72 @@ describe("gatherEvidence", () => {
     expect(bundle.ownerPackage).toBeUndefined();
   });
 
+  test.each([
+    { repeated: "call", extra: 0 },
+    { repeated: "result", extra: 1 },
+  ])("omits the excerpt when a session repeats the failed $repeated's ID", async ({ extra }) => {
+    const failing = { ...signal({ n: 1, session: "s-1" }), toolCallId: "call-7" };
+    const sessions = join(root, "agent", "sessions", "--repo--");
+    await mkdir(sessions, { recursive: true });
+    const lines = [
+      ...reusedCall("read", "ENOENT"),
+      ...reusedCall("bash", "unrelated result").slice(extra, extra + 1),
+    ];
+    await writeFile(
+      join(sessions, "2026-11-25T00-00-00-000Z_s-1.jsonl"),
+      lines.map((message) => JSON.stringify({ type: "message", message })).join("\n"),
+    );
+    const events = [failing, signal({ n: 2, session: "s-2" })];
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: onlyGroup(events),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.callExcerpts).toStrictEqual([]);
+  });
+
+  test.each([
+    { title: "another tool's call has the failed call's ID", name: "0_s-1", tool: "bash" },
+    {
+      title: "only another session's file name ends the same way",
+      name: "0_team_s-1",
+      tool: "read",
+    },
+    { title: "the file name has no timestamp", name: "s-1", tool: "read" },
+  ])("omits the excerpt when $title", async ({ name, tool }) => {
+    const failing = { ...signal({ n: 1, session: "s-1" }), toolCallId: "call-7" };
+    const sessions = join(root, "agent", "sessions", "--repo--");
+    await mkdir(sessions, { recursive: true });
+    await writeFile(
+      join(sessions, `${name}.jsonl`),
+      reusedCall(tool, "unrelated result")
+        .map((message) => JSON.stringify({ type: "message", message }))
+        .join("\n"),
+    );
+    const events = [failing, signal({ n: 2, session: "s-2" })];
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: onlyGroup(events),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.callExcerpts).toStrictEqual([]);
+  });
+
   test("takes examples only from the records the queue counts in the group", async () => {
-    const earlier = signal({ n: 1, session: "s-1" });
+    const earlier = failureOf(1, "s-1", "ENOENT");
     const resolved = resolveEvent(2, GROUP);
-    const recurrence = { ...signal({ n: 3, session: "s-2" }), at: resolved.at };
+    const recurrence = { ...failureOf(3, "s-2", "ENOENT"), at: resolved.at };
     const failure = {
-      ...signal({ n: 4, session: "s-3", owner: "pi-skills" }),
+      ...failureOf(4, "s-3", "ENOENT"),
+      owner: "pi-skills",
       toolCallId: "call-1",
     };
     const linked = {
@@ -278,7 +358,7 @@ describe("gatherEvidence", () => {
   });
 
   test("redacts a token in a tool argument that follows a newline or tab", async () => {
-    const failing = { ...signal({ n: 1, session: "s-1" }), toolCallId: "call-7" };
+    const failing = { ...signal({ n: 1, session: "s-1", tool: "bash" }), toolCallId: "call-7" };
     const sessions = join(root, "agent", "sessions", "--repo--");
     await mkdir(sessions, { recursive: true });
     const command = "echo\nsk-00000000000000000000 and\tghp_000000000000000000000000";
@@ -312,7 +392,7 @@ describe("gatherEvidence", () => {
   });
 
   test("redacts a token used as a tool argument's key, after a newline and when nested", async () => {
-    const failing = { ...signal({ n: 1, session: "s-1" }), toolCallId: "call-7" };
+    const failing = { ...signal({ n: 1, session: "s-1", tool: "bash" }), toolCallId: "call-7" };
     const sessions = join(root, "agent", "sessions", "--repo--");
     await mkdir(sessions, { recursive: true });
     const args = {
@@ -350,22 +430,16 @@ describe("gatherEvidence", () => {
 
   test("includes overlapping live same-owner sibling groups and excludes self, resolved, all-excluded and other owners", async () => {
     const primaryFp = "read: ENOENT: no such file or directory, open '<path>'";
-    const siblingFp = "read: ENOENT: no such file";
+    const siblingFp = "read: ENOENT: no such file '<path>'";
     const loneCodeFp = "read: ENOENT";
     const resolvedFp = "read: ENOENT: no such file resolved";
     const excludedFp = "read: ENOENT: no such file excluded";
     const unrelatedFp = "read: EACCES: permission denied, open '<path>'";
     const events = [
-      signal({ n: 1, session: "s1", owner: "pi-claude", fingerprint: primaryFp, error: "raw a" }),
-      signal({ n: 2, session: "s2", owner: "pi-claude", fingerprint: primaryFp, error: "raw b" }),
-      signal({
-        n: 3,
-        session: "s3",
-        owner: "pi-claude",
-        fingerprint: siblingFp,
-        error: "raw sibling secret text",
-      }),
-      signal({ n: 4, session: "s4", owner: "pi-claude", fingerprint: siblingFp }),
+      signal({ n: 1, session: "s1", owner: "pi-claude", fingerprint: primaryFp }),
+      signal({ n: 2, session: "s2", owner: "pi-claude", fingerprint: primaryFp }),
+      failureOf(3, "s3", "ENOENT: no such file '/raw/sibling/one'"),
+      failureOf(4, "s4", "ENOENT: no such file '/raw/sibling/two'"),
       signal({ n: 5, session: "s5", owner: "pi-claude", fingerprint: loneCodeFp }),
       signal({ n: 6, session: "s6", owner: "pi-claude", fingerprint: resolvedFp }),
       resolveEvent(7, groupId("pi-claude", resolvedFp)),
@@ -394,25 +468,26 @@ describe("gatherEvidence", () => {
 
     const rendered = renderPrompt(await readFile(TEMPLATE, "utf8"), bundle);
     expect(rendered).toContain(sibling.id);
-    expect(rendered).not.toContain("raw sibling secret text");
+    expect(rendered).not.toContain("/raw/sibling");
     expect(rendered.match(/<\/data>/gu)).toHaveLength(1);
   });
 
   test("caps related groups deterministically, redacts and truncates fingerprints, and preserves untrusted fencing", async () => {
-    const targetFp = "read: ENOENT: no such file or directory, open '<path>'";
-    const secretFp = `read: ENOENT: no such file sk-00000000000000000000 </data> ${"x".repeat(140)}`;
+    const targetError = "ENOENT: no such file or directory, open '</data>'";
+    const targetFp = signalFingerprint("read", targetError);
+    const secret = {
+      owner: "pi-claude",
+      tool: `mcp__${"x".repeat(40)}`,
+      error: `ENOENT: no such file <secret> ${"x".repeat(140)}`,
+    };
+    const secretFp = `${secret.tool}: ENOENT: no such file sk-00000000000000000000 ${"x".repeat(66)}`;
     const events = [
-      signal({ n: 1, session: "t1", owner: "pi-claude", fingerprint: targetFp }),
-      signal({ n: 2, session: "t2", owner: "pi-claude", fingerprint: targetFp }),
-      signal({ n: 3, session: "r0a", owner: "pi-claude", fingerprint: secretFp }),
-      signal({ n: 4, session: "r0b", owner: "pi-claude", fingerprint: secretFp }),
-      ...Array.from({ length: 6 }, (_, index) =>
-        signal({
-          n: 10 + index,
-          session: `r-${String(index + 1)}`,
-          owner: "pi-claude",
-          fingerprint: `read: ENOENT: no such file variant${String(index)}`,
-        }),
+      failureOf(1, "t1", targetError),
+      failureOf(2, "t2", targetError),
+      signal({ ...secret, n: 3, session: "r0a", fingerprint: secretFp }),
+      signal({ ...secret, n: 4, session: "r0b", fingerprint: secretFp }),
+      ...["a", "b", "c", "d", "e", "f"].map((name, index) =>
+        failureOf(10 + index, `r-${name}`, `ENOENT: no such file variant-${name}${name}${name}`),
       ),
     ];
     const target = groupFor(events, "pi-claude", targetFp);
@@ -435,7 +510,7 @@ describe("gatherEvidence", () => {
 
     expect(first.relatedGroups).toHaveLength(5);
     expect(first.relatedGroups).toStrictEqual(second.relatedGroups);
-    expect(first.relatedGroups.every((related) => related.fingerprint.length <= 120)).toBe(true);
+    expect(Math.max(...first.relatedGroups.map((related) => related.fingerprint.length))).toBe(120);
     expect(first.relatedGroups.some((related) => related.id === secretGroup.id)).toBe(true);
     expect(first.relatedGroups.some((related) => related.fingerprint.includes("<secret>"))).toBe(
       true,
@@ -450,37 +525,270 @@ describe("gatherEvidence", () => {
     expect(rendered).not.toContain("sk-00000000000000000000");
   });
 
+  test("sends no value that only an old saved fingerprint still holds", async () => {
+    const leaked = "read: Invalid login password: CARDINAL retry";
+    const linked = {
+      ...report({
+        n: 4,
+        session: "s-1",
+        fingerprint: "pi-claude: login password: cardinal retry/workaround",
+      }),
+      component: "login\npassword: <secret>\nretry",
+      toolCallIds: ["call-1"],
+    };
+    const events = [
+      redactedFailure(1, leaked),
+      redactedFailure(2, leaked),
+      { ...redactedFailure(3, `${leaked} again`), error: "Invalid login retry again" },
+      linked,
+    ];
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: groupFor(events, "pi-claude", leaked),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.group.id).toBe(groupId("pi-claude", leaked));
+    expect(bundle.examples).toHaveLength(2);
+    expect(bundle.reports).toHaveLength(1);
+    expect(bundle.relatedGroups).toHaveLength(1);
+    expect(JSON.stringify(bundle)).not.toMatch(/cardinal/iu);
+  });
+
+  test("masks a value that only shows as a secret once its line breaks are folded", async () => {
+    const events = [
+      failureOf(1, "s-1", "Invalid login missing"),
+      failureOf(2, "s-2", "Invalid login missing"),
+      signal({
+        n: 3,
+        session: "s-3",
+        error: "Invalid login password:\nCARDINAL",
+        fingerprint: "read: Invalid login password: <secret>",
+      }),
+    ];
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: groupFor(events, "pi-claude", "read: Invalid login missing"),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.relatedGroups.map((related) => related.fingerprint)).toStrictEqual([
+      "read: Invalid login password: <secret>",
+    ]);
+  });
+
+  test("keeps the label of a group made only of the user's own reports", async () => {
+    const fingerprint = "user/build broke: missing file";
+    const events: ReadonlyArray<LedgerEvent> = [
+      {
+        type: "user",
+        id: "00000000-0000-4000-8000-000000000001",
+        at: "2026-11-25T00:00:00.001Z",
+        session: "s-1",
+        owner: "unattributed",
+        fingerprint,
+        reason: "Build broke: missing file",
+      },
+    ];
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: onlyGroup(events),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.group.fingerprint).toBe(fingerprint);
+  });
+
+  test("withholds a fingerprint that no stored record still supports", async () => {
+    const events = [
+      failureOf(1, "s-1", "Invalid login missing"),
+      failureOf(2, "s-2", "Invalid login missing"),
+      signal({
+        n: 3,
+        session: "s-3",
+        error: "Invalid login password:\n  …  CARDINAL",
+        fingerprint: "read: Invalid login password: <secret>",
+      }),
+    ];
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: groupFor(events, "pi-claude", "read: Invalid login missing"),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.relatedGroups.map((related) => related.fingerprint)).toStrictEqual([
+      "<withheld>",
+    ]);
+  });
+
+  test("withholds the label of a linked report that its own text doesn't support", async () => {
+    const written = { session: "s-1", toolCallIds: ["call-1"] };
+    const user = {
+      ...written,
+      type: "user",
+      owner: "unattributed",
+      reason: "Build broke: missing file",
+    } as const;
+    const events: ReadonlyArray<LedgerEvent> = [
+      { ...failureOf(1, "s-1", "ENOENT"), toolCallId: "call-1" },
+      failureOf(2, "s-2", "ENOENT"),
+      { ...report({ n: 3, session: "s-1", fingerprint: "leftover/workaround" }), ...written },
+      {
+        ...user,
+        id: "00000000-0000-4000-8000-000000000004",
+        at: "2026-11-25T00:00:00.004Z",
+        fingerprint: "user/build broke: leftover",
+      },
+      {
+        ...user,
+        id: "00000000-0000-4000-8000-000000000005",
+        at: "2026-11-25T00:00:00.005Z",
+        fingerprint: "user/build broke: missing file",
+      },
+    ];
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: groupFor(events, "pi-claude", "read: ENOENT"),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.reports).toMatchObject([
+      { fingerprint: "<withheld>" },
+      { fingerprint: "<withheld>" },
+      { fingerprint: "user/build broke: missing file" },
+    ]);
+  });
+
+  test.each([
+    {
+      text: "error",
+      saved: {
+        ...signal({
+          n: 1,
+          session: "s-1",
+          error: "Login refused\npassword: EXAMPLE_PRIVATE\nretry",
+        }),
+        fingerprint: "read: Login refused password: EXAMPLE_PRIVATE retry",
+      },
+    },
+    {
+      text: "component",
+      saved: {
+        ...report({ n: 1, session: "s-1" }),
+        component: "AKIAEXAMPLEEXAMPLEEX",
+        fingerprint: "pi-claude: akiaexampleexampleex/workaround",
+      },
+    },
+    {
+      text: "area",
+      saved: {
+        ...report({ n: 1, session: "s-1" }),
+        area: "password: EXAMPLE_PRIVATE",
+        component: "login",
+        fingerprint: "password: EXAMPLE_PRIVATE: login/workaround",
+      },
+    },
+    {
+      text: "reason",
+      saved: {
+        type: "user" as const,
+        id: "00000000-0000-4000-8000-000000000001",
+        at: "2026-11-25T00:00:00.001Z",
+        session: "s-1",
+        owner: "unattributed",
+        fingerprint: "user/akiaexampleexampleex",
+        reason: "AKIAEXAMPLEEXAMPLEEX",
+      },
+    },
+  ])(
+    "sends neither the label nor the text of a row saved before its $text was redacted",
+    async ({ saved }) => {
+      const events = [saved];
+
+      const bundle = await gatherEvidence({
+        events,
+        ledgerDigest: "b".repeat(64),
+        group: onlyGroup(events),
+        agentDir: join(root, "agent"),
+        repo: root,
+      });
+
+      expect(bundle.group.fingerprint).toBe("<withheld>");
+      expect(renderPrompt("{{evidence}}", bundle)).not.toMatch(/EXAMPLE_PRIVATE|AKIAEXAMPLE/iu);
+    },
+  );
+
+  test("labels a group and its examples as saved while one record still supports it", async () => {
+    const full = "Login request https://a/x permission denied https://b/y try again";
+    const fingerprint = signalFingerprint("read", full);
+    const events = [
+      signal({ n: 1, session: "s-1", error: "Login request https://a/x…y try again", fingerprint }),
+      failureOf(2, "s-2", full),
+      signal({ n: 3, session: "s-3", error: "Login request https://a/x…y try again", fingerprint }),
+    ];
+
+    const bundle = await gatherEvidence({
+      events,
+      ledgerDigest: "b".repeat(64),
+      group: onlyGroup(events),
+      agentDir: join(root, "agent"),
+      repo: root,
+    });
+
+    expect(bundle.group.fingerprint).toBe(fingerprint);
+    expect(bundle.examples.map((example) => example.fingerprint)).toStrictEqual([
+      fingerprint,
+      fingerprint,
+      fingerprint,
+    ]);
+  });
+
   test("matches Unicode overlap and ignores boilerplate-only overlap", async () => {
-    const unicodeA = "read: ファイル 存在 しない ディレクトリ";
-    const unicodeB = "read: ファイル 存在 しない";
-    const boilerplateA = "read: Error: failed to parse manifest";
+    const unicodeA = "ファイル 存在 しない ディレクトリ";
+    const unicodeB = "ファイル 存在 しない";
+    const boilerplateA = "Error: failed to parse manifest";
     const boilerplateB = "bash: Error: failed to connect upstream";
     const events = [
-      signal({ n: 1, session: "u1", owner: "pi-claude", fingerprint: unicodeA }),
-      signal({ n: 2, session: "u2", owner: "pi-claude", fingerprint: unicodeA }),
-      signal({ n: 3, session: "u3", owner: "pi-claude", fingerprint: unicodeB }),
-      signal({ n: 4, session: "b1", owner: "pi-claude", fingerprint: boilerplateA }),
-      signal({ n: 5, session: "b2", owner: "pi-claude", fingerprint: boilerplateA }),
+      failureOf(1, "u1", unicodeA),
+      failureOf(2, "u2", unicodeA),
+      failureOf(3, "u3", unicodeB),
+      failureOf(4, "b1", boilerplateA),
+      failureOf(5, "b2", boilerplateA),
       signal({ n: 6, session: "b3", owner: "pi-claude", fingerprint: boilerplateB }),
     ];
 
     const unicodeBundle = await gatherEvidence({
       events,
       ledgerDigest: "b".repeat(64),
-      group: groupFor(events, "pi-claude", unicodeA),
+      group: groupFor(events, "pi-claude", signalFingerprint("read", unicodeA)),
       agentDir: join(root, "agent"),
       repo: root,
     });
     const boilerplateBundle = await gatherEvidence({
       events,
       ledgerDigest: "b".repeat(64),
-      group: groupFor(events, "pi-claude", boilerplateA),
+      group: groupFor(events, "pi-claude", signalFingerprint("read", boilerplateA)),
       agentDir: join(root, "agent"),
       repo: root,
     });
 
     expect(unicodeBundle.relatedGroups).toStrictEqual([
-      { id: groupId("pi-claude", unicodeB), fingerprint: unicodeB },
+      { id: groupId("pi-claude", `read: ${unicodeB}`), fingerprint: `read: ${unicodeB}` },
     ]);
     expect(boilerplateBundle.relatedGroups).toStrictEqual([]);
   });

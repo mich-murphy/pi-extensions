@@ -223,23 +223,6 @@ async function acquire(
   await acquire(file, draft, out, attempt + 1);
 }
 
-async function refresh(file: string, text: string): Promise<boolean> {
-  try {
-    const current = await readFile(file, "utf8");
-
-    if (current !== text) {
-      return false;
-    }
-
-    const now = new Date();
-    await utimes(file, now, now);
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function release(file: string, text: string): Promise<void> {
   const current = await readHolder(file);
 
@@ -252,7 +235,7 @@ export async function withTriageLock<A>(
   ledger: string,
   command: Holder["command"],
   out: (text: string) => void,
-  body: (requireOwner: () => Promise<void>) => Promise<A>,
+  body: (requireOwner: () => Promise<void>, lost: AbortSignal) => Promise<A>,
 ): Promise<A> {
   const file = join(dirname(ledger), "triage.lock");
   const holder: Holder = {
@@ -273,21 +256,30 @@ export async function withTriageLock<A>(
     await unlink(draft);
   }
 
+  const lost = new AbortController();
+  const requireOwner = async (): Promise<void> => {
+    const current = await readHolder(file);
+
+    if (current?.text !== text) {
+      const error = new TriageBusy(
+        "This run no longer owns the triage lock. Check its trace and any already submitted effects before retrying.",
+      );
+      lost.abort(error);
+      throw error;
+    }
+  };
+  const refresh = async (): Promise<void> => {
+    await requireOwner();
+    const now = new Date();
+    await utimes(file, now, now);
+  };
   const beat = setInterval(() => {
-    void refresh(file, text);
+    refresh().catch(() => undefined);
   }, HEARTBEAT);
   beat.unref();
 
   try {
-    return await body(async () => {
-      const current = await readHolder(file);
-
-      if (current?.text !== text) {
-        throw new TriageBusy(
-          "This run no longer owns the triage lock. Check its trace and any already submitted effects before retrying.",
-        );
-      }
-    });
+    return await body(requireOwner, lost.signal);
   } finally {
     clearInterval(beat);
     await release(file, text);

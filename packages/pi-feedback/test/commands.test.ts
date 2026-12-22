@@ -188,7 +188,7 @@ describe("pi-feedback commands", () => {
   });
 
   test("shows a linked report under its failure's group and keeps the occurrence count", async () => {
-    const linked = { ...report({ n: 3, session: "a" }), toolCallIds: ["call-1"] };
+    const linked = { ...report({ n: 5, session: "a" }), toolCallIds: ["call-1"] };
     write(io.ledger, [{ ...signal({ n: 4, session: "c" }), toolCallId: "call-1" }]);
     write(io.ledger, [{ ...linked, session: "c" }]);
 

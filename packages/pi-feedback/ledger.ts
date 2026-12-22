@@ -342,6 +342,10 @@ function clean(value: LedgerField): LedgerField {
   return typeof value === "string" ? cleanLedgerText(value) : value;
 }
 
+export function recordableCallIds(ids: ReadonlyArray<string>): ReadonlyArray<string> {
+  return [...new Set(ids.filter((id) => canRecordToolCallId(id)))].slice(-MAX_TOOL_CALL_LINKS);
+}
+
 function withRecordableLinks(draft: EventDraft): EventDraft {
   if (draft.type === "signal" && draft.toolCallId !== undefined) {
     const { toolCallId, ...rest } = draft;
@@ -351,9 +355,7 @@ function withRecordableLinks(draft: EventDraft): EventDraft {
 
   if ((draft.type === "report" || draft.type === "user") && draft.toolCallIds !== undefined) {
     const { toolCallIds, ...rest } = draft;
-    const kept = [...new Set(toolCallIds.filter((id) => canRecordToolCallId(id)))].slice(
-      -MAX_TOOL_CALL_LINKS,
-    );
+    const kept = recordableCallIds(toolCallIds);
 
     return kept.length === 0 ? rest : { ...rest, toolCallIds: kept };
   }
