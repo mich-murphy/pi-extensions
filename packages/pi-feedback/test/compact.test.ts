@@ -309,7 +309,22 @@ describe("ledger compaction", () => {
     );
   });
 
-  test("keeps a user report in its open group when another group it links to is resolved", async () => {
+  test.each([
+    {
+      when: "another group it links to is resolved",
+      closing: resolveEvent(4, groupId("pi-claude", "webfetch: other")),
+    },
+    {
+      when: "its own group is dismissed",
+      closing: {
+        type: "dismiss",
+        id: "00000000-0000-4000-8000-000000000004",
+        at: resolveEvent(4, "").at,
+        group: groupId("unattributed", "user/example"),
+        reason: "Not a bug",
+      },
+    },
+  ])("keeps a user report in its open group when $when", async ({ closing }) => {
     const start = Date.UTC(2026, 10, 25);
     const session = v7Session(start + 1, 1);
     const open = { ...signal({ n: 1, session, ...OUTSIDE }), toolCallId: "call-1" };
@@ -328,8 +343,7 @@ describe("ledger compaction", () => {
       toolCallIds: ["call-1", "call-2"],
     };
     const newest = signal({ n: 5, session: v7Session(start + 5, 5), ...OUTSIDE });
-    const resolved = resolveEvent(4, groupId(other.owner, other.fingerprint));
-    await write([open, other, complaint, resolved, newest]);
+    await write([open, other, complaint, closing, newest]);
 
     await compactLedger(file, LATER, true);
 
