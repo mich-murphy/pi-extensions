@@ -3,7 +3,7 @@ import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
 import { OUTCOMES_USAGE, outcomesCommand } from "./outcomes-command.ts";
 import { UNATTRIBUTED } from "./owner.ts";
-import { deriveGroups, groupRecords, listReports } from "./queue.ts";
+import { deriveGroups, groupRecords, isClosed, listReports } from "./queue.ts";
 import type { Group, GroupRecords } from "./queue.ts";
 import { TRIAGE_USAGE, triageCommand } from "./triage-cli.ts";
 import { suppressionCheck } from "./triage-select.ts";
@@ -20,6 +20,7 @@ const USAGE = `Usage:
   pi-feedback queue [--all] [--json] [ledger.jsonl ...]
   pi-feedback reports [--json] [ledger.jsonl ...]
   pi-feedback resolve <group> <commit> <${LAYERS.join("|")}>
+  pi-feedback dismiss <group> <reason>
   pi-feedback reopen <group> <reason>
   pi-feedback compact
 ${OUTCOMES_USAGE}
@@ -74,7 +75,7 @@ function queueRow({ group, live }: GroupRecords): QueueRow {
 }
 
 function forReview({ group, live }: GroupRecords): boolean {
-  if (group.status === "resolved") {
+  if (isClosed(group.status)) {
     return false;
   }
 
@@ -238,7 +239,11 @@ async function resolve(args: ReadonlyArray<string>, io: CliIo): Promise<number> 
   return 0;
 }
 
-async function reopen(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
+async function changeStatus(
+  type: "dismiss" | "reopen",
+  args: ReadonlyArray<string>,
+  io: CliIo,
+): Promise<number> {
   const [group, ...words] = args;
   const reason = words.join(" ").trim();
 
@@ -252,8 +257,8 @@ async function reopen(args: ReadonlyArray<string>, io: CliIo): Promise<number> {
     return 1;
   }
 
-  await appendEvent(io.ledger, { type: "reopen", group, reason });
-  io.out(`Reopened ${group}.\n`);
+  await appendEvent(io.ledger, { type, group, reason });
+  io.out(`${type === "dismiss" ? "Dismissed" : "Reopened"} ${group}.\n`);
 
   return 0;
 }
@@ -276,7 +281,8 @@ const COMMANDS = new Map(
     queue: readView.bind(undefined, "queue"),
     reports: readView.bind(undefined, "reports"),
     resolve,
-    reopen,
+    dismiss: changeStatus.bind(undefined, "dismiss"),
+    reopen: changeStatus.bind(undefined, "reopen"),
     compact,
     outcomes: outcomesCommand,
     triage: triageCommand,

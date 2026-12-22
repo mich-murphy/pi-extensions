@@ -11,9 +11,15 @@ const NOT_FIXED_HERE: ReadonlySet<string> = new Set([PI_CORE, UNATTRIBUTED]);
 const MIN_SESSIONS = 2;
 const EXAMPLE_LIMIT = 80;
 
-export type GroupStatus = "open" | "resolved" | "reopened";
+export type GroupStatus = "open" | "resolved" | "dismissed" | "reopened";
+
+export function isClosed(status: GroupStatus): boolean {
+  return status === "resolved" || status === "dismissed";
+}
 
 export type Resolution = { readonly commit: string; readonly layer: string; readonly at: string };
+
+export type Dismissal = { readonly reason: string; readonly at: string };
 
 export type Group = {
   readonly id: string;
@@ -35,6 +41,7 @@ export type Group = {
   readonly ready: boolean;
   readonly rank: number;
   readonly resolution: Resolution | undefined;
+  readonly dismissal: Dismissal | undefined;
   readonly linkedReports: ReadonlyArray<string>;
   readonly userReports: ReadonlyArray<string>;
   readonly tool: string | null;
@@ -63,6 +70,7 @@ type Builder = {
   users: Array<UserReport>;
   previous: ReadonlyArray<RecordEvent>;
   resolution: Resolution | undefined;
+  dismissal: Dismissal | undefined;
   resolved: Stamp | undefined;
   priorResolve: Stamp | undefined;
 };
@@ -109,6 +117,7 @@ function builderFor(
     users: [],
     previous: [],
     resolution: undefined,
+    dismissal: undefined,
     resolved: undefined,
     priorResolve: undefined,
   };
@@ -121,7 +130,7 @@ function addRecord(builders: Map<string, Builder>, event: RecordEvent): void {
   const id = groupId(event.owner, event.fingerprint);
   const builder = builderFor(builders, { id, owner: event.owner, fingerprint: event.fingerprint });
 
-  if (builder.status === "resolved") {
+  if (isClosed(builder.status)) {
     builder.status = "reopened";
   }
 
@@ -158,9 +167,19 @@ function addReport(
   }
 }
 
-function resolveGroup(builder: Builder, event: Extract<LedgerEvent, { type: "resolve" }>): void {
-  builder.status = "resolved";
-  builder.resolution = { commit: event.commit, layer: event.layer, at: event.at };
+type ClosingEvent = Extract<LedgerEvent, { type: "resolve" | "dismiss" }>;
+
+function closeGroup(builder: Builder, event: ClosingEvent): void {
+  if (event.type === "resolve") {
+    builder.status = "resolved";
+    builder.resolution = { commit: event.commit, layer: event.layer, at: event.at };
+    builder.dismissal = undefined;
+  } else {
+    builder.status = "dismissed";
+    builder.resolution = undefined;
+    builder.dismissal = { reason: event.reason, at: event.at };
+  }
+
   builder.priorResolve = builder.resolved;
   builder.resolved = { at: event.at, id: event.id };
   builder.previous = builder.live;
@@ -182,7 +201,7 @@ function apply(builders: Map<string, Builder>, event: LedgerEvent, indexes: Inde
     return;
   }
 
-  if (event.type !== "resolve" && event.type !== "reopen") {
+  if (event.type !== "resolve" && event.type !== "dismiss" && event.type !== "reopen") {
     return;
   }
 
@@ -192,9 +211,9 @@ function apply(builders: Map<string, Builder>, event: LedgerEvent, indexes: Inde
     return;
   }
 
-  if (event.type === "resolve") {
-    resolveGroup(builder, event);
-  } else if (builder.status === "resolved") {
+  if (event.type !== "reopen") {
+    closeGroup(builder, event);
+  } else if (isClosed(builder.status)) {
     builder.status = "reopened";
   }
 }
@@ -262,7 +281,7 @@ function finish(builder: Builder, calls: Indexes["calls"]): Group {
     (event) => event.type === "report" && event.impact === "blocked",
   );
   const latest = live.at(-1);
-  const open = status !== "resolved";
+  const open = !isClosed(status);
   const fingerprints = [...builder.fingerprints].toSorted(order).map((text) => text.toWellFormed());
 
   const piCore = isPiCore({ owner: builder.owner, live, excluded, sessions });
@@ -282,11 +301,12 @@ function finish(builder: Builder, calls: Indexes["calls"]): Group {
     parentOrSelfRecords: lineage.length,
     piCore,
     blocked,
-    lastAt: latest?.at ?? builder.resolution?.at ?? "",
+    lastAt: latest?.at ?? builder.resolved?.at ?? "",
     example: latest === undefined ? "" : exampleOf(latest),
     ready: open && !NOT_FIXED_HERE.has(builder.owner) && sessions >= MIN_SESSIONS,
     rank: open ? sessions * live.length * (blocked ? 2 : 1) : 0,
     resolution: builder.resolution,
+    dismissal: builder.dismissal,
     linkedReports: builder.linked.map((report) => report.id),
     userReports: [...live.filter((event) => event.type === "user"), ...builder.users].map(
       (report) => report.id,

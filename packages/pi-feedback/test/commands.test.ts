@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
 import type { CliIo } from "../commands.ts";
 import { groupId } from "../fingerprint.ts";
-import { ledgerPath, readLedger } from "../ledger.ts";
+import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent, UserReport } from "../ledger.ts";
 import { report, resolveEvent, signal } from "./events.ts";
 
@@ -266,6 +266,26 @@ describe("pi-feedback commands", () => {
     expect(JSON.parse(io.stdout)).toMatchObject([{ status: "resolved" }]);
   });
 
+  test("dismisses a group with a reason, hides it, and reopens it when it recurs", async () => {
+    await expect(run("dismiss", claudeGroup, "not", "a", "bug")).resolves.toBe(0);
+    expect(io.stdout).toBe(`Dismissed ${claudeGroup}.\n`);
+    await run("queue");
+    expect(io.stdout).toBe("No open groups.\n");
+    await run("queue", "--all", "--json");
+    const dismissed: unknown = JSON.parse(io.stdout);
+    expect(dismissed).toMatchObject([
+      { status: "dismissed", ready: false, rank: 0, dismissal: { reason: "not a bug" } },
+    ]);
+    expect(dismissed).not.toHaveProperty([0, "resolution"]);
+
+    const { type, session, owner, tool, error, fingerprint } = signal({ n: 1, session: "later" });
+    await appendEvent(io.ledger, { type, session, owner, tool, error, fingerprint });
+    await run("queue", "--json");
+    expect(JSON.parse(io.stdout)).toMatchObject([
+      { id: claudeGroup, status: "reopened", records: 1 },
+    ]);
+  });
+
   test("reopens a resolved group", async () => {
     await run("resolve", claudeGroup, "abc1234", "lint");
     await expect(run("reopen", claudeGroup, "still", "happens")).resolves.toBe(0);
@@ -275,6 +295,7 @@ describe("pi-feedback commands", () => {
 
   test.each([
     [["resolve", "0123456789ab", "abc1234", "types"]],
+    [["dismiss", "0123456789ab", "why"]],
     [["reopen", "0123456789ab", "why"]],
   ])("refuses an unknown group: %j", async (args) => {
     await expect(run(...args)).resolves.toBe(1);
@@ -285,6 +306,7 @@ describe("pi-feedback commands", () => {
     [["resolve", claudeGroup, "abc1234"]],
     [["resolve", claudeGroup, "abc1234", "prose"]],
     [["resolve", claudeGroup, "abc1234", "types", "extra"]],
+    [["dismiss", claudeGroup]],
     [["reopen", claudeGroup]],
     [["queue", "--verbose"]],
     [["reports", "--all"]],
