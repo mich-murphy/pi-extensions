@@ -19,15 +19,15 @@ describe("gateway trusted catalog", () => {
     const { nix, native } = gatewayCatalog;
 
     const reviewed = {
-      sourceRevision: "e00ca94a86ea91a8384976a9def5f27c78adb6f1",
-      version: "0.4.8",
-      narHash: "sha256-RWz+fi7TcA7y0vH789N8yBa70UMcIxR00dn5X7jYw8A=",
+      sourceRevision: "b8ed648864523988e7475d62b0245755dd9a95a1",
+      version: "0.4.9",
+      narHash: "sha256-7EHDKvia8fbFBFYjO5PZx/kpUfaRlSjZT76HXb+OzaY=",
     };
 
     const published = {
-      sourceRevision: "e00ca94a86ea91a8384976a9def5f27c78adb6f1",
-      version: "0.4.8",
-      manifestSha256: "281a36bc9e3ecaf8e18b1fcefec1c45e5c33cfd800a3ee8841bcb0982336eaf1",
+      sourceRevision: "b8ed648864523988e7475d62b0245755dd9a95a1",
+      version: "0.4.9",
+      manifestSha256: "7bbafa9b5e2ab78de68b6bcb4fbdc6e8928bcea5711aa2c7aa432125fd5c9028",
     };
 
     expect(nix).toStrictEqual(reviewed);
@@ -130,7 +130,7 @@ describe("gateway trusted catalog", () => {
     expect(olderGatewayVersion(installed, pinned)).toBe(older);
   });
   test("the pinned version comes from Nix, then native, else none", () => {
-    expect(pinnedGatewayVersion(gatewayCatalog)).toBe("0.4.8");
+    expect(pinnedGatewayVersion(gatewayCatalog)).toBe("0.4.9");
     expect(
       pinnedGatewayVersion({
         nix: null,
