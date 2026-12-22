@@ -281,7 +281,7 @@ describe("scrollback layout ownership", () => {
     adapter.dispose();
   });
 
-  test("a render during release keeps the hook it installs", () => {
+  test("a render during release leaves no hook behind after disposal", () => {
     const { tui } = propertyTui();
     const adapter = createHostAdapter(tui, (text) => text);
     const a = propertyViewport("A").root;
@@ -304,13 +304,38 @@ describe("scrollback layout ownership", () => {
     Object.defineProperty(a, LAYOUT_NODE, { configurable: true, value: failOnce });
     tui.setLayoutRoot(a);
     adapter.render(40);
+    adapter.render(40);
     assert.equal(a[LAYOUT_NODE]().entries.length, 3);
     adapter.dispose();
     assert.equal(a[LAYOUT_NODE]().entries.length, 2);
     assert.equal(b[LAYOUT_NODE]().entries.length, 2);
   });
 
-  test("a layout isn't read again after disposal while it is checked", () => {
+  test("a root shown again just before its hook is removed gets its header back", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const onRemove = vi.fn<() => void>();
+    const a = new Proxy(propertyViewport("A").root, {
+      deleteProperty: (target, key) => {
+        onRemove();
+        return Reflect.deleteProperty(target, key);
+      },
+    });
+    onRemove.mockImplementationOnce(() => {
+      tui.setLayoutRoot(a);
+      adapter.render(40);
+    });
+    tui.setLayoutRoot(a);
+    adapter.render(40);
+    tui.setLayoutRoot(propertyViewport("B").root);
+    adapter.render(40);
+    adapter.render(40);
+    assert.equal(a[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    assert.equal(a[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a layout isn't copied after disposal while it is checked", () => {
     const { root } = propertyViewport();
     const { tui } = propertyTui();
     const native = root[LAYOUT_NODE];

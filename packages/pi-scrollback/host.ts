@@ -471,12 +471,17 @@ export function createHostAdapter(
   muted: (text: string) => string,
 ): Component & { dispose: () => void } {
   let disposed = false;
+  let releasing = false;
   let lease: ReturnType<typeof attachRoot>;
 
   function replaceLease(next: typeof lease): void {
-    const held = lease;
+    releasing = true;
+    try {
+      lease?.release();
+    } finally {
+      releasing = false;
+    }
     lease = next;
-    held?.release();
   }
 
   function currentRoot(): RenderComponent | undefined {
@@ -490,6 +495,9 @@ export function createHostAdapter(
   }
 
   function discover(): void {
+    if (releasing) {
+      return;
+    }
     releaseStale();
     const root = currentRoot();
     if (root === undefined || lease !== undefined) {
