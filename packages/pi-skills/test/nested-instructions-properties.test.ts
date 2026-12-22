@@ -170,13 +170,13 @@ async function assertNested(fixture: ReturnType<typeof nestedFixture>, draw: Dra
     assert.ok(Result.isSuccess(state));
     const choices = [...state.success.repositories.values()].flatMap((entries) => [...entries]);
     assert.deepEqual(choices, draw.selected === undefined ? [] : [[draw.selected, "disabled"]]);
-    assertNestedReads(hooks, checkout, options, draw);
+    await assertNestedReads(hooks, checkout, options, draw);
   } finally {
     hooks.close();
   }
 }
 
-function assertNestedReads(
+async function assertNestedReads(
   hooks: ReturnType<typeof nestedBindings>,
   checkout: string,
   options: NonNullable<Parameters<ToggleHandlers["before_agent_start"]>[0]["systemPromptOptions"]>,
@@ -200,7 +200,7 @@ function assertNestedReads(
   );
   const call = guardCall(options.cwd, hooks.tool);
   for (const path of [...tracked, nearMatch, untracked]) {
-    const result = call({ toolName: "read", input: { path: join(checkout, path) } }, null);
+    const result = await call({ toolName: "read", input: { path: join(checkout, path) } }, null);
     assert.equal(result?.block ?? false, path === draw.selected, path);
   }
 }

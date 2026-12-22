@@ -14,7 +14,7 @@ import { Result, Schema } from "effect";
 import { cacheDebugSink, runRecord, usageRecord } from "./cache-debug";
 import type { DebugSink } from "./cache-debug";
 import { diagnosticText } from "./diagnostic-text";
-import { disabledResourceMatcher, INSTRUCTION_FILE_NAMES, toolPaths } from "./guard";
+import { disabledResourceMatcher, INSTRUCTION_FILE_NAMES, pathOpenedByRead } from "./guard";
 import { readInstructionHeading } from "./instruction-heading";
 import { createContextMenu } from "./menu";
 import { discoverProjectSkillPaths } from "./project-skill-paths";
@@ -89,7 +89,7 @@ export type ToggleHandlers = {
   readonly tool_call: (
     event: GuardedToolCall,
     ctx: GuardContext,
-  ) => { block: true; reason: string } | undefined;
+  ) => Promise<{ block: true; reason: string } | undefined>;
   readonly input: (
     event: { readonly text: string; readonly source: InputSource },
     ctx: GuardContext,
@@ -146,7 +146,7 @@ export function registerPiSkills(
   });
   pi.on("resources_discover", async (_event, ctx) => extension.discover(ctx));
   pi.on("before_agent_start", (event, ctx) => extension.filterPrompt(event, ctx));
-  pi.on("tool_call", (event, ctx) => extension.guardToolCall(event, ctx));
+  pi.on("tool_call", async (event, ctx) => extension.guardToolCall(event, ctx));
   pi.on("input", (event, ctx) => {
     extension.recordManualSkill(event, ctx);
   });
@@ -373,13 +373,13 @@ class PiSkills {
       : { systemPrompt: result.systemPrompt };
   }
 
-  guardToolCall(
+  async guardToolCall(
     event: GuardedToolCall,
     ctx: GuardContext,
-  ): { block: true; reason: string } | undefined {
+  ): Promise<{ block: true; reason: string } | undefined> {
     this.learnSession(ctx.sessionManager);
     const shell = event.toolName === "bash";
-    const paths = shell ? this.subagentShellReads(event, ctx) : this.readPath(event, ctx);
+    const paths = shell ? this.subagentShellReads(event, ctx) : await this.readPaths(event, ctx);
 
     if (paths.length === 0) {
       return undefined;
@@ -577,10 +577,17 @@ class PiSkills {
     );
   }
 
-  private readPath(event: GuardedToolCall, ctx: GuardContext): ReadonlyArray<string> {
-    return event.toolName === "read" && isReadInput(event.input)
-      ? toolPaths(event.input.path, ctx.cwd)
-      : [];
+  private async readPaths(
+    event: GuardedToolCall,
+    ctx: GuardContext,
+  ): Promise<ReadonlyArray<string>> {
+    if (event.toolName !== "read" || !isReadInput(event.input)) {
+      return [];
+    }
+
+    const path = await pathOpenedByRead(event.input.path, ctx.cwd);
+
+    return path === undefined ? [] : [path];
   }
 
   private subagentShellReads(event: GuardedToolCall, ctx: GuardContext): ReadonlyArray<string> {
