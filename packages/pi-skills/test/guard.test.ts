@@ -146,7 +146,7 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
       skills: [...skills],
       contextFiles: contextPaths.map((path) => ({ path, content: "rules" })),
     };
-    handlers.before_agent_start?.(
+    const result = handlers.before_agent_start?.(
       { systemPrompt: "base", systemPromptOptions },
       {
         ...context(),
@@ -158,6 +158,8 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
         },
       },
     );
+
+    assert.isUndefined(result);
 
     return systemPromptOptions.skills.map(({ name }) => name);
   };

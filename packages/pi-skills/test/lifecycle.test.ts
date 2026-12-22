@@ -272,7 +272,7 @@ describe("extension lifecycle", () => {
     piSkills(piMock);
 
     const systemPromptOptions = { cwd, sections: {}, skills: [skill] };
-    handlers.before_agent_start?.(
+    const result = handlers.before_agent_start?.(
       { systemPrompt: "base", systemPromptOptions },
       {
         ui: { notify: () => undefined },
@@ -284,6 +284,7 @@ describe("extension lifecycle", () => {
       },
     );
 
+    expect(result).toBeUndefined();
     expect(systemPromptOptions.skills).toStrictEqual([]);
   });
 
@@ -385,7 +386,8 @@ describe("extension lifecycle", () => {
         sections: {},
         skills: [project.skill],
       };
-      await testHarness.emit("before_agent_start", { systemPrompt: "base", systemPromptOptions });
+      const event = { systemPrompt: "base", systemPromptOptions };
+      await expect(testHarness.emit("before_agent_start", event)).resolves.toBeUndefined();
 
       return systemPromptOptions.skills;
     };
