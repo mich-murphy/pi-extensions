@@ -187,7 +187,7 @@ export async function doctorReport(
   const { active, ignored } = stateLocations(agentDir);
   const path = visibleText(inspection.path);
   const technical = [`User-agent config: ${path}`, ...stateSetLines(active, ignored)];
-  const setupFiles = await setupFilesRow(agentDir);
+  const setupFiles = await setupFilesRow(agentDir, inspection.kind === "invalid-fields");
   const rows: Array<DoctorRow> = setupFiles === undefined ? [] : [setupFiles];
 
   switch (inspection.kind) {
@@ -253,7 +253,7 @@ export async function doctorReport(
       rows.push(
         line(
           "Config file",
-          `${path} has invalid settings: ${inspection.fields.join(", ")}. ${setupFiles === undefined ? `Fix them, or ${setupClause(options)} to write new ones.` : "Fix them."}`,
+          `${path} has invalid settings: ${inspection.fields.join(", ")}.${setupFiles === undefined ? ` Fix them, or ${setupClause(options)} to write new ones.` : ""}`,
           "error",
         ),
       );
@@ -373,7 +373,10 @@ async function socketCheck(socketPath: string): Promise<Check> {
   }
 }
 
-async function setupFilesRow(agentDir: string): Promise<DoctorRow | undefined> {
+async function setupFilesRow(
+  agentDir: string,
+  settingsRefused: boolean,
+): Promise<DoctorRow | undefined> {
   try {
     const paths = setupPaths(agentDir);
     const [metadata, ...unfinished] = await Promise.all(
@@ -395,7 +398,13 @@ async function setupFilesRow(agentDir: string): Promise<DoctorRow | undefined> {
     const files = changedSetupFiles(paths, record, { adapter, gateway, pairing });
 
     if (files.length === 0) {
-      return undefined;
+      return settingsRefused
+        ? line(
+            "Setup files",
+            "This version refuses settings that Setup wrote. Choose Reset in /peers, then Setup again.",
+            "error",
+          )
+        : undefined;
     }
 
     const named = (missing: boolean) =>

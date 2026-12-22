@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFile, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -10,6 +11,8 @@ import { prepareSetup } from "../onboarding/setup.js";
 import { builtGateway, seedManagedFixture } from "./onboarding-fixtures.js";
 
 const directories: Array<string> = [];
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 async function fixture(content?: string) {
   const directory = await mkdtempSocket("pi-peers-doctor-");
@@ -378,6 +381,25 @@ describe("doctor on files that setup wrote", () => {
     },
   );
 
+  test("settings from Setup that this version refuses are cleared by the advised Reset", async () => {
+    const { directory, paths } = await managed();
+    const saved = await readFile(paths.adapter, "utf8");
+    const refused = saved.replace('"laptop"', '"Laptop"');
+    const metadata = await readFile(paths.metadata, "utf8");
+    await writeFile(paths.adapter, refused);
+    await writeFile(paths.metadata, metadata.replace(sha256(saved), sha256(refused)));
+
+    const route = await prepareSetup(directory, async () => undefined);
+    const { rows } = await doctorReport(directory);
+
+    expect(route.value).toBe("Blocked");
+    expect(rows[0]).toMatchObject({ label: "Setup files", level: "error" });
+    expect(rows[0]?.value).toContain("Choose Reset in /peers, then Setup again.");
+    expect(rows.find((row) => row.label === "Config file")?.value).not.toContain("/peers setup");
+    await resetLocal(directory);
+    await expect(hasResetTarget(directory)).resolves.toBe(false);
+  });
+
   test("an invalid setting in a file setup wrote gets no advice to run Setup", async () => {
     const { directory, paths } = await managed();
     const saved = await readFile(paths.adapter, "utf8");
@@ -387,7 +409,8 @@ describe("doctor on files that setup wrote", () => {
 
     expect(rows[0]).toMatchObject({ label: "Setup files", level: "error" });
     const config = rows.find((row) => row.label === "Config file");
-    expect(config?.value).toContain("has invalid settings: machineId. Fix them.");
+    expect(config?.value).toContain("has invalid settings: machineId.");
+    expect(config?.value).not.toContain("Fix them");
     expect(config?.value).not.toContain("/peers setup");
   });
 
