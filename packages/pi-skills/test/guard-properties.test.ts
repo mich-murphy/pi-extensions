@@ -2,15 +2,14 @@ import assert from "node:assert/strict";
 import { copyFileSync, existsSync, linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createReadTool } from "@earendil-works/pi-coding-agent";
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, booleans, integers, sampledFrom, tuples } from "@hegeldev/hegel/generators";
 import { Result } from "effect";
 import { describe, expect, test } from "vitest";
-import { resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js";
-import { resolvePath } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/paths.js";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
-import { disabledResourceMatcher, toolPaths } from "../guard";
+import { disabledResourceMatcher, pathOpenedByRead } from "../guard";
 import type { ResourceMatcher } from "../guard";
 import type { ToggleResource, ToggleValue } from "../resources";
 import {
@@ -162,37 +161,25 @@ const aliasLabels = ["symlink-ref", "hardlink-primary", "enabled-alias", "encode
 const caseLabel = "case-alias";
 const unicodeSpace = sampledFrom(["\u00a0", "\u2003", "\u3000"]);
 
-function matchCandidates(
+async function matchRead(
   matcher: ResourceMatcher,
-  candidates: ReadonlyArray<string>,
-): string | undefined {
-  for (const candidate of candidates) {
-    const matched = matcher.match(candidate);
+  path: string,
+  root: string,
+): Promise<string | undefined> {
+  const opened = await pathOpenedByRead(path, root);
 
-    if (matched !== undefined) {
-      return matched;
-    }
-  }
-
-  return undefined;
+  return opened === undefined ? undefined : matcher.match(opened);
 }
 
-function checkSpelling(tc: TestCase, root: string, path: string): ReadonlyArray<string> {
+function drawSpelling(tc: TestCase, root: string, path: string): string {
   const relativePath = relative(root, path);
   const forms = [
     path,
-    `@${path}`,
     pathToFileURL(path).href,
-    `@./${relativePath}`,
+    `./${relativePath}`,
     relativePath.replaceAll(" ", tc.draw(unicodeSpace)),
   ];
-  const input = tc.draw(sampledFrom(forms), "read spelling");
-  const candidates = toolPaths(input, root);
-  expect(candidates).toContain(resolveToCwd(input, root));
-  expect(candidates).toContain(
-    resolvePath(input, root, { normalizeUnicodeSpaces: true, stripAtPrefix: false }),
-  );
-  return candidates;
+  return tc.draw(sampledFrom(forms), "read spelling");
 }
 
 function aliasReachLabels(path: string | undefined) {
@@ -224,7 +211,7 @@ describe("path aliases", () => {
         return reachRun<(typeof aliasLabels)[number] | typeof caseLabel>(
           propertySettings(100),
           aliasReachLabels(f.caseAlias),
-          (tc, hit) => {
+          async (tc, hit) => {
             const value = tc.draw(values, "target choice");
             const matcher = disabledResourceMatcher(
               [f.target, f.scoped, f.other],
@@ -244,20 +231,14 @@ describe("path aliases", () => {
               join(f.directory, "refs/info.md"),
               f.hard,
             ]) {
-              assert.equal(matchCandidates(matcher, checkSpelling(tc, root, path)), expected, path);
+              const spelling = drawSpelling(tc, root, path);
+              assert.equal(await matchRead(matcher, spelling, root), expected, path);
             }
-            const url = `@${pathToFileURL(f.target.id).href}`;
-            const urlCandidates = toolPaths(url, root);
-            expect(urlCandidates).toContain(resolveToCwd(url, root));
-            expect(matchCandidates(matcher, urlCandidates)).toBe(expected);
-            const literalScoped = toolPaths("@scoped/SKILL.md", root);
-            expect(literalScoped).toContain(
-              resolvePath("@scoped/SKILL.md", root, {
-                normalizeUnicodeSpaces: true,
-                stripAtPrefix: false,
-              }),
+            const url = pathToFileURL(f.target.id).href;
+            await expect(matchRead(matcher, url, root)).resolves.toBe(expected);
+            await expect(matchRead(matcher, "@scoped/SKILL.md", root)).resolves.toBe(
+              expectedScoped,
             );
-            expect(matchCandidates(matcher, literalScoped)).toBe(expectedScoped);
             expect(matcher.match(f.copy)).toBeUndefined();
             hit("encoded-url");
             hit("symlink-ref");
@@ -314,7 +295,7 @@ const routeLabels = [
 ] as const;
 
 function checkShellRoute(
-  response: ReturnType<ReturnType<typeof guardCall>>,
+  response: Awaited<ReturnType<ReturnType<typeof guardCall>>>,
   blocked: ReadonlyArray<string>,
   hit: (label: (typeof routeLabels)[number]) => void,
 ) {
@@ -339,7 +320,7 @@ describe("tool routing", () => {
     async () => {
       await withPolicyDirectory(async (root) => {
         const f = routingFixture(root);
-        return reachRun(propertySettings(100), routeLabels, (tc, hit) => {
+        return reachRun(propertySettings(100), routeLabels, async (tc, hit) => {
           let loads = 0;
           const result = Result.succeed(fileChoices([[f.enabled.id, "enabled"]]));
           const hooks = policyHooks({
@@ -373,19 +354,23 @@ describe("tool routing", () => {
             const { command, blocked } = drawRoute(tc, root, f);
             const bash = { toolName: "bash", input: { command } };
             const prior = loads;
-            expect(call(bash, null)).toBeUndefined();
-            expect(call(bash, { parentSession: join(root, "fork.jsonl") })).toBeUndefined();
-            expect(
+            await expect(call(bash, null)).resolves.toBeUndefined();
+            await expect(
+              call(bash, { parentSession: join(root, "fork.jsonl") }),
+            ).resolves.toBeUndefined();
+            await expect(
               call({ toolName: "bash", input: { command: `wc -l ${f.first.id}` } }, child),
-            ).toBeUndefined();
+            ).resolves.toBeUndefined();
             const toolName = tc.draw(sampledFrom(["edit", "write", "grep", "find", "ls"]));
-            expect(call({ toolName, input: { path: f.alias, command } }, child)).toBeUndefined();
+            await expect(
+              call({ toolName, input: { path: f.alias, command } }, child),
+            ).resolves.toBeUndefined();
             expect(loads).toBe(prior);
-            const response = call(bash, child);
+            const response = await call(bash, child);
             checkShellRoute(response, blocked, hit);
             const read = { toolName: "read", input: { path: f.alias } };
-            expect(call(read, null)?.block).toBe(true);
-            expect(call(read, child)?.block).toBe(true);
+            await expect(call(read, null)).resolves.toMatchObject({ block: true });
+            await expect(call(read, child)).resolves.toMatchObject({ block: true });
             hit("guarded-read");
             hit("unrelated-command");
           } finally {
@@ -395,5 +380,191 @@ describe("tool routing", () => {
       });
     },
     propertyTimeout(5000, 100),
+  );
+});
+
+const confusables = [
+  [" ", "\u00A0", "\u2003", "\u202F", "\u3000"],
+  ["'", "\u2019"],
+  ["\u00E9", "e\u0301"],
+  ["@"],
+  ["%20"],
+  ["#"],
+  ["a"],
+  [" AM.", "\u202FAM."],
+] as const;
+
+const spelledName = arrays(
+  tuples(
+    integers({ minValue: 0, maxValue: confusables.length - 1 }),
+    integers({ minValue: 0, maxValue: 4 }),
+    integers({ minValue: 0, maxValue: 4 }),
+  ),
+  { minSize: 1, maxSize: 5 },
+);
+
+type Spelled = ReadonlyArray<readonly [number, number, number]>;
+
+function spell(name: Spelled, column: 1 | 2): string {
+  const text = name
+    .map((part) => {
+      const forms = confusables[part[0]] ?? ["a"];
+      return forms[part[column] % forms.length] ?? "a";
+    })
+    .join("");
+  return `${text}z`;
+}
+
+const readForms = ["relative", "dotted", "absolute", "url", "at-prefixed"] as const;
+
+function readInput(root: string, name: string, form: (typeof readForms)[number]): string {
+  const path = join(root, name, "SKILL.md");
+  return {
+    relative: `${name}/SKILL.md`,
+    dotted: `./${name}/SKILL.md`,
+    absolute: path,
+    url: pathToFileURL(path).href,
+    "at-prefixed": `@${path}`,
+  }[form];
+}
+
+async function contentPiReads(root: string, path: string): Promise<string | undefined> {
+  try {
+    const { content } = await createReadTool(root).execute("oracle", { path });
+    return content.map((part) => (part.type === "text" ? part.text : "")).join("");
+  } catch {
+    return undefined;
+  }
+}
+
+const readLabels = [
+  "opened-as-written",
+  "opened-by-another-spelling",
+  "disabled-file-refused",
+  "enabled-file-opened",
+  "enabled-lookalike-beside-disabled",
+  "enabled-file-opened-past-a-removed-disabled-one",
+  "nothing-opened",
+  "removed-disabled-file-refused",
+] as const;
+
+type ReadLabel = (typeof readLabels)[number];
+
+function drawReadCase(tc: TestCase, root: string) {
+  const name = tc.draw(spelledName, "folder name parts (kind, on disk, as typed)");
+  const form = tc.draw(sampledFrom(readForms), "path form");
+  const asTyped = tc.draw(
+    sampledFrom(["absent", "present", "removed but still disabled"]),
+    "folder spelled as typed",
+  );
+  const typedFile = join(root, spell(name, 2), "SKILL.md");
+  const files = [join(root, spell(name, 1), "SKILL.md")];
+  if (asTyped === "present") {
+    files.push(typedFile);
+  }
+  const resources: Array<ToggleResource> = [];
+  for (const [index, file] of files.entries()) {
+    if (!existsSync(file)) {
+      write(file);
+      writeFileSync(file, `skill-${index}`);
+      resources.push(fixtureResource(file, "skill", `skill-${index}`));
+    }
+  }
+  const choices = resources.map(({ id }) => [id, tc.draw(values, "choice")] as const);
+  const removed = asTyped === "removed but still disabled" && !existsSync(typedFile);
+  const path = readInput(root, spell(name, 2), form);
+  tc.note(`read ${JSON.stringify(path)} beside ${JSON.stringify(files)}`);
+  return { path, form, typedFile, resources, choices, removed };
+}
+
+type ReadCase = ReturnType<typeof drawReadCase>;
+
+function readCaseHooks(root: string, { resources, choices, typedFile, removed }: ReadCase) {
+  const state = Result.succeed(
+    fileChoices(removed ? [...choices, [typedFile, "disabled"]] : choices),
+  );
+  const hooks = policyHooks({ load: () => state, set: () => state });
+  hooks.prompt(
+    {
+      systemPrompt: "base",
+      systemPromptOptions: {
+        cwd: root,
+        sections: {},
+        skills: resources.map((resource) => fixtureSkill(resource)),
+      },
+    },
+    {
+      model: undefined,
+      ui: { notify: () => undefined },
+      sessionManager: {
+        getSessionId: () => "property-read-agreement",
+        buildSessionProjection: () => ({ messages: [], entries: [] }),
+      },
+    },
+  );
+  return hooks;
+}
+
+function shouldRefuse(readCase: ReadCase, opened: string | undefined): boolean {
+  const { resources, choices, removed, form } = readCase;
+  if (opened === undefined) {
+    return removed && form !== "at-prefixed";
+  }
+  const owner = resources.findIndex(({ label }) => label === opened);
+  return choices[owner]?.[1] === "disabled";
+}
+
+function readOutcomeLabels(
+  { resources, choices, typedFile, removed }: ReadCase,
+  opened: string | undefined,
+  refused: boolean,
+): Array<ReadLabel> {
+  if (opened === undefined) {
+    return [refused ? "removed-disabled-file-refused" : "nothing-opened"];
+  }
+  const asWritten = resources.some(({ id, label }) => label === opened && id === typedFile);
+  const besideDisabled = choices.some(([, value]) => value === "disabled");
+  const outcomes: ReadonlyArray<readonly [ReadLabel, boolean]> = [
+    ["disabled-file-refused", refused],
+    ["enabled-file-opened", !refused],
+    ["opened-as-written", asWritten],
+    ["opened-by-another-spelling", !asWritten],
+    ["enabled-lookalike-beside-disabled", !refused && besideDisabled],
+    ["enabled-file-opened-past-a-removed-disabled-one", !refused && removed],
+  ];
+  return outcomes.flatMap(([label, reached]) => (reached ? [label] : []));
+}
+
+async function driveReadAgreement(root: string, readCase: ReadCase) {
+  const hooks = readCaseHooks(root, readCase);
+  try {
+    const { path } = readCase;
+    const opened = await contentPiReads(root, path);
+    const refusal = await guardCall(root, hooks.tool)({ toolName: "read", input: { path } }, null);
+    return { opened, blocked: refusal?.block ?? false };
+  } finally {
+    hooks.close();
+  }
+}
+
+describe("agreement with Pi's read tool", () => {
+  test(
+    "a read is refused exactly when the file Pi would open is disabled",
+    async () => {
+      await withPolicyDirectory(async (base) => {
+        let run = 0;
+        await reachRun(propertySettings(300), readLabels, async (tc, hit) => {
+          const root = join(base, `run-${run++}`);
+          const readCase = drawReadCase(tc, root);
+          const { opened, blocked } = await driveReadAgreement(root, readCase);
+          const refused = shouldRefuse(readCase, opened);
+          expect(blocked).toBe(refused);
+          for (const label of readOutcomeLabels(readCase, opened, refused)) {
+            hit(label);
+          }
+        });
+      });
+    },
+    propertyTimeout(5000, 300),
   );
 });

@@ -44,7 +44,7 @@ function assertSafe(text: string, head: string, escaped: ReadonlyArray<string>, 
   }
 }
 
-function assertComposedDiagnostics(root: string, draw: ReturnType<typeof drawDiagnostic>) {
+async function assertComposedDiagnostics(root: string, draw: ReturnType<typeof drawDiagnostic>) {
   const payload = `${draw.terminal}${draw.bidi} ${draw.scheme}://example.invalid/private-token ${draw.tail}`;
   const characters = [draw.terminal, draw.bidi];
   const alpha = join(root, "alpha/SKILL.md");
@@ -74,7 +74,7 @@ function assertComposedDiagnostics(root: string, draw: ReturnType<typeof drawDia
       ctx,
     );
     const call = guardCall(root, hooks.tool);
-    const refused = call(
+    const refused = await call(
       { toolName: "bash", input: { command: `cat '${alpha}' '${beta}'` } },
       { parentSession: "missing-parent" },
     );
@@ -114,8 +114,8 @@ describe("diagnostic composition properties", () => {
     "composed refusals and state diagnostics retain context without hostile text",
     async () => {
       const hits = await withPolicyDirectory(async (root) =>
-        reachRun(propertySettings(100), labels, (tc, hit) => {
-          assertComposedDiagnostics(root, drawDiagnostic(tc));
+        reachRun(propertySettings(100), labels, async (tc, hit) => {
+          await assertComposedDiagnostics(root, drawDiagnostic(tc));
           hit("bidi-and-mixed-case-url");
           hit("escape-pushes-over-budget");
           hit("two-resource-labels");

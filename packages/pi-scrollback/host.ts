@@ -58,6 +58,9 @@ const isNativeScroll = Schema.is(
     scrollTo: Schema.declare<ScrollView["scrollTo"]>((value): value is ScrollView["scrollTo"] =>
       Predicate.isFunction(value),
     ),
+    updateLayout: Schema.declare<ScrollView["updateLayout"]>(
+      (value): value is ScrollView["updateLayout"] => Predicate.isFunction(value),
+    ),
     children: Schema.Array(Schema.Unknown),
   }),
 );
@@ -298,6 +301,7 @@ function stickyEntry(
 ): StackEntry {
   let text: string | undefined;
   let shown = false;
+  let laidOutWidth: number | undefined;
   const promptsFor = promptIndexCache();
   let header: { text: string | undefined; component: Component } | undefined;
 
@@ -330,6 +334,10 @@ function stickyEntry(
       shown = false;
       text = undefined;
 
+      const width = scroll.getContentWidth(viewport.width);
+      const rewrapped = width !== laidOutWidth;
+      laidOutWidth = width;
+
       if (scroll.isFollowingEnd || viewport.height < 3) {
         return false;
       }
@@ -340,12 +348,15 @@ function stickyEntry(
         return false;
       }
 
-      const width = scroll.getContentWidth(viewport.width);
       const lines = document.render(width);
 
       const height = Math.max(1, viewport.height - Math.max(1, dock.render(viewport.width).length));
 
-      const currentHeight = Math.max(1, height - (wasShown ? 1 : 0));
+      if (rewrapped) {
+        scroll.updateLayout(lines.length, height, () => undefined);
+      }
+
+      const currentHeight = Math.max(1, height - (wasShown && !rewrapped ? 1 : 0));
 
       if (height < 2 || scroll.scrollTop >= Math.max(0, lines.length - currentHeight)) {
         return false;
