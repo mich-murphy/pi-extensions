@@ -68,7 +68,7 @@ Pi reads `pi-peers.json` from its agent directory, `~/.pi/agent` by default, and
 | Field | Required | Constraint |
 | --- | --- | --- |
 | `machineId` | Yes | `^[a-z][a-z0-9-]{0,31}$` |
-| `socketPath` | Yes | Absolute, 100 bytes or fewer, no control characters |
+| `socketPath` | Yes | Absolute, 100 bytes or fewer, no control characters, ends in a file name |
 | `scopeIds` | Yes | 1 to 4 unique values matching `^[A-Za-z0-9_-]{1,64}$` |
 | `label` | Yes | 1 to 128 bytes of visible text without control characters or bidirectional controls. Keep paths and transcript text out. |
 | `shareBranch` | No | `true` adds the Git branch at connect to the label. Default `false`. |

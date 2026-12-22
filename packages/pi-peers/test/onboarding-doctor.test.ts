@@ -6,6 +6,7 @@ import { decodeConfiguration, SOCKET_PATH_MAX_BYTES } from "../adapter/config.js
 import { applyLocal, hasResetTarget, resetLocal, setupPaths } from "../onboarding/backend.js";
 import { doctor, doctorReport, doctorRowText } from "../onboarding/doctor.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
+import { prepareSetup } from "../onboarding/setup.js";
 import { builtGateway, seedManagedFixture } from "./onboarding-fixtures.js";
 
 const directories: Array<string> = [];
@@ -123,6 +124,13 @@ describe("read-only doctor", () => {
     await writeFile(path, JSON.stringify({ ...config, socketPath: `/${"é".repeat(50)}` }));
     await expect(doctor(directory)).resolves.toContain("invalid fields: socketPath");
   });
+  test.each(["/run/", "/run/.", "/run/.."])(
+    "the socket path %s names no file",
+    async (socketPath) => {
+      const { directory } = await fixture(JSON.stringify({ ...validFields, socketPath }));
+      await expect(doctor(directory)).resolves.toContain("invalid fields: socketPath");
+    },
+  );
   test("setup's socket limit is the adapter configuration's socket limit", () => {
     const longest = `/${"a".repeat(SOCKET_PATH_MAX_BYTES - 1)}`;
     const tooLong = `${longest}a`;
@@ -313,21 +321,27 @@ describe("doctor on files that setup wrote", () => {
     );
   });
 
-  const damages: ReadonlyArray<readonly [string, Paths, Paths, string]> = [
-    ["an edited gateway.json", none, gateway, "\n"],
-    ["an edited pi-peers.json", none, adapter, "\n"],
-    ["an invalid pi-peers.json", none, adapter, "x"],
-    ["an added pairing.json", none, pairing, "{}"],
-    ["a missing gateway.json", gateway, none, ""],
-    ["a missing pi-peers.json", adapter, none, ""],
-    ["a second edited file", none, (setup) => [...adapter(setup), ...gateway(setup)], "\n"],
-    ["a missing file beside an edited one", adapter, gateway, "\n"],
-    ["a pairing.json too large to read", none, pairing, "x".repeat(32_769)],
+  const damages: ReadonlyArray<readonly [string, Paths, Paths, string, string]> = [
+    ["an edited gateway.json", none, gateway, "\n", "Blocked"],
+    ["an edited pi-peers.json", none, adapter, "\n", "Blocked"],
+    ["an invalid pi-peers.json", none, adapter, "x", "Blocked"],
+    ["an added pairing.json", none, pairing, "{}", "Blocked"],
+    ["a missing gateway.json", gateway, none, "", "Blocked"],
+    ["a missing pi-peers.json", adapter, none, "", "Set up"],
+    [
+      "a second edited file",
+      none,
+      (setup) => [...adapter(setup), ...gateway(setup)],
+      "\n",
+      "Blocked",
+    ],
+    ["a missing file beside an edited one", adapter, gateway, "\n", "Set up"],
+    ["a pairing.json too large to read", none, pairing, "x".repeat(32_769), "Blocked"],
   ];
 
   test.each(damages)(
     "%s blocks Setup until doctor's first advice is followed",
-    async (_name, missingFrom, changedIn, added) => {
+    async (_name, missingFrom, changedIn, added, offered) => {
       const setup = await managed();
       const missing = missingFrom(setup);
       const changed = changedIn(setup);
@@ -336,9 +350,11 @@ describe("doctor on files that setup wrote", () => {
         ...changed.map(async (path) => appendFile(path, added, { mode: 0o600 })),
       ]);
 
+      const route = await prepareSetup(setup.directory, async () => undefined);
       const report = await doctorReport(setup.directory);
       const [problem] = report.rows;
 
+      expect(route.value).toBe(offered);
       expect(report.ok).toBe(false);
       expect(problem).toMatchObject({ label: "Setup files", level: "error" });
       for (const path of [...missing, ...changed]) {
@@ -361,6 +377,19 @@ describe("doctor on files that setup wrote", () => {
       await expect(hasResetTarget(setup.directory)).resolves.toBe(false);
     },
   );
+
+  test("an invalid setting in a file setup wrote gets no advice to run Setup", async () => {
+    const { directory, paths } = await managed();
+    const saved = await readFile(paths.adapter, "utf8");
+    await writeFile(paths.adapter, saved.replace('"laptop"', '"Laptop"'));
+
+    const { rows } = await doctorReport(directory);
+
+    expect(rows[0]).toMatchObject({ label: "Setup files", level: "error" });
+    const config = rows.find((row) => row.label === "Config file");
+    expect(config?.value).toContain("has invalid settings: machineId. Fix them.");
+    expect(config?.value).not.toContain("/peers setup");
+  });
 
   test.each(["pending.json", "prepared.json", "repair.json", "reset.json"])(
     "unchanged files, or edited ones while %s is unfinished, get no advice to move them",

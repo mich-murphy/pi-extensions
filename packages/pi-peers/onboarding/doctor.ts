@@ -259,7 +259,7 @@ export async function doctorReport(
       );
       technical.push(
         `Configuration: invalid fields: ${inspection.fields.join(", ")}.`,
-        `Required: machineId lowercase letter-led (max 32); socketPath absolute and <=${SOCKET_PATH_MAX_BYTES} UTF-8 bytes without controls; scopeIds 1–4 unique identifiers; label 1–128 UTF-8 bytes without control or bidi characters and with visible text; policies exact machine/scope/actions. Unknown keys are rejected.`,
+        `Required: machineId lowercase letter-led (max 32); socketPath absolute and <=${SOCKET_PATH_MAX_BYTES} UTF-8 bytes without controls, ending in a file name; scopeIds 1–4 unique identifiers; label 1–128 UTF-8 bytes without control or bidi characters and with visible text; policies exact machine/scope/actions. Unknown keys are rejected.`,
       );
       break;
     }
