@@ -4,7 +4,7 @@ The benchmark checks whether the history tools recover facts that a compaction s
 
 ## Run it
 
-These commands use subscription allowance and need a local Pi or Claude Code login. They don't run in CI. Use a clean checkout and keep the outputs private. Don't enable Extra Usage: these runs could then bill you, so unset `PI_CLAUDE_ALLOW_EXTRA_USAGE` first.
+These commands use subscription allowance and need a local Pi or Claude Code login. They don't run in CI. Use a clean checkout and keep the outputs private. Extra Usage could bill you for these runs. Turn it off in your Claude account: `PI_CLAUDE_ALLOW_EXTRA_USAGE=0` only stops a run after a request has already used it.
 
 Start with `pilot`, which runs four trials per model to check the wiring:
 
