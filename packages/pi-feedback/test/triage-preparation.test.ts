@@ -228,6 +228,25 @@ describe("triage preparation", () => {
     await expect(leftovers()).resolves.toStrictEqual(clean);
   });
 
+  test("a stop while ownership is checked is reported as a stop, not a timeout", async () => {
+    const start = performance.now();
+    const clock = vi.spyOn(performance, "now");
+    state.workTimeoutMs = 60_000;
+    state.env.FEEDBACK_TEST_INVOCATIONS = join(state.root, "pi.jsonl");
+    state.onOutput = (line) => {
+      spendBudgetOn("Prompt:", line, () => {
+        queueMicrotask(() => {
+          process.emit("SIGINT", "SIGINT");
+          clock.mockReturnValue(start + 120_000);
+        });
+      });
+    };
+
+    await expect(triage([])).rejects.toThrow("Triage was stopped by SIGINT");
+    await expect(present(state.env.FEEDBACK_TEST_INVOCATIONS)).resolves.toBe(false);
+    await expect(leftovers()).resolves.toStrictEqual(clean);
+  });
+
   test("a successful install without Pi reports the missing entry point", async () => {
     state.env.FEEDBACK_TEST_SKIP_INSTALL = "1";
     await expect(triage([])).rejects.toThrow(/npm ci did not install.*pi-coding-agent.*cli\.js/u);
@@ -251,7 +270,7 @@ describe("triage preparation", () => {
     const start = performance.now();
     const clock = vi.spyOn(performance, "now");
     state.workTimeoutMs = 60_000;
-    state.env.FEEDBACK_TEST_HANG_MODEL = "1";
+    state.env.FEEDBACK_TEST_HANG_MODEL = join(state.root, "model.pid");
     state.onOutput = (line) => {
       spendBudgetOn("Prompt:", line, () => {
         clock.mockReturnValue(start + 59_100);

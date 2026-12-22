@@ -8,6 +8,7 @@ import { groupId } from "../fingerprint.ts";
 import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
+import { selectCandidate } from "../triage-select.ts";
 import { fakeClock, report, resolveEvent, signal, v7Session } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 
@@ -166,7 +167,7 @@ describe("ledger compaction", () => {
     expect(counted(after)).toStrictEqual(counted(before));
   });
 
-  test("keeps calls rows, linked reports and the old excluded signals they link to", async () => {
+  test("drops an old excluded signal that a report links to, and the link with it", async () => {
     const linked = { ...signal({ n: 1, session: "a", ...OUTSIDE }), toolCallId: "call-1" };
     const newest = signal({ n: 2, session: "b", ...OUTSIDE });
     const linking = { ...report({ n: 3, session: "a" }), toolCallIds: ["call-1"] };
@@ -179,12 +180,184 @@ describe("ledger compaction", () => {
       tools: { webfetch: { calls: 3, failures: 1 } },
     } as const;
     await write([calls, linked, newest, linking]);
-    const before = deriveGroups([calls, linked, newest, linking]);
+    expect(deriveGroups([calls, linked, newest, linking])).toMatchObject([
+      { linkedReports: [linking.id] },
+    ]);
 
-    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 4, removed: 0 });
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 3, removed: 1 });
     const { events } = await readLedger(file);
-    expect(events).toStrictEqual([calls, linked, newest, linking]);
-    expect(deriveGroups(events)).toStrictEqual(before);
+    expect(events).toStrictEqual([calls, newest, linking]);
+    expect(deriveGroups(events)).toMatchObject([
+      { id: groupId(linking.owner, linking.fingerprint), records: 1, linkedReports: [] },
+      { id: groupId(newest.owner, newest.fingerprint), records: 0, linkedReports: [] },
+    ]);
+  });
+
+  test.each([
+    { by: "resolve", when: "later", reportedAt: {} },
+    { by: "dismiss", when: "later", reportedAt: {} },
+    { by: "recorded", when: "later", reportedAt: {} },
+    { by: "pr-opened", when: "later", reportedAt: {} },
+    { by: "resolve", when: "at the same time", reportedAt: { at: resolveEvent(6, "").at } },
+    { by: "recorded", when: "at the same time", reportedAt: { at: resolveEvent(6, "").at } },
+  ] as const)(
+    "keeps the failures behind reports settled $when by a $by row, so they don't return as new work",
+    async ({ by, reportedAt }) => {
+      const start = Date.UTC(2026, 10, 25);
+      const failure = (n: number) => ({
+        ...signal({ n, session: v7Session(start + n, n), ...OUTSIDE }),
+        toolCallId: "call-1",
+      });
+      const linking = (n: number) => ({
+        ...report({ n: n + 1, session: v7Session(start + n, n) }),
+        toolCallIds: ["call-1"],
+        ...reportedAt,
+      });
+      const last = failure(5);
+      const group = groupId(last.owner, last.fingerprint);
+      const triaged = {
+        type: "triage",
+        id: "00000000-0000-4000-8000-000000000006",
+        at: resolveEvent(6, group).at,
+        group,
+        promptVersion: "0123456789abcdef",
+        ledgerDigest: "a".repeat(64),
+        model: "claude/claude-opus",
+        extensions: [],
+        trace: "/trace",
+      } as const;
+      const settled: Record<typeof by, LedgerEvent> = {
+        resolve: resolveEvent(6, group),
+        dismiss: { type: "dismiss", id: triaged.id, at: triaged.at, group, reason: "Not a bug" },
+        recorded: { ...triaged, outcome: "recorded" },
+        "pr-opened": { ...triaged, outcome: "pr-opened" },
+      };
+      await write([failure(1), linking(1), failure(3), linking(3), last, settled[by]]);
+
+      await compactLedger(file, LATER, true);
+
+      const { events } = await readLedger(file);
+      expect(deriveGroups(events)).toMatchObject([{ id: group }]);
+      expect(selectCandidate(events)).toBeUndefined();
+    },
+  );
+
+  test("a resolved group of its own doesn't hide a report whose old failure could be dropped", async () => {
+    const linked = { ...signal({ n: 1, session: "a", ...OUTSIDE }), toolCallId: "call-1" };
+    const newest = signal({ n: 2, session: "b", ...OUTSIDE });
+    const linking = { ...report({ n: 3, session: "a" }), toolCallIds: ["call-1"] };
+    const alone = report({ n: 4, session: "c" });
+    const resolved = resolveEvent(5, groupId(alone.owner, alone.fingerprint));
+    const calls = {
+      type: "calls",
+      id: "00000000-0000-4000-8000-000000000000",
+      at: "2026-11-25T00:00:00.000Z",
+      session: "a",
+      piVersion: "test",
+      tools: { webfetch: { calls: 3, failures: 1 } },
+    } as const;
+    await write([calls, linked, newest, linking, alone, resolved]);
+
+    await compactLedger(file, LATER, true);
+
+    const { events } = await readLedger(file);
+    expect(deriveGroups(events)).toContainEqual(
+      expect.objectContaining({
+        id: groupId(linked.owner, linked.fingerprint),
+        linkedReports: [linking.id],
+      }),
+    );
+  });
+
+  test.each([
+    { on: "the reports' own group", settled: report({ n: 7, session: "a" }) },
+    { on: "the failures' group", settled: signal({ n: 5, session: "a", ...OUTSIDE }) },
+  ])("keeps links to sessions that started before a verdict on $on", async ({ settled }) => {
+    const start = Date.UTC(2026, 10, 25);
+    const failure = (n: number) => ({
+      ...signal({ n, session: v7Session(start + n, n), ...OUTSIDE }),
+      toolCallId: `call-${n}`,
+    });
+    const linking = (n: number, to: number) => ({
+      ...report({ n, session: v7Session(start + to, to) }),
+      toolCallIds: [`call-${to}`],
+    });
+    const reports = [linking(7, 3), linking(8, 4)];
+    const last = failure(5);
+    const verdict = {
+      type: "triage",
+      id: "00000000-0000-4000-8000-000000000006",
+      at: resolveEvent(6, "").at,
+      group: groupId(settled.owner, settled.fingerprint),
+      promptVersion: "0123456789abcdef",
+      ledgerDigest: "a".repeat(64),
+      model: "claude/claude-opus",
+      outcome: "recorded",
+      extensions: [],
+      trace: "/trace",
+    };
+    await write([failure(3), failure(4), last, verdict, ...reports]);
+
+    await compactLedger(file, LATER, true);
+
+    const { events } = await readLedger(file);
+    expect(deriveGroups(events)).toContainEqual(
+      expect.objectContaining({
+        id: groupId(last.owner, last.fingerprint),
+        linkedReports: reports.map(({ id }) => id),
+      }),
+    );
+  });
+
+  test("keeps a user report in its open group when another group it links to is resolved", async () => {
+    const start = Date.UTC(2026, 10, 25);
+    const session = v7Session(start + 1, 1);
+    const open = { ...signal({ n: 1, session, ...OUTSIDE }), toolCallId: "call-1" };
+    const other = {
+      ...signal({ n: 2, session, ...OUTSIDE, fingerprint: "webfetch: other" }),
+      toolCallId: "call-2",
+    };
+    const complaint = {
+      type: "user",
+      id: "00000000-0000-4000-8000-000000000003",
+      at: resolveEvent(3, "").at,
+      session,
+      owner: "unattributed",
+      fingerprint: "user/example",
+      reason: "example",
+      toolCallIds: ["call-1", "call-2"],
+    };
+    const newest = signal({ n: 5, session: v7Session(start + 5, 5), ...OUTSIDE });
+    const resolved = resolveEvent(4, groupId(other.owner, other.fingerprint));
+    await write([open, other, complaint, resolved, newest]);
+
+    await compactLedger(file, LATER, true);
+
+    const { events } = await readLedger(file);
+    expect(deriveGroups(events)).toContainEqual(
+      expect.objectContaining({
+        id: groupId(open.owner, open.fingerprint),
+        userReports: [complaint.id],
+      }),
+    );
+  });
+
+  test("keeps every unknown row that has no ID", async () => {
+    const counter = { type: "future_counter", delta: 1 };
+    await write([counter, counter]);
+
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 2, removed: 0 });
+  });
+
+  test("an unreadable row doesn't displace a counted row with the same ID", async () => {
+    const first = signal({ n: 1, session: "a" });
+    const second = signal({ n: 2, session: "b" });
+    await write([{ ...first, error: null }, first, second]);
+
+    await expect(compactLedger(file, LATER, true)).resolves.toMatchObject({ kept: 3, removed: 0 });
+
+    const { events } = await readLedger(file);
+    expect(events).toStrictEqual([first, second]);
   });
 
   test("a report linked to another group doesn't replace the old signal that a resolve follows", async () => {

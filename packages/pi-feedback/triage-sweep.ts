@@ -135,7 +135,10 @@ function listed(items: ReadonlyArray<string>): string {
   return items.length < 2 ? last : `${items.slice(0, -1).join(", ")} and ${last}`;
 }
 
-async function sweepRun(trace: string): Promise<string | undefined> {
+async function sweepRun(
+  trace: string,
+  requireOwner: () => Promise<void>,
+): Promise<string | undefined> {
   const file = join(trace, RECORD);
   const text = await readFile(file, "utf8").catch((error: unknown) => {
     if (errnoCode(error) === "ENOENT" || errnoCode(error) === "ENOTDIR") {
@@ -156,6 +159,7 @@ async function sweepRun(trace: string): Promise<string | undefined> {
     return `Left run ${runName}: ${file} doesn't name a triage worktree, so nothing was removed.\n`;
   }
 
+  await requireOwner();
   const { removed, failed } = await removeWorkspace(record);
 
   if (failed.length > 0) {
@@ -169,7 +173,11 @@ async function sweepRun(trace: string): Promise<string | undefined> {
     : `Swept run ${runName}: removed ${listed(removed)}.\n`;
 }
 
-export async function sweepKilledRuns(ledger: string, out: (text: string) => void): Promise<void> {
+export async function sweepKilledRuns(
+  ledger: string,
+  out: (text: string) => void,
+  requireOwner: () => Promise<void>,
+): Promise<void> {
   const root = join(dirname(ledger), "triage");
   const runs = await readdir(root).catch((error: unknown) => {
     if (errnoCode(error) === "ENOENT") {
@@ -181,7 +189,7 @@ export async function sweepKilledRuns(ledger: string, out: (text: string) => voi
 
   for (const name of runs.toSorted((a, b) => a.localeCompare(b))) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- git worktree and branch changes in one repo must not overlap
-    const said = await sweepRun(join(root, name));
+    const said = await sweepRun(join(root, name), requireOwner);
 
     if (said !== undefined) {
       out(said);

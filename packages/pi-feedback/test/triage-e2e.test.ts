@@ -32,7 +32,8 @@ async function displaceAfter(after: string, lock: string) {
 }
 
 describe("triage pipeline, offline", () => {
-  const { state, triage, leftovers, ghCalls, git, fixture, model, prUrl, fix } = triagePipeline();
+  const { state, triage, leftovers, ghCalls, git, fixture, model, prUrl, fix, timeout } =
+    triagePipeline();
 
   test("a step that fails after the worktree opens still removes it, its branch and temp dir", async () => {
     state.env.FAKE_GH_CREATE_FAILS = "1";
@@ -131,6 +132,48 @@ describe("triage pipeline, offline", () => {
     expect(events.some((event) => event.type === "triage")).toBe(false);
     await expect(readFile(lock, "utf8")).resolves.toBe("replacement");
   });
+
+  test(
+    "a run displaced while its PR opens lets it finish and reports it",
+    async () => {
+      const release = join(state.root, "release-gh");
+      state.env.FAKE_GH_WAIT = release;
+      const aborted = vi.spyOn(AbortController.prototype, "abort");
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+        aborted.mockRestore();
+      });
+
+      const refused = triage([
+        [{ name: "write", arguments: { path: "fixed.txt", content: "fixed\n" } }],
+        [fix],
+      ]).catch((error: unknown) => error);
+      try {
+        await vi.waitFor(
+          async () => {
+            await expect(ghCalls()).resolves.toHaveLength(1);
+          },
+          { timeout: 30_000 },
+        );
+        await writeFile(join(dirname(state.ledger), "triage.lock"), "replacement");
+        await vi.advanceTimersByTimeAsync(30_000);
+        await vi.waitFor(
+          () => {
+            expect(aborted).toHaveBeenCalledWith(expect.objectContaining({ _tag: "TriageBusy" }));
+          },
+          { timeout: 10_000 },
+        );
+      } finally {
+        await writeFile(release, "");
+        await refused;
+      }
+
+      await expect(refused).resolves.toMatchObject({ _tag: "TriageBusy" });
+      expect(state.output).toContain(prUrl);
+    },
+    timeout,
+  );
 
   test("three invalid verdicts end the run with no verdict", async () => {
     const invalid = { name: "triage_verdict", arguments: { decision: "fix", layer: "test" } };

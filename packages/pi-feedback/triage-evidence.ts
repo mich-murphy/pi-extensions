@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Option, Schema } from "effect";
+import { reportFingerprint, signalFingerprint, userFingerprint } from "./fingerprint.ts";
 import { cleanLedgerText, keepEnds } from "./ledger.ts";
-import type { LedgerEvent, RecordEvent } from "./ledger.ts";
+import type { LedgerEvent, RecordEvent, Signal } from "./ledger.ts";
 import { groupRecords, isClosed } from "./queue.ts";
-import type { Group } from "./queue.ts";
+import type { Group, GroupRecords } from "./queue.ts";
 import { redact } from "./redact.ts";
 import { run, TRIAGE_TIMEOUT } from "./triage-exec.ts";
+import { isRecord } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
 const byName = (a: string, b: string): number => Number(a > b) - Number(a < b);
@@ -102,33 +104,41 @@ function redactedJson(value: unknown): string {
 
 function excerptFrom(
   text: string,
-  session: string,
+  { session, tool }: Signal,
   toolCallId: string,
 ): EvidenceBundle["callExcerpts"][number] | undefined {
-  let call: typeof ToolCallBlock.Type | undefined;
-  let result: string | undefined;
+  const calls: Array<typeof ToolCallBlock.Type> = [];
+  const results: Array<string> = [];
 
   for (const line of text.split("\n")) {
     const entry = Option.getOrUndefined(decodeLine(line));
     const message = entry?.message;
 
     if (message?.role === "assistant") {
-      call ??= message.content.find(
-        (block): block is typeof ToolCallBlock.Type => isToolCall(block) && block.id === toolCallId,
+      calls.push(
+        ...message.content.filter(
+          (block): block is typeof ToolCallBlock.Type =>
+            isToolCall(block) && block.id === toolCallId,
+        ),
       );
     } else if (message?.toolCallId === toolCallId) {
-      result = message.content.flatMap((block) => (isText(block) ? [block.text] : [])).join("\n");
+      results.push(
+        message.content.flatMap((block) => (isText(block) ? [block.text] : [])).join("\n"),
+      );
     }
   }
 
-  return call === undefined
+  const [call] = calls;
+  const reused = calls.length > 1 || results.length > 1;
+
+  return call?.name !== tool || reused
     ? undefined
     : {
         session,
         toolCallId,
-        tool: call.name,
+        tool,
         arguments: cleanLedgerText(redactedJson(call.arguments)),
-        result: cleanLedgerText(result ?? ""),
+        result: cleanLedgerText(results[0] ?? ""),
       };
 }
 
@@ -154,7 +164,9 @@ async function callExcerpts(
   const files = await sessionFiles(agentDir);
   const found = await Promise.all(
     examples.map(async (event) => {
-      const file = files.find((path) => path.endsWith(`_${event.session}.jsonl`));
+      const file = files.find(
+        (path) => basename(path).split("_").slice(1).join("_") === `${event.session}.jsonl`,
+      );
 
       if (event.type !== "signal" || event.toolCallId === undefined || file === undefined) {
         return [];
@@ -162,7 +174,7 @@ async function callExcerpts(
 
       const text = await readFile(file, "utf8");
 
-      return excerptFrom(text, event.session, event.toolCallId) ?? [];
+      return excerptFrom(text, event, event.toolCallId) ?? [];
     }),
   );
 
@@ -217,14 +229,34 @@ function overlap(left: string, right: string): number {
   return shared < MIN_OVERLAP_TERMS ? 0 : (2 * shared) / (a.size + b.size);
 }
 
+function rebuiltFingerprint(event: RecordEvent): string {
+  if (event.type === "signal") {
+    return signalFingerprint(event.tool, redact(event.error));
+  }
+
+  return event.type === "report"
+    ? reportFingerprint(redact(event.area ?? event.owner), redact(event.component), event.kind)
+    : userFingerprint(redact(event.reason));
+}
+
+function sentFingerprint(saved: string, records: ReadonlyArray<RecordEvent>): string {
+  const sent = redact(saved);
+
+  return records.some((event) => redact(rebuiltFingerprint(event)) === sent) ? sent : "<withheld>";
+}
+
+function sentRecord<Event extends RecordEvent>(event: Event): Event {
+  return { ...event, fingerprint: sentFingerprint(event.fingerprint, [event]) };
+}
+
 function relatedGroupsOf(
-  groups: ReadonlyArray<Group>,
+  groups: ReadonlyArray<GroupRecords>,
   group: Group,
 ): EvidenceBundle["relatedGroups"] {
   const target = fingerprintBody(group.fingerprint);
 
   return groups
-    .flatMap((candidate) => {
+    .flatMap(({ group: candidate, all }) => {
       if (
         candidate.id === group.id ||
         candidate.owner !== group.owner ||
@@ -236,14 +268,14 @@ function relatedGroupsOf(
 
       const score = overlap(target, fingerprintBody(candidate.fingerprint));
 
-      return score >= MIN_OVERLAP_SCORE ? [{ candidate, score }] : [];
+      return score >= MIN_OVERLAP_SCORE ? [{ candidate, all, score }] : [];
     })
     .toSorted((a, b) => b.score - a.score)
     .slice(0, RELATED_GROUPS)
-    .map(({ candidate }) => ({
+    .map(({ candidate, all }) => ({
       id: candidate.id,
       fingerprint: keepEnds(
-        redact(candidate.fingerprint).toWellFormed(),
+        sentFingerprint(candidate.fingerprint, all).toWellFormed(),
         RELATED_FINGERPRINT_LIMIT,
         0,
       ),
@@ -260,7 +292,8 @@ export async function gatherEvidence(options: {
 }): Promise<EvidenceBundle> {
   const { events, group } = options;
   const queue = groupRecords(events);
-  const examples = examplesOf(queue.find((known) => known.group.id === group.id)?.live ?? []);
+  const records = queue.find((known) => known.group.id === group.id);
+  const examples = examplesOf(records?.live ?? []);
   const linked = new Set([...group.linkedReports, ...group.userReports]);
   const gitLog =
     options.gitLog ??
@@ -270,29 +303,29 @@ export async function gatherEvidence(options: {
         timeout: TRIAGE_TIMEOUT,
       }));
   const owned = await ownerPackage(options.repo, group.owner, gitLog);
+  const fingerprint = sentFingerprint(group.fingerprint, records?.all ?? []);
   const bundle: EvidenceBundle = {
     group: {
       id: group.id,
       owner: group.owner,
-      fingerprint: group.fingerprint,
+      fingerprint,
       status: group.status,
       records: group.records,
       sessions: group.sessions,
       rate: group.rate,
       rateBeforeResolve: group.rateBeforeResolve,
     },
-    examples,
-    reports: events.filter((event) => linked.has(event.id)),
+    examples: examples.map((event) => ({ ...event, fingerprint })),
+    reports: events.flatMap((event) =>
+      isRecord(event) && linked.has(event.id) ? [sentRecord(event)] : [],
+    ),
     callExcerpts: await callExcerpts(options.agentDir, examples),
     priorResolutions: events.filter(
       (event) =>
         (event.type === "resolve" || event.type === "dismiss" || event.type === "triage") &&
         event.group === group.id,
     ),
-    relatedGroups: relatedGroupsOf(
-      queue.map((known) => known.group),
-      group,
-    ),
+    relatedGroups: relatedGroupsOf(queue, group),
     ledgerDigest: options.ledgerDigest,
   };
 
@@ -308,7 +341,11 @@ export function promptVersion(template: string): string {
 }
 
 export function renderPrompt(template: string, bundle: EvidenceBundle): string {
-  const evidence = JSON.stringify(bundle, null, 2).replaceAll("<", String.raw`\u003c`);
+  const evidence = JSON.stringify(
+    bundle,
+    (_key, value: unknown) => (typeof value === "string" ? redact(value) : value),
+    2,
+  ).replaceAll("<", String.raw`\u003c`);
 
   const data = `<data source="pi-feedback" group="${bundle.group.id}" trust="untrusted">\n${evidence}\n</data>`;
 

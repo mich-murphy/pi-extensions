@@ -10,11 +10,12 @@ import { nodeEvenWhenPiIsBunCompiled } from "../shared/node-runtime.ts";
 import { AGENT_DIR_VARIABLE } from "./agent-dir.ts";
 import { appendEvent, cleanLedgerText, readLedgerSnapshot } from "./ledger.ts";
 import type { EventDraft, LedgerEvent, Triage, TriageVerdict } from "./ledger.ts";
+import { redact } from "./redact.ts";
 import { digest, gatherEvidence, promptVersion, renderPrompt } from "./triage-evidence.ts";
 import type { EvidenceBundle } from "./triage-evidence.ts";
 import { run, TRIAGE_TIMEOUT } from "./triage-exec.ts";
 import type { Ran, RunOptions } from "./triage-exec.ts";
-import { withTriageLock } from "./triage-lock.ts";
+import { isTriageBusy, withTriageLock } from "./triage-lock.ts";
 import {
   DEFAULT_PROVIDER,
   DEFAULT_SEARCH,
@@ -85,6 +86,7 @@ type Prepared = {
 type Budget = {
   readonly deadline: number;
   readonly signal: AbortSignal;
+  readonly stop: AbortSignal;
   readonly requireOwner: () => Promise<void>;
 };
 
@@ -124,6 +126,10 @@ export function isTriageStopped(
 }
 
 function checkStopped(stop: AbortSignal): void {
+  if (isTriageBusy(stop.reason)) {
+    throw stop.reason;
+  }
+
   if (stop.aborted) {
     throw new TriageStopped(stop.reason === "SIGINT" ? "SIGINT" : "SIGTERM");
   }
@@ -152,7 +158,7 @@ async function phaseRun(
   args: ReadonlyArray<string>,
   options: RunOptions & { readonly log?: string; readonly capture?: (ran: Ran) => Promise<void> },
 ): Promise<Ran> {
-  checkStopped(budget.signal);
+  await budget.requireOwner();
   const timeout = Math.ceil(budget.deadline - performance.now());
 
   if (timeout <= 0) {
@@ -525,8 +531,9 @@ async function runModel(
     },
   });
   fold(pending);
+  const { verdict } = state;
 
-  return state;
+  return { ...state, verdict: verdict === undefined ? undefined : mapVerdict(verdict, redact) };
 }
 
 function commitMessage(
@@ -596,7 +603,6 @@ async function openPullRequest(
   message: CommitMessage,
   budget: Budget,
 ): Promise<string> {
-  await budget.requireOwner();
   await workspaceGit(
     budget,
     "push",
@@ -604,7 +610,6 @@ async function openPullRequest(
     ["push", "-q", "origin", `HEAD:refs/heads/${workspace.branch}`],
     env,
   );
-  await budget.requireOwner();
   const created = await phaseRun(
     budget,
     "PR creation",
@@ -661,7 +666,6 @@ async function applyVerdict(
   }
 
   const message = commitMessage(prepared.candidate.group, verdict, prepared, workspace.runId);
-  await budget.requireOwner();
   await workspaceGit(
     budget,
     "commit",
@@ -679,16 +683,20 @@ async function applyVerdict(
     pr: await openPullRequest(workspace, options.env, message, {
       ...budget,
       deadline: budget.deadline + PUBLISH_RESERVE,
+      signal: budget.stop,
     }),
   };
 }
 
-function cleanVerdict(verdict: TriageVerdict): TriageVerdict {
+function mapVerdict(
+  verdict: TriageVerdict,
+  clean: (text: string) => string,
+): TriageVerdict | undefined {
   const cleaned: unknown = JSON.parse(JSON.stringify(verdict), (_key, value: unknown) =>
-    typeof value === "string" ? cleanLedgerText(value) : value,
+    typeof value === "string" ? clean(value) : value,
   );
 
-  return Result.getOrElse(decodeVerdict(cleaned), () => verdict);
+  return Result.getOrElse(decodeVerdict(cleaned), () => undefined);
 }
 
 function triageDraft(
@@ -709,7 +717,7 @@ function triageDraft(
   };
 
   if (state.verdict !== undefined) {
-    draft.verdict = cleanVerdict(state.verdict);
+    draft.verdict = mapVerdict(state.verdict, cleanLedgerText) ?? state.verdict;
   }
 
   if (applied.pr !== undefined) {
@@ -764,7 +772,6 @@ async function triageIn(
   const applied = await applyVerdict(options, prepared, workspace, state.verdict, budget);
   try {
     await budget.requireOwner();
-    checkStopped(budget.signal);
     const row = await appendEvent(options.ledger, triageDraft(prepared, workspace, state, applied));
 
     if (row.type !== "triage") {
@@ -813,7 +820,7 @@ async function prepare(
 }
 
 async function triageLocked(options: TriageOptions, budget: Budget): Promise<Triage | undefined> {
-  await sweepKilledRuns(options.ledger, options.out);
+  await sweepKilledRuns(options.ledger, options.out, budget.requireOwner);
   checkStopped(budget.signal);
   const selection = await select(options);
 
@@ -869,8 +876,26 @@ export async function runTriage(options: TriageOptions): Promise<Triage | undefi
   process.once("SIGINT", onSignal);
 
   try {
-    const row = await withTriageLock(options.ledger, "run", options.out, async (requireOwner) =>
-      triageLocked(resolved, { deadline, signal: stop.signal, requireOwner }),
+    const row = await withTriageLock(
+      options.ledger,
+      "run",
+      options.out,
+      async (requireOwner, lost) => {
+        const signal = AbortSignal.any([stop.signal, lost]);
+
+        return triageLocked(resolved, {
+          deadline,
+          signal,
+          stop: stop.signal,
+          requireOwner: async () => {
+            try {
+              await requireOwner();
+            } finally {
+              checkStopped(signal);
+            }
+          },
+        });
+      },
     );
     checkStopped(stop.signal);
 
