@@ -8,17 +8,9 @@ on:
       - scripts/verify-gateway-nix*.ts
       - scripts/verify-gateway-native.ts
       - packages/pi-peers/gateway/**
-      - packages/pi-peers/adapter/**
-      - packages/pi-peers/onboarding/**
-      - packages/pi-peers/protocol/**
-      - packages/pi-peers/state/**
-      - packages/pi-peers/test/**
-      - packages/pi-peers/fixtures/**
-      - packages/pi-peers/index.ts
-      - packages/pi-peers/package.json
-      - package.json
-      - package-lock.json
-      - vitest.config.ts
+      - packages/pi-peers/onboarding/acquire.ts
+      - packages/pi-peers/onboarding/artifact.ts
+      - packages/pi-peers/onboarding/catalog.ts
       - flake.nix
       - flake.lock
 
