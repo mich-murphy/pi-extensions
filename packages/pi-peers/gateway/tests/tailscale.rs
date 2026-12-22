@@ -277,6 +277,20 @@ fn diagnose_reports_both_names_when_own_name_has_changed() {
     }
 }
 
+/// Opening the listener outside a Tokio runtime panics, so an error shows it was never opened.
+#[test]
+fn an_unsafe_socket_folder_is_refused_before_the_remote_listener_opens() {
+    let alpha = Gateway::new("alpha", "127.0.0.1");
+    let open = alpha.path("open");
+    fs::create_dir(&open).expect("fixture directory");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).expect("fixture mode");
+    let config = json!({"machineId":"alpha","socketPath":open.join("s"),"scopeIds":["team"],"policies":[],"remote":alpha.remote("listen", "127.0.0.1:0")});
+    let config = pi_gateway::config::Config::parse(&serde_json::to_vec(&config).expect("config"))
+        .expect("valid config");
+    let error = pi_gateway::daemon::Daemon::bind(config).expect_err("unsafe folder");
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
 #[test]
 fn an_untrusted_or_missing_cli_degrades_the_remote_but_local_sessions_still_work() {
     for case in ["missing", "writable"] {

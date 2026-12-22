@@ -440,6 +440,13 @@ async function resetEntries(paths: SetupPaths): Promise<Array<ResetEntry>> {
       throw damaged;
     }
 
+    if (
+      !entries.some((entry) => entry.path === paths.adapter) &&
+      (await regularBytes(paths.adapter)) !== undefined
+    ) {
+      throw damaged;
+    }
+
     return entries;
   }
 

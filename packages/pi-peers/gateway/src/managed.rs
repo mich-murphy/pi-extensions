@@ -94,7 +94,6 @@ impl ManagedGuard {
     }
 
     fn acquire(socket: &Path) -> io::Result<Self> {
-        crate::paths::private_parent(socket)?;
         let mut name = socket.as_os_str().to_owned();
         name.push(".managed.lock");
         let mut file = crate::paths::private_lock(

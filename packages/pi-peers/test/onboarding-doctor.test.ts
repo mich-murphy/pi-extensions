@@ -345,6 +345,7 @@ describe("doctor on files that setup wrote", () => {
         expect(problem?.value).toContain(path);
       }
       expect(problem?.value).toContain("Reset in /peers, then Setup again.");
+      expect(problem?.value.includes("move those files aside")).toBe(changed.length > 0);
       expect(report.rows.find((row) => row.label === "Config file")?.value).not.toContain(
         "/peers setup",
       );
@@ -361,17 +362,20 @@ describe("doctor on files that setup wrote", () => {
     },
   );
 
-  test("unchanged files and an unfinished setup are not reported as changed", async () => {
-    const { directory, paths } = await managed();
-    const labels = async () => {
-      const report = await doctorReport(directory);
+  test.each(["pending.json", "prepared.json", "repair.json", "reset.json"])(
+    "unchanged files, or edited ones while %s is unfinished, get no advice to move them",
+    async (record) => {
+      const { directory, paths } = await managed();
+      const labels = async () => {
+        const report = await doctorReport(directory);
 
-      return report.rows.map((row) => row.label);
-    };
+        return report.rows.map((row) => row.label);
+      };
 
-    await expect(labels()).resolves.not.toContain("Setup files");
-    await appendFile(paths.gateway, "\n");
-    await writeFile(paths.journal, "{}", { mode: 0o600 });
-    await expect(labels()).resolves.not.toContain("Setup files");
-  });
+      await expect(labels()).resolves.not.toContain("Setup files");
+      await appendFile(paths.gateway, "\n");
+      await writeFile(join(paths.directory, record), "{}", { mode: 0o600 });
+      await expect(labels()).resolves.not.toContain("Setup files");
+    },
+  );
 });

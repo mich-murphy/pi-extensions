@@ -36,7 +36,7 @@ The configuration is strict JSON, 32 KiB or smaller, with no unknown fields.
 | Field | Constraint |
 | --- | --- |
 | `machineId` | `^[a-z][a-z0-9-]{0,31}$` |
-| `socketPath` | Absolute and at most 100 bytes. The parent must be yours with mode `0700`. |
+| `socketPath` | Absolute, at most 100 bytes, and ends in a file name. The parent must be yours with mode `0700`. |
 | `scopeIds` | 1 to 64 unique values matching `^[A-Za-z0-9_-]{1,64}$` |
 | `policies` | Up to 64 local grants, one for each scope. `machineId` must be your own, and `scopeId` must be in `scopeIds`. |
 | `policies[].permissions` | 1 to 4 unique of `discover`, `push`, `read`, and `interest`. `read` and `interest` are retired and grant nothing. |

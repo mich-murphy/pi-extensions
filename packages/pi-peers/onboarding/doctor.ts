@@ -15,6 +15,7 @@ import { stateLocations } from "../adapter/locations.js";
 import type { StateSet } from "../adapter/locations.js";
 import { changedSetupFiles, readManaged, setupPaths } from "./backend.js";
 import { regularBytes } from "./files.js";
+import { UNFINISHED } from "./installs.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
 import { decodeGateway, decodeManaged, isRetiredRemote, parseJson } from "./schema.js";
@@ -375,11 +376,13 @@ async function socketCheck(socketPath: string): Promise<Check> {
 async function setupFilesRow(agentDir: string): Promise<DoctorRow | undefined> {
   try {
     const paths = setupPaths(agentDir);
-    const [metadata, unfinished] = await Promise.all(
-      [paths.metadata, paths.journal].map(async (path) => regularBytes(path)),
+    const [metadata, ...unfinished] = await Promise.all(
+      [paths.metadata, ...UNFINISHED.map((name) => join(paths.directory, name))].map(async (path) =>
+        regularBytes(path),
+      ),
     );
 
-    if (metadata === undefined || unfinished !== undefined) {
+    if (metadata === undefined || unfinished.some((bytes) => bytes !== undefined)) {
       return undefined;
     }
 

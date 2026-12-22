@@ -126,14 +126,14 @@ While an action runs, the other actions refuse with `Peers is busy with another 
 
 ## Security and recovery
 
-- Setup asks before every change. Cancel, Esc, or an unanswered dialog before Apply writes nothing, downloads nothing, and starts nothing. After Apply, Esc only hides the progress and the work continues. There's no unattended bypass.
+- Setup asks before every change. Cancel, Esc, or an unanswered dialog before Apply writes nothing, downloads nothing, and starts no gateway. After Apply, Esc only hides the progress and the work continues. There's no unattended bypass.
 - Apply installs the pinned [Pi Gateway v0.4.8](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.8). On macOS arm64, Linux arm64, or Linux x64, it builds the pinned Nix source if Nix works. Otherwise it downloads the native archive and checks it against the pinned manifest. Other targets, including Intel macOS, report `Blocked`.
 - The macOS binary is ad hoc signed, not notarised. Gatekeeper or device policy can block it, and setup never clears quarantine.
 - Each connection sends the SHA-256 of the reviewed configuration. The gateway admits it only if that matches the configuration it loaded.
 - Setup sends at most one restart request, only when the known running name matches the saved name. A differently named gateway that receives the request refuses it. An uncertain restart is never replayed. If the running name is different or unknown, close all Pi sessions using that socket and reopen Pi. Stop manually started gateways first. If the saved settings are already live, choose Setup › **Activate saved configuration** › **Connect and activate**.
 - New remote permissions apply to this Pi only after review. Other open sessions keep their earlier grants.
 - If a setup-owned gateway executable disappears or changes, Setup offers **Repair installation**. It never runs the broken file.
-- Each gateway start writes `startup-*.log` in the `pi-peers` folder. The launcher keeps up to 20 logs. Before each start it deletes logs older than 14 days, except the newest. It also removes unused `install-*` folders older than an hour.
+- Each gateway that Pi starts writes `startup-*.log` in the `pi-peers` folder. The launcher keeps up to 20 logs. Before each start it deletes logs older than 14 days, except the newest. It also removes unused `install-*` folders older than an hour.
 
 ### Run the gateway by hand
 
