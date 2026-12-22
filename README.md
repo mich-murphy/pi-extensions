@@ -4,7 +4,7 @@ Extensions for the [Pi coding agent](https://pi.dev/).
 
 ## Install
 
-Use Node.js 22.19 or later on 22.x, or Node.js 24 or later. Run:
+Use Pi 1.10.0 or later, with Node.js 22.19 or later on 22.x, or Node.js 24 or later. Run:
 
 ```sh
 pi install git:github.com/mich-murphy/pi-extensions
