@@ -207,9 +207,15 @@ describe("harness feedback extension", () => {
     ],
     [
       "a genuine Claude scratch path error",
-      "ls: cannot access '/tmp/claude-1/project/scratchpad/missing': No such file or directory",
+      "ls: cannot open directory '/tmp/claude-1/project/scratchpad/locked': Permission denied",
       2,
       "pi-claude",
+    ],
+    [
+      "a missing file in a Claude scratchpad",
+      "ls: cannot access '/tmp/claude-1/project/scratchpad/missing': No such file or directory",
+      2,
+      "unattributed",
     ],
   ])("records Bash failure evidence on Sol: %s", async (_label, output, exitCode, owner) => {
     const error = `${output}\n\nCommand exited with code ${exitCode}`;

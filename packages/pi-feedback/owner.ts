@@ -12,6 +12,9 @@ const CLAUDE_SCRATCH = /\/tmp\/(?:claude-\d+\/|pi-claude-\d+\/[\da-f]{32}(?:\/|$
 const CLAUDE_PATH_ERROR =
   /\b(?:ENOENT|EACCES|EPERM|ENAMETOOLONG|ENOTDIR|EISDIR|EROFS)\b|no such file|file name too long|permission denied|cannot (?:access|open|stat|remove|create)|does not exist|no longer exist|was deleted|unknown predicate|unrecognized option|invalid option/iu;
 
+const CLAUDE_PATH_FAULT =
+  /\b(?:EACCES|EPERM|ENAMETOOLONG|EROFS)\b|file name too long|permission denied|unknown predicate|unrecognized option|invalid option/iu;
+
 const CLAUDE_QUARANTINE_REPORT =
   /\b(?:binary|base64)-like bash output quarantined\b|\bbash output (?:quarantine|safety)\b|\bquarantined by pi-claude\b/iu;
 
@@ -100,13 +103,11 @@ export function createAttribution(
     return inside.startsWith("..") || isAbsolute(inside) || !own.has(name) ? undefined : name;
   };
 
-  const claudePathEvidence = (text: string): boolean =>
+  const claudePathEvidence = (text: string, errors: RegExp): boolean =>
     text
       .split(/[\r\n\u2028\u2029]/u)
       .some(
-        (line) =>
-          (CLAUDE_SCRATCH.test(line) || claudeProjectName.test(line)) &&
-          CLAUDE_PATH_ERROR.test(line),
+        (line) => (CLAUDE_SCRATCH.test(line) || claudeProjectName.test(line)) && errors.test(line),
       );
 
   const piPathsIn = (text: string): ReadonlyArray<string> => {
@@ -163,7 +164,7 @@ export function createAttribution(
     if (
       own.has(CLAUDE) &&
       ((toolName === "bash" && isQuarantineNotice(error, structuredContent)) ||
-        claudePathEvidence(error))
+        claudePathEvidence(error, CLAUDE_PATH_FAULT))
     ) {
       return { owner: CLAUDE };
     }
@@ -184,7 +185,10 @@ export function createAttribution(
       return installedAs;
     }
 
-    if (own.has(CLAUDE) && (CLAUDE_QUARANTINE_REPORT.test(actual) || claudePathEvidence(actual))) {
+    if (
+      own.has(CLAUDE) &&
+      (CLAUDE_QUARANTINE_REPORT.test(actual) || claudePathEvidence(actual, CLAUDE_PATH_ERROR))
+    ) {
       return { owner: CLAUDE };
     }
 
