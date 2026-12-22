@@ -366,7 +366,12 @@ function attachRoot(
 ) {
   const own = Object.getOwnPropertyDescriptor(root, LAYOUT_NODE);
   const inherited = inheritedLayout(root);
-  const method: unknown = (own ?? inherited)?.value;
+  let method: unknown;
+  try {
+    method = LAYOUT_NODE in root ? root[LAYOUT_NODE] : undefined;
+  } catch {
+    return undefined;
+  }
 
   if (
     typeof method !== "function" ||
@@ -376,7 +381,13 @@ function attachRoot(
   ) {
     return undefined;
   }
-  const delegate = Function.prototype.call.bind(method);
+  const source = own ?? inherited;
+  const delegate = (target: RenderComponent) => {
+    const live: unknown = source?.get === undefined ? method : source.get.call(target);
+    const node: unknown =
+      typeof live === "function" ? Function.prototype.call.call(live, target) : undefined;
+    return node;
+  };
   const base = nativeStackLayout;
   let callingPredecessor = false;
   try {
@@ -417,11 +428,8 @@ function attachRoot(
       callingPredecessor = false;
     }
 
-    if (!active) {
-      return node;
-    }
     const layout = nativeLayout(node);
-    if (layout === undefined) {
+    if (!active || layout === undefined) {
       current = undefined;
       return node;
     }
@@ -461,6 +469,11 @@ export function createHostAdapter(
   let disposed = false;
   let lease: ReturnType<typeof attachRoot>;
 
+  function release(): void {
+    lease?.release();
+    lease = undefined;
+  }
+
   function discover(): void {
     if (disposed) {
       return;
@@ -469,15 +482,16 @@ export function createHostAdapter(
     const host = decodeHost(tui);
     const root = Option.isSome(host) ? host.value.layoutRoot : undefined;
     if (lease !== undefined && lease.root !== root) {
-      lease.release();
-      lease = undefined;
+      release();
     }
     if (root !== undefined && lease === undefined) {
-      lease = attachRoot(root, muted, () => {
+      const attached = attachRoot(root, muted, () => {
         const latest = decodeHost(tui);
         return !disposed && Option.isSome(latest) && latest.value.layoutRoot === root;
       });
-      if (lease !== undefined) {
+      if (attached !== undefined) {
+        release();
+        lease = attached;
         tui.requestRender();
       }
     }
@@ -497,8 +511,7 @@ export function createHostAdapter(
         return;
       }
       disposed = true;
-      lease?.release();
-      lease = undefined;
+      release();
       tui.requestRender();
     },
   };
