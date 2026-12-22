@@ -3,7 +3,7 @@ import process from "node:process";
 import { createSdkMcpServer, query } from "@anthropic-ai/claude-agent-sdk";
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { Cause, Data, Effect, Result, Stream } from "effect";
+import { Cause, Data, Effect, Result, Schema, Stream } from "effect";
 import type { Scope, Types } from "effect";
 import { absurd } from "effect/Function";
 import type { AgentRequest } from "../agent-request";
@@ -192,6 +192,8 @@ type QueryEnvironment = QueryWiring["env"] & {
   CLAUDE_CODE_MAX_OUTPUT_TOKENS?: string;
 };
 
+const isUuid = Schema.is(Schema.String.check(Schema.isUUID()));
+
 function queryParameters(
   turn: Turn,
   {
@@ -229,6 +231,7 @@ function queryParameters(
     ...reasoningOptions(turn),
     includePartialMessages: true,
     persistSession: false,
+    ...(isUuid(streamOptions?.sessionId) && { sessionId: streamOptions.sessionId }),
     maxTurns: LAST_RESORT_SDK_TURNS_AGAINST_VALIDATION_RETRIES,
     title: SESSION_TITLE,
     systemPrompt: request.systemPrompt,

@@ -51,7 +51,7 @@ Set these variables before starting Pi. Unset `PI_CLAUDE_` variables fall back t
 - Images must be JPEG, PNG, GIF, or WebP. Other images become text notes.
 - Pi records subscription cost as zero.
 - Thinking isn't replayed on later turns.
-- The Pi session scratch directory is stable across SDK queries, but its contents are temporary. When saving durable files, use a project-local git-ignored directory or a user-chosen path.
+- Claude Code names its scratch directory after the session ID, so pi-claude passes Pi's. The directory then stays the same for the whole session, but its contents are temporary. With a custom `--session-id` that isn't a UUID, it changes on every request.
 
 ## Troubleshoot
 
