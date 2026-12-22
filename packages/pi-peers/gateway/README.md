@@ -36,7 +36,7 @@ The configuration is strict JSON, 32 KiB or smaller, with no unknown fields.
 | Field | Constraint |
 | --- | --- |
 | `machineId` | `^[a-z][a-z0-9-]{0,31}$` |
-| `socketPath` | Absolute and at most 100 bytes. The parent must be yours with mode `0700`. |
+| `socketPath` | Absolute, at most 100 bytes, and ends in a file name. The parent must be yours with mode `0700`. |
 | `scopeIds` | 1 to 64 unique values matching `^[A-Za-z0-9_-]{1,64}$` |
 | `policies` | Up to 64 local grants, one for each scope. `machineId` must be your own, and `scopeId` must be in `scopeIds`. |
 | `policies[].permissions` | 1 to 4 unique of `discover`, `push`, `read`, and `interest`. `read` and `interest` are retired and grant nothing. |
@@ -44,7 +44,7 @@ The configuration is strict JSON, 32 KiB or smaller, with no unknown fields.
 | `remote.endpoint` | `{"mode":"listen"\|"connect","address":"IP:port"}`. A listener uses its own tailnet IP, and can use port `0`. |
 | `remote.tailscale` | Optional absolute path to the `tailscale` command. |
 | `remote.replyWindowSeconds` | Optional integer from `60` to `86400`. Defaults to `7200` (2 hours) from the original send. Omit it for gateways that don't recognise it. |
-| `remote.refreshMilliseconds` | Optional integer from `250` to `3600000`. Defaults to `15000` (15 seconds). Sets how often the gateway asks Tailscale again who a linked peer is and what it can do, so a revocation takes effect within one interval. Lower values are mainly for tests and add `tailscale` command calls. Leave the field unset if the gateway doesn't recognise it. |
+| `remote.refreshMilliseconds` | Optional integer from `250` to `3600000`. Defaults to `15000` (15 seconds). Sets how often the gateway asks Tailscale again who a linked peer is and what it can do, so a revocation takes effect at the next successful check. Two failed checks in a row close the link. Lower values are mainly for tests and add `tailscale` command calls. Leave the field unset if the gateway doesn't recognise it. |
 
 Without `remote.tailscale`, the gateway tries `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`, `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, `/usr/bin/tailscale`, `/run/current-system/sw/bin/tailscale`, and `/nix/var/nix/profiles/default/bin/tailscale`. It never searches `PATH`.
 

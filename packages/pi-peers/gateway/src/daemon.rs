@@ -162,6 +162,7 @@ impl Daemon {
                 },
             },
         };
+        crate::paths::private_parent(&config.socket_path)?;
         if config.socket_path.as_os_str().len() > 100 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
