@@ -46,7 +46,7 @@ To compare a source revision, export its tree from a trusted repository and pass
 
 ## Triage with a model
 
-Read `triage --help` before running `triage --dry-run`. A dry run skips pushing and opening a pull request, not installation scripts, provider calls, local checks, commits or ledger updates. Triage uses a temporary worktree of `origin/main` and can send redacted tool arguments and results from session files. Check the group and provider first.
+Run triage from a git checkout. A copy installed by Nix isn't one, so `/feedback triage` stops there. Read `triage --help` before running `triage --dry-run`. A dry run skips pushing and opening a pull request, not installation scripts, provider calls, local checks, commits or ledger updates. Triage uses a temporary worktree of `origin/main` and can send redacted tool arguments and results from session files. Check the group and provider first.
 
 Without `--model`, standalone triage selects the highest `openai/gpt-<version>-sol` listed by Pi. `/feedback triage` instead uses the session's model. Set `PI_FEEDBACK_TRIAGE_EXTENSIONS` to extra extension file paths separated by `:` only if the run needs them.
 

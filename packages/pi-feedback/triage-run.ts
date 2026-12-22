@@ -337,6 +337,25 @@ async function extensionsFor(
   return [...found.success, join(workspace.worktree, OWN_EXTENSION)];
 }
 
+async function requireCheckout(repo: string): Promise<void> {
+  const found = await stat(join(repo, ".git")).then(
+    () => true,
+    (error: unknown) => {
+      if (errnoCode(error) === "ENOENT") {
+        return false;
+      }
+
+      throw error;
+    },
+  );
+
+  if (!found) {
+    throw new TriageFailed(
+      `Triage needs a git checkout of pi-extensions, and ${repo} isn't one. From a checkout, run node --experimental-strip-types packages/pi-feedback/cli.ts triage.`,
+    );
+  }
+}
+
 async function planWorkspace(options: TriageOptions, group: string): Promise<Workspace> {
   const runId = randomUUID();
   const trace = resolve(dirname(options.ledger), "triage", runId);
@@ -834,6 +853,7 @@ async function triageLocked(options: TriageOptions, budget: Budget): Promise<Tri
     return undefined;
   }
 
+  await requireCheckout(options.repo);
   const { group, why } = selection.candidate;
   const workspace = await planWorkspace(options, group.id);
   options.out(`Trace: ${workspace.trace}\n`);
