@@ -191,6 +191,34 @@ describe("searchHistory sources", () => {
     expect(searchHistoryOutput(branch, { query: "osprey" }).text).toContain("summary");
   });
 
+  test.each([true, 1])("never returns a shell run kept out of context with %j", (excluded) => {
+    const session = newSession();
+    const before = user(session, "start");
+    const shell = (command: string, excludeFromContext: boolean | number) => {
+      const message = {
+        role: "bashExecution" as const,
+        command,
+        output: `${command} output`,
+        exitCode: 0,
+        cancelled: false,
+        truncated: false,
+        excludeFromContext: false,
+        timestamp: 0,
+      };
+      return session.appendMessage(Object.assign(message, { excludeFromContext }));
+    };
+    const hidden = shell("private-canary", excluded);
+    shell("shared-canary", false);
+    const branch = session.getBranch();
+
+    expect(searchHistoryOutput(branch, { query: "canary" }).data.total).toBe(1);
+    expect(searchHistoryOutput(branch, { query: "/private/" }).data.total).toBe(0);
+    expect(readHistoryOutput(branch, { id: hidden, after: 0 }).text).not.toContain("private");
+    const around = readHistoryOutput(branch, { id: before, after: 2 }).text;
+    expect(around).toContain("shared-canary output");
+    expect(around).not.toContain("private");
+  });
+
   test("matches a phrase with no word characters", () => {
     const session = newSession();
     user(session, "arrow --> here");
