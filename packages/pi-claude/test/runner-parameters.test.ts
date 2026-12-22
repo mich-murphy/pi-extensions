@@ -50,6 +50,16 @@ describe("SDK query parameters", () => {
     expect(Object.keys(options.mcpServers)).toStrictEqual(["pi"]);
   });
 
+  test.each([
+    ["01a29c4f-0994-74a7-8ad9-9a4555163b36", "01a29c4f-0994-74a7-8ad9-9a4555163b36"],
+    ["debug-session", undefined],
+  ])("passes Pi session ID %s to the SDK as %s", async (sessionId, expected) => {
+    const { options } = await capturedParameters(requestFixture(), sonnet, { sessionId });
+
+    expect(options?.sessionId).toBe(expected);
+    expect(options?.persistSession).toBe(false);
+  });
+
   test("maps Pi reasoning levels to SDK effort, and omits effort for custom Haiku 4.5 and for unset reasoning", async () => {
     const levels = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
     const efforts = ["low", "low", "medium", "high", "xhigh", "max"];
