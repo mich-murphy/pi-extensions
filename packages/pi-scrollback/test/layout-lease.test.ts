@@ -181,40 +181,219 @@ describe("scrollback layout ownership", () => {
     assert.equal(root[LAYOUT_NODE]().entries.length, 2);
   });
 
-  test("a layout exposed through a getter shows the header and is restored", () => {
-    const f = propertyViewport("FIRST");
-    const { tui } = propertyTui();
-    const native = f.root[LAYOUT_NODE];
-    Object.defineProperty(f.root, LAYOUT_NODE, { get: () => native, configurable: true });
-    const descriptor = Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE);
-    tui.setLayoutRoot(f.root);
-    const adapter = createHostAdapter(tui, (text) => text);
-    try {
-      f.render();
-      f.transcript.scrollTo(6);
-      assert.equal(f.render()[0], "❯ FIRST");
-    } finally {
-      adapter.dispose();
-    }
-    assert.deepEqual(Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE), descriptor);
-  });
-
-  test("a getter that returns a new layout method is followed", () => {
+  test("a layout behind a getter and setter is left alone", () => {
     const { root } = propertyViewport();
     const { tui } = propertyTui();
     const native = root[LAYOUT_NODE];
-    let current = native;
-    Object.defineProperty(root, LAYOUT_NODE, { get: () => current, configurable: true });
+    const descriptor = {
+      get: () => native,
+      set: () => undefined,
+      configurable: true,
+      enumerable: false,
+    };
+    Object.defineProperty(root, LAYOUT_NODE, descriptor);
     tui.setLayoutRoot(root);
     const adapter = createHostAdapter(tui, (text) => text);
-    try {
-      assert.equal(root[LAYOUT_NODE]().entries.length, 3);
-      const wideGap = { ...native.call(root), gap: 2 };
-      current = () => wideGap;
-      assert.strictEqual(root[LAYOUT_NODE](), wideGap);
-    } finally {
+    assert.deepEqual(Object.getOwnPropertyDescriptor(root, LAYOUT_NODE), descriptor);
+    adapter.dispose();
+  });
+
+  test("a hook kept by a later wrapper stops inspecting layouts after disposal", () => {
+    const { root } = propertyViewport();
+    const { tui } = propertyTui();
+    const native = root[LAYOUT_NODE];
+    const onAlign = vi.fn<() => "stretch">(() => "stretch");
+    const layout = () =>
+      Object.defineProperty({ ...native.call(root) }, "align", { enumerable: true, get: onAlign });
+    Object.defineProperty(root, LAYOUT_NODE, { configurable: true, value: layout });
+    tui.setLayoutRoot(root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    const saved = root[LAYOUT_NODE];
+    Object.defineProperty(root, LAYOUT_NODE, {
+      configurable: true,
+      value: () => saved.call(root),
+    });
+    assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    onAlign.mockClear();
+    assert.equal(root[LAYOUT_NODE]().entries.length, 2);
+    assert.equal(onAlign.mock.calls.length, 0);
+  });
+
+  test("disposal while a layout is copied adds no header", () => {
+    const { root } = propertyViewport();
+    const { tui } = propertyTui();
+    const native = root[LAYOUT_NODE];
+    const onCopy = vi.fn<() => void>();
+    const layout = () =>
+      Object.defineProperty({ ...native.call(root) }, "metadata", {
+        enumerable: true,
+        get: onCopy,
+      });
+    Object.defineProperty(root, LAYOUT_NODE, { configurable: true, value: layout });
+    tui.setLayoutRoot(root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+    onCopy.mockImplementationOnce(() => {
       adapter.dispose();
-    }
+    });
+    assert.equal(root[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("disposal while the hook is being installed leaves no header", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const { root } = propertyViewport();
+    const checked = vi
+      .fn<() => void>()
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        adapter.dispose();
+      });
+    const watched = new Proxy(root, {
+      isExtensible: (target) => {
+        checked();
+        return Object.isExtensible(target);
+      },
+    });
+    tui.setLayoutRoot(watched);
+    adapter.render(40);
+    assert.ok(checked.mock.calls.length >= 2);
+    assert.equal(watched[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a root visited during a probe that fails is released", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const a = propertyViewport("A").root;
+    const b = propertyViewport("B").root;
+    const fail = () => {
+      tui.setLayoutRoot(b);
+      adapter.render(40);
+      assert.equal(b[LAYOUT_NODE]().entries.length, 3);
+      tui.setLayoutRoot(a);
+      throw new Error("A probe failed");
+    };
+    Object.defineProperty(a, LAYOUT_NODE, { configurable: true, value: fail });
+    tui.setLayoutRoot(a);
+    adapter.render(40);
+    assert.equal(b[LAYOUT_NODE]().entries.length, 2);
+    adapter.dispose();
+  });
+
+  test("a render during release leaves no hook behind after disposal", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const a = propertyViewport("A").root;
+    const native = a[LAYOUT_NODE];
+    const b = new Proxy(propertyViewport("B").root, {
+      deleteProperty: (target, key) => {
+        const removed = Reflect.deleteProperty(target, key);
+        adapter.render(40);
+        return removed;
+      },
+    });
+    const failOnce = vi
+      .fn<() => ReturnType<typeof native>>(() => native.call(a))
+      .mockImplementationOnce(() => {
+        tui.setLayoutRoot(b);
+        adapter.render(40);
+        tui.setLayoutRoot(a);
+        throw new Error("A probe failed");
+      });
+    Object.defineProperty(a, LAYOUT_NODE, { configurable: true, value: failOnce });
+    tui.setLayoutRoot(a);
+    adapter.render(40);
+    adapter.render(40);
+    assert.equal(a[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    assert.equal(a[LAYOUT_NODE]().entries.length, 2);
+    assert.equal(b[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a root gets its header back after a release that throws", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const a = propertyViewport("A").root;
+    const onRemove = vi.fn<() => void>().mockImplementationOnce(() => {
+      throw new Error("B can't be released");
+    });
+    const b = new Proxy(propertyViewport("B").root, {
+      deleteProperty: (target, key) => {
+        onRemove();
+        return Reflect.deleteProperty(target, key);
+      },
+    });
+    const fail = () => {
+      tui.setLayoutRoot(b);
+      adapter.render(40);
+      tui.setLayoutRoot(a);
+      throw new Error("A probe failed");
+    };
+    Object.defineProperty(a, LAYOUT_NODE, { configurable: true, value: fail });
+    tui.setLayoutRoot(a);
+    assert.throws(() => adapter.render(40), /can't be released/u);
+    tui.setLayoutRoot(b);
+    adapter.render(40);
+    assert.equal(b[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    assert.equal(b[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a root shown again just before its hook is removed gets its header back", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const onRemove = vi.fn<() => void>();
+    const a = new Proxy(propertyViewport("A").root, {
+      deleteProperty: (target, key) => {
+        onRemove();
+        return Reflect.deleteProperty(target, key);
+      },
+    });
+    onRemove.mockImplementationOnce(() => {
+      tui.setLayoutRoot(a);
+      adapter.render(40);
+    });
+    tui.setLayoutRoot(a);
+    adapter.render(40);
+    tui.setLayoutRoot(propertyViewport("B").root);
+    adapter.render(40);
+    adapter.render(40);
+    assert.equal(a[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    assert.equal(a[LAYOUT_NODE]().entries.length, 2);
+  });
+
+  test("a layout isn't copied after disposal while it is checked", () => {
+    const { root } = propertyViewport();
+    const { tui } = propertyTui();
+    const native = root[LAYOUT_NODE];
+    const onGap = vi.fn<() => void>();
+    const onCopy = vi.fn<() => void>();
+    const layout = () =>
+      Object.defineProperties(
+        { ...native.call(root) },
+        {
+          gap: {
+            enumerable: true,
+            get: () => {
+              onGap();
+              return 0;
+            },
+          },
+          metadata: { enumerable: true, get: onCopy },
+        },
+      );
+    Object.defineProperty(root, LAYOUT_NODE, { configurable: true, value: layout });
+    tui.setLayoutRoot(root);
+    const adapter = createHostAdapter(tui, (text) => text);
+    assert.equal(root[LAYOUT_NODE]().entries.length, 3);
+    onCopy.mockClear();
+    onGap.mockImplementationOnce(() => {
+      adapter.dispose();
+    });
+    root[LAYOUT_NODE]();
+    assert.equal(onCopy.mock.calls.length, 0);
   });
 
   test("a root visited while another is probed is released", () => {
