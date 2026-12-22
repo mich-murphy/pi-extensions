@@ -13,6 +13,7 @@ import { testClaudeExecutable } from "./claude-cli";
 import { modelFixture, requestFixture, textBlock } from "./fixtures";
 import {
   eventsThroughTerminal,
+  joinCleanups,
   ledgerSchema,
   offlineEnvironment,
   resultSchema,
@@ -171,7 +172,13 @@ function requestFor(probe: Probe) {
   });
 }
 
-async function observeProbe(probe: Probe, baseUrl: string, executable: string, version: string) {
+async function observeProbe(
+  probe: Probe,
+  baseUrl: string,
+  executable: string,
+  version: string,
+  cleanups: Array<Promise<void>>,
+) {
   const results: Array<ReturnType<typeof summarizeResult>> = [];
   const observations: Array<ModelObservation> = [];
   let initMatches = false;
@@ -209,6 +216,7 @@ async function observeProbe(probe: Probe, baseUrl: string, executable: string, v
       },
       { reasoning: "medium", signal: AbortSignal.timeout(5000) },
     ),
+    cleanups,
   );
   const first = observations[0];
 
@@ -388,15 +396,18 @@ async function runLiveProbes(
       ? await readOfflineModelMetadata(transport.baseUrl, executable)
       : [];
     const observed = [];
+    const cleanups: Array<Promise<void>> = [];
 
     for (const probe of script) {
       current += 1;
-      observed.push(await observeProbe(probe, transport.baseUrl, executable, version));
+      observed.push(await observeProbe(probe, transport.baseUrl, executable, version, cleanups));
 
       if (wire[current - 1]?.modelMatches === false) {
         break;
       }
     }
+
+    await joinCleanups(cleanups);
 
     return { supportedModels, observed, wire, ledger: transport.report() };
   } finally {

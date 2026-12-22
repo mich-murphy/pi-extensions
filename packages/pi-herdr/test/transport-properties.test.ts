@@ -27,33 +27,6 @@ const BIG_OVERFLOW_BASE_MS = MAX_SIGNED_INT32_MS - WAIT_TIMEOUT_BUFFER_MS + 1;
 const PIPE_NAME_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789-_";
 const ASCII_SAFE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789-_./: ";
 
-const ALLOWED_METHODS: ReadonlySet<string> = new Set([
-  "session.snapshot",
-  "workspace.create",
-  "workspace.close",
-  "tab.create",
-  "tab.close",
-  "pane.list",
-  "pane.layout",
-  "pane.split",
-  "pane.close",
-  "pane.focus",
-  "pane.rename",
-  "pane.read",
-  "pane.send_input",
-  "pane.send_text",
-  "pane.send_keys",
-  "pane.wait_for_output",
-  "agent.list",
-  "agent.get",
-  "agent.start",
-  "agent.wait",
-  "agent.prompt",
-  "agent.read",
-  "agent.send_keys",
-  "agent.focus",
-]);
-
 function boundedSettings(maxCases: number): Settings {
   const base = propertySettings(maxCases);
 
@@ -573,7 +546,7 @@ function checkForwardCompatExtraFields(tc: TestCase): void {
 
   const transport: HerdrTransport = {
     request: (method) => {
-      assert.strictEqual(ALLOWED_METHODS.has(method), true);
+      assert.strictEqual(method, "session.snapshot");
 
       return Effect.succeed(makeSnapshotResponse(protocol, extraField));
     },
@@ -763,6 +736,7 @@ describe("pi-herdr transport properties", () => {
       client.agent.start(start),
       client.agent.start({ ...start, timeout_ms: 5000 }),
       client.agent.prompt(prompt),
+      client.agent.prompt({ ...prompt, wait: null }),
       client.agent.prompt({ ...prompt, wait: {} }),
       client.agent.prompt({ ...prompt, wait: { timeout_ms: 1000 } }),
     ];
@@ -771,7 +745,18 @@ describe("pi-herdr transport properties", () => {
       Effect.runSyncExit(call);
     }
 
-    expect(seen).toStrictEqual([null, 11_000, null, 11_000, 40_000, 15_000, 30_000, null, 11_000]);
+    expect(seen).toStrictEqual([
+      null,
+      11_000,
+      null,
+      11_000,
+      40_000,
+      15_000,
+      30_000,
+      30_000,
+      null,
+      11_000,
+    ]);
   });
 
   test("wait-timeout-budget: a request without a limit times out after 30 seconds", async () => {
