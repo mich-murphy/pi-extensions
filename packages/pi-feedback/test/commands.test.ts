@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
 import type { CliIo } from "../commands.ts";
 import { groupId } from "../fingerprint.ts";
-import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
+import { ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent, UserReport } from "../ledger.ts";
 import { report, resolveEvent, signal } from "./events.ts";
 
@@ -278,8 +278,7 @@ describe("pi-feedback commands", () => {
     ]);
     expect(dismissed).not.toHaveProperty([0, "resolution"]);
 
-    const { type, session, owner, tool, error, fingerprint } = signal({ n: 1, session: "later" });
-    await appendEvent(io.ledger, { type, session, owner, tool, error, fingerprint });
+    write(io.ledger, [{ ...signal({ n: 9, session: "later" }), at: "2999-01-01T00:00:00.000Z" }]);
     await run("queue", "--json");
     expect(JSON.parse(io.stdout)).toMatchObject([
       { id: claudeGroup, status: "reopened", records: 1 },
