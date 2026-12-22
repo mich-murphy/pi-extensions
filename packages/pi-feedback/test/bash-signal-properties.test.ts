@@ -36,7 +36,7 @@ function bashOutput(tc: TestCase) {
     "cut off": "[output cut off]",
   }[ending];
   const diagnostic =
-    ending === "owned exit" ? "ENOENT: /tmp/claude-501/x/scratchpad/a" : "Command output:";
+    ending === "owned exit" ? "EACCES: /tmp/claude-501/x/scratchpad/a" : "Command output:";
   const trailer = ending === "cut off" ? `\n${exitLine}\n${status}` : `\n${status}`;
   const headUnits = size === "long" ? headLimit - 1 + offset : padding;
   const tailUnits = size === "long" ? tailLimit + 1 + offset - astral.length : padding;
