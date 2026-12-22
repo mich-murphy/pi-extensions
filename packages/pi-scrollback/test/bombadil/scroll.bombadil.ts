@@ -50,7 +50,7 @@ function marker(row: string): Marker | null {
 }
 
 function readView(state: State): View | null {
-  if (state.scrollOffset !== 0) {
+  if (state.scroll.above !== 0) {
     return null;
   }
 
