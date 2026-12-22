@@ -84,6 +84,7 @@ describe("coffee lifecycle", () => {
     await pi.emit("agent_start");
     await pi.command("on");
     expect(pi.spawned).toHaveLength(1);
+    await expect(pi.emit("session_shutdown")).resolves.toBeUndefined();
   });
 
   test("keeps separate Pi runtimes independent", async () => {
@@ -210,8 +211,10 @@ describe("coffee lifecycle", () => {
 
   test("names the failed operation and its code", async () => {
     const pi = harness();
+    pi.setIdle(false);
     await pi.emit("agent_start");
     pi.spawned[0]?.child.fail("start", "EAGAIN");
+    expect(pi.spawned).toHaveLength(1);
     await pi.emit("agent_start");
     pi.spawned[1]?.child.fail("stop", "EPERM");
 
@@ -283,6 +286,7 @@ describe("/coffee command", () => {
     expect(pi.spawned).toHaveLength(1);
 
     await pi.emit("agent_end");
+    await pi.emit("agent_settled");
     expect(pi.spawned[0]?.child.stops).toBe(0);
 
     pi.setIdle(true);
