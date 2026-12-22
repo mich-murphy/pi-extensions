@@ -168,6 +168,13 @@ const ResolveEvent = Schema.Struct({
   layer: Schema.Literals(LAYERS),
 });
 
+const DismissEvent = Schema.Struct({
+  type: Schema.Literal("dismiss"),
+  ...stamp,
+  group: GroupId,
+  reason: Line,
+});
+
 const ReopenEvent = Schema.Struct({
   type: Schema.Literal("reopen"),
   ...stamp,
@@ -272,6 +279,7 @@ const LedgerEvent = Schema.Union([
   CallsEvent,
   SearchOutcomeEvent,
   ResolveEvent,
+  DismissEvent,
   ReopenEvent,
   TriageEvent,
 ]);

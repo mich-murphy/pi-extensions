@@ -58,6 +58,7 @@ const KINDS = [
   "user",
   "calls",
   "resolve",
+  "dismiss",
   "reopen",
   "triage",
 ] as const;
@@ -195,7 +196,7 @@ function drawRecordLike(row: Row, kind: "report" | "user" | "calls"): LedgerEven
 
 function drawGroupRow(
   { tc, n, at, seen }: Row,
-  kind: "resolve" | "reopen" | "triage",
+  kind: "resolve" | "dismiss" | "reopen" | "triage",
 ): LedgerEvent {
   const group = tc.draw(
     sampledFrom(seen.length > 0 && tc.draw(booleans(), "recorded group") ? [...seen] : GROUPS),
@@ -204,6 +205,10 @@ function drawGroupRow(
 
   if (kind === "resolve") {
     return { type: "resolve", id: idOf(n), at, group, commit: "abc1234", layer: "test" };
+  }
+
+  if (kind === "dismiss") {
+    return { type: "dismiss", id: idOf(n), at, group, reason: "Not a bug" };
   }
 
   if (kind === "reopen") {

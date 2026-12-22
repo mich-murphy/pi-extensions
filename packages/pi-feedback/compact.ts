@@ -153,7 +153,7 @@ function groupFacts(
   }
 
   for (const event of events) {
-    if (event.type === "resolve") {
+    if (event.type === "resolve" || event.type === "dismiss") {
       const known = facts.get(event.group);
 
       if (known?.firstRecord !== undefined && earlier(known.firstRecord, event)) {

@@ -144,7 +144,7 @@ function pairKey(owner: string, fingerprint: string): string {
 }
 
 const recurrenceKinds = ["record", "excluded", "reopen"] as const;
-const actionKinds = [...recurrenceKinds, "resolve"] as const;
+const actionKinds = [...recurrenceKinds, "resolve", "dismiss"] as const;
 type EpochAction = (typeof actionKinds)[number];
 type EpochRecord = { readonly action: EpochAction; readonly event: LedgerEvent };
 
@@ -164,8 +164,19 @@ function epochFixture(action: EpochAction, i: number, tie: boolean): EpochRecord
       commit: n.toString(16).padStart(7, "a"),
       layer: "test",
     } as const,
+    dismiss: { ...base, type: "dismiss", group: historicalGroup, reason: `reason ${n}` } as const,
   };
   return { action, event: { ...actions[action], at } };
+}
+
+function expectedClosing(closing: LedgerEvent | undefined) {
+  return {
+    resolution:
+      closing?.type === "resolve"
+        ? { commit: closing.commit, layer: closing.layer, at: closing.at }
+        : undefined,
+    dismissal: closing?.type === "dismiss" ? { reason: closing.reason, at: closing.at } : undefined,
+  };
 }
 
 function expectedEpoch(history: ReadonlyArray<EpochRecord>) {
@@ -174,25 +185,23 @@ function expectedEpoch(history: ReadonlyArray<EpochRecord>) {
     return undefined;
   }
   const relevant = history.slice(first);
-  const last = relevant.findLastIndex(({ action }) => action === "resolve");
+  const last = relevant.findLastIndex(({ action }) => action === "resolve" || action === "dismiss");
   const live = relevant.slice(last + 1);
-  const resolution = relevant[last]?.event;
-  const afterResolve = live.length === 0 ? "resolved" : "reopened";
-  const status = last === -1 ? "open" : afterResolve;
+  const closing = relevant[last]?.event;
+  const closed = closing?.type === "dismiss" ? "dismissed" : "resolved";
+  const afterClosing = live.length === 0 ? closed : "reopened";
+  const status = last === -1 ? "open" : afterClosing;
   return {
     status,
     records: live.filter(({ action }) => action === "record").length,
     excluded: live.filter(({ action }) => action === "excluded").length,
-    resolution:
-      resolution?.type === "resolve"
-        ? { commit: resolution.commit, layer: resolution.layer, at: resolution.at }
-        : undefined,
+    ...expectedClosing(closing),
   };
 }
 
 function epochView(group: Group) {
-  const { status, records, excluded, resolution } = group;
-  return { status, records, excluded, resolution };
+  const { status, records, excluded, resolution, dismissal } = group;
+  return { status, records, excluded, resolution, dismissal };
 }
 
 function epochSnapshots(actions: ReadonlyArray<EpochAction>, tie: boolean) {
@@ -354,6 +363,8 @@ describe("queue compatibility and ranking", () => {
         "reopen",
         "resolve",
         "resolve",
+        "dismiss",
+        recurrence,
         ...extra,
       ];
       for (const [i, { actual, spectator, expected }] of epochSnapshots(
@@ -362,7 +373,7 @@ describe("queue compatibility and ranking", () => {
       ).entries()) {
         assert.deepEqual(actual, expected, `epoch after operation ${i + 1}`);
         assert.deepEqual(spectator, [
-          { status: "open", records: 1, excluded: 0, resolution: undefined },
+          { status: "open", records: 1, excluded: 0, resolution: undefined, dismissal: undefined },
         ]);
       }
       hit(recurrence);

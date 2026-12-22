@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Option, Schema } from "effect";
 import { cleanLedgerText, keepEnds } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
-import { groupRecords } from "./queue.ts";
+import { groupRecords, isClosed } from "./queue.ts";
 import type { Group } from "./queue.ts";
 import { redact } from "./redact.ts";
 import { run, TRIAGE_TIMEOUT } from "./triage-exec.ts";
@@ -228,7 +228,7 @@ function relatedGroupsOf(
       if (
         candidate.id === group.id ||
         candidate.owner !== group.owner ||
-        candidate.status === "resolved" ||
+        isClosed(candidate.status) ||
         candidate.records === 0
       ) {
         return [];
@@ -285,7 +285,9 @@ export async function gatherEvidence(options: {
     reports: events.filter((event) => linked.has(event.id)),
     callExcerpts: await callExcerpts(options.agentDir, examples),
     priorResolutions: events.filter(
-      (event) => (event.type === "resolve" || event.type === "triage") && event.group === group.id,
+      (event) =>
+        (event.type === "resolve" || event.type === "dismiss" || event.type === "triage") &&
+        event.group === group.id,
     ),
     relatedGroups: relatedGroupsOf(
       queue.map((known) => known.group),

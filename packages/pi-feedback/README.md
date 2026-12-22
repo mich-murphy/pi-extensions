@@ -32,7 +32,9 @@ From this checkout, list reports without calling a model:
 node --experimental-strip-types packages/pi-feedback/cli.ts reports
 ```
 
-Use `queue` for review. It shows owned failures, Pi core candidates, written reports and reopened groups. It skips resolved groups and prior triage verdicts until a later session brings new evidence. A ready group needs counted records from at least two sessions.
+Use `queue` for review. It shows owned failures, Pi core candidates, written reports and reopened groups. It skips resolved and dismissed groups, and prior triage verdicts, until new evidence arrives. A ready group needs counted records from at least two sessions.
+
+Use `resolve <group> <commit> <layer>` when a commit fixed the cause. Use `dismiss <group> <reason>` when there is nothing to fix. A new record reopens either.
 
 Use `queue --all --json` for the full history, including unowned automatic failures and excluded records. An area identifies the reported component or MCP server, not who caused the failure. `null` rates mean absent counts, not zero.
 
