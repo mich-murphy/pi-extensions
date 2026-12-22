@@ -480,8 +480,8 @@ export function createHostAdapter(
       lease?.release();
     } finally {
       releasing = false;
+      lease = next;
     }
-    lease = next;
   }
 
   function currentRoot(): RenderComponent | undefined {

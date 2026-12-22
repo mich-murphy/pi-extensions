@@ -311,6 +311,35 @@ describe("scrollback layout ownership", () => {
     assert.equal(b[LAYOUT_NODE]().entries.length, 2);
   });
 
+  test("a root gets its header back after a release that throws", () => {
+    const { tui } = propertyTui();
+    const adapter = createHostAdapter(tui, (text) => text);
+    const a = propertyViewport("A").root;
+    const onRemove = vi.fn<() => void>().mockImplementationOnce(() => {
+      throw new Error("B can't be released");
+    });
+    const b = new Proxy(propertyViewport("B").root, {
+      deleteProperty: (target, key) => {
+        onRemove();
+        return Reflect.deleteProperty(target, key);
+      },
+    });
+    const fail = () => {
+      tui.setLayoutRoot(b);
+      adapter.render(40);
+      tui.setLayoutRoot(a);
+      throw new Error("A probe failed");
+    };
+    Object.defineProperty(a, LAYOUT_NODE, { configurable: true, value: fail });
+    tui.setLayoutRoot(a);
+    assert.throws(() => adapter.render(40), /can't be released/u);
+    tui.setLayoutRoot(b);
+    adapter.render(40);
+    assert.equal(b[LAYOUT_NODE]().entries.length, 3);
+    adapter.dispose();
+    assert.equal(b[LAYOUT_NODE]().entries.length, 2);
+  });
+
   test("a root shown again just before its hook is removed gets its header back", () => {
     const { tui } = propertyTui();
     const adapter = createHostAdapter(tui, (text) => text);
