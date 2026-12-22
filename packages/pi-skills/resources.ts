@@ -90,7 +90,7 @@ export function toggleResources(
   contributedSkills: ReadonlySet<ResourcePath>,
 ): ReadonlyArray<ToggleResource> {
   const cwd = resourcePathId(options.cwd, options.cwd);
-  const agentDirectory = resourcePathId(getAgentDir(), cwd);
+  const agentDirectory = resourcePathId(getAgentDir(), process.cwd());
   const globalSkillRoots = [join(agentDirectory, "skills"), join(homedir(), ".agents", "skills")];
 
   const locator = new RepositoryLocator();
