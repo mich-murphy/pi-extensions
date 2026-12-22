@@ -13,8 +13,8 @@ import {
 } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import { linkedSignals, linkIndex } from "./links.ts";
-import { exampleOf, groupRecords } from "./queue.ts";
-import { isRecord, sessionCreatedAt, sessionStarts, settles } from "./triage-select.ts";
+import { exampleOf, groupRecords, isClosing, isRecord } from "./queue.ts";
+import { sessionCreatedAt, sessionStarts, settles } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
 const DAY = 86_400_000;
@@ -50,7 +50,6 @@ type Stamp = Pick<LedgerEvent, "at" | "id">;
 type GroupFacts = {
   firstRecord?: Stamp;
   firstResolve?: Stamp;
-  lastResolve?: Stamp;
 };
 
 export type CompactResult = {
@@ -157,12 +156,11 @@ function groupFacts(
   }
 
   for (const event of events) {
-    if (event.type === "resolve" || event.type === "dismiss") {
+    if (isClosing(event)) {
       const known = facts.get(event.group);
 
       if (known?.firstRecord !== undefined && earlier(known.firstRecord, event)) {
         known.firstResolve = oldest(known.firstResolve, event);
-        known.lastResolve = newest(known.lastResolve, event);
       }
     }
   }
@@ -180,6 +178,7 @@ function protectedIds(
   records: ReadonlyArray<RecordEvent>,
   facts: ReadonlyMap<string, GroupFacts>,
 ): ReadonlySet<string> {
+  const first = new Map<string, RecordEvent>();
   const chosen = new Map<string, RecordEvent>();
   const keep = (key: string, record: RecordEvent): void => {
     chosen.set(key, newest(chosen.get(key), record));
@@ -187,20 +186,22 @@ function protectedIds(
 
   for (const record of records) {
     const group = groupId(record.owner, record.fingerprint);
-    const { firstResolve, lastResolve } = facts.get(group) ?? {};
+    const { firstResolve } = facts.get(group) ?? {};
+
+    if (record.type === "signal") {
+      first.set(group, oldest(first.get(group), record));
+    }
 
     if (firstResolve !== undefined && earlier(record, firstResolve)) {
       keep(`${group}\nbefore resolve`, record);
     }
 
-    if (lastResolve === undefined || earlier(lastResolve, record)) {
-      for (const key of liveKeys(record)) {
-        keep(`${group}\n${key}`, record);
-      }
+    for (const key of liveKeys(record)) {
+      keep(`${group}\n${key}`, record);
     }
   }
 
-  return new Set([...chosen.values()].map((record) => record.id));
+  return new Set([...first.values(), ...chosen.values()].map((record) => record.id));
 }
 
 function sessionFirstIds(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<string> {
@@ -244,9 +245,7 @@ function latestStartIds(
 
 function settledLinkIds(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<string> {
   const settled = new Set(
-    events.flatMap((event) =>
-      event.type === "resolve" || event.type === "dismiss" || settles(event) ? [event.group] : [],
-    ),
+    events.flatMap((event) => (isClosing(event) || settles(event) ? [event.group] : [])),
   );
   const links = linkIndex(events);
 

@@ -1,6 +1,7 @@
 import { Option, Schema } from "effect";
 import { appendEvent, readLedger } from "./ledger.ts";
 import type { LedgerEvent, Triage } from "./ledger.ts";
+import { isClosing } from "./queue.ts";
 import { run } from "./triage-exec.ts";
 import { withTriageLock } from "./triage-lock.ts";
 
@@ -22,13 +23,10 @@ function isOpened(event: LedgerEvent): event is Opened {
   );
 }
 
-function awaitingMerge(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<Opened> {
-  const resolvedAfter = (row: Opened): boolean =>
-    events.some(
-      (event) => event.type === "resolve" && event.group === row.group && event.at > row.at,
-    );
-
-  return events.filter((event) => isOpened(event)).filter((row) => !resolvedAfter(row));
+function awaitsMerge(row: Opened, events: ReadonlyArray<LedgerEvent>): boolean {
+  return !events.some(
+    (event) => isClosing(event) && event.group === row.group && event.at > row.at,
+  );
 }
 
 export type SyncOptions = {
@@ -37,8 +35,6 @@ export type SyncOptions = {
   readonly env: NodeJS.ProcessEnv;
   readonly out: (text: string) => void;
 };
-
-const resolvedKey = (group: string, commit: string): string => `${group}\n${commit}`;
 
 async function mergeCommitOf(row: Opened, options: SyncOptions): Promise<string | undefined> {
   const viewed = await run("gh", ["pr", "view", row.pr, "--json", "state,mergeCommit"], {
@@ -59,39 +55,41 @@ async function mergeCommitOf(row: Opened, options: SyncOptions): Promise<string 
 
 async function syncOnce(options: SyncOptions, requireOwner: () => Promise<void>): Promise<number> {
   const { events } = await readLedger(options.ledger);
-  const resolved = new Set(
-    events.flatMap((event) =>
-      event.type === "resolve" ? [resolvedKey(event.group, event.commit)] : [],
-    ),
-  );
-  const appendResolution = async (row: Opened, commit: string) => {
+  const opened = events.filter((event) => isOpened(event));
+  const own = new Set<string>();
+
+  const resolveMerge = async (row: Opened, commit: string): Promise<void> => {
+    const { group, verdict } = row;
+    const { events: latest } = await readLedger(options.ledger);
+    const others = latest.filter((event) => !own.has(event.id));
+    const named = latest.some(
+      (event) => event.type === "resolve" && event.group === group && event.commit === commit,
+    );
+
+    if (named || !awaitsMerge(row, others)) {
+      return;
+    }
+
     await requireOwner();
-
-    return appendEvent(options.ledger, {
-      type: "resolve",
-      group: row.group,
-      commit,
-      layer: row.verdict.layer,
-    });
+    const { layer } = verdict;
+    const resolved = await appendEvent(options.ledger, { type: "resolve", group, commit, layer });
+    own.add(resolved.id);
+    options.out(`Resolved ${group} with ${commit} (${layer}).\n`);
   };
-  let count = 0;
 
-  for (const row of awaitingMerge(events)) {
+  for (const row of opened.filter((candidate) => awaitsMerge(candidate, events))) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- one gh call at a time keeps within GitHub's rate limit
     const commit = await mergeCommitOf(row, options);
 
-    if (commit !== undefined && !resolved.has(resolvedKey(row.group, commit))) {
+    if (commit !== undefined) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- rows are appended in ledger order
-      await appendResolution(row, commit);
-      resolved.add(resolvedKey(row.group, commit));
-      options.out(`Resolved ${row.group} with ${commit} (${row.verdict.layer}).\n`);
-      count += 1;
+      await resolveMerge(row, commit);
     }
   }
 
-  options.out(`${count} merged.\n`);
+  options.out(`${own.size} merged.\n`);
 
-  return count;
+  return own.size;
 }
 
 export async function syncTriage(options: SyncOptions): Promise<number> {

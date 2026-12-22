@@ -3,7 +3,7 @@ import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
 import { OUTCOMES_USAGE, outcomesCommand } from "./outcomes-command.ts";
 import { UNATTRIBUTED } from "./owner.ts";
-import { deriveGroups, groupRecords, isClosed, listReports } from "./queue.ts";
+import { byTime, deriveGroups, groupRecords, isClosed, listReports } from "./queue.ts";
 import type { Group, GroupRecords } from "./queue.ts";
 import { TRIAGE_USAGE, triageCommand } from "./triage-cli.ts";
 import { suppressionCheck } from "./triage-select.ts";
@@ -66,10 +66,12 @@ function lineageCount(group: Group): string {
 
 type QueueRow = Group & { readonly area: string | undefined };
 
-function queueRow({ group, live }: GroupRecords): QueueRow {
-  const report = live.findLast((event) => event.type === "report");
+function queueRow({ group, live, linked }: GroupRecords): QueueRow {
+  const reported = [...linked, ...live]
+    .toSorted((a, b) => byTime(a, b))
+    .flatMap((event) => (event.type === "report" ? (event.area ?? []) : []));
   const server = /^mcp__(?<server>.+?)__.+$/u.exec(group.tool ?? "")?.groups?.server;
-  const area = report?.area ?? (server === undefined ? undefined : `mcp:${server}`);
+  const area = reported.at(-1) ?? (server === undefined ? undefined : `mcp:${server}`);
 
   return { ...group, area };
 }
@@ -80,7 +82,7 @@ function forReview({ group, live }: GroupRecords): boolean {
   }
 
   if (
-    (group.status === "reopened" && group.excluded === 0) ||
+    group.status === "reopened" ||
     group.linkedReports.length > 0 ||
     group.userReports.length > 0
   ) {
@@ -135,13 +137,17 @@ function formatTable(
   return `${lines.join("\n")}\n`;
 }
 
-function formatGroups(groups: ReadonlyArray<QueueRow>): string {
-  return groups.length === 0
+function formatGroups(groups: ReadonlyArray<QueueRow>, open: number): string {
+  if (groups.length > 0) {
+    return formatTable(
+      HEADER,
+      groups.map((group) => row(group)),
+    );
+  }
+
+  return open === 0
     ? "No open groups.\n"
-    : formatTable(
-        HEADER,
-        groups.map((group) => row(group)),
-      );
+    : `Nothing to review. Open groups hidden: ${open}. Rerun with --all to list them.\n`;
 }
 
 function json(value: unknown): string {
@@ -192,7 +198,8 @@ async function readView(view: View, args: ReadonlyArray<string>, io: CliIo): Pro
   }
 
   const isSuppressed = suppressionCheck(events);
-  const groups = groupRecords(events).flatMap((entry) => {
+  const entries = groupRecords(events);
+  const groups = entries.flatMap((entry) => {
     const suppressed = isSuppressed(entry);
     if (!options.has("--all") && (!forReview(entry) || suppressed)) {
       return [];
@@ -203,7 +210,8 @@ async function readView(view: View, args: ReadonlyArray<string>, io: CliIo): Pro
     return [suppressed ? { ...item, ready: false } : item];
   });
 
-  io.out(options.has("--json") ? json(groups) : formatGroups(groups));
+  const open = entries.filter(({ group }) => !isClosed(group.status)).length;
+  io.out(options.has("--json") ? json(groups) : formatGroups(groups, open));
 
   return 0;
 }

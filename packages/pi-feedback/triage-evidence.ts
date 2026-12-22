@@ -5,11 +5,10 @@ import { Option, Schema } from "effect";
 import { reportFingerprint, signalFingerprint, userFingerprint } from "./fingerprint.ts";
 import { cleanLedgerText, keepEnds } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent, Signal } from "./ledger.ts";
-import { groupRecords, isClosed } from "./queue.ts";
+import { groupRecords, isClosed, isRecord } from "./queue.ts";
 import type { Group, GroupRecords } from "./queue.ts";
 import { redact } from "./redact.ts";
 import { run, TRIAGE_TIMEOUT } from "./triage-exec.ts";
-import { isRecord } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
 const byName = (a: string, b: string): number => Number(a > b) - Number(a < b);

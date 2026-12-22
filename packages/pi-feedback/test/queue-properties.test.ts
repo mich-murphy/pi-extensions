@@ -179,17 +179,37 @@ function expectedClosing(closing: LedgerEvent | undefined) {
   };
 }
 
+function closes({ action }: EpochRecord): boolean {
+  return action === "resolve" || action === "dismiss";
+}
+
+function isEvidence({ action }: EpochRecord): boolean {
+  return action === "record" || action === "excluded";
+}
+
+function replayOrder(history: ReadonlyArray<EpochRecord>, tie: boolean) {
+  return tie
+    ? [
+        ...history.filter((entry) => !isEvidence(entry)),
+        ...history.filter((entry) => isEvidence(entry)),
+      ]
+    : history.slice(
+        Math.max(
+          0,
+          history.findIndex((entry) => isEvidence(entry)),
+        ),
+      );
+}
+
 function expectedEpoch(history: ReadonlyArray<EpochRecord>) {
-  const first = history.findIndex(({ action }) => action === "record" || action === "excluded");
-  if (first === -1) {
+  if (!history.some((entry) => isEvidence(entry))) {
     return undefined;
   }
-  const relevant = history.slice(first);
-  const last = relevant.findLastIndex(({ action }) => action === "resolve" || action === "dismiss");
-  const live = relevant.slice(last + 1);
-  const closing = relevant[last]?.event;
+  const last = history.findLastIndex((entry) => closes(entry));
+  const live = history.slice(last + 1);
+  const closing = history[last]?.event;
   const closed = closing?.type === "dismiss" ? "dismissed" : "resolved";
-  const afterClosing = live.length === 0 ? closed : "reopened";
+  const afterClosing = live.some(({ action }) => action !== "excluded") ? "reopened" : closed;
   const status = last === -1 ? "open" : afterClosing;
   return {
     status,
@@ -215,7 +235,7 @@ function epochSnapshots(actions: ReadonlyArray<EpochAction>, tie: boolean) {
     return {
       actual: groups.filter(({ id }) => id !== otherGroup).map((group) => epochView(group)),
       spectator: groups.filter(({ id }) => id === otherGroup).map((group) => epochView(group)),
-      expected: [expectedEpoch(prefix)].filter((epoch) => epoch !== undefined),
+      expected: [expectedEpoch(replayOrder(prefix, tie))].filter((epoch) => epoch !== undefined),
     };
   });
 }
