@@ -121,6 +121,8 @@ export function modelFamilyOf(modelId: string): ModelFamily | undefined {
 // https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-limitations
 const concreteCacheMinimums = new Map(
   Object.entries({
+    "claude-sonnet-5-6": 512,
+    "claude-opus-5-6": 512,
     "claude-sonnet-5-5": 512,
     "claude-opus-5-5": 512,
     "claude-fable-5-2": 512,
