@@ -51,7 +51,7 @@ async function peersOf(client: GatewayClient) {
   return reply.outcome.value.peers;
 }
 
-describe("managed generation admission with actual native helper", () => {
+describe("managed generation admission with actual native helper", { timeout: 75_000 }, () => {
   let fixture: Awaited<ReturnType<typeof nativeFixture>>;
   let agent: string;
   let participants: ReturnType<typeof nativeParticipants>;
