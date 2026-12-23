@@ -90,14 +90,6 @@ describe("footer status", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("shows `feedback ●` at session start when a ready group exists", async () => {
-    await writeLedger(READY);
-    const pi = registered();
-    pi.start("startup");
-    await settle();
-    expect(pi.status("feedback")).toBe(SHOWN);
-  });
-
   test("shows nothing when no group is ready", async () => {
     await writeLedger([signal({ n: 1, session: "a" })]);
     const pi = registered();
@@ -112,6 +104,7 @@ describe("footer status", () => {
     const pi = registered();
     pi.start("startup");
     await settle();
+    expect(pi.status("feedback")).toBe(SHOWN);
     await pi.command("off");
     expect(pi.status("feedback")).toBeUndefined();
     await settle();
@@ -193,7 +186,10 @@ describe("footer status", () => {
     await pi.shutdown();
     const before = pi.statusCalls.length;
     pending[0]?.resolve({ events: READY, skipped: 0 });
+    await settle();
     pi.compacted();
+    await settle();
+    pending[1]?.resolve({ events: READY, skipped: 0 });
     await settle();
     expect(pi.statusCalls).toHaveLength(before);
   });

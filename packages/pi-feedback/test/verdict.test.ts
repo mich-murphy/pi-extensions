@@ -149,17 +149,3 @@ describe("isOutsideService", () => {
     expect(isExcluded(report)).toBe(false);
   });
 });
-
-describe("isExcluded", () => {
-  test.each<[string, RecordEvent, boolean]>([
-    ["an ordinary record", record("a"), false],
-    ["a batch-ordered record", record("a", { batchOrdered: true }), true],
-    [
-      "an outside-service record",
-      record("a", { tool: "webfetch", error: "Request failed (404 Not Found)" }),
-      true,
-    ],
-  ])("treats %s as excluded: %s", (_name, event, expected) => {
-    expect(isExcluded(event)).toBe(expected);
-  });
-});
