@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { compactLedger } from "../compact.ts";
 import { registerFeedback } from "../feedback.ts";
 import { groupId } from "../fingerprint.ts";
-import { appendEvent, ledgerPath, readLedger } from "../ledger.ts";
+import { appendEvent, ledgerPath, readLedger, stagedPath } from "../ledger.ts";
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { selectCandidate } from "../triage-select.ts";
@@ -699,6 +699,28 @@ describe("ledger compaction", () => {
     const names = await readdir(dirname(file));
     expect(names.toSorted()).toStrictEqual(["ledger.jsonl", "ledger.jsonl.compacted"]);
     await expect(readLedger(file)).resolves.toStrictEqual({ events: [live, stranded], skipped: 0 });
+  });
+
+  test("leaves a staged file that another compaction may still be using", async () => {
+    const live = signal({ n: 2, session: "b" });
+    const busy = signal({ n: 1, session: "a" });
+    await write([live]);
+    const staged = stagedPath(file, LATER.getTime() - 9 * 60_000);
+    await writeFile(staged, lines([busy]));
+
+    await compactLedger(file, LATER, true);
+
+    await expect(readFile(staged, "utf8")).resolves.toBe(lines([busy]));
+    await expect(readFile(file, "utf8")).resolves.toBe(lines([live]));
+  });
+
+  test("has nothing to compact before the ledger exists", async () => {
+    await expect(compactLedger(file, LATER, true)).resolves.toStrictEqual({
+      status: "compacted",
+      kept: 0,
+      removed: 0,
+      shortened: 0,
+    });
   });
 
   test("waits at shutdown for a compaction started at session start", async () => {
