@@ -128,15 +128,76 @@ describe("pi-feedback commands", () => {
     ]);
   });
 
-  test("a report brings an unowned signal into view even when the failure was excluded", async () => {
+  test("reports bring an unowned signal into view under the latest area named, even when the failure was excluded", async () => {
     const owner = "unattributed";
     const failure = signal({ n: 3, session: "a", owner, cause: "parallel-batch" });
-    const linked = { ...report({ n: 4, session: "a", owner }), toolCallIds: ["failed"] };
-    write(io.ledger, [{ ...failure, toolCallId: "failed" }, linked]);
+    const area = "environment";
+    const linked = { ...report({ n: 5, session: "a", owner }), area, toolCallIds: ["failed"] };
+    const { area: _area, ...unnamed } = { ...linked, ...report({ n: 6, session: "a", owner }) };
+    const older = { ...linked, ...report({ n: 4, session: "a", owner }), area: "instructions" };
+    write(io.ledger, [{ ...failure, toolCallId: "failed" }, older, linked, unnamed]);
     await run("queue", "--json");
     expect(JSON.parse(io.stdout)).toMatchObject([
       { id: claudeGroup },
-      { owner, records: 0, linkedReports: [linked.id] },
+      { owner, area, records: 0, linkedReports: [older.id, linked.id, unnamed.id] },
+    ]);
+  });
+
+  test.each([
+    { name: "a newer linked report", linked: [5, 5], alone: [3, 3], area: "pi" },
+    { name: "a newer standalone report", linked: [5, 5], alone: [6, 6], area: "instructions" },
+    { name: "a newer report with a lower ID", linked: [5, 5], alone: [4, 6], area: "instructions" },
+    { name: "a tied linked report's higher ID", linked: [5, 5], alone: [3, 5], area: "pi" },
+    {
+      name: "a tied standalone report's higher ID",
+      linked: [5, 5],
+      alone: [6, 5],
+      area: "instructions",
+    },
+  ] as const)("takes the area from $name", async ({ linked, alone, area }) => {
+    const file = join(root, "area.jsonl");
+    const session = "a";
+    const at = (n: number) => signal({ n, session }).at;
+    write(file, [
+      { ...signal({ n: 1, session }), toolCallId: "failed" },
+      {
+        ...report({ n: linked[0], session }),
+        at: at(linked[1]),
+        area: "pi",
+        toolCallIds: ["failed"],
+      },
+      {
+        ...report({ n: alone[0], session, fingerprint: "read: ENOENT" }),
+        at: at(alone[1]),
+        area: "instructions",
+      },
+    ]);
+
+    await run("queue", "--json", file);
+
+    expect(JSON.parse(io.stdout)).toMatchObject([{ id: claudeGroup, area }]);
+  });
+
+  test("counts hidden open groups, and lists a reopened one despite excluded failures", async () => {
+    const file = join(root, "unowned.jsonl");
+    const owner = "unattributed";
+    const group = groupId(owner, "read: ENOENT");
+    const excluded = { session: "c", owner, cause: "parallel-batch" } as const;
+
+    write(file, [signal({ n: 3, session: "a", owner })]);
+    await run("queue", file);
+    expect(io.stdout).toBe(
+      "Nothing to review. Open groups hidden: 1. Rerun with --all to list them.\n",
+    );
+
+    write(file, [resolveEvent(4, group), signal({ n: 5, ...excluded })]);
+    await run("queue", file);
+    expect(io.stdout).toBe("No open groups.\n");
+
+    write(file, [signal({ n: 6, session: "b", owner }), signal({ n: 7, ...excluded })]);
+    await run("queue", "--json", file);
+    expect(JSON.parse(io.stdout)).toMatchObject([
+      { id: group, status: "reopened", records: 1, excluded: 2 },
     ]);
   });
 

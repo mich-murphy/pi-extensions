@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -162,6 +162,72 @@ describe("triage sync", () => {
     await expect(sync()).resolves.toBe(0);
     await expect(resolves()).resolves.toHaveLength(1);
   });
+
+  test("leaves a group alone, without asking GitHub, when it was dismissed after its pull request opened", async () => {
+    await write([
+      signal({ n: 1, session: "a" }),
+      signal({ n: 2, session: "b" }),
+      opened("2026-11-25T00:00:00.003Z"),
+      {
+        type: "dismiss",
+        id: "00000000-0000-4000-8000-000000000004",
+        at: "2026-11-25T00:00:00.004Z",
+        group: GROUP,
+        reason: "not a bug",
+      },
+      signal({ n: 5, session: "c" }),
+    ]);
+
+    await expect(sync()).resolves.toBe(0);
+    await expect(resolves()).resolves.toStrictEqual([]);
+    await expect(readFile(join(root, "gh.log"), "utf8")).rejects.toThrow("ENOENT");
+  });
+
+  test("leaves a group alone when it is dismissed while GitHub is asked", async () => {
+    const dismissed = {
+      type: "dismiss",
+      id: "00000000-0000-4000-8000-000000000004",
+      at: "2026-11-25T00:00:00.004Z",
+      group: GROUP,
+      reason: "not a bug",
+    };
+    await write([signal({ n: 1, session: "a" }), opened("2026-11-25T00:00:00.003Z")]);
+    await writeFile(join(root, "row.json"), `${JSON.stringify(dismissed)}\n`);
+    await writeFile(
+      join(root, "bin", "gh"),
+      '#!/bin/sh\ncat row.json >> agent/harness-feedback/ledger.jsonl && cat "$FAKE_GH_VIEW"\n',
+    );
+
+    await expect(sync()).resolves.toBe(0);
+    const { events } = await readLedger(ledger);
+    expect(events.at(-1)).toStrictEqual(dismissed);
+    await expect(resolves()).resolves.toStrictEqual([]);
+  });
+
+  test("resolves a merge once when the ledger has no record of the group", async () => {
+    await write([opened("2026-11-25T00:00:00.003Z")]);
+
+    await expect(sync()).resolves.toBe(1);
+    await expect(sync()).resolves.toBe(0);
+    await expect(resolves()).resolves.toHaveLength(1);
+  });
+
+  test("records both merges when a group had two pull requests open", async () => {
+    await write([
+      signal({ n: 1, session: "a" }),
+      opened("2026-11-25T00:00:00.003Z"),
+      { ...opened("2026-11-25T00:00:00.004Z", 4), pr: "https://github.com/example/repo/pull/8" },
+    ]);
+    const second = JSON.stringify({ state: "MERGED", mergeCommit: { oid: SECOND_MERGE } });
+    await writeFile(
+      join(root, "bin", "gh"),
+      `#!/bin/sh\ncase "$*" in *pull/8*) echo '${second}' ;; *) echo '${MERGED_VIEW}' ;; esac\n`,
+    );
+
+    await expect(sync()).resolves.toBe(2);
+    await expect(resolves()).resolves.toMatchObject([{ commit: MERGE }, { commit: SECOND_MERGE }]);
+  });
+
   test("a recurrence fixed by a second pull request resolves again with the new merge commit", async () => {
     await write([
       signal({ n: 1, session: "a" }),

@@ -22,7 +22,7 @@ The queue labels a group `repo`, `upstream`, or neither. Use the recorded owner 
 
 The local ledger is `harness-feedback/ledger.jsonl` under `PI_CODING_AGENT_DIR` (normally `~/.pi/agent`). Restrict it and its backups to yourself. Text is shortened and common credentials become `<secret>`, but redaction misses secrets written in plain text. Local recording does not transmit the ledger. Triage can send evidence to your provider.
 
-Compaction retains counted records, reports, call counts and resolution history. It can remove old excluded failures and shorten old error text. A report's link to a failure ends when that failure is removed. A failure linked to a report stays if the report's own group, or any group it links to, has ever been resolved or dismissed in the same ledger file, or has a triage row there whose outcome is `recorded` or `pr-opened`. Compaction doesn't see rows added while it runs. Copy the ledger before investigating an incident if you need the original evidence. Use `compact` through the CLI rather than editing it in place.
+Compaction retains counted records, reports, call counts and resolution history. It can remove old excluded failures, but always keeps each group's first failure, and can shorten old error text. A report's link to a failure ends when that failure is removed. A failure linked to a report stays if the report's own group, or any group it links to, has ever been resolved or dismissed in the same ledger file, or has a triage row there whose outcome is `recorded` or `pr-opened`. Compaction doesn't see rows added while it runs. Copy the ledger before investigating an incident if you need the original evidence. Use `compact` through the CLI rather than editing it in place.
 
 ## Triage the ledger
 
@@ -32,11 +32,11 @@ From this checkout, list reports without calling a model:
 node --experimental-strip-types packages/pi-feedback/cli.ts reports
 ```
 
-Use `queue` for review. It shows owned failures, Pi core candidates, written reports and reopened groups. It skips resolved and dismissed groups, and prior triage verdicts, until new evidence arrives. A ready group needs counted records from at least two sessions.
+Use `queue` for review. It shows owned failures, Pi core candidates, written reports and reopened groups. It skips resolved and dismissed groups. It also skips a group whose triage outcome is `recorded` or `pr-opened` until a session that started after the verdict records it, a new report reopens it or you reopen it. A counted failure from an earlier session can reopen the group without lifting the verdict. A ready group needs counted records from at least two sessions.
 
-Use `resolve <group> <commit> <layer>` when a commit fixed the cause. Use `dismiss <group> <reason>` when there is nothing to fix. A new record reopens either.
+Use `resolve <group> <commit> <layer>` when a commit fixed the cause. Use `dismiss <group> <reason>` when there is nothing to fix. A new counted failure, a new report or a manual reopen reopens either. An excluded failure alone doesn't.
 
-Use `queue --all --json` for the full history, including unowned automatic failures and excluded records. An area identifies the reported component or MCP server, not who caused the failure. `null` rates mean absent counts, not zero.
+Use `queue --all --json` to list every group, including unowned automatic failures and excluded records. An area identifies the reported component or MCP server, not who caused the failure. `null` rates mean absent counts, not zero.
 
 ## Search outcomes
 
@@ -50,6 +50,6 @@ Run triage from a git checkout. A copy installed by Nix isn't one, so `/feedback
 
 Without `--model`, standalone triage selects the highest `openai/gpt-<version>-sol` listed by Pi. `/feedback triage` instead uses the session's model. Set `PI_FEEDBACK_TRIAGE_EXTENSIONS` to extra extension file paths separated by `:` only if the run needs them.
 
-A fix that passes the gate can open a pull request. `triage sync` checks GitHub and records merged fixes as resolved. Triage never files an upstream issue; review the saved `upstream.md` and file it yourself if appropriate. Use `triage log` to find the run; traces live at `harness-feedback/triage/<run>/` under the agent directory and can include the prompt, session, logs and patch. Review them before sharing.
+A fix that passes the gate can open a pull request. `triage sync` checks GitHub and records merged fixes as resolved, unless the group was resolved or dismissed after the pull request opened. Triage never files an upstream issue; review the saved `upstream.md` and file it yourself if appropriate. Use `triage log` to find the run; traces live at `harness-feedback/triage/<run>/` under the agent directory and can include the prompt, session, logs and patch. Review them before sharing.
 
 If another run holds the lock, wait for that run. After a crash, the next run cleans up that ledger's recorded unfinished worktrees. Don't remove every `feedback-triage/*` worktree or branch: another agent directory can own it.

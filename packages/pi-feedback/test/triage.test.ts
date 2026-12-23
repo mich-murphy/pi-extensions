@@ -17,7 +17,7 @@ import type { ListedModel } from "../triage-model.ts";
 import { selectCandidate } from "../triage-select.ts";
 import { EMPTY_STREAM, foldEvent, gaveUp } from "../triage-stream.ts";
 import { decodeVerdict } from "../triage-verdict.ts";
-import { report, resolveEvent, signal, v7Session } from "./events.ts";
+import { reopenEvent, report, resolveEvent, signal, v7Session } from "./events.ts";
 
 const template = fileURLToPath(new URL("../prompts/triage.md", import.meta.url));
 const golden = fileURLToPath(new URL("fixtures/triage-prompt.golden.txt", import.meta.url));
@@ -184,6 +184,44 @@ describe("selectCandidate", () => {
     expect(selectCandidate([...ready, verdict, signal({ n: 5, session: "z" })])?.group.id).toBe(
       GROUP,
     );
+  });
+
+  test("a manual reopen lifts an earlier verdict, not a later one", () => {
+    const verdict = triageRow(3, "recorded");
+    expect(selectCandidate([...ready, verdict, reopenEvent(4, GROUP)])?.group.id).toBe(GROUP);
+    expect(
+      selectCandidate([...ready, reopenEvent(3, GROUP), triageRow(4, "recorded")]),
+    ).toBeUndefined();
+  });
+
+  test("a reopen from before the group's first record doesn't lift a verdict", () => {
+    const verdict = triageRow(1, "recorded");
+    const early = (n: number) => signal({ n, session: v7Session(Date.parse(verdict.at) - 1, n) });
+    const records = [early(3), early(4)];
+    expect(selectCandidate([verdict, reopenEvent(2, GROUP), ...records])).toBeUndefined();
+    expect(selectCandidate([verdict, ...records, reopenEvent(5, GROUP)])?.group.id).toBe(GROUP);
+  });
+
+  test("a linked report that reopens the group lifts an earlier verdict", () => {
+    const failure = {
+      ...signal({ n: 5, session: "a", cause: "parallel-batch" }),
+      toolCallId: "call-1",
+    };
+    const linked = { ...report({ n: 6, session: "a" }), toolCallIds: ["call-1"] };
+    const before = [...ready, triageRow(3, "recorded"), resolveEvent(4, GROUP), failure];
+    const after = [signal({ n: 7, session: "a" }), signal({ n: 8, session: "b" })];
+    expect(selectCandidate([...before, ...after], GROUP)).toBeUndefined();
+    expect(selectCandidate([...before, linked, ...after], GROUP)?.why).toBe("regressed");
+  });
+
+  test("a standalone report that reopens the group lifts an earlier verdict", () => {
+    const before = [...ready, triageRow(3, "recorded"), resolveEvent(4, GROUP)];
+    const written = report({ n: 5, session: "a", fingerprint: "read: ENOENT" });
+    const again = signal({ n: 6, session: "b" });
+    expect(
+      selectCandidate([...before, signal({ n: 5, session: "a" }), again], GROUP),
+    ).toBeUndefined();
+    expect(selectCandidate([...before, written, again], GROUP)?.why).toBe("regressed");
   });
 
   test("a later session's record still lifts a verdict after the group is resolved", () => {
