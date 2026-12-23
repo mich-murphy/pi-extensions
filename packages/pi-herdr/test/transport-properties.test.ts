@@ -666,6 +666,26 @@ describe("pi-herdr transport properties", () => {
     });
   }, 20_000);
 
+  test.each([
+    ["ending in a newline", "\n"],
+    ["with no newline", ""],
+  ])("refuses a response one byte over 8 MiB %s", async (_case, ending) => {
+    server.setHandler(({ socket, request }) => {
+      const start = `{"id":${JSON.stringify(request.id)},"result":{"type":"pong","protocol":22,"version":"`;
+      const end = '"}}';
+      const pad = "v".repeat(MAX_RESPONSE_BYTES + 1 - start.length - end.length);
+      socket.write(`${start}${pad}${end}${ending}`);
+    });
+    const request = createSocketTransport(server.socketPath).request(
+      "ping",
+      {},
+      { timeoutMs: 3000 },
+    );
+    await expect(Effect.runPromise(Effect.flip(request))).resolves.toMatchObject({
+      reason: `response exceeded ${MAX_RESPONSE_BYTES} bytes`,
+    });
+  });
+
   test("socket-fault-bounded-settlement: bare close event without end or error settles an indefinite wait cleanly", async () => {
     const fake = createSyntheticCloseSocket();
     const spy = vi.spyOn(net, "createConnection").mockReturnValue(fake.socket);
