@@ -70,6 +70,15 @@ describe("vimEditor commands", () => {
   );
 });
 
+describe("vimEditor pending keys", () => {
+  test("an unknown second key cancels the command without running on its own", () => {
+    const editor = normalMode("one", "dx");
+
+    expect(editor.getText()).toBe("one");
+    expectLabel(editor, "NORMAL");
+  });
+});
+
 describe("vimEditor inside Pi", () => {
   afterEach(resetKeyboard);
 
