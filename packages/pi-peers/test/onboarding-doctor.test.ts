@@ -378,6 +378,12 @@ describe("doctor on files that setup wrote", () => {
       await resetLocal(setup.directory);
 
       await expect(hasResetTarget(setup.directory)).resolves.toBe(false);
+      await expect(
+        applyLocal(setup.directory, setup.plan, NO_BACKEND, () => undefined),
+      ).resolves.toMatchObject({
+        executable: builtGateway,
+        socketPath: setup.plan.gateway.socketPath,
+      });
     },
   );
 
