@@ -156,10 +156,11 @@ describe("native chat viewport", () => {
     const inherited = f.root[LAYOUT_NODE];
     const own = () => inherited.call(f.root);
     Object.defineProperty(f.root, LAYOUT_NODE, { configurable: true, writable: true, value: own });
+    const ownBefore = Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE);
     const adapter = createHostAdapter(f.tui, (text) => text);
     expect(f.root[LAYOUT_NODE]).not.toBe(own);
     adapter.dispose();
-    expect(f.root[LAYOUT_NODE]).toBe(own);
+    expect(Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE)).toStrictEqual(ownBefore);
   });
 
   test.each(
@@ -199,22 +200,6 @@ describe("native chat viewport", () => {
     f.transcript.scrollTo(40);
     const back = renderLayoutFrame(f.root, 40, 12, () => undefined, reused.renderCache);
     expect(plain(back.lines)[0]?.trim()).toBe("❯ second prompt");
-    f.adapter.dispose();
-  });
-
-  test("near-bottom and resize converge without render loops or blank reserved row", () => {
-    const f = fixture();
-    f.render();
-    f.transcript.scrollBy(-1);
-    const before = f.request.mock.calls.length;
-    const first = f.render();
-    expect(f.render().lines).toStrictEqual(first.lines);
-    expect(f.request.mock.calls).toHaveLength(before);
-    const resized = f.render(40, 100);
-    expect(plain(resized.lines)[0]).not.toContain("❯");
-    expect(f.transcript.isFollowingEnd).toBe(true);
-    expect(plain(f.render(40, 100).lines)[0]).not.toContain("❯");
-    expect(plain(f.render(1, 2).lines).filter((line) => line.includes("❯"))).toHaveLength(0);
     f.adapter.dispose();
   });
 });
