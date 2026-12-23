@@ -343,7 +343,7 @@ async function checkDualKeyEnvelope(server: FaultSocketServer, tc: TestCase): Pr
   const transport = createSocketTransport(server.socketPath);
   const exit = await Effect.runPromiseExit(transport.request("ping", {}));
 
-  assert.strictEqual(Exit.isFailure(exit), true);
+  assert.strictEqual(failureTagOf(exit), "HerdrProtocolError");
 }
 
 async function checkInvalidUtf8Bytes(server: FaultSocketServer, tc: TestCase): Promise<void> {
