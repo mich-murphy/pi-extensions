@@ -1,6 +1,9 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { copyFile, cp, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ToolExecutionEndEvent } from "@earendil-works/pi-coding-agent";
@@ -16,6 +19,15 @@ import { fakePi } from "./fake-pi.ts";
 
 const SEARCH = "search_history";
 const CALL_ID = "synthetic-current-call";
+const SOURCE = "// synthetic deployment source bytes\n";
+const PACKAGES = fileURLToPath(new URL("../../", import.meta.url));
+const SOURCES = [
+  "pi-search/index.ts",
+  "pi-search/search.ts",
+  "pi-search/history.ts",
+  "shared/on-off-command.ts",
+] as const;
+const execFileAsync = promisify(execFile);
 const choices = [
   "self",
   "original",
@@ -43,16 +55,11 @@ async function setup(root: string) {
   const history = join(root, "pi-search", "history.ts");
   const ledger = join(root, "ledger.jsonl");
 
-  const files = [
-    entry,
-    history,
-    join(root, "pi-search", "search.ts"),
-    join(root, "shared", "on-off-command.ts"),
-  ];
   await Promise.all(
-    files.map(async (file) => {
+    SOURCES.map(async (source) => {
+      const file = join(root, source);
       await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, "// synthetic deployment source bytes\n");
+      await writeFile(file, SOURCE);
     }),
   );
 
@@ -123,7 +130,13 @@ async function setup(root: string) {
     observe,
     flush: pi.runEnd,
     off: async () => pi.command("off"),
+    on: async () => {
+      await pi.command("on");
+
+      return pi.notifications.at(-1)?.message;
+    },
     cli,
+    root,
     ledger,
     entry,
     history,
@@ -218,14 +231,90 @@ describe("search outcomes", () => {
     });
   });
 
-  test("keeps no attribution when installed bytes change before flush", async () => {
-    await withFixture(async ({ begin, observe, flush, cli, history }) => {
+  test("stops counting, and says so, when installed bytes change before flush", async () => {
+    await withFixture(async ({ begin, observe, flush, on, cli, history }) => {
       await begin();
       await observe("self");
       await writeFile(history, "// source changed\n");
       await flush();
+      await writeFile(history, SOURCE);
+      await observe("original");
+      await flush();
       const { text } = await cli();
       expect(JSON.parse(text)).toMatchObject({ status: "unobserved", cohorts: [] });
+      await expect(on()).resolves.toContain("confirm writing 1 search outcomes.");
+    });
+  });
+
+  test("turning feedback off during a flush discards its outcomes", async () => {
+    await withFixture(async ({ begin, observe, flush, off, ledger }) => {
+      await begin();
+      await observe("self");
+      const flushing = flush();
+      await off();
+      await flushing;
+      const { events } = await readLedger(ledger);
+      expect(events.some((row) => row.type === "search-outcome")).toBe(false);
+    });
+  });
+
+  test("turning feedback off and on again starts from zero", async () => {
+    await withFixture(async ({ begin, observe, flush, off, on, cli }) => {
+      await begin();
+      await observe("self");
+      await off();
+      await on();
+      await begin();
+      await observe("original");
+      await flush();
+      const { text } = await cli();
+      expect(JSON.parse(text)).toMatchObject({ cohorts: [{ opportunities: 1, failures: 0 }] });
+    });
+  });
+
+  test.each(SOURCES)("the fingerprint changes with %s", async (source) => {
+    await withFixture(async ({ cli, entry, root }) => {
+      const before = await cli("--fingerprint", entry);
+      await writeFile(join(root, source), "// source changed\n");
+      const after = await cli("--fingerprint", entry);
+      expect([before.code, after.code]).toStrictEqual([0, 0]);
+      expect(after.text).not.toBe(before.text);
+    });
+  });
+
+  test("Search loads with only the fingerprinted files present", async () => {
+    await withFixture(async ({ entry, root }) => {
+      await Promise.all(
+        SOURCES.map(async (source) => copyFile(join(PACKAGES, source), join(root, source))),
+      );
+      await symlink(join(PACKAGES, "..", "node_modules"), join(root, "node_modules"));
+      const script = `await import(${JSON.stringify(pathToFileURL(entry).href)}); console.log("loaded");`;
+      const { stdout } = await execFileAsync(process.execPath, [
+        "--experimental-strip-types",
+        "--no-warnings",
+        "--input-type=module",
+        "--eval",
+        script,
+      ]);
+      expect(stdout).toBe("loaded\n");
+    });
+  });
+
+  test("fingerprints only an absolute path to an unlinked pi-search entry", async () => {
+    await withFixture(async ({ cli, entry, history, root }) => {
+      const refused = { code: 2, text: "" };
+      await expect(cli("--fingerprint", entry)).resolves.toMatchObject({ code: 0 });
+      await expect(cli("--fingerprint", relative(process.cwd(), entry))).resolves.toStrictEqual(
+        refused,
+      );
+      await expect(cli("--fingerprint", history)).resolves.toStrictEqual(refused);
+      await cp(join(root, "pi-search"), join(root, "renamed"), { recursive: true });
+      await expect(cli("--fingerprint", join(root, "renamed", "index.ts"))).resolves.toStrictEqual(
+        refused,
+      );
+      await rm(history);
+      await symlink(join(root, "renamed", "history.ts"), history);
+      await expect(cli("--fingerprint", entry)).resolves.toStrictEqual(refused);
     });
   });
 
