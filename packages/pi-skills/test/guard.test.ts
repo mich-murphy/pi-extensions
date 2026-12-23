@@ -319,11 +319,14 @@ describe("pi-skills guard", () => {
       const { main, other, matcher } = caseFixture();
       const fileLink = join(other, "linked-agents.md");
       const skillLink = join(other, "linked-skill");
+      const referenceLink = join(other, "linked-steps.md");
       symlinkSync(join(main, "AGENTS.md"), fileLink);
       symlinkSync(join(main, ".agents/skills/deploy"), skillLink);
+      symlinkSync(join(main, ".agents/skills/deploy/references/steps.md"), referenceLink);
       expect(matcher.match(fileLink)).toBe("AGENTS.md");
       expect(matcher.match(join(skillLink, "SKILL.md"))).toBe('skill "deploy"');
       expect(matcher.match(join(skillLink, "references/steps.md"))).toBe('skill "deploy"');
+      expect(matcher.match(referenceLink)).toBe('skill "deploy"');
       symlinkSync(join(main, "README.md"), join(other, "linked-readme.md"));
       expect(matcher.match(join(other, "linked-readme.md"))).toBeUndefined();
     });
