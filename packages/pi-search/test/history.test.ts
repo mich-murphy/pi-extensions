@@ -281,6 +281,26 @@ describe("history Unicode clipping", () => {
     expect(retained).toHaveLength(8999);
     expect(notice).toBe("truncated at 9000 characters]");
   });
+
+  test.each([
+    { length: 9000, truncated: false },
+    { length: 9001, truncated: true },
+  ])("a read of $length characters has truncated=$truncated", ({ length, truncated }) => {
+    const session = newSession();
+    const id = user(session, "a".repeat(3000));
+    user(session, "b".repeat(3000));
+    user(session, "c");
+    const spare = length - readHistoryOutput(session.getBranch(), { id, after: 2 }).text.length;
+    const padded = newSession();
+    const first = user(padded, "a".repeat(3000));
+    user(padded, "b".repeat(3000));
+    user(padded, "c".repeat(1 + spare));
+    const output = readHistoryOutput(padded.getBranch(), { id: first, after: 2 });
+
+    expect(output.data.truncated).toBe(truncated);
+    expect(output.text.includes("truncated at 9000 characters")).toBe(truncated);
+    expect(output.text.split("\n…[")[0]).toHaveLength(9000);
+  });
 });
 
 describe("history zero-width regex matches", () => {

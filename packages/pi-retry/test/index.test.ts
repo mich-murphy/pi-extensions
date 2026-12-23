@@ -59,7 +59,9 @@ describe("extension factory", () => {
     pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 1.5 * CHECK_INTERVAL_MS });
     pi.settle("error", [assistantEntry("a1", "error")]);
 
-    vi.advanceTimersByTime(2.5 * CHECK_INTERVAL_MS - 1);
+    vi.advanceTimersToNextTimer();
+    expect(Date.now()).toBe(CHECK_INTERVAL_MS);
+    vi.advanceTimersByTime(1.5 * CHECK_INTERVAL_MS - 1);
     expect(pi.sent).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(1);
     vi.advanceTimersByTime(1);

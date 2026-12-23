@@ -106,6 +106,27 @@ describe("registerSearch", () => {
     expect(Value.Check(EXPECTED_READ_OUTPUT, read?.structuredContent)).toBe(true);
   });
 
+  test("neither tool returns an entry from an abandoned branch", async () => {
+    const session = newSession();
+    const root = user(session, "Pick a toolbar colour.");
+    const abandoned = user(session, "Use saffron.");
+    session.branch(root);
+    const current = user(session, "Use saffron with ochre.");
+    const fake = fakePi(session);
+    registerSearch(fake.pi, manualScheduler().scheduler);
+    const ctx = { sessionManager: session };
+
+    const search = await fake.tools
+      .get(SEARCH_TOOL)
+      ?.execute("t1", { query: "saffron" }, undefined, undefined, ctx);
+    const read = await fake.tools
+      .get(READ_TOOL)
+      ?.execute("t2", { id: abandoned }, undefined, undefined, ctx);
+
+    expect(search?.structuredContent).toMatchObject({ total: 1, hits: [{ id: current }] });
+    expect(read?.structuredContent).toStrictEqual({ found: false, parts: [], truncated: false });
+  });
+
   test("the executing search cannot crowd out a match or count itself as evidence", async () => {
     const session = compacted();
     const original = user(session, "Use saffron for the toolbar.");
