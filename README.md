@@ -1,56 +1,83 @@
-# Pi extensions
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="docs/images/header-narrow.svg">
+  <img src="docs/images/header.svg" alt="Pi extensions">
+</picture>
+</h1>
 
-Extensions for the [Pi coding agent](https://pi.dev/).
+These extensions add models, editing, and messaging between sessions to the [Pi coding agent](https://pi.dev/). Install them together, and turn off the ones that you don't want. The package also includes [`@gotgenes/pi-subagents`](https://www.npmjs.com/package/@gotgenes/pi-subagents).
 
-## Install
+## How it works
 
-Use Pi 1.10.0 or later, with Node.js 22.19 or later on 22.x, or Node.js 24 or later. Run:
+The following diagram shows when each extension helps:
 
-```sh
-pi install git:github.com/mich-murphy/pi-extensions
-```
+<picture>
+  <source media="(max-width: 1150px)" srcset="docs/images/extensions-narrow.svg">
+  <img src="docs/images/extensions.svg" alt="Before a prompt: pi-vim, pi-skills. While Pi works: pi-claude, pi-retry, pi-coffee, pi-herdr, pi-peers, pi-feedback. Looking back: pi-scrollback, pi-search.">
+</picture>
 
-Then restart Pi or run `/reload`. To turn individual extensions on or off, run `pi config`.
+**Figure 1.** The stages show where each extension is most useful, and you can turn any of them off.
 
-## Packages
+`pi-peers` sends messages between sessions, even on different machines. The following diagram shows the path that a message takes:
 
-| Extension | Start here |
+<picture>
+  <source media="(max-width: 1150px)" srcset="docs/images/peers-narrow.svg">
+  <img src="docs/images/peers.svg" alt="A session sends a message to its gateway, which passes it over Tailscale to a gateway and session on another machine.">
+</picture>
+
+**Figure 2.** Local sessions share a gateway, and the receiving gateway decides who can send.
+
+## Get started
+
+Before you begin, install Git, Pi 1.10.0 or later, and one of these Node.js versions: 22.19 or later on 22.x, or 24 or later.
+
+1. Install the extensions:
+
+   ```sh
+   pi install git:github.com/mich-murphy/pi-extensions
+   ```
+
+2. Restart Pi, or run `/reload`.
+3. Optional: To turn individual extensions on or off, run `pi config`.
+
+## Use an extension
+
+The following table gives you one thing to try with each extension:
+
+| Extension | Try this first |
 | --- | --- |
-| [pi-claude](packages/pi-claude/README.md) | Sign in to Claude Code, then use `/model` |
-| [pi-retry](packages/pi-retry/README.md) | `/retry off` cancels a pending retry |
-| [pi-coffee](packages/pi-coffee/README.md) | Prevents idle sleep on macOS; `/coffee off` disables it |
-| [pi-skills](packages/pi-skills/README.md) | `/skills` toggles skills and instructions. It isn't a sandbox. |
-| [pi-vim](packages/pi-vim/README.md) | Press `Esc` for Normal mode; `/vim off` restores Pi keys |
-| [pi-scrollback](packages/pi-scrollback/README.md) | Shows the prompt while scrolling back in fullscreen mode |
-| [pi-peers](packages/pi-peers/README.md) | `/peers setup` starts guided setup |
-| [pi-feedback](packages/pi-feedback/README.md) | `/feedback <reason>` files a report; `/feedback off` stops recording |
-| [pi-search](packages/pi-search/README.md) | Searches the current branch after compaction; `/search off` disables it |
-| [pi-herdr](packages/pi-herdr/README.md) | Discover tools with `return await api("herdr")` in `codemode`; close only objects you created unless asked |
+| [`pi-claude`](packages/pi-claude/README.md) | Sign in to Claude Code, and then run `/model`. |
+| [`pi-coffee`](packages/pi-coffee/README.md) | To stop Pi from keeping macOS awake, run `/coffee off`. |
+| [`pi-feedback`](packages/pi-feedback/README.md) | To report a problem, run `/feedback REASON`. Replace `REASON` with a short description, and leave out secrets. |
+| [`pi-herdr`](packages/pi-herdr/README.md) | In `codemode`, run `return await api("herdr")`. |
+| [`pi-peers`](packages/pi-peers/README.md) | To start guided setup, run `/peers setup`. |
+| [`pi-retry`](packages/pi-retry/README.md) | To cancel a pending retry, run `/retry off`. |
+| [`pi-scrollback`](packages/pi-scrollback/README.md) | In fullscreen mode, scroll back. |
+| [`pi-search`](packages/pi-search/README.md) | To turn off history search, run `/search off`. |
+| [`pi-skills`](packages/pi-skills/README.md) | To choose skills, run `/skills`. This isn't a sandbox. |
+| [`pi-vim`](packages/pi-vim/README.md) | For Normal mode, press <kbd>Esc</kbd>. |
 
-From a checkout, run `node --experimental-strip-types packages/pi-feedback/cli.ts --help`. Replace `--help` with `triage --help` to review side effects before running triage.
+## Repository layout
 
-## Add web search and fetch
+The following table shows where to find the main files:
 
-To add Exa and Parallel as MCP servers, run:
+| Path | Contents |
+| --- | --- |
+| `packages/` | One directory for each extension, and the code that they share |
+| `docs/` | Guides that cover more than one extension |
+| `config/` | Settings for the checks |
+| `scripts/` | Checks and development tools |
 
-```sh
-pi mcp add exa --url 'https://mcp.exa.ai/mcp?login&tools=web_search_exa,web_fetch_exa' \
-  --exposure codemode \
-  --description 'Exa web search and page fetch. For documentation or release notes, pass maxCharacters of about 10000 to web_fetch_exa.'
-pi mcp add parallel --url 'https://mcp.parallel.ai/mcp?login&tools=web_search,web_fetch' \
-  --exposure codemode --description 'Parallel web search and page fetch.'
-pi mcp login exa
-pi mcp login parallel
-```
+## Learn more
 
-To skip sign-in, remove `login&` from the URL and skip the login command. Then run `/reload` and check `/mcp`.
+- [Add web search and fetch](docs/web-search.md)
+- [Contribute](CONTRIBUTING.md)
+- [Report a vulnerability](SECURITY.md)
 
-A subagent with a tool allowlist needs `codemode` and the `mcp__exa__*` and `mcp__parallel__*` tools.
+## Get help
 
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The font in the diagrams uses the [SIL Open Font License](docs/images/LICENSE-Monaspace.txt).

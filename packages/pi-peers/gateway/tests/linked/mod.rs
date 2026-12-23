@@ -157,7 +157,7 @@ fn mismatched_connector_reports_own_name_without_dialing() {
     let listener = std::net::TcpListener::bind((BETA, 0)).expect("fixture listener");
     listener.set_nonblocking(true).expect("nonblocking");
     let address = listener.local_addr().expect("bound");
-    let mut laptop = Gateway::new("mut1ny", ALPHA);
+    let mut laptop = Gateway::new("studio", ALPHA);
     laptop.name = "laptop";
     laptop.knows("beta", BETA, &json!([]));
     laptop.start(&[], Some(laptop.remote("connect", &address.to_string())));
