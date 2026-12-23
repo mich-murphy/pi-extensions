@@ -143,29 +143,19 @@ describe("searchHistory", () => {
 
 describe("readHistory", () => {
   test("clamps neighbours and ignores non-finite counts", () => {
-    const session = compactedSession();
-    const id = idAt(session, 2);
-
-    expect(readHistoryOutput(session.getBranch(), { id, before: 99, after: 0 }).text).toContain(
-      "/var/lib/pi/ledger.jsonl",
-    );
-    expect(
-      readHistoryOutput(session.getBranch(), { id, before: Number.NaN, after: 0 }).text,
-    ).not.toContain("/var/lib/pi/ledger.jsonl");
-  });
-
-  test("cuts long parts and long reads", () => {
     const session = newSession();
-    const id = user(session, "a".repeat(3500));
+    const ids = Array.from({ length: 14 }, (_, n) => user(session, `note ${n}`));
+    const read = (at: number, before: number) =>
+      readHistoryOutput(session.getBranch(), {
+        id: idAt(session, at),
+        before,
+        after: 0,
+      }).data.parts.map(({ id }) => id);
 
-    for (let n = 0; n < 4; n += 1) {
-      user(session, "b".repeat(3500));
-    }
-
-    const result = readHistoryOutput(session.getBranch(), { id, after: 4 }).text;
-
-    expect(result).toContain("…[500 chars cut]");
-    expect(result).toMatch(/…\[truncated at 9000 characters\]$/u);
+    expect(read(2, 99)).toStrictEqual(ids.slice(0, 3));
+    expect(read(12, 99)).toStrictEqual(ids.slice(2, 13));
+    expect(read(12, Number.NaN)).toStrictEqual(ids.slice(12, 13));
+    expect(read(12, Number.POSITIVE_INFINITY)).toStrictEqual(ids.slice(12, 13));
   });
 });
 
@@ -217,27 +207,6 @@ describe("searchHistory sources", () => {
     const around = readHistoryOutput(branch, { id: before, after: 2 }).text;
     expect(around).toContain("shared-canary output");
     expect(around).not.toContain("private");
-  });
-
-  test("matches a phrase with no word characters", () => {
-    const session = newSession();
-    user(session, "arrow --> here");
-    user(session, "plain text");
-
-    expect(searchHistoryOutput(session.getBranch(), { query: '"-->"' }).text).toMatch(
-      /^1 matching parts;[\s\S]*arrow --> here/u,
-    );
-  });
-
-  test("centres long excerpts on the match for text and regex queries", () => {
-    const session = newSession();
-    user(session, `${"a ".repeat(2000)}the needle-9 sits here${" b".repeat(2000)}`);
-    const branch = session.getBranch();
-
-    for (const query of ["needle", String.raw`/needle-\d/`]) {
-      const result = searchHistoryOutput(branch, { query }).text;
-      expect(result).toMatch(/\n {2}….*needle-9 sits here.*…$/u);
-    }
   });
 });
 

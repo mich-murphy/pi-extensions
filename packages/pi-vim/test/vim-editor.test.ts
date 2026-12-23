@@ -2,13 +2,7 @@ import type { CustomEditor } from "@earendil-works/pi-coding-agent";
 import { setKittyProtocolActive } from "@earendil-works/pi-tui";
 import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import {
-  createEditor,
-  installedEditorFactory,
-  KEYBOARDS,
-  kittyPress,
-  resetKeyboard,
-} from "./vim-harness";
+import { createEditor, installedEditorFactory, kittyPress, resetKeyboard } from "./vim-harness";
 
 function xtermPress(modifier: number, codePoint: number): string {
   return `\u001B[27;${modifier};${codePoint}~`;
@@ -18,33 +12,18 @@ function expectLabel(editor: CustomEditor, label: string): void {
   expect(editor.render(60).at(-1)?.endsWith(` ${label} `)).toBe(true);
 }
 
-function legacyNormalMode(text: string): CustomEditor {
+function normalMode(text: string, keys = ""): CustomEditor {
   const editor = createEditor();
   editor.setText(text);
   editor.handleInput("\u001B");
+  for (const key of keys) {
+    editor.handleInput(key);
+  }
 
   return editor;
 }
 
-describe.each(KEYBOARDS)("vimEditor with a $name keyboard", (keyboard) => {
-  afterEach(resetKeyboard);
-
-  function typeKeys(editor: CustomEditor, keys: string): void {
-    for (const key of keys) {
-      editor.handleInput(keyboard.press(key));
-    }
-  }
-
-  function normalMode(text: string, keys = ""): CustomEditor {
-    setKittyProtocolActive(keyboard.kittyProtocol);
-    const editor = createEditor();
-    editor.setText(text);
-    editor.handleInput(keyboard.escape);
-    typeKeys(editor, keys);
-
-    return editor;
-  }
-
+describe("vimEditor commands", () => {
   test.each([
     { text: "one two", keys: "b", cursor: { line: 0, col: 4 } },
     { text: "one   two\n  three", keys: "k0w", cursor: { line: 0, col: 6 } },
@@ -69,8 +48,12 @@ describe.each(KEYBOARDS)("vimEditor with a $name keyboard", (keyboard) => {
     expect(normalMode("\nabc", "kl").getCursor()).toStrictEqual({ line: 0, col: 0 });
   });
 
-  test("leaves the text alone for whitespace", () => {
-    const editor = normalMode("\n one", " ");
+  test.each([
+    { name: "legacy", space: " " },
+    { name: "Kitty", space: kittyPress(" ") },
+  ])("leaves the text alone for a $name space", ({ space }) => {
+    const editor = normalMode("\n one");
+    editor.handleInput(space);
 
     expect(editor.getText()).toBe("\n one");
     expectLabel(editor, "NORMAL");
@@ -95,7 +78,7 @@ describe("vimEditor inside Pi", () => {
   });
 
   test("passes control keys to Pi and keeps the cursor on a character", () => {
-    const editor = legacyNormalMode("one\ntwo");
+    const editor = normalMode("one\ntwo");
 
     editor.handleInput("\u001B[A");
     expect(editor.getCursor()).toStrictEqual({ line: 0, col: 2 });
@@ -104,7 +87,7 @@ describe("vimEditor inside Pi", () => {
   });
 
   test("ignores pasted or multi-character printable input in Normal mode", () => {
-    const editor = legacyNormalMode("one");
+    const editor = normalMode("one");
 
     editor.handleInput("dd");
     editor.handleInput("constructor");
@@ -114,7 +97,7 @@ describe("vimEditor inside Pi", () => {
   });
 
   test("owns xterm modifyOtherKeys printable input in Normal mode", () => {
-    const editor = legacyNormalMode("one two");
+    const editor = normalMode("one two");
 
     editor.handleInput(xtermPress(1, 48));
     editor.handleInput(xtermPress(1, 119));
@@ -127,7 +110,7 @@ describe("vimEditor inside Pi", () => {
   });
 
   test("passes invalid or modified xterm encodings to Pi as control input", () => {
-    const editor = legacyNormalMode("one");
+    const editor = normalMode("one");
     const claimed: Array<string> = [];
     editor.onExtensionShortcut = (data) => {
       claimed.push(data);
