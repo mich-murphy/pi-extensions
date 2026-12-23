@@ -60,8 +60,14 @@ describe("public adapter transport and notice accounting", () => {
     });
     await expect.poll(() => session.state.stats().inboxMessages).toBe(1);
     expect(notices).toHaveLength(0);
-    const boundary = session.beforeSettle({ entries: [] });
-    expect(boundary?.continue).toBe(true);
+    const proposed = [
+      { type: "custom" as const, customType: "other-owner", data: { count: 1 } },
+      { type: "context_edit" as const, targetId: "failed", replacement: null },
+    ];
+    expect(session.beforeSettle({ entries: proposed })).toMatchObject({
+      entries: [...proposed, { type: "custom_message", customType: NOTICE_TYPE }],
+      continue: true,
+    });
     expect(session.beforeSettle({ entries: [] })).toBeUndefined();
     session.settled();
     idle = true;
