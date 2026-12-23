@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -245,6 +246,31 @@ describe("triage lock", () => {
       );
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  test("a lock replaced after its holder was seen dead is left in place", async () => {
+    await writeFile(lock, holder(1));
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+      writeFileSync(lock, holder(2, "elsewhere.invalid"));
+      throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    });
+
+    try {
+      await expect(
+        refusal(
+          withTriageLock(
+            ledger,
+            "run",
+            () => undefined,
+            async () => "ran",
+          ),
+        ),
+      ).resolves.toMatch(/^TriageBusy: .*holds the triage lock on elsewhere\.invalid \(pid 2,/u);
+      expect(kill).toHaveBeenCalledOnce();
+      await expect(readFile(lock, "utf8")).resolves.toBe(holder(2, "elsewhere.invalid"));
+    } finally {
+      kill.mockRestore();
     }
   });
 
