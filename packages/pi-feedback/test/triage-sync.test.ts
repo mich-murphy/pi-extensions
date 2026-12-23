@@ -10,6 +10,7 @@ import { syncTriage } from "../triage-sync.ts";
 import { signal } from "./events.ts";
 
 const GROUP = groupId("pi-claude", "read: ENOENT");
+const OTHER_GROUP = groupId("pi-claude", "bash: EACCES");
 const PR = "https://github.com/example/repo/pull/7";
 const MERGE = "0123456789abcdef0123456789abcdef01234567";
 const SECOND_MERGE = "fedcba9876543210fedcba9876543210fedcba98";
@@ -144,24 +145,30 @@ describe("triage sync", () => {
     ]);
   });
 
-  test("a resolve already naming the merge commit counts as resolved, whenever it was written", async () => {
-    await write([
-      signal({ n: 1, session: "a" }),
-      signal({ n: 2, session: "b" }),
-      {
-        type: "resolve",
-        id: "00000000-0000-4000-8000-000000000004",
-        at: "2026-11-25T00:00:00.004Z",
-        group: GROUP,
-        commit: MERGE,
-        layer: "test",
-      },
-      opened("2999-01-01T00:00:00.000Z"),
-    ]);
+  test.each([
+    ["this group", 0, GROUP],
+    ["another group", 1, OTHER_GROUP],
+  ])(
+    "an earlier resolve naming the merge commit for %s adds %d resolves",
+    async (_name, added, group) => {
+      await write([
+        signal({ n: 1, session: "a" }),
+        signal({ n: 2, session: "b" }),
+        {
+          type: "resolve",
+          id: "00000000-0000-4000-8000-000000000004",
+          at: "2026-11-25T00:00:00.004Z",
+          group,
+          commit: MERGE,
+          layer: "test",
+        },
+        opened("2999-01-01T00:00:00.000Z"),
+      ]);
 
-    await expect(sync()).resolves.toBe(0);
-    await expect(resolves()).resolves.toHaveLength(1);
-  });
+      await expect(sync()).resolves.toBe(added);
+      await expect(resolves()).resolves.toHaveLength(1 + added);
+    },
+  );
 
   test("leaves a group alone, without asking GitHub, when it was dismissed after its pull request opened", async () => {
     await write([

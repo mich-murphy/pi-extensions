@@ -122,24 +122,24 @@ describe("linked reports and call counts", () => {
     expect(saved).toMatchObject({ type: "report", toolCallIds: ["read-old"] });
   });
 
-  test("does not link a report about AGENTS.md to an unrelated bash failure", async () => {
+  test("does not link a report about instructions to a failure of the tool it names", async () => {
     pi.runStart();
     await pi.end("bash", true, "Command timed out after 10 seconds", "bash-1");
-    await pi.call(params("instructions", "AGENTS.md"));
+    await pi.call(params("instructions", "bash"));
 
     const saved = await events();
-    expect(saved[1]).toMatchObject({ type: "report", component: "AGENTS.md" });
+    expect(saved[1]).toMatchObject({ type: "report", component: "bash" });
     expect(saved[1]).not.toHaveProperty("toolCallIds");
     expect(deriveGroups(saved)).toHaveLength(2);
   });
 
-  test("links failures of another tool when the report names their owning extension", async () => {
+  test("links a built-in tool's failure when the report names the extension that owns it", async () => {
     pi.runStart();
-    await pi.end("pi_claude_sdk_validation_error", true, "Undeclared tool.", "sdk-1");
+    await pi.end("read", true, "EACCES /tmp/claude-1/EXAMPLE", "read-1");
     await pi.end("bash", true, "Command timed out after 10 seconds", "bash-1");
     await pi.call(params("pi-claude", "pi-claude"));
 
-    await expect(nth(2)).resolves.toMatchObject({ type: "report", toolCallIds: ["sdk-1"] });
+    await expect(nth(2)).resolves.toMatchObject({ type: "report", toolCallIds: ["read-1"] });
   });
 
   test("does not choose between unrelated failures of the same tool", async () => {

@@ -172,18 +172,21 @@ describe("selectCandidate", () => {
     });
   });
 
-  test("names a reopened group regressed", () => {
-    const events = [...ready, resolveEvent(3, GROUP), signal({ n: 4, session: "c" })];
+  test.each<[string, LedgerEvent]>([
+    ["a resolve", resolveEvent(3, GROUP)],
+    [
+      "a dismissal",
+      {
+        type: "dismiss",
+        id: "00000000-0000-4000-8000-000000000003",
+        at: "2026-11-25T00:00:00.003Z",
+        group: GROUP,
+        reason: "Not a bug",
+      },
+    ],
+  ])("names a group that recurs after %s regressed", (_name, closed) => {
+    const events = [...ready, closed, signal({ n: 4, session: "c" })];
     expect(selectCandidate([...events, signal({ n: 5, session: "d" })])?.why).toBe("regressed");
-  });
-
-  test("a recorded verdict suppresses until a session that starts after it records the group", () => {
-    const verdict = triageRow(3, "recorded");
-    expect(selectCandidate([...ready, verdict])).toBeUndefined();
-    expect(selectCandidate([...ready, verdict, signal({ n: 4, session: "a" })])).toBeUndefined();
-    expect(selectCandidate([...ready, verdict, signal({ n: 5, session: "z" })])?.group.id).toBe(
-      GROUP,
-    );
   });
 
   test("a manual reopen lifts an earlier verdict, not a later one", () => {

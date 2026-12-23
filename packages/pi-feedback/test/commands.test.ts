@@ -82,12 +82,13 @@ describe("pi-feedback commands", () => {
   });
 
   test("prints the queue as a table", async () => {
+    write(io.ledger, [signal({ n: 3, session: "a" })]);
     await expect(run("queue")).resolves.toBe(0);
     expect(io.stdout.split("\n")[0]).toMatch(
       /^READY\s+RANK\s+SESSIONS\s+PARENT\/SELF\s+RECORDS\s+STATUS/u,
     );
     expect(io.stdout).toContain(
-      `yes    4     2         ?            2        open    pi-claude  repo      ${claudeGroup}`,
+      `yes    6     2         ?            3        open    pi-claude  repo      ${claudeGroup}`,
     );
   });
 
