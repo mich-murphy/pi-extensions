@@ -236,10 +236,6 @@ export function planPrompt(input: PromptPlanInput): PromptPlan {
   return { hidden, changes, note: { ...next, details: { ...next.details, previewIds } } };
 }
 
-function canRefresh(input: PromptPlanInput, kind: PromptResource["kind"]): boolean {
-  return input.epoch === "model-change" || (input.refreshSkills && kind === "skill");
-}
-
 function notInPrompt(input: PromptPlanInput): Set<ResourcePath> {
   return new Set(
     input.resources.filter((resource) => !isInPrompt(input.sections, resource)).map(({ id }) => id),
@@ -252,7 +248,7 @@ function frozenHidden(
 ): ReadonlySet<ResourcePath> {
   const hidden = new Set(desiredHidden);
   for (const resource of input.resources) {
-    if (canRefresh(input, resource.kind)) {
+    if (input.refreshSkills && resource.kind === "skill") {
       continue;
     }
     if (isInPrompt(input.sections, resource)) {

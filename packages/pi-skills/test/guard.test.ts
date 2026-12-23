@@ -328,6 +328,17 @@ describe("pi-skills guard", () => {
       expect(matcher.match(join(other, "linked-readme.md"))).toBeUndefined();
     });
 
+    test("a skill loaded through a symlinked folder is blocked at its real path", () => {
+      const { main, other } = repository();
+      const folder = join(main, ".agents/skills/deploy");
+      const link = join(other, "linked-skill");
+      symlinkSync(folder, link);
+      const loaded = skillResource(join(link, "SKILL.md"), "deploy");
+      const matcher = disabledResourceMatcher([loaded], emptyOverrides(), new Set());
+      expect(matcher.match(join(folder, "SKILL.md"))).toBe('skill "deploy"');
+      expect(matcher.match(join(folder, "references/steps.md"))).toBe('skill "deploy"');
+    });
+
     test.runIf(ignoresCase)("read and subagent bash refuse case variants", async () => {
       const { main } = repository();
       const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
