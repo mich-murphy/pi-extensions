@@ -73,6 +73,9 @@ describe("pi-herdr", () => {
 
   test("resolves inactive outside Herdr and formats Windows named pipes", () => {
     expect(resolveHerdrEnvironment({})).toStrictEqual({ active: false });
+    expect(resolveHerdrEnvironment({ HERDR_SOCKET_PATH: "/tmp/herdr.sock" })).toStrictEqual({
+      active: false,
+    });
     expect(resolveHerdrEnvironment({ HERDR_ENV: "1", HERDR_SOCKET_PATH: "   " })).toStrictEqual({
       active: false,
     });
@@ -138,6 +141,11 @@ describe("pi-herdr", () => {
     registerWithSocket(onlyMode, server.socketPath);
     onlyMode.emit("session_start");
     expect(onlyMode.active()).toStrictEqual(["read", "bash"]);
+
+    const otherMode = createFakeHost({ codemodeMode: "on" });
+    registerWithSocket(otherMode, server.socketPath);
+    otherMode.emit("session_start");
+    expect(otherMode.active()).toStrictEqual(["read", "bash", "codemode"]);
   });
 
   test("executes all 24 tools over the Unix socket with valid structuredContent and safe defaults", async () => {
@@ -293,7 +301,7 @@ describe("pi-herdr", () => {
       const { content, structuredContent } = await tool.execute("tc", pane, undefined, undefined, {
         cwd: "/repo",
       });
-      return { content, ...decodeReadEnvelope(structuredContent).read };
+      return { content, structuredContent, ...decodeReadEnvelope(structuredContent).read };
     };
 
     const medium = await read(mediumText);
@@ -311,7 +319,9 @@ describe("pi-herdr", () => {
     const capped = await read(`${mediumText}\n${boundaryText}`);
     expect(Buffer.byteLength(capped.text, "utf8")).toBe(CODEMODE_MAX_READ_BYTES);
     expect(capped.text.endsWith(boundaryText), "newest structured tail").toBe(true);
-    expect(capped.truncated).toBe(true);
+    expect(capped.structuredContent).toStrictEqual({
+      read: { ...SAMPLE_READ, text: capped.text, truncated: true },
+    });
   });
 
   test("rejects invalid wait_output arguments and surfaces RPC and protocol errors cleanly", async () => {
@@ -382,7 +392,26 @@ describe("pi-herdr", () => {
     ).rejects.toThrow("unexpected result");
   });
 
-  test("handles abort signals, session_shutdown aborts, and unreachable sockets cleanly", async () => {
+  test.each([
+    ["without a signal", undefined],
+    ["with its own signal", new AbortController().signal],
+  ])("session shutdown cancels a running call %s", async (_case, signal) => {
+    const host = createFakeHost();
+    registerWithSocket(host, server.socketPath);
+    server.setHandler(() => {
+      host.emit("session_shutdown");
+
+      return undefined;
+    });
+    await expect(
+      requireTool(host.tools, "herdr__pane_list").execute("tc", {}, signal, undefined, {
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("was cancelled");
+    expect(server.requests).toHaveLength(1);
+  });
+
+  test("handles abort signals and unreachable sockets cleanly", async () => {
     const host = createFakeHost();
     registerWithSocket(host, server.socketPath);
 
@@ -413,17 +442,6 @@ describe("pi-herdr", () => {
     });
     await expect(
       requireTool(host.tools, "herdr__pane_list").execute("tc", {}, midFlight.signal, undefined, {
-        cwd: "/repo",
-      }),
-    ).rejects.toThrow("was cancelled");
-
-    server.setHandler(() => {
-      host.emit("session_shutdown");
-
-      return undefined;
-    });
-    await expect(
-      requireTool(host.tools, "herdr__pane_list").execute("tc", {}, undefined, undefined, {
         cwd: "/repo",
       }),
     ).rejects.toThrow("was cancelled");

@@ -87,6 +87,34 @@ describe("extension factory", () => {
     expect(pi.sent).toHaveLength(1);
   });
 
+  test("a transient retry waits once, by elapsed time, when the wall clock jumps past its window", () => {
+    vi.useFakeTimers({ now: 1000 });
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const pi = fakePi();
+    piRetry(pi.pi);
+    pi.startRun();
+    pi.settle("error", [assistantEntry("a1", "error", "Connection error.")]);
+    vi.setSystemTime(180 * CHECK_INTERVAL_MS);
+    vi.advanceTimersToNextTimer();
+    expect(Date.now()).toBe(181 * CHECK_INTERVAL_MS);
+    expect(pi.sent).toHaveLength(1);
+  });
+
+  test("after resuming, names the minute of a reset that had already passed", () => {
+    vi.stubEnv("TZ", "Etc/UTC");
+    vi.useFakeTimers({ now: 121_000 });
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const pi = fakePi();
+    piRetry(pi.pi);
+    pi.startRun();
+    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 1000 });
+    pi.settle("error", [assistantEntry("a1", "error")]);
+    vi.advanceTimersByTime(90_000);
+    expect(pi.sent[0]?.message.content).toBe(
+      `Retried after the usage limit reset at ${localLabel(60_000)}`,
+    );
+  });
+
   test("shows the rounded reset minute, not the later jittered resume time", () => {
     vi.stubEnv("TZ", "Etc/UTC");
     vi.useFakeTimers({ now: 0 });
