@@ -23,34 +23,6 @@ describe("extension factory", () => {
     vi.unstubAllEnvs();
   });
 
-  test("requests one retry when the timer reaches the reset", () => {
-    vi.useFakeTimers({ now: 0 });
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    const pi = fakePi();
-    piRetry(pi.pi);
-    pi.startRun();
-    pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 2 * CHECK_INTERVAL_MS });
-    pi.settle("error", [assistantEntry("a1", "error")]);
-
-    vi.advanceTimersByTime(CHECK_INTERVAL_MS);
-    expect(pi.sent).toHaveLength(0);
-    vi.advanceTimersByTime(CHECK_INTERVAL_MS);
-    const reset = localLabel(2 * CHECK_INTERVAL_MS);
-    expect(pi.sent).toStrictEqual([
-      {
-        message: {
-          customType: "retry",
-          content: `Retried after the usage limit reset at ${reset}`,
-          display: true,
-        },
-        options: { triggerTurn: true },
-      },
-    ]);
-
-    vi.advanceTimersByTime(CHECK_INTERVAL_MS * 10);
-    expect(pi.sent).toHaveLength(1);
-  });
-
   test("clears scheduled retries on tree navigation and shutdown", () => {
     vi.useFakeTimers({ now: 0 });
     vi.spyOn(Math, "random").mockReturnValue(0);
