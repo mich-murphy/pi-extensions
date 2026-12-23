@@ -337,6 +337,11 @@ describe("pi-herdr", () => {
         { target: "helper", text: "Review", ...settled },
         { target: "helper", text: "Review", wait: settled },
       ],
+      [
+        "agent_prompt",
+        { target: "helper", text: "Review", wait: true },
+        { target: "helper", text: "Review", wait: { timeout_ms: null } },
+      ],
       ["agent_wait", { target: "helper", timeout_ms: 6000 }],
       ["agent_wait", { target: "helper", ...settled }],
       ["agent_read", { target: "helper", ...read }],
