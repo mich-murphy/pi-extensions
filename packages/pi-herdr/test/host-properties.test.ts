@@ -35,6 +35,7 @@ const WorkflowOutputSchema = Schema.Struct({
   snapCount: Schema.Number,
   agentKind: Schema.String,
   listLen: Schema.Number,
+  sameHelper: Schema.Boolean,
 });
 
 const decodeWorkflowOutput = Schema.decodeUnknownSync(Schema.fromJsonString(WorkflowOutputSchema));
@@ -364,7 +365,7 @@ describe("pi-herdr host and codemode properties", () => {
       "const agentGot = await tools.herdr.agent_get({ target: started.agent.pane_id });",
       "const agentList = await tools.herdr.agent_list({});",
       "await tools.herdr.pane_close({ pane_id: split.pane.pane_id });",
-      "return { docsLen: docs.length, hasPaneType: docs.includes('type PaneInfo ='), snapCount: snap.panes.length, agentKind: started.agent.agent, listLen: agentList.agents.length };",
+      "return { docsLen: docs.length, hasPaneType: docs.includes('type PaneInfo ='), snapCount: snap.panes.length, agentKind: started.agent.agent, listLen: agentList.agents.length, sameHelper: tools.herdr.snapshot === tools.herdr__snapshot };",
     ].join("\n");
 
     const { session } = await createInProcessSession({
@@ -382,5 +383,6 @@ describe("pi-herdr host and codemode properties", () => {
     expect(output.snapCount).toBeGreaterThan(0);
     expect(output.agentKind).toBe("codex");
     expect(output.listLen).toBeGreaterThan(0);
+    expect(output.sameHelper).toBe(true);
   }, 20_000);
 });

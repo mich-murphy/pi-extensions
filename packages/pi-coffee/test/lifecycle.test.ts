@@ -215,8 +215,10 @@ describe("coffee lifecycle", () => {
     await pi.emit("agent_start");
     pi.spawned[0]?.child.fail("start", "EAGAIN");
     expect(pi.spawned).toHaveLength(1);
+    expect(pi.clock.active.size).toBe(0);
     await pi.emit("agent_start");
     pi.spawned[1]?.child.fail("stop", "EPERM");
+    expect(pi.clock.active.size).toBe(0);
 
     expect(pi.notifications).toStrictEqual([
       {

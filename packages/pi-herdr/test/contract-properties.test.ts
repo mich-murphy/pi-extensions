@@ -34,6 +34,7 @@ import {
 import type { StoredTool } from "./property-helpers.ts";
 
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789-_";
+const CODEMODE_MAX_READ_BYTES = 512 * 1024;
 
 const EXECUTION_TOOLS = [
   "herdr__pane_run",
@@ -48,6 +49,15 @@ type RecordedRequest = {
   readonly method: string;
   readonly params: unknown;
 };
+
+const ReadStructuredSchema = Schema.Struct({
+  read: Schema.Struct({
+    text: Schema.String,
+    truncated: Schema.Boolean,
+  }),
+});
+
+const decodeReadStructured = Schema.decodeUnknownSync(ReadStructuredSchema);
 
 const SnapshotStructuredSchema = Schema.Struct({
   caller: Schema.Struct({
@@ -447,6 +457,50 @@ describe("pi-herdr contract properties", () => {
     },
     10_000,
   );
+
+  test("herdr-structured-output-codemode-budget: herdr__pane_read preserves >50 KiB up to 512 KiB and caps >512 KiB with truncated: true", async () => {
+    const mediumText = "line-payload\n".repeat(10_000);
+    const oversizedText = "line-payload\n".repeat(60_000);
+    let currentText = mediumText;
+
+    const host = createFakeHost();
+    registerHerdr(host.pi, {
+      environment: activeEnvironment(),
+      createTransport: () =>
+        stubTransport(() =>
+          Effect.succeed({
+            type: "pane_read",
+            read: {
+              ...SAMPLE_READ,
+              text: currentText,
+              truncated: false,
+            },
+          }),
+        ),
+    });
+    host.emit("session_start");
+
+    const tool = requireTool(host.tools, "herdr__pane_read");
+    const mediumRes = await tool.execute("call-1", { pane_id: "w1:p1" }, undefined, undefined, {
+      cwd: scratchDir,
+    });
+    const mediumData = decodeReadStructured(mediumRes.structuredContent);
+
+    expect(Buffer.byteLength(mediumData.read.text, "utf8")).toBeGreaterThan(DEFAULT_MAX_BYTES);
+    expect(mediumData.read.text).toBe(mediumText);
+    expect(mediumData.read.truncated).toBe(false);
+
+    currentText = oversizedText;
+    const cappedRes = await tool.execute("call-2", { pane_id: "w1:p1" }, undefined, undefined, {
+      cwd: scratchDir,
+    });
+    const cappedData = decodeReadStructured(cappedRes.structuredContent);
+
+    expect(Buffer.byteLength(cappedData.read.text, "utf8")).toBeLessThanOrEqual(
+      CODEMODE_MAX_READ_BYTES,
+    );
+    expect(cappedData.read.truncated).toBe(true);
+  }, 10_000);
 
   test(
     "shell-execution-annotation-safety: all 6 shell/PTY/agent execution tools require confirmation under Pi approval predicate",
