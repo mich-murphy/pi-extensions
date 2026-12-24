@@ -13,14 +13,14 @@ The following diagram shows what Pi includes by default, and what you can change
 
 <picture>
   <source media="(max-width: 1150px)" srcset="../../docs/images/skills-defaults-narrow.svg">
-  <img src="../../docs/images/skills-defaults.svg" alt="Global skills and project instructions start in the prompt, and you can toggle them. Project skills start off, and you can toggle them. Manual-only skills run by command, and you cannot toggle them. Global instructions are always on. Nested instructions are not in the prompt at first, and their toggle controls reads only.">
+  <img src="../../docs/images/skills-defaults.svg" alt="You can toggle global skills and project instructions, which start in the prompt, and project skills, which start off. Manual-only skills run by command, and you cannot toggle them. Global instructions start in the prompt, and you can only toggle them from off to on. Nested instructions are not in the prompt at first, and their toggle controls reads only.">
 </picture>
 
-**Figure 1.** Project skills start off. Global instructions are always on.
+**Figure 1.** Project skills start off. You can't turn off global instructions.
 
 If you turn off a resource, Pi leaves it out of the initial prompt. The extension also blocks `read` calls for it, and some `bash` reads by subagents. Subagents follow their parent's choices.
 
-Nested instructions are Git-tracked instruction files that Pi hasn't loaded. Their toggles only control whether the model can read them.
+Nested instructions are Git-tracked instruction files that Pi hasn't loaded. Their toggles only control reads.
 
 ## Get started
 
@@ -33,7 +33,7 @@ Before you add project skills, review them, and make sure that Pi trusts the pro
 
 ## Use a skill that's turned off
 
-To use a skill for one session, run `/skill:SKILL_NAME` in the main session. Replace `SKILL_NAME` with the name of the skill.
+To use a skill for one session, run `/skill:SKILL_NAME` in the main session. Replace `SKILL_NAME` with the skill's name.
 
 Pi adds the skill to the conversation, and lets this session and its subagents read the skill's files. This lasts until you reload Pi or switch sessions.
 
