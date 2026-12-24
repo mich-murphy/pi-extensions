@@ -7,7 +7,7 @@ import { Cause, Data, Effect, Result, Schema, Stream } from "effect";
 import type { Scope, Types } from "effect";
 import { absurd } from "effect/Function";
 import type { AgentRequest } from "../agent-request";
-import type { AgentSdkRun, BridgeEvent, DeferredCall, TokenUsage } from "../bridge";
+import type { AgentSdkRun, BridgeEvent, TokenUsage } from "../bridge";
 import type { CacheDiagnosticTracker, CacheUsageMetadata } from "../cache-tracker";
 import { sdkModelSelectorFor, undatedModelId } from "../models";
 import { resolveClaudeExecutable, tooOldClaudeCode } from "./claude-executable";
@@ -26,7 +26,7 @@ import {
 import type { SdkRunError } from "./errors";
 import { instrumentEvent, instrumentRequest } from "./instrumentation";
 import { applyUsage, contextWindowFor, maxOutputTokensFor, parseSdkMessage } from "./messages";
-import type { SdkMessage, TurnResult } from "./messages";
+import type { SdkMessage } from "./messages";
 import { buildPromptStream, cacheTtlFor } from "./prompt-stream";
 import type { CacheTtl } from "./prompt-stream";
 import { queryDiagnostics } from "./query-diagnostics";
@@ -265,33 +265,33 @@ function queryParameters(
 }
 
 function failedResultEvent(
-  error: SdkResultError,
-  apiError: string | undefined,
-  rejectedWindow: boolean,
+  { terminalReason, category }: SdkResultError,
+  { apiError, usageLimitRejected, refusalCategory }: QueryProgress,
 ): BridgeEvent {
-  if (apiError === undefined) {
-    return failed(error);
-  }
+  const exhausted = usageLimitRejected && apiError === "rate_limit" && category === "provider";
 
-  const exhausted = rejectedWindow && apiError === "rate_limit" && error.category === "provider";
-  const category = exhausted ? "usage-limit" : error.category;
-
-  return failed(new SdkResultError({ terminalReason: error.terminalReason, category, apiError }));
+  return failed(
+    new SdkResultError({
+      terminalReason,
+      category: exhausted ? "usage-limit" : category,
+      apiError,
+      refusalCategory,
+    }),
+  );
 }
 
 function terminalEvent(
-  result: TurnResult | undefined,
-  calls: ReadonlyArray<DeferredCall>,
-  apiError: string | undefined,
-  batchStopped = false,
-  rejectedWindow = false,
+  progress: QueryProgress,
+  { calls, batchStopped }: DeferredCallCapture,
 ): BridgeEvent {
+  const result = progress.result?.result;
+
   if (!result) {
     return failed(new SdkMissingResultError());
   }
 
   if (result._tag === "failed") {
-    return failedResultEvent(result.error, apiError, rejectedWindow);
+    return failedResultEvent(result.error, progress);
   }
 
   if (batchStopped && calls.length === 0) {
@@ -328,6 +328,7 @@ type QueryProgress = {
   readonly observedModel: string | undefined;
   readonly result: Extract<SdkMessage, { type: "result" }> | undefined;
   readonly apiError: string | undefined;
+  readonly refusalCategory: string | undefined;
   readonly usageLimitResetsAt: number | undefined;
   readonly usageLimitRejected: boolean;
   readonly assistantToolUses: number;
@@ -447,6 +448,10 @@ function advance(progress: QueryProgress, message: SdkMessage): Advanced {
       };
     }
 
+    case "refusal": {
+      return { progress: { ...progress, refusalCategory: message.category }, event: undefined };
+    }
+
     case "api_retry":
     case "ignored": {
       return { progress, event: undefined };
@@ -470,6 +475,7 @@ const initialProgress = (): QueryProgress => ({
   observedModel: undefined,
   result: undefined,
   apiError: undefined,
+  refusalCategory: undefined,
   usageLimitResetsAt: undefined,
   usageLimitRejected: false,
   assistantToolUses: 0,
@@ -657,7 +663,7 @@ function conclude(
   capture: QueryCapture,
   { selector, modelObserver, usageLimitObserver, recordUsage }: TurnObservers,
 ): BridgeEvent {
-  const { usage, observedModel, result, apiError } = progress;
+  const { usage, observedModel, result } = progress;
 
   if (result !== undefined && observedModel !== undefined) {
     modelObserver?.({
@@ -670,13 +676,7 @@ function conclude(
 
   const terminal = Result.isFailure(outcome)
     ? failed(outcome.failure)
-    : terminalEvent(
-        result?.result,
-        capture.deferred.calls,
-        apiError,
-        capture.deferred.batchStopped,
-        progress.usageLimitRejected,
-      );
+    : terminalEvent(progress, capture.deferred);
 
   const checkedTerminal =
     terminal.type !== "failed" && progress.modelRequests > 1

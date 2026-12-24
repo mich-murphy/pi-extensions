@@ -8,7 +8,8 @@ export type SseBlock =
 export type SseResponse = {
   readonly serial: number;
   readonly model: string;
-  readonly stop: "tool_use" | "end_turn" | "max_tokens";
+  readonly stop: "tool_use" | "end_turn" | "max_tokens" | "refusal";
+  readonly refusalCategory?: string;
   readonly blocks: ReadonlyArray<SseBlock>;
   readonly usage?: {
     readonly input: number;
@@ -51,7 +52,7 @@ function emitMessageStart(
 
 export function replySse(
   response: ServerResponse,
-  { serial, model, stop, blocks, usage }: SseResponse,
+  { serial, model, stop, refusalCategory, blocks, usage }: SseResponse,
 ): void {
   response.writeHead(200, { "content-type": "text/event-stream" });
   function emit(type: string, data: Readonly<Record<string, Schema.Json>>): void {
@@ -86,7 +87,13 @@ export function replySse(
   }
 
   emit("message_delta", {
-    delta: { stop_reason: stop, stop_sequence: null },
+    delta: {
+      stop_reason: stop,
+      stop_sequence: null,
+      ...(refusalCategory !== undefined && {
+        stop_details: { type: "refusal", category: refusalCategory, explanation: null },
+      }),
+    },
     usage: { output_tokens: usage?.output ?? 20 },
   });
   emit("message_stop", {});

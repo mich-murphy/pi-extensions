@@ -18,6 +18,10 @@ export const retryPlanSchema = z.strictObject({
   kind: z.literal("retry"),
   status: z.union([z.literal(503), z.literal(529)]),
 });
+export const refusalPlanSchema = z.strictObject({
+  kind: z.literal("refusal"),
+  category: z.string(),
+});
 
 const instructionMarker = "wire-host-project-instruction-sentinel";
 const settingsMarker = "wire-host-project-settings-sentinel";
@@ -33,6 +37,8 @@ export const retryReportSchema = z.object({
   terminal: z.string().optional(),
   error: z.string().optional(),
 });
+
+export const refusalReportSchema = retryReportSchema.extend({ message: z.string().optional() });
 
 export const wireReportSchema = retryReportSchema.extend({
   stop: z.enum(["stop", "length"]).optional(),
@@ -76,6 +82,7 @@ async function runWireTurn(
     terminal: terminal?.type,
     stop: terminal?.type === "done" ? terminal.reason : undefined,
     error: terminal?.type === "failed" ? terminal.error._tag : undefined,
+    message: terminal?.type === "failed" ? terminal.error.message : undefined,
   };
 }
 
@@ -136,6 +143,28 @@ export async function runRetryContract({ status }: z.infer<typeof retryPlanSchem
           },
         }),
       );
+    },
+    "messages-with-hello",
+  );
+  try {
+    const outcome = await runWireTurn(transport.baseUrl);
+    return { ledger: transport.report(), ...outcome };
+  } finally {
+    await transport.close();
+  }
+}
+
+export async function runRefusalContract({ category }: z.infer<typeof refusalPlanSchema>) {
+  const transport = await startOfflineTransport(
+    () => 1,
+    (body, response) => {
+      replySse(response, {
+        serial: 1,
+        model: payloadSchema.parse(body).model,
+        stop: "refusal",
+        refusalCategory: category,
+        blocks: [{ kind: "text", parts: ["partial"] }],
+      });
     },
     "messages-with-hello",
   );

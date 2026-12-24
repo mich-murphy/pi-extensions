@@ -36,7 +36,9 @@ import type { SseBlock } from "./offline-sdk-sse";
 import { startOfflineTransport } from "./offline-sdk-transport";
 import {
   isolationPlanSchema,
+  refusalPlanSchema,
   retryPlanSchema,
+  runRefusalContract,
   runRetryContract,
   runWireContract,
 } from "./offline-sdk-wire";
@@ -65,6 +67,7 @@ const planSchema = z.discriminatedUnion("kind", [
   cachePlanSchema,
   isolationPlanSchema,
   retryPlanSchema,
+  refusalPlanSchema,
 ]);
 
 function readPlan() {
@@ -613,6 +616,8 @@ async function runContract(): Promise<void> {
     process.stdout.write(JSON.stringify(await runWireContract(home, plan)));
   } else if (plan.kind === "retry") {
     process.stdout.write(JSON.stringify(await runRetryContract(plan)));
+  } else if (plan.kind === "refusal") {
+    process.stdout.write(JSON.stringify(await runRefusalContract(plan)));
   } else {
     process.stdout.write(JSON.stringify(await runScenario(createProof(home, plan.kind))));
   }

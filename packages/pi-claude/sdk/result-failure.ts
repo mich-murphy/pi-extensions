@@ -28,7 +28,8 @@ const MESSAGES: Readonly<Record<FailureCategory, string>> = {
   "usage-limit": "Claude usage or billing limit reached; `/claude usage` shows your limits.",
   "rate-limit": "Claude hit a rate limit: too many requests in a short time.",
   "server-error": "Lost the connection to Claude, or Claude had a server error.",
-  refusal: "Claude declined to answer this request.",
+  refusal:
+    "Claude declined to answer this request. Switch model with `/model` and send `continue`, or rephrase it in a new session.",
   "tool-contract": "Claude's tool call could not be passed back to Pi, so it did not run.",
   cancelled: "The request was cancelled before Claude finished.",
   "context-limit": "Claude's context window is full (prompt is too long).",
