@@ -1,4 +1,5 @@
 import {
+  lutimes,
   mkdir,
   mkdtemp,
   readdir,
@@ -52,14 +53,18 @@ describe("startup log retention", () => {
   });
   test("never touches other files, links or folders, even when they look old", async () => {
     const old = STARTUP_LOG_MAX_AGE_MS * 2;
+    const when = new Date(NOW - old);
+    await writeLog(directory, logName(1), old - MINUTE);
     await writeLog(directory, "gateway.json", old);
     await writeLog(directory, "startup-short.log", old);
     await writeLog(directory, "startup-cd24fc04d724156b577ce5d5.log.previous", old);
     await writeLog(directory, "target", old);
     await symlink(join(directory, "target"), join(directory, logName(7)));
+    await lutimes(join(directory, logName(7)), when, when);
     await mkdir(join(directory, logName(8)));
+    await utimes(join(directory, logName(8)), new Date(NOW), new Date(NOW));
     await expect(pruneStartupLogs(directory, NOW)).resolves.toBe(0);
-    await expect(readdir(directory)).resolves.toHaveLength(6);
+    await expect(readdir(directory)).resolves.toHaveLength(7);
   });
   test("keeps the newest log however old, since it holds the last gateway's output", async () => {
     await writeLog(directory, logName(1), STARTUP_LOG_MAX_AGE_MS * 3);

@@ -267,6 +267,13 @@ describe("plain-language doctor report", () => {
       expect(row.value).not.toContain("Open /peers");
     }
   });
+  test("in the menu, an invalid config file points to Setup, not to the command", async () => {
+    const { directory } = await fixture(JSON.stringify({ machineId: "INVALID" }));
+    const menu = await doctorReport(directory, { inMenu: true });
+    const values = menu.rows.map((row) => row.value).join("\n");
+    expect(values).toContain("Fix them, or choose Setup to write new ones.");
+    expect(values).not.toContain("/peers setup");
+  });
   test("doctorRowText renders the level mark, label and value", async () => {
     expect(doctorRowText({ label: "Gateway", value: "Socket found", level: "ok" })).toBe(
       "✓ Gateway: Socket found",

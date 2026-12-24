@@ -92,6 +92,7 @@ describe("saved-state set selection", () => {
     );
 
     expect(Buffer.byteLength(socket)).toBeLessThanOrEqual(100);
+    expect(stateLocations(agent).active.id).toMatch(/^[0-9a-f]{16}$/u);
   });
 });
 
