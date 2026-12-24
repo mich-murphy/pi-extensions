@@ -1,33 +1,45 @@
-# `pi-coffee`
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/pi-coffee-header-narrow.svg">
+  <img src="../../docs/images/pi-coffee-header.svg" alt="pi-coffee">
+</picture>
+</h1>
 
-Keeps your Mac awake while Pi works, including during compaction.
+`pi-coffee` keeps your Mac awake while Pi works.
 
-## Before you begin
+## How it works
 
-Sleep prevention requires macOS and `/usr/bin/caffeinate`.
+When Pi starts a turn or a compaction, the extension runs the macOS `caffeinate` tool. When Pi goes idle or exits, the extension stops it, and your Mac can sleep again.
+
+While Pi works, your Mac doesn't go to sleep from inactivity. The display can still sleep. Don't rely on the extension to keep your Mac awake with the lid closed.
 
 ## Get started
 
-[Install the Pi extensions](../../README.md#get-started) and start Pi. Sleep prevention is on by default.
+Before you begin, make sure that you're on macOS. The extension uses `/usr/bin/caffeinate`, and does nothing on other platforms.
 
-## Commands
+1. [Install the Pi extensions](../../README.md#get-started).
+2. Start Pi. Sleep prevention is on by default.
 
-Use these commands to control sleep prevention for the session:
+## Turn sleep prevention on or off
+
+The following table lists the commands. Pi doesn't save the setting, so sleep prevention is on again after you reload Pi, or start or switch sessions.
 
 | Command | Effect |
 | --- | --- |
 | `/coffee` | Toggles sleep prevention. |
-| `/coffee on` | Enables sleep prevention. |
-| `/coffee off` | Disables sleep prevention and asks `caffeinate` to stop. |
-
-## How it works
-
-While Pi works, `caffeinate` prevents idle sleep and, on AC power, system sleep. The display can still sleep. When Pi exits, it releases the hold.
+| `/coffee on` | Turns sleep prevention on, even in the middle of a turn. |
+| `/coffee off` | Turns sleep prevention off, and stops `caffeinate`. |
 
 ## Troubleshoot
 
-To check that the hold is active, run `pmset -g assertions` while Pi works and look for `caffeinate`. If `caffeinate` exits unexpectedly while Pi is still working, the extension tries one restart for that hold.
+To check that sleep prevention is active, run `pmset -g assertions` while Pi works, and look for `caffeinate`. Other apps can also run it, so check that the details under it name the process ID of Pi.
+
+If `caffeinate` stops unexpectedly while Pi works, the extension warns you and restarts it once. If it stops again or can't start, your Mac can sleep until the next turn or compaction. To try again sooner, run `/coffee on`.
 
 ## Get help
 
-To ask a question or report a problem, see [Get help](../../README.md#get-help).
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
+
+## License
+
+[MIT](../../LICENSE). The font in the images uses the [SIL Open Font License](../../docs/images/LICENSE-Monaspace.txt).
