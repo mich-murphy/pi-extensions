@@ -28,6 +28,72 @@ impl ReplyOnly {
         register(&mut observer, "reconnect-observer", 40);
         await_peer(&mut observer, 41, &self.beta_peer);
     }
+
+    /// Sends beta's reply `n` and returns the delivery once alpha's session holds it.
+    fn deliver_reply(&mut self, n: u32, budget_ms: u32) -> Value {
+        let message = reply_answer("reply", n, &self.alpha_peer, &self.original);
+        write(
+            &mut self.b,
+            &json!({"v":2,"op":"send","rid":rid(n),"to":self.alpha_peer,"scopeId":"team","budgetMs":budget_ms,"message":message}),
+        );
+        let delivery = read(&mut self.a);
+        assert_eq!(
+            delivery["message"], message,
+            "alpha's session holds reply {n}"
+        );
+        delivery
+    }
+
+    /// Alpha's session answers `delivery` with a definite refusal.
+    fn refuse(&mut self, delivery: &Value) {
+        write(
+            &mut self.a,
+            &json!({"v":2,"op":"result","rid":delivery["rid"],"forOp":"deliver","outcome":{"tag":"not_admitted","messageId":delivery["message"]["id"],"code":"overloaded","resource":"inbox"}}),
+        );
+    }
+
+    /// Checks that beta learns reply `n` may or may not have been admitted.
+    fn expect_unknown(&mut self, n: u32, code: &str) {
+        assert_eq!(
+            read(&mut self.b)["outcome"],
+            json!({"tag":"unknown","messageId":rid(n),"code":code})
+        );
+    }
+
+    /// Reconnects alpha's session under its old identity once the gateway has let it go.
+    fn rejoin(&mut self) {
+        for _ in 0..30 {
+            let mut stream = self.alpha.connect();
+            write(
+                &mut stream,
+                &json!({"v":2,"op":"register","rid":rid(50),"sessionId":self.alpha_peer["sessionId"],"runtimeNonce":self.alpha_peer["runtimeNonce"],"scopeIds":["team","private"],"label":"rejoined"}),
+            );
+            let result = read(&mut stream);
+            if result["outcome"]["tag"] == "ok" {
+                assert_eq!(result["outcome"]["value"]["peer"], self.alpha_peer);
+                self.a = stream;
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("alpha's session never rejoined: {}", self.alpha.stderr());
+    }
+
+    /// Checks that a new reply `n` to the same request is refused as already spent.
+    fn expect_spent(&mut self, n: u32) {
+        let message = reply_answer("reply", n, &self.alpha_peer, &self.original);
+        send_in(&mut self.b, &self.alpha_peer, n, "team", &message);
+        assert_eq!(
+            read(&mut self.b)["outcome"],
+            json!({"tag":"not_admitted","messageId":rid(n),"code":"forbidden"}),
+            "a reply that may have arrived must not be followed by a second one"
+        );
+        assert!(
+            self.alpha.logged("\"reason\":\"reply-spent\""),
+            "{}",
+            self.alpha.stderr()
+        );
+    }
 }
 
 #[test]
@@ -65,4 +131,57 @@ fn reconnecting_with_a_different_stable_id_discards_the_previous_nodes_window() 
         json!({"tag":"not_admitted","messageId":rid(43),"code":"forbidden"}),
         "the same machine name and session tuple do not identify the same Tailscale node"
     );
+}
+
+#[test]
+fn a_reply_whose_session_drops_before_its_receipt_stays_spent() {
+    let mut link = reply_only_link();
+    link.deliver_reply(44, 15_000);
+    link.a
+        .shutdown(std::net::Shutdown::Both)
+        .expect("drop alpha's session");
+    link.expect_unknown(44, "unavailable");
+    link.rejoin();
+    link.expect_spent(45);
+}
+
+#[test]
+fn a_reply_answered_with_another_messages_receipt_stays_spent() {
+    let mut link = reply_only_link();
+    let mut wrong = receipt(&link.deliver_reply(44, 15_000), "verified");
+    wrong["outcome"]["messageId"] = json!(rid(999));
+    write(&mut link.a, &wrong);
+    link.expect_unknown(44, "protocol_error");
+    link.rejoin();
+    link.expect_spent(45);
+}
+
+#[test]
+fn a_refusal_after_the_reply_timed_out_does_not_reopen_it() {
+    let mut link = reply_only_link();
+    let delivery = link.deliver_reply(44, 2_500);
+    link.expect_unknown(44, "unavailable");
+    link.refuse(&delivery);
+    write(
+        &mut link.a,
+        &json!({"v":2,"op":"discover","rid":rid(51),"scopeIds":["team"],"watch":false}),
+    );
+    assert_eq!(
+        read(&mut link.a)["rid"],
+        rid(51),
+        "alpha's gateway has read the late refusal"
+    );
+    link.expect_spent(45);
+}
+
+#[test]
+fn a_refused_reply_can_be_replaced_once() {
+    let mut link = reply_only_link();
+    let refused = link.deliver_reply(44, 15_000);
+    link.refuse(&refused);
+    assert_eq!(read(&mut link.b)["outcome"]["tag"], "not_admitted");
+    let replacement = link.deliver_reply(45, 15_000);
+    write(&mut link.a, &receipt(&replacement, "verified"));
+    assert_eq!(read(&mut link.b)["outcome"]["tag"], "admitted");
+    link.expect_spent(46);
 }
