@@ -1,37 +1,48 @@
-# `pi-scrollback`
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/pi-scrollback-header-narrow.svg">
+  <img src="../../docs/images/pi-scrollback-header.svg" alt="pi-scrollback">
+</picture>
+</h1>
 
-Shows the prompt for the output you're viewing when you scroll back in Pi's fullscreen terminal UI.
+`pi-scrollback` shows which prompt you're reading the output of when you scroll back in Pi's fullscreen mode.
 
-## Before you begin
+## How it works
 
-To use fullscreen mode, run `pi --tui-mode fullscreen` or set `tuiMode` to `fullscreen` in `/settings`.
+When you scroll back, the extension adds a row at the top of the screen. The row shows the prompt for the text at the top of the screen, which might not be the prompt for a reply lower down. It disappears when that prompt comes back into view, and when you return to the end of the transcript.
 
 ## Get started
 
-[Install the Pi extensions](../../README.md#get-started) and scroll back in fullscreen mode. The row is on by default.
+Before you begin, make sure that Pi uses fullscreen mode, which is the default. If you changed it, run `/settings`, and set **TUI mode** to `fullscreen`.
 
-## Commands
+1. [Install the Pi extensions](../../README.md#get-started).
+2. In a long reply, scroll back until the prompt is above the screen. The row is on by default.
 
-Use these commands to control the row without saving the setting:
+## Turn the row on or off
+
+The following table lists the commands. Pi doesn't save the setting, so the row is on again after you reload Pi, or start or switch sessions.
 
 | Command | Effect |
 | --- | --- |
 | `/scrollback` | Toggles the row. |
-| `/scrollback on` | Enables the row. |
-| `/scrollback off` | Disables the row. |
-
-## How it works
-
-The row shows the prompt for the visible output once that prompt scrolls offscreen. The row hides when you return to the live end.
+| `/scrollback on` | Turns the row on. |
+| `/scrollback off` | Turns the row off. |
 
 ## Limitations
 
-If a Pi upgrade changes the layout and the extension no longer recognizes it, the row doesn't appear.
+The row doesn't appear in the following cases:
+
+- The terminal is too short.
+- The extension doesn't recognize Pi's screen layout, for example after an upgrade.
 
 ## Learn more
 
-For the layout research behind the extension, see [BlockLune's `pi-sticky-header`](https://github.com/BlockLune/pi-sticky-header).
+- [BlockLune's `pi-sticky-header`](https://github.com/BlockLune/pi-sticky-header), the layout research behind this extension
 
 ## Get help
 
-To ask a question or report a problem, see [Get help](../../README.md#get-help).
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
+
+## License
+
+[MIT](../../LICENSE). The font in the images uses the [SIL Open Font License](../../docs/images/LICENSE-Monaspace.txt).

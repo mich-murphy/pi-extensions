@@ -1,33 +1,47 @@
-# `pi-herdr`
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/pi-herdr-header-narrow.svg">
+  <img src="../../docs/images/pi-herdr-header.svg" alt="pi-herdr">
+</picture>
+</h1>
 
-Lets you inspect and control Herdr workspaces, tabs, panes, and coding agents from Pi.
-
-## Before you begin
-
-Run Pi inside [Herdr](https://herdr.dev) with local socket protocol version 22 or later. The extension doesn't register tools outside Herdr.
-
-## Get started
-
-[Install the Pi extensions](../../README.md#get-started). In Pi's `codemode`, run `return await api("herdr");` to discover the tools. To inspect the live layout, run `return await tools.herdr.snapshot({});`.
-
-## Tools
-
-Before you send keys, run a command, or prompt an agent, check the target. These actions can change files or start other work. Close only panes, tabs, or workspaces you've created, unless asked otherwise.
-
-After `agent_start` returns, the agent might not be ready. Before you prompt it, call `agent_wait` with `timeout_ms`. Without a limit, the wait might never end if the agent exits at launch.
+`pi-herdr` lets you ask Pi to inspect and control [Herdr](https://herdr.dev) workspaces, tabs, panes, and coding agents.
 
 ## How it works
 
-If Pi has registered `codemode`, the extension activates it at session start, even with `--no-builtin-tools`. If `codemode.mode` is `"only"`, the extension leaves activation to Pi.
+When Pi runs inside Herdr, the extension adds Herdr tools that the model calls from `codemode` scripts. Outside Herdr, it adds no tools.
 
-New panes and tabs don't take focus by default.
+When a session starts, the extension turns on `codemode` if Pi has registered it, even with `--no-builtin-tools`. If `codemode.mode` is `"only"`, the extension doesn't do this. To turn on `codemode` yourself, start Pi with `pi --tools +codemode`.
+
+## Get started
+
+Before you begin, make sure that your Herdr server uses local socket protocol 22 or later. After you upgrade Herdr, a server that's still running can use an older protocol.
+
+1. [Install the Pi extensions](../../README.md#get-started).
+2. Start Pi in a Herdr pane.
+3. Ask Pi for the layout. For example, enter `Use codemode to show my Herdr layout`.
+
+## Start and prompt an agent
+
+**Warning:** The extension doesn't ask you to confirm before Pi reads or closes panes, sends keys, runs commands, or prompts agents. These actions can change files or start other work, so name the target in your request.
+
+To start an agent and give it work, ask Pi to do the following:
+
+1. Start the agent in an idle shell pane.
+2. Wait for the agent's status to become `idle`, with a time limit. Without a limit, the wait has no deadline.
+3. If the agent becomes idle, send it your prompt. Otherwise, report the problem.
+
+The extension tells the model to close only the workspaces, tabs, and panes that it created, unless you ask it to close others. It doesn't enforce this. New tabs and panes don't take focus by default.
 
 ## Limitations
 
-Reads return up to 512 KiB of structured terminal text. To check whether output is incomplete, inspect `truncated`.
-
-The extension doesn't expose server lifecycle controls.
+- A script gets at most 512 KiB of text from each read. If Herdr or the extension cuts a read short, `read.truncated` is `true`. A read might cover only recent output, even if it's `false`.
+- There are no dedicated tools to start, stop, or manage the Herdr server.
 
 ## Get help
 
-To ask a question or report a problem, see [Get help](../../README.md#get-help).
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
+
+## License
+
+[MIT](../../LICENSE). The font in the images uses the [SIL Open Font License](../../docs/images/LICENSE-Monaspace.txt).

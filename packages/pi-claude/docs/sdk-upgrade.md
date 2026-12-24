@@ -1,29 +1,45 @@
 # Upgrade the SDK
 
-## What CI checks offline
+This page is for maintainers. It explains how to upgrade the Claude Agent SDK, and what the offline checks cover.
 
-CI checks the exact SDK pin, lockfile and empty platform stubs. It fetches the matching Claude Code build, verifies its checksum against the SDK manifest, and exercises the SDK and CLI against a local fake Anthropic API without external network access. See the [offline gate](../test/offline-sdk-gate.ts) and [CI setup](../../../.github/workflows/ci.yml).
+## Upgrade and check offline
 
-## Run the offline gate locally
+Before you begin, [set up the repository](../../../CONTRIBUTING.md#set-up). You need access to the npm registry. The offline checks use `sandbox-exec` on macOS and `bwrap` on Linux to block the network.
 
-Installing the SDK and fetching the CLI require registry access. The gate itself uses `sandbox-exec` on macOS and `bwrap --unshare-net` on Linux.
-
-1. From the root of the checkout, replace `SDK_VERSION` with the exact version to install. Review the changes to `packages/pi-claude/package.json` and `package-lock.json`.
+1. From the root of the checkout, install the new version. Replace `SDK_VERSION` with the exact version:
 
    ```sh
-   version=SDK_VERSION
-   npm install "@anthropic-ai/claude-agent-sdk@$version" --save-exact -w packages/pi-claude
+   npm install "@anthropic-ai/claude-agent-sdk@SDK_VERSION" --save-exact -w packages/pi-claude
    ```
 
-2. Fetch the CLI build that matches the installed SDK, then run the gate:
+2. Review the changes to `packages/pi-claude/package.json` and `package-lock.json`.
+3. Fetch the matching Claude Code build, and run the offline checks:
 
    ```sh
    claude="$(node --experimental-strip-types scripts/fetch-claude-cli.ts ./claude-cli)" &&
      PI_CLAUDE_PATH="$claude" npm run test:claude-offline-gate
    ```
 
-3. Run `npm run check`.
+4. Run every check:
 
-## What still needs a live account
+   ```sh
+   npm run check
+   ```
 
-The offline gate can't verify service-side model availability, subscription authentication, or real tool calls. For an optional check that sends requests, run `npm run test:live` on a machine signed in to Claude Code. To check the subscription usage endpoint, run `/claude usage` separately.
+## What CI checks offline
+
+CI checks the exact SDK version, the lock file, and the empty platform packages. It downloads the matching Claude Code build, and verifies its checksum against the SDK manifest. It then runs the SDK and Claude Code against a local stand-in for the Anthropic API. See the [offline checks](../test/offline-sdk-gate.ts) and the [CI workflow](../../../.github/workflows/ci.yml).
+
+## Check with a live account
+
+The offline checks can't verify that the service offers a model, that you can sign in with a subscription, or that real tool calls work.
+
+**Warning:** The live tests send requests to Claude. They use your allowance, and can cost money if your account allows Extra Usage.
+
+This check is optional. To run it, use the following command on a computer that's signed in to Claude Code:
+
+```sh
+npm run test:live
+```
+
+To check the usage endpoint, run `/claude usage` in Pi.

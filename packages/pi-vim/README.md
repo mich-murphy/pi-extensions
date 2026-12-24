@@ -1,43 +1,66 @@
-# `pi-vim`
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/pi-vim-header-narrow.svg">
+  <img src="../../docs/images/pi-vim-header.svg" alt="pi-vim">
+</picture>
+</h1>
 
-Adds Vim keys to Pi's terminal prompt editor so you can move and edit in Normal mode.
+`pi-vim` adds Vim keys to Pi's prompt editor.
+
+## How it works
+
+The editor starts in Insert mode, where you type as usual. In Normal mode, keys move the cursor and edit text. When you submit or clear a prompt from Normal mode, the editor returns to Insert mode.
+
+The border shows the mode if there's room and autocomplete is closed.
 
 ## Get started
 
-[Install the Pi extensions](../../README.md#get-started) and open Pi's terminal UI. Vim keys are on by default, and the editor starts in Insert mode. To switch to Normal mode, press <kbd>Esc</kbd> or <kbd>Ctrl</kbd>+<kbd>[</kbd>. When you submit a nonempty prompt from Normal mode, the editor returns to Insert mode.
+1. [Install the Pi extensions](../../README.md#get-started).
+2. Open Pi's terminal UI. Vim keys are on by default.
+3. To switch to Normal mode, press <kbd>Esc</kbd> or <kbd>Ctrl</kbd>+<kbd>[</kbd>.
 
-## Commands
+## Edit in Normal mode
 
-Use these commands to control Vim keys without saving the setting:
+In the following table, keys that insert, open, or change text also switch to Insert mode:
+
+| Keys | Action |
+| --- | --- |
+| `h`, `l` | Move left or right. |
+| `j`, `k` | Move down or up by screen line. At the start of the first one, `k` replaces your text with an earlier prompt. To go back, press `j` on the last one. |
+| `w`, `b` | Move to the next or previous word. |
+| `0`, `$` | Move to the start or end of the line. |
+| `i`, `a` | Insert at or after the cursor. |
+| `I`, `A` | Insert at the start or end of the line. |
+| `o`, `O` | Open a line below or above. |
+| `x` | Delete a character. |
+| `D`, `C` | Delete or change to the end of the line. |
+| `dd`, `cc` | Delete or change the line. |
+| `dw`, `cw` | Delete or change to the end of the word. From whitespace, this includes the next word on the line. |
+| `diw`, `ciw` | Delete or change the word under the cursor. |
+| `u` | Undo. |
+| <kbd>Esc</kbd> | Cancel a partly typed command. Otherwise, send <kbd>Esc</kbd> to Pi. |
+
+## Turn Vim keys on or off
+
+The following table lists the commands. Pi doesn't save the setting, so Vim keys are on again after you reload Pi, or start or switch sessions. These commands discard the Vim editor's undo steps and prompt history.
 
 | Command | Effect |
 | --- | --- |
 | `/vim` | Toggles Vim keys. |
-| `/vim on` | Enables Vim keys. |
+| `/vim on` | Turns Vim keys on. |
 | `/vim off` | Restores Pi's editor. |
-
-## Edit in Normal mode
-
-Use these keys to move, edit, and cancel pending commands:
-
-| Normal mode keys | Action |
-| --- | --- |
-| `h`, `j`, `k`, `l` | Move left, down, up, or right, respectively. Use `j` and `k` to browse history, too. |
-| `w`, `b`, `0`, `$` | Move to the next word, previous word, start of the line, or end of the line, respectively. |
-| `i`, `a`, `I`, `A` | Insert at the cursor, after the cursor, at the start of the line, or at the end of the line, respectively. |
-| `o`, `O` | Open a line below or above, respectively. |
-| `x`, `D`, `C` | Delete a character, delete to the end of the line, or change to the end of the line, respectively. |
-| `dd`, `cc` | Delete or change the line, respectively. |
-| `dw`, `cw`, `diw`, `ciw` | Delete a word, change a word, delete an inner word, or change an inner word, respectively. |
-| `u` | Undo. |
-| `Esc` | Cancel pending keys. If none are pending, pass `Esc` to Pi. |
 
 ## Limitations
 
-The keys use Pi's word boundaries. On whitespace, `diw` and `ciw` do nothing. The extension doesn't support counts, `.`, visual mode, registers, `p`, or search. Other keys pass through to Pi or do nothing.
-
-The editor border shows the mode when there's room for the label and autocomplete is closed.
+- Counts, `.`, visual mode, registers, `p`, and search aren't supported.
+- Unlike in Vim, `dw` leaves the space after the word.
+- On whitespace, `diw` and `ciw` do nothing, and the editor stays in Normal mode.
+- Undoing `dd` can take two presses of `u`.
 
 ## Get help
 
-To ask a question or report a problem, see [Get help](../../README.md#get-help).
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
+
+## License
+
+[MIT](../../LICENSE). The font in the images uses the [SIL Open Font License](../../docs/images/LICENSE-Monaspace.txt).

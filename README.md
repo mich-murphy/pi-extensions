@@ -49,7 +49,7 @@ The following table gives you one thing to try with each extension:
 | [`pi-claude`](packages/pi-claude/README.md) | Sign in to Claude Code, and then run `/model`. |
 | [`pi-coffee`](packages/pi-coffee/README.md) | To stop Pi from keeping macOS awake, run `/coffee off`. |
 | [`pi-feedback`](packages/pi-feedback/README.md) | To report a problem, run `/feedback REASON`. Replace `REASON` with a short description, and leave out secrets. |
-| [`pi-herdr`](packages/pi-herdr/README.md) | In `codemode`, run `return await api("herdr")`. |
+| [`pi-herdr`](packages/pi-herdr/README.md) | Inside Herdr, ask Pi to use `codemode` to show the layout. |
 | [`pi-peers`](packages/pi-peers/README.md) | To start guided setup, run `/peers setup`. |
 | [`pi-retry`](packages/pi-retry/README.md) | To cancel a pending retry, run `/retry off`. |
 | [`pi-scrollback`](packages/pi-scrollback/README.md) | In fullscreen mode, scroll back. |

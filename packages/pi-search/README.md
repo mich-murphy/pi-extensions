@@ -1,39 +1,15 @@
-# `pi-search`
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/pi-search-header-narrow.svg">
+  <img src="../../docs/images/pi-search-header.svg" alt="pi-search">
+</picture>
+</h1>
 
-Lets the agent search the current session's history after compaction to recover details the summary leaves out.
-
-## Get started
-
-[Install the Pi extensions](../../README.md#get-started). The root package enables search by default, so you don't need to load this extension separately. To disable search even before the first compaction, run `/search off`.
-
-## Commands
-
-Use these commands to control history search:
-
-| Command | Effect |
-| --- | --- |
-| `/search` | Toggles history search for the session. |
-| `/search on` | Enables history search. This is the default. The tools appear when the active branch has a compaction. |
-| `/search off` | Disables history search and withdraws the tools from the model. |
-
-Pi saves the setting in the session file. It survives reopening, `/reload`, compaction, and `/tree`. A new session, fork, or clone starts with search on. If saving fails, the command reports the failure and applies the setting until Pi reopens the session.
-
-## Tools
-
-Both tools are read-only. They belong to the `history` namespace and return text and structured output for `codemode` scripts.
-
-| Tool | Effect |
-| --- | --- |
-| `search_history` | Ranks matches by relevance and shows a long excerpt for the top hit. |
-| `read_history` | Reads text around an entry ID from `search_history`. |
-
-To search, use keywords, put a phrase in quotes to boost it, or use `/REGEX/FLAGS` to require a regular expression match. Replace `REGEX` with the pattern and `FLAGS` with any flags you need. Scans are global, not sticky.
-
-To recover the user's original instructions, pass `priorUserOnly: true` to `search_history`. It searches only user messages summarized away by compaction. Check for later corrections in the visible conversation. To search the whole branch, including tool results and assistant replies, omit the option.
+When a session gets long, Pi replaces earlier messages with a summary, which is called compaction. `pi-search` lets the model look up details that the summary leaves out.
 
 ## How it works
 
-The following diagram shows what the model and the search can read after a compaction:
+The following diagram shows what the model can see, and what the search tool can read, after a compaction:
 
 <picture>
   <source media="(max-width: 1150px)" srcset="../../docs/images/search-reach-narrow.svg">
@@ -42,20 +18,48 @@ The following diagram shows what the model and the search can read after a compa
 
 **Figure 1.** Search reads the earlier messages that the model now sees only as a summary.
 
-The model sees the tools only when search is on and the active branch has a compaction. Switching branches with `/tree` can withdraw the tools. The extension doesn't change the compaction summary. The search tool tells the model not to search when the visible conversation already answers the question.
+The model gets the search tools only when search is on and the current branch has a compaction. If you switch branches with `/tree`, the tools can appear or disappear. The extension doesn't change the summary.
 
-The executing call or script can't match itself. Earlier searches and other calls in the same message remain searchable.
+## Get started
+
+1. [Install the Pi extensions](../../README.md#get-started).
+2. Start Pi. Search is on by default.
+
+## Find an earlier detail
+
+After a compaction, ask Pi a specific question, such as "What path did I give you for the billing ledger?" The model can search if the conversation and the summary don't answer the question.
+
+If the model finds an earlier instruction, check whether you corrected it later.
+
+## Turn search on or off
+
+You can turn off search before the first compaction. The following table lists the commands:
+
+| Command | Effect |
+| --- | --- |
+| `/search` | Toggles search. |
+| `/search on` | Turns search on. The model gets the tools when the current branch has a compaction. |
+| `/search off` | Turns search off, and removes the tools from the model. |
+
+Pi saves the setting with the session, so it survives `/reload`, reopening, compaction, and `/tree`. New, forked, and cloned sessions start with search on.
+
+If Pi can't save the setting, the command tells you. The setting then lasts until you reload or reopen the session.
 
 ## Limitations
 
-The tools search only the active branch of the current session, including entries summarized away by compaction. They don't read other sessions, subagent sessions, or files.
-
-On a large session, a regular expression with nested or bounded wildcards, such as `/.{0,75}(a|b)/`, might take a few hundred milliseconds. The index lives in memory. The extension rebuilds it after a restart or `/reload`. The tools can truncate excerpts, linked previews, and reads.
+- The tools search only the current branch of the current session. They don't search other sessions, subagent sessions, or files.
+- The tools skip images and the model's thinking.
+- The tools can shorten long results.
 
 ## Learn more
 
-See the [history search benchmark results](docs/benchmark.md#results-behind-the-default) for measured benefits and costs.
+- [Search tools and query syntax](docs/history-tools.md)
+- [Benefits and costs of search](docs/benchmark.md#results-behind-the-default)
 
 ## Get help
 
-To ask a question or report a problem, see [Get help](../../README.md#get-help).
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
+
+## License
+
+[MIT](../../LICENSE). The font in the images uses the [SIL Open Font License](../../docs/images/LICENSE-Monaspace.txt).
