@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { applyLocal, setupPaths } from "../onboarding/backend.js";
@@ -85,6 +85,12 @@ describe("superseded gateway install folders", () => {
     await nativeInstall(directory, installName("install", 6), OLD);
     await expect(pruneSupersededInstalls(directory, [kept.executable], NOW)).resolves.toBe(1);
     await expect(readdir(directory)).resolves.toStrictEqual([installName("install", 5)]);
+  });
+  test("keeps a native install whose program setup names, even without its own record", async () => {
+    const kept = await nativeInstall(directory, installName("install", 15), OLD);
+    await rm(join(dirname(kept.executable), "installed.json"));
+    await expect(pruneSupersededInstalls(directory, [kept.executable], NOW)).resolves.toBe(0);
+    expect(existsSync(kept.executable)).toBe(true);
   });
   test("keeps folders younger than the grace period, which a running setup may still be filling", async () => {
     await nixInstall(

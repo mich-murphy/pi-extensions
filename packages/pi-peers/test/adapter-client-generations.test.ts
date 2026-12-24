@@ -6,6 +6,7 @@ import { GatewayClient } from "../adapter/client.js";
 import type { EnsureGateway } from "../adapter/client.js";
 import { statusSummary } from "../adapter/presentation.js";
 import { AdapterSession } from "../adapter/session.js";
+import { ConnectionFailureError } from "../adapter/transport.js";
 import type { Reply, Request } from "../adapter/transport.js";
 import { encodeFrame } from "../protocol/wire.js";
 import {
@@ -110,6 +111,14 @@ function signalDiscover(received: () => void) {
     return undefined;
   };
 }
+
+const discover: Request = {
+  v: 2,
+  op: "discover",
+  rid: "f".repeat(32),
+  scopeIds: ["team"],
+  watch: false,
+};
 
 const olderGatewayAnswers = [
   [
@@ -429,6 +438,124 @@ describe("public adapter transport and notice accounting", () => {
       client.close();
     }
   });
+  test("a waiting reconnect is joined, then cancelled by a reviewed one that no request can bypass", async () => {
+    const fixture = await gateway(() => undefined);
+    const waits: Array<() => void> = [];
+
+    const ensureGateway = vi
+      .fn<EnsureGateway>()
+      .mockRejectedValueOnce(new ConnectionFailureError("unavailable", false))
+      .mockRejectedValueOnce(new ConnectionFailureError("unavailable", false))
+      .mockResolvedValue({ gatewaySha256: "b".repeat(64) });
+
+    const client = new GatewayClient({
+      config: fixture.config,
+      peer,
+      ensureGateway,
+      delay: async (_milliseconds, signal) =>
+        new Promise<void>((resolve, reject) => {
+          waits.push(resolve);
+          signal?.addEventListener("abort", () => {
+            reject(new Error("aborted"));
+          });
+        }),
+      incoming: () => {
+        throw new Error("Unexpected request");
+      },
+      statusChanged: () => undefined,
+    });
+
+    try {
+      const prior = expectFailure(client.reconnect(), "cancelled");
+      await expect.poll(() => waits.length).toBe(1);
+      const joined = expectFailure(client.reconnect(), "cancelled");
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(ensureGateway).toHaveBeenCalledTimes(1);
+      const reviewed = client.reconnect(undefined, true, "b".repeat(64));
+      await Promise.all([prior, joined]);
+      await expect.poll(() => waits.length).toBe(2);
+      const tool = expectFailure(client.request(discover), "cancelled");
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(ensureGateway).toHaveBeenCalledTimes(2);
+      waits.at(-1)?.();
+      await reviewed;
+      expect(client.status().connected).toBe(true);
+      await expect.poll(() => fixture.requests.map(({ op }) => op)).toContain("discover");
+      client.close();
+      await tool;
+    } finally {
+      client.close();
+    }
+  });
+  test("closing the client drops a connection still waiting for its register reply", async () => {
+    const held = Promise.withResolvers<Socket>();
+
+    const fixture = await gateway((_request, socket) => {
+      held.resolve(socket);
+
+      return undefined;
+    }, true);
+
+    const client = new GatewayClient({
+      config: fixture.config,
+      peer,
+      incoming: () => {
+        throw new Error("Unexpected request");
+      },
+      statusChanged: () => undefined,
+    });
+
+    try {
+      const pending = expectFailure(client.reconnect(), "cancelled");
+      const socket = await held.promise;
+      client.close();
+      await pending;
+      await expect.poll(() => socket.destroyed).toBe(true);
+    } finally {
+      client.close();
+    }
+  });
+  test("a fresh reconnect cancels a request still waiting for the setup it replaces", async () => {
+    const fixture = await gateway(() => undefined);
+    const stale = Promise.withResolvers<{ gatewaySha256: string }>();
+    const held = Promise.withResolvers<{ gatewaySha256: string }>();
+
+    const ensureGateway = vi
+      .fn<EnsureGateway>()
+      .mockImplementationOnce(async () => stale.promise)
+      .mockImplementationOnce(async () => held.promise)
+      .mockResolvedValue({ gatewaySha256: "b".repeat(64) });
+
+    const client = new GatewayClient({
+      config: fixture.config,
+      peer,
+      ensureGateway,
+      incoming: () => {
+        throw new Error("Unexpected request");
+      },
+      statusChanged: () => undefined,
+    });
+
+    try {
+      const first = expectFailure(client.reconnect(), "cancelled");
+      const second = expectFailure(client.reconnect(undefined, true), "cancelled");
+      stale.reject(new Error("stale metadata failure"));
+      await first;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      const tool = expectFailure(client.request(discover), "cancelled");
+      const latest = client.reconnect(undefined, true);
+      await Promise.all([second, tool, latest]);
+      expect(client.status().connected).toBe(true);
+    } finally {
+      client.close();
+    }
+  });
   test("fresh reconnect cancels a pending register and stale disconnect/finally cannot disturb its successor", async () => {
     const first = Promise.withResolvers<undefined>();
     const second = Promise.withResolvers<{ request: Request; socket: Socket }>();
@@ -462,7 +589,11 @@ describe("public adapter transport and notice accounting", () => {
         setImmediate(resolve);
       });
       const concurrent = client.reconnect();
-      expect(client.status()).toMatchObject({ connected: false, scopes: [] });
+      expect(client.status()).toMatchObject({
+        connected: false,
+        scopes: [],
+        status: "disconnected",
+      });
       const reply = generationReply(registration.request);
       assert.notEqual(reply, undefined);
       registration.socket.write(encodeFrame(reply, "adapter-delivery"));
