@@ -406,7 +406,7 @@ describe("doctor and status from the gateway's diagnosis", () => {
   let fixture: Awaited<ReturnType<typeof tailscaleFixture>>;
   let agent: string;
   beforeEach(async () => {
-    fixture = await tailscaleFixture("mut1ny");
+    fixture = await tailscaleFixture("studio");
     vi.stubEnv("HOME", fixture.root);
     agent = join(fixture.root, "agent");
     const plan = localPlan(defaultChoices("laptop"), setupPaths(agent).socket);
@@ -523,7 +523,7 @@ describe("doctor and status from the gateway's diagnosis", () => {
       async () =>
         diagnosed({
           ...configured,
-          self: { ...configured.self, name: "mut1ny" },
+          self: { ...configured.self, name: "studio" },
           peer: { name: "dev-01", stableId: "nDev", tags: ["tag:dev"], allow: [] },
         }),
     ],
@@ -533,7 +533,7 @@ describe("doctor and status from the gateway's diagnosis", () => {
         diagnosed({
           ...configured,
           endpoint: { mode: "listen", address: `${TAILNET.self[0]}:7443` },
-          self: { ...configured.self, name: "mut1ny" },
+          self: { ...configured.self, name: "studio" },
         }),
     ],
     [
@@ -542,14 +542,14 @@ describe("doctor and status from the gateway's diagnosis", () => {
         diagnosed({
           state: "degraded",
           reason: "own-name",
-          self: { ...configured.self, name: "mut1ny" },
+          self: { ...configured.self, name: "studio" },
         }),
     ],
   ] as const)(
     "a renamed tailnet node shows both names and the existing fix in doctor and setup (%s)",
     async (_source, report) => {
       const value =
-        "this computer's tailnet name is mut1ny but its machine name is laptop. Change Machine to mut1ny in Setup, or rename this computer in Tailscale, then link again. This machine still works locally.";
+        "this computer's tailnet name is studio but its machine name is laptop. Change Machine to studio in Setup, or rename this computer in Tailscale, then link again. This machine still works locally.";
       await expect(report()).resolves.toStrictEqual({
         label: "Remote link",
         value,

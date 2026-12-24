@@ -9,15 +9,15 @@ A published version is immutable. Any change to source, binaries, or manifest ne
 The [**Stage gateway release**](../../../.github/workflows/gateway-release.yml) workflow builds every target and uploads expiring artifacts. It never creates a release.
 
 1. Review the staging run: source revision, compiler, binary identity, linkage, and baselines. Check that the consumer jobs pass on every target.
-2. Download `gateway-release-candidate-<revision>` into `release`. With Python 3.11 or later, verify it for each target against the manifest SHA-256 that the run printed:
+2. Download `gateway-release-candidate-<revision>` into `release`. With Python 3.11 or later, verify it for each target. Replace `MANIFEST_SHA256` with the manifest SHA-256 that the run printed, and `TARGET` with the target, such as `aarch64-apple-darwin`:
 
    ```sh
    python3 packages/pi-peers/gateway/release/artifacts.py verify \
-     --manifest release/manifest.json --manifest-sha256 <trusted-pin> \
-     --directory release --target aarch64-apple-darwin
+     --manifest release/manifest.json --manifest-sha256 MANIFEST_SHA256 \
+     --directory release --target TARGET
    ```
 
-3. With explicit authorisation, create tag `pi-gateway-v<version>` at that revision. Upload the verified manifest and archives without rebuilding. Publish with `--latest=false`.
+3. With explicit authorization, create tag `pi-gateway-v<version>` at that revision. Upload the verified manifest and archives without rebuilding. Publish with `--latest=false`.
 4. Pin the published manifest SHA-256 and full revision in the catalog, then check a real download.
 
 Until these steps pass, report the native route as unavailable. Don't ship placeholder hashes.
