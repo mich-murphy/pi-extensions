@@ -202,4 +202,20 @@ describe("native chat viewport", () => {
     expect(plain(back.lines)[0]?.trim()).toBe("❯ second prompt");
     f.adapter.dispose();
   });
+
+  test("near-bottom and resize converge without render loops or blank reserved row", () => {
+    const f = fixture();
+    f.render();
+    f.transcript.scrollBy(-1);
+    const before = f.request.mock.calls.length;
+    const first = f.render();
+    expect(f.render().lines).toStrictEqual(first.lines);
+    expect(f.request.mock.calls).toHaveLength(before);
+    const resized = f.render(40, 100);
+    expect(plain(resized.lines)[0]).not.toContain("❯");
+    expect(f.transcript.isFollowingEnd).toBe(true);
+    expect(plain(f.render(40, 100).lines)[0]).not.toContain("❯");
+    expect(plain(f.render(1, 2).lines).filter((line) => line.includes("❯"))).toHaveLength(0);
+    f.adapter.dispose();
+  });
 });
