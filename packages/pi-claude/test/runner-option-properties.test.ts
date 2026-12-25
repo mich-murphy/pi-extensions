@@ -6,28 +6,8 @@ import { assert, describe, expect, test } from "vitest";
 import type { Hit } from "../../../test-support/hegel-reach";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
-import { createClaudeAgentSdkRunner } from "../sdk/runner";
-import type { RunSdkQuery } from "../sdk/runner";
-import { drain, modelFixture, requestFixture, resultMessage, sonnet } from "./fixtures";
-
-async function optionsFor(
-  model: typeof sonnet,
-  options: SimpleStreamOptions,
-  env: Record<string, string>,
-) {
-  let captured: Parameters<RunSdkQuery>[0]["options"];
-  const run = createClaudeAgentSdkRunner({
-    claudeExecutable: "/offline/claude",
-    sdkEnvironment: env,
-    async *runSdkQuery(params) {
-      captured = params.options;
-      yield resultMessage();
-    },
-  });
-  await drain(run(requestFixture(), model, options));
-  assert(captured !== undefined);
-  return captured;
-}
+import { modelFixture, requestFixture, sonnet } from "./fixtures";
+import { capturedParameters } from "./runner-fixture";
 
 const selectors = [
   ["claude-sonnet", "sonnet", "adaptive"],
@@ -147,7 +127,16 @@ async function assertOptions(tc: TestCase, hit: Hit<(typeof optionReach)[number]
   const input = drawOptions(tc);
   const prior = process.env[outputKey];
   const env = Object.freeze({ [outputKey]: input.inherited });
-  const projected = await optionsFor(input.model, input.options, env);
+  const { options: projected } = await capturedParameters(
+    requestFixture(),
+    input.model,
+    input.options,
+    {
+      claudeExecutable: "/offline/claude",
+      sdkEnvironment: env,
+    },
+  );
+  assert(projected !== undefined);
   const expected = thinkingOracle(input);
   const maxTokens = input.maxTokens ?? 0;
   const override = Number.isFinite(maxTokens) && maxTokens >= 1;
@@ -181,11 +170,13 @@ async function assertRetries(tc: TestCase, hit: Hit<(typeof retryCases)[number]>
   }[kind];
   const env = Object.freeze({ [retryKey]: String(base + 100_000) });
   const prior = process.env[retryKey];
-  const projected = await optionsFor(
+  const { options: projected } = await capturedParameters(
+    requestFixture(),
     sonnet,
     retries === undefined ? {} : { maxRetries: retries },
-    env,
+    { claudeExecutable: "/offline/claude", sdkEnvironment: env },
   );
+  assert(projected !== undefined);
   expect(projected.env?.[retryKey]).toBe(
     kind === "fractional" || kind === "positive" ? String(base) : "0",
   );
