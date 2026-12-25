@@ -23,11 +23,11 @@ async function call(name: string, failure: Error, args: ToolArguments = {}) {
 
 const outdated = new RefusalError(
   "the gateway program is out of date: it does not speak peers protocol v2",
-  "Run pi update to update the gateway, then choose Setup in /peers",
+  "Update pi-extensions, then choose Setup in /peers",
 );
 
 const OUTDATED_NOTE =
-  "The gateway program is out of date: it does not speak peers protocol v2. Run pi update to update the gateway, then choose Setup in /peers. Ask the user to do this; do not retry.";
+  "The gateway program is out of date: it does not speak peers protocol v2. Update pi-extensions, then choose Setup in /peers. Ask the user to do this; do not retry.";
 
 const NOT_CONNECTED =
   "Peers could not connect in this session. Ask the user to run `/peers status`.";

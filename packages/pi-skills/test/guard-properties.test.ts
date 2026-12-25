@@ -254,69 +254,22 @@ describe("path aliases", () => {
 
 function routingFixture(root: string) {
   const enabled = fixtureResource(write(join(root, "allow/SKILL.md")), "skill", "allowed-resource");
-  const first = fixtureResource(write(join(root, "one/SKILL.md")), "skill", "first-disabled");
-  const second = fixtureResource(write(join(root, "two/SKILL.md")), "skill", "second-disabled");
+  const disabled = fixtureResource(write(join(root, "one/SKILL.md")), "skill", "first-disabled");
   const alias = join(root, "alias.md");
-  symlinkSync(first.id, alias);
-  return { enabled, first, second, alias };
-}
-
-function drawRoute(tc: TestCase, root: string, f: ReturnType<typeof routingFixture>) {
-  const paths = [f.enabled.id, f.first.id, f.second.id, f.alias, join(root, "unrelated")];
-  const slots = tc.draw(
-    arrays(integers({ minValue: 0, maxValue: 4 }), { maxSize: 6 }),
-    "operand slots (enabled, first, second, alias, unknown)",
-  );
-  const [withBlocks, firstTarget] = tc.draw(
-    tuples(booleans(), integers({ minValue: 0, maxValue: 1 })),
-  );
-  const selected = withBlocks
-    ? [0, 1 + firstTarget, 2 - firstTarget, 3, ...slots]
-    : [0, 4, ...slots];
-  const reader = tc.draw(sampledFrom(["cat", "head -n 2", "sort"]));
-  const command = `${reader} ${selected.map((slot) => relative(root, paths[slot] ?? paths[0] ?? root)).join(" ")}`;
-  const labels: ReadonlyArray<string | undefined> = [
-    undefined,
-    skillLabel(f.first),
-    skillLabel(f.second),
-    skillLabel(f.first),
-  ];
-  const blocked = [...new Set(selected.flatMap((slot) => labels[slot] ?? []))];
-  return { command, blocked };
+  symlinkSync(disabled.id, alias);
+  return { enabled, disabled, alias };
 }
 
 const routeLabels = [
   "main-bash-real-reader",
   "fork-is-main",
-  "child-multiple-targets",
-  "child-single-target",
   "guarded-read",
   "unrelated-command",
 ] as const;
 
-function checkShellRoute(
-  response: Awaited<ReturnType<ReturnType<typeof guardCall>>>,
-  blocked: ReadonlyArray<string>,
-  hit: (label: (typeof routeLabels)[number]) => void,
-) {
-  if (blocked.length === 0) {
-    assert.equal(response, undefined);
-    return;
-  }
-  assert.equal(response?.block, true);
-  const subject = blocked.length === 1 ? "it" : "them";
-  assert.equal(
-    response.reason,
-    `/skills blocked access to ${blocked.join(", ")}. This command did not run. Continue without ${subject}, do not retry ${subject} with any path or tool, and ask the user for access only if you need ${subject}.`,
-  );
-  hit(blocked.length === 1 ? "child-single-target" : "child-multiple-targets");
-  hit("main-bash-real-reader");
-  hit("fork-is-main");
-}
-
 describe("tool routing", () => {
   test(
-    "only child shell reads and read-tool calls consult policy for their operands",
+    "only read-tool calls consult policy for their operands",
     async () => {
       await withPolicyDirectory(async (root) => {
         const f = routingFixture(root);
@@ -336,7 +289,7 @@ describe("tool routing", () => {
               systemPromptOptions: {
                 cwd: root,
                 sections: {},
-                skills: [f.enabled, f.first, f.second].map((resource) => fixtureSkill(resource)),
+                skills: [f.enabled, f.disabled].map((resource) => fixtureSkill(resource)),
               },
             },
             {
@@ -351,23 +304,28 @@ describe("tool routing", () => {
           try {
             const call = guardCall(root, hooks.tool);
             const child = { parentSession: "offline-parent" };
-            const { command, blocked } = drawRoute(tc, root, f);
+            const reader = tc.draw(sampledFrom(["cat", "head -n 2", "sort"]));
+            const operands = tc.draw(
+              arrays(sampledFrom([f.enabled.id, f.disabled.id, f.alias]), { maxSize: 6 }),
+            );
+            const command = `${reader} ${[f.disabled.id, ...operands].map((path) => relative(root, path)).join(" ")}`;
             const bash = { toolName: "bash", input: { command } };
             const prior = loads;
             await expect(call(bash, null)).resolves.toBeUndefined();
+            await expect(call(bash, child)).resolves.toBeUndefined();
             await expect(
               call(bash, { parentSession: join(root, "fork.jsonl") }),
             ).resolves.toBeUndefined();
             await expect(
-              call({ toolName: "bash", input: { command: `wc -l ${f.first.id}` } }, child),
+              call({ toolName: "bash", input: { command: `wc -l ${f.disabled.id}` } }, child),
             ).resolves.toBeUndefined();
             const toolName = tc.draw(sampledFrom(["edit", "write", "grep", "find", "ls"]));
             await expect(
               call({ toolName, input: { path: f.alias, command } }, child),
             ).resolves.toBeUndefined();
             expect(loads).toBe(prior);
-            const response = await call(bash, child);
-            checkShellRoute(response, blocked, hit);
+            hit("main-bash-real-reader");
+            hit("fork-is-main");
             const read = { toolName: "read", input: { path: f.alias } };
             await expect(call(read, null)).resolves.toMatchObject({ block: true });
             await expect(call(read, child)).resolves.toMatchObject({ block: true });

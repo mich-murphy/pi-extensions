@@ -79,6 +79,50 @@ async function damage(path: string, kind: Damage, marker: string) {
   await rename(staged, path);
 }
 
+async function recordRepair(fixture: Awaited<ReturnType<typeof nativeFixture>>) {
+  const agent = join(fixture.root, "agent");
+  const selected = localPlan(defaultChoices("Repair"), setupPaths(agent).socket);
+  await applyLocal(agent, selected, { acquire: async () => fixture.executable }, () => undefined);
+  const paths = setupPaths(agent);
+  const metadata = await readFile(paths.metadata);
+  const installed = await readFile(paths.installed);
+  const pairing = join(paths.directory, "pairing.json");
+  const configuration = async () => ({
+    adapter: await readFile(paths.adapter),
+    gateway: await readFile(paths.gateway),
+    pairing: await regularBytes(pairing),
+  });
+  const record = decodeManaged(parseJson(metadata));
+  const replacement = join(fixture.root, "new-native");
+  await copyFile(builtGateway, replacement);
+  await chmod(replacement, 0o500);
+  const sha256 = await executableDigest(replacement);
+  const nextManaged = { ...record, executable: replacement, executableSha256: sha256 };
+  const nextInstalled = { executable: replacement, sha256 };
+  const journal = join(paths.directory, "repair.json");
+  const ledger = {
+    version: 1,
+    beforeMetadataSha256: digest(metadata),
+    beforeInstalledSha256: digest(installed),
+    nextManaged,
+    nextInstalled,
+  };
+  await writeFile(journal, JSON.stringify(ledger), { mode: 0o600 });
+
+  return {
+    agent,
+    selected,
+    paths,
+    metadata,
+    journal,
+    ledger,
+    replacement,
+    nextManaged,
+    nextInstalled,
+    configuration,
+  };
+}
+
 describe("explicit owned installation repair with actual native helper", () => {
   let fixture: Awaited<ReturnType<typeof nativeFixture>>;
   beforeEach(async () => {
@@ -179,7 +223,7 @@ describe("explicit owned installation repair with actual native helper", () => {
         await expect(readFile(paths.adapter)).resolves.toStrictEqual(before[0]);
         await expect(readFile(paths.gateway)).resolves.toStrictEqual(before[1]);
         await expect(readFile(sentinel, "utf8")).resolves.toBe("retain bytes");
-        await expect(live.discover(["local"], false)).resolves.toMatchObject({
+        await expect(live.discover(["local"])).resolves.toMatchObject({
           outcome: { tag: "ok", value: { peers: [{ peer }] } },
         });
         await resetLocal(agent);
@@ -247,43 +291,10 @@ describe("explicit owned installation repair with actual native helper", () => {
   test.each([0, 1, 2])(
     "repair resumes after %i record replacements without reacquiring or changing config",
     async (written) => {
-      const agent = join(fixture.root, "agent");
-      const selected = localPlan(defaultChoices("Repair"), setupPaths(agent).socket);
-      await applyLocal(
-        agent,
-        selected,
-        { acquire: async () => fixture.executable },
-        () => undefined,
-      );
-      const paths = setupPaths(agent);
-      const metadata = await readFile(paths.metadata);
-      const installed = await readFile(paths.installed);
-      const pairing = join(paths.directory, "pairing.json");
-      const configuration = async () => ({
-        adapter: await readFile(paths.adapter),
-        gateway: await readFile(paths.gateway),
-        pairing: await regularBytes(pairing),
-      });
+      const recorded = await recordRepair(fixture);
+      const { agent, selected, paths, journal, replacement, configuration } = recorded;
+      const { nextManaged, nextInstalled } = recorded;
       const before = await configuration();
-      const record = decodeManaged(parseJson(metadata));
-      const replacement = join(fixture.root, "new-native");
-      await copyFile(builtGateway, replacement);
-      await chmod(replacement, 0o500);
-      const sha256 = await executableDigest(replacement);
-      const nextManaged = { ...record, executable: replacement, executableSha256: sha256 };
-      const nextInstalled = { executable: replacement, sha256 };
-      const journal = join(paths.directory, "repair.json");
-      await writeFile(
-        journal,
-        JSON.stringify({
-          version: 1,
-          beforeMetadataSha256: digest(metadata),
-          beforeInstalledSha256: digest(installed),
-          nextManaged,
-          nextInstalled,
-        }),
-        { mode: 0o600 },
-      );
       const records = [
         [paths.metadata, nextManaged],
         [paths.installed, nextInstalled],
@@ -330,6 +341,83 @@ describe("explicit owned installation repair with actual native helper", () => {
       expect(repaired?.executable).toBe(replacement);
       await resetLocal(agent);
       expect(existsSync(paths.adapter)).toBe(false);
+    },
+  );
+
+  test("a resumed repair never runs a program changed since it was recorded", async () => {
+    const { agent, paths, metadata, journal, replacement } = await recordRepair(fixture);
+    const marker = join(fixture.root, "CHANGED-WAS-EXECUTED");
+    await damage(replacement, "script", marker);
+    const ui = dialog(["APPLY"]);
+    await setupCommand(agent, ui, vi.fn<ActivatePlan>(), {
+      backend: { acquire: async () => builtGateway },
+      description: "TEST",
+    });
+    expect(ui.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining("Repair failed"),
+      expect.any(String),
+    );
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(journal)).toBe(true);
+    await expect(readFile(paths.metadata)).resolves.toStrictEqual(metadata);
+  });
+
+  test("a repair record that no longer matches the setup is never applied", async () => {
+    const { agent, paths, metadata, journal, ledger } = await recordRepair(fixture);
+    await writeFile(
+      journal,
+      JSON.stringify({
+        ...ledger,
+        nextInstalled: { ...ledger.nextInstalled, sha256: "0".repeat(64) },
+      }),
+    );
+    const ui = dialog(["APPLY"]);
+    await setupCommand(agent, ui, vi.fn<ActivatePlan>(), {
+      backend: { acquire: async () => builtGateway },
+      description: "TEST",
+    });
+    expect(ui.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Setup blocked"), "warning");
+    await expect(readFile(paths.metadata)).resolves.toStrictEqual(metadata);
+  });
+
+  test("settings changed while the program is fetched leave no repair record behind", async () => {
+    const { agent, paths, journal, replacement } = await recordRepair(fixture);
+    await rm(journal);
+    await damage(fixture.executable, "missing", join(fixture.root, "marker"));
+    const ui = dialog(["APPLY"]);
+    await setupCommand(agent, ui, vi.fn<ActivatePlan>(), {
+      backend: {
+        acquire: async () => {
+          await changedProjection(paths.metadata);
+
+          return replacement;
+        },
+      },
+      description: "TEST",
+    });
+    expect(ui.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining("the saved settings changed"),
+      expect.any(String),
+    );
+    expect(existsSync(journal)).toBe(false);
+  });
+
+  test.each(["prepared", "reset"] as const)(
+    "an unfinished %s record alone blocks setup",
+    async (kind) => {
+      const { agent, paths, journal } = await recordRepair(fixture);
+      await rm(journal);
+      const unfinished = { prepared: paths.prepared, reset: join(paths.directory, "reset.json") };
+      await writeFile(unfinished[kind], "{}", { mode: 0o600 });
+      const ui = dialog(["APPLY"]);
+      await setupCommand(agent, ui, vi.fn<ActivatePlan>(), {
+        backend: { acquire: async () => builtGateway },
+        description: "TEST",
+      });
+      expect(ui.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining("Setup blocked"),
+        "warning",
+      );
     },
   );
 });

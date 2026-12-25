@@ -8,7 +8,7 @@ const INSTALL = /^(?:repair-)?install-[0-9a-f]{24}$/u;
 
 const INSTALL_GRACE_MS = 60 * 60 * 1000;
 
-const UNFINISHED = ["pending.json", "prepared.json", "repair.json", "reset.json"] as const;
+export const UNFINISHED = ["pending.json", "prepared.json", "repair.json", "reset.json"] as const;
 
 function rootOf(directory: string, executable: string): string | undefined {
   const inside = relative(directory, executable);

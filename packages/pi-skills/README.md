@@ -1,21 +1,65 @@
-# `pi-skills`
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/pi-skills-header-narrow.svg">
+  <img src="../../docs/images/pi-skills-header.svg" alt="pi-skills">
+</picture>
+</h1>
 
-## Usage
+`pi-skills` lets you choose which of your skills Pi lists, and which instructions it includes in the prompt.
 
-Put project skills in `.pi/skills`, `.agents/skills`, `.claude/skills` or `.codex/skills` between the working directory and the Git root. Run `/skills` in the terminal UI and choose a category. Type to filter and use the menu's key hints to toggle or go back. Changes save immediately. If another session is saving at the same moment, the toggle isn't saved and you can try again. Project skills start off; manual-only skills and global instructions marked **Always on** cannot be toggled. Nested instruction toggles control reads only. Repository choices apply across worktrees; other choices use absolute paths.
+## How it works
 
-## Behaviour
+The following diagram shows what Pi includes by default, and what you can change with `/skills`:
 
-Pi omits disabled resources from the prompt and blocks `read` and some subagent `bash` reads of them. Don't retry a blocked read with another tool. `/skill:name` allows that skill for this session only. Subagents follow their parent. Depending on the model and available readers, mid-session changes refresh the skill catalog or append a note; the original prompt isn't rewritten.
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/skills-defaults-narrow.svg">
+  <img src="../../docs/images/skills-defaults.svg" alt="You can toggle global skills and project instructions, which start in the prompt, and project skills, which start off. Manual-only skills run by command, and you cannot toggle them. Global instructions start in the prompt, and you can only toggle them from off to on. Nested instructions are not in the prompt at first, and their toggle controls reads only.">
+</picture>
+
+**Figure 1.** Project skills start off. You can't turn off global instructions.
+
+If you turn off a resource, Pi leaves it out of the initial prompt. The extension also blocks `read` calls for it in the main session and in subagents. Subagents follow their parent's choices.
+
+Nested instructions are Git-tracked instruction files that Pi hasn't loaded. Their toggles only control reads.
+
+## Get started
+
+Before you add project skills, review them, and make sure that Pi trusts the project.
+
+1. [Install the Pi extensions](../../README.md#get-started).
+2. Optional: Put project skills in `.pi/skills`, `.agents/skills`, `.claude/skills`, or `.codex/skills`. Use your working directory, or any directory between it and the Git root. If Pi is running, run `/reload`.
+3. In Pi's terminal UI, run `/skills`, and choose a category.
+4. To filter the list, type. The menu shows the keys that toggle a resource and go back.
+
+## Use a skill that's turned off
+
+To use a skill for one session, run `/skill:SKILL_NAME` in the main session. Replace `SKILL_NAME` with the skill's name.
+
+Pi adds the skill to the conversation, and lets this session and its subagents read the skill's files. This lasts until you reload Pi or switch sessions.
 
 ## Limitations
 
-This is not a sandbox. Main-session `bash`, `edit`, `write`, `grep`, `find`, `ls`, your `@file` attachments and `!` commands aren't checked. Even in subagents, indirect or computed shell reads can bypass the check. `read` doesn't catch hard links to other files inside a disabled skill folder. Turning a resource off doesn't erase earlier context. Another extension can replace the same prompt section. If Pi changes which tools the model sees after a note is prepared, the note may not reflect the change until the next turn.
+This extension isn't a sandbox, and doesn't protect sensitive files.
 
-## Configuration
-
-`<agent dir>/pi-skills.json` holds choices. If missing, the extension reads the unchanged legacy `pi-skill-toggle.json`. `PI_SKILLS_CACHE_DEBUG=1` appends diagnostics (not file contents) to `<agent dir>/pi-skills-cache-debug.jsonl`; another nonempty value except `0` sets the path. The file grows without limit.
+- It checks only `read`. It doesn't check `bash`, `edit`, or `grep` in any session.
+- It doesn't check `@file` attachments or `!` commands.
+- It can miss hard links to other files in the directory of a skill that's turned off.
+- Turning off a resource doesn't remove it from earlier messages.
+- Another extension can replace the same prompt section.
 
 ## Troubleshoot
 
-If state is invalid or unreadable, repair it; if its version is too new, update the extension. Back up the state file before removing it to restore the defaults or legacy choices. The extension never resets it. If loading fails on the first turn, Pi can list project skills that normally start off. Mid-session, reads of known resources are refused until recovery. If a save fails, the previous choices stay.
+- **Pi blocks a read:** don't try another tool. To allow the read, turn on the resource.
+- **Your choices don't load or save:** see [Recover your saved choices](docs/state.md#recover-your-saved-choices).
+
+## Learn more
+
+- [Saved choices and diagnostics](docs/state.md)
+
+## Get help
+
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
+
+## License
+
+[MIT](../../LICENSE). The font in the images uses the [SIL Open Font License](../../docs/images/LICENSE-Monaspace.txt).

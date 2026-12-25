@@ -73,7 +73,7 @@
     "require": "best-effort"
   },
   "ignoreBinaries": ["tmux", "prek", "tlc"],
-  "ignoreDependencies": ["markdownlint-cli2"],
+  "ignoreDependencies": ["@gotgenes/pi-subagents", "markdownlint-cli2"],
   "mutation": {
     "runner": "vitest",
     "operators": [

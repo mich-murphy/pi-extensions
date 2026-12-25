@@ -122,13 +122,7 @@ describe("plain-language status summary", () => {
 
     expect(summary.state).toBe("connected");
     expect(summary.headline).toBe("Connected as dev-01 · scope local");
-    expect(summary.rows.map(([label]) => label)).toStrictEqual([
-      "Machine",
-      "Scopes",
-      "Peers seen",
-      "Inbox",
-    ]);
-    expect(summary.rows).toContainEqual(["Peers seen", "Unknown — not watching"]);
+    expect(summary.rows.map(([label]) => label)).toStrictEqual(["Machine", "Scopes", "Inbox"]);
     expect(summary.next).toBe("Open another Pi session to collaborate.");
     const text = statusText(summary);
     expect(text).toContain("Inbox: 2 messages waiting");

@@ -252,6 +252,7 @@ mod tests {
             json!({"allow":["push"]}),
             json!({"scopes":[1],"allow":["push"]}),
             json!({"scopes":["a"],"allow":[null]}),
+            json!({"scopes":["a"],"allow":["push"],"nöte":"later"}),
             Value::Null,
         ] {
             let (granted, ignored) =

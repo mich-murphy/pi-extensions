@@ -58,6 +58,7 @@ const KINDS = [
   "user",
   "calls",
   "resolve",
+  "dismiss",
   "reopen",
   "triage",
 ] as const;
@@ -195,7 +196,7 @@ function drawRecordLike(row: Row, kind: "report" | "user" | "calls"): LedgerEven
 
 function drawGroupRow(
   { tc, n, at, seen }: Row,
-  kind: "resolve" | "reopen" | "triage",
+  kind: "resolve" | "dismiss" | "reopen" | "triage",
 ): LedgerEvent {
   const group = tc.draw(
     sampledFrom(seen.length > 0 && tc.draw(booleans(), "recorded group") ? [...seen] : GROUPS),
@@ -204,6 +205,10 @@ function drawGroupRow(
 
   if (kind === "resolve") {
     return { type: "resolve", id: idOf(n), at, group, commit: "abc1234", layer: "test" };
+  }
+
+  if (kind === "dismiss") {
+    return { type: "dismiss", id: idOf(n), at, group, reason: "Not a bug" };
   }
 
   if (kind === "reopen") {
@@ -519,10 +524,29 @@ function plantedSuppression(tc: TestCase, spread: number): Array<LedgerEvent> {
 
 type Compacted = {
   readonly before: ReadonlyArray<LedgerEvent>;
+  readonly unlinked: ReadonlyArray<LedgerEvent>;
   readonly after: ReadonlyArray<LedgerEvent>;
   readonly suffix: ReadonlyArray<LedgerEvent>;
   readonly result: CompactResult;
 };
+
+function withoutDroppedLinks(
+  before: ReadonlyArray<LedgerEvent>,
+  after: ReadonlyArray<LedgerEvent>,
+): ReadonlyArray<LedgerEvent> {
+  const kept = new Set(after.map((event) => event.id));
+
+  return before.map((event) => {
+    if (kept.has(event.id)) {
+      return event;
+    }
+
+    assert.ok(event.type === "signal" && isOldExcluded(event), "drops only old excluded signals");
+    const { toolCallId: _toolCallId, ...rest } = event;
+
+    return rest;
+  });
+}
 
 async function compactDrawn(tc: TestCase, file: string): Promise<Compacted> {
   const spread = tc.draw(integers({ minValue: 1, maxValue: OWNERS.length }), "spread");
@@ -536,7 +560,13 @@ async function compactDrawn(tc: TestCase, file: string): Promise<Compacted> {
   assert.equal(after.skipped, 0);
   tc.note(`compacted: ${JSON.stringify(result)}`);
 
-  return { before: before.events, after: after.events, suffix, result };
+  return {
+    before: before.events,
+    unlinked: withoutDroppedLinks(before.events, after.events),
+    after: after.events,
+    suffix,
+    result,
+  };
 }
 
 function isRecord(event: LedgerEvent): event is RecordEvent {
@@ -668,9 +698,11 @@ async function withLedger<T>(check: (file: string) => Promise<T>): Promise<T> {
 }
 
 async function checkChoice(tc: TestCase, hit: Hit<(typeof choiceCases)[number]>): Promise<void> {
-  const { before, after, suffix } = await withLedger(async (file) => compactDrawn(tc, file));
-  const ids = deriveGroups([...before, ...suffix]).map((group) => group.id);
-  const expected = choices([...before, ...suffix], ids);
+  const { before, unlinked, after, suffix } = await withLedger(async (file) =>
+    compactDrawn(tc, file),
+  );
+  const ids = deriveGroups([...unlinked, ...suffix]).map((group) => group.id);
+  const expected = choices([...unlinked, ...suffix], ids);
   assert.deepEqual(choices([...after, ...suffix], ids), expected);
 
   if (expected.top !== null) {
@@ -678,7 +710,7 @@ async function checkChoice(tc: TestCase, hit: Hit<(typeof choiceCases)[number]>)
   }
 
   const ready = new Set(
-    deriveGroups([...before, ...suffix]).flatMap((group) => (group.ready ? [group.id] : [])),
+    deriveGroups([...unlinked, ...suffix]).flatMap((group) => (group.ready ? [group.id] : [])),
   );
 
   if (expected.each.some(([id, chosen]) => ready.has(id) && chosen === null)) {
@@ -701,10 +733,10 @@ async function checkChoice(tc: TestCase, hit: Hit<(typeof choiceCases)[number]>)
 }
 
 async function checkQueue(tc: TestCase, hit: Hit<(typeof queueCases)[number]>): Promise<void> {
-  const { before, after, suffix, result } = await withLedger(async (file) =>
+  const { before, unlinked, after, suffix, result } = await withLedger(async (file) =>
     compactDrawn(tc, file),
   );
-  const expected = withoutExcluded(deriveGroups([...before, ...suffix]));
+  const expected = withoutExcluded(deriveGroups([...unlinked, ...suffix]));
   assert.deepEqual(withoutExcluded(deriveGroups([...after, ...suffix])), expected);
 
   if (result.removed > 0) {
@@ -728,13 +760,13 @@ async function checkQueue(tc: TestCase, hit: Hit<(typeof queueCases)[number]>): 
 
 describe("ledger compaction properties", () => {
   test(
-    "never changes which group triage picks, or whether a group is suppressed, before or after later rows",
+    "changes the review candidate or suppression only by ending links to dropped rows, before or after later rows",
     async () => reachRun(propertySettings(500), choiceCases, checkChoice),
     propertyTimeout(60_000, 500),
   );
 
   test(
-    "leaves every deriveGroups field except excluded unchanged, before or after later rows",
+    "changes only excluded counts and links to dropped rows, before or after later rows",
     async () => reachRun(propertySettings(500), queueCases, checkQueue),
     propertyTimeout(60_000, 500),
   );

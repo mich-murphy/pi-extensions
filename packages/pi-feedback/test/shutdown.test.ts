@@ -46,6 +46,33 @@ describe("feedback shutdown", () => {
     });
   });
 
+  test("persists a nested result that finishes while shutdown waits for compaction", async () => {
+    const compacting = Promise.withResolvers<undefined>();
+    await withFeedback(
+      async ({ pi, ledger }) => {
+        pi.start("startup");
+        await pi.ready();
+        pi.nestedStart("parent", "late", "bash", {});
+        const shutdown = pi.shutdown();
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
+        await pi.nestedEnd("parent", "late", "bash", false, "OK");
+        compacting.resolve(undefined);
+        await shutdown;
+        const { events } = await readLedger(ledger);
+        expect(summedCalls(events)).toStrictEqual(
+          new Map([["session-a bash", { calls: 1, failures: 0 }]]),
+        );
+      },
+      {
+        compact: async () => {
+          await compacting.promise;
+        },
+      },
+    );
+  });
+
   test("overlapping shutdowns share two attempts and one warning", async () => {
     const warn = vi.fn<(text: string) => void>();
     await withFeedback(

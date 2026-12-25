@@ -132,7 +132,6 @@ pub struct Daemon {
     parked_replies: Option<reply_routing::ParkedReplies>,
     refreshes: JoinSet<Refreshed>,
     link_view: Option<LinkView>,
-    bound_at: Instant,
     events: Events,
     next_generation: u64,
     next_watch_generation: u64,
@@ -162,6 +161,7 @@ impl Daemon {
                 },
             },
         };
+        crate::paths::private_parent(&config.socket_path)?;
         if config.socket_path.as_os_str().len() > 100 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -189,7 +189,6 @@ impl Daemon {
             parked_replies: None,
             refreshes: JoinSet::new(),
             link_view: None,
-            bound_at: Instant::now(),
             events: Events::default(),
             listener,
             socket_inode: socket.ino(),

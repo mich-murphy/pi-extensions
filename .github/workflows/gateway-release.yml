@@ -8,17 +8,9 @@ on:
       - scripts/verify-gateway-nix*.ts
       - scripts/verify-gateway-native.ts
       - packages/pi-peers/gateway/**
-      - packages/pi-peers/adapter/**
-      - packages/pi-peers/onboarding/**
-      - packages/pi-peers/protocol/**
-      - packages/pi-peers/state/**
-      - packages/pi-peers/test/**
-      - packages/pi-peers/fixtures/**
-      - packages/pi-peers/index.ts
-      - packages/pi-peers/package.json
-      - package.json
-      - package-lock.json
-      - vitest.config.ts
+      - packages/pi-peers/onboarding/acquire.ts
+      - packages/pi-peers/onboarding/artifact.ts
+      - packages/pi-peers/onboarding/catalog.ts
       - flake.nix
       - flake.lock
 
@@ -94,18 +86,6 @@ jobs:
             --binary "$CARGO_TARGET_DIR/release/pi-gateway" --output staged \
             --revision "$GITHUB_SHA" --target '${{ matrix.target }}'
           "$CARGO_TARGET_DIR/release/pi-gateway" --version --json > staged/version.json
-      - name: Older glibc consumer loader smoke (Linux only)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          image='node@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059'
-          docker pull "$image"
-          docker run --rm --network=none --read-only --cap-drop=ALL \
-            --security-opt=no-new-privileges --pids-limit=32 --memory=128m \
-            --user=65534:65534 \
-            --mount "type=bind,source=$RUNNER_TEMP/gateway-target/release/pi-gateway,target=/candidate/pi-gateway,readonly" \
-            "$image" sh -ec 'test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.36"; getconf GNU_LIBC_VERSION; /candidate/pi-gateway --version --json' \
-            > staged/older-consumer.txt
       - name: Record staging provenance
         shell: bash
         run: |
@@ -247,33 +227,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PI_SESSION_GATEWAY_BINARY="$PWD/$CONSUMER_BINARY" nix develop -c npx vitest run \
-            --coverage.enabled=false --maxWorkers=2 \
-            --reporter=default --reporter=json --outputFile.json=consumer/vitest.json \
-            packages/pi-peers/test/adapter-native.test.ts \
-            packages/pi-peers/test/onboarding-managed.test.ts \
-            packages/pi-peers/test/onboarding-runtime.test.ts \
-            packages/pi-peers/test/onboarding-tailscale.test.ts \
-            packages/pi-peers/test/onboarding-generation.test.ts \
-            packages/pi-peers/test/onboarding-repair.test.ts 2>&1 | tee consumer/vitest.log
-          python3 - <<'PY'
-          import json, os, pathlib
-          report = json.loads(pathlib.Path("consumer/vitest.json").read_text())
-          root = pathlib.Path.cwd().resolve()
-          names = {"adapter-native", "onboarding-managed", "onboarding-runtime",
-                   "onboarding-tailscale", "onboarding-generation", "onboarding-repair"}
-          expected = {f"packages/pi-peers/test/{name}.test.ts" for name in names}
-          files = [pathlib.Path(item["name"]).resolve().relative_to(root).as_posix() for item in report["testResults"]]
-          assert len(files) == 6 and set(files) == expected, files
-          assert report["success"] is True, report["success"]
-          assert all(item["status"] == "passed" for item in report["testResults"])
-          assert report["numFailedTests"] == report["numPendingTests"] == report["numTodoTests"] == 0, report
-          assert report["numFailedTestSuites"] == report["numPendingTestSuites"] == 0, report
-          assert report["numPassedTests"] == report["numTotalTests"] >= 46, report["numTotalTests"]
-          statuses = [test["status"] for item in report["testResults"] for test in item["assertionResults"]]
-          assert len(statuses) == report["numTotalTests"] and set(statuses) == {"passed"}, set(statuses)
-          print(f"vitest report: 6 files, {report['numPassedTests']} passed, 0 skipped/todo/failed")
-          PY
+          bash packages/pi-peers/gateway/release/test-consumer.sh consumer "vitest report"
           python3 - <<'PY'
           import hashlib, json, pathlib, os
           record = json.loads(pathlib.Path("consumer/extracted.json").read_text())
@@ -300,33 +254,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PI_SESSION_GATEWAY_BINARY="$PWD/$CONSUMER_BINARY" nix develop -c npx vitest run \
-            --coverage.enabled=false --maxWorkers=2 \
-            --reporter=default --reporter=json --outputFile.json=consumer-nix/vitest.json \
-            packages/pi-peers/test/adapter-native.test.ts \
-            packages/pi-peers/test/onboarding-managed.test.ts \
-            packages/pi-peers/test/onboarding-runtime.test.ts \
-            packages/pi-peers/test/onboarding-tailscale.test.ts \
-            packages/pi-peers/test/onboarding-generation.test.ts \
-            packages/pi-peers/test/onboarding-repair.test.ts 2>&1 | tee consumer-nix/vitest.log
-          python3 - <<'PY'
-          import json, pathlib
-          report = json.loads(pathlib.Path("consumer-nix/vitest.json").read_text())
-          root = pathlib.Path.cwd().resolve()
-          names = {"adapter-native", "onboarding-managed", "onboarding-runtime",
-                   "onboarding-tailscale", "onboarding-generation", "onboarding-repair"}
-          expected = {f"packages/pi-peers/test/{name}.test.ts" for name in names}
-          files = [pathlib.Path(item["name"]).resolve().relative_to(root).as_posix() for item in report["testResults"]]
-          assert len(files) == 6 and set(files) == expected, files
-          assert report["success"] is True, report["success"]
-          assert all(item["status"] == "passed" for item in report["testResults"])
-          assert report["numFailedTests"] == report["numPendingTests"] == report["numTodoTests"] == 0, report
-          assert report["numFailedTestSuites"] == report["numPendingTestSuites"] == 0, report
-          assert report["numPassedTests"] == report["numTotalTests"] >= 46, report["numTotalTests"]
-          statuses = [test["status"] for item in report["testResults"] for test in item["assertionResults"]]
-          assert len(statuses) == report["numTotalTests"] and set(statuses) == {"passed"}, set(statuses)
-          print(f"nix vitest report: 6 files, {report['numPassedTests']} passed, 0 skipped/todo/failed")
-          PY
+          bash packages/pi-peers/gateway/release/test-consumer.sh consumer-nix "nix vitest report"
           nix develop -c node --import jiti/register scripts/verify-gateway-nix.ts verify-fixture \
             --record consumer-nix/record.json --runner-temp "$RUNNER_TEMP" \
             --fixture "$CONSUMER_BINARY" > consumer-nix/post-test.json

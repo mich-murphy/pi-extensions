@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { formatSkillsForPrompt, initTheme } from "@earendil-works/pi-coding-agent";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { afterEach, assert, describe, expect, test } from "vitest";
@@ -139,16 +139,15 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
     sessionManager: { getHeader: () => headerFor(parentSession) },
   });
 
-  const start = (skills: ReadonlyArray<Skill>, contextPaths: ReadonlyArray<string>) =>
-    handlers.before_agent_start?.(
-      {
-        systemPrompt: `base${formatSkillsForPrompt([...skills])}`,
-        systemPromptOptions: {
-          cwd,
-          skills: [...skills],
-          contextFiles: contextPaths.map((path) => ({ path, content: "rules" })),
-        },
-      },
+  const start = (skills: ReadonlyArray<Skill>, contextPaths: ReadonlyArray<string>) => {
+    const systemPromptOptions = {
+      cwd,
+      sections: {},
+      skills: [...skills],
+      contextFiles: contextPaths.map((path) => ({ path, content: "rules" })),
+    };
+    const result = handlers.before_agent_start?.(
+      { systemPrompt: "base", systemPromptOptions },
       {
         ...context(),
         model: undefined,
@@ -159,6 +158,11 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
         },
       },
     );
+
+    assert.isUndefined(result);
+
+    return systemPromptOptions.skills.map(({ name }) => name);
+  };
 
   const call = async (
     toolName: string,
@@ -315,32 +319,49 @@ describe("pi-skills guard", () => {
       const { main, other, matcher } = caseFixture();
       const fileLink = join(other, "linked-agents.md");
       const skillLink = join(other, "linked-skill");
+      const referenceLink = join(other, "linked-steps.md");
       symlinkSync(join(main, "AGENTS.md"), fileLink);
       symlinkSync(join(main, ".agents/skills/deploy"), skillLink);
+      symlinkSync(join(main, ".agents/skills/deploy/references/steps.md"), referenceLink);
       expect(matcher.match(fileLink)).toBe("AGENTS.md");
       expect(matcher.match(join(skillLink, "SKILL.md"))).toBe('skill "deploy"');
       expect(matcher.match(join(skillLink, "references/steps.md"))).toBe('skill "deploy"');
+      expect(matcher.match(referenceLink)).toBe('skill "deploy"');
       symlinkSync(join(main, "README.md"), join(other, "linked-readme.md"));
       expect(matcher.match(join(other, "linked-readme.md"))).toBeUndefined();
     });
 
-    test.runIf(ignoresCase)("read and subagent bash refuse case variants", async () => {
-      const { main } = repository();
-      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
-      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
-      await expect(guard.call("read", { path: "agents.md" })).resolves.toMatchObject({
-        block: true,
-        reason:
-          "/skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
-      });
-      await expect(
-        guard.call("bash", { command: "cat .AGENTS/skills/x/../deploy/SKILL.md" }, subagent),
-      ).resolves.toMatchObject({ block: true });
-      await expect(
-        guard.call("bash", { command: "cat .AGENTS/skills/DEPLOY/SKILL.md" }, subagent),
-      ).resolves.toMatchObject({ block: true });
-      await expect(guard.call("read", { path: "readme.md" })).resolves.toBeUndefined();
+    test("a skill loaded through a symlinked folder is blocked at its real path", () => {
+      const { main, other } = repository();
+      const folder = join(main, ".agents/skills/deploy");
+      const link = join(other, "linked-skill");
+      symlinkSync(folder, link);
+      const loaded = skillResource(join(link, "SKILL.md"), "deploy");
+      const matcher = disabledResourceMatcher([loaded], emptyOverrides(), new Set());
+      expect(matcher.match(join(folder, "SKILL.md"))).toBe('skill "deploy"');
+      expect(matcher.match(join(folder, "references/steps.md"))).toBe('skill "deploy"');
     });
+
+    test.runIf(ignoresCase)(
+      "read refuses case variants in main sessions and subagents",
+      async () => {
+        const { main } = repository();
+        const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
+        guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
+        await expect(guard.call("read", { path: "agents.md" })).resolves.toMatchObject({
+          block: true,
+          reason:
+            "/skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
+        });
+        await expect(
+          guard.call("read", { path: ".AGENTS/skills/x/../deploy/SKILL.md" }, subagent),
+        ).resolves.toMatchObject({ block: true });
+        await expect(
+          guard.call("read", { path: ".AGENTS/skills/DEPLOY/SKILL.md" }, subagent),
+        ).resolves.toMatchObject({ block: true });
+        await expect(guard.call("read", { path: "readme.md" })).resolves.toBeUndefined();
+      },
+    );
   });
 
   describe("session classification", () => {
@@ -455,34 +476,6 @@ describe("pi-skills guard", () => {
       await expect(guard.call("read", { path: "file:///%zz/SKILL.md" })).resolves.toBeUndefined();
     });
 
-    test("refuses subagent bash commands that print a disabled resource, and nothing else", async () => {
-      const { main } = repository();
-      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
-      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
-
-      await expect(
-        guard.call(
-          "bash",
-          { command: "cat AGENTS.md web/AGENTS.md .agents/skills/deploy/SKILL.md" },
-          subagent,
-        ),
-      ).resolves.toStrictEqual({
-        block: true,
-        reason:
-          '/skills blocked access to AGENTS.md, skill "deploy". This command did not run. Continue without them, do not retry them with any path or tool, and ask the user for access only if you need them.',
-      });
-
-      for (const command of [
-        "cat web/AGENTS.md",
-        "find . -name AGENTS.md",
-        "git diff -- AGENTS.md",
-        "sed -i 's/a/b/' .agents/skills/deploy/SKILL.md",
-        "wc -l AGENTS.md",
-      ]) {
-        await expect(guard.call("bash", { command }, subagent)).resolves.toBeUndefined();
-      }
-    });
-
     test("keeps a manually invoked skill readable in its own session only", async () => {
       const { main } = repository();
       const guard = guarded(storeWith({}), main);
@@ -525,17 +518,19 @@ describe("pi-skills guard", () => {
       const guard = guarded(failing, main);
       guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
 
-      await expect(guard.call("read", { path: "AGENTS.md" })).resolves.toStrictEqual({
-        block: true,
-        reason:
-          "pi-skills could not read its settings. /skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
-      });
+      for (const parent of [undefined, subagent]) {
+        await expect(guard.call("read", { path: "AGENTS.md" }, parent)).resolves.toStrictEqual({
+          block: true,
+          reason:
+            "pi-skills could not read its settings. /skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
+        });
+      }
       await expect(
-        guard.call("bash", { command: "cat AGENTS.md .agents/skills/deploy/SKILL.md" }, subagent),
+        guard.call("read", { path: ".agents/skills/deploy/SKILL.md" }, subagent),
       ).resolves.toStrictEqual({
         block: true,
         reason:
-          'pi-skills could not read its settings. /skills blocked access to AGENTS.md, skill "deploy". This command did not run. Continue without them, do not retry them with any path or tool, and ask the user for access only if you need them.',
+          'pi-skills could not read its settings. /skills blocked access to skill "deploy". Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.',
       });
       await expect(guard.call("read", { path: "README.md" })).resolves.toBeUndefined();
       expect(guard.notifications).toHaveLength(1);
@@ -592,33 +587,33 @@ describe("pi-skills guard", () => {
             press("\u001b[B");
             press("\r");
 
-            for (const { expected, label, other, expectedPrompt, read } of [
+            for (const { expected, label, other, listed, read } of [
               {
                 expected: "disabled",
                 label: "Off",
                 other: "On",
-                expectedPrompt: { systemPrompt: "base" },
+                listed: [],
                 read: true,
               },
               {
                 expected: "enabled",
                 label: "On",
                 other: "Off",
-                expectedPrompt: undefined,
+                listed: ["deploy"],
                 read: false,
               },
               {
                 expected: "disabled",
                 label: "Off",
                 other: "On",
-                expectedPrompt: { systemPrompt: "base" },
+                listed: [],
                 read: true,
               },
               {
                 expected: "enabled",
                 label: "On",
                 other: "Off",
-                expectedPrompt: undefined,
+                listed: ["deploy"],
                 read: false,
               },
             ]) {
@@ -634,8 +629,7 @@ describe("pi-skills guard", () => {
                 const policy = new ResourcePolicy(saved);
                 expect(policy.value(skillResource(skill.filePath, "deploy"))).toBe(expected);
                 const guard = guarded(store, checkout);
-                const prompt = guard.start([skill], []);
-                expect(prompt).toStrictEqual(expectedPrompt);
+                expect(guard.start([skill], [])).toStrictEqual(listed);
                 expect(Boolean(await guard.call("read", { path: skill.filePath }))).toBe(read);
               }
 

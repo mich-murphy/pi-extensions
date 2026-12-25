@@ -162,8 +162,9 @@ describe("reviewed maintenance refuses metadata/pairing drift before mutation", 
     const { plan, previous } = await reviewed(true);
     const path = join(setupPaths(agent).directory, "pairing.json");
     const kept = await readFile(path);
-    await saveOwnedPlan(agent, previous, plan, true);
+    const saved = await saveOwnedPlan(agent, previous, plan, true);
     await expect(readFile(path)).resolves.toStrictEqual(kept);
+    await expect(saveOwnedPlan(agent, saved, plan, true)).resolves.toStrictEqual(saved);
   });
   test("pairing drift on a legacy record refuses before journal creation", async () => {
     const { plan, previous } = await reviewed(true);

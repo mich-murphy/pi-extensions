@@ -40,6 +40,48 @@ describe("deriveGroups", () => {
     expect(reopened[0]).toMatchObject({ status: "reopened", records: 1, sessions: 1 });
   });
 
+  test.each([
+    { name: "a failure from before the close", failedAt: 1 },
+    { name: "an excluded failure from after the close", failedAt: 4 },
+  ])("a report about $name reopens the group", ({ failedAt }) => {
+    const failure = {
+      ...signal({ n: 2, session: "a", cause: "parallel-batch" }),
+      at: signal({ n: failedAt, session: "a" }).at,
+      toolCallId: "call-1",
+    };
+    const other = {
+      ...signal({ n: 5, session: "a", fingerprint: "bash: timeout" }),
+      toolCallId: "call-2",
+    };
+    const linked = { ...report({ n: 6, session: "a" }), toolCallIds: ["call-1", "call-2"] };
+    const groups = deriveGroups([
+      signal({ n: 1, session: "a" }),
+      resolveEvent(3, claudeGroup),
+      failure,
+      other,
+      linked,
+    ]);
+
+    expect(groups.find(({ id }) => id === claudeGroup)).toMatchObject({
+      status: "reopened",
+      linkedReports: [linked.id],
+    });
+  });
+
+  test.each([
+    { name: "after", ids: { failure: 1, close: 2 } },
+    { name: "before", ids: { failure: 2, close: 1 } },
+  ])("keeps a resolve from the first failure's millisecond with an ID $name it", ({ ids }) => {
+    const { at } = signal({ n: 1, session: "a" });
+    const groups = deriveGroups([
+      { ...signal({ n: ids.failure, session: "a" }), at },
+      { ...resolveEvent(ids.close, claudeGroup), at },
+      signal({ n: 3, session: "b" }),
+    ]);
+
+    expect(groups).toMatchObject([{ status: "reopened", records: 2, resolution: { at } }]);
+  });
+
   test("shows the latest record as a short example", () => {
     const groups = deriveGroups([
       signal({ n: 1, session: "a", error: "first" }),

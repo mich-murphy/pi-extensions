@@ -1,40 +1,65 @@
-# `pi-search`
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/pi-search-header-narrow.svg">
+  <img src="../../docs/images/pi-search-header.svg" alt="pi-search">
+</picture>
+</h1>
 
-Lets the agent search the current session's full history after compaction, including details the compaction summary left out.
+When a session gets long, Pi replaces earlier messages with a summary, which is called compaction. `pi-search` lets the model look up details that the summary leaves out.
 
-The root package enables search by default. You don't need to load it separately. Use `/search off` to disable it for the session, even before the first compaction.
+## How it works
 
-See the [benchmark](docs/benchmark.md#results-behind-the-default) for measured benefits and costs.
+The following diagram shows what the model can see, and what the search tool can read, after a compaction:
 
-## Commands
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/search-reach-narrow.svg">
+  <img src="../../docs/images/search-reach.svg" alt="After a compaction, the model sees a summary of the earlier messages and the full recent messages. The search_history tool reads the full text of both.">
+</picture>
+
+**Figure 1.** Search reads the earlier messages that the model now sees only as a summary.
+
+The model gets the search tools only when search is on and the current branch has a compaction. If you switch branches with `/tree`, the tools can appear or disappear. The extension doesn't change the summary.
+
+## Get started
+
+1. [Install the Pi extensions](../../README.md#get-started).
+2. Start Pi. Search is on by default.
+
+## Find an earlier detail
+
+After a compaction, ask Pi a specific question, such as "What path did I give you for the billing ledger?" The model can search if the conversation and the summary don't answer the question.
+
+If the model finds an earlier instruction, check whether you corrected it later.
+
+## Turn search on or off
+
+You can turn off search before the first compaction. The following table lists the commands:
 
 | Command | Effect |
 | --- | --- |
-| `/search` | Toggles history search for this session. |
-| `/search on` | Turns history search on. This is the default. The tools appear once the active branch has a compaction. |
-| `/search off` | Turns history search off and withdraws the tools from the model. |
+| `/search` | Toggles search. |
+| `/search on` | Turns search on. The model gets the tools when the current branch has a compaction. |
+| `/search off` | Turns search off, and removes the tools from the model. |
 
-The session file stores the setting, so it survives reopening, `/reload`, compaction, and `/tree`. A new session, fork, or clone starts with search on. If saving fails, the command says so and applies the setting until Pi reopens the session.
+Pi saves the setting with the session, so it survives `/reload`, reopening, compaction, and `/tree`. New, forked, and cloned sessions start with search on.
 
-## Tools
-
-| Tool | Effect |
-| --- | --- |
-| `search_history` | Ranks the parts of the active branch by relevance to a query and shows the top hit at length. Use keywords. Quote part of a query to boost a phrase. Use `/regex/flags` to require a match. Scans are global, not sticky. |
-| `read_history` | Reads text around an entry ID from `search_history`. |
-
-Both tools are read-only, belong to the `history` namespace, and return structured output for `codemode` scripts alongside their text output. They search only the active branch of the current session, including entries summarised away by compaction. They don't read other sessions, subagent sessions, or files.
-
-## Behaviour
-
-The model sees the tools only while search is on and the active branch has a compaction. Switching branches with `/tree` can withdraw the tools.
-
-When you need the user's original instructions, pass `priorUserOnly: true` to `search_history`. It searches only user messages summarized away by compaction. Check for later corrections in the visible conversation. Omit the option to search the whole branch, including tool results and assistant replies.
-
-The extension doesn't change the compaction summary. The search tool tells the model to skip a lookup when the visible conversation already settles the question. The executing call (or the script making it) can't match its own query. Earlier searches and other calls in the same message remain searchable.
+If Pi can't save the setting, the command tells you. The setting then lasts until you reload or reopen the session.
 
 ## Limitations
 
-- A regular expression with nested or bounded wildcards, such as `/.{0,75}(a|b)/`, can take a few hundred milliseconds on a large session.
-- The index lives in memory and is rebuilt after a restart or `/reload`.
-- Excerpts, linked previews, and reads can be truncated.
+- The tools search only the current branch of the current session. They don't search other sessions, subagent sessions, or files.
+- The tools skip images and the model's thinking.
+- The tools can shorten long results.
+
+## Learn more
+
+- [Search tools and query syntax](docs/history-tools.md)
+- [Benefits and costs of search](docs/benchmark.md#results-behind-the-default)
+
+## Get help
+
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
+
+## License
+
+[MIT](../../LICENSE). The font in the images uses the [SIL Open Font License](../../docs/images/LICENSE-Monaspace.txt).

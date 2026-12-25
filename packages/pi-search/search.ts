@@ -1,9 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Schema } from "effect";
 import { Type } from "typebox";
 import type { Static, TSchema } from "typebox";
 import { onOffCommand } from "../shared/on-off-command.ts";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
+import { readSessionSetting } from "../shared/session-setting.ts";
+import type { SavedSetting } from "../shared/session-setting.ts";
 import {
   READ_OUTPUT,
   readHistoryOutput,
@@ -49,16 +50,6 @@ const READ_ONLY = {
   idempotentHint: true,
   openWorldHint: false,
 } as const;
-
-const SavedSetting = Schema.Struct({
-  version: Schema.Literal(1),
-  enabled: Schema.Boolean,
-  sessionId: Schema.String,
-});
-
-export type SavedSetting = typeof SavedSetting.Type;
-
-const isSavedSetting = Schema.is(SavedSetting);
 
 export type BranchContext = {
   readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch">;
@@ -137,22 +128,6 @@ function result<Structured extends SearchData | ReadData>(output: {
     details: undefined,
     structuredContent: output.data,
   };
-}
-
-function savedSetting(ctx: SessionContext): boolean | undefined {
-  const sessionId = ctx.sessionManager.getSessionId();
-
-  return ctx.sessionManager
-    .getEntries()
-    .flatMap((entry) =>
-      entry.type === "custom" &&
-      entry.customType === SETTING_TYPE &&
-      isSavedSetting(entry.data) &&
-      entry.data.sessionId === sessionId
-        ? [entry.data.enabled]
-        : [],
-    )
-    .at(-1);
 }
 
 function hasCompaction(ctx: BranchContext): boolean {
@@ -242,7 +217,7 @@ export function registerSearch(pi: SearchRegistration, scheduler: Scheduler): vo
   registerTools(pi);
 
   pi.on("session_start", (event, ctx) => {
-    enabled = savedSetting(ctx) ?? true;
+    enabled = readSessionSetting(ctx.sessionManager, SETTING_TYPE) ?? true;
     sync(event, ctx);
   });
   pi.on("session_compact", sync);

@@ -241,10 +241,10 @@ describe("production adapter / native local gateway vertical slice", () => {
 
     try {
       await Promise.all([left.session.reconnect(), right.session.reconnect()]);
-      const roster = await left.session.client.discover(["team"], true);
+      const roster = await left.session.client.discover(["team"]);
       assert(roster.forOp === "discover");
       assert(roster.outcome.tag === "ok");
-      expect(roster.outcome.value.watching).toBe(true);
+      expect(roster.outcome.value.watching).toBe(false);
       expect(roster.outcome.value.peers.map((descriptor) => descriptor.peer)).toContainEqual(
         receiver,
       );

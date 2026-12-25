@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { compactLedger } from "../compact.ts";
 import { readLedger } from "../ledger.ts";
 import { signal } from "./events.ts";
 
@@ -25,6 +26,22 @@ for (let i = 0; i < ${appends}; i++) {
     tool: 'read', session: 'worker-' + (Number(start) + i), error: ${JSON.stringify(errorText)} }, clock);
 }
 process.disconnect();
+`;
+
+const killedCompaction = `
+import { open } from 'node:fs/promises';
+import { compactLedger } from ${JSON.stringify(new URL("../compact.ts", import.meta.url).href)};
+const probe = await open(process.execPath, 'r');
+const handles = Object.getPrototypeOf(probe);
+await probe.close();
+const write = handles.write;
+handles.write = async function (bytes) {
+  await write.call(this, bytes.subarray(0, Math.floor(bytes.length / 2)));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  process.kill(process.pid, 'SIGKILL');
+  await new Promise(() => {});
+};
+await compactLedger(process.argv[1], new Date('2027-01-01T00:00:00.000Z'), true);
 `;
 
 function launch(root: string, file: string, start: number, deadline: AbortSignal) {
@@ -120,6 +137,40 @@ describe("concurrent POSIX ledger writers", () => {
         } finally {
           await rm(root, { recursive: true, force: true });
         }
+      }
+    },
+    17_000,
+  );
+});
+
+describe("a compaction killed while it writes rows back", () => {
+  test.skipIf(process.platform === "win32")(
+    "loses no row, and a later compaction finishes the work",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "pi-feedback-killed-"));
+      const file = join(root, "ledger.jsonl");
+      const rows = [1, 2, 3].map((n) => signal({ n, session: `s${n}` }));
+      await writeFile(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+      const child = spawn(
+        process.execPath,
+        ["--input-type=module", "--eval", killedCompaction, file],
+        { cwd: root, env: { HOME: root, PI_CODING_AGENT_DIR: root }, stdio: "ignore" },
+      );
+      try {
+        const status: unknown = await once(child, "close", { signal: AbortSignal.timeout(12_000) });
+        expect(status).toStrictEqual([null, "SIGKILL"]);
+        const leftover: unknown = expect.stringMatching(/^ledger\.jsonl\.compact-/u);
+        const names = await readdir(root);
+        expect(names.toSorted()).toStrictEqual(["ledger.jsonl", leftover]);
+        await expect(readLedger(file)).resolves.toStrictEqual({ events: rows, skipped: 1 });
+
+        await compactLedger(file, new Date("2027-01-02T00:00:00.000Z"));
+        const after = await readdir(root);
+        expect(after.toSorted()).toStrictEqual(["ledger.jsonl", "ledger.jsonl.compacted"]);
+        await expect(readLedger(file)).resolves.toStrictEqual({ events: rows, skipped: 0 });
+      } finally {
+        await stop(child);
+        await rm(root, { recursive: true, force: true });
       }
     },
     17_000,

@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import type { Types } from "effect";
-import type { Frame, Message, PeerRef } from "../protocol/schema.js";
+import type { Message, PeerRef } from "../protocol/schema.js";
 import type { Configuration } from "./config.js";
 import { LinkTable } from "./links.js";
 import type { LinkState } from "./links.js";
@@ -11,11 +11,6 @@ import type { Delay, SendOutcome, SendRefusal } from "./send.js";
 import { connectTransport, ConnectionFailureError, freshId } from "./transport.js";
 import type { Connection, LinkFrame, Reply, Request } from "./transport.js";
 import { waitFor } from "./wait.js";
-
-type Descriptor = Extract<
-  Extract<Frame, { op: "result"; forOp: "discover" }>["outcome"],
-  { tag: "ok" }
->["value"]["peers"][number];
 
 const ACTIVE_OPERATIONS = 8;
 const WAITING_SENDS = ACTIVE_OPERATIONS * 2;
@@ -79,8 +74,6 @@ export class GatewayClient {
   private recoveringSends = 0;
   private readonly waitingSends = new Set<() => void>();
   private scopes = new Set<string>();
-  private watch: { rid: string; scopes: ReadonlySet<string>; ready: boolean } | undefined;
-  private readonly peers = new Map<string, Descriptor>();
   private diagnostic = "disconnected";
   private generationPending = false;
   private registeredHash: string | undefined;
@@ -172,60 +165,10 @@ export class GatewayClient {
       connected: this.connection !== undefined,
       scopes: [...this.scopes],
       operations: this.active,
-      watching: this.watch !== undefined,
     };
   }
   private validateReply(request: Request, reply: Reply): void {
     validateBoundReply(request, reply, this.options.peer);
-
-    if (
-      request.op !== "discover" ||
-      !request.watch ||
-      this.watch?.rid !== request.rid ||
-      reply.forOp !== "discover" ||
-      reply.outcome.tag !== "ok"
-    ) {
-      return;
-    }
-
-    this.watch.ready = true;
-    this.peers.clear();
-
-    for (const descriptor of reply.outcome.value.peers) {
-      this.peers.set(JSON.stringify(descriptor.peer), descriptor);
-    }
-  }
-  private roster(event: Extract<Frame, { op: "roster.event" }>): void {
-    if (this.watch?.rid !== event.rid) {
-      return;
-    }
-
-    if (event.event.tag === "invalidated") {
-      this.watch = undefined;
-      this.peers.clear();
-
-      return;
-    }
-
-    if (event.event.tag === "remove") {
-      this.peers.delete(JSON.stringify(event.event.peer));
-
-      return;
-    }
-
-    const descriptor = event.event.peer;
-
-    if (descriptor.scopeIds.some((scope) => this.watch?.scopes.has(scope) !== true)) {
-      throw new Error("Roster event names an unwatched scope");
-    }
-
-    const key = JSON.stringify(descriptor.peer);
-
-    if (!this.peers.has(key) && this.peers.size >= 60) {
-      throw new Error("Roster has too many peers");
-    }
-
-    this.peers.set(key, descriptor);
   }
   private async connect(
     deadline: number,
@@ -319,8 +262,6 @@ export class GatewayClient {
     const established = this.connection !== undefined;
     this.connection = undefined;
     this.scopes.clear();
-    this.watch = undefined;
-    this.peers.clear();
     this.clearLinks();
     this.diagnostic = this.generationPending ? "activation_pending" : code;
     this.options.statusChanged();
@@ -440,11 +381,7 @@ export class GatewayClient {
         deadline,
         signal,
         incoming: this.options.incoming,
-        event: (event) => {
-          if (current()) {
-            this.roster(event);
-          }
-        },
+        event: () => undefined,
         link: (frame) => {
           if (current()) {
             this.link(frame);
@@ -639,8 +576,6 @@ export class GatewayClient {
     this.connection?.close();
     this.connection = undefined;
     this.scopes.clear();
-    this.peers.clear();
-    this.watch = undefined;
     this.clearLinks();
     this.diagnostic = "disconnected";
     this.options.statusChanged();
@@ -686,67 +621,10 @@ export class GatewayClient {
       this.releaseOperation();
     }
   }
-  async discover(
-    scopeIds: ReadonlyArray<string>,
-    watch: boolean,
-    signal?: AbortSignal,
-  ): Promise<Reply> {
-    return this.operation(async () => {
-      if (watch && this.watch !== undefined) {
-        const scopesMatch =
-          scopeIds.length === this.watch.scopes.size &&
-          scopeIds.every((scope) => this.watch?.scopes.has(scope) === true);
-
-        if (!this.watch.ready || !scopesMatch) {
-          return {
-            v: 2,
-            op: "result",
-            rid: freshId(),
-            forOp: "discover",
-            outcome: { tag: "error", code: "overloaded", resource: "watch" },
-          };
-        }
-
-        return {
-          v: 2,
-          op: "result",
-          rid: freshId(),
-          forOp: "discover",
-          outcome: {
-            tag: "ok",
-            value: { peers: [...this.peers.values()], watching: true },
-          },
-        };
-      }
-
-      const rid = freshId();
-
-      if (watch) {
-        this.watch = { rid, scopes: new Set(scopeIds), ready: false };
-      }
-
-      try {
-        const reply = await this.request({ v: 2, op: "discover", rid, scopeIds, watch }, signal);
-
-        if (watch && (reply.forOp !== "discover" || reply.outcome.tag !== "ok")) {
-          this.clearWatch(rid);
-        }
-
-        return reply;
-      } catch (error) {
-        if (watch) {
-          this.clearWatch(rid);
-        }
-
-        throw error;
-      }
-    });
-  }
-  private clearWatch(rid: string): void {
-    if (this.watch?.rid === rid) {
-      this.watch = undefined;
-      this.peers.clear();
-    }
+  async discover(scopeIds: ReadonlyArray<string>, signal?: AbortSignal): Promise<Reply> {
+    return this.operation(async () =>
+      this.request({ v: 2, op: "discover", rid: freshId(), scopeIds, watch: false }, signal),
+    );
   }
   close(): void {
     this.closed = true;

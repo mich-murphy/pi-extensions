@@ -1,25 +1,38 @@
-# `pi-claude` diagnostics
+# Capture cache and error diagnostics
 
-## Turn on diagnostics
+This page explains how to record what `pi-claude` does, so that you can investigate poor cache use or a failed turn.
 
-To compare cache reuse between turns, capture `[claude-cache]` records. Use a new log in a private directory:
+Write each log to a new file in a private directory, and review it before you share it.
+
+## Capture cache records
+
+To compare cache reuse between turns, start Pi with the following command:
 
 ```sh
-(umask 077; PI_CLAUDE_CACHE_DIAGNOSTICS=1 pi 2>claude-diagnostics.log)
+(umask 077; PI_CLAUDE_CACHE_DIAGNOSTICS=1 pi 2>claude-cache.log)
 ```
 
-To keep terminal stderr, set `PI_CLAUDE_CACHE_DIAGNOSTICS_FILE` to a private path instead. This enables cache logging and takes precedence over stderr. Pi appends JSON lines and creates new files with mode `0600`.
+The records start with `[claude-cache]`. They include counts and fingerprints, not prompt text or image bytes. Query summaries leave out tool arguments and results.
 
-Cache records include counts and fingerprints, not prompt text or image bytes. Query summaries omit tool arguments and results. Review records before sharing them.
+To keep standard error in the terminal, set `PI_CLAUDE_CACHE_DIAGNOSTICS_FILE` to a private path instead. The extension appends JSON lines to that file. If it creates the file, only you can read it.
 
-## Records
+## Read cache records
 
-- Match `usage` and `request` records by `turn`. When less than half the prompt came from cache, check `likelyMissCause`. It's an estimate: `ttl-expired` compares the time between requests with the previous cache lifetime. For `prefix-changed`, check `prefixChange` for changes to the model, reasoning, tools or prompt.
-- To see which model answered, look in `query.models` on a `usage` record or a `query` record from a failure without usage. Use `canonicalModel` when present; a selector alone doesn't confirm the resolved model.
-- To investigate a rejected tool, find `pi-claude-rejected-tool` in the assistant diagnostics and match `details.toolCallId` to the call. The diagnostic omits inputs.
+The following list shows where to look for each question:
 
-For field definitions, see [cache records](../cache-tracker.ts) and [query summaries](../sdk/query-diagnostics.ts).
+- **How much came from the cache?** Match the `usage` and `request` records by `turn`.
+- **Why did the cache miss?** If less than half the prompt came from the cache, check `likelyMissCause`. It's an estimate. `ttl-expired` means that the time between requests was longer than the cache lifetime. For `prefix-changed`, check `prefixChange` to see whether the model, reasoning, tools, or prompt changed.
+- **Which model answered?** Check `query.models` in a `usage` record, or in a `query` record from a failure without usage. Use `canonicalModel` if it's there, because a selector alone doesn't confirm the model.
+- **Why was a tool call rejected?** Find `pi-claude-rejected-tool` in the assistant diagnostics, and match `details.toolCallId` to the call. The record leaves out the inputs.
 
-## Failure records
+For the field definitions, see [cache records](../cache-tracker.ts) and [query summaries](../sdk/query-diagnostics.ts).
 
-Use a new log in a private directory: `(umask 077; pi 2>claude-diagnostics.log)`. Failed turns write `[claude-error]` records to redirected stderr even when cache diagnostics are off. Start with `kind`; a `stream-interrupted` record also has `streamInterruption`. For the available fields, see [failure records](../sdk/failure-diagnostics.ts).
+## Capture failure records
+
+To record failed turns, start Pi with the following command. You don't need to turn on cache diagnostics:
+
+```sh
+(umask 077; pi 2>claude-errors.log)
+```
+
+The records start with `[claude-error]`. Check `kind` first. A `stream-interrupted` record also has `streamInterruption`. For the other fields, see [failure records](../sdk/failure-diagnostics.ts).

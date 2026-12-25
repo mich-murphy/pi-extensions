@@ -322,7 +322,7 @@ async function discovered(
     ownScope(session, chosen);
   }
 
-  const reply = await session.client.discover(scopes, false, signal);
+  const reply = await session.client.discover(scopes, signal);
 
   if (reply.forOp !== "discover") {
     throw new ConnectionFailureError("protocol_error", false);
@@ -651,7 +651,7 @@ async function resolveSenderLabels(
 
   const timeout = AbortSignal.timeout(LABEL_LOOKUP_MS);
   const lookupSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-  const reply = await session.client.discover(scopes, false, lookupSignal).catch(() => undefined);
+  const reply = await session.client.discover(scopes, lookupSignal).catch(() => undefined);
 
   if (reply?.forOp === "discover" && reply.outcome.tag === "ok") {
     rememberDiscoveredLabels(session, reply.outcome.value.peers);

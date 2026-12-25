@@ -30,7 +30,6 @@ import { defaultToggleValue, ResourcePolicy, toggleResources } from "./resources
 import type { ToggleOverrides, ToggleResource } from "./resources";
 import { registerSession, sessionPolicy, unregisterSession } from "./session-registry";
 import type { SessionPolicy, SessionResource } from "./session-registry";
-import { pathsReadByCommand } from "./shell-reads";
 import { ToggleStateFile } from "./state";
 import type { ToggleStateResult, ToggleStateStore } from "./state";
 import type { ToggleNote } from "./toggle-note";
@@ -73,12 +72,11 @@ export type PromptContext = UiContext & {
   };
 };
 
-export type PromptFilterResult = { systemPrompt: string } | { message: ToggleNote } | undefined;
+export type PromptFilterResult = { message: ToggleNote } | undefined;
 
 export type GuardedToolCall = Readonly<Pick<ToolCallEvent, "toolName" | "input">>;
 
 const isReadInput = Schema.is(Schema.Struct({ path: Schema.String }));
-const isShellInput = Schema.is(Schema.Struct({ command: Schema.String }));
 
 export type ToggleHandlers = {
   readonly resources_discover: (
@@ -199,7 +197,6 @@ class PiSkills {
   private resources: ReadonlyArray<ToggleResource> = [];
   private readonly manualSkills = new Set<string>();
   private readonly reportStateFailure = createFailureReporter();
-  private readonly reportPromptFailure = createFailureReporter();
   private sessionId: string | undefined;
   private parentId: string | undefined;
   private answering = false;
@@ -302,30 +299,19 @@ class PiSkills {
     const hidden =
       loaded === undefined ? undefined : this.desiredHidden(disabledIds(loaded, resources));
 
-    return "sections" in options
-      ? this.filterSections(event, ctx, { hidden, started })
-      : this.filterLegacy(event, ctx, hidden);
-  }
-
-  private filterSections(
-    event: PromptFilterEvent,
-    ctx: PromptContext,
-    run: { readonly hidden: ReadonlySet<ResourcePath> | undefined; readonly started: number },
-  ): PromptFilterResult {
-    const options = event.systemPromptOptions;
-    const resources = promptResources(options, this.resources);
-    const snapshot = promptSnapshot(ctx.sessionManager.buildSessionProjection(), resources);
+    const editable = promptResources(options, resources);
+    const snapshot = promptSnapshot(ctx.sessionManager.buildSessionProjection(), editable);
 
     const plan = planPrompt({
       ...snapshot,
       refreshSkills: canRefreshSkills(ctx.model, options),
-      resources,
-      desiredHidden: run.hidden,
+      resources: editable,
+      desiredHidden: hidden,
       options,
     });
 
     if (plan.hidden.size > 0) {
-      hideResources(event, (path) => plan.hidden.has(resourcePathId(path, options.cwd)));
+      hideResources(options, (path) => plan.hidden.has(resourcePathId(path, options.cwd)));
     }
 
     this.debug?.(
@@ -334,43 +320,14 @@ class PiSkills {
         model: ctx.model,
         snapshot,
         plan,
-        resources,
-        desiredHidden: run.hidden,
+        resources: editable,
+        desiredHidden: hidden,
         options,
-        durationMs: performance.now() - run.started,
+        durationMs: performance.now() - started,
       }),
     );
 
     return plan.note === undefined ? undefined : { message: plan.note };
-  }
-
-  private filterLegacy(
-    event: PromptFilterEvent,
-    ctx: UiContext,
-    hidden: ReadonlySet<ResourcePath> | undefined,
-  ): PromptFilterResult {
-    if (hidden === undefined || hidden.size === 0) {
-      return undefined;
-    }
-
-    const result = hideResources(event, (path) =>
-      hidden.has(resourcePathId(path, event.systemPromptOptions.cwd)),
-    );
-
-    if (result._tag === "options-filtered") {
-      return undefined;
-    }
-
-    this.reportPromptFailure(
-      ctx,
-      result.unmatched.length > 0
-        ? `pi-skills could not hide disabled ${result.unmatched.join(" and ")}: another extension may have changed the prompt.`
-        : undefined,
-    );
-
-    return result.systemPrompt === event.systemPrompt
-      ? undefined
-      : { systemPrompt: result.systemPrompt };
   }
 
   async guardToolCall(
@@ -378,38 +335,29 @@ class PiSkills {
     ctx: GuardContext,
   ): Promise<{ block: true; reason: string } | undefined> {
     this.learnSession(ctx.sessionManager);
-    const shell = event.toolName === "bash";
-    const paths = shell ? this.subagentShellReads(event, ctx) : await this.readPaths(event, ctx);
 
-    if (paths.length === 0) {
+    if (event.toolName !== "read" || !isReadInput(event.input)) {
       return undefined;
     }
 
-    const matcher = this.guardMatch(ctx);
+    const path = await pathOpenedByRead(event.input.path, ctx.cwd);
 
-    const blocked = [
-      ...new Set(
-        paths.flatMap((path) => {
-          const match = matcher(path);
-
-          return match === undefined ? [] : [match];
-        }),
-      ),
-    ];
-
-    if (blocked.length === 0) {
+    if (path === undefined) {
       return undefined;
     }
 
-    const names = diagnosticText(blocked.join(", "));
-    const it = blocked.length === 1 ? "it" : "them";
+    const blocked = this.guardMatch(ctx)(path);
 
+    if (blocked === undefined) {
+      return undefined;
+    }
+
+    const name = diagnosticText(blocked);
     const failure = this.stateUnavailable ? "pi-skills could not read its settings. " : "";
-    const command = shell ? " This command did not run." : "";
 
     return {
       block: true,
-      reason: `${failure}/skills blocked access to ${names}.${command} Continue without ${it}, do not retry ${it} with any path or tool, and ask the user for access only if you need ${it}.`,
+      reason: `${failure}/skills blocked access to ${name}. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.`,
     };
   }
 
@@ -575,25 +523,6 @@ class PiSkills {
         })
         .map(({ id }) => id),
     );
-  }
-
-  private async readPaths(
-    event: GuardedToolCall,
-    ctx: GuardContext,
-  ): Promise<ReadonlyArray<string>> {
-    if (event.toolName !== "read" || !isReadInput(event.input)) {
-      return [];
-    }
-
-    const path = await pathOpenedByRead(event.input.path, ctx.cwd);
-
-    return path === undefined ? [] : [path];
-  }
-
-  private subagentShellReads(event: GuardedToolCall, ctx: GuardContext): ReadonlyArray<string> {
-    return isShellInput(event.input) && isSubagentSession(ctx)
-      ? pathsReadByCommand(event.input.command, ctx.cwd)
-      : [];
   }
 
   private async nestedInstructions(

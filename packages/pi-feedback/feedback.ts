@@ -22,7 +22,7 @@ import type { Static } from "typebox";
 import { isParallelBatch, isReadOnlyTool } from "./batch.ts";
 import type { BatchCall } from "./batch.ts";
 import { createCallCounter } from "./calls.ts";
-import { groupId, reportFingerprint, signalFingerprint } from "./fingerprint.ts";
+import { groupId, reportFingerprint, signalFingerprint, userFingerprint } from "./fingerprint.ts";
 import { createFooter } from "./footer.ts";
 import type { FooterContext, LedgerReader } from "./footer.ts";
 import {
@@ -32,6 +32,7 @@ import {
   IMPACTS,
   KINDS,
   readLedger,
+  recordableCallIds,
 } from "./ledger.ts";
 import type { Clock, EventDraft, RecordEvent, Report, Signal } from "./ledger.ts";
 import { createNestedTracker } from "./nested.ts";
@@ -185,9 +186,6 @@ export type FeedbackDependencies = {
   readonly compact?: () => Promise<void>;
   readonly read?: LedgerReader;
   readonly writeWarning?: (text: string) => void;
-  readonly triage?: (
-    model: string | undefined,
-  ) => Promise<{ readonly code: number; readonly text: string }>;
 };
 
 const decodeNote = Schema.decodeUnknownOption(
@@ -309,12 +307,18 @@ function linkedCalls(
       (failure.area === report.area ||
         (report.owner !== UNATTRIBUTED && failure.owner === report.owner)),
   );
-  const named = matches.filter((failure) => failure.tool.toLowerCase() === component);
-  const candidates = named.length === 0 && ownPackages.includes(report.area) ? matches : named;
+  const sameTool = matches.filter((failure) => failure.tool.toLowerCase() === component);
+  const candidates =
+    sameTool.length === 0 && ownPackages.includes(report.area) ? matches : sameTool;
 
-  return new Set(candidates.map((failure) => failure.group)).size === 1
-    ? candidates.map((failure) => failure.toolCallId)
-    : [];
+  const ids = new Set(recordableCallIds(candidates.map(({ toolCallId }) => toolCallId)));
+  const named = failures.filter(
+    (failure) =>
+      candidates.includes(failure) ||
+      (failure.session === report.session && ids.has(failure.toolCallId)),
+  );
+
+  return new Set(named.map((failure) => failure.group)).size === 1 ? [...ids] : [];
 }
 
 function recordProvenance(
@@ -419,10 +423,6 @@ function signalDraft(
   recordProvenance(signal, ctx, piVersion, attribution);
 
   return signal;
-}
-
-function userFingerprint(reason: string): string {
-  return signalFingerprint("user", reason.toLowerCase()).replace(/^user: /u, "user/");
 }
 
 function userDraft(
@@ -583,27 +583,6 @@ export function registerFeedback(
       );
       await next;
     },
-    triage: async (ctx) => {
-      const { triage } = dependencies;
-
-      if (triage === undefined) {
-        notify(ctx, "Triage isn't available in this Pi.", "warning");
-
-        return;
-      }
-
-      notify(
-        ctx,
-        `Triaging the top ready group with ${modelName(ctx) ?? "the latest openai gpt-*-sol model"}.`,
-        "info",
-      );
-      try {
-        const ran = await triage(modelName(ctx));
-        notify(ctx, ran.text, ran.code === 0 ? "info" : "warning");
-      } finally {
-        refreshFooter();
-      }
-    },
     changed: (recording) => {
       void outcomes.start(recording);
       void footer.refresh(recording);
@@ -729,14 +708,20 @@ export function registerFeedback(
         throw new TypeError("Expected a report from the feedback ledger.");
       }
 
-      const group = groupId(event.owner, event.fingerprint);
+      const linked = failures.find(
+        (failure) =>
+          failure.session === event.session &&
+          event.toolCallIds?.includes(failure.toolCallId) === true,
+      );
+      const group = linked?.group ?? groupId(event.owner, event.fingerprint);
+      const owner = linked?.owner ?? event.owner;
       refreshFooter();
-      notePersisted({ group, owner: event.owner, summary: event.summary });
+      notePersisted({ group, owner, summary: event.summary });
 
-      return result(`Recorded in group ${group} (owner ${event.owner}). Carry on with the task.`, {
+      return result(`Recorded in group ${group} (owner ${owner}). Carry on with the task.`, {
         status: "recorded",
         group,
-        owner: event.owner,
+        owner,
       });
     } catch (error) {
       return reportFailure(error);

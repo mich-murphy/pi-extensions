@@ -17,7 +17,7 @@ import type {
   CreateAgentSessionOptions,
   ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { Effect, Option, Schema } from "effect";
+import { Option, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createAreas } from "../../pi-feedback/report-area.ts";
 import { createSocketTransport } from "../client.ts";
@@ -27,20 +27,7 @@ import { startFakeHerdrServer } from "./fake-herdr.ts";
 import type { FakeHerdrServer } from "./fake-herdr.ts";
 import { startFaultSocketServer } from "./fault-socket.ts";
 import type { FaultSocketServer } from "./fault-socket.ts";
-import {
-  activeEnvironment,
-  createFakeHost,
-  defaultStubResult,
-  requireTool,
-  stubTransport,
-} from "./property-helpers.ts";
-
-const NamingOutputSchema = Schema.Struct({
-  dottedApi: Schema.String,
-  hasNestedHelper: Schema.Boolean,
-});
-
-const decodeNamingOutput = Schema.decodeUnknownSync(Schema.fromJsonString(NamingOutputSchema));
+import { activeEnvironment, createFakeHost, requireTool } from "./property-helpers.ts";
 
 const WorkflowOutputSchema = Schema.Struct({
   docsLen: Schema.Number,
@@ -48,6 +35,7 @@ const WorkflowOutputSchema = Schema.Struct({
   snapCount: Schema.Number,
   agentKind: Schema.String,
   listLen: Schema.Number,
+  sameHelper: Schema.Boolean,
 });
 
 const decodeWorkflowOutput = Schema.decodeUnknownSync(Schema.fromJsonString(WorkflowOutputSchema));
@@ -68,16 +56,6 @@ const ToolResultEventSchema = Schema.Struct({
 });
 
 const decodeCodemodeEndEvent = Schema.decodeUnknownOption(ToolResultEventSchema);
-
-async function runCodemodeTool(session: AgentSession, code: string): Promise<string> {
-  const codemodeTool = session.agent.state.tools.find((tool) => tool.name === "codemode");
-  assert.ok(codemodeTool !== undefined, "codemode tool not active");
-  const result = await codemodeTool.execute("call-codemode", { code }, undefined, undefined);
-  const combined = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-  const jsonLine = combined.split("\n").find((line) => line.startsWith("{") && line.endsWith("}"));
-
-  return jsonLine ?? combined;
-}
 
 async function runWorkflowPrompt(session: AgentSession): Promise<string> {
   const runner = session.extensionRunner;
@@ -302,17 +280,6 @@ describe("pi-herdr host and codemode properties", () => {
     rmSync(scratchDir, { recursive: true, force: true });
   });
 
-  test("herdr-codemode-ownership-isolation: --no-builtin-tools (empty active tools) still activates codemode when codemode is registered", () => {
-    const host = createFakeHost({ active: [], all: ["read", "bash", "codemode"] });
-    registerHerdr(host.pi, {
-      environment: activeEnvironment(),
-      createTransport: () => stubTransport((method) => Effect.succeed(defaultStubResult(method))),
-    });
-    host.emit("session_start");
-
-    expect(host.active()).toContain("codemode");
-  }, 10_000);
-
   test("herdr-shutdown-socket-cleanup: session_shutdown aborts an in-flight herdr__pane_wait_output socket cleanly", async () => {
     faultSocket.setHandler(holdSocketOpen);
 
@@ -381,34 +348,6 @@ describe("pi-herdr host and codemode properties", () => {
     }
   }, 15_000);
 
-  test("herdr-codemode-discovery-and-naming: tools.herdr.snapshot() and api('herdr.snapshot') resolve inside QuickJS codemode", async () => {
-    const agentDir = mkdtempSync(join(scratchDir, "codemode-naming-"));
-    const { session } = await createInProcessSession({
-      cwd: scratchDir,
-      agentDir,
-      herdrEnv: activeEnvironment(fakeHerdr.socketPath),
-    });
-
-    await session.bindExtensions({});
-    const raw = await runCodemodeTool(
-      session,
-      [
-        'const dottedApi = await api("herdr.snapshot");',
-        "let hasNestedHelper = false;",
-        "try {",
-        '  hasNestedHelper = typeof tools.herdr.snapshot === "function" && tools.herdr.snapshot === tools.herdr__snapshot;',
-        "} catch {",
-        "  hasNestedHelper = false;",
-        "}",
-        "return { dottedApi, hasNestedHelper };",
-      ].join("\n"),
-    );
-    const payload = decodeNamingOutput(raw);
-
-    expect(payload.hasNestedHelper).toBe(true);
-    expect(payload.dottedApi).not.toContain("No matching tools");
-  }, 20_000);
-
   test("herdr-codemode-workflow-liveness: multi-step pane and agent workflows complete end-to-end inside QuickJS codemode", async () => {
     const agentDir = mkdtempSync(join(scratchDir, "codemode-workflow-"));
     const code = [
@@ -426,7 +365,7 @@ describe("pi-herdr host and codemode properties", () => {
       "const agentGot = await tools.herdr.agent_get({ target: started.agent.pane_id });",
       "const agentList = await tools.herdr.agent_list({});",
       "await tools.herdr.pane_close({ pane_id: split.pane.pane_id });",
-      "return { docsLen: docs.length, hasPaneType: docs.includes('type PaneInfo ='), snapCount: snap.panes.length, agentKind: started.agent.agent, listLen: agentList.agents.length };",
+      "return { docsLen: docs.length, hasPaneType: docs.includes('type PaneInfo ='), snapCount: snap.panes.length, agentKind: started.agent.agent, listLen: agentList.agents.length, sameHelper: tools.herdr.snapshot === tools.herdr__snapshot };",
     ].join("\n");
 
     const { session } = await createInProcessSession({
@@ -444,5 +383,6 @@ describe("pi-herdr host and codemode properties", () => {
     expect(output.snapCount).toBeGreaterThan(0);
     expect(output.agentKind).toBe("codex");
     expect(output.listLen).toBeGreaterThan(0);
+    expect(output.sameHelper).toBe(true);
   }, 20_000);
 });

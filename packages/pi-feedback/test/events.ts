@@ -1,5 +1,5 @@
 import type { Types } from "effect";
-import type { Clock, LedgerEvent, Report } from "../ledger.ts";
+import type { Clock, LedgerEvent, Report, Triage } from "../ledger.ts";
 
 function eventId(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -112,4 +112,19 @@ export function resolveEvent(n: number, group: string): LedgerEvent {
 
 export function reopenEvent(n: number, group: string): LedgerEvent {
   return { type: "reopen", id: eventId(n), at: eventAt(n), group, reason: "Seen again" };
+}
+
+export function legacyTriage(n: number, group: string): Triage {
+  return {
+    type: "triage",
+    id: eventId(n),
+    at: eventAt(n),
+    group,
+    promptVersion: "0123456789abcdef",
+    ledgerDigest: "a".repeat(64),
+    model: "claude/claude-opus",
+    outcome: "recorded",
+    extensions: [],
+    trace: "/trace",
+  };
 }

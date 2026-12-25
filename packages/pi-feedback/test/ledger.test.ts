@@ -1,5 +1,13 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import fsPromises, { appendFile, link, open, readFile, rename, unlink } from "node:fs/promises";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fsPromises, {
+  appendFile,
+  link,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  unlink,
+} from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,6 +18,7 @@ import { appendEvent, ledgerPath, parseLedger, readLedger } from "../ledger.ts";
 import type { EventDraft } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { fakeClock, signal } from "./events.ts";
+import { moveOnNextWrite, shortenWrites } from "./property-fixture.ts";
 
 function isHandlePrototype(prototype: unknown): prototype is Pick<FileHandle, "stat" | "chmod"> {
   return (
@@ -240,6 +249,48 @@ describe("ledger", () => {
     } finally {
       restore();
     }
+  });
+
+  test("writes the row again when the ledger moves away during the write", async () => {
+    await appendEvent(file, draft, fakeClock());
+    const restore = await moveOnNextWrite(file, join(root, "taken"));
+
+    try {
+      const row = await appendEvent(file, draft, fakeClock(2));
+      await expect(readLedger(file)).resolves.toStrictEqual({ events: [row], skipped: 0 });
+    } finally {
+      restore();
+    }
+  });
+
+  test("reports a write that only partly landed", async () => {
+    const restore = await shortenWrites();
+
+    try {
+      await expect(appendEvent(file, draft, fakeClock())).rejects.toThrow(/only part of a write/u);
+    } finally {
+      restore();
+    }
+  });
+
+  test.each([
+    { part: "ledger", locate: (path: string) => path, mode: 0o000 },
+    { part: "ledger folder", locate: dirname, mode: 0o300 },
+  ])("reports an unreadable $part instead of reading it as empty", async ({ locate, mode }) => {
+    await appendEvent(file, draft, fakeClock());
+    chmodSync(locate(file), mode);
+
+    try {
+      await expect(readLedger(file)).rejects.toThrow(/EACCES/u);
+    } finally {
+      chmodSync(locate(file), 0o700);
+    }
+  });
+
+  test("reports an unreadable staged file instead of leaving out its rows", async () => {
+    await appendEvent(file, draft, fakeClock());
+    await mkdir(`${file}.compact-000000000000001-abcdef012345`);
+    await expect(readLedger(file)).rejects.toThrow(/EISDIR/u);
   });
 
   test("reports other read failures", async () => {

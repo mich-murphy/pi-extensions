@@ -31,6 +31,10 @@ export function signalFingerprint(tool: string, error: string): string {
   return `${tool}: ${normalized.slice(0, SIGNAL_TEXT_LIMIT - Number(splitsPair)).trimEnd()}`;
 }
 
+export function userFingerprint(reason: string): string {
+  return signalFingerprint("user", reason.toLowerCase()).replace(/^user: /u, "user/");
+}
+
 export function reportFingerprint(area: string, component: string, kind: string): string {
   return `${area}: ${component.trim().toLowerCase().replaceAll(/\s+/gu, " ")}/${kind}`;
 }
