@@ -2,11 +2,13 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RpcClient } from "@earendil-works/pi-coding-agent";
+import { RpcClient, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { PackageSource } from "@earendil-works/pi-coding-agent";
 import { Option, Schema } from "effect";
 import { Value } from "typebox/value";
 import { describe, expect, test } from "vitest";
 import { EXPECTED_READ_OUTPUT, EXPECTED_SEARCH_OUTPUT } from "./fake-pi.ts";
+import { user } from "./session.ts";
 
 const SEARCH_TOOL = "search_history";
 const READ_TOOL = "read_history";
@@ -88,7 +90,7 @@ function requests(record: string) {
 }
 
 type TestSettings = {
-  packages: Array<string>;
+  packages: Array<PackageSource>;
   cacheWarming: string;
   compaction: { enabled: boolean; keepRecentTokens: number };
   codemode?: { mode: "on" | "only" };
@@ -98,6 +100,7 @@ async function withSession<T>(
   options: {
     readonly codemodeMode?: "on" | "only";
     readonly extraArgs?: ReadonlyArray<string>;
+    readonly resumeCompacted?: boolean;
   },
   run: (session: { readonly client: RpcClient; readonly record: string }) => Promise<T>,
 ): Promise<T> {
@@ -111,7 +114,11 @@ async function withSession<T>(
   const record = join(root, "requests.jsonl");
   writeFileSync(record, "");
   const settings: TestSettings = {
-    packages: [REPOSITORY],
+    packages: [
+      options.resumeCompacted === true
+        ? { source: REPOSITORY, extensions: ["packages/pi-search/index.ts"] }
+        : REPOSITORY,
+    ],
     cacheWarming: "off",
     compaction: { enabled: false, keepRecentTokens: 1 },
   };
@@ -119,6 +126,17 @@ async function withSession<T>(
     settings.codemode = { mode: options.codemodeMode };
   }
   writeFileSync(join(agent, "settings.json"), JSON.stringify(settings));
+  const sessionArgs = [];
+  if (options.resumeCompacted === true) {
+    const session = SessionManager.create(cwd, sessions);
+    user(session, `Deliver the report to ${DETAIL}.`);
+    session.appendCompaction("A destination was chosen.", null, 100);
+    const file = session.getSessionFile();
+    if (file === undefined) {
+      throw new Error("Expected a saved session");
+    }
+    sessionArgs.push("--session", file);
+  }
   const client = new RpcClient({
     cliPath: join(
       PI_PACKAGE,
@@ -149,13 +167,16 @@ async function withSession<T>(
       sessions,
       "--model",
       "search-offline/scripted",
+      ...sessionArgs,
       ...(options.extraArgs ?? []),
     ],
   });
 
   try {
     await client.start();
-    await client.prompt("/coffee off");
+    if (options.resumeCompacted !== true) {
+      await client.prompt("/coffee off");
+    }
     const commands = await client.getCommands();
     expect(commands.find(({ name }) => name === "search")).toMatchObject({
       source: "extension",
@@ -231,6 +252,26 @@ describe("search_history in a real Pi session", () => {
         expect(disabled?.tools).not.toContain(SEARCH_TOOL);
         expect(disabled?.tools).not.toContain(READ_TOOL);
       });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "retrieves an omitted detail on opening a fully compacted session with no built-in tools",
+    async () => {
+      await withSession(
+        { resumeCompacted: true, extraArgs: ["--no-builtin-tools"] },
+        async ({ client, record }) => {
+          expect(JSON.stringify(await client.getMessages())).not.toContain(DETAIL);
+          const events = await client.promptAndWait('SEARCH "report"', undefined, TIMEOUT);
+          const ends = events.flatMap((event) => Option.toArray(decodeEnd(event)));
+
+          expect(requests(record)[0]?.tools.toSorted()).toStrictEqual([READ_TOOL, SEARCH_TOOL]);
+          expect(ends.map((end) => end.toolName)).toStrictEqual([SEARCH_TOOL]);
+          expect(ends[0]?.isError).toBe(false);
+          expect(ends[0]?.result.content[0]?.text).toContain(DETAIL);
+        },
+      );
     },
     TIMEOUT,
   );
