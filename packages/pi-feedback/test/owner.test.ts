@@ -42,10 +42,22 @@ describe("signal owner", () => {
       { owner: "pi-claude" },
     ],
     [
-      "a Pi transcript scratch file",
+      "a Pi scratch file the command could not open",
+      "bash",
+      "cat: /tmp/pi-claude-1000/0123456789abcdef0123456789abcdef/out: Permission denied",
+      { owner: "pi-claude" },
+    ],
+    [
+      "a missing file in the Pi scratch directory",
       "bash",
       "cat: /tmp/pi-claude-1000/0123456789abcdef0123456789abcdef/out: No such file or directory",
-      { owner: "pi-claude" },
+      { owner: "unattributed" },
+    ],
+    [
+      "a missing file in a Claude scratchpad",
+      "read",
+      "ENOENT: no such file or directory, access '/tmp/claude-501/-home-u-dev-x/abc/scratchpad/a.md'",
+      { owner: "unattributed" },
     ],
     [
       "a socket in the macOS fallback scratch directory",
@@ -56,13 +68,13 @@ describe("signal owner", () => {
     [
       "an unrelated directory under a similar name",
       "bash",
-      "ENOENT: /tmp/pi-claude-501/not-a-transcript/missing",
+      "EACCES: /tmp/pi-claude-501/not-a-transcript/missing",
       { owner: "unattributed" },
     ],
     [
       "a path error on a different line from the Claude scratch path",
       "bash",
-      "ENOENT: no such file or directory\n'/tmp/claude-1/-fixture-dev/scratchpad/f.txt'",
+      "EACCES: permission denied\n'/tmp/claude-1/-fixture-dev/scratchpad/f.txt'",
       { owner: "unattributed" },
     ],
     [

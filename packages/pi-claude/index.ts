@@ -29,9 +29,6 @@ import {
   sanitizeBashToolResult,
   sanitizeContextMessages,
 } from "./output-safety";
-import { isClaudeProvider } from "./provider-id";
-import { prepareScratchDirectory } from "./scratch-directory";
-import type { ScratchSession } from "./scratch-directory";
 import {
   blockedUntil,
   ClaudeUsageQueries,
@@ -73,9 +70,7 @@ export type ClaudeHandlers = {
   [K in keyof ClaudeEvents]: (
     event: ClaudeEvents[K],
     ctx: ClaudeContext & {
-      readonly sessionManager?: ScratchSession &
-        Pick<ExtensionContext["sessionManager"], "getBranch">;
-      readonly model?: Pick<NonNullable<ExtensionContext["model"]>, "provider"> | undefined;
+      readonly sessionManager?: Pick<ExtensionContext["sessionManager"], "getBranch">;
     },
   ) => {
     readonly before_agent_start: undefined;
@@ -204,25 +199,9 @@ function registerClaudeCommand(
 }
 
 function registerSafetyHooks(pi: ClaudeRegistration): void {
-  pi.on("before_agent_start", (event, ctx) => {
+  pi.on("before_agent_start", (event) => {
     event.systemPromptOptions.sections["bash-output-safety"] =
       "Bash output safety: never cat an executable or print raw binary/base64 data. If the current Pi tools provide shell access, use available utilities such as file, otool, or strings for executables. When a tool can do so, inspect encoded files via metadata instead of stdout.";
-
-    if (ctx.model === undefined || !isClaudeProvider(ctx.model.provider) || !ctx.sessionManager) {
-      return undefined;
-    }
-
-    const path = prepareScratchDirectory(ctx.sessionManager, (message) => {
-      if (ctx.hasUI) {
-        ctx.ui.notify(message, "warning");
-      } else {
-        process.stderr.write(`${message}\n`);
-      }
-    });
-    event.systemPromptOptions.sections["claude-scratchpad"] =
-      path === undefined
-        ? "Pi session scratch directory unavailable. Do not rely on a Claude Code scratchpad for sockets or files needed across turns."
-        : `Pi session scratch directory: \`${path}\`. Use it for temporary files and sockets, not any scratchpad suggested by Claude Code. It stays the same across turns but its contents are temporary; check that a file still exists before relying on it. When saving durable or hard-to-recreate files, use a project-local git-ignored directory or user-chosen path instead.`;
 
     return undefined;
   });

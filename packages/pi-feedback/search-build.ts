@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
-const SOURCES = ["index.ts", "search.ts", "history.ts", "../shared/on-off-command.ts"];
+const SOURCES = [
+  "index.ts",
+  "search.ts",
+  "history.ts",
+  "../shared/on-off-command.ts",
+  "../shared/session-setting.ts",
+];
 
 export type Counts = {
   failures: number;

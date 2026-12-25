@@ -301,6 +301,41 @@ describe("public terminal failure privacy", () => {
     expect(lines[0]).toContain(`"kind":"${kind}"`);
   });
 
+  test.each([
+    ["cyber", " Category: cyber."],
+    [null, ""],
+    [undefined, ""],
+    [`${PRIVATE} prose`, ""],
+  ])(
+    "reports a refusal that Claude Code marks as an invalid request: %s",
+    async (category, end) => {
+      const lines = captureDiagnostics();
+
+      const message = await turn(
+        messagesQuery(
+          {
+            type: "system",
+            subtype: "model_refusal_no_fallback",
+            api_refusal_category: category,
+            api_refusal_explanation: PRIVATE,
+          },
+          { type: "assistant", error: "invalid_request", message: { usage: {} } },
+          resultMessage({
+            is_error: true,
+            stop_reason: "refusal",
+            terminal_reason: "api_error",
+            result: PRIVATE,
+          }),
+        ),
+      );
+
+      safeError(message, lines);
+      expect(message.errorMessage).toBe(
+        `Claude declined to answer this request. Switch model with \`/model\` and send \`continue\`, or rephrase it in a new session.${end}`,
+      );
+    },
+  );
+
   test.each(["unknown"])(
     "retains terminal overflow recovery despite generic API error %s",
     async (error) => {

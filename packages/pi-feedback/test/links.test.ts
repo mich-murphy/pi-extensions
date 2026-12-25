@@ -7,7 +7,7 @@ import type { FeedbackParams } from "../feedback.ts";
 import { groupId, signalFingerprint } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
-import { fakeClock } from "./events.ts";
+import { fakeClock, report, signal } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 import { faultNextWrites, summedCalls } from "./property-fixture.ts";
 
@@ -80,7 +80,7 @@ describe("linked reports and call counts", () => {
       {
         type: "calls",
         session: "session-a",
-        model: "claude/claude-opus-5-5",
+        model: "claude/claude-opus",
         piVersion: "1.10.0",
         tools: { read: { calls: 2, failures: 1 } },
       },
@@ -109,33 +109,37 @@ describe("linked reports and call counts", () => {
 
   test("links a queued model report to the run that accepted it", async () => {
     pi.runStart();
-    await pi.end("read", true, MISSING, "read-old");
+    await pi.end("read", true, "EACCES /tmp/claude-1/EXAMPLE", "read-old");
     const reported = pi.call(params("pi", "read", "blocked"));
     pi.runStart();
 
-    await expect(reported).resolves.toMatchObject({ structuredContent: { status: "recorded" } });
+    const [group, ...others] = deriveGroups(await reported.then(async () => events()));
+    expect(others).toStrictEqual([]);
+    await expect(reported).resolves.toMatchObject({
+      structuredContent: { status: "recorded", group: group?.id, owner: "pi-claude" },
+    });
     const saved = await nth(1);
     expect(saved).toMatchObject({ type: "report", toolCallIds: ["read-old"] });
   });
 
-  test("does not link a report about AGENTS.md to an unrelated bash failure", async () => {
+  test("does not link a report about instructions to a failure of the tool it names", async () => {
     pi.runStart();
     await pi.end("bash", true, "Command timed out after 10 seconds", "bash-1");
-    await pi.call(params("instructions", "AGENTS.md"));
+    await pi.call(params("instructions", "bash"));
 
     const saved = await events();
-    expect(saved[1]).toMatchObject({ type: "report", component: "AGENTS.md" });
+    expect(saved[1]).toMatchObject({ type: "report", component: "bash" });
     expect(saved[1]).not.toHaveProperty("toolCallIds");
     expect(deriveGroups(saved)).toHaveLength(2);
   });
 
-  test("links failures of another tool when the report names their owning extension", async () => {
+  test("links a built-in tool's failure when the report names the extension that owns it", async () => {
     pi.runStart();
-    await pi.end("pi_claude_sdk_validation_error", true, "Undeclared tool.", "sdk-1");
+    await pi.end("read", true, "EACCES /tmp/claude-1/EXAMPLE", "read-1");
     await pi.end("bash", true, "Command timed out after 10 seconds", "bash-1");
     await pi.call(params("pi-claude", "pi-claude"));
 
-    await expect(nth(2)).resolves.toMatchObject({ type: "report", toolCallIds: ["sdk-1"] });
+    await expect(nth(2)).resolves.toMatchObject({ type: "report", toolCallIds: ["read-1"] });
   });
 
   test("does not choose between unrelated failures of the same tool", async () => {
@@ -147,6 +151,58 @@ describe("linked reports and call counts", () => {
     expect(deriveGroups(await events()).filter((group) => group.blocked)).toMatchObject([
       { tool: null },
     ]);
+  });
+
+  test("links a report when only an unrecordable call ID is shared with another group", async () => {
+    pi.runStart();
+    await pi.end("read", true, MISSING, "good");
+    await pi.end("read", true, MISSING, "not recordable");
+    await pi.end("bash", true, "Command timed out after 10 seconds", "not recordable");
+    await pi.call(params("pi", "read", "blocked"));
+
+    await expect(nth(3)).resolves.toMatchObject({ type: "report", toolCallIds: ["good"] });
+  });
+
+  test("links a report when only a call ID past the link limit is shared with another group", async () => {
+    pi.runStart();
+    const ids = Array.from({ length: 65 }, (_, index) => `read-${index}`);
+    for (const id of ids) {
+      await pi.end("read", true, MISSING, id);
+    }
+    await pi.end("bash", true, "Command timed out after 10 seconds", "read-0");
+    await pi.call(params("pi", "read", "blocked"));
+
+    await expect(nth(66)).resolves.toMatchObject({ type: "report", toolCallIds: ids.slice(1) });
+  });
+
+  test("leaves a report alone when one of its two failure groups has an unrecordable call ID", async () => {
+    pi.runStart();
+    await pi.end("read", true, MISSING, "good");
+    await pi.end("read", true, "EACCES", "not recordable");
+    await pi.call(params("pi", "read", "blocked"));
+
+    await expect(nth(2)).resolves.not.toHaveProperty("toolCallIds");
+  });
+
+  test("leaves a report alone when its failure shares a call ID with another group", async () => {
+    pi.runStart();
+    await pi.end("read", true, MISSING, "same");
+    await pi.end("bash", true, "Command timed out after 10 seconds", "same");
+    const reported = await pi.call(params("pi", "bash", "blocked"));
+
+    await expect(nth(2)).resolves.not.toHaveProperty("toolCallIds");
+    const blocked = deriveGroups(await events()).filter((group) => group.blocked);
+    expect(blocked).toMatchObject([{ tool: null }]);
+    expect(reported).toMatchObject({ structuredContent: { group: blocked[0]?.id } });
+  });
+
+  test("a report never links to a failure recorded after it", () => {
+    const earlier = { ...report({ n: 1, session: "a" }), toolCallIds: ["call-1"] };
+    const later = { ...signal({ n: 2, session: "a", owner: "pi-skills" }), toolCallId: "call-1" };
+
+    expect(deriveGroups([earlier, later]).flatMap((group) => group.linkedReports)).toStrictEqual(
+      [],
+    );
   });
 
   test("starts a new run at before_agent_start, so earlier failures stay unlinked", async () => {

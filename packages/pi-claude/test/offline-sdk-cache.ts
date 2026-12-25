@@ -12,6 +12,7 @@ import { captureCacheWire, compareCachePrefix } from "./offline-sdk-cache-wire";
 import type { Capture } from "./offline-sdk-cache-wire";
 import {
   eventsThroughTerminal,
+  joinCleanups,
   offlineEnvironment,
   summarizeResult,
 } from "./offline-sdk-observations";
@@ -119,12 +120,14 @@ async function runCacheTurns(
   const results: Array<ReturnType<typeof summarizeResult>> = [];
   const run = cacheRunner(baseUrl, results);
   const turns = [];
+  const cleanups: Array<Promise<void>> = [];
 
   for (const [index, request] of requests.entries()) {
     enter(index + 1);
     results.length = 0;
     const events = await eventsThroughTerminal(
       run(request, sonnet, { reasoning: "low", signal: AbortSignal.timeout(4000) }),
+      cleanups,
     );
     const terminal = events.at(-1);
     const usage = events.findLast((event) => event.type === "usage")?.usage;
@@ -142,6 +145,8 @@ async function runCacheTurns(
       results: [...results],
     });
   }
+
+  await joinCleanups(cleanups);
 
   return turns;
 }
@@ -172,10 +177,11 @@ export async function runCachePlan(plan: z.infer<typeof cachePlanSchema>) {
       }
 
       captures[current - 1] = captureCacheWire(body, request);
+      const { model } = z.object({ model: z.string() }).parse(body);
       const turn = [1, 2, 3, 1, 1, 2, 3][current - 1];
       replySse(response, {
         serial: current,
-        model: "claude-sonnet-5-5",
+        model,
         stop: "end_turn",
         blocks: [{ kind: "text", parts: [`ACK${String(turn)}`] }],
         usage: tokenFixture(plan, current),

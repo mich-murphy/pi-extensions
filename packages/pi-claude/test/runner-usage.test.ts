@@ -7,42 +7,12 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
 import type { BridgeEvent } from "../bridge";
-import type { CacheDiagnostic } from "../cache-tracker";
-import { createCacheDiagnosticTracker } from "../cache-tracker";
 import { blockedUntil, ClaudeUsageQueries } from "../sdk-usage";
 import type { UsageLookup } from "../sdk-usage";
 import { createPlanLimitedRunner } from "../sdk/plan-limits";
 import type { RunSdkQuery, UsageLimitObservation } from "../sdk/runner";
-import {
-  deliverToolUse,
-  drain,
-  installedHook,
-  requestFixture,
-  resultMessage,
-  streamEvent,
-  transcriptFixture,
-  sonnet,
-} from "./fixtures";
+import { drain, requestFixture, resultMessage, transcriptFixture, sonnet } from "./fixtures";
 import { expectResultFailure, failureOf, queryWith, runTurn } from "./runner-fixture";
-
-const INVALID_CALL = { name: "pi_call", arguments: {} };
-
-async function diagnose(...messages: ReadonlyArray<unknown>): Promise<Array<CacheDiagnostic>> {
-  return diagnoseQuery(queryWith([], ...messages));
-}
-
-async function diagnoseQuery(runSdkQuery: RunSdkQuery): Promise<Array<CacheDiagnostic>> {
-  const diagnostics: Array<CacheDiagnostic> = [];
-  await runTurn(runSdkQuery, requestFixture({ cacheBreakpoints: [0] }), {
-    cacheDiagnostics: Effect.runSync(
-      createCacheDiagnosticTracker((diagnostic) => {
-        diagnostics.push(diagnostic);
-      }),
-    ),
-  });
-
-  return diagnostics;
-}
 
 async function observeUsageLimits(...messages: ReadonlyArray<unknown>) {
   const observations: Array<UsageLimitObservation> = [];
@@ -191,8 +161,10 @@ function usageRunner(usageLookup: UsageLookup) {
       yield* frames;
     });
   };
+  const start = () => run(requestFixture(), sonnet, undefined)[Symbol.asyncIterator]();
   return {
     turn,
+    start,
     nextQuery,
     query,
     observations,
@@ -262,7 +234,7 @@ function lookupAnswer(kind: LookupKind): ReturnType<UsageLookup> {
   return kind === "available" ? Effect.succeed(0) : failedLookup(kind);
 }
 
-const opus = { ...sonnet, id: "claude-5.5-opus" };
+const opus = { ...sonnet, id: "claude-opus" };
 
 function drawPlanTurn(tc: TestCase) {
   return {
@@ -312,7 +284,9 @@ function replyOutcome({ reply, extraUsage }: PlanTurn) {
 }
 
 function publishedReset(kind: LookupKind, reply: PlanTurn["reply"], now: number): Array<number> {
-  if (kind === "blocked" || kind === "just expired" || kind === "stale") {
+  const outdated = kind === "stale" && reply === "rejected with reset";
+
+  if (!outdated && (kind === "blocked" || kind === "just expired" || kind === "stale")) {
     return [now + resetOffsets[kind]];
   }
 
@@ -698,6 +672,173 @@ describe("limit-stop usage lookup", () => {
     expect(pi.query).toHaveBeenCalledTimes(1);
   });
 
+  test("sends a limit stop before the stopped query closes, then closes it", async () => {
+    const release = Promise.withResolvers<undefined>();
+    let closed = false;
+    const pi = usageRunner(() => Effect.succeed(RESET));
+    pi.query.mockImplementation(async function* () {
+      try {
+        yield guardEvent;
+      } finally {
+        await release.promise;
+        closed = true;
+      }
+    });
+    const events = pi.start();
+    await expect(events.next()).resolves.toMatchObject({
+      value: { type: "failed", error: { _tag: "SdkOverageError", resetsAt: RESET } },
+    });
+    expect(closed).toBe(false);
+    release.resolve(undefined);
+    await expect(events.next()).resolves.toMatchObject({ done: true });
+    expect(closed).toBe(true);
+  });
+
+  test("cancelling a turn aborts its running query", async () => {
+    const reading = Promise.withResolvers<AbortSignal | undefined>();
+    const pi = usageRunner(() => Effect.succeed(0));
+    pi.query.mockImplementation(async function* (params) {
+      yield { type: "system" };
+      reading.resolve(params.options?.abortController?.signal);
+      await never();
+    });
+    const caller = new AbortController();
+    const turn = pi.turn(caller.signal);
+    const querySignal = await reading.promise;
+    expect(querySignal?.aborted).toBe(false);
+    caller.abort();
+    expect(querySignal?.aborted).toBe(true);
+    expect(failureOf(await turn)).toMatchObject({
+      _tag: "SdkQueryError",
+      reason: { _tag: "Cancelled" },
+    });
+  });
+
+  test("a refusal overrides a clear check made at the same time", async () => {
+    const clear = Promise.withResolvers<number>();
+    const blocked = Promise.withResolvers<number>();
+    const lookup = vi
+      .fn<UsageLookup>(() => Effect.succeed(RESET))
+      .mockReturnValueOnce(Effect.succeed(RESET))
+      .mockReturnValueOnce(Effect.promise(async () => clear.promise))
+      .mockReturnValueOnce(Effect.promise(async () => blocked.promise));
+    const pi = usageRunner(lookup);
+    await seedStop(pi);
+    const sent = pi.turn();
+    const refused = pi.turn();
+    clear.resolve(0);
+    await expect(sent).resolves.toMatchObject([{ type: "done" }]);
+    blocked.resolve(RESET);
+    expectResultFailure(failureOf(await refused), { category: "usage-limit" });
+    expectResultFailure(failureOf(await pi.turn()), { category: "usage-limit" });
+    expect(pi.query).toHaveBeenCalledTimes(1);
+  });
+
+  test("a refusal overrides a clear check that is still running", async () => {
+    const clear = Promise.withResolvers<number>();
+    const lookup = vi
+      .fn<UsageLookup>(() => Effect.succeed(RESET))
+      .mockReturnValueOnce(Effect.succeed(RESET))
+      .mockReturnValueOnce(Effect.promise(async () => clear.promise));
+    const pi = usageRunner(lookup);
+    await seedStop(pi);
+    const checking = pi.turn();
+    expectResultFailure(failureOf(await pi.turn()), { category: "usage-limit" });
+    clear.resolve(0);
+    expectResultFailure(failureOf(await checking), { category: "usage-limit" });
+    expect(pi.query).not.toHaveBeenCalled();
+  });
+
+  test("a block found after a stop overrides a clear check made meanwhile", async () => {
+    const afterStop = Promise.withResolvers<number>();
+    const lookup = vi
+      .fn<UsageLookup>(() => Effect.succeed(RESET))
+      .mockReturnValueOnce(Effect.promise(async () => afterStop.promise))
+      .mockReturnValueOnce(Effect.succeed(0));
+    const pi = usageRunner(lookup);
+    pi.nextQuery(guardEvent);
+    const stopped = pi.turn();
+    await vi.waitFor(() => {
+      expect(lookup).toHaveBeenCalledTimes(1);
+    });
+    pi.nextQuery(resultMessage());
+    await expect(pi.turn()).resolves.toMatchObject([{ type: "done" }]);
+    afterStop.resolve(RESET);
+    expect(failureOf(await stopped)._tag).toBe("SdkOverageError");
+    expectResultFailure(failureOf(await pi.turn()), { category: "usage-limit" });
+    expect(pi.query).toHaveBeenCalledTimes(2);
+  });
+
+  test("a turn started while the stopped query aborts checks usage first", async () => {
+    const pi = usageRunner(() => Effect.succeed(RESET));
+    const next = Promise.withResolvers<ReadonlyArray<BridgeEvent>>();
+    pi.query.mockImplementation(async function* (params) {
+      params.options?.abortController?.signal.addEventListener("abort", () => {
+        next.resolve(pi.turn());
+      });
+      yield guardEvent;
+    });
+    expect(failureOf(await pi.turn())._tag).toBe("SdkOverageError");
+    expectResultFailure(failureOf(await next.promise), { category: "usage-limit" });
+    expect(pi.query).toHaveBeenCalledTimes(1);
+  });
+
+  test("a refusal for one model does not repeat another model's clear check", async () => {
+    const clear = Promise.withResolvers<number>();
+    const lookup = vi
+      .fn<UsageLookup>(() => Effect.succeed(RESET))
+      .mockReturnValueOnce(Effect.succeed(RESET))
+      .mockReturnValueOnce(Effect.promise(async () => clear.promise));
+    const pi = usageRunner(lookup);
+    await seedStop(pi);
+    const waiting = pi.turn();
+    expectResultFailure(failureOf(await pi.turn(undefined, opus)), { category: "usage-limit" });
+    clear.resolve(0);
+    await expect(waiting).resolves.toMatchObject([{ type: "done" }]);
+    expect(lookup.mock.calls).toStrictEqual([[sonnet.id], [sonnet.id], [opus.id]]);
+  });
+
+  test("a retry that starts after another turn's refusal can clear the block", async () => {
+    vi.useFakeTimers();
+    const lookup = vi
+      .fn<UsageLookup>(() => failedLookup("parse"))
+      .mockReturnValueOnce(Effect.succeed(RESET))
+      .mockReturnValueOnce(failedLookup("read"))
+      .mockReturnValueOnce(Effect.succeed(RESET))
+      .mockReturnValueOnce(Effect.succeed(0));
+    const pi = usageRunner(lookup);
+    await seedStop(pi);
+    const retrying = pi.turn();
+    await vi.advanceTimersByTimeAsync(1);
+    expectResultFailure(failureOf(await pi.turn()), { category: "usage-limit" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(retrying).resolves.toMatchObject([{ type: "done" }]);
+    expect(lookup).toHaveBeenCalledTimes(4);
+  });
+
+  test("an older check that fails does not undo a newer clear check", async () => {
+    const older = Promise.withResolvers<undefined>();
+    const lookup = vi
+      .fn<UsageLookup>(() => failedLookup("parse"))
+      .mockReturnValueOnce(Effect.succeed(RESET))
+      .mockReturnValueOnce(
+        Effect.promise(async () => older.promise).pipe(
+          Effect.andThen(Effect.suspend(() => failedLookup("parse"))),
+        ),
+      )
+      .mockReturnValueOnce(Effect.succeed(RESET))
+      .mockReturnValueOnce(Effect.succeed(0));
+    const pi = usageRunner(lookup);
+    await seedStop(pi);
+    const first = pi.turn();
+    expectResultFailure(failureOf(await pi.turn()), { category: "usage-limit" });
+    await expect(pi.turn()).resolves.toMatchObject([{ type: "done" }]);
+    older.resolve(undefined);
+    expectResultFailure(failureOf(await first), { category: "provider" });
+    await expect(pi.turn()).resolves.toMatchObject([{ type: "done" }]);
+    expect(lookup).toHaveBeenCalledTimes(4);
+  });
+
   test("never publishes the reset of a rejected Extra Usage window", async () => {
     const pi = usageRunner(() => Effect.succeed(0));
     pi.nextQuery(
@@ -745,114 +886,4 @@ describe("limit-stop usage lookup", () => {
       });
     },
   );
-});
-
-describe("cache diagnostics", () => {
-  const usage = streamEvent({
-    type: "message_delta",
-    usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 95 },
-  });
-
-  test("records the request and the final usage of a completed turn", async () => {
-    await expect(diagnose(usage, resultMessage())).resolves.toMatchObject([
-      { type: "request", turn: 1, model: "claude/claude-5.5-sonnet", breakpoints: [0] },
-      { type: "usage", turn: 1, input: 5, cacheRead: 95, cacheReadPercent: 95 },
-    ]);
-  });
-
-  test("records internal round-trips, side-model totals and error results without any payloads", async () => {
-    const diagnostics = await diagnoseQuery(async function* fakeQuery(params) {
-      const hook = installedHook(params);
-      await deliverToolUse(hook, { id: "private denied id", input: INVALID_CALL });
-      await deliverToolUse(hook, {
-        id: "private top id",
-        toolName: "private tool",
-        input: { secret: true },
-      });
-      yield streamEvent({
-        type: "content_block_start",
-        content_block: { type: "tool_use", name: "private tool" },
-      });
-      yield {
-        type: "assistant",
-        message: {
-          usage: { input_tokens: 5 },
-          content: [
-            { type: "tool_use", name: "private name", input: { secret: true } },
-            { type: "tool_use", name: "private name2", input: {} },
-          ],
-        },
-        error: "rate_limit",
-      };
-      yield {
-        type: "user",
-        message: {
-          content: [
-            {
-              type: "tool_result",
-              is_error: true,
-              content: "private error",
-              tool_use_id: "private id",
-            },
-            { type: "tool_result", is_error: false, content: "private success" },
-          ],
-        },
-        tool_use_result: { private: "output" },
-      };
-      yield {
-        type: "assistant",
-        message: {
-          usage: { input_tokens: 8 },
-          content: [{ type: "tool_use", input: { private: true } }],
-        },
-        error: "authentication_failed",
-      };
-      yield resultMessage({
-        num_turns: 3,
-        usage: { input_tokens: 20, cache_read_input_tokens: 100 },
-        modelUsage: {
-          sonnet: { inputTokens: 20, cacheReadInputTokens: 100, cacheCreationInputTokens: 0 },
-          "private custom routing": {
-            inputTokens: 7,
-            cacheReadInputTokens: 8,
-            cacheCreationInputTokens: 9,
-          },
-        },
-      });
-    });
-
-    expect(diagnostics.at(-1)).toMatchObject({
-      type: "usage",
-      input: 20,
-      cacheRead: 100,
-      promptTokens: 120,
-      query: {
-        outcome: "failed",
-        numTurns: 3,
-        models: [
-          { model: "sonnet", promptTokens: 120 },
-          { model: "unknown-2", promptTokens: 24 },
-        ],
-        apiError: "authentication_failed",
-        assistantToolUses: 3,
-        maxAssistantToolUses: 2,
-        errorToolResults: 1,
-        invalidGatewayCalls: 0,
-        unexpectedToolCalls: 2,
-        fallbackCalls: 0,
-      },
-    });
-    expect(JSON.stringify(diagnostics)).not.toContain("private");
-  });
-
-  test("records safe diagnostics when the query ends without a result or usage", async () => {
-    const diagnostics = await diagnoseQuery(async function* () {
-      yield { type: "system", private: "ignored" };
-    });
-    expect(diagnostics).toMatchObject([
-      { type: "request" },
-      { type: "query", query: { outcome: "failed" } },
-    ]);
-    expect(JSON.stringify(diagnostics)).not.toContain("private");
-  });
 });

@@ -58,6 +58,9 @@ const isNativeScroll = Schema.is(
     scrollTo: Schema.declare<ScrollView["scrollTo"]>((value): value is ScrollView["scrollTo"] =>
       Predicate.isFunction(value),
     ),
+    updateLayout: Schema.declare<ScrollView["updateLayout"]>(
+      (value): value is ScrollView["updateLayout"] => Predicate.isFunction(value),
+    ),
     children: Schema.Array(Schema.Unknown),
   }),
 );
@@ -191,21 +194,6 @@ function placeUsers(
   return placed;
 }
 
-function stableLength(
-  previous: PromptState | undefined,
-  raw: ReadonlyArray<string>,
-  kept: number,
-): number {
-  if (previous === undefined) {
-    return 0;
-  }
-
-  const changed = firstDifference(previous.raw, raw);
-  const stale = previous.users.slice(kept).find((record) => record.start >= 0);
-
-  return Math.min(changed, stale?.start ?? changed);
-}
-
 function keptSpans(previous: PromptState | undefined, stable: number) {
   const spans = previous?.spans ?? [];
 
@@ -225,10 +213,10 @@ function buildPrompts(
     block: component.render(width),
   }));
 
-  const kept =
-    usable === undefined ? [] : keptUsers(usable.users, blocks, firstDifference(usable.raw, raw));
-
-  const stable = stableLength(usable, raw, kept.length);
+  const changed = usable === undefined ? 0 : firstDifference(usable.raw, raw);
+  const kept = usable === undefined ? [] : keptUsers(usable.users, blocks, changed);
+  const stale = usable?.users.slice(kept.length).find((record) => record.start >= 0);
+  const stable = Math.min(changed, stale?.start ?? changed);
   const lines = usable?.lines ?? [];
   lines.length = stable;
 
@@ -298,6 +286,7 @@ function stickyEntry(
 ): StackEntry {
   let text: string | undefined;
   let shown = false;
+  let laidOutWidth: number | undefined;
   const promptsFor = promptIndexCache();
   let header: { text: string | undefined; component: Component } | undefined;
 
@@ -330,6 +319,10 @@ function stickyEntry(
       shown = false;
       text = undefined;
 
+      const width = scroll.getContentWidth(viewport.width);
+      const rewrapped = width !== laidOutWidth;
+      laidOutWidth = width;
+
       if (scroll.isFollowingEnd || viewport.height < 3) {
         return false;
       }
@@ -340,12 +333,15 @@ function stickyEntry(
         return false;
       }
 
-      const width = scroll.getContentWidth(viewport.width);
       const lines = document.render(width);
 
       const height = Math.max(1, viewport.height - Math.max(1, dock.render(viewport.width).length));
 
-      const currentHeight = Math.max(1, height - (wasShown ? 1 : 0));
+      if (rewrapped) {
+        scroll.updateLayout(lines.length, height, () => undefined);
+      }
+
+      const currentHeight = Math.max(1, height - (wasShown && !rewrapped ? 1 : 0));
 
       if (height < 2 || scroll.scrollTop >= Math.max(0, lines.length - currentHeight)) {
         return false;
@@ -421,7 +417,8 @@ function attachRoot(
       return node;
     }
     const layout = nativeLayout(node);
-    if (layout === undefined) {
+    const copy = active ? { ...layout?.node } : undefined;
+    if (!active || layout === undefined) {
       current = undefined;
       return node;
     }
@@ -431,7 +428,7 @@ function attachRoot(
       current = { scroll: layout.scroll, dock: layout.dock, entry };
     }
 
-    return { ...layout.node, entries: [current.entry, ...layout.node.entries] };
+    return { ...copy, entries: [current.entry, ...layout.node.entries] };
   }
 
   const installed = { value: patched, configurable: true, writable: true, enumerable };
@@ -459,28 +456,45 @@ export function createHostAdapter(
   muted: (text: string) => string,
 ): Component & { dispose: () => void } {
   let disposed = false;
+  let releasing = false;
   let lease: ReturnType<typeof attachRoot>;
 
+  function replaceLease(next: typeof lease): void {
+    releasing = true;
+    try {
+      lease?.release();
+    } finally {
+      releasing = false;
+      lease = next;
+    }
+  }
+
+  function currentRoot(): RenderComponent | undefined {
+    return disposed ? undefined : Option.getOrUndefined(decodeHost(tui))?.layoutRoot;
+  }
+
+  function releaseStale(): void {
+    if (lease !== undefined && lease.root !== currentRoot()) {
+      replaceLease(undefined);
+    }
+  }
+
   function discover(): void {
-    if (disposed) {
+    if (releasing) {
+      return;
+    }
+    releaseStale();
+    const root = currentRoot();
+    if (root === undefined || lease !== undefined) {
       return;
     }
 
-    const host = decodeHost(tui);
-    const root = Option.isSome(host) ? host.value.layoutRoot : undefined;
-    if (lease !== undefined && lease.root !== root) {
-      lease.release();
-      lease = undefined;
+    const attached = attachRoot(root, muted, () => currentRoot() === root);
+    if (attached !== undefined) {
+      replaceLease(attached);
+      tui.requestRender();
     }
-    if (root !== undefined && lease === undefined) {
-      lease = attachRoot(root, muted, () => {
-        const latest = decodeHost(tui);
-        return !disposed && Option.isSome(latest) && latest.value.layoutRoot === root;
-      });
-      if (lease !== undefined) {
-        tui.requestRender();
-      }
-    }
+    releaseStale();
   }
 
   discover();
@@ -497,8 +511,7 @@ export function createHostAdapter(
         return;
       }
       disposed = true;
-      lease?.release();
-      lease = undefined;
+      replaceLease(undefined);
       tui.requestRender();
     },
   };

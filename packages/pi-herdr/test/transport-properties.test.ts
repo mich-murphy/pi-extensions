@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import net from "node:net";
-import { Hegel } from "@hegeldev/hegel";
 import type { Settings, TestCase } from "@hegeldev/hegel";
 import { arrays, booleans, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { Cause, Effect, Exit, Fiber, Predicate, Schedule } from "effect";
@@ -18,6 +17,7 @@ import type { HerdrTransport } from "../client.ts";
 import { HerdrAbortedError, MIN_PROTOCOL_VERSION } from "../protocol.ts";
 import { startFaultSocketServer } from "./fault-socket.ts";
 import type { FaultSocketServer, WireRequest } from "./fault-socket.ts";
+import { assertHegelAsync } from "./property-helpers.ts";
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_SIGNED_INT32_MS = 2_147_483_647;
@@ -27,33 +27,6 @@ const BIG_OVERFLOW_BASE_MS = MAX_SIGNED_INT32_MS - WAIT_TIMEOUT_BUFFER_MS + 1;
 const PIPE_NAME_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789-_";
 const ASCII_SAFE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789-_./: ";
 
-const ALLOWED_METHODS: ReadonlySet<string> = new Set([
-  "session.snapshot",
-  "workspace.create",
-  "workspace.close",
-  "tab.create",
-  "tab.close",
-  "pane.list",
-  "pane.layout",
-  "pane.split",
-  "pane.close",
-  "pane.focus",
-  "pane.rename",
-  "pane.read",
-  "pane.send_input",
-  "pane.send_text",
-  "pane.send_keys",
-  "pane.wait_for_output",
-  "agent.list",
-  "agent.get",
-  "agent.start",
-  "agent.wait",
-  "agent.prompt",
-  "agent.read",
-  "agent.send_keys",
-  "agent.focus",
-]);
-
 function boundedSettings(maxCases: number): Settings {
   const base = propertySettings(maxCases);
 
@@ -61,14 +34,6 @@ function boundedSettings(maxCases: number): Settings {
     ...base,
     testCases: Math.min(base.testCases ?? maxCases, maxCases),
   };
-}
-
-async function assertHegelAsync(
-  settings: Settings,
-  body: (tc: TestCase) => Promise<void>,
-): Promise<void> {
-  await new Hegel(body).settings(settings).run();
-  expect(true).toBe(true);
 }
 
 function splitBufferAt(payload: Buffer, cutPoints: ReadonlyArray<number>): Array<Buffer> {
@@ -370,7 +335,7 @@ async function checkDualKeyEnvelope(server: FaultSocketServer, tc: TestCase): Pr
   const transport = createSocketTransport(server.socketPath);
   const exit = await Effect.runPromiseExit(transport.request("ping", {}));
 
-  assert.strictEqual(Exit.isFailure(exit), true);
+  assert.strictEqual(failureTagOf(exit), "HerdrProtocolError");
 }
 
 async function checkInvalidUtf8Bytes(server: FaultSocketServer, tc: TestCase): Promise<void> {
@@ -573,7 +538,7 @@ function checkForwardCompatExtraFields(tc: TestCase): void {
 
   const transport: HerdrTransport = {
     request: (method) => {
-      assert.strictEqual(ALLOWED_METHODS.has(method), true);
+      assert.strictEqual(method, "session.snapshot");
 
       return Effect.succeed(makeSnapshotResponse(protocol, extraField));
     },
@@ -693,6 +658,26 @@ describe("pi-herdr transport properties", () => {
     });
   }, 20_000);
 
+  test.each([
+    ["ending in a newline", "\n"],
+    ["with no newline", ""],
+  ])("refuses a response one byte over 8 MiB %s", async (_case, ending) => {
+    server.setHandler(({ socket, request }) => {
+      const start = `{"id":${JSON.stringify(request.id)},"result":{"type":"pong","protocol":22,"version":"`;
+      const end = '"}}';
+      const pad = "v".repeat(MAX_RESPONSE_BYTES + 1 - start.length - end.length);
+      socket.write(`${start}${pad}${end}${ending}`);
+    });
+    const request = createSocketTransport(server.socketPath).request(
+      "ping",
+      {},
+      { timeoutMs: 3000 },
+    );
+    await expect(Effect.runPromise(Effect.flip(request))).resolves.toMatchObject({
+      reason: `response exceeded ${MAX_RESPONSE_BYTES} bytes`,
+    });
+  });
+
   test("socket-fault-bounded-settlement: bare close event without end or error settles an indefinite wait cleanly", async () => {
     const fake = createSyntheticCloseSocket();
     const spy = vi.spyOn(net, "createConnection").mockReturnValue(fake.socket);
@@ -763,6 +748,7 @@ describe("pi-herdr transport properties", () => {
       client.agent.start(start),
       client.agent.start({ ...start, timeout_ms: 5000 }),
       client.agent.prompt(prompt),
+      client.agent.prompt({ ...prompt, wait: null }),
       client.agent.prompt({ ...prompt, wait: {} }),
       client.agent.prompt({ ...prompt, wait: { timeout_ms: 1000 } }),
     ];
@@ -771,7 +757,18 @@ describe("pi-herdr transport properties", () => {
       Effect.runSyncExit(call);
     }
 
-    expect(seen).toStrictEqual([null, 11_000, null, 11_000, 40_000, 15_000, 30_000, null, 11_000]);
+    expect(seen).toStrictEqual([
+      null,
+      11_000,
+      null,
+      11_000,
+      40_000,
+      15_000,
+      30_000,
+      30_000,
+      null,
+      11_000,
+    ]);
   });
 
   test("wait-timeout-budget: a request without a limit times out after 30 seconds", async () => {

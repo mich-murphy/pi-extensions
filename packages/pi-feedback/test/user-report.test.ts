@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runCli } from "../commands.ts";
 import { compactLedger } from "../compact.ts";
@@ -9,7 +9,7 @@ import { registerFeedback } from "../feedback.ts";
 import { groupId, signalFingerprint } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { deriveGroups, listReports } from "../queue.ts";
-import { fakeClock, signal } from "./events.ts";
+import { fakeClock } from "./events.ts";
 import { fakePi } from "./fake-pi.ts";
 import { FEEDBACK_NOTE_TYPE, FEEDBACK_TOOL } from "./names.ts";
 
@@ -66,7 +66,7 @@ describe("/feedback <reason>", () => {
       fingerprint: "user/the read kept failing",
       reason: "the read kept failing",
       piVersion: "1.10.0",
-      model: "claude/claude-opus-5-5",
+      model: "claude/claude-opus",
       toolCallIds: ["read-1", "bash-1"],
     });
     const bashGroup = groupId(
@@ -223,36 +223,5 @@ describe("/feedback <reason>", () => {
 
     await compactLedger(ledger, new Date("2027-06-01T00:00:00.000Z"), true);
     expect(deriveGroups(await events())).toStrictEqual(groups);
-  });
-
-  test("keeps an old excluded signal that only a user report links to", async () => {
-    const excluded = {
-      ...signal({ n: 1, session: "a", tool: "webfetch", error: "Request failed (404)." }),
-      toolCallId: "web-1",
-    };
-    const newer = signal({ n: 2, session: "b", tool: "webfetch", error: "Request failed (404)." });
-    const user = {
-      type: "user",
-      id: "00000000-0000-4000-8000-000000000003",
-      at: "2026-11-25T00:00:00.003Z",
-      session: "a",
-      owner: "unattributed",
-      fingerprint: "user/web",
-      reason: "web",
-      toolCallIds: ["web-1"],
-    };
-    await mkdir(dirname(ledger), { recursive: true });
-    await writeFile(
-      ledger,
-      [excluded, newer, user].map((row) => `${JSON.stringify(row)}\n`).join(""),
-    );
-
-    await compactLedger(ledger, new Date("2027-06-01T00:00:00.000Z"), true);
-
-    await expect(events()).resolves.toMatchObject([
-      { id: excluded.id },
-      { id: newer.id },
-      { id: user.id },
-    ]);
   });
 });

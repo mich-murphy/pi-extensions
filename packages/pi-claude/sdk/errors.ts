@@ -45,10 +45,19 @@ export class SdkResultError extends Schema.TaggedError<SdkResultError>()("SdkRes
   category: ResultFailureCategory,
   apiError: Schema.optional(Schema.String),
   usageCheckProblem: Schema.optional(Schema.String),
+  refusalCategory: Schema.optional(Schema.String),
 }) {
   override get message(): string {
-    const problem = this.usageCheckProblem;
-    return problem ?? resultFailureMessage(effectiveResultCategory(this.category, this.apiError));
+    if (this.usageCheckProblem !== undefined) {
+      return this.usageCheckProblem;
+    }
+
+    const category = effectiveResultCategory(this.category, this.apiError);
+    const message = resultFailureMessage(category);
+
+    return category === "refusal" && this.refusalCategory !== undefined
+      ? `${message} Category: ${this.refusalCategory}.`
+      : message;
   }
 }
 

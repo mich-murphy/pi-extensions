@@ -1,47 +1,58 @@
 import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { assert, expect } from "vitest";
-import { models, undatedModelId } from "../models";
-import type { SdkModelConfig } from "../models";
+import { modelFamilyOf, models, undatedModelId } from "../models";
+import type { ModelFamily, SdkModelConfig } from "../models";
+
+function declaredEffortLevels(entry: SdkModelConfig): ReadonlyArray<string> {
+  if (entry.thinkingLevelMap === undefined) {
+    return [];
+  }
+
+  return Object.values(entry.thinkingLevelMap).filter(
+    (level): level is string => typeof level === "string",
+  );
+}
 
 export function assertModelMetadata(
   supportedModels: ReadonlyArray<ModelInfo>,
   advertisedModels: ReadonlyArray<SdkModelConfig> = models,
-): void {
-  for (const entry of advertisedModels) {
-    const direct = supportedModels.find(
-      (candidate) => undatedModelId(candidate.value) === entry.sdkModel,
-    );
+): ReadonlyMap<ModelFamily, string> {
+  const resolved = new Map<ModelFamily, string>();
 
-    const metadata =
-      direct ??
-      (undatedModelId(entry.sdkModel) === entry.canonicalModel
-        ? supportedModels.find(
-            (candidate) =>
-              candidate.resolvedModel !== undefined &&
-              undatedModelId(candidate.resolvedModel) === entry.canonicalModel,
-          )
-        : undefined);
+  for (const entry of advertisedModels) {
+    const metadata = supportedModels.find((candidate) => candidate.value === entry.sdkModel);
 
     assert(metadata !== undefined, `missing model metadata for ${entry.sdkModel}`);
-    assert(metadata.resolvedModel !== undefined, `missing resolution for ${entry.sdkModel}`);
-    expect(undatedModelId(metadata.resolvedModel), `${entry.id} metadata resolution`).toBe(
-      entry.canonicalModel,
+    assert(
+      metadata.resolvedModel !== undefined && metadata.resolvedModel.trim().length > 0,
+      `missing resolution for ${entry.sdkModel}`,
     );
 
+    const undated = undatedModelId(metadata.resolvedModel);
+    expect(
+      modelFamilyOf(undated),
+      `${entry.id} metadata resolution (${metadata.resolvedModel})`,
+    ).toBe(entry.sdkModel);
+
+    const expectedEffortLevels = declaredEffortLevels(entry);
+    const adaptive = entry.reasoning && expectedEffortLevels.length > 0;
     const {
       supportsAdaptiveThinking = false,
       supportsEffort = false,
       supportedEffortLevels = [],
     } = metadata;
 
-    const adaptive = entry.canonicalModel !== "claude-haiku-4-5";
     expect(
       { supportsAdaptiveThinking, supportsEffort, supportedEffortLevels },
       `${entry.id} native thinking metadata`,
     ).toStrictEqual({
       supportsAdaptiveThinking: adaptive,
       supportsEffort: adaptive,
-      supportedEffortLevels: adaptive ? ["low", "medium", "high", "xhigh", "max"] : [],
+      supportedEffortLevels: expectedEffortLevels,
     });
+
+    resolved.set(entry.sdkModel, undated);
   }
+
+  return resolved;
 }

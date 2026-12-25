@@ -448,15 +448,16 @@ try {
     "bottom hides header and restores original top transcript row",
   );
   key("F6");
-  await eventually("one-row-up-before-resize", (current) => {
+  const beforeResize = await eventually("one-row-up-before-resize", (current) => {
     sticky(current, "LATEST_CONTEXT");
   });
+  const topReply = /TURN_2_LINE_\d+/u.exec(beforeResize)?.[0] ?? "no reply row on screen";
   tmux("resize-window", "-t", "journey:0", "-x", "34", "-y", "22");
   await eventually("narrow-reflow-context", (current) => {
-    assert.match(current, /TURN_1_LINE_/u);
-    sticky(current, "OLDER_CONTEXT");
+    assert.equal(/TURN_\d_LINE_\d+/u.exec(current)?.[0], topReply);
+    sticky(current, "LATEST_CONTEXT");
   });
-  passed.push("narrow reflow selects the prompt for the actual visible native turn");
+  passed.push("narrow reflow keeps the top reply row under its own prompt");
   key("F9");
   await eventually("narrow-live-bottom", noSticky);
   key("F6");
@@ -479,6 +480,12 @@ try {
   });
   passed.push("reload reattaches without duplicate context row");
   tmux("resize-window", "-t", "journey:0", "-x", "90", "-y", "28");
+  key("F9");
+  await eventually("widened-live-bottom", (current) => {
+    noSticky(current);
+    assert.ok(first(current).length > 34, "the pane has not widened");
+    assert.doesNotMatch(current, /Jump to latest message/u);
+  });
 
   async function toggleTuiMode(
     expected: string,

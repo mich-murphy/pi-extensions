@@ -1,14 +1,10 @@
-import type { LedgerEvent, RecordEvent, Triage } from "./ledger.ts";
-import { groupRecords } from "./queue.ts";
+import type { LedgerEvent, Triage } from "./ledger.ts";
+import { groupRecords, isRecord } from "./queue.ts";
 import type { Group, GroupRecords } from "./queue.ts";
 
 export type Candidate = { readonly group: Group; readonly why: "ready" | "regressed" };
 
 const SUPPRESSING: ReadonlySet<Triage["outcome"]> = new Set(["recorded", "pr-opened"]);
-
-export function isRecord(event: LedgerEvent): event is RecordEvent {
-  return event.type === "signal" || event.type === "report" || event.type === "user";
-}
 
 const UUID_V7 =
   /^(?<high>[0-9a-f]{8})-(?<low>[0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -45,25 +41,26 @@ export function sessionStarts(events: ReadonlyArray<LedgerEvent>): ReadonlyMap<s
   return starts;
 }
 
+export function settles(event: LedgerEvent): event is Triage {
+  return event.type === "triage" && SUPPRESSING.has(event.outcome);
+}
+
 export function suppressionCheck(events: ReadonlyArray<LedgerEvent>) {
   const verdicts = new Map<string, string>();
   for (const event of events) {
-    if (
-      event.type === "triage" &&
-      SUPPRESSING.has(event.outcome) &&
-      event.at > (verdicts.get(event.group) ?? "")
-    ) {
+    if (settles(event) && event.at > (verdicts.get(event.group) ?? "")) {
       verdicts.set(event.group, event.at);
     }
   }
 
   const starts = verdicts.size > 0 ? sessionStarts(events) : undefined;
 
-  return ({ group, all }: GroupRecords): boolean => {
+  return ({ group, all, reopenedAt = "" }: GroupRecords): boolean => {
     const verdictAt = verdicts.get(group.id);
 
     return (
       verdictAt !== undefined &&
+      reopenedAt <= verdictAt &&
       !all.some((event) => (starts?.get(event.session) ?? event.at) > verdictAt)
     );
   };

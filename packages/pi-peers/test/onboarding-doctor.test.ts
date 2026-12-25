@@ -1,15 +1,18 @@
-import { appendFile, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { appendFile, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { mkdtempSocket } from "../../../test-support/socket-temp-dir.js";
 import { decodeConfiguration, SOCKET_PATH_MAX_BYTES } from "../adapter/config.js";
-import { setupPaths } from "../onboarding/backend.js";
+import { applyLocal, hasResetTarget, resetLocal, setupPaths } from "../onboarding/backend.js";
 import { doctor, doctorReport, doctorRowText } from "../onboarding/doctor.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { prepareSetup } from "../onboarding/setup.js";
-import { seedManagedFixture } from "./onboarding-fixtures.js";
+import { builtGateway, seedManagedFixture } from "./onboarding-fixtures.js";
 
 const directories: Array<string> = [];
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 async function fixture(content?: string) {
   const directory = await mkdtempSocket("pi-peers-doctor-");
@@ -124,6 +127,13 @@ describe("read-only doctor", () => {
     await writeFile(path, JSON.stringify({ ...config, socketPath: `/${"é".repeat(50)}` }));
     await expect(doctor(directory)).resolves.toContain("invalid fields: socketPath");
   });
+  test.each(["/run/", "/run/.", "/run/.."])(
+    "the socket path %s names no file",
+    async (socketPath) => {
+      const { directory } = await fixture(JSON.stringify({ ...validFields, socketPath }));
+      await expect(doctor(directory)).resolves.toContain("invalid fields: socketPath");
+    },
+  );
   test("setup's socket limit is the adapter configuration's socket limit", () => {
     const longest = `/${"a".repeat(SOCKET_PATH_MAX_BYTES - 1)}`;
     const tooLong = `${longest}a`;
@@ -257,6 +267,13 @@ describe("plain-language doctor report", () => {
       expect(row.value).not.toContain("Open /peers");
     }
   });
+  test("in the menu, an invalid config file points to Setup, not to the command", async () => {
+    const { directory } = await fixture(JSON.stringify({ machineId: "INVALID" }));
+    const menu = await doctorReport(directory, { inMenu: true });
+    const values = menu.rows.map((row) => row.value).join("\n");
+    expect(values).toContain("Fix them, or choose Setup to write new ones.");
+    expect(values).not.toContain("/peers setup");
+  });
   test("doctorRowText renders the level mark, label and value", async () => {
     expect(doctorRowText({ label: "Gateway", value: "Socket found", level: "ok" })).toBe(
       "✓ Gateway: Socket found",
@@ -283,16 +300,27 @@ describe("plain-language doctor report", () => {
 
 async function managed() {
   const { directory } = await fixture();
-  const executable = join(directory, "pi-gateway");
-  await writeFile(executable, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   const plan = localPlan(defaultChoices("laptop"), join(directory, "s", "g.sock"));
-  await seedManagedFixture(directory, plan, executable);
+  await seedManagedFixture(directory, plan, builtGateway);
   const paths = setupPaths(directory);
 
-  return { directory, paths, pairing: join(paths.directory, "pairing.json") };
+  return { directory, paths, plan, pairing: join(paths.directory, "pairing.json") };
 }
 
 type Managed = Awaited<ReturnType<typeof managed>>;
+
+const NO_BACKEND = {
+  acquire: async () => {
+    throw new Error("Setup must stop before it gets a gateway");
+  },
+};
+
+type Paths = (setup: Managed) => ReadonlyArray<string>;
+
+const none: Paths = () => [];
+const adapter: Paths = ({ paths }) => [paths.adapter];
+const gateway: Paths = ({ paths }) => [paths.gateway];
+const pairing: Paths = (setup) => [setup.pairing];
 
 describe("doctor on files that setup wrote", () => {
   afterEach(async () => {
@@ -303,68 +331,116 @@ describe("doctor on files that setup wrote", () => {
     );
   });
 
-  const edited =
-    "changed after setup. Undo the change, or move the file aside and choose Reset in /peers, then Setup again.";
-  const damages: ReadonlyArray<
-    readonly [string, (setup: Managed) => string, (path: string) => Promise<void>, string]
-  > = [
+  const damages: ReadonlyArray<readonly [string, Paths, Paths, string, string]> = [
+    ["an edited gateway.json", none, gateway, "\n", "Blocked"],
+    ["an edited pi-peers.json", none, adapter, "\n", "Blocked"],
+    ["an invalid pi-peers.json", none, adapter, "x", "Blocked"],
+    ["an added pairing.json", none, pairing, "{}", "Blocked"],
+    ["a missing gateway.json", gateway, none, "", "Blocked"],
+    ["a missing pi-peers.json", adapter, none, "", "Set up"],
     [
-      "an edited gateway.json",
-      ({ paths }) => paths.gateway,
-      async (path) => appendFile(path, "\n"),
-      edited,
+      "a second edited file",
+      none,
+      (setup) => [...adapter(setup), ...gateway(setup)],
+      "\n",
+      "Blocked",
     ],
-    [
-      "an edited pi-peers.json",
-      ({ paths }) => paths.adapter,
-      async (path) => appendFile(path, "\n"),
-      edited,
-    ],
-    [
-      "an added pairing.json",
-      ({ pairing }) => pairing,
-      async (path) => writeFile(path, "{}", { mode: 0o600 }),
-      edited,
-    ],
-    [
-      "a missing gateway.json",
-      ({ paths }) => paths.gateway,
-      async (path) => rm(path),
-      "is missing. Choose Reset in /peers, then Setup again.",
-    ],
+    ["a missing file beside an edited one", adapter, gateway, "\n", "Set up"],
+    ["a pairing.json too large to read", none, pairing, "x".repeat(32_769), "Blocked"],
   ];
 
   test.each(damages)(
-    "%s blocks Setup, and doctor's first problem names it",
-    async (_name, pathOf, damage, advice) => {
+    "%s blocks Setup until doctor's first advice is followed",
+    async (_name, missingFrom, changedIn, added, offered) => {
       const setup = await managed();
-      const path = pathOf(setup);
-      await damage(path);
+      const missing = missingFrom(setup);
+      const changed = changedIn(setup);
+      await Promise.all([
+        ...missing.map(async (path) => rm(path)),
+        ...changed.map(async (path) => appendFile(path, added, { mode: 0o600 })),
+      ]);
 
       const route = await prepareSetup(setup.directory, async () => undefined);
       const report = await doctorReport(setup.directory);
+      const [problem] = report.rows;
 
-      expect(route.value).toBe("Blocked");
+      expect(route.value).toBe(offered);
       expect(report.ok).toBe(false);
-      expect(report.rows.find((row) => row.level !== "ok")).toStrictEqual({
-        label: "Setup files",
-        value: `${path} ${advice}`,
-        level: "error",
+      expect(problem).toMatchObject({ label: "Setup files", level: "error" });
+      for (const path of [...missing, ...changed]) {
+        expect(problem?.value).toContain(path);
+      }
+      expect(problem?.value).toContain("Reset in /peers, then Setup again.");
+      expect(problem?.value.includes("move those files aside")).toBe(changed.length > 0);
+      expect(report.rows.find((row) => row.label === "Config file")?.value).not.toContain(
+        "/peers setup",
+      );
+      await expect(
+        applyLocal(setup.directory, setup.plan, NO_BACKEND, () => undefined),
+      ).rejects.toThrow(
+        /already set up or a setup did not finish|not a regular file or is too large/u,
+      );
+
+      await Promise.all(changed.map(async (path) => rename(path, `${path}.aside`)));
+      await resetLocal(setup.directory);
+
+      await expect(hasResetTarget(setup.directory)).resolves.toBe(false);
+      await expect(
+        applyLocal(setup.directory, setup.plan, NO_BACKEND, () => undefined),
+      ).resolves.toMatchObject({
+        executable: builtGateway,
+        socketPath: setup.plan.gateway.socketPath,
       });
     },
   );
 
-  test("unchanged files and an unfinished setup are not reported as changed", async () => {
+  test("settings from Setup that this version refuses are cleared by the advised Reset", async () => {
     const { directory, paths } = await managed();
-    const labels = async () => {
-      const report = await doctorReport(directory);
+    const saved = await readFile(paths.adapter, "utf8");
+    const refused = saved.replace('"laptop"', '"Laptop"');
+    const metadata = await readFile(paths.metadata, "utf8");
+    await writeFile(paths.adapter, refused);
+    await writeFile(paths.metadata, metadata.replace(sha256(saved), sha256(refused)));
 
-      return report.rows.map((row) => row.label);
-    };
+    const route = await prepareSetup(directory, async () => undefined);
+    const { rows } = await doctorReport(directory);
 
-    await expect(labels()).resolves.not.toContain("Setup files");
-    await appendFile(paths.gateway, "\n");
-    await writeFile(paths.journal, "{}", { mode: 0o600 });
-    await expect(labels()).resolves.not.toContain("Setup files");
+    expect(route.value).toBe("Blocked");
+    expect(rows[0]).toMatchObject({ label: "Setup files", level: "error" });
+    expect(rows[0]?.value).toContain("Choose Reset in /peers, then Setup again.");
+    expect(rows.find((row) => row.label === "Config file")?.value).not.toContain("/peers setup");
+    await resetLocal(directory);
+    await expect(hasResetTarget(directory)).resolves.toBe(false);
   });
+
+  test("an invalid setting in a file setup wrote gets no advice to run Setup", async () => {
+    const { directory, paths } = await managed();
+    const saved = await readFile(paths.adapter, "utf8");
+    await writeFile(paths.adapter, saved.replace('"laptop"', '"Laptop"'));
+
+    const { rows } = await doctorReport(directory);
+
+    expect(rows[0]).toMatchObject({ label: "Setup files", level: "error" });
+    const config = rows.find((row) => row.label === "Config file");
+    expect(config?.value).toContain("has invalid settings: machineId.");
+    expect(config?.value).not.toContain("Fix them");
+    expect(config?.value).not.toContain("/peers setup");
+  });
+
+  test.each(["pending.json", "prepared.json", "repair.json", "reset.json"])(
+    "unchanged files, or edited ones while %s is unfinished, get no advice to move them",
+    async (record) => {
+      const { directory, paths } = await managed();
+      const labels = async () => {
+        const report = await doctorReport(directory);
+
+        return report.rows.map((row) => row.label);
+      };
+
+      await expect(labels()).resolves.not.toContain("Setup files");
+      await appendFile(paths.gateway, "\n");
+      await writeFile(join(paths.directory, record), "{}", { mode: 0o600 });
+      await expect(labels()).resolves.not.toContain("Setup files");
+    },
+  );
 });

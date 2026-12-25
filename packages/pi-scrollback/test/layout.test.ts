@@ -156,10 +156,11 @@ describe("native chat viewport", () => {
     const inherited = f.root[LAYOUT_NODE];
     const own = () => inherited.call(f.root);
     Object.defineProperty(f.root, LAYOUT_NODE, { configurable: true, writable: true, value: own });
+    const ownBefore = Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE);
     const adapter = createHostAdapter(f.tui, (text) => text);
     expect(f.root[LAYOUT_NODE]).not.toBe(own);
     adapter.dispose();
-    expect(f.root[LAYOUT_NODE]).toBe(own);
+    expect(Object.getOwnPropertyDescriptor(f.root, LAYOUT_NODE)).toStrictEqual(ownBefore);
   });
 
   test.each(

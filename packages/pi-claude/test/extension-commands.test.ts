@@ -85,7 +85,7 @@ describe("provider commands", () => {
         expect(notice?.text).toContain(`Claude Code path: ${claude.path}`);
         expect(notice?.text).toContain("Installed Claude Code: 2.1.200 (minimum 2.1.317)");
         expect(notice?.text).toContain("Claude Code is too old: run `claude update`.");
-        expect(notice?.text).toContain("Models:\n  claude-5.5-sonnet → ");
+        expect(notice?.text).toContain("Models:\n  claude-sonnet-5-6 → ");
         expect(notice?.text).toContain("not observed yet");
       },
     );

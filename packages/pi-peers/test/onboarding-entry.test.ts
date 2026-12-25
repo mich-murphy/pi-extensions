@@ -490,9 +490,12 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
     const messages = await host.command("reset", ["APPLY"]);
     expect(messages.join("\n")).toContain("Nothing to reset");
   });
-  async function refuseBrokenResetLedger(peer: Awaited<ReturnType<typeof connected>>) {
+  async function refuseBrokenResetLedger(
+    peer: Awaited<ReturnType<typeof connected>>,
+    content: string,
+  ) {
     const ledger = join(setupPaths(agent).directory, "reset.json");
-    await writeFile(ledger, '{"path": /Users/secret-owner/private}', { mode: 0o600 });
+    await writeFile(ledger, content, { mode: 0o600 });
     const replies = await host.command("reset", ["APPLY"]);
     const messages = replies.join("\n");
     expect(messages).toContain("Reset failed: the record of an earlier reset is damaged");
@@ -517,7 +520,8 @@ describe("default extension factory native setup/upgrade/reset wiring", () => {
     const peer = await startLocal();
     await host.command("reset", ["Back"]);
     await expect(connected(host)).resolves.toStrictEqual(peer);
-    await refuseBrokenResetLedger(peer);
+    await refuseBrokenResetLedger(peer, '{"path": /Users/secret-owner/private}');
+    await refuseBrokenResetLedger(peer, "[]");
     await refuseEditedResetConfig(peer);
 
     const messages = await host.command("reset", ["APPLY"]);

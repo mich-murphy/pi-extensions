@@ -25,7 +25,7 @@ function checkOwner(tc: TestCase, hit: Hit<(typeof sourceCases)[number]>) {
   const n = tc.draw(integers({ minValue: 0, maxValue: 999 }), "source suffix");
   const claude = tc.draw(booleans(), "Claude allowlisted");
   const command = `inspect-${n}`;
-  const error = `ENOENT: /tmp/claude-${n}/scratchpad/file`;
+  const error = `EACCES: /tmp/claude-${n}/scratchpad/file`;
   const nonPathError = `Could not find edits[0] in /tmp/claude-${n}/scratchpad/file`;
   const owners = createAttribution(
     {
@@ -99,12 +99,16 @@ async function checkPaths(tc: TestCase, hit: Hit<(typeof pathCases)[number]>) {
   hit(variant);
 }
 
-const CLAUDE_PATH_ERRORS = [
-  "ENOENT: no such file or directory",
+const CLAUDE_PATH_FAULTS = [
   "EACCES: permission denied",
   "File name too long",
   "unknown predicate",
   "unrecognized option",
+] as const;
+
+const MISSING_PATH_ERRORS = [
+  "ENOENT: no such file or directory",
+  "cannot access",
   "was deleted and no longer existed",
 ] as const;
 
@@ -129,6 +133,7 @@ const QUARANTINE_COMPONENTS = [
 
 const CLAUDE_EVIDENCE_REACH = [
   "claude-path-error",
+  "claude-missing-path-unattributed",
   "claude-non-path-unattributed",
   "quarantine-signal",
   "quarantine-report",
@@ -147,7 +152,7 @@ const PATH_KINDS = [
 ] as const;
 
 type PathKind = (typeof PATH_KINDS)[number];
-const ERROR_KINDS = ["path-error", "non-path-error", "quarantine-signal"] as const;
+const ERROR_KINDS = ["path-error", "missing-path", "non-path-error", "quarantine-signal"] as const;
 type ErrorKind = (typeof ERROR_KINDS)[number];
 
 function pathSample(kind: PathKind, n: number): string {
@@ -171,9 +176,12 @@ function buildErrorText(tc: TestCase, errorKind: ErrorKind, path: string): strin
     return tc.draw(sampledFrom(QUARANTINE_SIGNALS));
   }
 
-  const prefix = tc.draw(
-    sampledFrom(errorKind === "path-error" ? CLAUDE_PATH_ERRORS : NON_PATH_ERRORS),
-  );
+  const prefixes = {
+    "path-error": CLAUDE_PATH_FAULTS,
+    "missing-path": MISSING_PATH_ERRORS,
+    "non-path-error": NON_PATH_ERRORS,
+  }[errorKind];
+  const prefix = tc.draw(sampledFrom<string>(prefixes));
 
   return `${prefix} '${path}'`;
 }
@@ -193,6 +201,11 @@ const CLAUDE_EVIDENCE_HITS: ReadonlyArray<
     "claude-path-error",
     ({ claudeInstalled, isClaudePath, errorKind }) =>
       claudeInstalled && isClaudePath && errorKind === "path-error",
+  ],
+  [
+    "claude-missing-path-unattributed",
+    ({ claudeInstalled, isClaudePath, errorKind }) =>
+      claudeInstalled && isClaudePath && errorKind === "missing-path",
   ],
   [
     "claude-non-path-unattributed",
@@ -280,6 +293,12 @@ function checkClaudeEvidence(tc: TestCase, hit: Hit<ClaudeEvidenceReach>) {
   expect(signalResult.owner).toBe(expected.owner);
   expect(signalResult.evidence).toBe(expected.evidence);
 
+  const reportNamesClaude =
+    errorKind === "quarantine-signal" || (isClaudePath && errorKind !== "non-path-error");
+  expect(owners.forReport("pi", text, true).owner).toBe(
+    claudeInstalled && reportNamesClaude ? "pi-claude" : "unattributed",
+  );
+
   const quarantineComponent = tc.draw(sampledFrom(QUARANTINE_COMPONENTS));
   expect(owners.forReport("pi", quarantineComponent, true).owner).toBe(
     claudeInstalled ? "pi-claude" : "unattributed",
@@ -301,7 +320,7 @@ function checkClaudePathLine(tc: TestCase, hit: Hit<(typeof CLAUDE_LINE_BREAKS)[
   const pathKind = tc.draw(sampledFrom([...CLAUDE_PATHS]), "Claude path kind");
   const n = tc.draw(integers({ minValue: 1, maxValue: 999 }), "path suffix");
   const path = pathSample(pathKind, n);
-  const error = tc.draw(sampledFrom(CLAUDE_PATH_ERRORS), "path error");
+  const error = tc.draw(sampledFrom(CLAUDE_PATH_FAULTS), "path error");
   const filler = tc.draw(
     arrays(sampledFrom(["Traceback:", "  inspect()", "", "make: *** Error 2"]), { maxSize: 6 }),
     "filler lines",

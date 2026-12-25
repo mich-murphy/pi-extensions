@@ -1,5 +1,12 @@
 import { execFile, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +17,7 @@ import type { CliIo } from "../commands.ts";
 import { groupId } from "../fingerprint.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import type { LedgerEvent, UserReport } from "../ledger.ts";
-import { report, resolveEvent, signal } from "./events.ts";
+import { legacyTriage, report, resolveEvent, signal } from "./events.ts";
 
 const execFileAsync = promisify(execFile);
 const CLI = fileURLToPath(new URL("../cli.ts", import.meta.url));
@@ -81,13 +88,37 @@ describe("pi-feedback commands", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  test("queue hides a judged group until a new session reports it", async () => {
+    const events = [
+      signal({ n: 1, session: "a" }),
+      signal({ n: 2, session: "b" }),
+      {
+        ...legacyTriage(3, claudeGroup),
+        verdict: { decision: "not-ours", belongsTo: "pi-core", reason: "Built in" },
+      },
+    ];
+    const ledger = join(root, "legacy.jsonl");
+    const output = async (...args: Array<string>) => {
+      writeFileSync(ledger, events.map((event) => JSON.stringify(event)).join("\n"));
+      await expect(run("queue", "--json", ...args, ledger)).resolves.toBe(0);
+      expect(io.stderr).toBe("");
+
+      return io.stdout;
+    };
+    await expect(output()).resolves.toBe("[]\n");
+    expect(JSON.parse(await output("--all"))).toMatchObject([{ id: claudeGroup, ready: false }]);
+    events.push(signal({ n: 4, session: "c" }));
+    expect(JSON.parse(await output())).toMatchObject([{ id: claudeGroup, ready: true }]);
+  });
+
   test("prints the queue as a table", async () => {
+    write(io.ledger, [signal({ n: 3, session: "a" })]);
     await expect(run("queue")).resolves.toBe(0);
     expect(io.stdout.split("\n")[0]).toMatch(
       /^READY\s+RANK\s+SESSIONS\s+PARENT\/SELF\s+RECORDS\s+STATUS/u,
     );
     expect(io.stdout).toContain(
-      `yes    4     2         ?            2        open    pi-claude  repo      ${claudeGroup}`,
+      `yes    6     2         ?            3        open    pi-claude  repo      ${claudeGroup}`,
     );
   });
 
@@ -128,15 +159,76 @@ describe("pi-feedback commands", () => {
     ]);
   });
 
-  test("a report brings an unowned signal into view even when the failure was excluded", async () => {
+  test("reports bring an unowned signal into view under the latest area named, even when the failure was excluded", async () => {
     const owner = "unattributed";
     const failure = signal({ n: 3, session: "a", owner, cause: "parallel-batch" });
-    const linked = { ...report({ n: 4, session: "a", owner }), toolCallIds: ["failed"] };
-    write(io.ledger, [{ ...failure, toolCallId: "failed" }, linked]);
+    const area = "environment";
+    const linked = { ...report({ n: 5, session: "a", owner }), area, toolCallIds: ["failed"] };
+    const { area: _area, ...unnamed } = { ...linked, ...report({ n: 6, session: "a", owner }) };
+    const older = { ...linked, ...report({ n: 4, session: "a", owner }), area: "instructions" };
+    write(io.ledger, [{ ...failure, toolCallId: "failed" }, older, linked, unnamed]);
     await run("queue", "--json");
     expect(JSON.parse(io.stdout)).toMatchObject([
       { id: claudeGroup },
-      { owner, records: 0, linkedReports: [linked.id] },
+      { owner, area, records: 0, linkedReports: [older.id, linked.id, unnamed.id] },
+    ]);
+  });
+
+  test.each([
+    { name: "a newer linked report", linked: [5, 5], alone: [3, 3], area: "pi" },
+    { name: "a newer standalone report", linked: [5, 5], alone: [6, 6], area: "instructions" },
+    { name: "a newer report with a lower ID", linked: [5, 5], alone: [4, 6], area: "instructions" },
+    { name: "a tied linked report's higher ID", linked: [5, 5], alone: [3, 5], area: "pi" },
+    {
+      name: "a tied standalone report's higher ID",
+      linked: [5, 5],
+      alone: [6, 5],
+      area: "instructions",
+    },
+  ] as const)("takes the area from $name", async ({ linked, alone, area }) => {
+    const file = join(root, "area.jsonl");
+    const session = "a";
+    const at = (n: number) => signal({ n, session }).at;
+    write(file, [
+      { ...signal({ n: 1, session }), toolCallId: "failed" },
+      {
+        ...report({ n: linked[0], session }),
+        at: at(linked[1]),
+        area: "pi",
+        toolCallIds: ["failed"],
+      },
+      {
+        ...report({ n: alone[0], session, fingerprint: "read: ENOENT" }),
+        at: at(alone[1]),
+        area: "instructions",
+      },
+    ]);
+
+    await run("queue", "--json", file);
+
+    expect(JSON.parse(io.stdout)).toMatchObject([{ id: claudeGroup, area }]);
+  });
+
+  test("counts hidden open groups, and lists a reopened one despite excluded failures", async () => {
+    const file = join(root, "unowned.jsonl");
+    const owner = "unattributed";
+    const group = groupId(owner, "read: ENOENT");
+    const excluded = { session: "c", owner, cause: "parallel-batch" } as const;
+
+    write(file, [signal({ n: 3, session: "a", owner })]);
+    await run("queue", file);
+    expect(io.stdout).toBe(
+      "Nothing to review. Open groups hidden: 1. Rerun with --all to list them.\n",
+    );
+
+    write(file, [resolveEvent(4, group), signal({ n: 5, ...excluded })]);
+    await run("queue", file);
+    expect(io.stdout).toBe("No open groups.\n");
+
+    write(file, [signal({ n: 6, session: "b", owner }), signal({ n: 7, ...excluded })]);
+    await run("queue", "--json", file);
+    expect(JSON.parse(io.stdout)).toMatchObject([
+      { id: group, status: "reopened", records: 1, excluded: 2 },
     ]);
   });
 
@@ -188,7 +280,7 @@ describe("pi-feedback commands", () => {
   });
 
   test("shows a linked report under its failure's group and keeps the occurrence count", async () => {
-    const linked = { ...report({ n: 3, session: "a" }), toolCallIds: ["call-1"] };
+    const linked = { ...report({ n: 5, session: "a" }), toolCallIds: ["call-1"] };
     write(io.ledger, [{ ...signal({ n: 4, session: "c" }), toolCallId: "call-1" }]);
     write(io.ledger, [{ ...linked, session: "c" }]);
 
@@ -266,6 +358,25 @@ describe("pi-feedback commands", () => {
     expect(JSON.parse(io.stdout)).toMatchObject([{ status: "resolved" }]);
   });
 
+  test("dismisses a group with a reason, hides it, and reopens it when it recurs", async () => {
+    await expect(run("dismiss", claudeGroup, "not", "a", "bug")).resolves.toBe(0);
+    expect(io.stdout).toBe(`Dismissed ${claudeGroup}.\n`);
+    await run("queue");
+    expect(io.stdout).toBe("No open groups.\n");
+    await run("queue", "--all", "--json");
+    const dismissed: unknown = JSON.parse(io.stdout);
+    expect(dismissed).toMatchObject([
+      { status: "dismissed", ready: false, rank: 0, dismissal: { reason: "not a bug" } },
+    ]);
+    expect(dismissed).not.toHaveProperty([0, "resolution"]);
+
+    write(io.ledger, [{ ...signal({ n: 9, session: "later" }), at: "2999-01-01T00:00:00.000Z" }]);
+    await run("queue", "--json");
+    expect(JSON.parse(io.stdout)).toMatchObject([
+      { id: claudeGroup, status: "reopened", records: 1 },
+    ]);
+  });
+
   test("reopens a resolved group", async () => {
     await run("resolve", claudeGroup, "abc1234", "lint");
     await expect(run("reopen", claudeGroup, "still", "happens")).resolves.toBe(0);
@@ -275,6 +386,7 @@ describe("pi-feedback commands", () => {
 
   test.each([
     [["resolve", "0123456789ab", "abc1234", "types"]],
+    [["dismiss", "0123456789ab", "why"]],
     [["reopen", "0123456789ab", "why"]],
   ])("refuses an unknown group: %j", async (args) => {
     await expect(run(...args)).resolves.toBe(1);
@@ -285,6 +397,7 @@ describe("pi-feedback commands", () => {
     [["resolve", claudeGroup, "abc1234"]],
     [["resolve", claudeGroup, "abc1234", "prose"]],
     [["resolve", claudeGroup, "abc1234", "types", "extra"]],
+    [["dismiss", claudeGroup]],
     [["reopen", claudeGroup]],
     [["queue", "--verbose"]],
     [["reports", "--all"]],
@@ -387,6 +500,22 @@ describe("pi-feedback commands", () => {
     expect(JSON.parse(queue.stdout)).toMatchObject([{ id: group, status: "reopened" }]);
     expect(readFileSync(file, "utf8")).toBe(reopened);
     expect(readFileSync(io.ledger)).toStrictEqual(other);
+  });
+
+  test("rejects triage and its former subcommands like any unknown command", () => {
+    const file = ledgerPath(root);
+    write(file, [signal({ n: 1, session: "local" })]);
+    const original = readFileSync(file);
+    const help = child(root, root, "--help");
+    expect(help).toMatchObject({ status: 0, stderr: "" });
+    expect(help.stdout).not.toMatch(/triag/iu);
+    const unknown = child(root, root, "not-a-command");
+    expect(unknown).toStrictEqual({ status: 2, stdout: "", stderr: help.stdout });
+
+    for (const args of [[], ["sync"], ["log"]]) {
+      expect(child(root, root, "triage", ...args)).toStrictEqual(unknown);
+    }
+    expect(readFileSync(file)).toStrictEqual(original);
   });
 
   test("exits with 0 for help, 1 for an unknown group and 2 for an invalid commit without writing", () => {

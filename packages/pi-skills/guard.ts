@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { lstat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { createReadTool } from "@earendil-works/pi-coding-agent";
 import { RepositoryLocator } from "./repository";
 import { resourcePathId } from "./resource-path";
 import type { ResourcePath } from "./resource-path";
@@ -258,43 +258,24 @@ function realPath(path: string): string | undefined {
   }
 }
 
-const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/gu;
+export async function pathOpenedByRead(path: string, cwd: string): Promise<string | undefined> {
+  const tried: Array<string> = [];
+  const opened: Array<string> = [];
 
-function resolveToolPath(path: string, cwd: string): string {
-  return resolve(cwd, expandHome(path) ?? fileUrlPath(path) ?? path);
-}
+  const read = createReadTool(cwd, {
+    operations: {
+      access: async (candidate) => {
+        tried.push(candidate);
+        await lstat(candidate);
+        opened.push(candidate);
+      },
+      readFile: async () => Buffer.alloc(0),
+    },
+  });
 
-export function toolPaths(path: string, cwd: string): ReadonlyArray<string> {
-  const spaced = path.replaceAll(UNICODE_SPACES, " ");
-  const literal = resolveToolPath(spaced, cwd);
+  await read.execute("pi-skills-guard", { path }).catch(() => undefined);
 
-  if (!spaced.startsWith("@")) {
-    return [literal];
-  }
-
-  const stripped = resolveToolPath(spaced.slice(1), cwd);
-
-  return stripped === literal ? [literal] : [literal, stripped];
-}
-
-function expandHome(path: string): string | undefined {
-  if (path === "~") {
-    return homedir();
-  }
-
-  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : undefined;
-}
-
-function fileUrlPath(path: string): string | undefined {
-  if (!path.startsWith("file://")) {
-    return undefined;
-  }
-
-  try {
-    return fileURLToPath(path);
-  } catch {
-    return undefined;
-  }
+  return opened[0] ?? tried[0];
 }
 
 const instructionLabel = (path: string): string =>

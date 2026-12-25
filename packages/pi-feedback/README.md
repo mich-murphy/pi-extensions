@@ -1,53 +1,48 @@
-# `pi-feedback`
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/pi-feedback-header-narrow.svg">
+  <img src="../../docs/images/pi-feedback-header.svg" alt="pi-feedback">
+</picture>
+</h1>
 
-## Commands
+`pi-feedback` records Pi's tool failures and your reports, so that you can find recurring problems and track their fixes.
 
-`/feedback off` stops automatic recording for this session and hides `harness_feedback`. New sessions start with recording on. You can still file manual reports with `/feedback <reason>`.
+## How it works
 
-Even when recording is off, `/feedback triage` uses the current model and can open a pull request. `/feedback triage --dry-run` saves a manual report instead. Use the [standalone CLI](#triage-with-a-model) for a dry run.
+Pi keeps the records in a local file called the ledger. The extension replaces common credentials with `<secret>`, but it can miss some secrets.
 
-## What it records
+## Get started
 
-Recording saves tool failures and counts, and model or user reports. A model report links to one failure group in the current run when its component names the tool. For this repository’s extensions a single matching group also suffices. Ambiguous reports stand alone. Linked reports don’t count as another occurrence. `/feedback off` doesn't erase the ledger or earlier context.
+1. [Install the Pi extensions](../../README.md#get-started).
+2. Start Pi. In a new session, recording is on by default.
 
-## Areas
+## Report a problem
 
-Report the tool or extension that failed, or use `pi`, `instructions`, or `environment`. Pi rejects unsupported areas and lists the current choices. Give a specific component and leave secrets out.
+To report a problem, run `/feedback REASON`. Replace `REASON` with a short description, and leave out secrets. This works even when recording is off. If the reason is only `on` or `off`, Pi runs that command instead.
 
-## Owners
+## Turn recording on or off
 
-The queue labels a group `repo`, `upstream`, or neither. Use the recorded owner and the evidence to find the fault; a failed call, its reporting tool, and its owner need not be the same. Records without a known owner aren't eligible for automatic triage.
+The following table lists the commands, which apply to the current session:
 
-## Ledger
+| Command | Effect |
+| --- | --- |
+| `/feedback` | Toggles recording. |
+| `/feedback on` | Turns recording on. |
+| `/feedback off` | Turns recording off, and hides the `harness_feedback` tool from the model. It doesn't erase the ledger or earlier context. |
 
-The local ledger is `harness-feedback/ledger.jsonl` under `PI_CODING_AGENT_DIR` (normally `~/.pi/agent`). Restrict it and its backups to yourself. Text is shortened and common credentials become `<secret>`, but redaction misses secrets written in plain text. Local recording does not transmit the ledger. Triage can send evidence to your provider.
+## Review the ledger
 
-Compaction retains counted records, reports, call counts and resolution history. It can remove old excluded failures and shorten old error text. Copy the ledger before investigating an incident if you need the original evidence. Use `compact` through the CLI rather than editing it in place.
+To list the failures and reports that need a decision, [run a ledger command](docs/ledger.md#run-a-ledger-command). Ledger commands don't call a model.
 
-## Triage the ledger
+## Learn more
 
-From this checkout, list reports without calling a model:
+- [Review and store the ledger](docs/ledger.md)
+- [Measure search self-hits](docs/search-outcomes.md)
 
-```sh
-node --experimental-strip-types packages/pi-feedback/cli.ts reports
-```
+## Get help
 
-Use `queue` for review. It shows owned failures, Pi core candidates, written reports and reopened groups. It skips resolved groups and prior triage verdicts until a later session brings new evidence. A ready group needs counted records from at least two sessions.
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
 
-Use `queue --all --json` for the full history, including unowned automatic failures and excluded records. An area identifies the reported component or MCP server, not who caused the failure. `null` rates mean absent counts, not zero.
+## License
 
-## Search outcomes
-
-Use the CLI's `outcomes` command to inspect search self-hits by Pi version and fingerprint of the installed search source. An unknown result is included in the opportunity count but makes the rate `null`; no cohort is not zero failures. A self-hit is the current direct search finding its own entry, not an older search. This doesn't measure relevance. The aggregate omits queries, excerpts and IDs, but timestamps can still associate it with a session.
-
-To compare a source revision, export its tree from a trusted repository and pass `outcomes --fingerprint <export>/packages/pi-search/index.ts`. A matching digest identifies the sampled source files, not the whole deployment or loaded module state.
-
-## Triage with a model
-
-Read `triage --help` before running `triage --dry-run`. A dry run skips pushing and opening a pull request, not installation scripts, provider calls, local checks, commits or ledger updates. Triage uses a temporary worktree of `origin/main` and can send redacted tool arguments and results from session files. Check the group and provider first.
-
-Without `--model`, standalone triage selects the highest `openai/gpt-<version>-sol` listed by Pi. `/feedback triage` instead uses the session's model. Set `PI_FEEDBACK_TRIAGE_EXTENSIONS` to extra extension file paths separated by `:` only if the run needs them.
-
-A fix that passes the gate can open a pull request. `triage sync` checks GitHub and records merged fixes as resolved. Triage never files an upstream issue; review the saved `upstream.md` and file it yourself if appropriate. Use `triage log` to find the run; traces live at `harness-feedback/triage/<run>/` under the agent directory and can include the prompt, session, logs and patch. Review them before sharing.
-
-If another run holds the lock, wait for that run. After a crash, the next run cleans up that ledger's recorded unfinished worktrees. Don't remove every `feedback-triage/*` worktree or branch: another agent directory can own it.
+[MIT](../../LICENSE). The font in the images uses the [SIL Open Font License](../../docs/images/LICENSE-Monaspace.txt).

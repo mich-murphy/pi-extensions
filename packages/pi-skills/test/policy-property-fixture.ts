@@ -77,7 +77,7 @@ export function policyHooks(store: ToggleStateStore) {
 }
 
 export function guardCall(cwd: string, tool: ToggleHandlers["tool_call"]) {
-  return (
+  return async (
     event: GuardedToolCall,
     header: ReturnType<GuardContext["sessionManager"]["getHeader"]>,
   ) =>

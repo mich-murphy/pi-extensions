@@ -105,7 +105,7 @@ describe("claude SDK usage", () => {
         ...usageResponse.rate_limits,
         five_hour: { ...usageResponse.rate_limits.five_hour, utilization: 100 },
       };
-      const resetsAt = yield* blockedUntil("claude-5.5-opus").pipe(
+      const resetsAt = yield* blockedUntil("claude-opus").pipe(
         Effect.provide(
           ClaudeUsageQueries.fromStart(() => ({
             readUsage: async () => ({ ...usageResponse, rate_limits: limits }),
@@ -121,7 +121,7 @@ describe("claude SDK usage", () => {
 
   it.effect("bounds read and cleanup by the existing timeouts", () =>
     Effect.gen(function* () {
-      const lookup = blockedUntil("claude-5.5-opus").pipe(
+      const lookup = blockedUntil("claude-opus").pipe(
         Effect.provide(
           ClaudeUsageQueries.fromStart(() => ({
             readUsage: async () => unsettled(),

@@ -37,6 +37,12 @@ describe("isParallelBatch", () => {
   ])("is %s: %s", (_name, siblings, expected) => {
     expect(isParallelBatch(failing, missing, [failing, ...siblings], readOnly)).toBe(expected);
   });
+
+  test("ignores an error that doesn't report a missing path", () => {
+    const denied = `EACCES: permission denied, access '${SCRATCH}/z5.png'`;
+    const sibling = bash("b1", `convert a.png ${SCRATCH}/z5.png`);
+    expect(isParallelBatch(failing, denied, [failing, sibling], readOnly)).toBe(false);
+  });
 });
 
 describe("isReadOnlyTool", () => {

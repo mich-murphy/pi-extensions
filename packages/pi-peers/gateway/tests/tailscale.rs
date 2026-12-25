@@ -262,7 +262,7 @@ fn diagnose_reports_both_names_when_own_name_has_changed() {
     let laptop = Gateway::new("laptop", "127.0.0.1");
     laptop.file(
         "status.json",
-        &json!({"BackendState":"Running","MagicDNSSuffix":"example.ts.net","Self":{"ID":"n-laptop","DNSName":"mut1ny.example.ts.net.","TailscaleIPs":["127.0.0.1"]}}).to_string(),
+        &json!({"BackendState":"Running","MagicDNSSuffix":"example.ts.net","Self":{"ID":"n-laptop","DNSName":"studio.example.ts.net.","TailscaleIPs":["127.0.0.1"]}}).to_string(),
     );
     for (mode, address) in [("connect", "127.0.0.2:7443"), ("listen", "127.0.0.1:7443")] {
         laptop.config(Some(laptop.remote(mode, address)));
@@ -271,10 +271,24 @@ fn diagnose_reports_both_names_when_own_name_has_changed() {
         let report: Value = serde_json::from_slice(&output.stdout).expect("diagnose JSON");
         assert_eq!(
             report,
-            json!({"version":1,"machineId":"laptop","remote":{"state":"degraded","reason":"own-name","self":{"name":"mut1ny"}}}),
+            json!({"version":1,"machineId":"laptop","remote":{"state":"degraded","reason":"own-name","self":{"name":"studio"}}}),
             "{mode}"
         );
     }
+}
+
+/// Opening the listener outside a Tokio runtime panics, so an error shows it was never opened.
+#[test]
+fn an_unsafe_socket_folder_is_refused_before_the_remote_listener_opens() {
+    let alpha = Gateway::new("alpha", "127.0.0.1");
+    let open = alpha.path("open");
+    fs::create_dir(&open).expect("fixture directory");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).expect("fixture mode");
+    let config = json!({"machineId":"alpha","socketPath":open.join("s"),"scopeIds":["team"],"policies":[],"remote":alpha.remote("listen", "127.0.0.1:0")});
+    let config = pi_gateway::config::Config::parse(&serde_json::to_vec(&config).expect("config"))
+        .expect("valid config");
+    let error = pi_gateway::daemon::Daemon::bind(config).expect_err("unsafe folder");
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 #[test]

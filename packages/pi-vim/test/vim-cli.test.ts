@@ -131,7 +131,7 @@ describe("pinned Pi terminal", () => {
       await assertHandoffPhase(run, root, "on", "F8", true);
     } finally {
       spawnSync(tmux, [...location, "kill-server"], { env, timeout: 2000 });
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
     }
   }, 24_000);
 });

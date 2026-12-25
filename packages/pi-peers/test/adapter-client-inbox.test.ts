@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { EnsureGateway } from "../adapter/client.js";
@@ -60,8 +60,14 @@ describe("public adapter transport and notice accounting", () => {
     });
     await expect.poll(() => session.state.stats().inboxMessages).toBe(1);
     expect(notices).toHaveLength(0);
-    const boundary = session.beforeSettle({ entries: [] });
-    expect(boundary?.continue).toBe(true);
+    const proposed = [
+      { type: "custom" as const, customType: "other-owner", data: { count: 1 } },
+      { type: "context_edit" as const, targetId: "failed", replacement: null },
+    ];
+    expect(session.beforeSettle({ entries: proposed })).toMatchObject({
+      entries: [...proposed, { type: "custom_message", customType: NOTICE_TYPE }],
+      continue: true,
+    });
     expect(session.beforeSettle({ entries: [] })).toBeUndefined();
     session.settled();
     idle = true;
@@ -338,18 +344,19 @@ describe("public adapter transport and notice accounting", () => {
     expect(notice).toContain("peers_take");
     expect(notice).not.toContain(authored().content);
   });
-  test("sessions track pushed link state and notify listeners only on change", async () => {
+  test("pushed link state updates the footer only on change and clears on disconnect", async () => {
     const fixture = await gateway(() => undefined);
 
     const ensureGateway = vi
       .fn<EnsureGateway>()
       .mockResolvedValue({ gatewaySha256: "a".repeat(64) });
 
+    const setStatus = vi.fn<ExtensionContext["ui"]["setStatus"]>();
     const session = new AdapterSession(
       fixture.config,
       peer,
       { sendMessage: () => undefined, getActiveTools: () => ["peers_take"] },
-      () => undefined,
+      () => ({ isIdle: () => false, ui: { setStatus } }),
       () => undefined,
       ensureGateway,
     );
@@ -357,13 +364,8 @@ describe("public adapter transport and notice accounting", () => {
     cleanups.push(async () => {
       session.close();
     });
-    const seen: Array<string> = [];
-
-    const stop = session.onLinkChange((links) => {
-      seen.push(links.map((link) => `${link.machineId}:${link.state}`).join(","));
-    });
-
     await session.reconnect();
+    setStatus.mockClear();
     const register = fixture.requests[0];
     assert(register?.op === "register");
     expect(register).not.toHaveProperty("linkEvents");
@@ -378,6 +380,7 @@ describe("public adapter transport and notice accounting", () => {
 
     fixture.sendFrame(down);
     await vi.waitFor(() => {
+      expect(setStatus).toHaveBeenLastCalledWith("peers", "peers ✓ ! beta down");
       expect(session.linkStates()).toStrictEqual([
         {
           machineId: "beta",
@@ -394,13 +397,16 @@ describe("public adapter transport and notice accounting", () => {
     await vi.waitFor(() => {
       expect(session.client.linkDown("beta")).toBe(false);
     });
-    expect(seen).toStrictEqual(["beta:down", "beta:up"]);
-    stop();
+    expect(setStatus.mock.calls).toStrictEqual([
+      ["peers", "peers ✓ ! beta down"],
+      ["peers", "peers ✓"],
+    ]);
+    setStatus.mockClear();
     fixture.drop();
     await vi.waitFor(() => {
       expect(session.linkStates()).toStrictEqual([]);
+      expect(setStatus).toHaveBeenCalledWith("peers", "peers ✕ offline");
     });
-    expect(seen).toHaveLength(2);
   });
   test("a link state for another registration closes the connection", async () => {
     const fixture = await gateway(() => undefined);

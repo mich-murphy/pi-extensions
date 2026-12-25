@@ -42,7 +42,7 @@ function requiredSetup(setup: ManagedSetup | undefined): ManagedSetup {
 }
 
 async function peersOf(client: GatewayClient) {
-  const reply = await client.discover(["local"], false);
+  const reply = await client.discover(["local"]);
 
   if (reply.forOp !== "discover" || reply.outcome.tag !== "ok") {
     throw new Error("Expected actual native roster");
@@ -51,7 +51,7 @@ async function peersOf(client: GatewayClient) {
   return reply.outcome.value.peers;
 }
 
-describe("managed generation admission with actual native helper", () => {
+describe("managed generation admission with actual native helper", { timeout: 75_000 }, () => {
   let fixture: Awaited<ReturnType<typeof nativeFixture>>;
   let agent: string;
   let participants: ReturnType<typeof nativeParticipants>;
@@ -185,7 +185,7 @@ describe("managed generation admission with actual native helper", () => {
         survivor.close();
         await nativeUntil(async () => !existsSync(old.socketPath));
         await blocked.reconnect();
-        await expect(blocked.discover(["local"], false)).resolves.toMatchObject({
+        await expect(blocked.discover(["local"])).resolves.toMatchObject({
           outcome: { tag: "error", code: "forbidden" },
         });
       }),

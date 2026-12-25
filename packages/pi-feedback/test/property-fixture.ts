@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdir, mkdtemp, open, rm } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, open, rename, rm } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -36,7 +36,7 @@ function hasWrite(prototype: unknown): prototype is { write: BufferWrite } {
   );
 }
 
-async function fileWrites(write: (this: FileHandle, buffer: Uint8Array) => Promise<void>) {
+async function fileWrites(write: (this: FileHandle, buffer: Uint8Array) => Promise<Uint8Array>) {
   const probe = await open(import.meta.filename, "r");
   const prototype = Reflect.getPrototypeOf(probe);
   await probe.close();
@@ -50,8 +50,7 @@ async function fileWrites(write: (this: FileHandle, buffer: Uint8Array) => Promi
     this: FileHandle,
     buffer: Uint8Array,
   ) {
-    await write.call(this, buffer);
-    return original.call(this, buffer);
+    return original.call(this, await write.call(this, buffer));
   });
   return {
     original,
@@ -65,7 +64,7 @@ export async function faultNextWrites(fault: WriteFault, times: number): Promise
   let left = times;
   const { original, restore } = await fileWrites(async function (buffer) {
     if (left <= 0) {
-      return;
+      return buffer;
     }
     left -= 1;
     if (fault === "landed") {
@@ -79,13 +78,30 @@ export async function faultNextWrites(fault: WriteFault, times: number): Promise
   };
 }
 
+export async function shortenWrites(): Promise<() => void> {
+  const { restore } = await fileWrites(async (buffer) => buffer.subarray(0, -1));
+  return restore;
+}
+
+export async function moveOnNextWrite(file: string, target: string): Promise<() => void> {
+  let moved = false;
+  const { restore } = await fileWrites(async (buffer) => {
+    if (!moved) {
+      moved = true;
+      await rename(file, target);
+    }
+    return buffer;
+  });
+  return restore;
+}
+
 export async function holdNextCallWrite(fault?: WriteFault) {
   const entered = Promise.withResolvers<undefined>();
   const held = Promise.withResolvers<undefined>();
   let holding = true;
   const { original, restore } = await fileWrites(async function (buffer) {
     if (!holding || !Buffer.from(buffer).includes('"type":"calls"')) {
-      return;
+      return buffer;
     }
     holding = false;
     entered.resolve(undefined);
@@ -96,6 +112,7 @@ export async function holdNextCallWrite(fault?: WriteFault) {
     if (fault !== undefined) {
       throw new Error(`synthetic ${fault} write fault`);
     }
+    return buffer;
   });
   return {
     entered: entered.promise,
@@ -144,7 +161,7 @@ export async function withFeedback<T>(
     readonly pi: ReturnType<typeof fakePi>;
     readonly settings: Parameters<typeof registerFeedback>[1];
   }) => Promise<T>,
-  options?: Pick<Parameters<typeof registerFeedback>[1], "writeWarning">,
+  options?: Pick<Parameters<typeof registerFeedback>[1], "writeWarning" | "compact">,
 ): Promise<T> {
   const root = await mkdtemp(join(tmpdir(), "feedback-property-"));
   try {

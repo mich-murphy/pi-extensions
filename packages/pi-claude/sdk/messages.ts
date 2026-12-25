@@ -78,6 +78,7 @@ export type SdkMessage =
       readonly requestStopped?: true;
     }
   | { readonly type: "api_retry" }
+  | { readonly type: "refusal"; readonly category: string | undefined }
   | { readonly type: "tool_results"; readonly errorToolResults: number }
   | {
       readonly type: "usage_limit";
@@ -116,10 +117,10 @@ function turnResult(result: typeof resultSchema.Type): TurnResult | undefined {
 
   if (terminalReason === "tool_deferred_unavailable") {
     failure = "tool-contract";
-  } else if (result.is_error) {
-    failure = "provider";
   } else if (stop === "refusal") {
     failure = stop;
+  } else if (result.is_error) {
+    failure = "provider";
   }
 
   if (failure) {
@@ -239,6 +240,8 @@ function rateLimitMessage(input: unknown): Result.Result<SdkMessage, string> {
   return Result.succeed(message);
 }
 
+const RefusalCategory = Schema.String.check(Schema.isPattern(/^[a-z][a-z_-]{0,31}$/u));
+
 const MESSAGE_PARSERS: ReadonlyMap<string, MessageParser> = new Map<string, MessageParser>([
   [
     "stream_event.content_block_delta.text_delta",
@@ -337,6 +340,13 @@ const MESSAGE_PARSERS: ReadonlyMap<string, MessageParser> = new Map<string, Mess
   ],
   ["rate_limit_event", rateLimitMessage],
   ["system.api_retry", () => Result.succeed({ type: "api_retry" })],
+  [
+    "system.model_refusal_no_fallback",
+    messageParser(
+      Schema.Struct({ api_refusal_category: lenientOptional(RefusalCategory) }),
+      ({ api_refusal_category: category }) => Result.succeed({ type: "refusal", category }),
+    ),
+  ],
   [
     "result",
     messageParser(resultSchema, (result) => {

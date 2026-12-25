@@ -86,6 +86,12 @@ pub(crate) fn scope(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn ends_in_file_name(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    path.file_name()
+        .is_some_and(|name| path.as_os_str().as_bytes().ends_with(name.as_bytes()))
+}
+
 fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     if !path.is_absolute() {
@@ -128,6 +134,7 @@ impl Config {
         let unique: HashSet<_> = config.scope_ids.iter().collect();
         if !machine(&config.machine_id)
             || !config.socket_path.is_absolute()
+            || !ends_in_file_name(&config.socket_path)
             || config.scope_ids.is_empty()
             || config.scope_ids.len() > 64
             || unique.len() != config.scope_ids.len()

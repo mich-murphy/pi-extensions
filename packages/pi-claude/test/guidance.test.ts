@@ -1,7 +1,6 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import process from "node:process";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import {
   createAgentSession,
@@ -31,25 +30,10 @@ type SdkTurn = {
   readonly tools: ReadonlyArray<string>;
   readonly wire: string;
   readonly systemPrompt: unknown;
+  readonly sessionId: string | undefined;
 };
 
 const stockTools = ["read", "bash", "edit", "write"];
-
-function scratchDirectory(turn: SdkTurn | undefined): string | undefined {
-  return /<claude-scratchpad>\nPi session scratch directory: `(?<path>[^`]+)`\./u.exec(
-    turn?.wire ?? "",
-  )?.groups?.path;
-}
-
-async function expectPrivateDirectory(path: string): Promise<void> {
-  const stat = await lstat(path);
-  expect(stat.isDirectory()).toBe(true);
-  const uid = process.getuid?.();
-  if (uid !== undefined) {
-    assert.equal(stat.uid, uid);
-    assert.equal(stat.mode & 0o777, 0o700);
-  }
-}
 
 async function withSession(
   tools: Array<string>,
@@ -80,7 +64,12 @@ async function withSession(
       const wire = sdkContentRecords(message)
         .map((block) => (typeof block.text === "string" ? block.text : ""))
         .join("\n");
-      turns.push({ tools: declared.splice(0), wire, systemPrompt: params.options?.systemPrompt });
+      turns.push({
+        tools: declared.splice(0),
+        wire,
+        systemPrompt: params.options?.systemPrompt,
+        sessionId: params.options?.sessionId,
+      });
 
       if (blockBash && turns.length === 1) {
         await deliverToolUse(installedHook(params), {
@@ -147,11 +136,6 @@ async function withSession(
     });
   } finally {
     session?.dispose();
-    for (const path of new Set(turns.map((turn) => scratchDirectory(turn)))) {
-      if (path !== undefined) {
-        await rmdir(path);
-      }
-    }
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -166,9 +150,6 @@ function expectGuidance(turn: SdkTurn | undefined, tools: ReadonlyArray<string>)
       "If the current Pi tools provide shell access, use available utilities such as file, otool, or strings",
     );
   expect.soft(turn.wire).toContain("inspect encoded files via metadata instead of stdout");
-  expect(scratchDirectory(turn), "scratch directory delivered to the SDK").toBeDefined();
-  expect.soft(turn.wire).toContain("not any scratchpad suggested by Claude Code");
-  expect.soft(turn.wire).toContain("When saving durable or hard-to-recreate files");
   expect(turn.systemPrompt).not.toContain("Use the declared tool");
   expect(turn.systemPrompt).toContain("If no tool is available");
   expect
@@ -181,30 +162,17 @@ function expectGuidance(turn: SdkTurn | undefined, tools: ReadonlyArray<string>)
 }
 
 describe("Pi instructions in SDK requests", () => {
-  test("a short private scratch directory survives turns, Pi reload and session resume", async () => {
+  test("every SDK query of a session carries its Pi session ID, across reload and resume", async () => {
     await withSession([], async (session, turns, resume) => {
       await session.prompt("First turn.");
-      const path = scratchDirectory(turns[0]);
-      assert(path !== undefined, "first SDK query did not receive a Pi session scratch directory");
-      const canonicalPath = await realpath(path);
-      expect(Buffer.byteLength(join(canonicalPath, "tmux.sock"))).toBeLessThanOrEqual(94);
-
-      await expectPrivateDirectory(path);
-
-      const marker = join(path, "retained.txt");
-      await writeFile(marker, "first turn");
-      try {
-        await session.prompt("Second turn.");
-        await session.reload();
-        await session.prompt("After reload.");
-        const resumed = await resume();
-        expect(resumed.sessionId).toBe(session.sessionId);
-        await resumed.prompt("After resume.");
-        expect(turns.map((turn) => scratchDirectory(turn))).toStrictEqual([path, path, path, path]);
-        await expect(readFile(marker, "utf8")).resolves.toBe("first turn");
-      } finally {
-        await rm(marker, { force: true });
-      }
+      await session.prompt("Second turn.");
+      await session.reload();
+      await session.prompt("After reload.");
+      const resumed = await resume();
+      await resumed.prompt("After resume.");
+      expect(turns.map((turn) => turn.sessionId)).toStrictEqual(
+        Array.from({ length: 4 }, () => session.sessionId),
+      );
     });
   });
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Schema } from "effect";
 import { decodeConfiguration } from "../adapter/config.js";
 import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
-import { changedSetupFile, executableDigest, setupPaths } from "./backend.js";
+import { changedSetupFiles, executableDigest, setupPaths } from "./backend.js";
 import type { SetupBackend } from "./backend.js";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
@@ -141,7 +141,7 @@ function verifyProjections(
   if (
     record.gatewayPath !== paths.gateway ||
     record.socketPath !== config.socketPath ||
-    changedSetupFile(paths, record, files) !== undefined
+    changedSetupFiles(paths, record, files).length > 0
   ) {
     throw new Error("The setup files were edited by hand, so repair stopped");
   }

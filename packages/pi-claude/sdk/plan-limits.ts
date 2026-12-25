@@ -24,24 +24,37 @@ function isLimitStop(error: SdkRunError): boolean {
   );
 }
 
+function isCurrent(resetsAt: number): boolean {
+  return resetsAt >= Date.now() - CLOCK_SKEW_MS;
+}
+
 export function createPlanLimitedRunner(options: PlanLimitOptions): AgentSdkRun {
   const { allowExtraUsage, usageLookup, usageLimitObserver } = options;
   const sdkEnvironment = options.sdkEnvironment ?? subscriptionEnvironment();
   let stops = 0;
-  const clearedStops = new Map<string, number>();
+  const blocks = new Map<string, number>();
+  const cleared = new Map<string, number>();
+
+  const limitsSeen = (modelId: string): number => stops + (blocks.get(modelId) ?? 0);
+  const recordBlock = (modelId: string): void => {
+    blocks.set(modelId, (blocks.get(modelId) ?? 0) + 1);
+  };
 
   const refuseWhileBlocked = async (
     modelId: string,
     signal: AbortSignal | undefined,
   ): Promise<SdkRunError | undefined> => {
-    const checkedStops = stops;
+    let seen = limitsSeen(modelId);
 
-    if ((clearedStops.get(modelId) ?? 0) >= checkedStops || allowExtraUsage()) {
+    if ((cleared.get(modelId) ?? 0) >= seen || allowExtraUsage()) {
       return undefined;
     }
 
     const checked = await Effect.runPromise(
-      usageLookup(modelId).pipe(
+      Effect.suspend(() => {
+        seen = limitsSeen(modelId);
+        return usageLookup(modelId);
+      }).pipe(
         Effect.retry({
           while: isTemporaryUsageError,
           times: 1,
@@ -57,12 +70,13 @@ export function createPlanLimitedRunner(options: PlanLimitOptions): AgentSdkRun 
       return checked;
     }
 
-    if (Result.isSuccess(checked) && checked.success >= Date.now() - CLOCK_SKEW_MS) {
+    if (Result.isSuccess(checked) && isCurrent(checked.success)) {
+      recordBlock(modelId);
       void usageLimitObserver({ resetsAt: checked.success });
       return new SdkResultError({ terminalReason: undefined, category: "usage-limit" });
     }
 
-    clearedStops.set(modelId, checkedStops);
+    cleared.set(modelId, Math.max(seen, cleared.get(modelId) ?? 0));
     return Result.isSuccess(checked)
       ? refuseWhileBlocked(modelId, signal)
       : new SdkResultError({
@@ -70,6 +84,29 @@ export function createPlanLimitedRunner(options: PlanLimitOptions): AgentSdkRun 
           category: "provider",
           usageCheckProblem: `${checked.failure.message} No request was sent.`,
         });
+  };
+
+  const limitStop = async (
+    stop: SdkRunError,
+    rejectedReset: number | undefined,
+    modelId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<SdkRunError> => {
+    const planReset = await Effect.runPromise(usageLookup(modelId), { signal }).catch(() => 0);
+    const eventReset = stop._tag === "SdkOverageError" ? stop.resetsAt : rejectedReset;
+    const staleReset = planReset > 0 ? planReset : undefined;
+    const blocked = isCurrent(planReset);
+    const resetsAt = blocked ? planReset : (eventReset ?? staleReset);
+
+    if (blocked) {
+      recordBlock(modelId);
+    }
+
+    if (resetsAt !== undefined) {
+      void usageLimitObserver({ resetsAt });
+    }
+
+    return stop._tag === "SdkOverageError" ? new SdkOverageError({ resetsAt }) : stop;
   };
 
   return async function* planLimitedRun(request, model, streamOptions) {
@@ -81,7 +118,6 @@ export function createPlanLimitedRunner(options: PlanLimitOptions): AgentSdkRun 
       return;
     }
 
-    let stop: SdkRunError | undefined;
     let rejectedReset: number | undefined;
     const run = createClaudeAgentSdkRunner({
       ...options,
@@ -91,30 +127,19 @@ export function createPlanLimitedRunner(options: PlanLimitOptions): AgentSdkRun 
       },
     });
 
-    for await (const event of run(request, model, streamOptions)) {
+    const guard = new AbortController();
+    const querySignal =
+      signal === undefined ? guard.signal : AbortSignal.any([signal, guard.signal]);
+
+    for await (const event of run(request, model, { ...streamOptions, signal: querySignal })) {
       if (event.type === "failed" && isLimitStop(event.error)) {
         stops++;
-        stop = event.error;
+        guard.abort();
+        const error = await limitStop(event.error, rejectedReset, model.id, signal);
+        yield { type: "failed", error };
       } else {
         yield event;
       }
     }
-
-    if (stop === undefined) {
-      return;
-    }
-
-    const planReset = await Effect.runPromise(usageLookup(model.id), { signal }).catch(() => 0);
-    const eventReset = stop._tag === "SdkOverageError" ? stop.resetsAt : rejectedReset;
-    const resetsAt = planReset > 0 ? planReset : eventReset;
-
-    if (resetsAt !== undefined) {
-      void usageLimitObserver({ resetsAt });
-    }
-
-    yield {
-      type: "failed",
-      error: stop._tag === "SdkOverageError" ? new SdkOverageError({ resetsAt }) : stop,
-    };
   };
 }

@@ -1,5 +1,5 @@
 import { groupId } from "./fingerprint.ts";
-import type { LedgerEvent, Report, UserReport } from "./ledger.ts";
+import type { LedgerEvent, Report, Signal, UserReport } from "./ledger.ts";
 
 export type LinkedGroup = {
   readonly id: string;
@@ -7,24 +7,32 @@ export type LinkedGroup = {
   readonly fingerprint: string;
 };
 
-export type LinkIndex = ReadonlyMap<string, ReadonlyMap<string, LinkedGroup>>;
+export type LinkIndex = ReadonlyMap<string, ReadonlyArray<Signal>>;
 
 const callKey = (session: string, toolCallId: string): string => `${session}\n${toolCallId}`;
 
 export function linkIndex(events: ReadonlyArray<LedgerEvent>): LinkIndex {
-  const index = new Map<string, Map<string, LinkedGroup>>();
+  const index = new Map<string, Array<Signal>>();
 
   for (const event of events) {
     if (event.type === "signal" && event.toolCallId !== undefined) {
       const key = callKey(event.session, event.toolCallId);
-      const groups = index.get(key) ?? new Map<string, LinkedGroup>();
-      const id = groupId(event.owner, event.fingerprint);
-      groups.set(id, { id, owner: event.owner, fingerprint: event.fingerprint });
-      index.set(key, groups);
+      const signals = index.get(key) ?? [];
+      signals.push(event);
+      index.set(key, signals);
     }
   }
 
   return index;
+}
+
+export function linkedSignals(
+  report: Report | UserReport,
+  index: LinkIndex,
+): ReadonlyArray<Signal> {
+  return (report.toolCallIds ?? [])
+    .flatMap((toolCallId) => index.get(callKey(report.session, toolCallId)) ?? [])
+    .filter((signal) => signal.at <= report.at);
 }
 
 export function linkedGroups(
@@ -33,33 +41,10 @@ export function linkedGroups(
 ): ReadonlyArray<LinkedGroup> {
   const found = new Map<string, LinkedGroup>();
 
-  for (const toolCallId of report.toolCallIds ?? []) {
-    for (const group of index.get(callKey(report.session, toolCallId))?.values() ?? []) {
-      found.set(group.id, group);
-    }
+  for (const { owner, fingerprint } of linkedSignals(report, index)) {
+    const id = groupId(owner, fingerprint);
+    found.set(id, { id, owner, fingerprint });
   }
 
   return [...found.values()].toSorted((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
-}
-
-export function linkedSignalIds(events: ReadonlyArray<LedgerEvent>): ReadonlySet<string> {
-  const wanted = new Set<string>();
-
-  for (const event of events) {
-    if (event.type === "report" || event.type === "user") {
-      for (const toolCallId of event.toolCallIds ?? []) {
-        wanted.add(callKey(event.session, toolCallId));
-      }
-    }
-  }
-
-  return new Set(
-    events.flatMap((event) =>
-      event.type === "signal" &&
-      event.toolCallId !== undefined &&
-      wanted.has(callKey(event.session, event.toolCallId))
-        ? [event.id]
-        : [],
-    ),
-  );
 }
