@@ -342,23 +342,26 @@ describe("pi-skills guard", () => {
       expect(matcher.match(join(folder, "references/steps.md"))).toBe('skill "deploy"');
     });
 
-    test.runIf(ignoresCase)("read and subagent bash refuse case variants", async () => {
-      const { main } = repository();
-      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
-      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
-      await expect(guard.call("read", { path: "agents.md" })).resolves.toMatchObject({
-        block: true,
-        reason:
-          "/skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
-      });
-      await expect(
-        guard.call("bash", { command: "cat .AGENTS/skills/x/../deploy/SKILL.md" }, subagent),
-      ).resolves.toMatchObject({ block: true });
-      await expect(
-        guard.call("bash", { command: "cat .AGENTS/skills/DEPLOY/SKILL.md" }, subagent),
-      ).resolves.toMatchObject({ block: true });
-      await expect(guard.call("read", { path: "readme.md" })).resolves.toBeUndefined();
-    });
+    test.runIf(ignoresCase)(
+      "read refuses case variants in main sessions and subagents",
+      async () => {
+        const { main } = repository();
+        const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
+        guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
+        await expect(guard.call("read", { path: "agents.md" })).resolves.toMatchObject({
+          block: true,
+          reason:
+            "/skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
+        });
+        await expect(
+          guard.call("read", { path: ".AGENTS/skills/x/../deploy/SKILL.md" }, subagent),
+        ).resolves.toMatchObject({ block: true });
+        await expect(
+          guard.call("read", { path: ".AGENTS/skills/DEPLOY/SKILL.md" }, subagent),
+        ).resolves.toMatchObject({ block: true });
+        await expect(guard.call("read", { path: "readme.md" })).resolves.toBeUndefined();
+      },
+    );
   });
 
   describe("session classification", () => {
@@ -473,34 +476,6 @@ describe("pi-skills guard", () => {
       await expect(guard.call("read", { path: "file:///%zz/SKILL.md" })).resolves.toBeUndefined();
     });
 
-    test("refuses subagent bash commands that print a disabled resource, and nothing else", async () => {
-      const { main } = repository();
-      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
-      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
-
-      await expect(
-        guard.call(
-          "bash",
-          { command: "cat AGENTS.md web/AGENTS.md .agents/skills/deploy/SKILL.md" },
-          subagent,
-        ),
-      ).resolves.toStrictEqual({
-        block: true,
-        reason:
-          '/skills blocked access to AGENTS.md, skill "deploy". This command did not run. Continue without them, do not retry them with any path or tool, and ask the user for access only if you need them.',
-      });
-
-      for (const command of [
-        "cat web/AGENTS.md",
-        "find . -name AGENTS.md",
-        "git diff -- AGENTS.md",
-        "sed -i 's/a/b/' .agents/skills/deploy/SKILL.md",
-        "wc -l AGENTS.md",
-      ]) {
-        await expect(guard.call("bash", { command }, subagent)).resolves.toBeUndefined();
-      }
-    });
-
     test("keeps a manually invoked skill readable in its own session only", async () => {
       const { main } = repository();
       const guard = guarded(storeWith({}), main);
@@ -543,17 +518,19 @@ describe("pi-skills guard", () => {
       const guard = guarded(failing, main);
       guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
 
-      await expect(guard.call("read", { path: "AGENTS.md" })).resolves.toStrictEqual({
-        block: true,
-        reason:
-          "pi-skills could not read its settings. /skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
-      });
+      for (const parent of [undefined, subagent]) {
+        await expect(guard.call("read", { path: "AGENTS.md" }, parent)).resolves.toStrictEqual({
+          block: true,
+          reason:
+            "pi-skills could not read its settings. /skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
+        });
+      }
       await expect(
-        guard.call("bash", { command: "cat AGENTS.md .agents/skills/deploy/SKILL.md" }, subagent),
+        guard.call("read", { path: ".agents/skills/deploy/SKILL.md" }, subagent),
       ).resolves.toStrictEqual({
         block: true,
         reason:
-          'pi-skills could not read its settings. /skills blocked access to AGENTS.md, skill "deploy". This command did not run. Continue without them, do not retry them with any path or tool, and ask the user for access only if you need them.',
+          'pi-skills could not read its settings. /skills blocked access to skill "deploy". Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.',
       });
       await expect(guard.call("read", { path: "README.md" })).resolves.toBeUndefined();
       expect(guard.notifications).toHaveLength(1);

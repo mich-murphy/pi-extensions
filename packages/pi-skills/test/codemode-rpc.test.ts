@@ -347,35 +347,44 @@ async function verifyCodemodeReadGuard(harness: Harness): Promise<LoggedRequest>
   return first;
 }
 
-async function verifyCodemodeSubagentBashGuard(harness: Harness): Promise<string> {
-  const bashScript = [
+async function verifyCodemodeSubagentTools(harness: Harness): Promise<void> {
+  const script = [
     "const out = {};",
+    `try { out.read = await tools.read({ path: ${JSON.stringify(harness.hiddenSkillPath)} }); } catch (e) { out.read = "ERR:" + String(e); }`,
+    `try { out.Read = await tools.Read({ path: ${JSON.stringify(harness.hiddenSkillPath)} }); } catch (e) { out.Read = "ERR:" + String(e); }`,
     `try { out.lower = await tools.bash({ command: ${JSON.stringify(`cat ${harness.hiddenSkillPath}`)} }); } catch (e) { out.lower = "ERR:" + String(e); }`,
     `try { out.upper = await tools.Bash({ command: ${JSON.stringify(`cat ${harness.hiddenSkillPath}`)} }); } catch (e) { out.upper = "ERR:" + String(e); }`,
     `try { out.allowed = await tools.bash({ command: ${JSON.stringify(`cat ${harness.readableFilePath}`)} }); } catch (e) { out.allowed = "ERR:" + String(e); }`,
     "return JSON.stringify(out);",
   ].join("\n");
 
-  harness.setScript([[codemodeScriptCall(bashScript)], []]);
+  harness.setScript([[codemodeScriptCall(script)], []]);
 
-  return harness.run(["--session", harness.subagentSessionPath], async (client) => {
-    const ends = await promptAndCollectToolEnds(client, "Run subagent codemode bash.");
+  await harness.run(["--session", harness.subagentSessionPath], async (client) => {
+    const ends = await promptAndCollectToolEnds(client, "Run subagent codemode reads and bash.");
     const bashEnds = ends.filter((end) => end.toolName === "bash");
     expect(bashEnds).toHaveLength(3);
-    expect(bashEnds[0]).toMatchObject({
-      toolName: "bash",
-      isError: true,
-      parentToolCallId: "skills-call-0-0",
-    });
-    expect(bashEnds[0]?.text).toContain('skill "hidden-skill"');
-    expect(bashEnds[0]?.text).toContain("do not retry");
+    for (const end of bashEnds.slice(0, 2)) {
+      expect(end).toMatchObject({
+        toolName: "bash",
+        isError: false,
+        parentToolCallId: "skills-call-0-0",
+      });
+      expect(end.text).toContain("Secret content for hidden-skill");
+    }
 
-    expect(bashEnds[1]).toMatchObject({
-      toolName: "bash",
-      isError: true,
-      parentToolCallId: "skills-call-0-0",
-    });
-    expect(bashEnds[1]?.text).toContain('skill "hidden-skill"');
+    const readEnds = ends.filter((end) => end.toolName === "read");
+    expect(readEnds).toHaveLength(2);
+    for (const end of readEnds) {
+      expect(end).toMatchObject({
+        toolName: "read",
+        isError: true,
+        parentToolCallId: "skills-call-0-0",
+      });
+      expect(end.text).toContain('skill "hidden-skill"');
+      expect(end.text).toContain("do not retry");
+      expect(end.text).not.toContain("Secret content for hidden-skill");
+    }
 
     expect(bashEnds[2]).toMatchObject({
       toolName: "bash",
@@ -388,7 +397,7 @@ async function verifyCodemodeSubagentBashGuard(harness: Harness): Promise<string
     assert(codemodeEnd !== undefined);
     expect(codemodeEnd.isError).toBe(false);
 
-    return codemodeEnd.text;
+    expect(codemodeEnd.text).toContain("Secret content for hidden-skill");
   });
 }
 
@@ -420,16 +429,22 @@ describe("pi-skills with real Pi 1.10.0 codemode over RPC", () => {
   );
 
   test.each(["on", "only"] as const)(
-    "blocks codemode script tools.read, tools.Read, and subagent tools.bash/tools.Bash on hidden skills in codemode.mode=%s",
+    "blocks main-session tools.read and tools.Read on hidden skills in codemode.mode=%s",
     { timeout: 30_000 },
     async (mode) => {
       await withCodemodeHarness(mode, async (harness) => {
         const first = await verifyCodemodeReadGuard(harness);
         expect(first.tools.includes("read")).toBe(mode === "on");
         expect(first.tools.includes("bash")).toBe(mode === "on");
-        const bashOutput = await verifyCodemodeSubagentBashGuard(harness);
-        expect(bashOutput).not.toContain("Secret content for hidden-skill");
       });
+    },
+  );
+
+  test.each(["on", "only"] as const)(
+    "allows subagent bash but blocks read of the same disabled skill in codemode.mode=%s",
+    { timeout: 30_000 },
+    async (mode) => {
+      await withCodemodeHarness(mode, verifyCodemodeSubagentTools);
     },
   );
 

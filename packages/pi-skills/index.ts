@@ -30,7 +30,6 @@ import { defaultToggleValue, ResourcePolicy, toggleResources } from "./resources
 import type { ToggleOverrides, ToggleResource } from "./resources";
 import { registerSession, sessionPolicy, unregisterSession } from "./session-registry";
 import type { SessionPolicy, SessionResource } from "./session-registry";
-import { pathsReadByCommand } from "./shell-reads";
 import { ToggleStateFile } from "./state";
 import type { ToggleStateResult, ToggleStateStore } from "./state";
 import type { ToggleNote } from "./toggle-note";
@@ -78,7 +77,6 @@ export type PromptFilterResult = { message: ToggleNote } | undefined;
 export type GuardedToolCall = Readonly<Pick<ToolCallEvent, "toolName" | "input">>;
 
 const isReadInput = Schema.is(Schema.Struct({ path: Schema.String }));
-const isShellInput = Schema.is(Schema.Struct({ command: Schema.String }));
 
 export type ToggleHandlers = {
   readonly resources_discover: (
@@ -337,38 +335,29 @@ class PiSkills {
     ctx: GuardContext,
   ): Promise<{ block: true; reason: string } | undefined> {
     this.learnSession(ctx.sessionManager);
-    const shell = event.toolName === "bash";
-    const paths = shell ? this.subagentShellReads(event, ctx) : await this.readPaths(event, ctx);
 
-    if (paths.length === 0) {
+    if (event.toolName !== "read" || !isReadInput(event.input)) {
       return undefined;
     }
 
-    const matcher = this.guardMatch(ctx);
+    const path = await pathOpenedByRead(event.input.path, ctx.cwd);
 
-    const blocked = [
-      ...new Set(
-        paths.flatMap((path) => {
-          const match = matcher(path);
-
-          return match === undefined ? [] : [match];
-        }),
-      ),
-    ];
-
-    if (blocked.length === 0) {
+    if (path === undefined) {
       return undefined;
     }
 
-    const names = diagnosticText(blocked.join(", "));
-    const it = blocked.length === 1 ? "it" : "them";
+    const blocked = this.guardMatch(ctx)(path);
 
+    if (blocked === undefined) {
+      return undefined;
+    }
+
+    const name = diagnosticText(blocked);
     const failure = this.stateUnavailable ? "pi-skills could not read its settings. " : "";
-    const command = shell ? " This command did not run." : "";
 
     return {
       block: true,
-      reason: `${failure}/skills blocked access to ${names}.${command} Continue without ${it}, do not retry ${it} with any path or tool, and ask the user for access only if you need ${it}.`,
+      reason: `${failure}/skills blocked access to ${name}. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.`,
     };
   }
 
@@ -534,25 +523,6 @@ class PiSkills {
         })
         .map(({ id }) => id),
     );
-  }
-
-  private async readPaths(
-    event: GuardedToolCall,
-    ctx: GuardContext,
-  ): Promise<ReadonlyArray<string>> {
-    if (event.toolName !== "read" || !isReadInput(event.input)) {
-      return [];
-    }
-
-    const path = await pathOpenedByRead(event.input.path, ctx.cwd);
-
-    return path === undefined ? [] : [path];
-  }
-
-  private subagentShellReads(event: GuardedToolCall, ctx: GuardContext): ReadonlyArray<string> {
-    return isShellInput(event.input) && isSubagentSession(ctx)
-      ? pathsReadByCommand(event.input.command, ctx.cwd)
-      : [];
   }
 
   private async nestedInstructions(
