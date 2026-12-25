@@ -6,7 +6,11 @@ import type { TestCase } from "@hegeldev/hegel";
 import { booleans, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
-import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import {
+  assertHegel,
+  propertySettings,
+  propertyTimeout,
+} from "../../../test-support/hegel-settings";
 import { planPrompt, promptSnapshot } from "../prompt-epoch";
 import type { PromptPlan, PromptSnapshot, TranscriptMessage } from "../prompt-epoch";
 import { RESOURCE_SECTIONS } from "../prompt-view";
@@ -15,7 +19,6 @@ import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
 import { noteView } from "../toggle-note";
 import type { ToggleNote } from "../toggle-note";
-import { assertProperty } from "./hegel-property";
 import { timeoutOverTenfold } from "./test-timeouts";
 
 const cwd = "/work";
@@ -284,13 +287,9 @@ describe("prompt-epoch properties", () => {
     "prompt plans converge across toggles, model switches, and dropped responses",
     { timeout: propertyTimeout(timeoutOverTenfold(30_000, 520)) },
     () => {
-      assertProperty(
-        "prompt-epoch",
-        "prompt plans converge across toggles, model switches, and dropped responses",
-        (tc) => {
-          stateful.run(tc, machine, newWorld(tc));
-        },
-      );
+      assertHegel(propertySettings(), (tc) => {
+        stateful.run(tc, machine, newWorld(tc));
+      });
     },
   );
 });
@@ -652,7 +651,7 @@ function legacyAdvice(
 
 describe("prompt override continuity", () => {
   test("editing a natively listed but disabled resource reasserts its note exactly once", () => {
-    assertProperty("prompt-epoch", "retains an ordered denial after a same-path edit", (tc) => {
+    assertHegel(propertySettings(), (tc) => {
       const { old, edited } = drawEditedResource(tc);
       const head = catalog(old, true);
       const hidden = new Set([old.id]);
@@ -688,7 +687,7 @@ describe("prompt override continuity", () => {
   });
 
   test("a note-only enabled resource uses the current body and is stable on the next request", () => {
-    assertProperty("prompt-epoch", "updates an enabled override at the same path", (tc) => {
+    assertHegel(propertySettings(), (tc) => {
       const { old, edited } = drawEditedResource(tc);
       const head = catalog(old, false);
       const desired = new Set<ResourcePath>();
@@ -706,7 +705,7 @@ describe("prompt override continuity", () => {
   });
 
   test("withdrawing the last note-only override retires it in either direction", () => {
-    assertProperty("prompt-epoch", "retires a disappeared grant or denial exactly once", (tc) => {
+    assertHegel(propertySettings(), (tc) => {
       const { old } = drawEditedResource(tc);
       const listed = tc.draw(booleans());
       const head = catalog(old, listed);
@@ -724,7 +723,7 @@ describe("prompt override continuity", () => {
   });
 
   test("editing the other native section never refreshes a still-current note", () => {
-    assertProperty("prompt-epoch", "scopes reassertion to the section with an override", (tc) => {
+    assertHegel(propertySettings(), (tc) => {
       const { old, edited } = drawEditedResource(tc);
       const other = resourceAt(1000, old.kind === "instruction");
       const messages = [catalog(old, true), catalog(other, true)];
