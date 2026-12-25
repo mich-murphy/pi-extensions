@@ -145,6 +145,11 @@ describe("own label at connect", () => {
       `pi-extensions · fix pi peers · Pi · derived from ${sessionHandle("alpha", "parent-id")} · branch feat/x at connect`,
     );
   });
+  test("a name that contains the separator is kept as typed", () => {
+    const unnamed = { ...facts, configured: "alpha", cwd: "/" };
+    expect(composeLabel({ ...unnamed, sessionName: "· · ·" })).toBe("· · ·");
+    expect(composeLabel({ ...facts, sessionName: "a · a" })).toBe("pi-extensions · a · a · Pi");
+  });
   test("lineage names the parent handle, never its path", () => {
     expect(
       composeLabel({

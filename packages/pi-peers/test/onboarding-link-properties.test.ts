@@ -364,6 +364,16 @@ function projected<T>(shape: (typeof shapes)[number], value: T, empty: T, stale:
 
 const statusMode = ["general", "valid null fallback", "valid nested override"] as const;
 
+type StatusFields = {
+  readonly machine: string;
+  readonly suffix: string;
+  readonly form: (typeof labelForms)[number];
+  readonly self: (typeof nodeForms)[number];
+  readonly primary: (typeof shapes)[number];
+  readonly nested: (typeof shapes)[number];
+  readonly inner: (typeof shapes)[number];
+};
+
 function statusCase(tc: TestCase) {
   const machine = tc.draw(fromRegex("[a-z][a-z0-9-]{0,31}"));
   const suffix = tc.draw(fromRegex(String.raw`[a-z][a-z0-9-]{0,8}\.ts\.net`));
@@ -381,7 +391,14 @@ function statusCase(tc: TestCase) {
     "valid null fallback": { ...valid, primary: "present", nested: "null" },
     "valid nested override": { ...valid, primary: "stale", nested: "present" },
   };
-  const { form, self, primary, nested, inner } = cases[mode];
+  const doc = statusDocument({ machine, suffix, ...cases[mode] });
+  tc.note(JSON.stringify(doc));
+
+  return { doc, machine, mode };
+}
+
+function statusDocument(fields: StatusFields) {
+  const { machine, suffix, form, self, primary, nested, inner } = fields;
   const label = {
     lowercase: machine,
     uppercase: machine.toUpperCase(),
@@ -408,7 +425,8 @@ function statusCase(tc: TestCase) {
     TailscaleIPs: ["100.64.0.1"],
     ...nodeEdits[self],
   };
-  const doc = {
+
+  return {
     BackendState: "Running",
     MagicDNSSuffix: projected(primary, `.${suffix}.`, "", "stale.ts.net"),
     CurrentTailnet: projected(
@@ -419,23 +437,12 @@ function statusCase(tc: TestCase) {
     ),
     Self: node,
   };
-  tc.note(JSON.stringify(doc));
-
-  return {
-    doc,
-    machine,
-    mode,
-    labels: [
-      form,
-      self,
-      `primary ${primary}`,
-      `nested ${nested}`,
-      ...(nested === "present" ? [`inner ${inner}`] : []),
-    ],
-  };
 }
 
-async function assertStatusAgreement(input: ReturnType<typeof statusCase>): Promise<void> {
+async function agreedName(input: {
+  readonly doc: ReturnType<typeof statusDocument>;
+  readonly machine: string;
+}): Promise<string | undefined> {
   const root = await mkdtempSocket("pt-");
   const fixture = { root, agent: join(root, "agent"), tailscale: join(root, "tailscale") };
   vi.stubEnv("HOME", root);
@@ -453,8 +460,9 @@ async function assertStatusAgreement(input: ReturnType<typeof statusCase>): Prom
       nativeDiagnosis(fixture, input.machine),
     ]);
     expectDiagnosticField(native, "remote.self.name", parsed);
-    assertKnownValid(input.mode, parsed, input.machine);
     expectDiagnosticField(native, "remote.reason", expectedDiagnosis(parsed, input.machine));
+
+    return parsed;
   } finally {
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
@@ -479,31 +487,78 @@ function expectedDiagnosis(label: string | undefined, machine: string): string |
   return label === machine ? undefined : "own-name";
 }
 
+const validStatus: StatusFields = {
+  machine: "desk",
+  suffix: "tail.ts.net",
+  form: "lowercase",
+  self: "valid",
+  primary: "present",
+  nested: "present",
+  inner: "present",
+};
+
+const usableSuffixes = new Set([
+  "present/missing/present",
+  "present/null/present",
+  "present/empty/present",
+  "present/present/missing",
+  "present/present/empty",
+  "present/present/present",
+  "missing/present/present",
+  "empty/present/present",
+  "stale/present/present",
+]);
+
+const suffixCases = shapes.flatMap((primary) =>
+  shapes.flatMap((nested) =>
+    (nested === "present" ? shapes : (["present"] as const)).map((inner) => {
+      const name = `${primary}/${nested}/${inner}`;
+
+      return {
+        name: `suffix ${name}`,
+        fields: { ...validStatus, primary, nested, inner },
+        expected: usableSuffixes.has(name) ? "desk" : undefined,
+      };
+    }),
+  ),
+);
+const nodeCases = nodeForms.map((self) => ({
+  name: `node ${self}`,
+  fields: { ...validStatus, self },
+  expected: self === "valid" ? "desk" : undefined,
+}));
+const formNames: Record<(typeof labelForms)[number], string | undefined> = {
+  lowercase: "desk",
+  uppercase: "DESK",
+  long: "desk".padEnd(64, "z"),
+  "trailing dot": undefined,
+};
+const formCases = labelForms.map((form) => ({
+  name: `label ${form}`,
+  fields: { ...validStatus, form },
+  expected: formNames[form],
+}));
+
 const statusSettings = nativePropertySettings(12);
-const statusReach =
-  (statusSettings.testCases ?? 0) >= 100
-    ? [
-        ...statusMode,
-        ...labelForms,
-        ...nodeForms,
-        ...["primary", "nested", "inner"].flatMap((field) =>
-          shapes.map((shape) => `${field} ${shape}`),
-        ),
-      ]
-    : ["valid null fallback", "valid nested override"];
 
 describe("Tailscale status parser agreement", () => {
+  test.each([...suffixCases, ...nodeCases, ...formCases])(
+    "Setup and native diagnose read the same name: $name",
+    async ({ fields, expected }) => {
+      const doc = statusDocument(fields);
+
+      await expect(agreedName({ doc, machine: fields.machine })).resolves.toBe(expected);
+    },
+  );
+
   test(
     "Setup and native diagnose agree on the label parsed from a Tailscale status document",
     { timeout: propertyTimeout(75_000, 100) },
     async () => {
-      await reachRun(statusSettings, statusReach, async (tc, hit) => {
+      await reachRun(statusSettings, statusMode, async (tc, hit) => {
         const input = statusCase(tc);
-        await assertStatusAgreement(input);
+        assertKnownValid(input.mode, await agreedName(input), input.machine);
         hit(input.mode);
-        for (const label of input.labels) {
-          hit(label);
-        }
       });
     },
   );
