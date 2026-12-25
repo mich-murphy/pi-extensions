@@ -87,7 +87,7 @@ function recordComposeFallback(view: ComposeView, hit: ComposeHit) {
   }
 }
 
-function recordComposeDedupe(view: ComposeView, label: string, hit: ComposeHit) {
+function recordComposeDedupe(view: ComposeView, hit: ComposeHit) {
   const redundantMachine =
     view.location.length > 0 &&
     view.configured === view.machine &&
@@ -95,15 +95,34 @@ function recordComposeDedupe(view: ComposeView, label: string, hit: ComposeHit) 
     view.configured !== view.sessionName;
 
   if (redundantMachine) {
-    assert(
-      !label.split(" · ").includes(view.machine),
-      `redundant machine label kept in "${label}"`,
-    );
     hit("redundant configured omitted");
   }
 
   if (view.location.length > 0 && view.sessionName === view.location) {
     hit("duplicate part collapsed");
+  }
+}
+
+function assertComposeParts(view: ComposeView, branch: string | null, label: string) {
+  const { location, sessionName, configured, machine } = view;
+  const redundant = configured === machine && (location.length > 0 || sessionName.length > 0);
+  const parts = [
+    location,
+    sessionName,
+    redundant ? "" : configured,
+    branch === null ? "" : `branch ${branch} at connect`,
+  ].filter((part) => part.length > 0);
+  const distinct = [...new Set(parts)];
+  const expected = distinct
+    .map((_part, index) => distinct.slice(0, index + 1).join(" · "))
+    .findLast((candidate) => Buffer.byteLength(candidate) <= 128);
+
+  if (expected !== undefined) {
+    assert.equal(label, expected);
+  } else if (distinct[0] === undefined) {
+    assert.equal(label, "Pi");
+  } else {
+    assert(label.endsWith("…") && distinct[0].startsWith(label.slice(0, -1)));
   }
 }
 
@@ -137,6 +156,7 @@ function recordComposeReach(
     sessionName: string;
     configured: string;
     machineId: string;
+    branch: string | null;
   },
   label: string,
   hit: ComposeHit,
@@ -153,7 +173,8 @@ function recordComposeReach(
   };
 
   recordComposeFallback(view, hit);
-  recordComposeDedupe(view, label, hit);
+  assertComposeParts(view, input.branch, label);
+  recordComposeDedupe(view, hit);
   recordComposeBounds(view, label, hit);
 }
 
@@ -178,9 +199,6 @@ function assertComposeCase(tc: TestCase, hit: ComposeHit) {
   assert(label.isWellFormed(), "composed label has unpaired surrogates");
   assert(Buffer.byteLength(label) <= 128, `label exceeded 128 bytes: ${Buffer.byteLength(label)}`);
   assert.equal(plainText(label), label, "composed label is not plain text");
-
-  const segments = label.split(" · ");
-  assert.equal(new Set(segments).size, segments.length, `duplicate segment in "${label}"`);
   recordComposeReach(
     {
       worktree: worktree ?? "",
@@ -188,6 +206,7 @@ function assertComposeCase(tc: TestCase, hit: ComposeHit) {
       sessionName: sessionName ?? "",
       configured,
       machineId: "alpha",
+      branch,
     },
     label,
     hit,
