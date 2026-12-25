@@ -153,6 +153,21 @@ describe("capability-incompatible orphan cache: simulated old VERSION only, actu
     expect(existsSync(marker)).toBe(false);
     await expect(readFile(paths.installed, "utf8")).resolves.toBe(installed);
   });
+  test("a local plan reuses a LOCAL-only cached helper and leaves its record alone", async () => {
+    const { paths, executable, installed } = await versionOnlyCache(
+      GATEWAY_LOCAL_SETUP_CAPABILITIES,
+      false,
+      true,
+    );
+    const acquire = vi.fn<SetupBackend["acquire"]>(async () => fixture.executable);
+    const setup = await applyLocal(agent, plan(), { acquire }, () => undefined);
+    expect(acquire).not.toHaveBeenCalled();
+    expect(setup.executable).toBe(executable);
+    await expect(readFile(paths.installed, "utf8")).resolves.toBe(installed);
+    const entries = await readdir(paths.directory);
+    expect(entries.filter((name) => name.startsWith("installed.json.previous-"))).toHaveLength(0);
+    await resetLocal(agent);
+  });
   test("a linked plan bypasses a LOCAL-only cached helper and uses the actual NEW native lock", async () => {
     const { paths, marker, installed } = await versionOnlyCache(GATEWAY_LOCAL_SETUP_CAPABILITIES);
     const { executable } = await tailscaleGateway(fixture);

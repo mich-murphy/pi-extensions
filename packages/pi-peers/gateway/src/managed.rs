@@ -11,13 +11,13 @@
 //! or replaced sockets fail the durable incarnation check before any probe.
 //! Like the socket directory, the record trusts the current Unix account: an
 //! account process deliberately forging records is outside this boundary.
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rustix::fs::{FlockOperation, OFlags, flock};
+use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 
 use crate::{config::Config, daemon::Daemon};
@@ -94,49 +94,13 @@ impl ManagedGuard {
     }
 
     fn acquire(socket: &Path) -> io::Result<Self> {
-        crate::paths::private_parent(socket)?;
         let mut name = socket.as_os_str().to_owned();
         name.push(".managed.lock");
-        let path = PathBuf::from(name);
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(
-                OFlags::NOFOLLOW
-                    .bits()
-                    .try_into()
-                    .map_err(io::Error::other)?,
-            )
-            .open(&path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-            || metadata.permissions().mode() & 0o077 != 0
-            || metadata.nlink() != 1
-        {
-            return Err(io::Error::other(
-                "managed lock file is not a private file you own; give it your ownership and mode 0600, and never delete it",
-            ));
-        }
-        flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
-            if error == rustix::io::Errno::WOULDBLOCK {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "another gateway already runs for this socket; nothing to do, Pi sessions use the running gateway",
-                )
-            } else {
-                error.into()
-            }
-        })?;
-        let named = std::fs::symlink_metadata(&path)?;
-        if named.dev() != metadata.dev() || named.ino() != metadata.ino() {
-            return Err(io::Error::other(
-                "managed lock file was replaced while it was being locked; try again",
-            ));
-        }
+        let mut file = crate::paths::private_lock(
+            Path::new(&name),
+            "managed",
+            "another gateway already runs for this socket; nothing to do, Pi sessions use the running gateway",
+        )?;
         let mut bytes = Vec::new();
         (&mut file).take(4097).read_to_end(&mut bytes)?;
         if bytes.len() > 4096 {
@@ -151,7 +115,7 @@ impl ManagedGuard {
         };
         match Record::read(socket) {
             Ok(actual) => {
-                if actual.device != metadata.dev()
+                if actual.device != file.metadata()?.dev()
                     || !record
                         .as_ref()
                         .is_some_and(|record| record.recorded(&actual))

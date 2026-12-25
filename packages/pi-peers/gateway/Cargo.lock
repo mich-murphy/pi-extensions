@@ -92,9 +92,9 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hegeltest"
-version = "0.54.7"
+version = "0.54.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ae3a476b1a01f6c475ca84b82f8eb8105119d35287c39fdbf518de5deddf7cc"
+checksum = "c5cf511a422e9bd11521464907530d0a68804e3f892b4d9d29c362c83f335fe5"
 dependencies = [
  "hegeltest-c",
  "hegeltest-macros",
@@ -103,9 +103,9 @@ dependencies = [
 
 [[package]]
 name = "hegeltest-c"
-version = "0.53.7"
+version = "0.53.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bf5cc1467cb83ae7dbba1c174f4fb0c1930c4a52cafbf1aea47981bd1744069"
+checksum = "063aff27082084a9d9d91478a2528730e9f5480f7eb1ec068a4c2d6104f1eded"
 dependencies = [
  "dashu-int",
  "hashbrown",
@@ -123,9 +123,9 @@ dependencies = [
 
 [[package]]
 name = "hegeltest-macros"
-version = "0.54.7"
+version = "0.54.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df48bc6faa9ec770aba4314847cea050c14dbeb9a05cd7f15dc2270d83aa21b1"
+checksum = "39076e58e9df99e7feb57bfcd4bd40687fb2f1c755bac8e1eb58d3c5a709f134"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "pi-gateway"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "hegeltest",
  "ring",

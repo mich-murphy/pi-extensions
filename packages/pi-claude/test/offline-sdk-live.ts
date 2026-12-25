@@ -5,13 +5,15 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { BridgeEvent } from "../bridge";
-import { models, undatedModelId } from "../models";
+import { modelFamilyOf, models, undatedModelId } from "../models";
+import type { ModelFamily } from "../models";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { ModelObservation, RunSdkQuery } from "../sdk/runner";
 import { testClaudeExecutable } from "./claude-cli";
 import { modelFixture, requestFixture, textBlock } from "./fixtures";
 import {
   eventsThroughTerminal,
+  joinCleanups,
   ledgerSchema,
   offlineEnvironment,
   resultSchema,
@@ -92,14 +94,14 @@ type LivePlan = z.infer<typeof livePlanSchema>;
 
 type SelectorCase = {
   readonly id: string;
-  readonly canonical: string;
+  readonly family: ModelFamily;
   readonly contextWindow: number;
   readonly maxTokens: number;
 };
 
 const selectorCases: ReadonlyArray<SelectorCase> = models.map((entry) => ({
   id: entry.id,
-  canonical: entry.canonicalModel,
+  family: entry.sdkModel,
   contextWindow: entry.contextWindow,
   maxTokens: entry.maxTokens,
 }));
@@ -109,10 +111,10 @@ type Probe = SelectorCase & {
   readonly tool?: { readonly name: string; readonly field: string; readonly value: string };
 };
 
-function findSelector(id: string): SelectorCase {
-  const entry = selectorCases.find((candidate) => candidate.id === id);
+function findSelector(family: ModelFamily): SelectorCase {
+  const entry = selectorCases.find((candidate) => candidate.family === family);
   if (entry === undefined) {
-    throw new Error(`missing selector ${id}`);
+    throw new Error(`missing selector ${family}`);
   }
 
   return entry;
@@ -124,8 +126,8 @@ function modelProbes(): ReadonlyArray<Probe> {
 
 function probes(plan: LivePlan): ReadonlyArray<Probe> {
   const marker = `OFFLINE_TEXT_${plan.suffix}`;
-  const fable = findSelector("claude-5.2-fable");
-  const legacy = findSelector("claude-4.5-haiku");
+  const fable = findSelector("fable");
+  const haiku = findSelector("haiku");
 
   return [
     ...selectorCases.map((selector) => ({ ...selector, marker })),
@@ -136,7 +138,7 @@ function probes(plan: LivePlan): ReadonlyArray<Probe> {
       tool: { name: "read", field: "path", value: `nested/probe-${plan.suffix}.txt` },
     },
     {
-      ...legacy,
+      ...haiku,
       marker,
       tool: {
         name: "bash",
@@ -170,7 +172,13 @@ function requestFor(probe: Probe) {
   });
 }
 
-async function observeProbe(probe: Probe, baseUrl: string, executable: string, version: string) {
+async function observeProbe(
+  probe: Probe,
+  baseUrl: string,
+  executable: string,
+  version: string,
+  cleanups: Array<Promise<void>>,
+) {
   const results: Array<ReturnType<typeof summarizeResult>> = [];
   const observations: Array<ModelObservation> = [];
   let initMatches = false;
@@ -208,6 +216,7 @@ async function observeProbe(probe: Probe, baseUrl: string, executable: string, v
       },
       { reasoning: "medium", signal: AbortSignal.timeout(5000) },
     ),
+    cleanups,
   );
   const first = observations[0];
 
@@ -321,7 +330,7 @@ function observeWire(probe: Probe, request: z.infer<typeof wireRequest>) {
   return {
     id: probe.id,
     model: canonicalWireModel,
-    modelMatches: canonicalWireModel === probe.canonical,
+    modelMatches: modelFamilyOf(canonicalWireModel) === probe.family,
     toolAdvertised:
       probe.tool === undefined || request.tools?.some((item) => item.name === toolName) === true,
     maxTokens: request.max_tokens ?? null,
@@ -387,15 +396,18 @@ async function runLiveProbes(
       ? await readOfflineModelMetadata(transport.baseUrl, executable)
       : [];
     const observed = [];
+    const cleanups: Array<Promise<void>> = [];
 
     for (const probe of script) {
       current += 1;
-      observed.push(await observeProbe(probe, transport.baseUrl, executable, version));
+      observed.push(await observeProbe(probe, transport.baseUrl, executable, version, cleanups));
 
       if (wire[current - 1]?.modelMatches === false) {
         break;
       }
     }
+
+    await joinCleanups(cleanups);
 
     return { supportedModels, observed, wire, ledger: transport.report() };
   } finally {

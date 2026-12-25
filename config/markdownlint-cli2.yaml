@@ -6,6 +6,11 @@ config:
   single-title: false
   no-inline-html:
     allowed_elements:
+      - h1
+      - picture
+      - source
+      - img
+      - kbd
       - important
       - issue-template
       - local-ticket-template

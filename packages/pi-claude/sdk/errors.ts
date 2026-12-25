@@ -1,6 +1,7 @@
 import { AbortError } from "@anthropic-ai/claude-agent-sdk";
 import { Match, Option, Schema } from "effect";
 import { errnoCode } from "../../shared/errno";
+import { UNEXPLAINED_CLAUDE_FAILURES } from "../../shared/unexplained-claude-failures";
 import { ceilMinute, formatLocalTime } from "../../shared/usage-limit";
 import { MIN_CLAUDE_CODE_VERSION } from "./claude-executable";
 import { lenientOptional } from "./lenient-schema";
@@ -44,10 +45,19 @@ export class SdkResultError extends Schema.TaggedError<SdkResultError>()("SdkRes
   category: ResultFailureCategory,
   apiError: Schema.optional(Schema.String),
   usageCheckProblem: Schema.optional(Schema.String),
+  refusalCategory: Schema.optional(Schema.String),
 }) {
   override get message(): string {
-    const problem = this.usageCheckProblem;
-    return problem ?? resultFailureMessage(effectiveResultCategory(this.category, this.apiError));
+    if (this.usageCheckProblem !== undefined) {
+      return this.usageCheckProblem;
+    }
+
+    const category = effectiveResultCategory(this.category, this.apiError);
+    const message = resultFailureMessage(category);
+
+    return category === "refusal" && this.refusalCategory !== undefined
+      ? `${message} Category: ${this.refusalCategory}.`
+      : message;
   }
 }
 
@@ -139,7 +149,7 @@ function describeQueryFailure(
     ProcessKilled: ({ signal }) => `Claude Code was stopped by signal ${signal}.`,
     Unclassified: () =>
       operation === "start"
-        ? "Claude Code failed to start with an unexpected error."
+        ? UNEXPLAINED_CLAUDE_FAILURES.start
         : "Claude Code stopped mid-turn with an unexpected error.",
   });
 }

@@ -33,7 +33,7 @@ fn shared_wire_corpus() {
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         let result = if case["boundary"] == "json" {
-            wire::decode_json(&bytes, role)
+            wire::decode_json(&bytes)
         } else {
             wire::decode_frame(&bytes, role)
         };

@@ -196,7 +196,7 @@ class MenuModel {
     const expected: Write | undefined =
       row === undefined || row.manual
         ? undefined
-        : [row.id, this.choices.has(row.id) ? "default" : "enabled", "project"];
+        : [row.id, this.choices.has(row.id) ? "default" : "enabled"];
     this.write(component, input, expected);
   }
 }
@@ -302,9 +302,9 @@ function checkGlobal(component: Component, model: MenuModel, hit: Witness) {
   press(component, ENTER);
   const render = () => stripVTControlCharacters(component.render(model.width).join("\n"));
   assert.match(render(), /AGENTS\.md\s+Off/u);
-  model.write(component, ENTER, [model.fixture.global, "default", "global"]);
+  model.write(component, ENTER, [model.fixture.global, "default"]);
   assert.match(render(), /AGENTS\.md\s+Off/u);
-  model.write(component, ENTER, [model.fixture.global, "default", "global"]);
+  model.write(component, ENTER, [model.fixture.global, "default"]);
   assert.match(render(), /AGENTS\.md\s+Always on/u);
   model.write(component, " ");
   hit("read-only-no-write");

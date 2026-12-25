@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { AGENT_DIR_VARIABLE, agentDir } from "../agent-dir.ts";
+import { agentDir } from "../agent-dir.ts";
 
 describe("agentDir", () => {
   test.each([
@@ -11,6 +11,6 @@ describe("agentDir", () => {
     ["/opt/agent", "/opt/agent"],
     ["relative/agent", "relative/agent"],
   ])("resolves %j to %s", (configured, expected) => {
-    expect(agentDir({ [AGENT_DIR_VARIABLE]: configured }, "/home/u")).toBe(expected);
+    expect(agentDir({ PI_CODING_AGENT_DIR: configured }, "/home/u")).toBe(expected);
   });
 });

@@ -2,6 +2,7 @@ use super::*;
 use hegel::{TestCase, generators as gs};
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt as _;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::transport::transport_properties::{reach, support};
@@ -556,6 +557,30 @@ async fn a_refused_reply_allows_a_replacement_but_a_pending_or_admitted_reply_do
     );
     replacement["rid"] = json!(rid(9));
     check_forbidden(&mut fixture, &replacement);
+}
+
+#[tokio::test]
+async fn a_reply_that_could_not_be_queued_does_not_spend_the_reply_allowance() {
+    let mut fixture = Fixture::new(&json!([{"scopes":["team"],"allow":["reply"]}]));
+    let from = peer("beta", 1);
+    let to = peer("alpha", 1);
+    fixture.input(LINK, &snapshot(IMPORT, &[descriptor("beta", 1, "remote")]));
+    record_local_request(&mut fixture, &from, "team", 6);
+    let (closed, _) = mpsc::channel(1);
+    let swap = |fixture: &mut Fixture, output| {
+        let client = fixture.daemon.clients.get_mut(&LOCAL).expect("local");
+        std::mem::replace(&mut client.output, output)
+    };
+    let open = swap(&mut fixture, closed);
+    fixture.input(LINK, &answer_for(&from, &to, "team", 7, 6));
+    assert_eq!(
+        fixture.next(LINK)["outcome"],
+        json!({"tag":"not_admitted","messageId":rid(7),"code":"overloaded","resource":"buffers"})
+    );
+    swap(&mut fixture, open);
+    let replacement = answer_for(&from, &to, "team", 8, 6);
+    fixture.input(LINK, &replacement);
+    assert_eq!(fixture.next(LOCAL)["message"], replacement["message"]);
 }
 
 #[tokio::test(start_paused = true)]

@@ -234,6 +234,7 @@ describe("progress and stored outcomes", () => {
     expect(safeReason(Object.assign(new Error("EACCES /home/x"), { code: "EACCES" }), "w")).toBe(
       "w",
     );
+    expect(safeReason(Object.assign(new Error("spawn EAGAIN"), { code: "EAGAIN" }), "w")).toBe("w");
     expect(safeReason(new Error('quote {"secret": 1}'), "w")).toBe("w");
   });
   test("a refusal shows its own short reason and fix; anything else stays generic", async () => {

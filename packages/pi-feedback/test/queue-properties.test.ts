@@ -144,7 +144,7 @@ function pairKey(owner: string, fingerprint: string): string {
 }
 
 const recurrenceKinds = ["record", "excluded", "reopen"] as const;
-const actionKinds = [...recurrenceKinds, "resolve"] as const;
+const actionKinds = [...recurrenceKinds, "resolve", "dismiss"] as const;
 type EpochAction = (typeof actionKinds)[number];
 type EpochRecord = { readonly action: EpochAction; readonly event: LedgerEvent };
 
@@ -164,35 +164,64 @@ function epochFixture(action: EpochAction, i: number, tie: boolean): EpochRecord
       commit: n.toString(16).padStart(7, "a"),
       layer: "test",
     } as const,
+    dismiss: { ...base, type: "dismiss", group: historicalGroup, reason: `reason ${n}` } as const,
   };
   return { action, event: { ...actions[action], at } };
 }
 
+function expectedClosing(closing: LedgerEvent | undefined) {
+  return {
+    resolution:
+      closing?.type === "resolve"
+        ? { commit: closing.commit, layer: closing.layer, at: closing.at }
+        : undefined,
+    dismissal: closing?.type === "dismiss" ? { reason: closing.reason, at: closing.at } : undefined,
+  };
+}
+
+function closes({ action }: EpochRecord): boolean {
+  return action === "resolve" || action === "dismiss";
+}
+
+function isEvidence({ action }: EpochRecord): boolean {
+  return action === "record" || action === "excluded";
+}
+
+function replayOrder(history: ReadonlyArray<EpochRecord>, tie: boolean) {
+  return tie
+    ? [
+        ...history.filter((entry) => !isEvidence(entry)),
+        ...history.filter((entry) => isEvidence(entry)),
+      ]
+    : history.slice(
+        Math.max(
+          0,
+          history.findIndex((entry) => isEvidence(entry)),
+        ),
+      );
+}
+
 function expectedEpoch(history: ReadonlyArray<EpochRecord>) {
-  const first = history.findIndex(({ action }) => action === "record" || action === "excluded");
-  if (first === -1) {
+  if (!history.some((entry) => isEvidence(entry))) {
     return undefined;
   }
-  const relevant = history.slice(first);
-  const last = relevant.findLastIndex(({ action }) => action === "resolve");
-  const live = relevant.slice(last + 1);
-  const resolution = relevant[last]?.event;
-  const afterResolve = live.length === 0 ? "resolved" : "reopened";
-  const status = last === -1 ? "open" : afterResolve;
+  const last = history.findLastIndex((entry) => closes(entry));
+  const live = history.slice(last + 1);
+  const closing = history[last]?.event;
+  const closed = closing?.type === "dismiss" ? "dismissed" : "resolved";
+  const afterClosing = live.some(({ action }) => action !== "excluded") ? "reopened" : closed;
+  const status = last === -1 ? "open" : afterClosing;
   return {
     status,
     records: live.filter(({ action }) => action === "record").length,
     excluded: live.filter(({ action }) => action === "excluded").length,
-    resolution:
-      resolution?.type === "resolve"
-        ? { commit: resolution.commit, layer: resolution.layer, at: resolution.at }
-        : undefined,
+    ...expectedClosing(closing),
   };
 }
 
 function epochView(group: Group) {
-  const { status, records, excluded, resolution } = group;
-  return { status, records, excluded, resolution };
+  const { status, records, excluded, resolution, dismissal } = group;
+  return { status, records, excluded, resolution, dismissal };
 }
 
 function epochSnapshots(actions: ReadonlyArray<EpochAction>, tie: boolean) {
@@ -206,7 +235,7 @@ function epochSnapshots(actions: ReadonlyArray<EpochAction>, tie: boolean) {
     return {
       actual: groups.filter(({ id }) => id !== otherGroup).map((group) => epochView(group)),
       spectator: groups.filter(({ id }) => id === otherGroup).map((group) => epochView(group)),
-      expected: [expectedEpoch(prefix)].filter((epoch) => epoch !== undefined),
+      expected: [expectedEpoch(replayOrder(prefix, tie))].filter((epoch) => epoch !== undefined),
     };
   });
 }
@@ -354,6 +383,8 @@ describe("queue compatibility and ranking", () => {
         "reopen",
         "resolve",
         "resolve",
+        "dismiss",
+        recurrence,
         ...extra,
       ];
       for (const [i, { actual, spectator, expected }] of epochSnapshots(
@@ -362,7 +393,7 @@ describe("queue compatibility and ranking", () => {
       ).entries()) {
         assert.deepEqual(actual, expected, `epoch after operation ${i + 1}`);
         assert.deepEqual(spectator, [
-          { status: "open", records: 1, excluded: 0, resolution: undefined },
+          { status: "open", records: 1, excluded: 0, resolution: undefined, dismissal: undefined },
         ]);
       }
       hit(recurrence);

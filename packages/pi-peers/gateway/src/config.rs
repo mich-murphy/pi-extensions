@@ -86,6 +86,12 @@ pub(crate) fn scope(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn ends_in_file_name(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    path.file_name()
+        .is_some_and(|name| path.as_os_str().as_bytes().ends_with(name.as_bytes()))
+}
+
 fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     if !path.is_absolute() {
@@ -112,14 +118,7 @@ impl Config {
         let bytes = read_bounded(path).ok_or(ReadConfigError)?;
         let mut config = Self::parse(&bytes)?;
         let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
-        config.loaded_config_sha256 = Some(digest.as_ref().iter().fold(
-            String::with_capacity(64),
-            |mut output, byte| {
-                use std::fmt::Write;
-                write!(output, "{byte:02x}").expect("writing to String cannot fail");
-                output
-            },
-        ));
+        config.loaded_config_sha256 = Some(wire::hex(digest.as_ref()));
         Ok(config)
     }
 
@@ -135,6 +134,7 @@ impl Config {
         let unique: HashSet<_> = config.scope_ids.iter().collect();
         if !machine(&config.machine_id)
             || !config.socket_path.is_absolute()
+            || !ends_in_file_name(&config.socket_path)
             || config.scope_ids.is_empty()
             || config.scope_ids.len() > 64
             || unique.len() != config.scope_ids.len()

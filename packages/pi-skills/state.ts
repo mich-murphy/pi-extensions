@@ -6,10 +6,9 @@ import { Predicate, Result, Schema } from "effect";
 import { lockSync } from "proper-lockfile";
 import { errnoCode } from "../shared/errno";
 import { diagnosticText } from "./diagnostic-text";
-import { RepositoryLocator } from "./repository";
 import { parseResourcePath } from "./resource-path";
 import type { ResourcePath } from "./resource-path";
-import { emptyOverrides, isGlobalResourcePath, isToggleValue } from "./resources";
+import { emptyOverrides, isToggleValue, repositoryLocation } from "./resources";
 import type { ToggleOverrides, ToggleValue } from "./resources";
 
 const STATE_VERSION = 7;
@@ -111,11 +110,7 @@ export type ToggleStateResult = Result.Result<ToggleOverrides, ToggleStateError>
 export type ToggleStateStore = {
   readonly load: () => ToggleStateResult;
 
-  readonly set: (
-    id: ResourcePath,
-    value: ToggleValue | "default",
-    origin?: "global" | "project",
-  ) => ToggleStateResult;
+  readonly set: (id: ResourcePath, value: ToggleValue | "default") => ToggleStateResult;
 };
 
 export class ToggleStateFile implements ToggleStateStore {
@@ -128,11 +123,7 @@ export class ToggleStateFile implements ToggleStateStore {
     return this.read("load");
   }
 
-  set(
-    id: ResourcePath,
-    value: ToggleValue | "default",
-    origin?: "global" | "project",
-  ): ToggleStateResult {
+  set(id: ResourcePath, value: ToggleValue | "default"): ToggleStateResult {
     const lock = fileSystem("update", this.path, () => {
       mkdirSync(dirname(this.path), { recursive: true });
       return lockSync(this.path, { realpath: false });
@@ -143,17 +134,13 @@ export class ToggleStateFile implements ToggleStateStore {
     }
 
     try {
-      return this.update(id, value, origin);
+      return this.update(id, value);
     } finally {
       release(lock.success);
     }
   }
 
-  private update(
-    id: ResourcePath,
-    value: ToggleValue | "default",
-    origin: "global" | "project" | undefined,
-  ): ToggleStateResult {
+  private update(id: ResourcePath, value: ToggleValue | "default"): ToggleStateResult {
     const stored = this.read("update");
 
     if (Result.isFailure(stored)) {
@@ -167,10 +154,7 @@ export class ToggleStateFile implements ToggleStateStore {
 
       const repositories = new Map(stored.success.repositories);
 
-      const location =
-        origin === "global" || isGlobalResourcePath(id)
-          ? undefined
-          : new RepositoryLocator().locate(id);
+      const location = repositoryLocation(id);
 
       if (location === undefined) {
         if (value === "default") {
@@ -344,7 +328,6 @@ function migrateLegacyState(
 
   const files = new Map<ResourcePath, ToggleValue>();
   const repositories = new Map<string, Map<string, ToggleValue>>();
-  const locator = new RepositoryLocator();
 
   for (const [key, entry] of Object.entries(entries).toSorted(([a], [b]) => a.localeCompare(b))) {
     const id = parseResourcePath(key);
@@ -354,7 +337,7 @@ function migrateLegacyState(
       return Result.fail(new ToggleStateMalformed(path, key));
     }
 
-    const location = isGlobalResourcePath(id) ? undefined : locator.locate(id);
+    const location = repositoryLocation(id);
 
     if (location === undefined) {
       files.set(id, value);

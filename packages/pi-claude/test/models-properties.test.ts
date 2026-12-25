@@ -4,20 +4,34 @@ import type { TestCase } from "@hegeldev/hegel";
 import { integers, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { propertySettings } from "../../../test-support/hegel-settings";
-import { minimumCacheableTokensFor, undatedModelId } from "../models";
+import {
+  minimumCacheableTokensFor,
+  modelFamilyOf,
+  models,
+  sdkModelSelectorFor,
+  undatedModelId,
+} from "../models";
 
 const settings = propertySettings(200);
 
 const KNOWN: ReadonlyArray<readonly [string, number]> = [
+  ["claude-sonnet", 512],
+  ["claude-opus", 512],
+  ["claude-fable", 512],
+  ["claude-haiku", 512],
   ["claude-5.5-sonnet", 512],
   ["claude-5.5-opus", 512],
   ["claude-5.2-fable", 512],
+  ["claude-5.1-fable", 512],
   ["claude-5.5-haiku", 512],
-  ["claude-4.5-haiku", 4096],
+  ["claude-4.5-haiku", 512],
   ["sonnet", 512],
   ["opus", 512],
+  ["fable", 512],
   ["haiku", 512],
   ["claude-haiku-4-5", 4096],
+  ["claude-sonnet-5-6", 512],
+  ["claude-opus-5-6", 512],
   ["claude-sonnet-5-5", 512],
   ["claude-opus-5-5", 512],
   ["claude-fable-5-2", 512],
@@ -93,6 +107,31 @@ function assertUnknownIsUndefined(tc: TestCase): void {
   }
 }
 
+function assertFamilyAndSelectorRouting(tc: TestCase): void {
+  const entry = tc.draw(sampledFrom(models));
+  const major = tc.draw(integers({ minValue: 3, maxValue: 9 }));
+  const minor = tc.draw(integers({ minValue: 0, maxValue: 9 }));
+  const date = drawDate(tc);
+
+  assert.equal(sdkModelSelectorFor(entry.id), entry.id);
+  assert.equal(sdkModelSelectorFor(`claude-${major}.${minor}-${entry.sdkModel}`), entry.sdkModel);
+
+  const concrete = `claude-${entry.sdkModel}-${major}-${minor}`;
+  const dated = `${concrete}-${date}`;
+  const legacyConcrete = `claude-${major}-${minor}-${entry.sdkModel}`;
+  assert.equal(sdkModelSelectorFor(concrete), concrete);
+  assert.equal(sdkModelSelectorFor(dated), dated);
+  assert.equal(sdkModelSelectorFor(legacyConcrete), legacyConcrete);
+
+  assert.equal(modelFamilyOf(concrete), entry.sdkModel);
+  assert.equal(modelFamilyOf(dated), entry.sdkModel);
+  assert.equal(modelFamilyOf(legacyConcrete), entry.sdkModel);
+  assert.equal(modelFamilyOf(entry.sdkModel), undefined);
+  assert.equal(modelFamilyOf(entry.id), entry.sdkModel);
+  assert.equal(modelFamilyOf(`claude-${major}.${minor}-${entry.sdkModel}`), undefined);
+  assert.equal(modelFamilyOf(`claude-other-${major}-${minor}`), undefined);
+}
+
 describe("model metadata properties", () => {
   test("claude prefix and date suffix never change a known id's minimum", () => {
     new Hegel((tc) => {
@@ -113,6 +152,14 @@ describe("model metadata properties", () => {
   test("non-keys and foreign prefixes have no minimum", () => {
     new Hegel((tc) => {
       assertUnknownIsUndefined(tc);
+    })
+      .settings(settings)
+      .runSync();
+  });
+
+  test("family routing maps current and legacy Pi ids to aliases while keeping concrete ids intact", () => {
+    new Hegel((tc) => {
+      assertFamilyAndSelectorRouting(tc);
     })
       .settings(settings)
       .runSync();

@@ -36,7 +36,9 @@ import type { SseBlock } from "./offline-sdk-sse";
 import { startOfflineTransport } from "./offline-sdk-transport";
 import {
   isolationPlanSchema,
+  refusalPlanSchema,
   retryPlanSchema,
+  runRefusalContract,
   runRetryContract,
   runWireContract,
 } from "./offline-sdk-wire";
@@ -65,6 +67,7 @@ const planSchema = z.discriminatedUnion("kind", [
   cachePlanSchema,
   isolationPlanSchema,
   retryPlanSchema,
+  refusalPlanSchema,
 ]);
 
 function readPlan() {
@@ -131,9 +134,10 @@ function recovering(scenario: Scenario): boolean {
   return scenario === "schema" || scenario === "malformed";
 }
 
-function assertAdvertised(body: unknown): void {
+function assertAdvertised(body: unknown): string {
   const payload = z
     .object({
+      model: z.string(),
       tools: z.array(
         z
           .object({
@@ -162,6 +166,8 @@ function assertAdvertised(body: unknown): void {
     payload.tools.map((tool) => tool.name).filter((name) => name.startsWith("mcp__pi__")),
     ["mcp__pi__probe"],
   );
+
+  return payload.model;
 }
 
 function correction(proof: Proof): string {
@@ -485,13 +491,13 @@ async function runScenario(proof: Proof) {
   const transport = await startOfflineTransport(
     () => proof.queries,
     (body, response) => {
-      assertAdvertised(body);
+      const model = assertAdvertised(body);
       proof.requests += 1;
       const callTurn = proof.requests === 1 || (recovering(proof.scenario) && proof.requests === 2);
       const normalStop = callTurn ? "tool_use" : "end_turn";
       replySse(response, {
         serial: proof.requests,
-        model: "claude-haiku-4-5-20251001",
+        model,
         blocks: responseBlocks(proof, callTurn),
         stop: proof.scenario === "invalid-terminal" ? "max_tokens" : normalStop,
       });
@@ -526,7 +532,7 @@ async function runScenario(proof: Proof) {
       [{ role: "user", content: "Offline fixture", timestamp: 0 }],
       { messages: [], tools: toolsFor(proof) },
       {
-        model: modelFixture({ id: "claude-4.5-haiku", reasoning: false }),
+        model: modelFixture({ id: "claude-haiku", reasoning: false }),
         convertToLlm: (history) => history.filter((message) => isMessage(message)),
         beforeToolCall: async ({ toolCall, args }) =>
           blockValidationRecovery(
@@ -610,6 +616,8 @@ async function runContract(): Promise<void> {
     process.stdout.write(JSON.stringify(await runWireContract(home, plan)));
   } else if (plan.kind === "retry") {
     process.stdout.write(JSON.stringify(await runRetryContract(plan)));
+  } else if (plan.kind === "refusal") {
+    process.stdout.write(JSON.stringify(await runRefusalContract(plan)));
   } else {
     process.stdout.write(JSON.stringify(await runScenario(createProof(home, plan.kind))));
   }

@@ -16,11 +16,7 @@ import {
   withPolicyDirectory,
 } from "./policy-property-fixture";
 
-const labels = [
-  "bidi-and-mixed-case-url",
-  "escape-pushes-over-budget",
-  "two-resource-labels",
-] as const;
+const labels = ["bidi-and-mixed-case-url", "escape-pushes-over-budget"] as const;
 const control = /\p{Cc}|\p{Bidi_Control}/u;
 const secret = /private-token|https?:\/\//iu;
 
@@ -44,21 +40,12 @@ function assertSafe(text: string, head: string, escaped: ReadonlyArray<string>, 
   }
 }
 
-function assertComposedDiagnostics(root: string, draw: ReturnType<typeof drawDiagnostic>) {
+async function assertComposedDiagnostics(root: string, draw: ReturnType<typeof drawDiagnostic>) {
   const payload = `${draw.terminal}${draw.bidi} ${draw.scheme}://example.invalid/private-token ${draw.tail}`;
   const characters = [draw.terminal, draw.bidi];
-  const alpha = join(root, "alpha/SKILL.md");
-  const beta = join(root, "beta/SKILL.md");
-  const skills = [
-    fixtureSkill(fixtureResource(alpha, "skill", "alpha")),
-    fixtureSkill(fixtureResource(beta, "skill", `beta ${payload}`)),
-  ];
-  const state = Result.succeed(
-    fileChoices([
-      [alpha, "disabled"],
-      [beta, "disabled"],
-    ]),
-  );
+  const path = join(root, "beta/SKILL.md");
+  const skills = [fixtureSkill(fixtureResource(path, "skill", `beta ${payload}`))];
+  const state = Result.succeed(fileChoices([[path, "disabled"]]));
   const hooks = policyHooks({ load: () => state, set: () => state });
   const ctx = {
     ui: { notify: () => undefined },
@@ -74,19 +61,16 @@ function assertComposedDiagnostics(root: string, draw: ReturnType<typeof drawDia
       ctx,
     );
     const call = guardCall(root, hooks.tool);
-    const refused = call(
-      { toolName: "bash", input: { command: `cat '${alpha}' '${beta}'` } },
+    const refused = await call(
+      { toolName: "read", input: { path } },
       { parentSession: "missing-parent" },
     );
     assert.equal(refused?.block, true);
     const reason = refused?.reason ?? "";
-    const [name, consequence] = reason.split(". This command did not run.");
+    const [name, consequence] = reason.split(". Continue without it,");
     const prefix = "/skills blocked access to ";
-    assertSafe(name ?? "", `${prefix}skill "alpha", skill "beta`, characters, 512 + prefix.length);
-    assert.match(
-      consequence ?? "",
-      /Continue without them, do not retry them with any path or tool/u,
-    );
+    assertSafe(name ?? "", `${prefix}skill "beta`, characters, 512 + prefix.length);
+    assert.match(consequence ?? "", /do not retry it with any path or tool/u);
     assertStateDiagnostics(payload, characters);
   } finally {
     hooks.close();
@@ -114,11 +98,10 @@ describe("diagnostic composition properties", () => {
     "composed refusals and state diagnostics retain context without hostile text",
     async () => {
       const hits = await withPolicyDirectory(async (root) =>
-        reachRun(propertySettings(100), labels, (tc, hit) => {
-          assertComposedDiagnostics(root, drawDiagnostic(tc));
+        reachRun(propertySettings(100), labels, async (tc, hit) => {
+          await assertComposedDiagnostics(root, drawDiagnostic(tc));
           hit("bidi-and-mixed-case-url");
           hit("escape-pushes-over-budget");
-          hit("two-resource-labels");
         }),
       );
       expect(hits.size).toBe(labels.length);

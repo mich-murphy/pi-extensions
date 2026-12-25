@@ -139,7 +139,7 @@ pub fn decode_frame(bytes: &[u8], role: Role) -> Result<Value, DecodeError> {
 ///
 /// # Errors
 /// Rejects invalid strict JSON, generic limits and operation-envelope violations.
-pub fn decode_json(bytes: &[u8], _role: Role) -> Result<Value, DecodeError> {
+pub fn decode_json(bytes: &[u8]) -> Result<Value, DecodeError> {
     decode_json_bounded(bytes, MAX_BODY)
 }
 
@@ -179,6 +179,18 @@ pub(crate) fn decode_json_bounded(bytes: &[u8], maximum: usize) -> Result<Value,
         return Err(DecodeError);
     }
     Ok(value)
+}
+
+/// Lower-case hex, as identifiers and digests are written.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use fmt::Write;
+    bytes.iter().fold(
+        String::with_capacity(bytes.len() * 2),
+        |mut output, byte| {
+            write!(output, "{byte:02x}").expect("writing to String cannot fail");
+            output
+        },
+    )
 }
 
 fn object<'a>(
@@ -222,24 +234,17 @@ fn identifier(value: &Value) -> Result<(), DecodeError> {
     Ok(())
 }
 fn machine(value: &Value) -> Result<(), DecodeError> {
-    let value = text(value, 32)?;
-    if !value.as_bytes()[0].is_ascii_lowercase()
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        return Err(DecodeError);
-    }
-    Ok(())
+    named(value, crate::config::machine)
 }
 fn key(value: &Value) -> Result<(), DecodeError> {
-    if !text(value, 64)?
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err(DecodeError);
+    named(value, crate::config::scope)
+}
+fn named(value: &Value, valid: fn(&str) -> bool) -> Result<(), DecodeError> {
+    if value.as_str().is_some_and(valid) {
+        Ok(())
+    } else {
+        Err(DecodeError)
     }
-    Ok(())
 }
 fn peer(value: &Value) -> Result<(), DecodeError> {
     object(value, &["machineId", "sessionId", "runtimeNonce"], &[])?;
@@ -658,7 +663,7 @@ fn status_value(value: &Value) -> Result<(), DecodeError> {
 /// # Errors
 /// Rejects all generic, schema, role and descriptor-encoding violations.
 pub fn decode_body(bytes: &[u8], role: Role) -> Result<Value, DecodeError> {
-    let value = decode_json(bytes, role)?;
+    let value = decode_json(bytes)?;
     validate_value(&value, role)?;
     if value["op"] == "roster.event" && value["event"]["tag"] == "upsert" {
         let event = raw_field(bytes, "event")?;

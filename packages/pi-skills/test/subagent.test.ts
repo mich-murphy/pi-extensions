@@ -131,11 +131,8 @@ function session(store: ToggleStateStore, options: { id: string; cwd: string; pa
 
       return { result, visible: systemPromptOptions.skills.map(({ name }) => name) };
     },
-    read(path: string) {
+    async read(path: string) {
       return handlers.tool_call?.({ toolName: "read", input: { path } }, ctx);
-    },
-    bash(command: string) {
-      return handlers.tool_call?.({ toolName: "bash", input: { command } }, ctx);
     },
     type(text: string) {
       handlers.input?.({ text, source: "interactive" }, ctx);
@@ -217,28 +214,29 @@ describe("subagents follow the parent", () => {
     Reflect.deleteProperty(globalThis, REGISTRY);
   });
 
-  test("a child can read the skills the parent invoked manually", () => {
+  test("a child can read the skills the parent invoked manually", async () => {
     const { parent, child } = family(mutableStore().store);
     child.run([childDeploy]);
 
-    expect(child.read(deployReference("/work/child"))).toMatchObject({ block: true });
+    await expect(child.read(deployReference("/work/child"))).resolves.toMatchObject({
+      block: true,
+    });
     parent.type("/skill:deploy ship it");
-    expect(child.read(deployReference("/work/child"))).toBeUndefined();
-    expect(child.bash(`cat ${deployReference("/work/child")}`)).toBeUndefined();
+    await expect(child.read(deployReference("/work/child"))).resolves.toBeUndefined();
     expect(child.run([childDeploy]).visible).toStrictEqual(["deploy"]);
   });
 
-  test("a parent toggle reaches a running child at its next tool call and run", () => {
+  test("a parent toggle reaches a running child at its next tool call and run", async () => {
     const parentState = mutableStore();
     const { child } = family(parentState.store);
     child.freeze([research]);
 
     expect(child.run([research]).result).toBeUndefined();
-    expect(child.read(research.filePath)).toBeUndefined();
+    await expect(child.read(research.filePath)).resolves.toBeUndefined();
 
     parentState.set(research.filePath, "disabled");
 
-    expect(child.read(research.filePath)).toMatchObject({ block: true });
+    await expect(child.read(research.filePath)).resolves.toMatchObject({ block: true });
     const { result, visible } = child.run([research]);
     expect(visible).toStrictEqual(["research"]);
     expect(result).toMatchObject({
@@ -246,12 +244,12 @@ describe("subagents follow the parent", () => {
     });
   });
 
-  test("a parent whose state cannot load blocks every listed resource in the child", () => {
+  test("a parent whose state cannot load blocks every listed resource in the child", async () => {
     const parentState = mutableStore();
     const { child } = family(parentState.store);
     parentState.fail();
 
-    expect(child.read(research.filePath)).toMatchObject({ block: true });
+    await expect(child.read(research.filePath)).resolves.toMatchObject({ block: true });
     expect(child.run([research]).visible).toStrictEqual(["research"]);
   });
 
@@ -263,7 +261,7 @@ describe("subagents follow the parent", () => {
     expect(sessionPolicy("0199aaaa-0000-7000-8000-000000000009")).toBeDefined();
   });
 
-  test("a grandchild follows the root session through its parent", () => {
+  test("a grandchild follows the root session through its parent", async () => {
     const { parent, child } = family(mutableStore({ [parentDeploy.filePath]: "enabled" }).store);
     child.run([childDeploy]);
 
@@ -277,12 +275,12 @@ describe("subagents follow the parent", () => {
     const deploy = skill("/work/grandchild/.agents/skills/deploy/SKILL.md", "deploy", "project");
 
     expect(grandchild.run([deploy]).visible).toStrictEqual(["deploy"]);
-    expect(grandchild.read(deployReference("/work/grandchild"))).toBeUndefined();
+    await expect(grandchild.read(deployReference("/work/grandchild"))).resolves.toBeUndefined();
     parent.shutdown();
     expect(grandchild.run([deploy]).visible).toStrictEqual([]);
   });
 
-  test("a parent cycle ends without recursing forever", () => {
+  test("a parent cycle ends without recursing forever", async () => {
     const a = session(mutableStore().store, { id: PARENT, cwd: "/work/a", parent: CHILD });
     const b = session(mutableStore().store, { id: CHILD, cwd: "/work/b", parent: PARENT });
     a.start();
@@ -290,7 +288,7 @@ describe("subagents follow the parent", () => {
     a.run([research]);
     b.run([research]);
 
-    expect(a.read(research.filePath)).toMatchObject({ block: true });
+    await expect(a.read(research.filePath)).resolves.toMatchObject({ block: true });
     expect(b.run([research]).visible).toStrictEqual(["research"]);
   });
 });

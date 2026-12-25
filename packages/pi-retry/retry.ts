@@ -26,9 +26,7 @@ import { isFailure, try as tryResult } from "effect/Result";
 import {
   Boolean as SchemaBoolean,
   Finite,
-  Literal,
   Number as SchemaNumber,
-  String as SchemaString,
   Struct,
   declare,
   is,
@@ -36,6 +34,9 @@ import {
   makeFilter,
 } from "effect/Schema";
 import { onOffCommand } from "../shared/on-off-command";
+import { readSessionSetting } from "../shared/session-setting";
+import type { SettingSession } from "../shared/session-setting";
+import { UNEXPLAINED_CLAUDE_FAILURES } from "../shared/unexplained-claude-failures";
 import { USAGE_LIMIT_CHANNEL, ceilMinute, readUsageLimitNotice } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
 
@@ -57,10 +58,9 @@ const CHECK_INTERVAL_MS = 60 * 1000;
 
 const MINUTE_MS = 60 * 1000;
 
-const TRANSIENT_ERROR_MESSAGES: ReadonlySet<string> = new Set([
-  "Claude Code stopped with an error but did not say why.",
-  "Claude Code failed to start with an unexpected error.",
-]);
+const TRANSIENT_ERROR_MESSAGES: ReadonlySet<string> = new Set(
+  Object.values(UNEXPLAINED_CLAUDE_FAILURES),
+);
 
 export type TransientSettings = {
   readonly enabled: boolean;
@@ -87,7 +87,7 @@ export type MarkerRenderer = (
 ) => Component;
 
 export type RetryContext = Pick<ExtensionContext, "mode" | "isIdle"> & {
-  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getEntries" | "getSessionId">;
+  readonly sessionManager: SettingSession;
   readonly model?: { readonly contextWindow: number } | undefined;
   readonly ui: Pick<ExtensionContext["ui"], "notify"> & {
     readonly setWidget: (key: string, content: WidgetFactory | undefined) => void;
@@ -229,26 +229,6 @@ function readTransientSettings(settings: unknown): TransientSettings | undefined
   }
 
   return validateTransientSettings(transient);
-}
-
-const isSavedSetting = is(
-  Struct({ version: Literal(1), enabled: SchemaBoolean, sessionId: SchemaString }),
-);
-
-function savedSetting(sessionManager: RetryContext["sessionManager"]): boolean | undefined {
-  const sessionId = sessionManager.getSessionId();
-
-  return sessionManager
-    .getEntries()
-    .flatMap((entry) =>
-      entry.type === "custom" &&
-      entry.customType === SETTING_TYPE &&
-      isSavedSetting(entry.data) &&
-      entry.data.sessionId === sessionId
-        ? [entry.data.enabled]
-        : [],
-    )
-    .at(-1);
 }
 
 function isTransientFailure(message: AssistantMessage, contextWindow?: number): boolean {
@@ -535,7 +515,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   }
 
   pi.on("session_start", (_event, ctx) => {
-    enabled = savedSetting(ctx.sessionManager) ?? true;
+    enabled = readSessionSetting(ctx.sessionManager, SETTING_TYPE) ?? true;
   });
 
   pi.on("agent_start", () => {

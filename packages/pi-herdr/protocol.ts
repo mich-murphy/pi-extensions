@@ -228,14 +228,6 @@ const SessionSnapshotSchema = Schema.Struct({
 
 export type SessionSnapshot = typeof SessionSnapshotSchema.Type;
 
-export const PongResponseSchema = Schema.Struct({
-  type: Schema.Literal("pong"),
-  version: Schema.String,
-  protocol: Schema.Int,
-});
-
-export type PongResponse = typeof PongResponseSchema.Type;
-
 export const SessionSnapshotResponseSchema = Schema.Struct({
   type: Schema.Literal("session_snapshot"),
   snapshot: SessionSnapshotSchema,

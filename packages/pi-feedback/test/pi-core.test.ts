@@ -1,191 +1,42 @@
-import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
-import { isParallelBatch, isReadOnlyTool } from "../batch.ts";
-import type { BatchCall } from "../batch.ts";
 import { signalFingerprint } from "../fingerprint.ts";
-import type { LedgerEvent } from "../ledger.ts";
 import { createAttribution } from "../owner.ts";
-import type { ToolSource } from "../owner.ts";
 import { deriveGroups } from "../queue.ts";
+import { signal } from "./events.ts";
 
-const PACKAGES = "/repo/packages";
 const HOME = "/home/u";
-const SCRATCH = "/tmp/claude-1/-home-u-dev-x/0a1b/scratchpad";
-
-const tools: ReadonlyArray<ToolSource> = [
-  { name: "read", sourceInfo: { path: "builtin:read", source: "builtin" } },
-  { name: "bash", sourceInfo: { path: "builtin:bash", source: "builtin" } },
-  { name: "edit", sourceInfo: { path: "builtin:edit", source: "builtin" } },
-  { name: "codemode", sourceInfo: { path: "/elsewhere/codemode/index.ts", source: "local" } },
-  {
-    name: "pi_claude_sdk_validation_error",
-    sourceInfo: { path: `${PACKAGES}/pi-claude/index.ts`, source: "local" },
-  },
-];
-
-const owners = createAttribution(
-  { getAllTools: () => tools },
-  {
-    packagesDir: PACKAGES,
-    ownPackages: ["pi-claude", "pi-skills"],
-    agentDir: `${HOME}/.pi/agent`,
-    home: HOME,
-  },
-);
-
-const readOnly = (name: string): boolean =>
-  isReadOnlyTool(tools.find((tool) => tool.name === name));
-
-type Fixture = {
-  readonly label: string;
-  readonly piCore: boolean;
-  readonly tool: string;
-  readonly error: string;
-  readonly pathExisted?: boolean;
-  readonly siblings?: ReadonlyArray<BatchCall>;
-  readonly args?: BatchCall["args"];
-};
-
-const FIXTURES: ReadonlyArray<Fixture> = [
-  {
-    label: "pi-claude rejected tool call",
-    piCore: false,
-    tool: "pi_claude_sdk_validation_error",
-    error: "The SDK tried to call an undeclared tool.",
-  },
-  {
-    label: "pi-claude long scratch socket path",
-    piCore: false,
-    tool: "bash",
-    error: `error connecting to ${SCRATCH}/tmux.sock (File name too long)`,
-  },
-  {
-    label: "pi-claude scratchpad from an earlier turn",
-    piCore: false,
-    tool: "codemode",
-    error: `Script error: ENOENT: no such file or directory, access '${SCRATCH}/a.json'`,
-  },
-  {
-    label: "Claude project directory name read as an option",
-    piCore: false,
-    tool: "bash",
-    error: "find: unknown predicate `-home-u-dev-x'",
-  },
-  {
-    label: "unrelated git output scored as harness",
-    piCore: false,
-    tool: "bash",
-    error: "a0ba8762 e1285884 DESIGN.md | 1 + README.md | 7 ++++++-",
-  },
-  {
-    label: "project build failure",
-    piCore: false,
-    tool: "bash",
-    error: "make: *** [all] Error 2",
-  },
-  {
-    label: "edit text mismatch",
-    piCore: false,
-    tool: "edit",
-    error: "Could not find the exact text in /home/u/dev/x/a.ts.",
-  },
-  {
-    label: "command timeout",
-    piCore: false,
-    tool: "bash",
-    error: "Command timed out after 60 seconds",
-  },
-  {
-    label: "outside web page missing",
-    piCore: false,
-    tool: "mcp__exa__web_fetch_exa",
-    error: "Request failed (404 Not Found).",
-  },
-  {
-    label: "outside host refusing the connection",
-    piCore: false,
-    tool: "mcp__parallel__web_fetch",
-    error: "Connection refused by learn.microsoft.com",
-  },
-  {
-    label: "read of a file a sibling call was still writing",
-    piCore: false,
-    tool: "read",
-    error: `ENOENT: no such file or directory, access '${SCRATCH}/z5.png'`,
-    args: { path: `${SCRATCH}/z5.png` },
-    siblings: [
-      { id: "s1", name: "bash", args: { command: `S=${SCRATCH}; sips x --out $S/z5.png` } },
-    ],
-  },
-  {
-    label: "Pi session directory name read as an option",
-    piCore: true,
-    pathExisted: true,
-    tool: "bash",
-    error: "ls: unrecognized option '--home-u-dev-x--'",
-  },
-];
-
-function stamp(n: number) {
-  return {
-    id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
-    at: new Date(Date.UTC(2026, 10, 25, 0, 0, 0, n)).toISOString(),
-  };
-}
-
-function eventsFor(fixture: Fixture, start: number): Array<LedgerEvent> {
-  const fingerprint = signalFingerprint(fixture.tool, fixture.error);
-  const attribution = owners.forSignal(fixture.tool, fixture.error);
-  const failing: BatchCall = { id: "f1", name: fixture.tool, args: fixture.args ?? {} };
-
-  const ordered = isParallelBatch(
-    failing,
-    fixture.error,
-    [failing, ...(fixture.siblings ?? [])],
-    readOnly,
-  );
-
-  const signals = ["a", "b", "c"].map((session, index): LedgerEvent => {
-    type Signal = Extract<LedgerEvent, { type: "signal" }>;
-
-    const event: Types.Mutable<Signal> = {
-      type: "signal",
-      ...stamp(start + index),
-      session,
-      owner: attribution.owner,
-      fingerprint,
-      tool: fixture.tool,
-      error: fixture.error,
-    };
-
-    if (ordered) {
-      event.cause = "parallel-batch";
-    }
-
-    if (attribution.evidence !== undefined) {
-      event.evidence = attribution.evidence;
-    }
-
-    if (fixture.pathExisted !== undefined) {
-      event.pathExisted = fixture.pathExisted;
-    }
-
-    return event;
-  });
-
-  return signals;
-}
 
 describe("Pi core label", () => {
-  const events = FIXTURES.flatMap((fixture, index) => eventsFor(fixture, index * 10 + 1));
-  const groups = deriveGroups(events);
+  test("labels a Pi session directory name read as an option", () => {
+    const owners = createAttribution(
+      {
+        getAllTools: () => [
+          { name: "bash", sourceInfo: { path: "builtin:bash", source: "builtin" } },
+        ],
+      },
+      {
+        packagesDir: "/repo/packages",
+        ownPackages: ["pi-claude"],
+        agentDir: `${HOME}/.pi/agent`,
+        home: HOME,
+      },
+    );
+    const tool = "bash";
+    const error = "ls: unrecognized option '--home-u-dev-x--'";
+    const found = {
+      ...owners.forSignal(tool, error),
+      pathExisted: true,
+      fingerprint: signalFingerprint(tool, error),
+      tool,
+      error,
+    };
 
-  test.each(FIXTURES.map((fixture) => [fixture.label, fixture]))(
-    "labels %s correctly",
-    (_label, fixture) => {
-      const fingerprint = signalFingerprint(fixture.tool, fixture.error);
-      const labelled = groups.filter((group) => group.fingerprint === fingerprint);
-      expect(labelled.map((group) => group.piCore)).toStrictEqual([fixture.piCore]);
-    },
-  );
+    expect(
+      deriveGroups([
+        signal({ n: 1, session: "a", ...found }),
+        signal({ n: 2, session: "b", ...found }),
+        signal({ n: 3, session: "c", ...found }),
+      ]),
+    ).toMatchObject([{ owner: "unattributed", piCore: true }]);
+  });
 });

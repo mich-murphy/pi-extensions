@@ -1,7 +1,6 @@
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type {
-  ExtensionAPI,
   MessageEndEvent,
   SessionStartEvent,
   SessionTreeEvent,
@@ -18,10 +17,6 @@ import type {
 } from "../feedback.ts";
 import type { FooterContext } from "../footer.ts";
 import type { FeedbackCommandContext } from "../toggle.ts";
-import type { TriageRegistration } from "../triage-tool.ts";
-import { TRIAGE_TOOL } from "../triage-verdict.ts";
-
-type TriageTool = Parameters<TriageRegistration["registerTool"]>[0];
 
 type Command = Parameters<FeedbackRegistration["registerCommand"]>[1];
 
@@ -58,10 +53,6 @@ type Exposure = NonNullable<FeedbackTool["exposure"]>;
 type EndHandler = (event: ToolExecutionEndEvent, ctx: FeedbackContext) => Promise<void>;
 
 type MessageHandler = (event: Pick<MessageEndEvent, "message">) => void;
-
-function isFeedbackTool(tool: FeedbackTool | TriageTool): tool is FeedbackTool {
-  return tool.name !== TRIAGE_TOOL;
-}
 
 function isEndHandler(name: string, _handler: Handler): _handler is EndHandler {
   return name === "tool_execution_end";
@@ -112,7 +103,6 @@ export function fakePi(
   excluded: ReadonlyArray<string> = [],
 ) {
   const tools: Array<FeedbackTool> = [];
-  const triageTools: Array<TriageTool> = [];
   const extensionTools = new Map<string, { exposure: Exposure; defaultActive: boolean }>();
   const renderers = new Map<string, NoteRenderer>();
   const commands = new Map<string, Command>();
@@ -205,34 +195,8 @@ export function fakePi(
     },
   ];
 
-  const execs: Array<{
-    command: string;
-    args: ReadonlyArray<string>;
-    signal: AbortSignal | undefined;
-  }> = [];
-  let execResult = { stdout: "", stderr: "", code: 0, killed: false, truncated: false };
-  let execHeld: Promise<void> | undefined;
-
-  const pi: FeedbackRegistration & TriageRegistration & Pick<ExtensionAPI, "exec"> = {
-    exec: async (command, args, options) => {
-      const signal = options?.signal;
-      execs.push({ command, args, signal });
-      const aborted = new Promise<void>((resolve) => {
-        signal?.addEventListener("abort", () => {
-          resolve();
-        });
-      });
-      await Promise.race([execHeld ?? Promise.resolve(), aborted]);
-
-      return signal?.aborted === true ? { ...execResult, killed: true } : execResult;
-    },
-    registerTool: (tool: FeedbackTool | TriageTool) => {
-      if (!isFeedbackTool(tool)) {
-        triageTools.push(tool);
-
-        return;
-      }
-
+  const pi: FeedbackRegistration = {
+    registerTool: (tool) => {
       registrations += 1;
       const index = tools.findIndex((known) => known.name === tool.name);
       tools.splice(index === -1 ? tools.length : index, 1, tool);
@@ -301,12 +265,12 @@ export function fakePi(
 
   const ctx = (): FeedbackContext => ({
     sessionManager,
-    model: { provider: "claude", id: "claude-opus-5-5" },
+    model: { provider: "claude", id: "claude-opus" },
   });
 
   const commandCtx: FeedbackCommandContext = {
     sessionManager,
-    model: { provider: "claude", id: "claude-opus-5-5" },
+    model: { provider: "claude", id: "claude-opus" },
     ui: {
       notify: (message, level) => {
         notifications.push({ message, level });
@@ -333,19 +297,6 @@ export function fakePi(
   return {
     pi,
     tools,
-    triageTools,
-    execs,
-    holdExec: () => {
-      const { promise, resolve } = Promise.withResolvers<undefined>();
-      execHeld = promise.then(() => undefined);
-
-      return () => {
-        resolve(undefined);
-      };
-    },
-    setExecResult: (next: { stdout: string; stderr: string; code: number }) => {
-      execResult = { ...next, killed: false, truncated: false };
-    },
     notes,
     notifications,
     statusCalls,
@@ -538,6 +489,7 @@ export function fakePi(
 
       await command.handler(args, commandCtx);
     },
+    commandDescription: () => commands.get("feedback")?.description,
     completions: (prefix: string) =>
       (commands.get("feedback")?.getArgumentCompletions(prefix) ?? []).map((item) => item.value),
     render: (customType: string, data: JsonValue) =>

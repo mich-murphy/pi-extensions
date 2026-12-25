@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { fuzzyFilter, fuzzyMatch } from "@earendil-works/pi-tui";
+import { fuzzyFilter } from "@earendil-works/pi-tui";
 import type { TestCase } from "@hegeldev/hegel";
 import { booleans, integers, oneOf, sampledFrom } from "@hegeldev/hegel/generators";
 import { absurd } from "effect/Function";
@@ -12,7 +12,7 @@ import type { ChatModelConfig } from "../models";
 
 type RankedModel = ChatModelConfig & { readonly provider: "claude" };
 type ModelRankReach =
-  | "query matches both haiku"
+  | "query matches all models"
   | "query matches label only"
   | "query matches one model";
 
@@ -22,8 +22,6 @@ const REGISTERED_MODELS: ReadonlyArray<RankedModel> = models.map((entry) => ({
 }));
 
 const RANK_SEARCH_PENALTY = 5;
-const LEGACY_HAIKU = "claude-4.5-haiku";
-const CURRENT_HAIKU = "claude-5.5-haiku";
 const LEGACY_SUFFIX = "(official Agent SDK)";
 
 function selectorSearchText(model: RankedModel, includeLabel = true): string {
@@ -149,31 +147,10 @@ function drawQuery(tc: TestCase): string {
   return applyCaseVariant(tc, `${first} ${second}`);
 }
 
-function haikuOrder(ids: ReadonlyArray<string>, label: string): void {
-  const currentIndex = ids.indexOf(CURRENT_HAIKU);
-  const legacyIndex = ids.indexOf(LEGACY_HAIKU);
-
-  if (currentIndex !== -1 && legacyIndex !== -1) {
-    assert.ok(
-      currentIndex < legacyIndex,
-      `${label}: expected ${CURRENT_HAIKU} (${String(currentIndex)}) before ${LEGACY_HAIKU} (${String(legacyIndex)})`,
-    );
-  }
-}
-
-function rawSelectorScore(model: RankedModel, query: string): number {
-  const tokens = query
-    .trim()
-    .split(/[\s/]+/u)
-    .filter((token) => token.length > 0);
-  const text = selectorSearchText(model);
-
-  return tokens.reduce((total, token) => total + fuzzyMatch(token, text).score, 0);
-}
-
 function assertRegisteredLabels(): void {
   for (const model of REGISTERED_MODELS) {
     assert.equal(model.label, "Agent SDK", model.id);
+    assert.equal(model.rank, undefined, model.id);
     assert.ok(!model.name.includes(LEGACY_SUFFIX), `${model.id}: ${model.name}`);
   }
 }
@@ -220,16 +197,6 @@ function assertDemotionPreservesMembership(
   );
 }
 
-function assertSelectorHaikuOrder(query: string, selectorIds: ReadonlyArray<string>): void {
-  const currentHaiku = REGISTERED_MODELS.find((model) => model.id === CURRENT_HAIKU);
-  const legacyHaiku = REGISTERED_MODELS.find((model) => model.id === LEGACY_HAIKU);
-  assert.ok(currentHaiku !== undefined && legacyHaiku !== undefined);
-
-  if (rawSelectorScore(currentHaiku, query) <= rawSelectorScore(legacyHaiku, query)) {
-    haikuOrder(selectorIds, `selector(${JSON.stringify(query)})`);
-  }
-}
-
 function matchesLabelOnly(
   ordered: ReadonlyArray<RankedModel>,
   query: string,
@@ -249,10 +216,7 @@ function recordModelRankReach(
   hit: Hit<ModelRankReach>,
 ): void {
   const reached: ReadonlyArray<readonly [ModelRankReach, boolean]> = [
-    [
-      "query matches both haiku",
-      selectorIds.includes(CURRENT_HAIKU) && selectorIds.includes(LEGACY_HAIKU),
-    ],
+    ["query matches all models", selectorIds.length === REGISTERED_MODELS.length],
     ["query matches label only", matchesLabelOnly(ordered, query, selectorIds)],
     ["query matches one model", selectorIds.length === 1],
   ];
@@ -273,8 +237,6 @@ function checkModelRankCase(tc: TestCase, hit: Hit<ModelRankReach>): void {
   const selectorIds = selectorRanking(ordered, query).map((model) => model.id);
   const listIds = listModelsRanking(ordered, query).map((model) => model.id);
 
-  haikuOrder(listIds, `list-models(${JSON.stringify(query)})`);
-  assertSelectorHaikuOrder(query, selectorIds);
   assertDemotionPreservesMembership(tc, ordered, query, selectorIds, listIds);
   recordModelRankReach(ordered, query, selectorIds, hit);
 }
@@ -283,12 +245,12 @@ const PROPERTY_TIMEOUT = propertyTimeout(30_000);
 
 describe("model label and rank properties", () => {
   test(
-    "labels, haiku ranking, and rank-only demotion hold across generated queries",
+    "labels and rank-only demotion hold across generated queries",
     { timeout: PROPERTY_TIMEOUT },
     async () => {
       await reachRun<ModelRankReach>(
         propertySettings(200),
-        ["query matches both haiku", "query matches label only", "query matches one model"],
+        ["query matches all models", "query matches label only", "query matches one model"],
         checkModelRankCase,
       );
     },

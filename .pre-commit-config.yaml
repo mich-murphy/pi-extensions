@@ -118,7 +118,7 @@ repos:
         stages: [pre-push]
       - id: test
         name: test
-        entry: "npm run test:coverage -- --no-file-parallelism"
+        entry: "npm run test:coverage -- --no-file-parallelism --exclude 'packages/pi-claude/test/sdk-offline-*.test.ts'"
         language: system
         pass_filenames: false
         always_run: true

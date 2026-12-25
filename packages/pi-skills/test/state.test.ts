@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
   mkdirSync,
   mkdtempSync,
@@ -23,6 +25,29 @@ import type { ToggleStateError, ToggleStateResult } from "../state";
 
 const FILE_NAME_MAX_BYTES = 255;
 const temporaryDirectories: Array<string> = [];
+const OTHER_SESSION = `
+  const { readFileSync, renameSync, writeFileSync } = require("node:fs");
+  const { lockSync } = require("proper-lockfile");
+  const [path, ...ids] = process.argv.slice(1);
+  const lock = () => {
+    for (;;) {
+      try {
+        return lockSync(path, { realpath: false });
+      } catch (error) {
+        if (error.code !== "ELOCKED") throw error;
+      }
+    }
+  };
+  process.stdout.write("ready");
+  for (const id of ids) {
+    const release = lock();
+    const state = JSON.parse(readFileSync(path, "utf8"));
+    state.files[id] = "disabled";
+    writeFileSync(path + ".other", JSON.stringify(state));
+    renameSync(path + ".other", path);
+    release();
+  }
+`;
 
 type StateDocument = typeof Schema.Json.Type;
 
@@ -61,6 +86,20 @@ function failureOf(result: ToggleStateResult): ToggleStateError {
   }
 
   return result.failure;
+}
+
+function saveWhenFree(store: ToggleStateFile, id: ResourcePath): ToggleStateResult {
+  let result = store.set(id, "disabled");
+
+  while (
+    Result.isFailure(result) &&
+    result.failure._tag === "ToggleStateUnavailable" &&
+    result.failure.code === "ELOCKED"
+  ) {
+    result = store.set(id, "disabled");
+  }
+
+  return result;
 }
 
 describe("toggleStateFile", () => {
@@ -231,6 +270,26 @@ describe("toggleStateFile", () => {
       [second, "disabled"],
     ]);
   });
+
+  test("keeps every choice when another process saves at the same time", async () => {
+    const { resourceFile, statePath, store, writeState } = testContext();
+    const ours = Array.from({ length: 100 }, (_, index) => resourceFile(`ours-${index}`));
+    const theirs = Array.from({ length: 100 }, (_, index) => resourceFile(`theirs-${index}`));
+    writeState({ version: 7, files: {}, repositories: {} });
+    const other = spawn(process.execPath, ["--eval", OTHER_SESSION, statePath, ...theirs], {
+      stdio: ["ignore", "pipe", "inherit"],
+      timeout: 10_000,
+    });
+    const exited = once(other, "exit");
+    await once(other.stdout, "data");
+
+    for (const id of ours) {
+      overrides(saveWhenFree(store, id));
+    }
+
+    await expect(exited).resolves.toStrictEqual([0, null]);
+    expect(new Set(overrides(store.load()).keys())).toStrictEqual(new Set([...ours, ...theirs]));
+  }, 15_000);
 
   test("propagates a bug instead of reporting it as a state failure", () => {
     const store = new ToggleStateFile(`${tmpdir()}/bad\0path.json`);

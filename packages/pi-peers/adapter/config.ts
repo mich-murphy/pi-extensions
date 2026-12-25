@@ -18,19 +18,21 @@ function hasControls(value: string): boolean {
 
 export const SOCKET_PATH_MAX_BYTES = 100;
 
+export function isSocketPath(value: string): boolean {
+  return (
+    isAbsolute(value) &&
+    Buffer.byteLength(value) <= SOCKET_PATH_MAX_BYTES &&
+    !hasControls(value) &&
+    !/\/\.{0,2}$/u.test(value)
+  );
+}
+
 const scope = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/u));
 const machine = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/u));
 
 const configuration = Schema.Struct({
   machineId: machine,
-  socketPath: Schema.String.check(
-    Schema.makeFilter<string>(
-      (value) =>
-        isAbsolute(value) &&
-        Buffer.byteLength(value) <= SOCKET_PATH_MAX_BYTES &&
-        !hasControls(value),
-    ),
-  ),
+  socketPath: Schema.String.check(Schema.makeFilter(isSocketPath)),
   scopeIds: Schema.Array(scope).check(
     Schema.makeFilter<ReadonlyArray<string>>(
       (items) => items.length >= 1 && items.length <= 4 && new Set(items).size === items.length,

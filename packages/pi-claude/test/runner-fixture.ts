@@ -5,7 +5,14 @@ import type { BridgeEvent } from "../bridge";
 import type { SdkResultError, SdkTurnFailure } from "../sdk/errors";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
 import type { RunnerOptions, RunSdkQuery } from "../sdk/runner";
-import { deliverToolUses, drain, installedHook, requestFixture, sonnet } from "./fixtures";
+import {
+  deliverToolUses,
+  drain,
+  installedHook,
+  requestFixture,
+  resultMessage,
+  sonnet,
+} from "./fixtures";
 import type { ToolUse } from "./fixtures";
 
 export type SdkQueryParameters = Parameters<RunSdkQuery>[0];
@@ -62,16 +69,25 @@ export async function capturedParameters(
   request: AgentRequest,
   model = sonnet,
   options: SimpleStreamOptions = {},
+  collaborators?: RunnerOptions,
 ): Promise<SdkQueryParameters> {
-  const captured: Array<SdkQueryParameters> = [];
-
-  const runner = createClaudeAgentSdkRunner({
+  const {
+    runSdkQuery = async function* () {
+      yield resultMessage();
+    },
+    ...runnerOptions
+  } = collaborators ?? {
     claudeExecutable: "/usr/bin/claude",
     sdkEnvironment: { PATH: "/bin" },
-    runSdkQuery: (params) => {
+    runSdkQuery: queryWith([]),
+  };
+  const captured: Array<SdkQueryParameters> = [];
+  const runner = createClaudeAgentSdkRunner({
+    ...runnerOptions,
+    runSdkQuery(params) {
       captured.push(params);
 
-      return queryWith([])(params);
+      return runSdkQuery(params);
     },
   });
 

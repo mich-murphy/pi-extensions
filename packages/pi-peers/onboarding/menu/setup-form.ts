@@ -1,5 +1,5 @@
-import { isAbsolute, normalize } from "node:path";
-import { SOCKET_PATH_MAX_BYTES, visibleText } from "../../adapter/config.js";
+import { normalize } from "node:path";
+import { isSocketPath, SOCKET_PATH_MAX_BYTES, visibleText } from "../../adapter/config.js";
 import { localPlan, permissions } from "../plan.js";
 import type { LocalChoices, LocalPlan } from "../plan.js";
 import { BLOCKED_HELP, consentRow, detailsRow, gateText, textField, validated } from "./forms.js";
@@ -50,12 +50,11 @@ function validateField(field: Field, value: string): string | undefined {
 }
 
 function validateSocket(value: string): string | undefined {
-  return isAbsolute(value) &&
+  return isSocketPath(value) &&
     normalize(value) === value &&
-    Buffer.byteLength(value) <= SOCKET_PATH_MAX_BYTES &&
     !/^\/(?:private\/)?(?:tmp|var\/folders)(?:\/|$)/u.test(value)
     ? undefined
-    : `Use a normalized absolute path of at most ${SOCKET_PATH_MAX_BYTES} bytes, outside OS temporary storage.`;
+    : `Use a normalized absolute file path of at most ${SOCKET_PATH_MAX_BYTES} bytes, outside OS temporary storage.`;
 }
 
 const labels: Record<Field, string> = { machineId: "Machine", scopeId: "Scope", label: "Label" };

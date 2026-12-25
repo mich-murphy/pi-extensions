@@ -1,17 +1,48 @@
-# `pi-scrollback`
+<h1>
+<picture>
+  <source media="(max-width: 1150px)" srcset="../../docs/images/pi-scrollback-header-narrow.svg">
+  <img src="../../docs/images/pi-scrollback-header.svg" alt="pi-scrollback">
+</picture>
+</h1>
 
-## Requirements
+`pi-scrollback` shows which prompt you're reading the output of when you scroll back in Pi's fullscreen mode.
 
-Run `pi --tui-mode fullscreen`, or set `tuiMode` to `fullscreen` in `/settings`.
+## How it works
 
-## Usage
+When you scroll back, the extension adds a row at the top of the screen. The row shows the prompt for the text at the top of the screen, which might not be the prompt for a reply lower down. It disappears when that prompt comes back into view, and when you return to the end of the transcript.
 
-While you scroll back, the row shows the prompt that owns the visible output, once that prompt has scrolled off screen. It hides at the live end. `/scrollback` toggles the row; `/scrollback on` (default) and `/scrollback off` set it for the session only.
+## Get started
+
+Before you begin, make sure that Pi uses fullscreen mode, which is the default. If you changed it, run `/settings`, and set **TUI mode** to `fullscreen`.
+
+1. [Install the Pi extensions](../../README.md#get-started).
+2. In a long reply, scroll back until the prompt is above the screen. The row is on by default.
+
+## Turn the row on or off
+
+The following table lists the commands. Pi doesn't save the setting, so the row is on again after you reload Pi, or start or switch sessions.
+
+| Command | Effect |
+| --- | --- |
+| `/scrollback` | Toggles the row. |
+| `/scrollback on` | Turns the row on. |
+| `/scrollback off` | Turns the row off. |
 
 ## Limitations
 
-If a Pi upgrade changes the screen layout and the extension no longer recognises it, no row appears.
+The row doesn't appear in the following cases:
 
-## Credit
+- The terminal is too short.
+- The extension doesn't recognize Pi's screen layout, for example after an upgrade.
 
-Layout research: [BlockLune/pi-sticky-header](https://github.com/BlockLune/pi-sticky-header).
+## Learn more
+
+- [BlockLune's `pi-sticky-header`](https://github.com/BlockLune/pi-sticky-header), the layout research behind this extension
+
+## Get help
+
+To ask a question or report a problem, [open an issue](https://github.com/mich-murphy/pi-extensions/issues).
+
+## License
+
+[MIT](../../LICENSE). The font in the images uses the [SIL Open Font License](../../docs/images/LICENSE-Monaspace.txt).

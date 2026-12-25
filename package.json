@@ -26,7 +26,6 @@
     "test:bombadil:peers:messages": "node --experimental-strip-types packages/pi-peers/test/bombadil/gateway-binary.ts && bombadil terminal test --exit-on-violation --specification packages/pi-peers/test/bombadil/peers.bombadil.ts --time-limit \"${BOMBADIL_TIME_LIMIT:-150s}\" --quiescence-timeout-ms 100 -- node --experimental-strip-types scripts/bombadil-pi.ts --fixture packages/pi-peers/test/bombadil/peers.fixture.ts packages/pi-peers/index.ts packages/pi-peers/test/bombadil/peers-extension.ts",
     "test:bombadil:scrollback": "bombadil terminal test --exit-on-violation --specification packages/pi-scrollback/test/bombadil/scroll.bombadil.ts --time-limit \"${BOMBADIL_TIME_LIMIT:-2m}\" --quiescence-timeout-ms 100 -- node --experimental-strip-types scripts/bombadil-pi.ts --fixture packages/pi-scrollback/test/bombadil/scroll.fixture.ts packages/pi-scrollback/index.ts",
     "test:bombadil:skills": "bombadil terminal test --exit-on-violation --specification packages/pi-skills/test/bombadil/menu.bombadil.ts --time-limit \"${BOMBADIL_TIME_LIMIT:-2m}\" --quiescence-timeout-ms 100 -- node --experimental-strip-types scripts/bombadil-pi.ts --fixture packages/pi-skills/test/bombadil/menu.fixture.ts packages/pi-skills/index.ts packages/pi-skills/test/bombadil/input-probe.ts",
-    "bench:history": "node --experimental-strip-types scripts/benchmark-history.ts",
     "bench:skills-cache": "vitest run packages/pi-skills/test/cache-benchmark.test.ts",
     "test:claude-offline-gate": "export PI_CLAUDE_OFFLINE_GATE=1 HEGEL_SEED=\"${HEGEL_SEED:-12345}\"; jiti packages/pi-claude/test/offline-sdk-gate.ts && vitest run packages/pi-claude",
     "test:claude-pin": "vitest run packages/pi-claude/test/sdk-release-contract.test.ts",
@@ -48,24 +47,25 @@
     "test:tooling": "node --experimental-strip-types --test \"test-support/*.test.ts\""
   },
   "dependencies": {
+    "@gotgenes/pi-subagents": "27.0.0",
     "effect": "4.2.1"
   },
   "devDependencies": {
     "@antithesishq/bombadil": "0.8.1",
     "@cloudflare/oxlint-config": "0.3.0",
-    "@earendil-works/pi-agent-core": "1.10.0",
-    "@earendil-works/pi-ai": "1.10.0",
-    "@earendil-works/pi-coding-agent": "1.10.0",
-    "@earendil-works/pi-tui": "1.10.0",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
     "@effect/vitest": "4.2.1",
-    "@hegeldev/hegel": "0.6.6",
+    "@hegeldev/hegel": "0.6.8",
     "@types/node": "26.6.12",
     "@types/proper-lockfile": "4.1.4",
     "@vitest/coverage-istanbul": "5.1.2",
     "fallow": "3.57.0",
     "fallow-type-aware": "3.57.0",
     "jiti": "2.7.0",
-    "markdownlint-cli2": "0.24.2",
+    "markdownlint-cli2": "0.25.0",
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
@@ -115,7 +115,8 @@
       "./packages/pi-peers/index.ts",
       "./packages/pi-feedback/index.ts",
       "./packages/pi-search/index.ts",
-      "./packages/pi-herdr/index.ts"
+      "./packages/pi-herdr/index.ts",
+      "./node_modules/@gotgenes/pi-subagents/src/index.ts"
     ]
   }
 }

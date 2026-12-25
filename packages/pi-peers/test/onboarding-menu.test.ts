@@ -113,7 +113,9 @@ describe("peers menu model", () => {
       value: "Missing: Socket",
       activation: { kind: "none" },
     });
-    const invalid = harness(undefined, draft({ socketRequired: true, socket: "/tmp/s" }));
+  });
+  test.each(["/tmp/s", "/home/alice/run/"])("a required socket can't be %s", (socket) => {
+    const invalid = harness(undefined, draft({ socketRequired: true, socket }));
     expect(row(invalid.form, "apply")).toMatchObject({
       value: "Invalid: check Socket",
       activation: { kind: "none" },

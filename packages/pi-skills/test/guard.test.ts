@@ -11,14 +11,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { formatSkillsForPrompt, initTheme } from "@earendil-works/pi-coding-agent";
+import { pathToFileURL } from "node:url";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { afterEach, assert, describe, expect, test } from "vitest";
-import { resolveToCwd } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js";
-import { resolvePath } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/paths.js";
 import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tui";
-import { disabledResourceMatcher, toolPaths } from "../guard";
+import { disabledResourceMatcher } from "../guard";
 import { registerPiSkills } from "../index";
 import type { GuardContext, GuardedToolCall, ToggleHandlers } from "../index";
 import { resourcePathId } from "../resource-path";
@@ -140,16 +139,15 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
     sessionManager: { getHeader: () => headerFor(parentSession) },
   });
 
-  const start = (skills: ReadonlyArray<Skill>, contextPaths: ReadonlyArray<string>) =>
-    handlers.before_agent_start?.(
-      {
-        systemPrompt: `base${formatSkillsForPrompt([...skills])}`,
-        systemPromptOptions: {
-          cwd,
-          skills: [...skills],
-          contextFiles: contextPaths.map((path) => ({ path, content: "rules" })),
-        },
-      },
+  const start = (skills: ReadonlyArray<Skill>, contextPaths: ReadonlyArray<string>) => {
+    const systemPromptOptions = {
+      cwd,
+      sections: {},
+      skills: [...skills],
+      contextFiles: contextPaths.map((path) => ({ path, content: "rules" })),
+    };
+    const result = handlers.before_agent_start?.(
+      { systemPrompt: "base", systemPromptOptions },
       {
         ...context(),
         model: undefined,
@@ -161,8 +159,16 @@ function guarded(stateStore: ToggleStateStore, cwd: string) {
       },
     );
 
-  const call = (toolName: string, input: GuardedToolCall["input"], parentSession?: string | null) =>
-    handlers.tool_call?.({ toolName, input }, context(parentSession));
+    assert.isUndefined(result);
+
+    return systemPromptOptions.skills.map(({ name }) => name);
+  };
+
+  const call = async (
+    toolName: string,
+    input: GuardedToolCall["input"],
+    parentSession?: string | null,
+  ) => handlers.tool_call?.({ toolName, input }, context(parentSession));
 
   const type = (text: string, parentSession?: string) => {
     handlers.input?.({ text, source: "interactive" }, context(parentSession));
@@ -234,47 +240,6 @@ describe("pi-skills guard", () => {
 
       expect(matcher.match(second.id)).toBe('skill "first"');
       expect(matcher.match(first.id)).toBe('skill "first"');
-    });
-
-    test("converts file:// URLs the way Pi's file tools do", () => {
-      expect(toolPaths("file:///abs/AGENTS.md", "/repo")).toStrictEqual(["/abs/AGENTS.md"]);
-      expect(toolPaths("@file:///abs/web/../AGENTS.md", "/repo")).toStrictEqual([
-        "/repo/@file:/abs/AGENTS.md",
-        "/abs/AGENTS.md",
-      ]);
-      expect(toolPaths("file:///a%20b/AGENTS.md", "/repo")).toStrictEqual(["/a b/AGENTS.md"]);
-      expect(toolPaths("file://host/abs/AGENTS.md", "/repo")).toStrictEqual([
-        "/repo/file:/host/abs/AGENTS.md",
-      ]);
-      expect(toolPaths("@foo/../AGENTS.md", "/repo")).toStrictEqual(["/repo/AGENTS.md"]);
-    });
-
-    test("toolPaths mirrors Pi's path resolution under both literal and stripped @ rules", () => {
-      for (const input of [
-        "@web/AGENTS.md",
-        "@/abs/AGENTS.md",
-        "./x/../AGENTS.md",
-        "/abs/AGENTS.md",
-        "~",
-        "~/AGENTS.md",
-        "@~/./proj/../AGENTS.md",
-        "~user/AGENTS.md",
-        "x/~/AGENTS.md",
-        "file:///abs/AGENTS.md",
-        "@file:///a%20b/AGENTS.md",
-        "a\u00A0b\u3000c/AGENTS.md",
-      ]) {
-        const literal = resolvePath(input, "/repo", {
-          normalizeUnicodeSpaces: true,
-          stripAtPrefix: false,
-        });
-        const stripped = resolveToCwd(input, "/repo");
-
-        expect({ input, paths: toolPaths(input, "/repo") }).toStrictEqual({
-          input,
-          paths: [...new Set([literal, stripped])],
-        });
-      }
     });
   });
 
@@ -354,174 +319,192 @@ describe("pi-skills guard", () => {
       const { main, other, matcher } = caseFixture();
       const fileLink = join(other, "linked-agents.md");
       const skillLink = join(other, "linked-skill");
+      const referenceLink = join(other, "linked-steps.md");
       symlinkSync(join(main, "AGENTS.md"), fileLink);
       symlinkSync(join(main, ".agents/skills/deploy"), skillLink);
+      symlinkSync(join(main, ".agents/skills/deploy/references/steps.md"), referenceLink);
       expect(matcher.match(fileLink)).toBe("AGENTS.md");
       expect(matcher.match(join(skillLink, "SKILL.md"))).toBe('skill "deploy"');
       expect(matcher.match(join(skillLink, "references/steps.md"))).toBe('skill "deploy"');
+      expect(matcher.match(referenceLink)).toBe('skill "deploy"');
       symlinkSync(join(main, "README.md"), join(other, "linked-readme.md"));
       expect(matcher.match(join(other, "linked-readme.md"))).toBeUndefined();
     });
 
-    test.runIf(ignoresCase)("read and subagent bash refuse case variants", () => {
-      const { main } = repository();
-      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
-      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
-      expect(guard.call("read", { path: "agents.md" })).toMatchObject({
-        block: true,
-        reason:
-          "/skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
-      });
-      expect(
-        guard.call("bash", { command: "cat .AGENTS/skills/x/../deploy/SKILL.md" }, subagent),
-      ).toMatchObject({ block: true });
-      expect(
-        guard.call("bash", { command: "cat .AGENTS/skills/DEPLOY/SKILL.md" }, subagent),
-      ).toMatchObject({ block: true });
-      expect(guard.call("read", { path: "readme.md" })).toBeUndefined();
+    test("a skill loaded through a symlinked folder is blocked at its real path", () => {
+      const { main, other } = repository();
+      const folder = join(main, ".agents/skills/deploy");
+      const link = join(other, "linked-skill");
+      symlinkSync(folder, link);
+      const loaded = skillResource(join(link, "SKILL.md"), "deploy");
+      const matcher = disabledResourceMatcher([loaded], emptyOverrides(), new Set());
+      expect(matcher.match(join(folder, "SKILL.md"))).toBe('skill "deploy"');
+      expect(matcher.match(join(folder, "references/steps.md"))).toBe('skill "deploy"');
     });
+
+    test.runIf(ignoresCase)(
+      "read refuses case variants in main sessions and subagents",
+      async () => {
+        const { main } = repository();
+        const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
+        guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
+        await expect(guard.call("read", { path: "agents.md" })).resolves.toMatchObject({
+          block: true,
+          reason:
+            "/skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
+        });
+        await expect(
+          guard.call("read", { path: ".AGENTS/skills/x/../deploy/SKILL.md" }, subagent),
+        ).resolves.toMatchObject({ block: true });
+        await expect(
+          guard.call("read", { path: ".AGENTS/skills/DEPLOY/SKILL.md" }, subagent),
+        ).resolves.toMatchObject({ block: true });
+        await expect(guard.call("read", { path: "readme.md" })).resolves.toBeUndefined();
+      },
+    );
   });
 
   describe("session classification", () => {
-    test("keeps main sessions, forks, and new sessions as main sessions", () => {
+    test("keeps main sessions, forks, and new sessions as main sessions", async () => {
       const { main } = repository();
       const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
       guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
 
-      expect(guard.call("bash", { command: "cat AGENTS.md" })).toBeUndefined();
-      expect(guard.call("bash", { command: "cat AGENTS.md" }, "")).toBeUndefined();
-      expect(
+      await expect(guard.call("bash", { command: "cat AGENTS.md" })).resolves.toBeUndefined();
+      await expect(guard.call("bash", { command: "cat AGENTS.md" }, "")).resolves.toBeUndefined();
+      await expect(
         guard.call(
           "bash",
           { command: "cat AGENTS.md" },
           "/home/dev/.pi/agent/sessions/x/2026_abc.jsonl",
         ),
-      ).toBeUndefined();
-      expect(guard.call("bash", { command: "cat AGENTS.md" }, null)).toBeUndefined();
+      ).resolves.toBeUndefined();
+      await expect(guard.call("bash", { command: "cat AGENTS.md" }, null)).resolves.toBeUndefined();
     });
   });
 
   describe("tool guard", () => {
-    test("refuses read of disabled resources in every session", () => {
+    test("refuses read of disabled resources in every session", async () => {
       const { main, worktree } = repository();
       const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
       guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
 
-      expect(guard.call("read", { path: "AGENTS.md" })).toMatchObject({ block: true });
-      expect(guard.call("read", { path: ".worktrees/worker3/AGENTS.md" })).toMatchObject({
+      await expect(guard.call("read", { path: "AGENTS.md" })).resolves.toMatchObject({
         block: true,
       });
-      expect(
+      await expect(
+        guard.call("read", { path: ".worktrees/worker3/AGENTS.md" }),
+      ).resolves.toMatchObject({
+        block: true,
+      });
+      await expect(
         guard.call("read", { path: join(worktree, ".agents/skills/deploy/SKILL.md") }),
-      ).toMatchObject({
+      ).resolves.toMatchObject({
         block: true,
         reason:
           '/skills blocked access to skill "deploy". Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.',
       });
-      expect(guard.call("read", { path: "web/AGENTS.md" })).toBeUndefined();
-      expect(guard.call("read", { path: "README.md" }, subagent)).toBeUndefined();
+      await expect(guard.call("read", { path: "web/AGENTS.md" })).resolves.toBeUndefined();
+      await expect(guard.call("read", { path: "README.md" }, subagent)).resolves.toBeUndefined();
     });
 
-    test("refuses @-prefixed reads under both stripped and literal @ interpretations", () => {
+    test("reads a leading @ as part of the name, as Pi does", async () => {
       const { main } = repository();
-      const literalSkillPath = write(join(main, "@scoped/secret/SKILL.md"));
+      const scoped = {
+        ...deploySkill(main),
+        name: "scoped-secret",
+        filePath: write(join(main, "@scoped/secret/SKILL.md")),
+        baseDir: join(main, "@scoped/secret"),
+      };
       write(join(main, "@scoped/secret/references/steps.md"));
       write(join(main, "@scoped/README.md"));
-      const literalSkill: Skill = {
-        name: "scoped-secret",
-        description: "Scoped secret skill",
-        filePath: literalSkillPath,
-        baseDir: dirname(literalSkillPath),
-        sourceInfo: {
-          path: literalSkillPath,
-          source: "local",
-          scope: "project",
-          origin: "top-level",
-        },
-        disableModelInvocation: false,
-      };
-      const deploy = deploySkill(main);
       const guard = guarded(storeWith({}), main);
-      guard.start([deploy, literalSkill], []);
+      guard.start([scoped], []);
 
-      const absBlocked = guard.call("read", { path: `@${deploy.filePath}` });
-      expect(absBlocked?.block).toBe(true);
-      expect(absBlocked?.reason).toContain('skill "deploy"');
+      const reason: unknown = expect.stringContaining('skill "scoped-secret"');
 
-      const relBlocked = guard.call("read", { path: "@.agents/skills/deploy/SKILL.md" });
-      expect(relBlocked?.block).toBe(true);
-      expect(relBlocked?.reason).toContain('skill "deploy"');
+      for (const path of ["@scoped/secret/SKILL.md", "@scoped/secret/references/steps.md"]) {
+        await expect(guard.call("read", { path })).resolves.toMatchObject({
+          block: true,
+          reason,
+        });
+      }
 
-      const literalBlocked = guard.call("read", { path: "@scoped/secret/SKILL.md" });
-      expect(literalBlocked?.block).toBe(true);
-      expect(literalBlocked?.reason).toContain('skill "scoped-secret"');
-
-      const nestedLiteralBlocked = guard.call("read", {
-        path: "@scoped/secret/references/steps.md",
-      });
-      expect(nestedLiteralBlocked?.block).toBe(true);
-      expect(nestedLiteralBlocked?.reason).toContain('skill "scoped-secret"');
-
-      expect(guard.call("read", { path: "@scoped/README.md" })).toBeUndefined();
+      await expect(guard.call("read", { path: "@scoped/README.md" })).resolves.toBeUndefined();
     });
 
-    test("refuses subagent bash commands that print a disabled resource, and nothing else", () => {
+    test.each([
+      ["an ideographic space as written", "a\u3000b", "a\u3000b"],
+      ["a no-break space as written", "a\u00A0b", "a\u00A0b"],
+      ["a plain space typed as a no-break space", "a b", "a\u00A0b"],
+      ["a curly apostrophe typed straight", "it\u2019s", "it's"],
+      ["a macOS time typed with a plain space", "9\u202FAM.d", "9 AM.d"],
+      ["a decomposed accent typed composed", "cafe\u0301", "caf\u00E9"],
+    ])("refuses a disabled skill whose folder has %s", async (_title, folder, typed) => {
       const { main } = repository();
-      const guard = guarded(storeWith({ [join(main, "AGENTS.md")]: "disabled" }), main);
-      guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
+      const filePath = write(join(main, folder, "SKILL.md"));
+      const skill = { ...deploySkill(main), name: "odd", filePath, baseDir: dirname(filePath) };
+      const guard = guarded(storeWith({}), main);
+      guard.start([skill], []);
 
-      expect(
-        guard.call(
-          "bash",
-          { command: "cat AGENTS.md web/AGENTS.md .agents/skills/deploy/SKILL.md" },
-          subagent,
-        ),
-      ).toStrictEqual({
-        block: true,
-        reason:
-          '/skills blocked access to AGENTS.md, skill "deploy". This command did not run. Continue without them, do not retry them with any path or tool, and ask the user for access only if you need them.',
-      });
-
-      for (const command of [
-        "cat web/AGENTS.md",
-        "find . -name AGENTS.md",
-        "git diff -- AGENTS.md",
-        "sed -i 's/a/b/' .agents/skills/deploy/SKILL.md",
-        "wc -l AGENTS.md",
+      for (const path of [
+        `${typed}/SKILL.md`,
+        join(main, typed, "SKILL.md"),
+        pathToFileURL(join(main, typed, "SKILL.md")).href,
       ]) {
-        expect(guard.call("bash", { command }, subagent)).toBeUndefined();
+        await expect(guard.call("read", { path })).resolves.toMatchObject({ block: true });
       }
     });
 
-    test("keeps a manually invoked skill readable in its own session only", () => {
+    test("ignores a disabled lookalike that Pi tries but doesn't open", async () => {
+      const { main } = repository();
+      const straight = join(main, "it's/AGENTS.md");
+      const curly = join(main, "it\u2019s/AGENTS.md");
+      const guard = guarded(storeWith({ [straight]: "disabled" }), main);
+      write(curly);
+      await expect(guard.call("read", { path: straight })).resolves.toBeUndefined();
+      rmSync(curly);
+      await expect(guard.call("read", { path: straight })).resolves.toMatchObject({ block: true });
+      const reversed = guarded(storeWith({ [curly]: "disabled" }), main);
+      await expect(reversed.call("read", { path: straight })).resolves.toBeUndefined();
+    });
+
+    test("leaves a malformed file URL for Pi to report", async () => {
+      const { main } = repository();
+      const guard = guarded(storeWith({}), main);
+      guard.start([deploySkill(main)], []);
+      await expect(guard.call("read", { path: "file:///%zz/SKILL.md" })).resolves.toBeUndefined();
+    });
+
+    test("keeps a manually invoked skill readable in its own session only", async () => {
       const { main } = repository();
       const guard = guarded(storeWith({}), main);
       guard.start([deploySkill(main)], []);
       const read = { path: ".agents/skills/deploy/references/steps.md" };
 
-      expect(guard.call("read", read)).toMatchObject({ block: true });
+      await expect(guard.call("read", read)).resolves.toMatchObject({ block: true });
       guard.type("/skill:deploy ship it");
-      expect(guard.call("read", read)).toBeUndefined();
-      expect(guard.call("read", read, subagent)).toMatchObject({ block: true });
+      await expect(guard.call("read", read)).resolves.toBeUndefined();
+      await expect(guard.call("read", read, subagent)).resolves.toMatchObject({ block: true });
     });
 
-    test("changing the session ID on the same registration ends manual access", () => {
+    test("changing the session ID on the same registration ends manual access", async () => {
       const { main } = repository();
       const guard = guarded(storeWith({}), main);
       const skill = deploySkill(main);
       guard.start([skill], []);
       guard.type("/skill:deploy");
       const read = { path: skill.filePath };
-      expect(guard.call("read", read)).toBeUndefined();
+      await expect(guard.call("read", read)).resolves.toBeUndefined();
       guard.handlers.session_start?.(
         { type: "session_start", reason: "new" },
         { sessionManager: { getSessionId: () => "next", getHeader: () => null } },
       );
-      expect(guard.call("read", read)?.block).toBe(true);
+      await expect(guard.call("read", read)).resolves.toMatchObject({ block: true });
       guard.handlers.session_shutdown?.();
     });
 
-    test("fails closed when state cannot be loaded", () => {
+    test("fails closed when state cannot be loaded", async () => {
       const { main } = repository();
 
       const failing: ToggleStateStore = {
@@ -535,19 +518,21 @@ describe("pi-skills guard", () => {
       const guard = guarded(failing, main);
       guard.start([deploySkill(main)], [join(main, "AGENTS.md")]);
 
-      expect(guard.call("read", { path: "AGENTS.md" })).toStrictEqual({
+      for (const parent of [undefined, subagent]) {
+        await expect(guard.call("read", { path: "AGENTS.md" }, parent)).resolves.toStrictEqual({
+          block: true,
+          reason:
+            "pi-skills could not read its settings. /skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
+        });
+      }
+      await expect(
+        guard.call("read", { path: ".agents/skills/deploy/SKILL.md" }, subagent),
+      ).resolves.toStrictEqual({
         block: true,
         reason:
-          "pi-skills could not read its settings. /skills blocked access to AGENTS.md. Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.",
+          'pi-skills could not read its settings. /skills blocked access to skill "deploy". Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.',
       });
-      expect(
-        guard.call("bash", { command: "cat AGENTS.md .agents/skills/deploy/SKILL.md" }, subagent),
-      ).toStrictEqual({
-        block: true,
-        reason:
-          'pi-skills could not read its settings. /skills blocked access to AGENTS.md, skill "deploy". This command did not run. Continue without them, do not retry them with any path or tool, and ask the user for access only if you need them.',
-      });
-      expect(guard.call("read", { path: "README.md" })).toBeUndefined();
+      await expect(guard.call("read", { path: "README.md" })).resolves.toBeUndefined();
       expect(guard.notifications).toHaveLength(1);
     });
   });
@@ -602,33 +587,33 @@ describe("pi-skills guard", () => {
             press("\u001b[B");
             press("\r");
 
-            for (const { expected, label, other, expectedPrompt, read } of [
+            for (const { expected, label, other, listed, read } of [
               {
                 expected: "disabled",
                 label: "Off",
                 other: "On",
-                expectedPrompt: { systemPrompt: "base" },
+                listed: [],
                 read: true,
               },
               {
                 expected: "enabled",
                 label: "On",
                 other: "Off",
-                expectedPrompt: undefined,
+                listed: ["deploy"],
                 read: false,
               },
               {
                 expected: "disabled",
                 label: "Off",
                 other: "On",
-                expectedPrompt: { systemPrompt: "base" },
+                listed: [],
                 read: true,
               },
               {
                 expected: "enabled",
                 label: "On",
                 other: "Off",
-                expectedPrompt: undefined,
+                listed: ["deploy"],
                 read: false,
               },
             ]) {
@@ -644,9 +629,8 @@ describe("pi-skills guard", () => {
                 const policy = new ResourcePolicy(saved);
                 expect(policy.value(skillResource(skill.filePath, "deploy"))).toBe(expected);
                 const guard = guarded(store, checkout);
-                const prompt = guard.start([skill], []);
-                expect(prompt).toStrictEqual(expectedPrompt);
-                expect(Boolean(guard.call("read", { path: skill.filePath }))).toBe(read);
+                expect(guard.start([skill], [])).toStrictEqual(listed);
+                expect(Boolean(await guard.call("read", { path: skill.filePath }))).toBe(read);
               }
 
               component.invalidate();

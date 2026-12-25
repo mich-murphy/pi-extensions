@@ -107,7 +107,7 @@ class MemoryStore implements ToggleStateStore {
     return this.file.load();
   };
 
-  set: ToggleStateStore["set"] = (id, value, origin) => this.file.set(id, value, origin);
+  set: ToggleStateStore["set"] = (id, value) => this.file.set(id, value);
 
   toggle(path: string, value: ToggleValue): this {
     const saved = this.file.set(resourcePathId(path, this.fixture.cwd), value);

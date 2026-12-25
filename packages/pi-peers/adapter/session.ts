@@ -8,7 +8,6 @@ import type { Types } from "effect";
 import { samePeer } from "../protocol/identity.js";
 import { retiredOps } from "../protocol/schema.js";
 import type { Message, PeerRef } from "../protocol/schema.js";
-import { validateFrame } from "../protocol/wire.js";
 import { createState } from "../state/core.js";
 import type { SessionState } from "../state/core.js";
 import type { Delivery } from "../state/types.js";
@@ -59,7 +58,6 @@ export class AdapterSession {
   private notice: { id: string; at: number } | undefined;
   private deferred: ReturnType<typeof setImmediate> | undefined;
   private disposed = false;
-  private readonly linkListeners = new Set<(links: ReadonlyArray<LinkState>) => void>();
   constructor(
     readonly config: Configuration,
     readonly peer: PeerRef,
@@ -76,11 +74,6 @@ export class AdapterSession {
       incoming: (request) => this.incoming(request),
       linkChanged: () => {
         this.updateStatus();
-        const links = this.client.links();
-
-        for (const listener of this.linkListeners) {
-          listener(links);
-        }
       },
       statusChanged: () => {
         this.updateStatus();
@@ -132,13 +125,6 @@ export class AdapterSession {
   linkStates(): ReadonlyArray<LinkState> {
     return this.client.links();
   }
-  onLinkChange(listener: (links: ReadonlyArray<LinkState>) => void): () => void {
-    this.linkListeners.add(listener);
-
-    return () => {
-      this.linkListeners.delete(listener);
-    };
-  }
   status() {
     let notice = "none";
 
@@ -181,13 +167,13 @@ export class AdapterSession {
         this.signalPump();
       }
 
-      return checkedReply({
+      return {
         v: 2,
         op: "result",
         rid: request.rid,
         forOp: "deliver",
         outcome,
-      });
+      };
     }
 
     const retired = retiredOps.find((op) => op === request.op);
@@ -196,13 +182,13 @@ export class AdapterSession {
       throw new Error("Unsupported gateway request");
     }
 
-    return checkedReply({
+    return {
       v: 2,
       op: "result",
       rid: request.rid,
       forOp: retired,
       outcome: { tag: "error", code: "forbidden" },
-    });
+    };
   }
   private canWake(): boolean {
     return !this.disposed && this.wakeNeeded && this.pi.getActiveTools().includes("peers_take");
@@ -443,19 +429,8 @@ export class AdapterSession {
     this.deferred = undefined;
     this.waiter?.("closed");
     this.client.close();
-    this.linkListeners.clear();
     this.inbox.length = 0;
     this.notice = undefined;
     this.wakeNeeded = false;
   }
-}
-
-function checkedReply(value: Reply): Reply {
-  const frame = validateFrame(value, "adapter-delivery");
-
-  if (frame.op !== "result") {
-    throw new Error("The adapter built an invalid reply");
-  }
-
-  return frame;
 }

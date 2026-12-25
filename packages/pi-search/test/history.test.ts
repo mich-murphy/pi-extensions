@@ -143,6 +143,22 @@ describe("searchHistory", () => {
 
 describe("readHistory", () => {
   test("clamps neighbours and ignores non-finite counts", () => {
+    const session = newSession();
+    const ids = Array.from({ length: 14 }, (_, n) => user(session, `note ${n}`));
+    const read = (at: number, before: number) =>
+      readHistoryOutput(session.getBranch(), {
+        id: idAt(session, at),
+        before,
+        after: 0,
+      }).data.parts.map(({ id }) => id);
+
+    expect(read(2, 99)).toStrictEqual(ids.slice(0, 3));
+    expect(read(12, 99)).toStrictEqual(ids.slice(2, 13));
+    expect(read(12, Number.NaN)).toStrictEqual(ids.slice(12, 13));
+    expect(read(12, Number.POSITIVE_INFINITY)).toStrictEqual(ids.slice(12, 13));
+  });
+
+  test("shows the text of earlier neighbours, and none for a non-finite count", () => {
     const session = compactedSession();
     const id = idAt(session, 2);
 
@@ -189,6 +205,34 @@ describe("searchHistory sources", () => {
     expect(searchHistoryOutput(branch, { query: "heron" }).text).toContain("user_bash");
     expect(searchHistoryOutput(branch, { query: "kestrel" }).text).toContain("custom");
     expect(searchHistoryOutput(branch, { query: "osprey" }).text).toContain("summary");
+  });
+
+  test.each([true, 1])("never returns a shell run kept out of context with %j", (excluded) => {
+    const session = newSession();
+    const before = user(session, "start");
+    const shell = (command: string, excludeFromContext: boolean | number) => {
+      const message = {
+        role: "bashExecution" as const,
+        command,
+        output: `${command} output`,
+        exitCode: 0,
+        cancelled: false,
+        truncated: false,
+        excludeFromContext: false,
+        timestamp: 0,
+      };
+      return session.appendMessage(Object.assign(message, { excludeFromContext }));
+    };
+    const hidden = shell("private-canary", excluded);
+    shell("shared-canary", false);
+    const branch = session.getBranch();
+
+    expect(searchHistoryOutput(branch, { query: "canary" }).data.total).toBe(1);
+    expect(searchHistoryOutput(branch, { query: "/private/" }).data.total).toBe(0);
+    expect(readHistoryOutput(branch, { id: hidden, after: 0 }).text).not.toContain("private");
+    const around = readHistoryOutput(branch, { id: before, after: 2 }).text;
+    expect(around).toContain("shared-canary output");
+    expect(around).not.toContain("private");
   });
 
   test("matches a phrase with no word characters", () => {
@@ -283,6 +327,26 @@ describe("history Unicode clipping", () => {
     expect(retained.slice(-2)).toBe("🚀");
     expect(retained).toHaveLength(8999);
     expect(notice).toBe("truncated at 9000 characters]");
+  });
+
+  test.each([
+    { length: 9000, truncated: false },
+    { length: 9001, truncated: true },
+  ])("a read of $length characters has truncated=$truncated", ({ length, truncated }) => {
+    const session = newSession();
+    const id = user(session, "a".repeat(3000));
+    user(session, "b".repeat(3000));
+    user(session, "c");
+    const spare = length - readHistoryOutput(session.getBranch(), { id, after: 2 }).text.length;
+    const padded = newSession();
+    const first = user(padded, "a".repeat(3000));
+    user(padded, "b".repeat(3000));
+    user(padded, "c".repeat(1 + spare));
+    const output = readHistoryOutput(padded.getBranch(), { id: first, after: 2 });
+
+    expect(output.data.truncated).toBe(truncated);
+    expect(output.text.includes("truncated at 9000 characters")).toBe(truncated);
+    expect(output.text.split("\n…[")[0]).toHaveLength(9000);
   });
 });
 

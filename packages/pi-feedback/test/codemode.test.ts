@@ -96,7 +96,7 @@ describe("harness feedback under codemode", () => {
     await pi.nestedEnd("cm", "cm/1", "bash", false, "done");
     await pi.end("codemode", true, `Script failed\nScript error:\n${MISSING}`, "cm");
     await expect(signals(ledger)).resolves.toMatchObject([
-      { tool: "read", owner: "pi-claude", cause: "parallel-batch" },
+      { tool: "read", owner: "unattributed", cause: "parallel-batch" },
     ]);
     await expect(signals(ledger)).resolves.toHaveLength(1);
   });

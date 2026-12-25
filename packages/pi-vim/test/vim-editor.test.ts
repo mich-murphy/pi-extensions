@@ -87,6 +87,17 @@ describe.each(KEYBOARDS)("vimEditor with a $name keyboard", (keyboard) => {
   );
 });
 
+describe("vimEditor pending keys", () => {
+  test("an unknown second key cancels the command without running on its own", () => {
+    const editor = legacyNormalMode("one");
+    editor.handleInput("d");
+    editor.handleInput("x");
+
+    expect(editor.getText()).toBe("one");
+    expectLabel(editor, "NORMAL");
+  });
+});
+
 describe("vimEditor inside Pi", () => {
   afterEach(resetKeyboard);
 

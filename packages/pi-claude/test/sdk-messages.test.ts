@@ -311,6 +311,6 @@ describe("terminal SDK result", () => {
   test("treats a model refusal as a failure, like Pi's Anthropic provider", () => {
     const result = turnResult({ stop_reason: "refusal" });
     assert(result._tag === "failed");
-    expect(result.error.message).toBe("Claude declined to answer this request.");
+    expect(result.error.category).toBe("refusal");
   });
 });

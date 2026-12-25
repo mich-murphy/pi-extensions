@@ -94,9 +94,9 @@ function lifecycle(root: string, suffix: number) {
       const systemMessage = { role: "system", content: "", sections, timestamp: 1 };
       messages = [systemMessage, { role: "assistant" }];
     },
-    reads(fault: boolean, visibility: Visibility) {
+    async reads(fault: boolean, visibility: Visibility) {
       for (const [i, id] of ids.entries()) {
-        const result = call({ toolName: "read", input: { path: id } }, null);
+        const result = await call({ toolName: "read", input: { path: id } }, null);
         assert.equal(result?.block ?? false, fault || visibility[i] !== true, id);
         if (result) {
           assert.equal(result.reason.includes("could not read its settings"), fault);
@@ -107,19 +107,22 @@ function lifecycle(root: string, suffix: number) {
           );
         }
       }
-      assert.equal(call({ toolName: "read", input: { path: "unrelated.md" } }, null), undefined);
+      assert.equal(
+        await call({ toolName: "read", input: { path: "unrelated.md" } }, null),
+        undefined,
+      );
     },
     ids,
     close: hooks.close,
   };
 }
 
-function checkFrozen(
+async function checkFrozen(
   run: ReturnType<typeof lifecycle>,
   frozen: Visibility,
   fault: boolean,
   desired: Visibility,
-): void {
+): Promise<void> {
   run.step(fault, desired);
   const compat = { supportsMidConvoSystemMessages: true };
   const current = [frozen[0], desired[1], desired[2]];
@@ -148,7 +151,7 @@ function checkFrozen(
       );
     }
   }
-  run.reads(fault, desired);
+  await run.reads(fault, desired);
 }
 
 function drawLifecycle(tc: TestCase) {
@@ -199,12 +202,12 @@ describe("policy lifecycle properties", () => {
     "state faults preserve initial and frozen prompts while reads fail closed and recover",
     async () => {
       await withPolicyDirectory(async (root) =>
-        reachRun(propertySettings(100), lifecycleLabels, (tc, hit) => {
+        reachRun(propertySettings(100), lifecycleLabels, async (tc, hit) => {
           const { initial, invert, tail, suffix } = drawLifecycle(tc);
           const run = lifecycle(root, suffix);
           try {
             assert.deepEqual(run.prompt(), { result: undefined, listed: run.ids });
-            run.reads(true, initial);
+            await run.reads(true, initial);
             hit("initial-fault");
             hit("unrelated-during-fault");
             run.step(false, initial);
@@ -213,12 +216,12 @@ describe("policy lifecycle properties", () => {
               run.ids.filter((_, i) => initial[i] === true),
             );
             run.freeze(initial);
-            checkFrozen(run, initial, true, invert);
+            await checkFrozen(run, initial, true, invert);
             hit("frozen-fault-after-toggle");
-            checkFrozen(run, initial, false, [true, invert[1], invert[2]]);
+            await checkFrozen(run, initial, false, [true, invert[1], invert[2]]);
             hit("recovered-read");
             for (const [mode, desired] of tail) {
-              checkFrozen(run, initial, mode === "fault", desired);
+              await checkFrozen(run, initial, mode === "fault", desired);
             }
           } finally {
             run.close();

@@ -7,6 +7,7 @@ import { propertySettings } from "../../../test-support/hegel-settings.ts";
 import { groupId } from "../fingerprint.ts";
 import type { LedgerEvent, Report, UserReport } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
+import type { Group } from "../queue.ts";
 import type { Rate } from "../rates.ts";
 import { report, resolveEvent, signal } from "./events.ts";
 import type { SignalOptions } from "./events.ts";
@@ -124,7 +125,8 @@ const linkCases = [
   "links two groups",
   "user report linked",
   "model report linked",
-  "after resolve",
+  "reopened by a linked report",
+  "linked report in a close's millisecond",
   "group resolved after the link",
 ] as const;
 
@@ -195,19 +197,22 @@ function drawLinkedSignal(
 function drawLinkEvents(tc: TestCase): Array<LedgerEvent> {
   const count = tc.draw(integers({ minValue: 0, maxValue: 14 }), "count");
   const events: Array<LedgerEvent> = [];
+  let time = 1;
 
   for (let n = 1; n <= count; n += 1) {
+    time += Number(!tc.draw(booleans(), "same millisecond"));
+    const { at } = signal({ n: time, session: "a" });
     const session = tc.draw(sampledFrom([...SESSIONS]), "session");
     const owner = tc.draw(sampledFrom([...LINK_OWNERS]), "owner");
     const fingerprint = tc.draw(sampledFrom([...LINK_FINGERPRINTS]), "fingerprint");
     const shape = tc.draw(integers({ minValue: 0, maxValue: 3 }), "shape");
 
     if (shape === 0) {
-      events.push(drawLinkedSignal(tc, { n, session, owner, fingerprint }, events));
+      events.push({ ...drawLinkedSignal(tc, { n, session, owner, fingerprint }, events), at });
     } else if (shape === 1 || shape === 2) {
-      events.push(drawLinkedReport(tc, n, session, events));
+      events.push({ ...drawLinkedReport(tc, n, session, events), at });
     } else {
-      events.push(resolveEvent(n, groupId(owner, fingerprint)));
+      events.push({ ...resolveEvent(n, groupId(owner, fingerprint)), at });
     }
   }
 
@@ -241,16 +246,26 @@ function counts(events: ReadonlyArray<LedgerEvent>) {
     .toSorted((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
 }
 
+function reopenedByReport(
+  { id, status, resolution }: Pick<Group, "id" | "status" | "resolution">,
+  linked: ReadonlyArray<Report | UserReport>,
+  events: ReadonlyArray<LedgerEvent>,
+): boolean {
+  return (
+    status === "resolved" &&
+    linked.some(
+      (event) => event.at >= (resolution?.at ?? "") && linkedGroupsOf(event, events).has(id),
+    )
+  );
+}
+
 function resolvedAfter(
   group: string,
   event: Report | UserReport,
   events: ReadonlyArray<LedgerEvent>,
 ): boolean {
   return events.some(
-    (other) =>
-      other.type === "resolve" &&
-      other.group === group &&
-      (other.at > event.at || (other.at === event.at && other.id > event.id)),
+    (other) => other.type === "resolve" && other.group === group && other.at > event.at,
   );
 }
 
@@ -285,18 +300,36 @@ function checkNotRecord(tc: TestCase, hit: (label: (typeof linkCases)[number]) =
   );
   const unlinked = new Set(linked.map((event) => event.id));
 
-  assert.deepEqual(counts(events), counts(events.filter((event) => !unlinked.has(event.id))));
+  const alone = counts(events.filter((event) => !unlinked.has(event.id)));
+
+  assert.deepEqual(
+    counts(events),
+    alone.map((group) => {
+      const reopened = reopenedByReport(group, linked, events);
+
+      return reopened ? { ...group, status: "reopened" } : group;
+    }),
+  );
+
+  if (alone.some((group) => reopenedByReport(group, linked, events))) {
+    hit("reopened by a linked report");
+  }
 
   for (const event of linked) {
     checkMembership(event, events, hit);
     hit(event.type === "user" ? "user report linked" : "model report linked");
 
-    if (linkedGroupsOf(event, events).size > 1) {
-      hit("links two groups");
+    if (
+      alone.some(
+        ({ id, resolution }) =>
+          resolution?.at === event.at && linkedGroupsOf(event, events).has(id),
+      )
+    ) {
+      hit("linked report in a close's millisecond");
     }
 
-    if (events.some((other) => other.type === "resolve" && other.at < event.at)) {
-      hit("after resolve");
+    if (linkedGroupsOf(event, events).size > 1) {
+      hit("links two groups");
     }
   }
 }
@@ -305,7 +338,7 @@ describe("linked report properties", () => {
   test("linking moves reports into their failure's group without changing signal occurrences", async () =>
     reachRun(propertySettings(), scenarios.slice(0, 2), checkLinking));
 
-  test("linked model and user reports never add to any group's records, sessions or status, and are listed in every group they link to until it is resolved, including a report that links two groups", async () =>
+  test("linked model and user reports never add to any group's records or sessions, reopen it unless written before it was resolved, and are listed in every group they link to until it is resolved, including a report that links two groups", async () =>
     reachRun(propertySettings(1000), linkCases, checkNotRecord));
 
   test("rates are null without call counts and otherwise between 0 and 1", async () =>

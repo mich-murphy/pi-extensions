@@ -168,6 +168,13 @@ const ResolveEvent = Schema.Struct({
   layer: Schema.Literals(LAYERS),
 });
 
+const DismissEvent = Schema.Struct({
+  type: Schema.Literal("dismiss"),
+  ...stamp,
+  group: GroupId,
+  reason: Line,
+});
+
 const ReopenEvent = Schema.Struct({
   type: Schema.Literal("reopen"),
   ...stamp,
@@ -217,14 +224,6 @@ const UpstreamVerdict = Schema.Struct({
   body: Line,
 });
 
-export const TriageVerdict = Schema.Union([
-  FixVerdict,
-  NotOursVerdict,
-  DuplicateVerdict,
-  CannotReproduceVerdict,
-  UpstreamVerdict,
-]);
-
 const RetiredNeedsHumanVerdict = Schema.Struct({
   decision: Schema.Literal("needs-human"),
   question: Line,
@@ -272,6 +271,7 @@ const LedgerEvent = Schema.Union([
   CallsEvent,
   SearchOutcomeEvent,
   ResolveEvent,
+  DismissEvent,
   ReopenEvent,
   TriageEvent,
 ]);
@@ -288,15 +288,11 @@ export type Calls = typeof CallsEvent.Type;
 
 export type Triage = typeof TriageEvent.Type;
 
-export type TriageVerdict = typeof TriageVerdict.Type;
-
-export type TriageUsage = typeof TriageUsage.Type;
-
 export type RecordEvent = Report | UserReport | Signal;
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-export type EventDraft = DistributiveOmit<LedgerEvent, "id" | "at">;
+export type EventDraft = DistributiveOmit<Exclude<LedgerEvent, Triage>, "id" | "at">;
 
 export type LedgerRead = { readonly events: ReadonlyArray<LedgerEvent>; readonly skipped: number };
 
@@ -334,6 +330,10 @@ function clean(value: LedgerField): LedgerField {
   return typeof value === "string" ? cleanLedgerText(value) : value;
 }
 
+export function recordableCallIds(ids: ReadonlyArray<string>): ReadonlyArray<string> {
+  return [...new Set(ids.filter((id) => canRecordToolCallId(id)))].slice(-MAX_TOOL_CALL_LINKS);
+}
+
 function withRecordableLinks(draft: EventDraft): EventDraft {
   if (draft.type === "signal" && draft.toolCallId !== undefined) {
     const { toolCallId, ...rest } = draft;
@@ -343,9 +343,7 @@ function withRecordableLinks(draft: EventDraft): EventDraft {
 
   if ((draft.type === "report" || draft.type === "user") && draft.toolCallIds !== undefined) {
     const { toolCallIds, ...rest } = draft;
-    const kept = [...new Set(toolCallIds.filter((id) => canRecordToolCallId(id)))].slice(
-      -MAX_TOOL_CALL_LINKS,
-    );
+    const kept = recordableCallIds(toolCallIds);
 
     return kept.length === 0 ? rest : { ...rest, toolCallIds: kept };
   }
@@ -648,31 +646,22 @@ async function readOnce(file: string, attempt: number) {
   }
 }
 
-export async function readLedgerSnapshot(
-  file: string,
-  attempt = 1,
-): Promise<{ text: string; ledger: LedgerRead }> {
+async function readLedgerAt(file: string, attempt: number): Promise<LedgerRead> {
   const read = await readOnce(file, attempt);
 
   if (!read.settled) {
-    return readLedgerSnapshot(file, attempt + 1);
+    return readLedgerAt(file, attempt + 1);
   }
 
-  const text = read.texts.join("\n");
-  const { events, skipped } = parseLedger(text);
+  const { events, skipped } = parseLedger(read.texts.join("\n"));
   const seen = new Set<string>();
 
   return {
-    text,
-    ledger: {
-      events: events.filter((event) => !seen.has(event.id) && Boolean(seen.add(event.id))),
-      skipped,
-    },
+    events: events.filter((event) => !seen.has(event.id) && Boolean(seen.add(event.id))),
+    skipped,
   };
 }
 
 export async function readLedger(file: string): Promise<LedgerRead> {
-  const { ledger } = await readLedgerSnapshot(file);
-
-  return ledger;
+  return readLedgerAt(file, 1);
 }

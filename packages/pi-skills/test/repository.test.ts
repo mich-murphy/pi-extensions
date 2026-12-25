@@ -9,13 +9,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Result } from "effect";
 import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
 import { disabledResourceMatcher } from "../guard";
 import { RepositoryLocator } from "../repository";
 import { resourcePathId } from "../resource-path";
-import { ResourcePolicy } from "../resources";
+import { emptyOverrides, ResourcePolicy, toggleResources } from "../resources";
 import type { ToggleOverrides, ToggleResource } from "../resources";
 import { ToggleStateFile } from "../state";
 import type { ToggleStateResult } from "../state";
@@ -56,6 +56,17 @@ function resource(path: string, origin: "global" | "project" = "project"): Toggl
     label: "AGENTS.md",
     description: path,
     editability: "editable",
+  };
+}
+
+function skill(path: string, scope: "user" | "project", disableModelInvocation = false) {
+  return {
+    name: `${scope}-demo`,
+    description: "Demo",
+    filePath: path,
+    baseDir: dirname(path),
+    disableModelInvocation,
+    sourceInfo: { path, source: "local", scope, origin: "top-level" as const },
   };
 }
 
@@ -176,7 +187,7 @@ describe(
       });
     });
 
-    test("memoizes locations only within one policy evaluation and keeps global scope separate", () => {
+    test("memoizes locations only within one policy evaluation", () => {
       const repo = scratch();
       const path = resourcePathId(join(repo.root, "new-repo/AGENTS.md"), "/");
 
@@ -196,8 +207,53 @@ describe(
       const refreshed = new ResourcePolicy(choices);
       expect(refreshed.override(path)).toBe("disabled");
       expect(refreshed.override(path)).toBe("disabled");
-      expect(refreshed.override(path, "global")).toBeUndefined();
       expect(locate).toHaveBeenCalledTimes(2);
+    });
+
+    describe("a relative agent folder, which Pi resolves against the process folder", () => {
+      test("manages the global skills Pi discovers there", () => {
+        vi.stubEnv("PI_CODING_AGENT_DIR", "agent");
+        const { root } = scratch();
+        const path = resolve("agent/skills/demo/SKILL.md");
+
+        expect(
+          toggleResources(
+            { cwd: root, contextFiles: [], skills: [skill(path, "user")] },
+            new Set(),
+          ),
+        ).toMatchObject([{ id: path, origin: "global" }]);
+      });
+
+      test("keeps the session folder's instructions in the project", () => {
+        vi.stubEnv("PI_CODING_AGENT_DIR", ".");
+        const { root } = scratch();
+        const path = join(root, "AGENTS.md");
+
+        expect(
+          toggleResources({ cwd: root, contextFiles: [{ path, content: "" }] }, new Set()),
+        ).toMatchObject([{ id: path, origin: "project" }]);
+      });
+
+      test("blocks a manual-only project skill in another worktree", () => {
+        vi.stubEnv("PI_CODING_AGENT_DIR", "agent");
+        const repo = ownRepository();
+        const user = join(repo.main, "agent/skills/demo/SKILL.md");
+        const manual = join(repo.child, "agent/skills/demo/SKILL.md");
+        write(user);
+        write(manual);
+        const resources = toggleResources(
+          {
+            cwd: repo.main,
+            contextFiles: [],
+            skills: [skill(user, "user"), skill(manual, "project", true)],
+          },
+          new Set(),
+        );
+
+        expect(
+          disabledResourceMatcher(resources, emptyOverrides(), new Set()).match(manual),
+        ).toContain("project-demo");
+      });
     });
 
     test("migrates v4 conflicts read-only, with main checkout winning", () => {
@@ -274,8 +330,8 @@ describe(
         const loaded = value(repo.store.load());
         expect(loaded.files.get(mainPath)).toBe("disabled");
         expect(loaded.repositories.size).toBe(0);
-        const policy = new ResourcePolicy(value(repo.store.set(mainPath, "disabled", "global")));
-        expect(policy.override(mainPath, "global")).toBe("disabled");
+        const policy = new ResourcePolicy(value(repo.store.set(mainPath, "disabled")));
+        expect(policy.override(mainPath)).toBe("disabled");
         expect(policy.override(childPath)).toBeUndefined();
       },
     );
