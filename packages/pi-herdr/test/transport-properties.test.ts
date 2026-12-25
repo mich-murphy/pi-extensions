@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import net from "node:net";
-import { Hegel } from "@hegeldev/hegel";
 import type { Settings, TestCase } from "@hegeldev/hegel";
 import { arrays, booleans, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
 import { Cause, Effect, Exit, Fiber, Predicate, Schedule } from "effect";
@@ -18,6 +17,7 @@ import type { HerdrTransport } from "../client.ts";
 import { HerdrAbortedError, MIN_PROTOCOL_VERSION } from "../protocol.ts";
 import { startFaultSocketServer } from "./fault-socket.ts";
 import type { FaultSocketServer, WireRequest } from "./fault-socket.ts";
+import { assertHegelAsync } from "./property-helpers.ts";
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_SIGNED_INT32_MS = 2_147_483_647;
@@ -34,14 +34,6 @@ function boundedSettings(maxCases: number): Settings {
     ...base,
     testCases: Math.min(base.testCases ?? maxCases, maxCases),
   };
-}
-
-async function assertHegelAsync(
-  settings: Settings,
-  body: (tc: TestCase) => Promise<void>,
-): Promise<void> {
-  await new Hegel(body).settings(settings).run();
-  expect(true).toBe(true);
 }
 
 function splitBufferAt(payload: Buffer, cutPoints: ReadonlyArray<number>): Array<Buffer> {
