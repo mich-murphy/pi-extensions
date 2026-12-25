@@ -19,6 +19,19 @@ export function sessionHandle(machineId: string, sessionId: string): string {
   return `s-${digest(machineId, sessionId).slice(0, 4)}`;
 }
 
+const READABLE = /^(?<name>.+)-(?<id>[0-9a-f]{4,}(?:\/\d+)?)$/u;
+
+function worktreeSlug(label: string): string {
+  const [worktree = ""] = label.split(" · ", 1);
+
+  return worktree
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/gu, "-")
+    .replace(/^-/u, "")
+    .slice(0, 32)
+    .replace(/-$/u, "");
+}
+
 export type Bound = { readonly peer: PeerRef; readonly scopeId: string };
 
 export class Handles {
@@ -121,8 +134,28 @@ export class Handles {
       count += 1;
     }
   }
+  readable(handle: string): string {
+    const name = worktreeSlug(this.labelOf(handle) ?? "");
+
+    return name.length === 0 ? handle : `${name}-${handle.slice(2)}`;
+  }
   resolve(handle: string): Bound | undefined {
-    return this.runtimes.get(handle);
+    const exact = this.runtimes.get(handle);
+
+    if (exact !== undefined) {
+      return exact;
+    }
+
+    const parts = READABLE.exec(handle)?.groups;
+
+    if (parts === undefined) {
+      return undefined;
+    }
+
+    const bound = this.runtimes.get(`s-${parts.id}`);
+    const label = bound === undefined ? undefined : this.labelFor(bound.peer);
+
+    return label === undefined || worktreeSlug(label) === parts.name ? bound : undefined;
   }
   rememberLabel(peer: PeerRef, label: string): void {
     const clean = plainText(label);
@@ -147,7 +180,7 @@ export class Handles {
     return this.labels.get(runtimeKey(peer));
   }
   labelOf(handle: string): string | undefined {
-    const bound = this.runtimes.get(handle);
+    const bound = this.resolve(handle);
 
     return bound === undefined ? undefined : this.labelFor(bound.peer);
   }

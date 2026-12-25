@@ -366,7 +366,11 @@ async function list(
 
   const peers = session.handles
     .list(found.entries)
-    .map((entry) => ({ ...entry, machine: entry.peer.machineId }))
+    .map((entry) => ({
+      ...entry,
+      handle: session.handles.readable(entry.handle),
+      machine: entry.peer.machineId,
+    }))
     .map((entry) =>
       !entry.self && session.client.linkDown(entry.machine) ? { ...entry, linkDown: true } : entry,
     );
@@ -546,7 +550,7 @@ function takenEntry(session: ToolSession, delivery: TakenDelivery) {
   const fromLabel = session.handles.labelFor(delivery.from);
 
   const received = {
-    from: session.handles.sender(delivery.from, delivery.scopeId),
+    from: session.handles.readable(session.handles.sender(delivery.from, delivery.scopeId)),
     sender: delivery.from,
     scopeId: delivery.scopeId,
     id: session.aliases.aliasTaken(delivery),

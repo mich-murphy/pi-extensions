@@ -339,7 +339,7 @@ describe("public adapter transport and notice accounting", () => {
     await expect.poll(() => notices.length).toBe(1);
     const notice = Schema.decodeUnknownSync(Schema.String)(notices[0]?.content);
     expect(notice).toContain(
-      `${sessionHandle(other.machineId, other.sessionId)} (feat-model-routing)`,
+      `feat-model-routing-${sessionHandle(other.machineId, other.sessionId).slice(2)} (feat-model-routing)`,
     );
     expect(notice).toContain("peers_take");
     expect(notice).not.toContain(authored().content);

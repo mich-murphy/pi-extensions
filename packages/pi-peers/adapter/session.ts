@@ -276,7 +276,7 @@ export class AdapterSession {
     const senders = [
       ...new Set(
         this.inbox.map((entry) => {
-          const handle = this.handles.sender(entry.from, entry.scopeId);
+          const handle = this.handles.readable(this.handles.sender(entry.from, entry.scopeId));
           const label = this.handles.labelFor(entry.from);
           const named = label === undefined ? handle : `${handle} (${label})`;
 

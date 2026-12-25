@@ -402,7 +402,7 @@ describe("public adapter transport and notice accounting", () => {
     const listed = await executeTool(tools, "peers_list", {});
     expect(listed).toMatchObject({ peers: [{ peer: other, self: false, restarted: false }] });
     const handle = sessionHandle(other.machineId, other.sessionId);
-    expect(listed).toMatchObject({ peers: [{ handle }] });
+    expect(listed).toMatchObject({ peers: [{ handle: `other-${handle.slice(2)}` }] });
     await expect(
       executeTool(tools, "peers_send", { to: handle, kind: "request", content: "request" }),
     ).resolves.toMatchObject({ to: handle, outcome: { tag: "admitted" } });
