@@ -254,7 +254,7 @@ describe("actual setup plan/apply lifecycle", () => {
 
     try {
       await Promise.all([first.reconnect(), second.reconnect()]);
-      const roster = await first.discover(selected.adapter.scopeIds, false);
+      const roster = await first.discover(selected.adapter.scopeIds);
       expect(roster.outcome.tag).toBe("ok");
       first.close();
       await delay(900);
@@ -330,7 +330,7 @@ describe("actual setup plan/apply lifecycle", () => {
             `replacement registered at ${Math.round(performance.now() - started)}ms`,
             "native-phase",
           );
-          const roster = await first.discover(selected.adapter.scopeIds, false);
+          const roster = await first.discover(selected.adapter.scopeIds);
           expect(roster.outcome.tag).toBe("ok");
         } finally {
           child.kill("SIGTERM");

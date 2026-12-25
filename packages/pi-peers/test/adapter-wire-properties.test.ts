@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Socket } from "node:net";
 import { setImmediate as socketTurn } from "node:timers/promises";
 import type { TestCase } from "@hegeldev/hegel";
-import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
+import { integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.js";
 import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.js";
@@ -14,7 +14,6 @@ import { inboxFixture, wireDelivery } from "./inbox-session-fixture.js";
 
 type Discovery = Extract<Reply, { forOp: "discover" }>;
 type Roster = Extract<Discovery["outcome"], { tag: "ok" }>["value"]["peers"];
-type RosterEvent = Extract<Frame, { op: "roster.event" }>["event"];
 
 function scriptedSocket(blocked = false) {
   const socket = new Socket();
@@ -54,7 +53,6 @@ const scopes = ["team", "other"];
 
 const registerClient = "register";
 const validateReply = "validateReply";
-const rosterEvent = "roster";
 const disconnectClient = "disconnected";
 
 async function wireClient() {
@@ -69,9 +67,7 @@ async function wireClient() {
       incoming: () => {
         throw new Error("Unexpected inbound request");
       },
-      event: (event) => {
-        client[rosterEvent](event);
-      },
+      event: () => undefined,
       validateReply: (request, reply) => {
         client[validateReply](request, reply);
       },
@@ -204,9 +200,9 @@ function bindingReply(kind: Binding, index: number, scope: string): Reply {
     "discovery scope": discovery(
       id,
       [{ peer: remote, scopeIds: [scope, "foreign"], label: "Remote" }],
-      true,
+      false,
     ),
-    "watch flag": discovery(id, [], false),
+    "watch flag": discovery(id, [], true),
   } satisfies Partial<Record<Binding, Reply>>;
   const byKind: Partial<Record<Binding, Reply>> = replies;
   return byKind[kind] ?? closeReply(id);
@@ -222,8 +218,8 @@ async function overlappingBindings(
   const cancelled = new AbortController();
   const stale = observe(client.request(closeRequest(index - 1), cancelled.signal));
   const request = kind === "message" ? sending(index) : closeRequest(index);
-  const watching = kind === "discovery scope" || kind === "watch flag";
-  const live = observe(watching ? client.discover([scope], true) : client.request(request));
+  const discovering = kind === "discovery scope" || kind === "watch flag";
+  const live = observe(discovering ? client.discover([scope]) : client.request(request));
   await socketTurn();
   cancelled.abort();
   wire.receive(discovery(rid(index - 1), [], false));
@@ -243,7 +239,7 @@ async function overlappingBindings(
   expect(live.settled).toMatchObject(
     kind === "valid before malformed" ? [reply] : [{ code: "protocol_error", possible: true }],
   );
-  expect(client.status()).toMatchObject({ connected: false, watching: false, scopes: [] });
+  expect(client.status()).toMatchObject({ connected: false, scopes: [] });
 }
 
 async function checkBindings(tc: TestCase, hit: (label: Binding) => void) {
@@ -264,105 +260,6 @@ async function checkBindings(tc: TestCase, hit: (label: Binding) => void) {
   } finally {
     fx.close();
   }
-}
-
-async function openWatch({ client, wire }: ClientWire, scope: string, peers: Roster) {
-  const pending = observe(client.discover([scope], true));
-  await socketTurn();
-  const sent = wire.last();
-  expect(sent).toMatchObject({ op: "discover", watch: true, scopeIds: [scope] });
-  const snapshot = discovery(sent.rid, peers, true);
-  wire.receive(snapshot);
-  await socketTurn();
-  expect(pending.settled).toStrictEqual([snapshot]);
-  return sent.rid;
-}
-
-async function assertWatch(
-  { client, wire }: ClientWire,
-  scope: string,
-  roster: ReadonlyMap<string, Roster[number]>,
-) {
-  const writes = wire.writes.length;
-  expect(client.status().watching).toBe(true);
-  const reply = await client.discover([scope], true);
-  expect(reply.outcome).toStrictEqual({
-    tag: "ok",
-    value: { watching: true, peers: [...roster.values()] },
-  });
-  expect(wire.writes).toHaveLength(writes);
-}
-
-async function checkWatch(tc: TestCase, hit: (label: string) => void) {
-  const scope = tc.draw(sampledFrom(scopes));
-  const pick = tc.draw(integers({ minValue: 0, maxValue: 59 }));
-  const removeFirst = tc.draw(booleans());
-  tc.note(JSON.stringify({ scope, pick, removeFirst }));
-  const fx = await wireClient();
-  try {
-    await acceptRegistration(fx, scope);
-    const stale = await openWatch(fx, scope, []);
-    fx.wire.receive({ v: 2, op: "roster.event", rid: stale, event: invalidated });
-    expect(fx.client.status().watching).toBe(false);
-    const peers = Array.from({ length: 61 }, (_, index) => ({
-      peer: { ...remote, sessionId: `peer-${index}` },
-      scopeIds: [scope],
-      label: "Original",
-    }));
-    const active = await openWatch(fx, scope, peers.slice(0, 60));
-    expect(active).not.toStrictEqual(stale);
-    hit("rewatch");
-    await checkRoster(fx, { stale, active, peers, scope, pick, removeFirst }, hit);
-  } finally {
-    fx.close();
-  }
-}
-
-const invalidated = { tag: "invalidated", reason: "policy_changed" } as const;
-type WatchTrace = {
-  stale: string;
-  active: string;
-  peers: Roster;
-  scope: string;
-  pick: number;
-  removeFirst: boolean;
-};
-
-async function checkRoster(fx: ClientWire, trace: WatchTrace, hit: (label: string) => void) {
-  const { stale, active, peers, scope, pick, removeFirst } = trace;
-  const model = new Map(peers.slice(0, 60).map((peer) => [peer.peer.sessionId, peer]));
-  const selected = peers[pick];
-  const extra = peers[60];
-  assert.ok(selected && extra);
-  const event = (id: string, value: RosterEvent) =>
-    fx.wire.receive({ v: 2, op: "roster.event", rid: id, event: value });
-  event(stale, invalidated);
-  event(stale, { tag: "remove", peer: selected.peer });
-  await assertWatch(fx, scope, model);
-  hit("stale invalidation");
-  const update = { ...selected, label: "Replacement" };
-  event(active, { tag: "upsert", peer: update });
-  model.set(selected.peer.sessionId, update);
-  await assertWatch(fx, scope, model);
-  hit("replacement at cap");
-  if (removeFirst) {
-    event(active, { tag: "remove", peer: selected.peer });
-    event(active, { tag: "upsert", peer: extra });
-    model.delete(selected.peer.sessionId);
-    model.set(extra.peer.sessionId, extra);
-    await assertWatch(fx, scope, model);
-    hit("slot reused");
-  }
-  event(active, {
-    tag: "upsert",
-    peer: { ...extra, peer: { ...extra.peer, sessionId: "overflow" } },
-  });
-  expect(fx.client.status()).toMatchObject({
-    connected: false,
-    watching: false,
-    status: "protocol_error",
-  });
-  hit("overflow refused");
 }
 
 async function blockedTransport() {
@@ -514,18 +411,6 @@ describe("adapter wire state", () => {
     async () => {
       const reached = await reachRun(propertySettings(), bindingCases, checkBindings);
       expect(reached.size).toBe(bindingCases.length);
-    },
-  );
-  test(
-    "invalidated watch epochs cannot change a successor's capped roster",
-    { timeout: propertyTimeout(5000) },
-    async () => {
-      const reached = await reachRun(
-        propertySettings(),
-        ["rewatch", "stale invalidation", "replacement at cap", "slot reused", "overflow refused"],
-        checkWatch,
-      );
-      expect(reached.size).toBe(5);
     },
   );
   test(

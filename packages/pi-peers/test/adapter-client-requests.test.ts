@@ -214,41 +214,6 @@ describe("public adapter transport and notice accounting", () => {
     await first;
     expect(shortOutcome).toContain("unavailable");
   });
-  test("an initializing watch never returns a premature cached snapshot or different scopes", async () => {
-    const fixture = await gateway(() => undefined);
-    const client = makeClient(fixture.config);
-    cleanups.push(async () => {
-      client.close();
-    });
-    const first = client.discover(["team"], true);
-    await expect
-      .poll(() => fixture.requests.filter((request) => request.op === "discover").length)
-      .toBe(1);
-    const same = await client.discover(["team"], true);
-    const different = await client.discover(["other"], true);
-    const request = fixture.requests.find((item) => item.op === "discover");
-    assert(request);
-    const reply = discoveryReply(request);
-    assert(reply);
-    fixture.sendFrame(reply);
-    await first;
-    expect(same).toMatchObject({
-      outcome: { tag: "error", code: "overloaded", resource: "watch" },
-    });
-    expect(different).toMatchObject({
-      outcome: { tag: "error", code: "overloaded", resource: "watch" },
-    });
-    const ready = await client.discover(["team"], true);
-    expect(ready).toMatchObject({
-      outcome: {
-        tag: "ok",
-        value: { peers: [{ peer: other }], watching: true },
-      },
-    });
-    await expect(client.discover(["other"], true)).resolves.toMatchObject({
-      outcome: { tag: "error", code: "overloaded", resource: "watch" },
-    });
-  });
   test("keeps message identity and uncertainty when a lost receipt is followed by denial", async () => {
     const fixture = await gateway(lostThenDenied());
 
@@ -290,51 +255,13 @@ describe("public adapter transport and notice accounting", () => {
     expect(result).toMatchObject({ tag: "unknown", code: "protocol_error" });
     expect(fixture.requests.filter((request) => request.op === "send")).toHaveLength(1);
   });
-  test("watch events update only the live scoped snapshot and invalidation permits a fresh watch", async () => {
+  test("closing a client cancels later sends and requests", async () => {
     const fixture = await gateway(discoveryReply);
     const client = makeClient(fixture.config);
     cleanups.push(async () => {
       client.close();
     });
-    await client.discover(["team"], true);
-    const request = fixture.requests.find((item) => item.op === "discover");
-    assert(request);
-    fixture.sendFrame({
-      v: 2,
-      op: "roster.event",
-      rid: "f".repeat(32),
-      event: { tag: "remove", peer: other },
-    });
-    fixture.sendFrame({
-      v: 2,
-      op: "roster.event",
-      rid: request.rid,
-      event: { tag: "remove", peer: other },
-    });
-    await expect
-      .poll(async () => client.discover(["team"], true))
-      .toMatchObject({ outcome: { value: { peers: [] } } });
-    fixture.sendFrame({
-      v: 2,
-      op: "roster.event",
-      rid: request.rid,
-      event: {
-        tag: "upsert",
-        peer: { peer: other, label: "changed", scopeIds: ["team"] },
-      },
-    });
-    await expect
-      .poll(async () => client.discover(["team"], true))
-      .toMatchObject({ outcome: { value: { peers: [{ label: "changed" }] } } });
-    fixture.sendFrame({
-      v: 2,
-      op: "roster.event",
-      rid: request.rid,
-      event: { tag: "invalidated", reason: "policy_changed" },
-    });
-    await expect.poll(() => client.status().watching).toBe(false);
-    await client.discover(["team"], true);
-    expect(fixture.requests.filter((item) => item.op === "discover")).toHaveLength(2);
+    await client.discover(["team"]);
     expect(client.status().operations).toBe(0);
     client.close();
     await expect(client.send(other, "team", authored())).resolves.toMatchObject({
@@ -350,29 +277,15 @@ describe("public adapter transport and notice accounting", () => {
       }),
     ).rejects.toMatchObject({ code: "cancelled" });
   });
-  test("failed watches release ownership and malformed scope events close the connection", async () => {
+  test("discovery honors cancellation and requests honor expired deadlines", async () => {
     const fixture = await gateway(discoveryReply);
     const client = makeClient(fixture.config);
     cleanups.push(async () => {
       client.close();
     });
-    await expect(client.discover(["team"], true, AbortSignal.abort())).rejects.toMatchObject({
+    await expect(client.discover(["team"], AbortSignal.abort())).rejects.toMatchObject({
       code: "cancelled",
     });
-    expect(client.status().watching).toBe(false);
-    await client.discover(["team"], true);
-    const request = fixture.requests.find((item) => item.op === "discover");
-    assert(request);
-    fixture.sendFrame({
-      v: 2,
-      op: "roster.event",
-      rid: request.rid,
-      event: {
-        tag: "upsert",
-        peer: { peer: other, label: "bad scope", scopeIds: ["private"] },
-      },
-    });
-    await expect.poll(() => client.status().status).toBe("protocol_error");
     await expect(
       client.request(
         {
@@ -386,6 +299,48 @@ describe("public adapter transport and notice accounting", () => {
         performance.now() - 1,
       ),
     ).rejects.toMatchObject({ code: "unavailable" });
+  });
+  test("unsolicited roster events before and after one-shot discovery leave its snapshot and connection intact", async () => {
+    const fixture = await gateway(discoveryReply);
+    const client = makeClient(fixture.config);
+    cleanups.push(async () => {
+      client.close();
+    });
+    await client.reconnect();
+    const connected = client.connectionWitness();
+    assert(connected);
+
+    fixture.sendFrame({
+      v: 2,
+      op: "roster.event",
+      rid: "f".repeat(32),
+      event: {
+        tag: "upsert",
+        peer: { peer: other, label: "unsolicited", scopeIds: ["team"] },
+      },
+    });
+    const first = await client.discover(["team"]);
+    const snapshot = {
+      tag: "ok",
+      value: { peers: [{ peer: other, label: "other", scopeIds: ["team"] }], watching: false },
+    };
+    expect(first.outcome).toStrictEqual(snapshot);
+    expect(connected()).toBe(true);
+
+    fixture.sendFrame({
+      v: 2,
+      op: "roster.event",
+      rid: first.rid,
+      event: { tag: "remove", peer: other },
+    });
+    const second = await client.discover(["team"]);
+    expect(second.outcome).toStrictEqual(snapshot);
+    expect(first.outcome).toStrictEqual(snapshot);
+    expect(connected()).toBe(true);
+    expect(fixture.requests.filter(({ op }) => op === "discover")).toStrictEqual([
+      { v: 2, op: "discover", rid: first.rid, scopeIds: ["team"], watch: false },
+      { v: 2, op: "discover", rid: second.rid, scopeIds: ["team"], watch: false },
+    ]);
   });
   test("transport bounds pending slots, aborts waits, discards stale results and fails malformed frames", async () => {
     const fixture = await gateway(() => undefined, true);
