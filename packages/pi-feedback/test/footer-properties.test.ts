@@ -19,7 +19,7 @@ import { fakePi } from "./fake-pi.ts";
 const SHOWN = "<dim>feedback </dim><accent>●</accent>";
 const OWNERS = ["pi-claude", "pi-skills", "unattributed"] as const;
 const SESSIONS = ["a", "b", "c"] as const;
-const STEPS = ["toggle", "on", "off", "compact", "triage", "reload"] as const;
+const STEPS = ["toggle", "on", "off", "compact", "reload"] as const;
 const cases = ["shown", "hidden while on", "hidden while off"] as const;
 
 function verdict(n: number, group: string): LedgerEvent {
@@ -81,8 +81,6 @@ async function apply(
 ): Promise<boolean> {
   if (step === "compact") {
     pi.compacted();
-  } else if (step === "triage") {
-    await pi.command("triage");
   } else if (step === "reload") {
     pi.start("reload");
   } else {
@@ -109,7 +107,6 @@ async function check(tc: TestCase, hit: Hit<(typeof cases)[number]>): Promise<vo
       piVersion: "test",
       clock: fakeClock(100),
       read: async () => ({ events, skipped: 0 }),
-      triage: async () => ({ code: 0, text: "triaged" }),
     });
     let recording = true;
     pi.start("startup");
@@ -118,7 +115,7 @@ async function check(tc: TestCase, hit: Hit<(typeof cases)[number]>): Promise<vo
     for (let index = 0; index < steps; index += 1) {
       const step = tc.draw(sampledFrom([...STEPS]), "step");
 
-      if (step === "compact" || step === "triage") {
+      if (step === "compact") {
         events = drawEvents(tc);
       }
 
@@ -192,7 +189,7 @@ function settleRead(
   model.note = result === "fail" ? ` Reading it for the footer failed: ${reason}.` : "";
 }
 
-type Refresh = "compact" | "triage" | "on" | "off";
+type Refresh = "compact" | "on" | "off";
 
 function assertLatestNotice(
   pi: ReturnType<typeof fakePi>,
@@ -205,14 +202,12 @@ function assertLatestNotice(
     assert.equal(pi.notifications.length, notices);
     return;
   }
-  if (step !== "triage") {
-    assert.equal(
-      pi.notifications.at(-1)?.message,
-      `Harness feedback is ${step} for this session. Ledger: ${model.ledger}.${model.note}`,
-    );
-    if (model.note !== "") {
-      hit("failure noted");
-    }
+  assert.equal(
+    pi.notifications.at(-1)?.message,
+    `Harness feedback is ${step} for this session. Ledger: ${model.ledger}.${model.note}`,
+  );
+  if (model.note !== "") {
+    hit("failure noted");
   }
 }
 
@@ -228,7 +223,7 @@ async function refreshLatest(
     model.status = model.recording ? model.status : undefined;
   }
 
-  if (!model.recording && (step === "compact" || step === "triage")) {
+  if (!model.recording && step === "compact") {
     hit("refresh while off");
   }
 
@@ -253,7 +248,7 @@ async function stepLatest(
     "compact",
     "on",
     "off",
-    ...(model.shut ? [] : (["triage", "shutdown"] as const)),
+    ...(model.shut ? [] : (["shutdown"] as const)),
     ...(pending ? (["settle"] as const) : []),
   ] as const;
   const step = tc.draw(sampledFrom([...choices]), "step");
@@ -284,7 +279,6 @@ function registerLatest(root: string, reads: Array<Read>, model: Model) {
       new Promise<LedgerRead>((resolve, reject) => {
         reads.push({ refresh: model.started, resolve, reject, settled: false });
       }),
-    triage: async () => ({ code: 0, text: "triaged" }),
   });
 
   return pi;
@@ -348,7 +342,7 @@ async function checkLatest(tc: TestCase, hit: Hit<(typeof latestCases)[number]>)
 
 describe("footer status", () => {
   test(
-    "is `feedback ●` exactly when recording is on and triage would pick a group",
+    "is `feedback ●` exactly when recording is on and a ready group awaits review",
     async () => reachRun(propertySettings(), cases, check),
     propertyTimeout(10_000),
   );
