@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { join, resolve } from "node:path";
 import { arrays, just, oneOf, text as textGen } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import { parseResourcePath, pathIsInsideOrEqual, resourcePathId } from "../resource-path";
-import { assertProperty } from "./hegel-property";
 
 const segment = oneOf(
   textGen({ alphabet: "abc.", minSize: 1, maxSize: 3 }).map((text) => `s${text}`),
@@ -46,54 +46,38 @@ function assertNul(prefix: string, suffix: string): void {
 
 describe("resource path properties", () => {
   test("containment is reflexive, transitive and consistent with join", () => {
-    assertProperty(
-      "resource-path",
-      "containment is reflexive, transitive and consistent with join",
-      (tc) => {
-        const parent = join("/", ...tc.draw(segments, "parent"));
-        assertContainment(parent, tc.draw(segments, "first"), tc.draw(segments, "second"));
-      },
-    );
+    assertHegel(propertySettings(), (tc) => {
+      const parent = join("/", ...tc.draw(segments, "parent"));
+      assertContainment(parent, tc.draw(segments, "first"), tc.draw(segments, "second"));
+    });
   });
 
   test("a sibling prefix is outside but a ..name segment is inside", () => {
-    assertProperty(
-      "resource-path",
-      "a sibling prefix is outside but a ..name segment is inside",
-      (tc) => {
-        const parent = join("/", ...tc.draw(segments, "base"), "b");
-        assert.ok(!pathIsInsideOrEqual(`${parent}c`, parent));
-        assert.ok(pathIsInsideOrEqual(join(parent, "..foo"), parent));
-        assert.ok(pathIsInsideOrEqual(join(parent, "..foo", "x"), parent));
-        assert.ok(!pathIsInsideOrEqual(join(parent, ".."), parent));
-      },
-    );
+    assertHegel(propertySettings(), (tc) => {
+      const parent = join("/", ...tc.draw(segments, "base"), "b");
+      assert.ok(!pathIsInsideOrEqual(`${parent}c`, parent));
+      assert.ok(pathIsInsideOrEqual(join(parent, "..foo"), parent));
+      assert.ok(pathIsInsideOrEqual(join(parent, "..foo", "x"), parent));
+      assert.ok(!pathIsInsideOrEqual(join(parent, ".."), parent));
+    });
   });
 
   test("parsing is idempotent and resourcePathId ignores cwd for absolute paths", () => {
-    assertProperty(
-      "resource-path",
-      "parsing is idempotent and resourcePathId ignores cwd for absolute paths",
-      (tc) => {
-        assertParses(tc.draw(absolute, "raw"), join("/", ...tc.draw(segments, "cwd")));
-      },
-    );
+    assertHegel(propertySettings(), (tc) => {
+      assertParses(tc.draw(absolute, "raw"), join("/", ...tc.draw(segments, "cwd")));
+    });
   });
 
   test("relative persisted paths are rejected", () => {
-    assertProperty("resource-path", "relative persisted paths are rejected", (tc) => {
+    assertHegel(propertySettings(), (tc) => {
       const raw = tc.draw(textGen({ alphabet: "ab./", minSize: 1, maxSize: 8 }), "raw");
       assert.equal(parseResourcePath(raw.replace(/^\/+/u, "x")), undefined);
     });
   });
 
   test("NUL bytes are rejected by the parser and thrown on by resourcePathId", () => {
-    assertProperty(
-      "resource-path",
-      "NUL bytes are rejected by the parser and thrown on by resourcePathId",
-      (tc) => {
-        assertNul(tc.draw(absolute, "prefix"), tc.draw(textGen({ alphabet: "ab/", maxSize: 4 })));
-      },
-    );
+    assertHegel(propertySettings(), (tc) => {
+      assertNul(tc.draw(absolute, "prefix"), tc.draw(textGen({ alphabet: "ab/", maxSize: 4 })));
+    });
   });
 });
