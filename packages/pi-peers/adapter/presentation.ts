@@ -502,7 +502,6 @@ export type StatusSnapshot = {
   readonly status?: string;
   readonly peer?: PeerRef;
   readonly scopes?: ReadonlyArray<string>;
-  readonly watching?: boolean;
   readonly inboxMessages?: number;
   readonly inboxBytes?: number;
   readonly receipts?: number;
@@ -633,10 +632,6 @@ export function statusSummary(
   const rows: Array<[string, string]> = [
     ["Machine", machine],
     ["Scopes", scopes.join(", ") || "none"],
-    [
-      "Peers seen",
-      status.watching === true ? "Watching for other sessions" : "Unknown — not watching",
-    ],
     ["Inbox", inbox === 0 ? "Empty" : `${plural(inbox, "message", "messages")} waiting`],
     ...linkRows(status.links),
   ];

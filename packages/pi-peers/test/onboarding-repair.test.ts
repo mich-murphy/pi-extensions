@@ -223,7 +223,7 @@ describe("explicit owned installation repair with actual native helper", () => {
         await expect(readFile(paths.adapter)).resolves.toStrictEqual(before[0]);
         await expect(readFile(paths.gateway)).resolves.toStrictEqual(before[1]);
         await expect(readFile(sentinel, "utf8")).resolves.toBe("retain bytes");
-        await expect(live.discover(["local"], false)).resolves.toMatchObject({
+        await expect(live.discover(["local"])).resolves.toMatchObject({
           outcome: { tag: "ok", value: { peers: [{ peer }] } },
         });
         await resetLocal(agent);
