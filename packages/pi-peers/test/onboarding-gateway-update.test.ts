@@ -159,7 +159,7 @@ async function assertUpdate(
   await expect(readManaged(agent, selected.adapter)).resolves.toMatchObject({
     executable: replacement,
   });
-  await expect(live.discover(["local"], false)).resolves.toMatchObject({
+  await expect(live.discover(["local"])).resolves.toMatchObject({
     outcome: { tag: "ok", value: { peers: [{ peer }] } },
   });
   const calls = await readFile(old.calls, "utf8");

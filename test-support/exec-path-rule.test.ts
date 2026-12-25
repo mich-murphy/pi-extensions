@@ -14,7 +14,7 @@ const tester = new RuleTester({ languageOptions: { parserOptions: { lang: "ts" }
 
 const execPathError = {
   message:
-    "process.execPath is the pi binary itself when pi is compiled with Bun, and it rejects Node flags such as --experimental-strip-types. Use nodeEvenWhenPiIsBunCompiled() from packages/shared/node-runtime.ts instead.",
+    "process.execPath is the pi binary itself when pi is compiled with Bun, and it rejects Node flags such as --experimental-strip-types. Use an explicit Node executable instead.",
 };
 
 tester.run("no-process-exec-path", plugin.rules["no-process-exec-path"], {

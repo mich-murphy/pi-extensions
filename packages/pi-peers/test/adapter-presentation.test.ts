@@ -630,7 +630,6 @@ describe("presentation-only session tool rendering", () => {
           status: "connected",
           peer,
           scopes: ["team"],
-          watching: true,
           inboxMessages: 2,
           inboxBytes: 128,
           receipts: 3,
@@ -647,10 +646,8 @@ describe("presentation-only session tool rendering", () => {
       "Inbox: 2 messages / 128 bytes · receipts=3 · operations=1 · relations=1",
     );
     expect(status).not.toContain("Publications");
-    expect(status).toContain("Peers seen: Watching for other sessions");
     expect(status).toContain("degraded_unobserved");
     expect(status).not.toContain('{"');
     expect(statusText(statusSummary({}, "unused"))).toContain("Scopes: none");
-    expect(statusText(statusSummary({}, "unused"))).toContain("Peers seen: Unknown — not watching");
   });
 });

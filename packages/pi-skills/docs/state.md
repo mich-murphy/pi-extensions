@@ -23,10 +23,10 @@ While the file doesn't load, `/skills` doesn't open, and the extension doesn't o
 
 - If the session hasn't started its first turn, Pi can include instructions that you turned off, and list project skills that normally start off.
 - If the session is already running, its prompt keeps the same skills and instructions.
-- The extension blocks the reads that it checks for every skill and instruction file that Pi has loaded, except skills that you allowed with `/skill:SKILL_NAME`.
+- The extension blocks `read` calls for every skill and instruction file that Pi has loaded, except skills that you allowed with `/skill:SKILL_NAME`.
 - The extension can't block nested instructions that you turned off.
 
-The extension tries the file again at the next prompt or checked read, so you don't need to restart Pi.
+The extension tries the file again at the next prompt or `read` call, so you don't need to restart Pi.
 
 ### Reset your choices
 

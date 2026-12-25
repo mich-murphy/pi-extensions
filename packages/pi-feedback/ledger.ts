@@ -224,14 +224,6 @@ const UpstreamVerdict = Schema.Struct({
   body: Line,
 });
 
-export const TriageVerdict = Schema.Union([
-  FixVerdict,
-  NotOursVerdict,
-  DuplicateVerdict,
-  CannotReproduceVerdict,
-  UpstreamVerdict,
-]);
-
 const RetiredNeedsHumanVerdict = Schema.Struct({
   decision: Schema.Literal("needs-human"),
   question: Line,
@@ -296,15 +288,11 @@ export type Calls = typeof CallsEvent.Type;
 
 export type Triage = typeof TriageEvent.Type;
 
-export type TriageVerdict = typeof TriageVerdict.Type;
-
-export type TriageUsage = typeof TriageUsage.Type;
-
 export type RecordEvent = Report | UserReport | Signal;
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-export type EventDraft = DistributiveOmit<LedgerEvent, "id" | "at">;
+export type EventDraft = DistributiveOmit<Exclude<LedgerEvent, Triage>, "id" | "at">;
 
 export type LedgerRead = { readonly events: ReadonlyArray<LedgerEvent>; readonly skipped: number };
 
@@ -658,31 +646,22 @@ async function readOnce(file: string, attempt: number) {
   }
 }
 
-export async function readLedgerSnapshot(
-  file: string,
-  attempt = 1,
-): Promise<{ text: string; ledger: LedgerRead }> {
+async function readLedgerAt(file: string, attempt: number): Promise<LedgerRead> {
   const read = await readOnce(file, attempt);
 
   if (!read.settled) {
-    return readLedgerSnapshot(file, attempt + 1);
+    return readLedgerAt(file, attempt + 1);
   }
 
-  const text = read.texts.join("\n");
-  const { events, skipped } = parseLedger(text);
+  const { events, skipped } = parseLedger(read.texts.join("\n"));
   const seen = new Set<string>();
 
   return {
-    text,
-    ledger: {
-      events: events.filter((event) => !seen.has(event.id) && Boolean(seen.add(event.id))),
-      skipped,
-    },
+    events: events.filter((event) => !seen.has(event.id) && Boolean(seen.add(event.id))),
+    skipped,
   };
 }
 
 export async function readLedger(file: string): Promise<LedgerRead> {
-  const { ledger } = await readLedgerSnapshot(file);
-
-  return ledger;
+  return readLedgerAt(file, 1);
 }

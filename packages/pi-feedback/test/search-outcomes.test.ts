@@ -26,6 +26,7 @@ const SOURCES = [
   "pi-search/search.ts",
   "pi-search/history.ts",
   "shared/on-off-command.ts",
+  "shared/session-setting.ts",
 ] as const;
 const execFileAsync = promisify(execFile);
 const choices = [

@@ -18,7 +18,7 @@ The following diagram shows what Pi includes by default, and what you can change
 
 **Figure 1.** Project skills start off. You can't turn off global instructions.
 
-If you turn off a resource, Pi leaves it out of the initial prompt. The extension also blocks `read` calls for it, and some `bash` reads by subagents. Subagents follow their parent's choices.
+If you turn off a resource, Pi leaves it out of the initial prompt. The extension also blocks `read` calls for it in the main session and in subagents. Subagents follow their parent's choices.
 
 Nested instructions are Git-tracked instruction files that Pi hasn't loaded. Their toggles only control reads.
 
@@ -41,9 +41,8 @@ Pi adds the skill to the conversation, and lets this session and its subagents r
 
 This extension isn't a sandbox, and doesn't protect sensitive files.
 
-- It checks only `read`, and some `bash` reads by subagents. It doesn't check `bash` in the main session, or tools such as `edit` and `grep`.
+- It checks only `read`. It doesn't check `bash`, `edit`, or `grep` in any session.
 - It doesn't check `@file` attachments or `!` commands.
-- In subagents, it can miss `bash` reads, such as reads inside scripts and computed paths.
 - It can miss hard links to other files in the directory of a skill that's turned off.
 - Turning off a resource doesn't remove it from earlier messages.
 - Another extension can replace the same prompt section.
