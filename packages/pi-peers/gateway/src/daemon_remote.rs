@@ -438,17 +438,14 @@ impl Daemon {
     }
     /// The current link state frame for one opted-in local session, if a remote is configured.
     pub(super) fn link_frame(&self, rid: &str) -> Option<Value> {
-        let machine = self.link.as_ref()?.machine()?;
+        let link = self.link.as_ref()?;
+        let machine = link.machine()?;
         let view = self.link_view();
-        let since = self
-            .link
-            .as_ref()
-            .map_or(self.bound_at, |link| link.breaker().since());
+        let since = link.breaker().since();
         let mut frame = json!({"v":2,"op":"link.state","rid":rid,"machineId":machine,"state":view.as_str(),"since":unix_millis(since)});
-        if let Some(next) = self
-            .link
-            .as_ref()
-            .and_then(|link| link.breaker().next_probe())
+        if let Some(next) = link
+            .breaker()
+            .next_probe()
             .filter(|_| view == LinkView::Down)
         {
             frame["nextProbe"] = Value::from(unix_millis(next));
@@ -470,12 +467,10 @@ impl Daemon {
             return;
         }
         self.link_view = Some(view);
-        if self.link.is_some() {
-            self.events.emit(
-                &format!("link_state:{}", view.as_str()),
-                json!({"event":"link_state","machineId":machine,"state":view.as_str()}),
-            );
-        }
+        self.events.emit(
+            &format!("link_state:{}", view.as_str()),
+            json!({"event":"link_state","machineId":machine,"state":view.as_str()}),
+        );
         let subscribers: Vec<_> = self
             .clients
             .iter()

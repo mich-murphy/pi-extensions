@@ -2,16 +2,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { sampledFrom } from "@hegeldev/hegel/generators";
-import { Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import { propertySettings } from "../../../test-support/hegel-settings.ts";
 import { runCli } from "../commands.ts";
 import { registerFeedback } from "../feedback.ts";
 import { groupId } from "../fingerprint.ts";
-import piFeedback from "../index.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { fakeClock, signal } from "./events.ts";
@@ -19,7 +16,6 @@ import { fakePi } from "./fake-pi.ts";
 import { reportParams } from "./property-fixture.ts";
 
 const PACKAGES = "/repo/packages";
-const PACKAGES_DIR = fileURLToPath(new URL("../..", import.meta.url));
 
 const INSTALLED = [
   { name: "@gotgenes/pi-subagents", tool: "get_subagent_result" },
@@ -41,21 +37,6 @@ function expectedReport(area: string, dirs: ReadonlyMap<string, string>) {
 
   return { owner, ownerDir };
 }
-
-function textOf(result: { readonly content: ReadonlyArray<{ readonly type: string }> }): string {
-  return result.content.map((block) => ("text" in block ? String(block.text) : "")).join("");
-}
-
-const decodeTriageParameters = Schema.decodeUnknownSync(
-  Schema.Struct({
-    properties: Schema.Struct({
-      decision: Schema.Struct({ enum: Schema.Array(Schema.String) }),
-      package: Schema.Struct({ type: Schema.String }),
-      title: Schema.Struct({ type: Schema.String }),
-      body: Schema.Struct({ type: Schema.String }),
-    }),
-  }),
-);
 
 describe("owners for installed extension packages", () => {
   let root: string;
@@ -142,7 +123,7 @@ describe("owners for installed extension packages", () => {
   });
 });
 
-describe("queue and triage for installed owners", () => {
+describe("queue for installed owners", () => {
   let root: string;
 
   beforeEach(() => {
@@ -150,7 +131,6 @@ describe("queue and triage for installed owners", () => {
   });
 
   afterEach(() => {
-    vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -189,54 +169,5 @@ describe("queue and triage for installed owners", () => {
     expect(JSON.parse(out)).toContainEqual(
       expect.objectContaining({ owner, fixedIn: "upstream", ready: true }),
     );
-  });
-
-  test("the triage tool offers the upstream decision and its fields", () => {
-    vi.stubEnv("PI_FEEDBACK_TRIAGE", "1");
-    const pi = fakePi(PACKAGES_DIR);
-    piFeedback(pi.pi);
-    const { properties } = decodeTriageParameters(pi.triageTools[0]?.parameters);
-    expect(properties.decision.enum).toContain("upstream");
-    expect([properties.package.type, properties.title.type, properties.body.type]).toStrictEqual([
-      "string",
-      "string",
-      "string",
-    ]);
-  });
-
-  test("the triage tool takes upstream only for a package outside this repository", async () => {
-    vi.stubEnv("PI_FEEDBACK_TRIAGE", "1");
-    const pi = fakePi(PACKAGES_DIR);
-    piFeedback(pi.pi);
-    const [tool] = pi.triageTools;
-    assert.ok(tool);
-    const installed = "@gotgenes/pi-subagents";
-    const upstream = {
-      decision: "upstream",
-      package: installed,
-      title: "get_subagent_result fails for an unknown id",
-      body: "Steps to reproduce: call get_subagent_result with an unknown id.",
-    } as const;
-    const fix = { decision: "fix" as const, layer: "test" as const, summary: "s", files: ["a.ts"] };
-    const text = async (params: Parameters<typeof tool.execute>[1]) =>
-      textOf(await tool.execute("v", params));
-
-    vi.stubEnv("PI_FEEDBACK_TRIAGE_OWNER", installed);
-    await expect(tool.execute("v", upstream)).resolves.toMatchObject({
-      details: { valid: true, verdict: upstream },
-      terminate: true,
-    });
-    await expect(text(fix)).resolves.toMatch(
-      /installed from outside this repository.*return upstream/u,
-    );
-    await expect(text({ ...upstream, package: "Not A Package" })).resolves.toMatch(
-      /^Invalid verdict: package/u,
-    );
-
-    vi.stubEnv("PI_FEEDBACK_TRIAGE_OWNER", "pi-claude");
-    await expect(text({ ...upstream, package: "pi-claude" })).resolves.toMatch(
-      /pi-claude is in this repository/u,
-    );
-    await expect(tool.execute("v", fix)).resolves.toMatchObject({ details: { valid: true } });
   });
 });

@@ -54,7 +54,7 @@ async function round(): Promise<void> {
     return;
   }
 
-  const reply = await runtime.session.client.discover(["team"], false);
+  const reply = await runtime.session.client.discover(["team"]);
 
   if (reply.forOp !== "discover" || reply.outcome.tag !== "ok") {
     return;

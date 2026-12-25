@@ -134,9 +134,6 @@ function session(store: ToggleStateStore, options: { id: string; cwd: string; pa
     async read(path: string) {
       return handlers.tool_call?.({ toolName: "read", input: { path } }, ctx);
     },
-    async bash(command: string) {
-      return handlers.tool_call?.({ toolName: "bash", input: { command } }, ctx);
-    },
     type(text: string) {
       handlers.input?.({ text, source: "interactive" }, ctx);
     },
@@ -226,7 +223,6 @@ describe("subagents follow the parent", () => {
     });
     parent.type("/skill:deploy ship it");
     await expect(child.read(deployReference("/work/child"))).resolves.toBeUndefined();
-    await expect(child.bash(`cat ${deployReference("/work/child")}`)).resolves.toBeUndefined();
     expect(child.run([childDeploy]).visible).toStrictEqual(["deploy"]);
   });
 

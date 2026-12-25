@@ -194,21 +194,6 @@ function placeUsers(
   return placed;
 }
 
-function stableLength(
-  previous: PromptState | undefined,
-  raw: ReadonlyArray<string>,
-  kept: number,
-): number {
-  if (previous === undefined) {
-    return 0;
-  }
-
-  const changed = firstDifference(previous.raw, raw);
-  const stale = previous.users.slice(kept).find((record) => record.start >= 0);
-
-  return Math.min(changed, stale?.start ?? changed);
-}
-
 function keptSpans(previous: PromptState | undefined, stable: number) {
   const spans = previous?.spans ?? [];
 
@@ -228,10 +213,10 @@ function buildPrompts(
     block: component.render(width),
   }));
 
-  const kept =
-    usable === undefined ? [] : keptUsers(usable.users, blocks, firstDifference(usable.raw, raw));
-
-  const stable = stableLength(usable, raw, kept.length);
+  const changed = usable === undefined ? 0 : firstDifference(usable.raw, raw);
+  const kept = usable === undefined ? [] : keptUsers(usable.users, blocks, changed);
+  const stale = usable?.users.slice(kept.length).find((record) => record.start >= 0);
+  const stable = Math.min(changed, stale?.start ?? changed);
   const lines = usable?.lines ?? [];
   lines.length = stable;
 

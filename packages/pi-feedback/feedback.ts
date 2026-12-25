@@ -186,9 +186,6 @@ export type FeedbackDependencies = {
   readonly compact?: () => Promise<void>;
   readonly read?: LedgerReader;
   readonly writeWarning?: (text: string) => void;
-  readonly triage?: (
-    model: string | undefined,
-  ) => Promise<{ readonly code: number; readonly text: string }>;
 };
 
 const decodeNote = Schema.decodeUnknownOption(
@@ -585,27 +582,6 @@ export function registerFeedback(
         () => undefined,
       );
       await next;
-    },
-    triage: async (ctx) => {
-      const { triage } = dependencies;
-
-      if (triage === undefined) {
-        notify(ctx, "Triage isn't available in this Pi.", "warning");
-
-        return;
-      }
-
-      notify(
-        ctx,
-        `Triaging the top ready group with ${modelName(ctx) ?? "the latest openai gpt-*-sol model"}.`,
-        "info",
-      );
-      try {
-        const ran = await triage(modelName(ctx));
-        notify(ctx, ran.text, ran.code === 0 ? "info" : "warning");
-      } finally {
-        refreshFooter();
-      }
     },
     changed: (recording) => {
       void outcomes.start(recording);

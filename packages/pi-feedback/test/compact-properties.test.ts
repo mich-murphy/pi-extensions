@@ -760,7 +760,7 @@ async function checkQueue(tc: TestCase, hit: Hit<(typeof queueCases)[number]>): 
 
 describe("ledger compaction properties", () => {
   test(
-    "changes triage choice or suppression only by ending links to dropped rows, before or after later rows",
+    "changes the review candidate or suppression only by ending links to dropped rows, before or after later rows",
     async () => reachRun(propertySettings(500), choiceCases, checkChoice),
     propertyTimeout(60_000, 500),
   );
