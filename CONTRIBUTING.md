@@ -47,7 +47,7 @@ npm run test:coverage
 
 The `--compare` run must list no lost mutant, and coverage must not fall. Give every test a title that's unique in its file, because Fallow matches results to tests by title.
 
-When a pull request removes (or renames) a test under `packages/`, CI requires a tracked proof file under `test-removal-proof/<name>.json` added or updated in the same pull request. Name every removed test by `file` and `title`, and record `mutationCompare` (`lostMutants: 0`) and/or `plantedFaults`:
+When a pull request removes a test under `packages/`, CI requires a tracked proof file under `test-removal-proof/<name>.json` added or updated in the same pull request. A renamed test counts as a removal and needs a proof entry. Name every removed test by `file` and `title`, and record `mutationCompare` (`lostMutants: 0`) and/or `plantedFaults`:
 
 ```json
 {

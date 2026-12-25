@@ -14,7 +14,16 @@ import {
   isTemplateExpression,
   SyntaxKind,
 } from "typescript/unstable/ast";
-import type { CallExpression, Expression, Node, SourceFile } from "typescript/unstable/ast";
+import type {
+  BinaryExpression,
+  CallExpression,
+  Expression,
+  Identifier,
+  Node,
+  PropertyAccessExpression,
+  SourceFile,
+  TaggedTemplateExpression,
+} from "typescript/unstable/ast";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
 import { API } from "typescript/unstable/sync";
 
@@ -60,6 +69,34 @@ function parseNameStatus(output: string): Array<DiffEntry> {
   return entries;
 }
 
+function isStringRawTag(expr: Expression): boolean {
+  return (
+    isPropertyAccessExpression(expr) &&
+    isIdentifier(expr.expression) &&
+    expr.expression.text === "String" &&
+    expr.name.text === "raw"
+  );
+}
+
+function readTaggedTitle(
+  expr: TaggedTemplateExpression,
+  sourceFile: SourceFile,
+): string | undefined {
+  return isStringRawTag(expr.tag) ? expr.template.getText(sourceFile).slice(1, -1) : undefined;
+}
+
+function readConcatenatedTitle(expr: BinaryExpression, sourceFile: SourceFile): string | undefined {
+  if (expr.operatorToken.kind !== SyntaxKind.PlusToken) {
+    return undefined;
+  }
+  const left = readTitle(expr.left, sourceFile);
+  if (left === undefined) {
+    return undefined;
+  }
+  const right = readTitle(expr.right, sourceFile);
+  return right === undefined ? undefined : left + right;
+}
+
 function readTitle(expr: Expression | undefined, sourceFile: SourceFile): string | undefined {
   if (expr === undefined) {
     return undefined;
@@ -73,19 +110,11 @@ function readTitle(expr: Expression | undefined, sourceFile: SourceFile): string
   if (isNoSubstitutionTemplateLiteral(expr) || isTemplateExpression(expr)) {
     return expr.getText(sourceFile).slice(1, -1);
   }
-  if (
-    isTaggedTemplateExpression(expr) &&
-    isPropertyAccessExpression(expr.tag) &&
-    isIdentifier(expr.tag.expression) &&
-    expr.tag.expression.text === "String" &&
-    expr.tag.name.text === "raw"
-  ) {
-    return expr.template.getText(sourceFile).slice(1, -1);
+  if (isTaggedTemplateExpression(expr)) {
+    return readTaggedTitle(expr, sourceFile);
   }
-  if (isBinaryExpression(expr) && expr.operatorToken.kind === SyntaxKind.PlusToken) {
-    const left = readTitle(expr.left, sourceFile);
-    const right = readTitle(expr.right, sourceFile);
-    return left === undefined || right === undefined ? undefined : left + right;
+  if (isBinaryExpression(expr)) {
+    return readConcatenatedTitle(expr, sourceFile);
   }
   return undefined;
 }
@@ -108,51 +137,96 @@ function firstTitleInNode(node: Node, sourceFile: SourceFile): string | undefine
   return node.forEachChild((child) => firstTitleInNode(child, sourceFile));
 }
 
+function isTableModifier(modifier: string | undefined): boolean {
+  return modifier === "each" || modifier === "for";
+}
+
+function classifyIdentifierCallee(expr: Identifier): CalleeInfo | undefined {
+  return TEST_ROOTS.has(expr.text)
+    ? { modifier: undefined, allowSingleArg: false, eachTable: undefined, skippedCalls: [] }
+    : undefined;
+}
+
+function classifyPropertyCallee(expr: PropertyAccessExpression): CalleeInfo | undefined {
+  const inner = classifyCallee(expr.expression);
+  if (inner === undefined) {
+    return undefined;
+  }
+  const name = expr.name.text;
+  if (DIRECT_MODIFIERS.has(name)) {
+    return {
+      ...inner,
+      modifier: undefined,
+      allowSingleArg: inner.allowSingleArg || name === "todo",
+    };
+  }
+  return CURRIED_MODIFIERS.has(name) ? { ...inner, modifier: name } : undefined;
+}
+
+function classifyCallCallee(expr: CallExpression): CalleeInfo | undefined {
+  const inner = classifyCallee(expr.expression);
+  if (inner?.modifier === undefined) {
+    return undefined;
+  }
+  return {
+    ...inner,
+    modifier: undefined,
+    eachTable: isTableModifier(inner.modifier) ? expr.arguments[0] : inner.eachTable,
+    skippedCalls: [...inner.skippedCalls, expr],
+  };
+}
+
+function classifyTaggedCallee(expr: TaggedTemplateExpression): CalleeInfo | undefined {
+  const inner = classifyCallee(expr.tag);
+  if (inner === undefined || !isTableModifier(inner.modifier)) {
+    return undefined;
+  }
+  return { ...inner, modifier: undefined, eachTable: expr.template };
+}
+
 function classifyCallee(expr: Expression): CalleeInfo | undefined {
   if (isParenthesizedExpression(expr)) {
     return classifyCallee(expr.expression);
   }
   if (isIdentifier(expr)) {
-    return TEST_ROOTS.has(expr.text)
-      ? { modifier: undefined, allowSingleArg: false, eachTable: undefined, skippedCalls: [] }
-      : undefined;
+    return classifyIdentifierCallee(expr);
   }
   if (isPropertyAccessExpression(expr)) {
-    const inner = classifyCallee(expr.expression);
-    if (inner === undefined) {
-      return undefined;
-    }
-    const name = expr.name.text;
-    if (DIRECT_MODIFIERS.has(name)) {
-      return {
-        ...inner,
-        modifier: undefined,
-        allowSingleArg: inner.allowSingleArg || name === "todo",
-      };
-    }
-    return CURRIED_MODIFIERS.has(name) ? { ...inner, modifier: name } : undefined;
+    return classifyPropertyCallee(expr);
   }
   if (isCallExpression(expr)) {
-    const inner = classifyCallee(expr.expression);
-    if (inner?.modifier === undefined) {
-      return undefined;
-    }
-    const isTable = inner.modifier === "each" || inner.modifier === "for";
-    return {
-      ...inner,
-      modifier: undefined,
-      eachTable: isTable ? expr.arguments[0] : inner.eachTable,
-      skippedCalls: [...inner.skippedCalls, expr],
-    };
+    return classifyCallCallee(expr);
   }
   if (isTaggedTemplateExpression(expr)) {
-    const inner = classifyCallee(expr.tag);
-    if (inner?.modifier !== "each" && inner?.modifier !== "for") {
-      return undefined;
-    }
-    return { ...inner, modifier: undefined, eachTable: expr.template };
+    return classifyTaggedCallee(expr);
   }
   return undefined;
+}
+
+function readDirectCallTitle(
+  info: CalleeInfo,
+  args: CallExpression["arguments"],
+  sourceFile: SourceFile,
+): string | undefined {
+  const minArgs = info.allowSingleArg ? 1 : 2;
+  if (args.length < minArgs) {
+    return undefined;
+  }
+  const explicitTitle = readTitle(args[0], sourceFile);
+  if (explicitTitle !== undefined) {
+    return explicitTitle;
+  }
+  return info.eachTable === undefined ? undefined : firstTitleInNode(info.eachTable, sourceFile);
+}
+
+function readPropCallTitle(
+  args: CallExpression["arguments"],
+  sourceFile: SourceFile,
+): string | undefined {
+  if (args.length < 2) {
+    return undefined;
+  }
+  return readTitle(args[0], sourceFile) ?? readTitle(args[1], sourceFile);
 }
 
 function extractCallTitle(
@@ -163,17 +237,11 @@ function extractCallTitle(
   if (info === undefined) {
     return undefined;
   }
-  const args = call.arguments;
   let title: string | undefined;
   if (info.modifier === undefined) {
-    if (args.length === 0 || (!info.allowSingleArg && args.length < 2)) {
-      return undefined;
-    }
-    title =
-      readTitle(args[0], sourceFile) ??
-      (info.eachTable === undefined ? undefined : firstTitleInNode(info.eachTable, sourceFile));
-  } else if (info.modifier === "prop" && args.length >= 2) {
-    title = readTitle(args[0], sourceFile) ?? readTitle(args[1], sourceFile);
+    title = readDirectCallTitle(info, call.arguments, sourceFile);
+  } else if (info.modifier === "prop") {
+    title = readPropCallTitle(call.arguments, sourceFile);
   }
   return title === undefined ? undefined : { title, skippedCalls: info.skippedCalls };
 }
@@ -229,31 +297,36 @@ function parseJsFiles(files: ReadonlyArray<readonly [string, string]>): Map<stri
   return result;
 }
 
+function matchRustFnName(line: string): string | undefined {
+  return RUST_FN_DECL.exec(line)?.groups?.name;
+}
+
+function processRustLine(
+  line: string,
+  pendingTest: boolean,
+): { readonly pendingTest: boolean; readonly name: string | undefined } {
+  if (line === "" || line.startsWith("//")) {
+    return { pendingTest, name: undefined };
+  }
+  if (RUST_TEST_ATTR.test(line)) {
+    const inlineName = matchRustFnName(line.replace(/^(?:#\[[^\]]*\]\s*)+/u, ""));
+    return { pendingTest: inlineName === undefined, name: inlineName };
+  }
+  if (!pendingTest || line.startsWith("#[")) {
+    return { pendingTest, name: undefined };
+  }
+  return { pendingTest: false, name: matchRustFnName(line) };
+}
+
 function extractRustTestTitles(source: string): Array<string> {
   const names: Array<string> = [];
   let pendingTest = false;
   for (const rawLine of source.split("\n")) {
-    const line = rawLine.trim();
-    if (line === "" || line.startsWith("//")) {
-      continue;
+    const step = processRustLine(rawLine.trim(), pendingTest);
+    pendingTest = step.pendingTest;
+    if (step.name !== undefined) {
+      names.push(step.name);
     }
-    if (RUST_TEST_ATTR.test(line)) {
-      pendingTest = true;
-      const inlineFn = RUST_FN_DECL.exec(line.replace(/^(?:#\[[^\]]*\]\s*)+/u, ""));
-      if (inlineFn?.groups?.name !== undefined) {
-        names.push(inlineFn.groups.name);
-        pendingTest = false;
-      }
-      continue;
-    }
-    if (!pendingTest || line.startsWith("#[")) {
-      continue;
-    }
-    const fnMatch = RUST_FN_DECL.exec(line);
-    if (fnMatch?.groups?.name !== undefined) {
-      names.push(fnMatch.groups.name);
-    }
-    pendingTest = false;
   }
   return names;
 }
@@ -400,42 +473,44 @@ function formatFailureMessage(
   return `${lines.join("\n")}\n`;
 }
 
-const { values } = parseArgs({
-  options: { base: { type: "string" }, head: { type: "string" } },
-  strict: true,
-});
+if (import.meta.main) {
+  const { values } = parseArgs({
+    options: { base: { type: "string" }, head: { type: "string" } },
+    strict: true,
+  });
 
-const baseRef = values.base ?? resolveDefaultBase();
-const headRef = values.head ?? "HEAD";
-const mergeBase = git(["merge-base", baseRef, headRef]).trim();
-const diffEntries = parseNameStatus(
-  git(["diff", "--name-status", "-z", "--no-renames", mergeBase, headRef]),
-);
+  const baseRef = values.base ?? resolveDefaultBase();
+  const headRef = values.head ?? "HEAD";
+  const mergeBase = git(["merge-base", baseRef, headRef]).trim();
+  const diffEntries = parseNameStatus(
+    git(["diff", "--name-status", "-z", "--no-renames", mergeBase, headRef]),
+  );
 
-const removedTests = findRemovedTests(mergeBase, headRef, diffEntries);
+  const removedTests = findRemovedTests(mergeBase, headRef, diffEntries);
 
-if (removedTests.length > 0) {
-  const proofPaths = diffEntries
-    .filter(
-      (entry) => (entry.status === "A" || entry.status === "M") && PROOF_FILE.test(entry.path),
-    )
-    .map((entry) => entry.path);
+  if (removedTests.length > 0) {
+    const proofPaths = diffEntries
+      .filter(
+        (entry) => (entry.status === "A" || entry.status === "M") && PROOF_FILE.test(entry.path),
+      )
+      .map((entry) => entry.path);
 
-  const covered = new Set<string>();
-  const proofErrors: Array<string> = [];
+    const covered = new Set<string>();
+    const proofErrors: Array<string> = [];
 
-  for (const proofPath of proofPaths) {
-    const result = parseProofFile(proofPath, readBlob(headRef, proofPath));
-    for (const key of result.covered) {
-      covered.add(key);
+    for (const proofPath of proofPaths) {
+      const result = parseProofFile(proofPath, readBlob(headRef, proofPath));
+      for (const key of result.covered) {
+        covered.add(key);
+      }
+      proofErrors.push(...result.errors);
     }
-    proofErrors.push(...result.errors);
-  }
 
-  const uncovered = removedTests.filter((item) => !covered.has(testKey(item.file, item.title)));
+    const uncovered = removedTests.filter((item) => !covered.has(testKey(item.file, item.title)));
 
-  if (uncovered.length > 0 || proofErrors.length > 0) {
-    process.stderr.write(formatFailureMessage(uncovered, proofErrors));
-    process.exitCode = 1;
+    if (uncovered.length > 0 || proofErrors.length > 0) {
+      process.stderr.write(formatFailureMessage(uncovered, proofErrors));
+      process.exitCode = 1;
+    }
   }
 }

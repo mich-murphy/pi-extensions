@@ -73,6 +73,11 @@ function runScenario(
 }
 
 void describe("check-test-removals", () => {
+  void it("does not run the CLI when imported as a module", async () => {
+    const module = await import("../scripts/check-test-removals.ts");
+    assert.equal(typeof module, "object");
+  });
+
   void it("passes when tests are only added or edited without removing titles", () => {
     const result = runScenario(
       {
