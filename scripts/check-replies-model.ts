@@ -11,6 +11,7 @@ const CASES: ReadonlyArray<Case> = [
   { spec: "Replies", bug: "retryAfterUnknown", invariant: "UnknownClosesSlot" },
   { spec: "Replies", bug: "chargeRefusedUpdate", invariant: "ChargedUpdatesWereDelivered" },
   { spec: "Replies", bug: "dropOnDisconnect", invariant: "WindowSurvivesReconnect" },
+  { spec: "Replies", bug: "disconnectKeepsPending", invariant: "DisconnectSettlesPending" },
   { spec: "Replies", bug: "expiryParkWithoutPrune", invariant: "ExpiryNoExpiredParked" },
   { spec: "Replies", bug: "expiryMutationAtDeadline", invariant: "ExpiryNoAnswerAfterDeadline" },
   { spec: "Replies", bug: "expiryMutationResendExtends", invariant: "ExpiryDeadlineStable" },
