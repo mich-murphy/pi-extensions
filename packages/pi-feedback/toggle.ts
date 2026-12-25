@@ -1,25 +1,16 @@
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent";
-import { Schema } from "effect";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
+import { readSessionSetting } from "../shared/session-setting.ts";
+import type { SavedSetting, SettingSession } from "../shared/session-setting.ts";
 
 const FEEDBACK_TOGGLE_TYPE = "pi-feedback-toggle";
 const TRIAGE = "triage";
 const RESERVED = ["on", "off", TRIAGE];
 
-const FeedbackToggle = Schema.Struct({
-  version: Schema.Literal(1),
-  enabled: Schema.Boolean,
-  sessionId: Schema.String,
-});
-
-export type FeedbackToggle = typeof FeedbackToggle.Type;
-
 export type FeedbackExposure = "direct" | "hidden";
 
-const isToggle = Schema.is(FeedbackToggle);
-
 export type ToggleSessionContext = {
-  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getEntries" | "getSessionId">;
+  readonly sessionManager: SettingSession;
 };
 
 export type FeedbackCommandContext = {
@@ -34,26 +25,10 @@ export type ToggleRegistration = {
     handler: (event: SessionStartEvent, ctx: ToggleSessionContext) => void,
   ) => void;
   readonly registerCommand: (name: string, options: OnOffCommand<FeedbackCommandContext>) => void;
-  readonly appendEntry: (customType: string, data: FeedbackToggle) => void;
+  readonly appendEntry: (customType: string, data: SavedSetting) => void;
   readonly getActiveTools: () => Array<string>;
   readonly setActiveTools: (names: Array<string>) => void;
 };
-
-function savedSettingForThisSessionId(ctx: ToggleSessionContext): boolean | undefined {
-  const sessionId = ctx.sessionManager.getSessionId();
-
-  const saved = ctx.sessionManager
-    .getEntries()
-    .findLast(
-      (entry) =>
-        entry.type === "custom" &&
-        entry.customType === FEEDBACK_TOGGLE_TYPE &&
-        isToggle(entry.data) &&
-        entry.data.sessionId === sessionId,
-    );
-
-  return saved?.type === "custom" && isToggle(saved.data) ? saved.data.enabled : undefined;
-}
 
 function notSaved(enabled: boolean, reason: string): string {
   return `Harness feedback is ${enabled ? "on" : "off"} for now, but the setting could not be saved: ${reason}. Reopening or reloading this session restores the last saved setting.`;
@@ -120,7 +95,7 @@ export function registerFeedbackToggle(
   };
 
   pi.on("session_start", (_event, ctx) => {
-    setRecording(savedSettingForThisSessionId(ctx) ?? true);
+    setRecording(readSessionSetting(ctx.sessionManager, FEEDBACK_TOGGLE_TYPE) ?? true);
   });
 
   pi.registerCommand("feedback", {
