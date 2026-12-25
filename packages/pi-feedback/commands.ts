@@ -5,7 +5,6 @@ import { OUTCOMES_USAGE, outcomesCommand } from "./outcomes-command.ts";
 import { UNATTRIBUTED } from "./owner.ts";
 import { byTime, deriveGroups, groupRecords, isClosed, listReports } from "./queue.ts";
 import type { Group, GroupRecords } from "./queue.ts";
-import { TRIAGE_USAGE, triageCommand } from "./triage-cli.ts";
 import { suppressionCheck } from "./triage-select.ts";
 
 export type CliIo = {
@@ -23,8 +22,7 @@ const USAGE = `Usage:
   pi-feedback dismiss <group> <reason>
   pi-feedback reopen <group> <reason>
   pi-feedback compact
-${OUTCOMES_USAGE}
-${TRIAGE_USAGE}`;
+${OUTCOMES_USAGE}`;
 
 const HEADER = [
   "READY",
@@ -293,7 +291,6 @@ const COMMANDS = new Map(
     reopen: changeStatus.bind(undefined, "reopen"),
     compact,
     outcomes: outcomesCommand,
-    triage: triageCommand,
   }),
 );
 

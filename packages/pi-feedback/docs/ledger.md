@@ -48,15 +48,15 @@ A group collects the records of one failure. Three separate rules decide what ha
 
 **Open or closed:** resolving or dismissing a group closes it, and `queue` hides it. To list closed groups too, use `queue --all --json`. A new counted failure, a report about the group, or `reopen` opens it again. An excluded failure alone doesn't.
 
-**Ready for triage:** a group is ready if it's open, has an owner other than Pi core, and has counted records from at least two sessions. Closing a group resets the count.
+**Ready for review:** a group is ready if it's open, has an owner other than Pi core, and has counted records from at least two sessions. Closing a group resets the count.
 
-**Skipped after triage:** if a triage outcome is `recorded` or `pr-opened`, triage skips the group, and `queue` hides it unless you add `--all`. A later outcome of another kind doesn't change this. They stop skipping it after one of the following happens:
+**Legacy decisions:** a saved triage outcome of `recorded` or `pr-opened` hides the group from `queue` (unless you add `--all`) and keeps it from counting toward the footer indicator. A later outcome of another kind doesn't change this. The group returns to review after one of the following happens:
 
 - A session that started after the outcome adds a record to the group.
 - A report reopens the closed group.
 - You run `reopen` for the group, even if it's already open.
 
-If an earlier session records the failure again, the group can reopen, but the queue and triage still skip it.
+If an earlier session records the failure again, the group can reopen, but the queue still hides it.
 
 ### Find the owner
 
@@ -70,7 +70,7 @@ A report links to one group of failures in the current run if its component matc
 
 ## Where the ledger is
 
-The ledger is `harness-feedback/ledger.jsonl` in your Pi agent directory, which is `~/.pi/agent` unless you set `PI_CODING_AGENT_DIR`. It contains tool failures, call counts, reports, search outcomes, decisions, and triage outcomes. Make sure that only you can read the ledger and its backups. The extension shortens long text.
+The ledger is `harness-feedback/ledger.jsonl` in your Pi agent directory, which is `~/.pi/agent` unless you set `PI_CODING_AGENT_DIR`. It contains tool failures, call counts, reports, search outcomes, decisions, and any legacy triage outcomes. Make sure that only you can read the ledger and its backups. The extension shortens long text.
 
 ## Compact the ledger
 
@@ -80,8 +80,8 @@ Pi compacts the ledger when a session starts, at most once a day. To compact it 
 
 Compaction keeps the following:
 
-- Counted records, reports, call counts, and decisions
+- Counted records, reports, call counts, decisions, and legacy triage outcomes
 - The first failure in each group
-- A failure that a report links to, if the report's group or a group that it links to has ever been resolved, dismissed, or given a triage outcome of `recorded` or `pr-opened` in the same ledger
+- A failure that a report links to, if the report's group or a group that it links to has ever been resolved, dismissed, or given a legacy triage outcome of `recorded` or `pr-opened` in the same ledger
 
 Compaction can remove other excluded failures after 30 days, and shorten error text after 7 days. If it removes a failure, reports lose their link to it. It also removes duplicates and lines that it can't read. It keeps rows that are added while it runs.

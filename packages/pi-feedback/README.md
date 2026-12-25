@@ -9,15 +9,6 @@
 
 ## How it works
 
-The following diagram shows how a recorded failure can lead to a fix. Each step is labeled with what starts it:
-
-<picture>
-  <source media="(max-width: 1150px)" srcset="../../docs/images/feedback-life-narrow.svg">
-  <img src="../../docs/images/feedback-life.svg" alt="Pi records failures automatically. You run feedback triage to find a fix, merge the fix on GitHub, and then run triage sync to mark the failure resolved.">
-</picture>
-
-**Figure 1.** Recording stays on your computer. Triage sends redacted evidence to your model provider.
-
 Pi keeps the records in a local file called the ledger. The extension replaces common credentials with `<secret>`, but it can miss some secrets.
 
 ## Get started
@@ -27,7 +18,7 @@ Pi keeps the records in a local file called the ledger. The extension replaces c
 
 ## Report a problem
 
-To report a problem, run `/feedback REASON`. Replace `REASON` with a short description, and leave out secrets. This works even when recording is off. If the reason is only `on`, `off`, or `triage`, Pi runs that command instead.
+To report a problem, run `/feedback REASON`. Replace `REASON` with a short description, and leave out secrets. This works even when recording is off. If the reason is only `on` or `off`, Pi runs that command instead.
 
 ## Turn recording on or off
 
@@ -43,19 +34,9 @@ The following table lists the commands, which apply to the current session:
 
 To list the failures and reports that need a decision, [run a ledger command](docs/ledger.md#run-a-ledger-command). Ledger commands don't call a model.
 
-## Fix a problem with a model
-
-**Warning:** Triage runs package installation scripts, sends evidence from your sessions, such as tool arguments and results, to your model provider, and lets the model run shell commands. If it finds a fix that passes the checks, it pushes a branch and opens a pull request without asking you. This works even when recording is off.
-
-To let a model look for a fix, do the following:
-
-1. Read [what triage needs and does](docs/triage.md).
-2. In Pi, run `/feedback triage`. Pi must load the extensions from a Git checkout, not from a copy that Nix installed.
-
 ## Learn more
 
 - [Review and store the ledger](docs/ledger.md)
-- [Triage with a model](docs/triage.md)
 - [Measure search self-hits](docs/search-outcomes.md)
 
 ## Get help

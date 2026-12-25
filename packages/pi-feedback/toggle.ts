@@ -3,8 +3,7 @@ import { Schema } from "effect";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
 
 const FEEDBACK_TOGGLE_TYPE = "pi-feedback-toggle";
-const TRIAGE = "triage";
-const RESERVED = ["on", "off", TRIAGE];
+const RESERVED = ["on", "off"];
 
 const FeedbackToggle = Schema.Struct({
   version: Schema.Literal(1),
@@ -67,7 +66,6 @@ export function registerFeedbackToggle(
     readonly expose: (exposure: FeedbackExposure) => void;
     readonly note: () => string;
     readonly report: (reason: string, ctx: FeedbackCommandContext) => Promise<void>;
-    readonly triage: (ctx: FeedbackCommandContext) => Promise<void>;
     readonly changed: (recording: boolean) => void;
   },
 ) {
@@ -124,8 +122,7 @@ export function registerFeedbackToggle(
   });
 
   pi.registerCommand("feedback", {
-    description:
-      "Turn harness feedback on or off, report a problem with /feedback <reason>, or /feedback triage",
+    description: "Turn harness feedback on or off, or report a problem with /feedback <reason>",
     getArgumentCompletions: (prefix) =>
       RESERVED.flatMap((value) => (value.startsWith(prefix) ? [{ value, label: value }] : [])),
     handler: async (args, ctx) => {
@@ -133,12 +130,6 @@ export function registerFeedbackToggle(
         return;
       }
       const reason = args.trim();
-
-      if (reason === TRIAGE) {
-        await options.triage(ctx);
-
-        return;
-      }
 
       if (reason !== "" && reason !== "on" && reason !== "off") {
         await options.report(reason, ctx);
