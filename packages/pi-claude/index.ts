@@ -14,10 +14,14 @@ import type {
   ToolResultEventResult,
   ContextEvent,
   ContextEventResult,
+  BoundaryResult,
+  AgentSettledEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Effect, Layer, Option } from "effect";
 import { USAGE_LIMIT_CHANNEL } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
+import { createAnnouncedWorkCheck } from "./announced-work";
+import type { SettlingRun } from "./announced-work";
 import { createAgentSdkStream } from "./bridge";
 import type { AgentSdkRun } from "./bridge";
 import { cacheDiagnosticsTracker, parseCacheDiagnosticsMode } from "./cache-diagnostics";
@@ -59,6 +63,8 @@ export type ClaudeEvents = {
   readonly tool_call: ToolCallEvent;
   readonly tool_result: Pick<ToolResultEvent, "toolName" | "content" | "structuredContent">;
   readonly context: { readonly messages: ContextEvent["messages"] };
+  readonly agent_before_settle: SettlingRun;
+  readonly agent_settled: Pick<AgentSettledEvent, "aborted">;
   readonly session_shutdown: SessionShutdownEvent;
 };
 
@@ -78,6 +84,8 @@ export type ClaudeHandlers = {
     readonly tool_call: Pick<ToolCallEventResult, "block" | "reason"> | undefined;
     readonly tool_result: Pick<ToolResultEventResult, "content" | "structuredContent"> | undefined;
     readonly context: Pick<ContextEventResult, "messages">;
+    readonly agent_before_settle: BoundaryResult | undefined;
+    readonly agent_settled: undefined;
     readonly session_shutdown: Promise<void>;
   }[K];
 };
@@ -106,6 +114,8 @@ export type ClaudeRegistration = Pick<ExtensionAPI, "registerTool"> & {
     (name: "tool_call", handler: ClaudeHandlers["tool_call"]): void;
     (name: "tool_result", handler: ClaudeHandlers["tool_result"]): void;
     (name: "context", handler: ClaudeHandlers["context"]): void;
+    (name: "agent_before_settle", handler: ClaudeHandlers["agent_before_settle"]): void;
+    (name: "agent_settled", handler: ClaudeHandlers["agent_settled"]): void;
     (name: "session_shutdown", handler: ClaudeHandlers["session_shutdown"]): void;
   };
 };
@@ -195,6 +205,16 @@ function registerClaudeCommand(
         ctx.ui.notify(notice.text, notice.level);
       }
     },
+  });
+}
+
+function registerAnnouncedWorkCheck(pi: ClaudeRegistration): void {
+  const check = createAnnouncedWorkCheck();
+  pi.on("agent_before_settle", (event, ctx) => check.beforeSettle(event, ctx));
+  pi.on("agent_settled", () => {
+    check.settled();
+
+    return undefined;
   });
 }
 
@@ -305,5 +325,6 @@ export default function registerClaudeProvider(pi: ClaudeRegistration): void {
   });
   registerClaudeCommand(pi, observedModels, commands, extraUsage);
   registerSafetyHooks(pi);
+  registerAnnouncedWorkCheck(pi);
   registerProvider(pi, runClaudeAgentSdk);
 }
