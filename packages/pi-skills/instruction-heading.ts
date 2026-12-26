@@ -27,7 +27,7 @@ export function instructionHeading(content: string, path: string): string {
 }
 
 function printable(text: string): string {
-  return text.replaceAll(/\p{Cc}/gu, " ").trim();
+  return text.replaceAll(/\p{Cc}|\p{Bidi_Control}/gu, " ").trim();
 }
 
 function withoutFrontmatter(content: string): ReadonlyArray<string> {

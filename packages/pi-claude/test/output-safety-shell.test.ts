@@ -46,6 +46,55 @@ describe("shell execution versus data", () => {
   });
 
   test.each([
+    'true && \\\n  cat "$(which node)"',
+    '\\\n cat "$(which node)"',
+    'env \\\n cat "$(which node)"',
+    'cat < \\\n "$(which node)"',
+  ])("blocks a cat that follows a line continuation: %s", (command) => {
+    expect(inspectBashCommand(command)).toContain('file "$(which COMMAND)"');
+  });
+
+  test.each([
+    'cat <(true) "$(which node)"',
+    'cat >(true) "$(which node)"',
+    'cat < <(true) "$(which node)"',
+    'echo <(true) cat "$(which node)"',
+    'cat "$(echo <(which node))"',
+  ])("blocks a cat with a process substitution argument: %s", (command) => {
+    expect(inspectBashCommand(command)).toContain('file "$(which COMMAND)"');
+  });
+
+  test("scans a process substitution that follows a discovery in the same command", () => {
+    expect(inspectBashCommand(">( $(which node) | 2 >(")).toBeUndefined();
+    expect(inspectBashCommand('echo "$(which node)" <(true); cat "$(which node)"')).toContain(
+      'file "$(which COMMAND)"',
+    );
+  });
+
+  test.each(["cat <(which node)", "diff <(true) >(true)"])(
+    "allows a process substitution that passes no discovered path: %s",
+    (command) => {
+      expect(inspectBashCommand(command)).toBeUndefined();
+    },
+  );
+
+  test("strips leading tabs from a heredoc delimiter line only for <<-", () => {
+    expect(inspectBashCommand("cat <<'EOF'\n\tEOF\ncat \"$(which node)\"\nEOF")).toBeUndefined();
+    expect(inspectBashCommand("cat <<-'EOF'\n\tEOF\ncat \"$(which node)\"")).toContain(
+      'file "$(which COMMAND)"',
+    );
+  });
+
+  test.each([
+    'echo ${ cat "$(which node)"; }',
+    'echo ${| cat "$(which node)"; }',
+    "cat ${ which node; }",
+    'echo "${ cat "$(which node)"; }"',
+  ])("blocks a cat inside a bash 5.3 command substitution: %s", (command) => {
+    expect(inspectBashCommand(command)).toContain('file "$(which COMMAND)"');
+  });
+
+  test.each([
     ["command substitutions", "$(", ")"],
     ["subshells", "(", ")"],
   ])("refuses %s nested past the depth limit instead of exempting them", (_kind, open, close) => {
