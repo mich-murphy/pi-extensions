@@ -333,7 +333,7 @@ function migrateLegacyState(
     const id = parseResourcePath(key);
     const value = version === 6 ? entry : migrateEnabledResource(entry);
 
-    if (!(id && isToggleValue(value))) {
+    if (id === undefined || !isToggleValue(value)) {
       return Result.fail(new ToggleStateMalformed(path, key));
     }
 
@@ -393,7 +393,7 @@ function parseFileOverrides(
   for (const [key, value] of Object.entries(entries)) {
     const id = parseResourcePath(key);
 
-    if (!(id && isToggleValue(value)) || files.has(id)) {
+    if (id === undefined || !isToggleValue(value) || files.has(id)) {
       return Result.fail(new ToggleStateMalformed(path, key));
     }
 
@@ -416,7 +416,7 @@ function parseRepositoryOverrides(
   for (const [repository, resources] of Object.entries(entries)) {
     const id = parseResourcePath(repository);
 
-    if (!id || !isStateRecord(resources) || repositories.has(id)) {
+    if (id === undefined || !isStateRecord(resources) || repositories.has(id)) {
       return Result.fail(new ToggleStateMalformed(path, repository));
     }
 

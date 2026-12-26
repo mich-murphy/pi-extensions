@@ -10,4 +10,6 @@ export function writeRedirectedDiagnostic(line: string): void {
   } catch {
     return undefined;
   }
+
+  return undefined;
 }

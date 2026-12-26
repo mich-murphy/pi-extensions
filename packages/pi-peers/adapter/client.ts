@@ -567,6 +567,8 @@ export class GatewayClient {
         this.episode = undefined;
       }
     }
+
+    return undefined;
   }
   private fenceTransport(): void {
     this.generation += 1;
