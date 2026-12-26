@@ -16,7 +16,7 @@ export type PlanLimitOptions = RunnerOptions &
     readonly usageLookup: UsageLookup;
   };
 
-function isLimitStop(error: SdkRunError): boolean {
+export function isLimitStop(error: SdkRunError): boolean {
   return (
     error._tag === "SdkOverageError" ||
     (error._tag === "SdkResultError" &&

@@ -8,6 +8,7 @@ import type {
   ToolCallEvent,
   RegisteredCommand,
   SessionShutdownEvent,
+  SessionStartEvent,
   ToolResultEvent,
   ProviderConfig,
   ToolCallEventResult,
@@ -18,6 +19,8 @@ import type {
 import { Effect, Layer, Option } from "effect";
 import { USAGE_LIMIT_CHANNEL } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
+import { createAnnouncedWorkCheck } from "./announced-work";
+import type { AnnouncedWorkCheck } from "./announced-work";
 import { createAgentSdkStream } from "./bridge";
 import type { AgentSdkRun } from "./bridge";
 import { cacheDiagnosticsTracker, parseCacheDiagnosticsMode } from "./cache-diagnostics";
@@ -41,6 +44,7 @@ import {
   inspectClaudeSdkVersions,
 } from "./sdk-version-status";
 import { createPlanLimitedRunner } from "./sdk/plan-limits";
+import type { PlanLimitOptions } from "./sdk/plan-limits";
 import type { UsageLimitObservation } from "./sdk/runner";
 import { extraUsageAllowed } from "./sdk/subscription-environment";
 import {
@@ -59,6 +63,7 @@ export type ClaudeEvents = {
   readonly tool_call: ToolCallEvent;
   readonly tool_result: Pick<ToolResultEvent, "toolName" | "content" | "structuredContent">;
   readonly context: { readonly messages: ContextEvent["messages"] };
+  readonly session_start: Pick<SessionStartEvent, "reason">;
   readonly session_shutdown: SessionShutdownEvent;
 };
 
@@ -69,15 +74,20 @@ export type ClaudeContext = Pick<ExtensionContext, "hasUI"> & {
 export type ClaudeHandlers = {
   [K in keyof ClaudeEvents]: (
     event: ClaudeEvents[K],
-    ctx: ClaudeContext & {
-      readonly sessionManager?: Pick<ExtensionContext["sessionManager"], "getBranch">;
-    },
+    ctx: ClaudeContext &
+      Partial<Pick<ExtensionContext, "hasPendingMessages">> & {
+        readonly sessionManager?: Pick<
+          ExtensionContext["sessionManager"],
+          "getBranch" | "getSessionId"
+        >;
+      },
   ) => {
     readonly before_agent_start: undefined;
     readonly message_end: MessageEndEventResult | undefined;
     readonly tool_call: Pick<ToolCallEventResult, "block" | "reason"> | undefined;
     readonly tool_result: Pick<ToolResultEventResult, "content" | "structuredContent"> | undefined;
     readonly context: Pick<ContextEventResult, "messages">;
+    readonly session_start: undefined;
     readonly session_shutdown: Promise<void>;
   }[K];
 };
@@ -106,6 +116,7 @@ export type ClaudeRegistration = Pick<ExtensionAPI, "registerTool"> & {
     (name: "tool_call", handler: ClaudeHandlers["tool_call"]): void;
     (name: "tool_result", handler: ClaudeHandlers["tool_result"]): void;
     (name: "context", handler: ClaudeHandlers["context"]): void;
+    (name: "session_start", handler: ClaudeHandlers["session_start"]): void;
     (name: "session_shutdown", handler: ClaudeHandlers["session_shutdown"]): void;
   };
 };
@@ -198,6 +209,17 @@ function registerClaudeCommand(
   });
 }
 
+function registerAnnouncedWorkCheck(pi: ClaudeRegistration): AnnouncedWorkCheck {
+  const check = createAnnouncedWorkCheck();
+  pi.on("session_start", (_event, ctx) => {
+    check.started(ctx);
+
+    return undefined;
+  });
+
+  return check;
+}
+
 function registerSafetyHooks(pi: ClaudeRegistration): void {
   pi.on("before_agent_start", (event) => {
     event.systemPromptOptions.sections["bash-output-safety"] =
@@ -269,7 +291,11 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
   pi.on("context", (event) => ({ messages: sanitizeContextMessages(event.messages) }));
 }
 
-function registerProvider(pi: ClaudeRegistration, runClaudeAgentSdk: AgentSdkRun): void {
+function registerProvider(
+  pi: ClaudeRegistration,
+  runClaudeAgentSdk: AgentSdkRun,
+  announcedWork: AnnouncedWorkCheck,
+): void {
   pi.registerProvider("claude", {
     name: "Claude subscription via official Agent SDK",
     baseUrl: "agent-sdk://local-claude-code",
@@ -277,16 +303,19 @@ function registerProvider(pi: ClaudeRegistration, runClaudeAgentSdk: AgentSdkRun
     api: "claude",
     models: models.map((model) => providerModel(model)),
     streamSimple: (model, context, options) =>
-      createAgentSdkStream({ model, context, options, run: runClaudeAgentSdk }),
+      createAgentSdkStream({ model, context, options, run: runClaudeAgentSdk, announcedWork }),
   });
 }
 
-export default function registerClaudeProvider(pi: ClaudeRegistration): void {
+export default function registerClaudeProvider(
+  pi: ClaudeRegistration,
+  createRunner: (options: PlanLimitOptions) => AgentSdkRun = createPlanLimitedRunner,
+): void {
   pi.registerTool(validationRecoveryTool);
   const observedModels = new Map<string, string>();
   const extraUsage: ExtraUsageSwitch = { allowed: extraUsageAllowed(process.env) };
 
-  const runClaudeAgentSdk = createPlanLimitedRunner({
+  const runClaudeAgentSdk = createRunner({
     validationRecovery: "pi-tool-loop",
     cacheDiagnostics: Effect.runSync(
       cacheDiagnosticsTracker(parseCacheDiagnosticsMode(process.env)),
@@ -305,5 +334,5 @@ export default function registerClaudeProvider(pi: ClaudeRegistration): void {
   });
   registerClaudeCommand(pi, observedModels, commands, extraUsage);
   registerSafetyHooks(pi);
-  registerProvider(pi, runClaudeAgentSdk);
+  registerProvider(pi, runClaudeAgentSdk, registerAnnouncedWorkCheck(pi));
 }

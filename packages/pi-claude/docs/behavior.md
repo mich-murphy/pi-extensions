@@ -29,6 +29,16 @@ If another turn reaches a limit during a check, the extension checks again befor
 
 To let Claude Code retry a request, set Pi's `retry.provider.maxRetries`. By default, Claude Code doesn't retry. Pi's automatic retry is separate.
 
+## Finish announced work
+
+Claude sometimes says it's starting something, and then ends its turn without doing it. If the end of a reply announces work and the reply has no question, the extension asks Claude whether it has started, before it ends the turn. If Claude starts the work, its tool calls are added to the same reply. If it answers in writing instead, that text is added.
+
+The reply stays as it was if Claude has nothing to do, if the check fails, or if you cancel or queue a message before the check ends. Custom messages queued by extensions don't stop the check. If the check reaches a usage limit, the extension shows a warning.
+
+This happens at most once for each message you send, and not in reply to an extension's custom message. It applies only in sessions with a user interface and available tools, so subagents and `pi -p` aren't affected.
+
+The session never contains the check, but extensions that watch provider requests can see it. The reply's cost includes the check, but its token counts don't.
+
 ## Send images and thinking
 
 Images must be JPEG, PNG, GIF, or WebP. The extension replaces other images with text notes.
