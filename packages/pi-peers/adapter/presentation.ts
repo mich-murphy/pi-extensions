@@ -47,7 +47,7 @@ function items(value: Schema.Json | undefined): ReadonlyArray<Schema.Json> {
   return isArray(value) ? value : [];
 }
 
-function text(value: Schema.Json | undefined, fallback = "…"): string {
+function text(value: Schema.Json | undefined, fallback: string): string {
   return isText(value) ? String(value) : fallback;
 }
 

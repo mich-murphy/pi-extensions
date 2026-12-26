@@ -41,22 +41,25 @@ const roleOperations: Record<BoundaryRole, ReadonlySet<string>> = {
   "remote-link": new Set(["ping", "discover", "unwatch", ...routed]),
 };
 
+function allowsResult(frame: Extract<Frame, { op: "result" }>, role: BoundaryRole): boolean {
+  if (frame.forOp === "gateway.restart" && role !== "local-client") {
+    return false;
+  }
+
+  const code = "code" in frame.outcome ? frame.outcome.code : undefined;
+
+  return (
+    (code !== "config_mismatch" && code !== "link_down") ||
+    role === "local-client" ||
+    role === "adapter-delivery"
+  );
+}
+
 function checkRole(frame: Frame, role: BoundaryRole): void {
-  if (frame.op === "link.state" && role !== "adapter-delivery") {
-    throw new ProtocolError();
-  }
-
   if (
-    frame.op === "result" &&
-    "code" in frame.outcome &&
-    (frame.outcome.code === "config_mismatch" || frame.outcome.code === "link_down") &&
-    role !== "local-client" &&
-    role !== "adapter-delivery"
+    (frame.op === "link.state" && role !== "adapter-delivery") ||
+    (frame.op === "result" && !allowsResult(frame, role))
   ) {
-    throw new ProtocolError();
-  }
-
-  if (frame.op === "result" && frame.forOp === "gateway.restart" && role !== "local-client") {
     throw new ProtocolError();
   }
 
