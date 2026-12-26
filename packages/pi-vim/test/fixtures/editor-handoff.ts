@@ -19,6 +19,9 @@ export default function register(pi: ExtensionAPI): void {
   let toggle: Handler | undefined;
   vim({
     on: (event, handler) => pi.on(event, handler),
+    appendEntry: (customType, data) => {
+      pi.appendEntry(customType, data);
+    },
     registerCommand: (name, options) => {
       pi.registerCommand(name, options);
       toggle = options.handler;

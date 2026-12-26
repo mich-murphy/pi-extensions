@@ -22,6 +22,25 @@ export type SettingSession = Pick<
   "getEntries" | "getSessionId"
 >;
 
+export type SettingHost = {
+  readonly appendEntry: (customType: string, data: SavedSetting) => void;
+};
+
+export function saveSessionSetting(
+  pi: SettingHost,
+  customType: string,
+  enabled: boolean,
+  session: Pick<SettingSession, "getSessionId">,
+): string | undefined {
+  try {
+    pi.appendEntry(customType, { version: 1, enabled, sessionId: session.getSessionId() });
+
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
 export function readSessionSetting(
   session: SettingSession,
   customType: string,

@@ -1,4 +1,4 @@
-import { CustomEditor } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import { testKeybindings, testTui } from "../../../test-support/pi-tui";
 import type { EditorFactory } from "../index";
@@ -61,5 +61,22 @@ describe("/vim", () => {
 
     session.startSession();
     expect(session.editors).toStrictEqual([]);
+  });
+});
+
+describe("the saved /vim setting", () => {
+  test("keeps off after the extension is registered again on the same session", async () => {
+    const sessionManager = SessionManager.inMemory("/repo", { id: "session-a" });
+    const first = loadVim("tui", sessionManager);
+    first.startSession();
+    await first.runCommand("off");
+
+    const reloaded = loadVim("tui", sessionManager);
+    reloaded.startSession();
+
+    expect(reloaded.editors).toStrictEqual([]);
+    await reloaded.runCommand("");
+    expect(reloaded.notices.at(-1)?.message).toBe("Vim is on for this session.");
+    expectVimEditor(reloaded.editors.at(-1));
   });
 });

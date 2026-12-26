@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test, vi } from "vitest";
 import { initTheme } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme";
@@ -11,6 +12,8 @@ type Handler = Parameters<ScrollRegistration["on"]>[1];
 type Context = Parameters<Parameters<ScrollRegistration["on"]>[1]>[1];
 
 initTheme("dark");
+
+const sessionManager = SessionManager.inMemory("/repo", { id: "session-a" });
 
 function install(
   factory: Parameters<ExtensionUIContext["setWidget"]>[1],
@@ -29,9 +32,9 @@ describe("extension lifecycle and incompatible hosts", () => {
       on: (name: string, handler: Handler) => handlers.set(name, handler),
     };
 
-    scrollback({ ...api, registerCommand: () => undefined });
+    scrollback({ ...api, registerCommand: () => undefined, appendEntry: () => undefined });
     const widget = vi.fn<ExtensionUIContext["setWidget"]>();
-    const ctx = { mode: "rpc", ui: { setWidget: widget, theme: testTheme() } };
+    const ctx = { mode: "rpc", sessionManager, ui: { setWidget: widget, theme: testTheme() } };
     handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, ctx);
     expect(widget).not.toHaveBeenCalled();
     const tui = testTui();
@@ -41,7 +44,7 @@ describe("extension lifecycle and incompatible hosts", () => {
       install(factory, tui);
     });
 
-    const interactive = { mode: "tui", ui: { setWidget, theme: testTheme() } };
+    const interactive = { mode: "tui", sessionManager, ui: { setWidget, theme: testTheme() } };
     handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, interactive);
     handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, interactive);
     handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, interactive);

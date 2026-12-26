@@ -10,8 +10,9 @@ import {
   TUI_KEYBINDINGS,
   truncateToWidth,
 } from "@earendil-works/pi-tui";
-import { onOffCommand } from "../shared/on-off-command";
 import type { OnOffCommand } from "../shared/on-off-command";
+import type { SettingHost, SettingSession } from "../shared/session-setting";
+import { sessionToggle } from "../shared/session-toggle";
 
 type View = {
   readonly line: number;
@@ -321,14 +322,17 @@ export type VimRegistration = {
     handler: (
       event: SessionStartEvent,
       ctx: Pick<ExtensionContext, "mode"> & {
+        readonly sessionManager: SettingSession;
         readonly ui: Pick<VimCommandContext["ui"], "setEditorComponent">;
       },
     ) => void,
   ) => void;
   readonly registerCommand: (name: "vim", options: OnOffCommand<VimCommandContext>) => void;
+  readonly appendEntry: SettingHost["appendEntry"];
 };
 
 export type VimCommandContext = Pick<ExtensionContext, "mode"> & {
+  readonly sessionManager: SettingSession;
   readonly ui: Pick<ExtensionContext["ui"], "notify"> & {
     readonly setEditorComponent: (factory: EditorFactory | undefined) => void;
   };
@@ -338,30 +342,26 @@ const vimEditor: EditorFactory = (tui, theme, keybindings) =>
   new VimEditor(tui, theme, keybindings);
 
 export default function vimMode(pi: VimRegistration): void {
-  let enabled = true;
+  const toggle = sessionToggle<VimCommandContext>(pi, {
+    name: "vim",
+    label: "Vim",
+    description: "Turn Vim keys in the prompt editor on or off for this session",
+    changed: (enabled, ctx) => {
+      if (ctx.mode === "tui") {
+        ctx.ui.setEditorComponent(enabled ? vimEditor : undefined);
+      }
+    },
+  });
 
   pi.on("session_start", (_event, ctx) => {
-    if (ctx.mode !== "tui" || !enabled) {
+    toggle.restore(ctx.sessionManager);
+
+    if (ctx.mode !== "tui" || !toggle.enabled()) {
       return;
     }
 
     ctx.ui.setEditorComponent(vimEditor);
   });
 
-  pi.registerCommand(
-    "vim",
-    onOffCommand<VimCommandContext>({
-      name: "vim",
-      label: "Vim",
-      description: "Turn Vim keys in the prompt editor on or off for this session",
-      enabled: () => enabled,
-      apply: (next, ctx) => {
-        enabled = next;
-
-        if (ctx.mode === "tui") {
-          ctx.ui.setEditorComponent(enabled ? vimEditor : undefined);
-        }
-      },
-    }),
-  );
+  pi.registerCommand("vim", toggle.command);
 }

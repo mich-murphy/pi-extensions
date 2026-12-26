@@ -1,7 +1,7 @@
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
-import { readSessionSetting } from "../shared/session-setting.ts";
-import type { SavedSetting, SettingSession } from "../shared/session-setting.ts";
+import { readSessionSetting, saveSessionSetting } from "../shared/session-setting.ts";
+import type { SettingHost, SettingSession } from "../shared/session-setting.ts";
 
 const FEEDBACK_TOGGLE_TYPE = "pi-feedback-toggle";
 const RESERVED = ["on", "off"];
@@ -24,7 +24,7 @@ export type ToggleRegistration = {
     handler: (event: SessionStartEvent, ctx: ToggleSessionContext) => void,
   ) => void;
   readonly registerCommand: (name: string, options: OnOffCommand<FeedbackCommandContext>) => void;
-  readonly appendEntry: (customType: string, data: SavedSetting) => void;
+  readonly appendEntry: SettingHost["appendEntry"];
   readonly getActiveTools: () => Array<string>;
   readonly setActiveTools: (names: Array<string>) => void;
 };
@@ -68,16 +68,7 @@ export function registerFeedbackToggle(
       }
     }
 
-    let unsaved: string | undefined;
-    try {
-      pi.appendEntry(FEEDBACK_TOGGLE_TYPE, {
-        version: 1,
-        enabled: next,
-        sessionId: ctx.sessionManager.getSessionId(),
-      });
-    } catch (error) {
-      unsaved = error instanceof Error ? error.message : String(error);
-    }
+    const unsaved = saveSessionSetting(pi, FEEDBACK_TOGGLE_TYPE, next, ctx.sessionManager);
 
     if (setting !== change || !options.active()) {
       return;

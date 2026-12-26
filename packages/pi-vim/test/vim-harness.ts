@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { CustomEditor, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   KeybindingsManager,
@@ -37,11 +38,17 @@ export type VimSession = {
   readonly runCommand: (args: string) => Promise<void>;
 };
 
-export function loadVim(mode: ExtensionContext["mode"]): VimSession {
+export function loadVim(
+  mode: ExtensionContext["mode"],
+  sessionManager = SessionManager.inMemory("/repo", { id: "session-a" }),
+): VimSession {
   let sessionStart: SessionStartHandler | undefined;
   let command: VimCommand | undefined;
 
   const piDouble: VimRegistration = {
+    appendEntry(customType, data): void {
+      sessionManager.appendCustomEntry(customType, data);
+    },
     on(event, handler): void {
       if (event === "session_start") {
         sessionStart = handler;
@@ -69,6 +76,7 @@ export function loadVim(mode: ExtensionContext["mode"]): VimSession {
 
   const contextDouble = {
     mode,
+    sessionManager,
     ui: {
       setEditorComponent(factory: EditorFactory | undefined): void {
         editors.push(factory);

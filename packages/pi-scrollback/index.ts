@@ -3,8 +3,9 @@ import type {
   SessionShutdownEvent,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import { onOffCommand } from "../shared/on-off-command";
 import type { OnOffCommand } from "../shared/on-off-command";
+import type { SettingHost, SettingSession } from "../shared/session-setting";
+import { sessionToggle } from "../shared/session-toggle";
 import { createHostAdapter } from "./host";
 
 const WIDGET = "scrollback";
@@ -16,6 +17,7 @@ export type ScrollRegistration = {
       event: SessionStartEvent | SessionShutdownEvent,
       ctx: {
         mode: string;
+        sessionManager: SettingSession;
         ui: {
           theme: ExtensionUIContext["theme"];
           setWidget: (key: string, content: Parameters<ExtensionUIContext["setWidget"]>[1]) => void;
@@ -24,12 +26,14 @@ export type ScrollRegistration = {
     ) => void,
   ) => void;
   registerCommand: (name: string, options: OnOffCommand<ScrollCommandContext>) => void;
+  appendEntry: SettingHost["appendEntry"];
 };
 
 type ScrollContext = Parameters<Parameters<ScrollRegistration["on"]>[1]>[1];
 
 export type ScrollCommandContext = {
   mode: string;
+  sessionManager: SettingSession;
   ui: {
     theme: ExtensionUIContext["theme"];
     setWidget: (key: string, content: Parameters<ExtensionUIContext["setWidget"]>[1]) => void;
@@ -38,7 +42,6 @@ export type ScrollCommandContext = {
 };
 
 export default function scrollback(pi: ScrollRegistration): void {
-  let enabled = true;
   let cleanup: (() => void) | undefined;
 
   const dispose = (): void => {
@@ -62,36 +65,34 @@ export default function scrollback(pi: ScrollRegistration): void {
     });
   };
 
+  const toggle = sessionToggle<ScrollCommandContext>(pi, {
+    name: "scrollback",
+    label: "Scrollback",
+    description: "Turn the scrollback prompt row on or off for this session",
+    changed: (enabled, ctx, previous) => {
+      if (enabled === previous) {
+        return;
+      }
+
+      dispose();
+
+      if (enabled) {
+        install(ctx);
+      } else {
+        ctx.ui.setWidget(WIDGET, undefined);
+      }
+    },
+  });
+
   pi.on("session_start", (_event, ctx) => {
     dispose();
+    toggle.restore(ctx.sessionManager);
 
-    if (enabled) {
+    if (toggle.enabled()) {
       install(ctx);
     }
   });
   pi.on("session_shutdown", dispose);
 
-  pi.registerCommand(
-    "scrollback",
-    onOffCommand<ScrollCommandContext>({
-      name: "scrollback",
-      label: "Scrollback",
-      description: "Turn the scrollback prompt row on or off for this session",
-      enabled: () => enabled,
-      apply: (next, ctx) => {
-        if (next === enabled) {
-          return;
-        }
-
-        enabled = next;
-        dispose();
-
-        if (enabled) {
-          install(ctx);
-        } else {
-          ctx.ui.setWidget(WIDGET, undefined);
-        }
-      },
-    }),
-  );
+  pi.registerCommand("scrollback", toggle.command);
 }

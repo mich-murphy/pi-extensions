@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { MockInstance } from "vitest";
 import { describe, expect, test, vi } from "vitest";
 import { initTheme } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme";
@@ -15,11 +16,14 @@ initTheme("dark");
 
 type Installed = { renders: MockInstance<() => void> };
 
-function setup(mode = "tui") {
+function setup(mode = "tui", session = SessionManager.inMemory("/repo", { id: "session-a" })) {
   const adapters: Array<Installed> = [];
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, Command>();
   scrollback({
+    appendEntry: (customType, data) => {
+      session.appendCustomEntry(customType, data);
+    },
     on: (name, handler) => {
       handlers.set(name, handler);
     },
@@ -38,7 +42,11 @@ function setup(mode = "tui") {
   });
 
   const notify = vi.fn<CommandContext["ui"]["notify"]>();
-  const ctx: CommandContext = { mode, ui: { setWidget, notify, theme: testTheme() } };
+  const ctx: CommandContext = {
+    mode,
+    sessionManager: session,
+    ui: { setWidget, notify, theme: testTheme() },
+  };
   const command = commands.get("scrollback");
 
   if (command === undefined) {
@@ -107,5 +115,22 @@ describe("/scrollback [on|off]", () => {
     expect(adapters[0]?.renders).not.toHaveBeenCalled();
     await run("");
     expect(notify).toHaveBeenLastCalledWith("Scrollback is off for this session.", "info");
+  });
+});
+
+describe("the saved /scrollback setting", () => {
+  test("keeps off after the extension is registered again on the same session", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    const first = setup("tui", session);
+    first.start();
+    await first.run("off");
+
+    const reloaded = setup("tui", session);
+    reloaded.start();
+
+    expect(reloaded.adapters).toHaveLength(0);
+    await reloaded.run("");
+    expect(reloaded.notify).toHaveBeenLastCalledWith("Scrollback is on for this session.", "info");
+    expect(reloaded.adapters).toHaveLength(1);
   });
 });
