@@ -96,12 +96,9 @@ describe("capability-incompatible orphan cache: simulated old VERSION only, actu
   }
 
   test.each(["config-generation-v1", "gateway-control-v1"])(
-    "hash-valid post-reset orphan missing %s acquires NEW native helper and archives exact descriptor",
+    "hash-valid post-reset orphan missing %s acquires NEW native helper and replaces the descriptor",
     async (missing) => {
-      const { paths, marker, installed, executable } = await versionOnlyCache(
-        without(missing),
-        true,
-      );
+      const { paths, marker, executable } = await versionOnlyCache(without(missing), true);
 
       const oldBytes = await readFile(executable);
       await expect(reusableExecutable(agent)).resolves.toBeUndefined();
@@ -111,9 +108,11 @@ describe("capability-incompatible orphan cache: simulated old VERSION only, actu
       expect(setup.executable).toBe(fixture.executable);
       expect(existsSync(marker)).toBe(false);
       const entries = await readdir(paths.directory);
-      const backups = entries.filter((name) => name.startsWith("installed.json.previous-"));
-      expect(backups).toHaveLength(1);
-      await expect(readFile(join(paths.directory, ...backups), "utf8")).resolves.toBe(installed);
+      expect(entries.filter((name) => name.includes(".previous-"))).toStrictEqual([]);
+      expect(JSON.parse(await readFile(paths.installed, "utf8"))).toStrictEqual({
+        executable: fixture.executable,
+        sha256: await executableDigest(fixture.executable),
+      });
       await expect(readFile(executable)).resolves.toStrictEqual(oldBytes);
       await resetLocal(agent);
     },
@@ -169,7 +168,7 @@ describe("capability-incompatible orphan cache: simulated old VERSION only, actu
     await resetLocal(agent);
   });
   test("a linked plan bypasses a LOCAL-only cached helper and uses the actual NEW native lock", async () => {
-    const { paths, marker, installed } = await versionOnlyCache(GATEWAY_LOCAL_SETUP_CAPABILITIES);
+    const { paths, marker } = await versionOnlyCache(GATEWAY_LOCAL_SETUP_CAPABILITIES);
     const { executable } = await tailscaleGateway(fixture);
     const acquire = vi.fn<SetupBackend["acquire"]>(async () => executable);
     await applyLocal(agent, linked(plan()), { acquire }, () => undefined);
@@ -177,9 +176,11 @@ describe("capability-incompatible orphan cache: simulated old VERSION only, actu
     expect(existsSync(marker)).toBe(false);
     expect(existsSync(join(paths.directory, "pairing.json"))).toBe(false);
     const entries = await readdir(paths.directory);
-    const backups = entries.filter((name) => name.startsWith("installed.json.previous-"));
-    expect(backups).toHaveLength(1);
-    await expect(readFile(join(paths.directory, ...backups), "utf8")).resolves.toBe(installed);
+    expect(entries.filter((name) => name.includes(".previous-"))).toStrictEqual([]);
+    expect(JSON.parse(await readFile(paths.installed, "utf8"))).toStrictEqual({
+      executable,
+      sha256: await executableDigest(executable),
+    });
     await resetLocal(agent);
   });
   test("a NEW helper without tailscale-identity-v1 is refused for a linked plan before native lock or journal", async () => {
@@ -198,9 +199,7 @@ describe("capability-incompatible orphan cache: simulated old VERSION only, actu
     await expect(readFile(paths.installed, "utf8")).resolves.toBe(installed);
   });
   test("tampered old helper is not even VERSION-probed before actual NEW native recovery", async () => {
-    const { paths, executable, marker, installed } = await versionOnlyCache(
-      without("config-generation-v1"),
-    );
+    const { paths, executable, marker } = await versionOnlyCache(without("config-generation-v1"));
 
     await rm(executable);
     await writeFile(
@@ -214,8 +213,11 @@ describe("capability-incompatible orphan cache: simulated old VERSION only, actu
     expect(acquire).toHaveBeenCalledOnce();
     expect(existsSync(marker)).toBe(false);
     const entries = await readdir(paths.directory);
-    const backups = entries.filter((name) => name.startsWith("installed.json.previous-"));
-    await expect(readFile(join(paths.directory, ...backups), "utf8")).resolves.toBe(installed);
+    expect(entries.filter((name) => name.includes(".previous-"))).toStrictEqual([]);
+    expect(JSON.parse(await readFile(paths.installed, "utf8"))).toStrictEqual({
+      executable: fixture.executable,
+      sha256: await executableDigest(fixture.executable),
+    });
     await resetLocal(agent);
   });
   test("incompatible committed cache never selects automatic orphan reacquisition", async () => {

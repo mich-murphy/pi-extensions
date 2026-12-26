@@ -1,26 +1,18 @@
-import { execFile } from "node:child_process";
-import { lstat, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { statSync } from "node:fs";
+import {
+  lstat,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
-import { syncDirectory } from "../onboarding/files.js";
-
-const run = promisify(execFile);
-const repository = path.resolve(import.meta.dirname, "../../..");
-const filesSource = path.resolve(import.meta.dirname, "../onboarding/files.ts");
-
-const childScript = `
-import { createJiti } from "jiti";
-const jiti = createJiti(import.meta.url);
-const { syncDirectory } = await jiti.import(process.argv[1]);
-try {
-  await syncDirectory(process.argv[2]);
-  console.log(JSON.stringify({ ok: true }));
-} catch (error) {
-  console.log(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
-}
-`;
+import { createPrivate } from "../onboarding/files.js";
 
 const roots: Array<string> = [];
 
@@ -31,41 +23,72 @@ async function fixtureRoot(): Promise<string> {
   return root;
 }
 
-describe("syncDirectory", () => {
+function smallestSizeSeen(file: string) {
+  let smallest = Number.POSITIVE_INFINITY;
+  let pending: NodeJS.Immediate | undefined;
+
+  const poll = () => {
+    const size = statSync(file, { throwIfNoEntry: false })?.size;
+    smallest = Math.min(smallest, size ?? smallest);
+    pending = setImmediate(poll);
+  };
+
+  pending = setImmediate(poll);
+
+  return {
+    stop: () => {
+      clearImmediate(pending);
+
+      return smallest;
+    },
+  };
+}
+
+describe("createPrivate", () => {
   afterEach(async () => {
     for (const root of roots.splice(0)) {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  test("syncs a real directory", async () => {
+  test("the file never exists under its name with less than its whole content", async () => {
     const root = await fixtureRoot();
-    await expect(syncDirectory(root)).resolves.toBeUndefined();
+    const file = path.join(root, "setup.json");
+    const content = "x".repeat(64 * 1024 * 1024);
+    const watch = smallestSizeSeen(file);
+
+    try {
+      await createPrivate(file, content);
+    } finally {
+      expect(watch.stop()).toBe(content.length);
+    }
+
+    await expect(readdir(root)).resolves.toStrictEqual(["setup.json"]);
+    const stat = await lstat(file);
+    expect([stat.mode & 0o777, stat.nlink]).toStrictEqual([0o600, 1]);
   });
 
-  test("refuses a regular file and a symlink without following it", async () => {
+  test("an existing file or link is refused, kept, and no staged file is left", async () => {
     const root = await fixtureRoot();
-    const file = path.join(root, "file");
-    await writeFile(file, "x", { mode: 0o600 });
-    await expect(syncDirectory(file)).rejects.toThrow("The folder to sync is not a folder");
+    const file = path.join(root, "setup.json");
+    await writeFile(file, "kept", { mode: 0o600 });
+    await expect(createPrivate(file, "new")).rejects.toMatchObject({ code: "EEXIST" });
+    await expect(readFile(file, "utf8")).resolves.toBe("kept");
+    const link = path.join(root, "link.json");
+    await symlink(file, link);
+    await expect(createPrivate(link, "new")).rejects.toMatchObject({ code: "EEXIST" });
+    await expect(readFile(file, "utf8")).resolves.toBe("kept");
+    const entries = await readdir(root);
+    expect(entries.toSorted()).toStrictEqual(["link.json", "setup.json"]);
+  });
+
+  test("a folder reached through a symlink is not synced", async () => {
+    const root = await fixtureRoot();
     const link = path.join(root, "link");
     await symlink(root, link);
-    await expect(syncDirectory(link)).rejects.toMatchObject({ code: "ELOOP" });
-  });
-
-  test("rejects a named FIFO without blocking", { timeout: 30_000 }, async () => {
-    const root = await fixtureRoot();
-    const fifo = path.join(root, "fifo");
-    await run("/usr/bin/mkfifo", ["-m", "600", fifo], { timeout: 5000 });
-
-    const { stdout } = await run(
-      process.execPath,
-      ["--input-type=module", "-e", childScript, filesSource, fifo],
-      { cwd: repository, timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 65_536 },
-    );
-
-    expect(JSON.parse(stdout)).toStrictEqual({ error: "The folder to sync is not a folder" });
-    const stat = await lstat(fifo);
-    expect(stat.isFIFO()).toBe(true);
+    await expect(createPrivate(path.join(link, "setup.json"), "x")).rejects.toMatchObject({
+      code: "ELOOP",
+      syscall: "open",
+    });
   });
 });

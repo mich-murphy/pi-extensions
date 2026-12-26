@@ -79,9 +79,9 @@ describe("orphan installation recovery with actual native flock", () => {
     [false, false],
     [false, true],
   ])(
-    "reset=%s tamper=%s: fresh acquisition preserves old descriptor and unknown files",
+    "reset=%s tamper=%s: fresh acquisition replaces the old descriptor and keeps unknown files",
     async (reset, tamper) => {
-      const { paths, installed, marker, replacement } = await orphan(reset, tamper);
+      const { paths, marker, replacement } = await orphan(reset, tamper);
       const sentinel = join(paths.directory, "unknown-key-floor");
       await writeFile(sentinel, "retain");
       await expect(reusableExecutable(agent)).resolves.toBeUndefined();
@@ -91,9 +91,11 @@ describe("orphan installation recovery with actual native flock", () => {
       expect(setup.executable).toBe(replacement);
       expect(existsSync(marker)).toBe(false);
       const entries = await readdir(paths.directory);
-      const backups = entries.filter((name) => name.startsWith("installed.json.previous-"));
-      expect(backups).toHaveLength(1);
-      await expect(readFile(join(paths.directory, ...backups))).resolves.toStrictEqual(installed);
+      expect(entries.filter((name) => name.includes(".previous-"))).toStrictEqual([]);
+      expect(JSON.parse(await readFile(paths.installed, "utf8"))).toStrictEqual({
+        executable: replacement,
+        sha256: await executableDigest(replacement),
+      });
       await expect(readFile(sentinel, "utf8")).resolves.toBe("retain");
       expect(existsSync(fixture.executable)).toBe(tamper);
       await resetLocal(agent);

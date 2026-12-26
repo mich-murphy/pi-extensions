@@ -4,6 +4,7 @@ import { acquireGateway, discoverNixExecutable } from "./acquire.js";
 import { restartAndConnect } from "./activation.js";
 import {
   applyLocal,
+  hasUnfinishedFiles,
   inspectSetup,
   resetLocal,
   ResetFailureError,
@@ -48,6 +49,7 @@ import type {
   SetupRoute,
 } from "./route.js";
 import { NO_CHANGES, SETUP_STEPS } from "./route.js";
+import { finishSavedEdit } from "./update.js";
 import { manageRoute } from "./upgrade.js";
 
 export type SetupOptions = { catalog?: GatewayCatalog; running?: RunningGateway };
@@ -223,7 +225,7 @@ const PENDING_LINES = withTechnical(
     "A previous setup or reset did not finish. Your files and keys were kept.",
     "Next: choose Reset to turn peers off, then Setup to start again.",
   ],
-  ["An interrupted setup record exists."],
+  ["Setup files remain without a finished setup, or an interrupted setup record exists."],
 );
 
 const EXTERNAL_LINES = withTechnical(
@@ -445,14 +447,27 @@ export async function prepareSetup(
   const catalog = options.catalog ?? gatewayCatalog;
 
   try {
-    const state = await inspectSetup(agentDir);
+    const observed = await inspectSetup(agentDir);
+    const state =
+      observed.pending && (await finishSavedEdit(agentDir))
+        ? await inspectSetup(agentDir)
+        : observed;
+    const pending = state.pending || (!state.existing && (await hasUnfinishedFiles(agentDir)));
     const control = {
       running: options.running,
       restart: supplied?.restart ?? requestManagedRestart,
     };
 
-    return state.existing || state.pending
-      ? await existingRoute(agentDir, state, activate, supplied, reconnect, catalog, control)
+    return state.existing || pending
+      ? await existingRoute(
+          agentDir,
+          { ...state, pending },
+          activate,
+          supplied,
+          reconnect,
+          catalog,
+          control,
+        )
       : await freshRoute(agentDir, state, activate, supplied, catalog, control);
   } catch (error) {
     return unreadableRoute(error instanceof Error ? error : undefined);
@@ -469,12 +484,12 @@ function effectReview(
     `Platform: ${state.platform}; account UID ${process.getuid?.() ?? "unknown"} (not cross-user/root isolation).`,
     acquisition.description,
     `Private files: ${state.paths.gateway}; ${state.paths.metadata}; ${state.paths.adapter}; ${state.paths.journal}; ${state.paths.prepared}; ${state.paths.installed}; ${state.paths.lock}.`,
-    `Owned directory ${state.paths.directory}: create-only install-* staging (each gateway start removes install-*/repair-install-* folders older than an hour that neither setup.json nor installed.json names, unless a setup, reset or repair is unfinished), startup-*.log (gateway output; each start keeps the newest 20 and deletes others older than 14 days), reset.json recovery ledger, reversible .previous-*/.disabled-* snapshots. No existing directory is chmodded; other unknown artifacts are not removed.`,
+    `Owned directory ${state.paths.directory}: create-only install-* staging (each gateway start removes install-*/repair-install-* folders older than an hour that neither setup.json nor installed.json names, unless a setup, reset or repair is unfinished), startup-*.log (gateway output; each start keeps the newest 20 and deletes others older than 14 days), reset.json recovery ledger, .disabled-* copies that Reset makes of the files it turns off. A changed settings file is replaced in place and no previous copy is kept; .previous-* files left by an earlier version are not read or removed. No existing directory is chmodded; other unknown artifacts are not removed.`,
     `Socket: ${socketPath}. Detached shared process, no OS service definition: the first participating Pi starts it and the last closes it.`,
     shared
       ? "A pre-existing shared socket is present. Apply restarts a running gateway only if this Pi can verify that the machine name matches. Otherwise close the Pi sessions using the socket and reopen Pi."
       : "No pre-existing shared socket observed. Admission still verifies the exact loaded configuration generation; a concurrent old gateway cannot silently serve this Pi.",
-    "Apply acquires a verified gateway into per-attempt staging, then takes its native lock, rechecks unchanged cache/state, preserves any unavailable orphan installation descriptor in a hash-checked .previous-* backup, and writes a recovery ledger/configuration before activating this Pi directly. Failed apply may retain owned files; reset never deletes keys.",
+    "Apply acquires a verified gateway into per-attempt staging, then takes its native lock, rechecks unchanged cache/state, replaces any unavailable orphan installation descriptor only after a hash check, and writes a recovery ledger/configuration before activating this Pi directly. Failed apply may retain owned files; reset never deletes keys.",
   ].join("\n");
 }
 

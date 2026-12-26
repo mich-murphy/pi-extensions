@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, realpath, rename, rm, unlink } from "node:fs/promises";
 import { dirname, parse, resolve as absolutePath, join } from "node:path";
 import { errnoCode } from "../../shared/errno.js";
 import { foreignFolder, linkedFolder, openFolder, SETUP_BUSY, SETUP_LOCK_LOST } from "./refusal.js";
@@ -93,9 +93,10 @@ export async function privateDirectory(path: string): Promise<void> {
   }
 }
 
-export async function createPrivate(path: string, content: string): Promise<void> {
+export async function stagePrivate(path: string, content: string): Promise<string> {
+  const staged = `${path}.staged-${randomBytes(12).toString("hex")}`;
   const file = await open(
-    path,
+    staged,
     constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
     0o600,
   );
@@ -103,14 +104,30 @@ export async function createPrivate(path: string, content: string): Promise<void
   try {
     await file.writeFile(content);
     await file.sync();
+  } catch (error) {
+    await rm(staged, { force: true });
+
+    throw error;
   } finally {
     await file.close();
+  }
+
+  return staged;
+}
+
+export async function createPrivate(path: string, content: string): Promise<void> {
+  const staged = await stagePrivate(path, content);
+
+  try {
+    await link(staged, path);
+  } finally {
+    await rm(staged, { force: true });
   }
 
   await syncDirectory(dirname(path));
 }
 
-export async function syncDirectory(path: string): Promise<void> {
+async function syncDirectory(path: string): Promise<void> {
   const directory = await open(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,

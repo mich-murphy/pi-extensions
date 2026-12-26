@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { decodeConfiguration } from "../adapter/config.js";
-import { setupPaths } from "./backend.js";
+import { executableDigest, setupPaths } from "./backend.js";
 import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.js";
 import type { ManagedSetup } from "./managed.js";
 import { replaceOwned } from "./owned-file.js";
 import type { LocalPlan } from "./plan.js";
 import { SETTINGS_CHANGED } from "./refusal.js";
-import { decodeManaged, parseJson } from "./schema.js";
+import { decodeManaged, decodeRecord, parseJson } from "./schema.js";
 
 export async function saveOwnedPlan(
   agentDir: string,
@@ -86,4 +86,68 @@ function sameManaged(current: ManagedSetup, previous: ManagedSetup): boolean {
   ] as const;
 
   return fields.every((field) => current[field] === previous[field]);
+}
+
+export async function savedEditComplete(
+  paths: ReturnType<typeof setupPaths>,
+): Promise<ManagedSetup | undefined> {
+  try {
+    const [journal, metadata, adapter, gateway, pairing] = await Promise.all(
+      [
+        paths.journal,
+        paths.metadata,
+        paths.adapter,
+        paths.gateway,
+        join(paths.directory, "pairing.json"),
+      ].map(async (path) => regularBytes(path)),
+    );
+
+    if (
+      journal === undefined ||
+      metadata === undefined ||
+      adapter === undefined ||
+      gateway === undefined
+    ) {
+      return undefined;
+    }
+
+    const { phase, previousAdapterSha256, previousGatewaySha256, ...next } = decodeRecord(
+      parseJson(journal),
+    );
+
+    const record = decodeManaged(parseJson(metadata));
+
+    const complete =
+      phase === "reviewed-config-update" &&
+      typeof previousAdapterSha256 === "string" &&
+      typeof previousGatewaySha256 === "string" &&
+      isDeepStrictEqual(next, record) &&
+      digest(adapter) === record.adapterSha256 &&
+      digest(gateway) === record.gatewaySha256 &&
+      (pairing === undefined ? undefined : digest(pairing)) === record.pairingSha256 &&
+      (await executableDigest(record.executable)) === record.executableSha256;
+
+    return complete ? record : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function finishSavedEdit(agentDir: string): Promise<boolean> {
+  const paths = setupPaths(agentDir);
+  const record = await savedEditComplete(paths);
+
+  if (record === undefined) {
+    return false;
+  }
+
+  return withSetupLock(paths.lock, record.executable, async () => {
+    if ((await savedEditComplete(paths)) === undefined) {
+      return false;
+    }
+
+    await durableUnlink(paths.journal);
+
+    return true;
+  });
 }

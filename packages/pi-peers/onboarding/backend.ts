@@ -366,9 +366,23 @@ export async function hasResetTarget(agentDir: string): Promise<boolean> {
   return found.includes(true);
 }
 
+export async function hasUnfinishedFiles(agentDir: string): Promise<boolean> {
+  return (
+    (await hasResetTarget(agentDir)) ||
+    (await regularBytes(join(setupPaths(agentDir).directory, "repair.json"))) !== undefined
+  );
+}
+
 export async function resetLocal(agentDir: string): Promise<string> {
   const paths = setupPaths(agentDir);
-  const executable = await cachedExecutable(paths);
+  const executable = await cachedExecutable(paths).catch((error: unknown) => {
+    throw errnoCode(error) === "ENOENT"
+      ? new RefusalError(
+          "the gateway program that setup installed is missing",
+          "Choose Setup to repair the installation, then Reset again",
+        )
+      : error;
+  });
 
   if (executable === undefined) {
     throw new RefusalError(

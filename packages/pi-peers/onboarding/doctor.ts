@@ -18,6 +18,8 @@ import { regularBytes } from "./files.js";
 import { UNFINISHED } from "./installs.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
+import { setupCondition } from "./repair.js";
+import type { SetupCondition } from "./repair.js";
 import { decodeGateway, decodeManaged, isRetiredRemote, parseJson } from "./schema.js";
 import { degradedText, tailnetNameMismatch } from "./tailscale.js";
 
@@ -273,6 +275,12 @@ export async function doctorReport(
     }
   }
 
+  const condition = setupFiles === undefined ? await setupCondition(agentDir) : undefined;
+
+  if (condition !== undefined) {
+    rows.push(line("Setup", setupConditionText(condition, options), "warn"));
+  }
+
   rows.push(stateSetRow(active, ignored));
   const ok = rows.every((row) => row.level !== "error");
   const clean = rows.every((row) => row.level === "ok");
@@ -285,6 +293,16 @@ export async function doctorReport(
       : "Start with the first item marked ✗ or !, then run /peers doctor again.",
     technical,
   };
+}
+
+function setupConditionText(condition: SetupCondition, options: DoctorOptions): string {
+  if (condition.kind === "blocked") {
+    return `Setup can't continue: ${visibleText(condition.reason)}.`;
+  }
+
+  return condition.kind === "interrupted"
+    ? "A previous setup did not finish. Choose Reset, then Setup again."
+    : `The installed gateway program needs repair. ${setupStep(options)} to repair it.`;
 }
 
 const MARK: Record<DoctorLevel, string> = { ok: "✓", warn: "!", error: "✗" };
