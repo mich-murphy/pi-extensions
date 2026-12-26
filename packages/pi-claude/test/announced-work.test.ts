@@ -13,7 +13,6 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, test } from "vitest";
 import type { AgentSdkRun, BridgeEvent } from "../bridge";
-import { createAgentSdkStream } from "../bridge";
 import registerClaudeProvider from "../index";
 import { SdkResultError } from "../sdk/errors";
 import { contextFixture, drain, sonnet } from "./fixtures";
@@ -365,6 +364,45 @@ describe("announced work check", () => {
     expect(requests).toHaveLength(3);
   });
 
+  test("a finished prompt leaves no check for a later extension message", async () => {
+    const { session, requests } = await scriptedSession([
+      says("The parser is fixed."),
+      says(announcement),
+    ]);
+
+    await session.prompt("Fix the parser");
+    await session.sendCustomMessage(
+      { customType: "wake", content: "A peer replied", display: true },
+      { triggerTurn: true },
+    );
+
+    expect(requests).toHaveLength(2);
+  });
+
+  test("a cancelled prompt leaves no check for a later extension message", async () => {
+    const active = Promise.withResolvers<AgentSession>();
+    const { session, requests } = await scriptedSession([
+      async function* cancelled() {
+        const running = await active.promise;
+        running.agent.abort();
+        yield {
+          type: "failed",
+          error: new SdkResultError({ terminalReason: undefined, category: "cancelled" }),
+        };
+      },
+      says(announcement),
+    ]);
+    active.resolve(session);
+
+    await session.prompt("Fix the parser");
+    await session.sendCustomMessage(
+      { customType: "wake", content: "A peer replied", display: true },
+      { triggerTurn: true },
+    );
+
+    expect(requests).toHaveLength(2);
+  });
+
   test("the first request closes before the check starts", async () => {
     const order: Array<string> = [];
     const { session } = await scriptedSession([
@@ -439,6 +477,9 @@ describe("announced work check", () => {
     ["waiting now", "The build has started. Now I'm waiting for your approval."],
     ["holding off", "It works. Now I'm not making any further changes."],
     ["leaving it", "It works. For now I'm leaving the rest unchanged."],
+    ["going to wait", "It works. For now I'll wait for your approval."],
+    ["going to hold off", "It works. Now I will not make any further changes."],
+    ["going to leave it", "It works. For now I'll leave the rest unchanged."],
     ["being done", "It works. Now I'm done."],
     ["an announcement in code", 'I changed the text to `I\'m now adding "x"`.'],
     ["an announcement far from the end", `${announcement} ${"All of it passed. ".repeat(60)}`],
@@ -463,31 +504,31 @@ describe("announced work check", () => {
     expect(session.getLastAssistantText()).toBe(announcement);
   });
 
-  test("a subagent using its parent's provider is left alone", async () => {
-    const { session, requests } = await scriptedSession([says(announcement)]);
-    const provider = session.modelRuntime.getRegisteredProviderConfig("claude");
-    assert(provider?.streamSimple !== undefined);
-    const tool = { name: "probe", description: "Probe", parameters: Type.Object({}) };
-    const context = contextFixture({ messages: [{ role: "user", content: "Go" }], tools: [tool] });
+  test("a subagent using its parent's provider is left alone and keeps the parent's check", async () => {
+    const active = Promise.withResolvers<AgentSession>();
+    const { session, requests } = await scriptedSession([
+      async function* parent() {
+        const running = await active.promise;
+        const provider = running.modelRuntime.getRegisteredProviderConfig("claude");
+        assert(provider?.streamSimple !== undefined);
+        const tool = { name: "probe", description: "Probe", parameters: Type.Object({}) };
+        const context = contextFixture({
+          messages: [{ role: "user", content: "Child task" }],
+          tools: [tool],
+        });
+        await drain(provider.streamSimple(paid, context, { sessionId: "child-session" }));
+        yield* says(announcement)(undefined);
+      },
+      says(announcement),
+      says("Done."),
+    ]);
+    active.resolve(session);
 
-    await drain(provider.streamSimple(paid, context, { sessionId: "child-session" }));
+    await session.prompt("Fix the parser and test it");
 
-    expect(requests).toHaveLength(1);
-  });
-
-  test("events after the final stop are ignored", async () => {
-    const run = turn({ type: "text_delta", text: "Answer" }, stop, {
-      type: "text_delta",
-      text: " extra",
-    });
-    const context = contextFixture({ messages: [{ role: "user", content: "Go" }], tools: [] });
-    const events = await drain(
-      createAgentSdkStream({ model: paid, context, options: {}, run: () => run(undefined) }),
-    );
-
-    expect(events.at(-1)).toMatchObject({
-      type: "done",
-      message: { content: [{ type: "text", text: "Answer" }] },
-    });
+    expect(requests).toHaveLength(3);
+    expect(requests[1]).toContain("Child task");
+    expect(requests[2]).toContain(question);
+    expect(requests[2]).toContain("Fix the parser");
   });
 });

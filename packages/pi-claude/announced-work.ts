@@ -10,8 +10,8 @@ const ENDING_LENGTH = 900;
 
 const ANNOUNCEMENTS = [
   /\bI(?:['’]m| am) (?:now |currently |also )?(?!waiting|not|holding|stopping|happy|unsure|confident|asking|leaving|recommending|assuming|treating|keeping|dropping)\w+ing\b/iu,
-  /\b(?:next|now|first),? I(?:['’]ll| will)\b/iu,
-  /\bI(?:['’]ll| will) (?:now|next|start|continue|go back)\b/iu,
+  /\b(?:next|now|first),? I(?:['’]ll| will)\b(?! (?:wait|not|leave|hold|stop)\b)/iu,
+  /\bI(?:['’]ll| will) (?:now|next|start|continue|go back)\b(?! (?:wait|not|leave|hold|stop)\b)/iu,
 ];
 
 function announcesWork(text: string): boolean {
@@ -34,6 +34,7 @@ export type AnnouncedWorkCheck = {
       },
   ) => void;
   readonly prompted: () => void;
+  readonly ended: () => void;
   readonly question: (reply: string, sessionId: string | undefined) => string | undefined;
   readonly isOvertaken: () => boolean;
   readonly failed: (error: SdkRunError) => void;
@@ -55,6 +56,9 @@ export function createAnnouncedWorkCheck(): AnnouncedWorkCheck {
     },
     prompted: () => {
       available = true;
+    },
+    ended: () => {
+      available = false;
     },
     question: (reply, sessionId) => {
       if (

@@ -33,7 +33,7 @@ To let Claude Code retry a request, set Pi's `retry.provider.maxRetries`. By def
 
 Claude sometimes says it's starting something, and then ends its turn without doing it. If the end of a reply announces work and the reply has no question, the extension asks Claude whether it has started, before it ends the turn. If Claude starts the work, its tool calls are added to the same reply. If it answers in writing instead, that text is added.
 
-The reply stays as it was if Claude has nothing to do, if the check fails, or if you cancel or queue a message before the check ends. If the check reaches a usage limit, the extension shows a warning.
+The reply stays as it was if Claude has nothing to do, if the check fails, or if you cancel or queue a message before the check ends. Pi doesn't report messages that other extensions queue, so those don't stop the check. If the check reaches a usage limit, the extension shows a warning.
 
 This happens at most once for each message you send. It applies only in sessions with a user interface, so subagents and `pi -p` aren't affected.
 
