@@ -13,6 +13,8 @@ async function closeIterator(iterator: AsyncIterator<unknown> | undefined): Prom
   } catch {
     return undefined;
   }
+
+  return undefined;
 }
 
 export function ownQuery(

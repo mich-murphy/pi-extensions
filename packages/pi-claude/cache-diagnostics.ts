@@ -27,6 +27,8 @@ function appendDiagnostic(file: string, line: string): void {
   } catch {
     return undefined;
   }
+
+  return undefined;
 }
 
 export const cacheDiagnosticsTracker = Effect.fnUntraced(function* (

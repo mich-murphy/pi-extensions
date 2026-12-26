@@ -209,6 +209,8 @@ class AssistantMessageWriter {
     } catch {
       return undefined;
     }
+
+    return undefined;
   }
 
   private endsWithPrintedCall(): boolean {

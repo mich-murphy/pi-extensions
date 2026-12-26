@@ -356,7 +356,7 @@ function assertSequence(
 
   for (const [slot, action] of steps) {
     const path = paths[slot];
-    assert.ok(path);
+    assert.ok(path !== undefined);
     applyAction(fixture, path, action);
   }
 }

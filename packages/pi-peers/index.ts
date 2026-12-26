@@ -258,6 +258,8 @@ export default function registerCommunication(
     } catch {
       return undefined;
     }
+
+    return undefined;
   };
 
   const restore = async (ctx: PeersContext, started: number): Promise<void> => {
