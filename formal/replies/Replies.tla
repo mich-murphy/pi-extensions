@@ -12,6 +12,7 @@
 (*   retryAfterUnknown            #495      an unknown outcome leaves the slot open *)
 (*   chargeRefusedUpdate          #503      an update is charged when authorized *)
 (*   dropOnDisconnect             #518      disconnect drops the reply table *)
+(*   disconnectKeepsPending       MUTATION  disconnect leaves lost forwards pending *)
 (*   expiryParkWithoutPrune       #518      disconnect parks expired entries without pruning *)
 (*                                          (same historical pre-fix commit 219883a as capParkWithoutPrune, *)
 (*                                           fixed in 1dd7bfa/289893c -> 0b39883; checks ExpiryNoExpiredParked) *)
@@ -348,9 +349,11 @@ SettleReplyRefused ==
     /\ UNCHANGED <<entry, updates, pending, sent, admitted, link, had, reconnect,
                    ExpiryVars, CapVars, IdentVars, RevokeVars>>
 
+SlotAfterUnknown == IF Bug = "retryAfterUnknown" THEN "uncertain" ELSE "closed"
+
 SettleReplyUnknown ==
     /\ slot = "pending"
-    /\ slot' = IF Bug = "retryAfterUnknown" THEN "uncertain" ELSE "closed"
+    /\ slot' = SlotAfterUnknown
     /\ UNCHANGED <<entry, updates, pending, sent, admitted, link, had, replyLost, reconnect,
                    ExpiryVars, CapVars, IdentVars, RevokeVars>>
 
@@ -405,6 +408,17 @@ OldUpdateDelivered ==
     /\ UNCHANGED <<entry, slot, updates, pending, admitted, link, had, replyLost, reconnect,
                    ExpiryVars, CapVars, IdentVars, RevokeVars>>
 
+\* daemon.rs disconnect: every forward the lost link originated is removed and
+\* settled as AnswerOutcome::Unknown before the table is parked, so a pending
+\* reply closes its slot and pending updates are charged.
+SettleLostForwards ==
+    IF Bug = "disconnectKeepsPending"
+       THEN UNCHANGED <<slot, updates, pending, sent>>
+       ELSE /\ slot' = IF slot = "pending" THEN SlotAfterUnknown ELSE slot
+            /\ updates' = updates + pending
+            /\ sent' = sent + pending
+            /\ pending' = 0
+
 \* daemon.rs:549-585 & daemon_replies.rs:146-156: disconnect calls
 \* remote.replies.prune(Instant::now()) before park_reply_windows, dropping
 \* already-expired entries so only unexpired windows are parked with the
@@ -438,7 +452,8 @@ Disconnect ==
     /\ identOwner' = IF entry' = "live" THEN identOwner ELSE "none"
     /\ identRefresh' = IF identRefresh = "live" /\ entry' = "live" THEN "parked" ELSE "idle"
     /\ RevokeOnDisconnect
-    /\ UNCHANGED <<slot, updates, pending, sent, admitted, had, replyLost, reconnect,
+    /\ SettleLostForwards
+    /\ UNCHANGED <<admitted, had, replyLost, reconnect,
                    ExpiryNow, ExpiryFirstSent, ExpiryDeadline, ExpiryLateAuth,
                    capFalseFull, identLink, identDrifted, identCleared>>
 
@@ -644,7 +659,9 @@ IdentRefreshDriftLive ==
     /\ RevokeCaps' = "none"
     /\ RevokeFailures' = 0
     /\ RevokeRefresh' = "idle"
-    /\ UNCHANGED <<slot, updates, pending, sent, admitted, had, replyLost, reconnect,
+    /\ slot' = "open"
+    /\ pending' = 0
+    /\ UNCHANGED <<updates, sent, admitted, had, replyLost, reconnect,
                    ExpiryVars, capFalseFull, capParkedStale, identLink, RevokeDiscarded>>
 
 \* Late whois refresh for the disconnected link (parked.origin == id) observes
@@ -680,11 +697,13 @@ IdentBusySetupDrift ==
     /\ link = "up"
     /\ identDrifted' = TRUE
     /\ IF Bug = "identBusySetupDrift"
-          THEN UNCHANGED <<entry, link, identOwner, identRefresh, identCleared,
+          THEN UNCHANGED <<entry, slot, pending, link, identOwner, identRefresh, identCleared,
                            capOpen, capClosed, capExpired, capParked,
                            RevokeVars>>
           ELSE /\ entry' = "absent"
                /\ link' = "down"
+               /\ slot' = "open"
+               /\ pending' = 0
                /\ identOwner' = "none"
                /\ identRefresh' = "idle"
                /\ identCleared' = (identCleared \/ entry = "live")
@@ -696,7 +715,7 @@ IdentBusySetupDrift ==
                /\ RevokeFailures' = 0
                /\ RevokeRefresh' = "idle"
                /\ UNCHANGED RevokeDiscarded
-    /\ UNCHANGED <<slot, updates, pending, sent, admitted, had, replyLost, reconnect,
+    /\ UNCHANGED <<updates, sent, admitted, had, replyLost, reconnect,
                    ExpiryVars, capFalseFull, capParkedStale, identLink>>
 
 \* Setup refusal (Step::Refused) matching the active or parked peer observes
@@ -707,11 +726,13 @@ IdentSetupRefusalDrift ==
     /\ identDrifted' = TRUE
     /\ IF link = "up"
           THEN IF Bug = "identRefusalDriftLive"
-                  THEN UNCHANGED <<entry, link, identOwner, identRefresh, identCleared,
+                  THEN UNCHANGED <<entry, slot, pending, link, identOwner, identRefresh, identCleared,
                                    capOpen, capClosed, capExpired, capParked,
                                    RevokeVars>>
                   ELSE /\ entry' = "absent"
                        /\ link' = "down"
+                       /\ slot' = "open"
+                       /\ pending' = 0
                        /\ identOwner' = "none"
                        /\ identRefresh' = "idle"
                        /\ identCleared' = (identCleared \/ entry = "live")
@@ -733,8 +754,8 @@ IdentSetupRefusalDrift ==
                /\ capParked' = 0
                /\ RevokeFailures' = 0
                /\ RevokeRefresh' = "idle"
-               /\ UNCHANGED <<link, RevokeCaps, RevokeDiscarded>>
-    /\ UNCHANGED <<slot, updates, pending, sent, admitted, had, replyLost, reconnect,
+               /\ UNCHANGED <<slot, pending, link, RevokeCaps, RevokeDiscarded>>
+    /\ UNCHANGED <<updates, sent, admitted, had, replyLost, reconnect,
                    ExpiryVars, capFalseFull, capParkedStale, identLink>>
 
 IdentNext ==
@@ -889,6 +910,7 @@ UnknownClosesSlot == slot # "uncertain"
 WindowSurvivesReconnect ==
     (reconnect /\ had /\ ~ExpiryIsExpired /\ ~identCleared /\ ~RevokeDiscarded) => entry = "live"
 ChargedUpdatesWereDelivered == updates <= sent
+DisconnectSettlesPending == (link = "down") => (slot # "pending" /\ pending = 0)
 ExpiryNoAnswerAfterDeadline == ~ExpiryLateAuth
 ExpiryDeadlineStable == had => ExpiryDeadline = ExpiryFirstSent + ExpiryWindow
 ExpiryNoExpiredParked == ~ExpiryParkedExpired

@@ -47,6 +47,29 @@ npm run test:coverage
 
 The `--compare` run must list no lost mutant, and coverage must not fall. Give every test a title that's unique in its file, because Fallow matches results to tests by title.
 
+When a pull request removes a test under `packages/`, CI requires a tracked proof file under `test-removal-proof/<name>.json` added or updated in the same pull request. A renamed test counts as a removal and needs a proof entry. Name every removed test by `file` and `title`, and record `mutationCompare` (`lostMutants: 0`) and/or `plantedFaults`:
+
+```json
+{
+  "removedTests": [
+    {
+      "file": "packages/pi-retry/test/index.test.ts",
+      "title": "requests one retry when the timer reaches the reset",
+      "mutationCompare": {
+        "command": "npm run mutation -- packages/pi-retry --kill-matrix --format json --quiet --compare /reports/pi-retry.json",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "skip scheduling retry when reset timer fires",
+          "caughtBy": "packages/pi-retry/test/retry.test.ts: schedules retry at reset"
+        }
+      ]
+    }
+  ]
+}
+```
+
 ## Property tests
 
 Property tests use `@hegeldev/hegel`. The pull request gate replays seed 12345. A nightly workflow uses a random seed and 2,000 cases. To reproduce a nightly failure, set `HEGEL_SEED` and `HEGEL_TEST_CASES` from the log and run `npm run test:properties` or `npm run test:properties:rust`.

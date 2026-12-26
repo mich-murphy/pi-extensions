@@ -85,28 +85,31 @@ async function step(model: MenuModel, ctx: DialogContext): Promise<void> {
 
   switch (screen.kind) {
     case "list": {
-      return list(model, ctx, screen);
+      await list(model, ctx, screen);
+      break;
     }
 
     case "toggle": {
-      return toggles(model, ctx, screen);
+      await toggles(model, ctx, screen);
+      break;
     }
 
     case "text": {
-      return text(model, ctx, screen);
+      await text(model, ctx, screen);
+      break;
     }
 
     case "progress": {
       await screen.done;
 
-      return undefined;
+      break;
     }
 
     case "report": {
       await selectChoice(ctx, heading(model, ...screen.lines()), [BACK]);
       model.back();
 
-      return undefined;
+      break;
     }
 
     case "outcome": {
@@ -118,7 +121,7 @@ async function step(model: MenuModel, ctx: DialogContext): Promise<void> {
         model.back();
       }
 
-      return undefined;
+      break;
     }
   }
 }

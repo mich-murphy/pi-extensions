@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { basename } from "node:path";
 import { booleans, integers, text as textGen } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import { instructionHeading } from "../instruction-heading";
-import { assertProperty } from "./hegel-property";
 
 const path = "/repo/README.md";
 
@@ -34,29 +34,21 @@ function assertStable(heading: string, prefix: number, bom: boolean, crlf: boole
 
 describe("instruction heading properties", () => {
   test("never throws and returns a clean heading for arbitrary text", () => {
-    assertProperty(
-      "instruction-heading",
-      "never throws and returns a clean heading for arbitrary text",
-      (tc) => {
-        const content = tc.draw(
-          textGen({ alphabet: "#=- \t\r\n`~<!>ab.md\u0001\u001B\u007F", maxSize: 60 }),
-          "content",
-        );
+    assertHegel(propertySettings(), (tc) => {
+      const content = tc.draw(
+        textGen({ alphabet: "#=- \t\r\n`~<!>ab.md\u0001\u001B\u007F", maxSize: 60 }),
+        "content",
+      );
 
-        assertWellFormed(instructionHeading(content, path));
-      },
-    );
+      assertWellFormed(instructionHeading(content, path));
+    });
   });
 
   test("prefixes, CRLF and a BOM do not change the heading", () => {
-    assertProperty(
-      "instruction-heading",
-      "prefixes, CRLF and a BOM do not change the heading",
-      (tc) => {
-        const heading = tc.draw(words, "heading");
-        const prefix = tc.draw(integers({ minValue: 0, maxValue: PREFIXES.length }), "prefix");
-        assertStable(heading, prefix, tc.draw(booleans(), "bom"), tc.draw(booleans(), "crlf"));
-      },
-    );
+    assertHegel(propertySettings(), (tc) => {
+      const heading = tc.draw(words, "heading");
+      const prefix = tc.draw(integers({ minValue: 0, maxValue: PREFIXES.length }), "prefix");
+      assertStable(heading, prefix, tc.draw(booleans(), "bom"), tc.draw(booleans(), "crlf"));
+    });
   });
 });

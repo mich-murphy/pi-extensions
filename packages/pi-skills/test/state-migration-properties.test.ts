@@ -9,13 +9,16 @@ import { Result } from "effect";
 import type { Schema } from "effect";
 import { describe, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
-import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import {
+  assertHegel,
+  propertySettings,
+  propertyTimeout,
+} from "../../../test-support/hegel-settings";
 import { resourcePathId } from "../resource-path";
 import { ResourcePolicy } from "../resources";
 import type { ToggleValue } from "../resources";
 import { ToggleStateFile } from "../state";
 import type { ToggleStateResult } from "../state";
-import { assertProperty } from "./hegel-property";
 import { withPolicyDirectory } from "./policy-property-fixture";
 import { fixtureFile, prunedWorktree, realWorktrees } from "./state-repository-fixture";
 import { timeoutOverTenfold } from "./test-timeouts";
@@ -226,7 +229,7 @@ describe(
   () => {
     test("v4, v5 and v6 documents load as the toggles their legacy meaning prescribes and stay stable when saved", () => {
       withFixture((fixture) => {
-        assertProperty("migration", "legacy-meaning", (tc) => {
+        assertHegel(propertySettings(), (tc) => {
           const version = tc.draw(versions);
           const picks = tc.draw(choices);
           const extra = tc.draw(sampledFrom(EXTRAS));
@@ -237,7 +240,7 @@ describe(
 
     test("one malformed legacy entry is reported by key and never skipped", () => {
       withFixture((fixture) => {
-        assertProperty("migration", "malformed-entry", (tc) => {
+        assertHegel(propertySettings(), (tc) => {
           const version = tc.draw(versions);
           const picks = tc.draw(choices);
           const keyIsBad = tc.draw(booleans());
@@ -251,7 +254,7 @@ describe(
 
     test("a legacy entries container that is not an object is malformed without an entry", () => {
       withFixture((fixture) => {
-        assertProperty("migration", "malformed-container", (tc) => {
+        assertHegel(propertySettings(), (tc) => {
           assertBadContainer(
             fixture,
             tc.draw(versions),
@@ -263,7 +266,7 @@ describe(
 
     test("integer versions below 4 load as empty toggles whatever the body", () => {
       withFixture((fixture) => {
-        assertProperty("migration", "ancient-version", (tc) => {
+        assertHegel(propertySettings(), (tc) => {
           const version = tc.draw(integers({ minValue: -100_000, maxValue: 3 }));
           const body = tc.draw(sampledFrom(BODIES));
           assertEmpty(load(fixture, { ...body, version }));
@@ -273,7 +276,7 @@ describe(
 
     test("versions above 7 are too new and carry the version and path", () => {
       withFixture((fixture) => {
-        assertProperty("migration", "too-new", (tc) => {
+        assertHegel(propertySettings(), (tc) => {
           const whole = tc.draw(integers({ minValue: 8, maxValue: 100_000 }));
           assertTooNew(fixture, whole, tc.draw(booleans()));
         });
@@ -282,7 +285,7 @@ describe(
 
     test("fractional versions up to 7, non-number versions and non-object documents are malformed", () => {
       withFixture((fixture) => {
-        assertProperty("migration", "bad-version", (tc) => {
+        assertHegel(propertySettings(), (tc) => {
           const half = tc.draw(integers({ minValue: -100_000, maxValue: 6 })) + 0.5;
           assertMalformed(load(fixture, { version: half, resources: {} }), fixture, undefined);
           const odd = tc.draw(sampledFrom<JsonValue>(BAD_VERSIONS));

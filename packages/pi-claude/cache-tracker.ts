@@ -329,6 +329,8 @@ function trackWith(
     } catch {
       return undefined;
     }
+
+    return undefined;
   };
 
   return (model, request, settings = {}) => {

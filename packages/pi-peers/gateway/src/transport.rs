@@ -270,7 +270,7 @@ mod tests {
         let (stream, _peer) = UnixStream::pair().expect("isolated socketpair");
         let (events, _receive) = mpsc::channel(2);
         let (_send, output) = mpsc::channel(2);
-        let mut connection = Box::pin(connection(id, stream, accounting, events, output));
+        let mut connection = std::pin::pin!(connection(id, stream, accounting, events, output));
         let count = Arc::new(WakeCount(AtomicUsize::new(0)));
         let waker = Waker::from(Arc::clone(&count));
         let mut context = Context::from_waker(&waker);
@@ -302,7 +302,7 @@ mod tests {
         let (stream, mut peer) = UnixStream::pair().expect("isolated socketpair");
         let (events, _receive) = mpsc::channel(2);
         let (_send, output) = mpsc::channel(2);
-        let mut connection = Box::pin(connection(id, stream, accounting, events, output));
+        let mut connection = std::pin::pin!(connection(id, stream, accounting, events, output));
         let count = Arc::new(WakeCount(AtomicUsize::new(0)));
         let waker = Waker::from(Arc::clone(&count));
         let mut context = Context::from_waker(&waker);

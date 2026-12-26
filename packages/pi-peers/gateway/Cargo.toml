@@ -24,8 +24,8 @@ tokio = { version = "1.54.1", features = [
 ring = "0.17.14"
 
 [dev-dependencies]
-hegel = { package = "hegeltest", version = "=0.54.8" }
-tokio = { version = "1.54.1", features = ["test-util"] }
+hegel = { package = "hegeltest", version = "=0.54.10" }
+tokio = { version = "=1.55.0", features = ["test-util"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

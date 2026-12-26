@@ -3,8 +3,8 @@ import type { BuildSystemPromptOptions, Skill } from "@earendil-works/pi-coding-
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, booleans, text as textGen } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
+import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
 import { hideResources } from "../prompt-filter";
-import { assertProperty } from "./hegel-property";
 
 const text = textGen({ alphabet: "ab \n<>&\"'", maxSize: 10 });
 
@@ -51,10 +51,6 @@ function assertHidden(tc: TestCase): void {
 
 describe("prompt-filter properties", () => {
   test("removes hidden resources and keeps the rest in order", () => {
-    assertProperty(
-      "prompt-filter",
-      "removes hidden resources and keeps the rest in order",
-      assertHidden,
-    );
+    assertHegel(propertySettings(), assertHidden);
   });
 });

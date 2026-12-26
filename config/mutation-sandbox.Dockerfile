@@ -3,7 +3,7 @@ FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf
 FROM node:26-trixie@sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21
 COPY --from=rust /usr/local/cargo /usr/local/cargo
 COPY --from=rust /usr/local/rustup /usr/local/rustup
-COPY --from=ghcr.io/j178/prek:0.5.11@sha256:0b8b4b17c964345e0ff8ce6b7b8761f64e695c6cec113dfe7771796b1291af93 /prek /usr/local/bin/prek
+COPY --from=ghcr.io/j178/prek:0.6.2@sha256:9bb54ea90e8d05c35700e73f5b1d4cb268b30f28f020943b0cabfd96e684c003 /prek /usr/local/bin/prek
 ADD --checksum=sha256:936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 --chmod=644 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar /opt/tla2tools.jar
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \

@@ -33,7 +33,11 @@ import type { PrintableGenerator, RecursiveOptions } from "@hegeldev/hegel/gener
 import { Result } from "effect";
 import { describe, test, vi } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach";
-import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings";
+import {
+  assertHegel,
+  propertySettings,
+  propertyTimeout,
+} from "../../../test-support/hegel-settings";
 import { disabledResourceMatcher } from "../guard";
 import { resourcePathId } from "../resource-path";
 import type { ResourcePath } from "../resource-path";
@@ -41,7 +45,6 @@ import { ResourcePolicy } from "../resources";
 import type { ToggleOverrides, ToggleResource, ToggleValue } from "../resources";
 import { ToggleStateFile } from "../state";
 import type { ToggleStateResult } from "../state";
-import { assertProperty } from "./hegel-property";
 import { fixtureResource, withPolicyDirectory } from "./policy-property-fixture";
 import { fixtureFile, realWorktrees } from "./state-repository-fixture";
 import { timeoutOverTenfold } from "./test-timeouts";
@@ -353,7 +356,7 @@ function assertSequence(
 
   for (const [slot, action] of steps) {
     const path = paths[slot];
-    assert.ok(path);
+    assert.ok(path !== undefined);
     applyAction(fixture, path, action);
   }
 }
@@ -385,7 +388,7 @@ describe("state properties", () => {
     "loading arbitrary JSON-ish documents never throws and yields well-formed overrides",
     () => {
       withLoader((load) => {
-        assertProperty("state", "load-never-throws", (tc) => {
+        assertHegel(propertySettings(), (tc) => {
           assertWellFormed(load(JSON.stringify(tc.draw(document))));
         });
       });
@@ -398,7 +401,7 @@ describe("state properties", () => {
     "loading arbitrary text never throws",
     () => {
       withLoader((load) => {
-        assertProperty("state", "load-text", (tc) => {
+        assertHegel(propertySettings(), (tc) => {
           assertWellFormed(load(tc.draw(text({ maxSize: 40 }))));
         });
       });
@@ -410,7 +413,7 @@ describe("state properties", () => {
     "set/clear sequences match a map model, survive reload, and round-trip file bytes",
     () => {
       withWorkspace((workspace) => {
-        assertProperty("state", "set-clear-model", (tc) => {
+        assertHegel(propertySettings(), (tc) => {
           assertSequence(workspace, drawSteps(tc));
         });
       });

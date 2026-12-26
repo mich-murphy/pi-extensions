@@ -65,6 +65,11 @@ jobs:
         env:
           PI_CLAUDE_OFFLINE_GATE: "1"
         run: nix develop -c npm run check
+      - name: Check removed tests have proof
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: nix develop -c npm run check:test-removals -- --base "origin/${BASE_REF}"
       - name: Audit the pull request
         if: ${{ github.event_name == 'pull_request' }}
         env:

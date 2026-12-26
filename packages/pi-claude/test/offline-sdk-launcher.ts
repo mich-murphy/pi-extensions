@@ -131,6 +131,8 @@ function killGroup(leader: number | undefined): void {
   } catch {
     return undefined;
   }
+
+  return undefined;
 }
 
 async function firstLineThenKill(
