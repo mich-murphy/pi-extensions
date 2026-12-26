@@ -17,6 +17,7 @@ import type {
   ContextEventResult,
   MessageStartEvent,
   TurnEndEvent,
+  AgentSettledEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Effect, Layer, Option } from "effect";
 import { USAGE_LIMIT_CHANNEL } from "../shared/usage-limit";
@@ -68,6 +69,7 @@ export type ClaudeEvents = {
   readonly session_start: Pick<SessionStartEvent, "reason">;
   readonly message_start: Pick<MessageStartEvent, "message">;
   readonly turn_end: Pick<TurnEndEvent, "message">;
+  readonly agent_settled: Pick<AgentSettledEvent, "aborted">;
   readonly session_shutdown: SessionShutdownEvent;
 };
 
@@ -94,6 +96,7 @@ export type ClaudeHandlers = {
     readonly session_start: undefined;
     readonly message_start: undefined;
     readonly turn_end: undefined;
+    readonly agent_settled: undefined;
     readonly session_shutdown: Promise<void>;
   }[K];
 };
@@ -125,6 +128,7 @@ export type ClaudeRegistration = Pick<ExtensionAPI, "registerTool"> & {
     (name: "session_start", handler: ClaudeHandlers["session_start"]): void;
     (name: "message_start", handler: ClaudeHandlers["message_start"]): void;
     (name: "turn_end", handler: ClaudeHandlers["turn_end"]): void;
+    (name: "agent_settled", handler: ClaudeHandlers["agent_settled"]): void;
     (name: "session_shutdown", handler: ClaudeHandlers["session_shutdown"]): void;
   };
 };
@@ -240,6 +244,12 @@ function registerAnnouncedWorkCheck(pi: ClaudeRegistration): AnnouncedWorkCheck 
     ) {
       check.ended();
     }
+
+    return undefined;
+  });
+
+  pi.on("agent_settled", () => {
+    check.ended();
 
     return undefined;
   });

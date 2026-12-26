@@ -55,7 +55,7 @@ const callsProbe = turn({
 
 async function scriptedSession(
   turns: ReadonlyArray<Turn>,
-  { hasUI = true, tools = ["probe"] } = {},
+  { hasUI = true, tools = ["probe"], retry = false } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "announced-work-"));
   const requests: Array<string> = [];
@@ -71,7 +71,7 @@ async function scriptedSession(
   };
 
   const settingsManager = SettingsManager.inMemory({
-    retry: { enabled: false },
+    retry: { enabled: retry, baseDelayMs: 1 },
     compaction: { enabled: false },
   });
 
@@ -401,6 +401,43 @@ describe("announced work check", () => {
     );
 
     expect(requests).toHaveLength(2);
+  });
+
+  test("a failed prompt leaves no check for a later extension message", async () => {
+    const { session, requests } = await scriptedSession([
+      turn({
+        type: "failed",
+        error: new SdkResultError({ terminalReason: undefined, category: "request" }),
+      }),
+      says(announcement),
+    ]);
+
+    await session.prompt("Fix the parser");
+    await session.sendCustomMessage(
+      { customType: "wake", content: "A peer replied", display: true },
+      { triggerTurn: true },
+    );
+
+    expect(requests).toHaveLength(2);
+  });
+
+  test("a prompt that Pi retries keeps its check", async () => {
+    const { session, requests } = await scriptedSession(
+      [
+        turn({
+          type: "failed",
+          error: new SdkResultError({ terminalReason: undefined, category: "overloaded" }),
+        }),
+        says(announcement),
+        says("Done."),
+      ],
+      { retry: true },
+    );
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toContain(question);
   });
 
   test("the first request closes before the check starts", async () => {
