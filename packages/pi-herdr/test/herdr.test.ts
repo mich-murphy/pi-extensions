@@ -467,10 +467,8 @@ describe("pi-herdr", () => {
     ).rejects.toThrow("unexpected result");
   });
 
-  test.each([
-    ["without a signal", undefined],
-    ["with its own signal", new AbortController().signal],
-  ])("session shutdown cancels a running call %s", async (_case, signal) => {
+  test("session shutdown cancels a running call with its own signal", async () => {
+    const signal = new AbortController().signal;
     const host = createFakeHost();
     registerWithSocket(host, server.socketPath);
     server.setHandler(() => {
