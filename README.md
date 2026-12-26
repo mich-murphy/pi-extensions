@@ -5,7 +5,7 @@
 </picture>
 </h1>
 
-These extensions add models, editing, and messaging between sessions to the [Pi coding agent](https://pi.dev/). Install them together, and turn off the ones that you don't want. The package also includes [`@gotgenes/pi-subagents`](https://www.npmjs.com/package/@gotgenes/pi-subagents).
+These extensions add models, editing, messaging between sessions, and shareable links to the [Pi coding agent](https://pi.dev/). Install them together, and turn off the ones that you don't want. The package also includes [`@gotgenes/pi-subagents`](https://www.npmjs.com/package/@gotgenes/pi-subagents).
 
 ## How it works
 
@@ -13,7 +13,7 @@ The following diagram shows when each extension helps:
 
 <picture>
   <source media="(max-width: 1150px)" srcset="docs/images/extensions-narrow.svg">
-  <img src="docs/images/extensions.svg" alt="Before a prompt: pi-vim, pi-skills. While Pi works: pi-claude, pi-retry, pi-coffee, pi-herdr, pi-peers, pi-feedback. Looking back: pi-scrollback, pi-search.">
+  <img src="docs/images/extensions.svg" alt="Before a prompt: pi-vim, pi-skills. While Pi works: pi-claude, pi-retry, pi-coffee, pi-herdr, pi-peers, pi-feedback, pi-artifacts. Looking back: pi-scrollback, pi-search.">
 </picture>
 
 **Figure 1.** The stages show where each extension is most useful, and you can turn any of them off.
@@ -46,6 +46,7 @@ The following table gives you one thing to try with each extension:
 
 | Extension | Try this first |
 | --- | --- |
+| [`pi-artifacts`](packages/pi-artifacts/README.md) | To set up sharing, run `/artifacts setup`. |
 | [`pi-claude`](packages/pi-claude/README.md) | Sign in to Claude Code, and then run `/model`. |
 | [`pi-coffee`](packages/pi-coffee/README.md) | To stop Pi from keeping macOS awake, run `/coffee off`. |
 | [`pi-feedback`](packages/pi-feedback/README.md) | To report a problem, run `/feedback REASON`. Replace `REASON` with a short description, and leave out secrets. |

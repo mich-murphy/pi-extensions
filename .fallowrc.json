@@ -15,6 +15,12 @@
       "entryPointRole": "support"
     },
     {
+      "name": "artifacts-cloudflare-worker",
+      "enablers": ["miniflare"],
+      "entryPoints": ["packages/pi-artifacts/worker/index.ts"],
+      "entryPointRole": "runtime"
+    },
+    {
       "name": "bombadil-terminal-specifications",
       "enablers": ["@antithesishq/bombadil"],
       "entryPoints": ["packages/*/test/bombadil/*.ts", "scripts/bombadil-pi.ts"],
@@ -61,6 +67,7 @@
   "includeEntryExports": true,
   "ignoreExports": [
     { "file": "packages/*/index.ts", "exports": ["default"] },
+    { "file": "packages/pi-artifacts/worker/index.ts", "exports": ["default"] },
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
   ],
