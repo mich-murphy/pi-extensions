@@ -289,8 +289,12 @@ describe("public adapter transport and notice accounting", () => {
     expect(host.notifications.at(-1)).toContain("Usage:");
     await host.command("reconnect");
     await host.event("message_end", { type: "message_end", message: { role: "custom" } });
-    await host.event("agent_before_settle", { type: "agent_before_settle", entries: [] });
-    await host.event("agent_settled", { type: "agent_settled" });
+    await host.event("agent_before_settle", {
+      type: "agent_before_settle",
+      entries: [],
+      outcome: "completed",
+    });
+    await host.event("agent_settled", { type: "agent_settled", aborted: false });
     await host.event("session_compact", { type: "session_compact" });
     await host.event("session_compact_failed", { type: "session_compact_failed", aborted: true });
     await host.event("session_shutdown", { type: "session_shutdown" });
@@ -332,8 +336,12 @@ describe("public adapter transport and notice accounting", () => {
     expect(host.notifications.at(-1)).not.toContain("participation is off");
     expect(host.statuses.at(-1)).toBe("peers ✓");
     await host.event("message_end", { type: "message_end", message: { role: "custom" } });
-    await host.event("agent_before_settle", { type: "agent_before_settle", entries: [] });
-    await host.event("agent_settled", { type: "agent_settled" });
+    await host.event("agent_before_settle", {
+      type: "agent_before_settle",
+      entries: [],
+      outcome: "completed",
+    });
+    await host.event("agent_settled", { type: "agent_settled", aborted: false });
     await host.event("session_compact", { type: "session_compact" });
     await host.event("session_compact_failed", { type: "session_compact_failed", aborted: true });
     await host.event("session_shutdown", { type: "session_shutdown", reason: "reload" });

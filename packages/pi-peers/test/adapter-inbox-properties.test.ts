@@ -271,7 +271,7 @@ function inactiveWake(fixture: Fixture, phase: "idle" | "settle" | "compaction")
       fixture.session.pumpIdle();
     },
     settle: () => {
-      assert.equal(fixture.session.beforeSettle({ entries: [] }), undefined);
+      assert.equal(fixture.session.beforeSettle({ entries: [], outcome: "completed" }), undefined);
     },
     compaction: () => {
       compact(fixture);

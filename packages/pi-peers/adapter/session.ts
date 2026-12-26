@@ -55,6 +55,7 @@ export class AdapterSession {
   private readonly abort = new AbortController();
   private statusSignalled = false;
   private wakeNeeded = false;
+  private heldAfterFailedTurn = false;
   private notice: { id: string; at: number } | undefined;
   private deferred: ReturnType<typeof setImmediate> | undefined;
   private disposed = false;
@@ -191,7 +192,12 @@ export class AdapterSession {
     };
   }
   private canWake(): boolean {
-    return !this.disposed && this.wakeNeeded && this.pi.getActiveTools().includes("peers_take");
+    return (
+      !this.disposed &&
+      this.wakeNeeded &&
+      !this.heldAfterFailedTurn &&
+      this.pi.getActiveTools().includes("peers_take")
+    );
   }
   pumpIdle(): void {
     if (!this.canWake() || this.notice !== undefined || this.context()?.isIdle() !== true) {
@@ -216,8 +222,10 @@ export class AdapterSession {
     );
   }
   beforeSettle(
-    event: Pick<AgentBeforeSettleEvent, "entries">,
+    event: Pick<AgentBeforeSettleEvent, "entries" | "outcome">,
   ): { entries: AgentBeforeSettleEvent["entries"]; continue: boolean } | undefined {
+    this.heldAfterFailedTurn = event.outcome !== "completed";
+
     if (!this.canWake()) {
       return undefined;
     }
@@ -241,8 +249,14 @@ export class AdapterSession {
       continue: true,
     };
   }
-  settled(): void {
-    this.wakeNeeded = false;
+  settled(aborted: boolean): void {
+    if (aborted) {
+      this.heldAfterFailedTurn = false;
+    }
+
+    if (!this.heldAfterFailedTurn) {
+      this.wakeNeeded = false;
+    }
   }
   observed(message: { role: string; customType?: string; details?: unknown }): void {
     const details = message.details;

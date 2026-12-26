@@ -3,6 +3,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type {
   AgentBeforeSettleEvent,
   AgentBeforeSettleEventResult,
+  AgentSettledEvent,
   ExtensionAPI,
   ExtensionContext,
   RegisteredCommand,
@@ -148,8 +149,8 @@ export type PeersEventPayloads = {
   message_end: { readonly type: "message_end" } & {
     message: Parameters<AdapterSession["observed"]>[0];
   };
-  agent_before_settle: Pick<AgentBeforeSettleEvent, "entries" | "type">;
-  agent_settled: { readonly type: "agent_settled" };
+  agent_before_settle: Pick<AgentBeforeSettleEvent, "entries" | "outcome" | "type">;
+  agent_settled: Pick<AgentSettledEvent, "aborted" | "type">;
   session_compact: { readonly type: "session_compact" };
   session_compact_failed: Pick<SessionCompactFailedEvent, "aborted" | "type">;
 };
@@ -331,8 +332,8 @@ export default function registerCommunication(
     owned?.session.observed(event.message);
   });
   pi.on("agent_before_settle", (event) => owned?.session.beforeSettle(event));
-  pi.on("agent_settled", () => {
-    owned?.session.settled();
+  pi.on("agent_settled", (event) => {
+    owned?.session.settled(event.aborted);
   });
   pi.on("session_compact", () => {
     owned?.session.afterCompaction();
