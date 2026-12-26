@@ -275,14 +275,12 @@ export class AdapterSession {
   private noticeText(): string {
     const senders = [
       ...new Set(
-        this.inbox.map((entry) => {
-          const handle = this.handles.sender(entry.from, entry.scopeId);
-          const label = this.handles.labelFor(entry.from);
-          const named = label === undefined ? handle : `${handle} (${label})`;
+        this.inbox.map(({ from }) => {
+          const named = this.handles.labelFor(from) ?? "another session";
 
-          return entry.from.machineId === this.peer.machineId
+          return from.machineId === this.peer.machineId
             ? named
-            : `${named} on machine ${plainText(entry.from.machineId)}`;
+            : `${named} on machine ${plainText(from.machineId)}`;
         }),
       ),
     ];

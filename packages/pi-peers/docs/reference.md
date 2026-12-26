@@ -39,7 +39,7 @@ A codemode script can call only `peers_list`. Call `peers_send` and `peers_take`
 
 ### Identify a session
 
-- **Handle:** a name such as `s-4f2a`, which works only in your session. If the same peer runs twice, the second one can appear as `s-4f2a/2`. A **(restarted)** marker means that the peer's earlier unread messages and receipts are gone.
+- **Handle:** a name such as `fix-peers-4f2a`, which works only in your session. It joins the worktree name from the label to a short ID, and stays the same if the label changes later. If the label is unknown, or its worktree name has no ASCII letters or digits, the handle is `s-4f2a`. That short form always works. If the same peer runs twice, the second one can appear as `fix-peers-4f2a/2`. A **(restarted)** marker means that the peer's earlier unread messages and receipts are gone.
 - **Label:** text that the peer chooses, so it isn't proof of identity. It starts with the name of the Git worktree or, outside Git, the working directory.
 - **Machine name:** the computer that the session runs on. The gateway verifies it.
 

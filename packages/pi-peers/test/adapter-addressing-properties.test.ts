@@ -151,7 +151,10 @@ async function checkReply(fx: Fixture, input: ReturnType<typeof drawReply>, hit:
   let to = original.from;
   if (kind === "replaced runtime") {
     const [bound] = await list(fx, [descriptor(replacement)]);
-    assert.equal(bound?.handle, to);
+    assert.ok(bound);
+    const expected = { peer: replacement, scopeId: "team" };
+    assert.deepStrictEqual(fx.session.handles.resolve(to), expected);
+    assert.deepStrictEqual(fx.session.handles.resolve(bound.handle), expected);
   }
   if (kind === "unrelated sender") {
     to = fx.session.handles.sender(other, mail.scopeId);
@@ -545,7 +548,10 @@ describe("adapter addressing", () => {
           scopeId: secondScope,
         });
         const [bound] = await list(fx, [descriptor(first.from, ["other"])]);
-        assert.equal(bound?.handle, original.from);
+        assert.ok(bound);
+        const expected = { peer: first.from, scopeId: "other" };
+        assert.deepStrictEqual(fx.session.handles.resolve(original.from), expected);
+        assert.deepStrictEqual(fx.session.handles.resolve(bound.handle), expected);
         const result = await fx.tool.run("peers_send", {
           to: original.from,
           kind: "reply",

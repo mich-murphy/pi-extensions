@@ -262,7 +262,6 @@ function ownScope(session: ToolSession, scopeId: string): void {
 
 type Listed = ListValue["peers"][number];
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const RESTARTED = "restarted: unread inbox and receipts reset";
 
 function listLine(entry: Listed): string {
@@ -273,13 +272,8 @@ function listLine(entry: Listed): string {
   ];
 
   const head = `${markers.length === 0 ? entry.handle : `${entry.handle} (${markers.join("; ")})`} · ${entry.machine}`;
-  const room = Math.max(8, 80 - head.length - 3);
-  const characters = Array.from(graphemes.segment(entry.label), (part) => part.segment);
 
-  const label =
-    characters.length > room ? `${characters.slice(0, room - 1).join("")}…` : entry.label;
-
-  return `${head} · ${label}`;
+  return `${head} · ${entry.label}`;
 }
 
 function listText(peers: ReadonlyArray<Listed>): string {
@@ -366,7 +360,11 @@ async function list(
 
   const peers = session.handles
     .list(found.entries)
-    .map((entry) => ({ ...entry, machine: entry.peer.machineId }))
+    .map((entry) => ({
+      ...entry,
+      handle: session.handles.readable(entry.handle),
+      machine: entry.peer.machineId,
+    }))
     .map((entry) =>
       !entry.self && session.client.linkDown(entry.machine) ? { ...entry, linkDown: true } : entry,
     );
@@ -546,7 +544,7 @@ function takenEntry(session: ToolSession, delivery: TakenDelivery) {
   const fromLabel = session.handles.labelFor(delivery.from);
 
   const received = {
-    from: session.handles.sender(delivery.from, delivery.scopeId),
+    from: session.handles.readable(session.handles.sender(delivery.from, delivery.scopeId)),
     sender: delivery.from,
     scopeId: delivery.scopeId,
     id: session.aliases.aliasTaken(delivery),

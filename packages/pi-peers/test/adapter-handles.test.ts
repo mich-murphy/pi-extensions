@@ -236,4 +236,17 @@ describe("own label at connect", () => {
       connectLabel({ ...config, shareBranch: true }, sessions(outside)),
     ).resolves.not.toContain("branch");
   });
+  test("an issued name survives label eviction, and an invented one never resolves", () => {
+    const handles = new Handles(1);
+    const peer = runtime("y", "1");
+    handles.rememberLabel(peer, "fix-auth · Pi");
+    const short = handles.sender(peer, "team");
+    const issued = handles.readable(short);
+    expect(issued).toBe(`fix-auth-${short.slice(2)}`);
+    handles.rememberLabel(runtime("z", "1"), "fix-login · Pi");
+
+    expect(handles.labelFor(peer)).toBeUndefined();
+    expect(handles.resolve(issued)?.peer).toStrictEqual(peer);
+    expect(handles.resolve(`made-up-${short.slice(2)}`)).toBeUndefined();
+  });
 });

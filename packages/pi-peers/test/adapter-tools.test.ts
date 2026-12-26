@@ -184,6 +184,10 @@ const handle = sessionHandle("beta", "them");
 const mine = sessionHandle("alpha", "me");
 const local = sessionHandle("alpha", "next");
 
+function readable(name: string, short: string): string {
+  return `${name}-${short.slice(2)}`;
+}
+
 describe("peers_list", () => {
   test("self is decided by PeerRef, never by a label that claims it", async () => {
     const fx = fixture([
@@ -195,12 +199,24 @@ describe("peers_list", () => {
     expect(result.structuredContent).toStrictEqual({
       ok: true,
       peers: [
-        { handle: mine, machine: "alpha", label: "Pi · repo", self: true, restarted: false },
-        { handle, machine: "beta", label: "Pi (you)", self: false, restarted: false },
+        {
+          handle: readable("pi", mine),
+          machine: "alpha",
+          label: "Pi · repo",
+          self: true,
+          restarted: false,
+        },
+        {
+          handle: readable("pi-you", handle),
+          machine: "beta",
+          label: "Pi (you)",
+          self: false,
+          restarted: false,
+        },
       ],
     });
     expect(result.content[0]?.text).toBe(
-      `${mine} (you) · alpha · Pi · repo\n${handle} · beta · Pi (you)`,
+      `${readable("pi", mine)} (you) · alpha · Pi · repo\n${readable("pi-you", handle)} · beta · Pi (you)`,
     );
   });
   test("a restarted session is marked in prose and structured output", async () => {
@@ -208,9 +224,11 @@ describe("peers_list", () => {
     await fx.call("peers_list");
     fx.setRoster([{ peer: restarted, label: "Pi" }]);
     const result = await fx.call("peers_list");
-    expect(result.structuredContent).toMatchObject({ peers: [{ handle, restarted: true }] });
+    expect(result.structuredContent).toMatchObject({
+      peers: [{ handle: readable("pi", handle), restarted: true }],
+    });
     expect(result.content[0]?.text).toBe(
-      `${handle} (restarted: unread inbox and receipts reset) · beta · Pi`,
+      `${readable("pi", handle)} (restarted: unread inbox and receipts reset) · beta · Pi`,
     );
   });
   test("a peer behind a down link is marked, and the mark clears when the link is up", async () => {
@@ -223,11 +241,13 @@ describe("peers_list", () => {
     fx.setLinkDown("alpha", true);
     const down = await fx.call("peers_list");
     expect(down.content[0]?.text).toBe(
-      `${mine} (you) · alpha · Me\n${handle} (link down) · beta · Pi`,
+      `${readable("me", mine)} (you) · alpha · Me\n${readable("pi", handle)} (link down) · beta · Pi`,
     );
     fx.setLinkDown("beta", false);
     const up = await fx.call("peers_list");
-    expect(up.content[0]?.text).toBe(`${mine} (you) · alpha · Me\n${handle} · beta · Pi`);
+    expect(up.content[0]?.text).toBe(
+      `${readable("me", mine)} (you) · alpha · Me\n${readable("pi", handle)} · beta · Pi`,
+    );
   });
   test("self, local and remote entries show their machine before the label", async () => {
     const fx = fixture([
@@ -240,19 +260,24 @@ describe("peers_list", () => {
     const result = await fx.call("peers_list");
     expect(result.content[0]?.text).toBe(
       [
-        `${mine} (you) · alpha · Me`,
-        `${local} · alpha · dev-01 reviewer`,
-        `${handle} (link down) · beta · api`,
+        `${readable("me", mine)} (you) · alpha · Me`,
+        `${readable("dev-01-reviewer", local)} · alpha · dev-01 reviewer`,
+        `${readable("api", handle)} (link down) · beta · api`,
       ].join("\n"),
     );
     expect(result.structuredContent).toMatchObject({
       peers: [{ machine: "alpha" }, { machine: "alpha" }, { machine: "beta" }],
     });
   });
-  test("the label budget counts the machine in the head", async () => {
-    const result = await fixture([{ peer: beta, label: "x".repeat(100) }]).call("peers_list");
-    const [line = ""] = textOf(result).split("\n");
-    expect(line).toBe(`${handle} · beta · ${"x".repeat(80 - handle.length - 10 - 1)}…`);
+  test("sessions in one long worktree keep the names that tell them apart", async () => {
+    const worktree = "very-long-project-worktree-names";
+    const fx = fixture([
+      { peer: beta, label: `${worktree} · Review` },
+      { peer: neighbour, label: `${worktree} · Implement` },
+    ]);
+    const lines = textOf(await fx.call("peers_list")).split("\n");
+    expect(lines[0]).toMatch(/ · Review$/u);
+    expect(lines[1]).toMatch(/ · Implement$/u);
   });
   test("an empty listing says so", async () => {
     const empty = await fixture([]).call("peers_list");
@@ -280,6 +305,46 @@ describe("peers_send", () => {
     await fx.call("peers_list");
     await fx.call("peers_send", { to: handle, kind: "update", content: "again" });
     expect(fx.sent[1]?.to).toStrictEqual(restarted);
+  });
+  test("reaches a session by its readable or short handle, never by another session's name", async () => {
+    const fx = fixture([
+      { peer: neighbour, label: "fix-auth · Pi" },
+      { peer: beta, label: "feat/Model routing · Pi" },
+    ]);
+    await fx.call("peers_list");
+
+    for (const to of [readable("feat-model-routing", handle), handle]) {
+      const result = await fx.call("peers_send", { to, kind: "update", content: "hi" });
+      expect(result.details.value).toMatchObject({ to, toLabel: "feat/Model routing · Pi" });
+    }
+
+    expect(fx.sent.map((frame) => frame.to)).toStrictEqual([beta, beta]);
+
+    const mixed = await fx.call("peers_send", {
+      to: readable("fix-auth", handle),
+      kind: "update",
+      content: "hi",
+    });
+
+    expect(mixed).toMatchObject({
+      isError: true,
+      content: [{ text: "Unknown handle; call peers_list." }],
+    });
+    expect(fx.sent).toHaveLength(2);
+  });
+  test("an issued handle still works after its session restarts under another name", async () => {
+    const fx = fixture([{ peer: beta, label: "fix-auth · Pi" }]);
+    const to = readable("fix-auth", handle);
+    await fx.call("peers_list");
+    fx.setRoster([{ peer: restarted, label: "fix-login · Pi" }]);
+    const relisted = await fx.call("peers_list");
+
+    expect(relisted.structuredContent).toMatchObject({
+      peers: [{ handle: to, label: "fix-login · Pi", restarted: true }],
+    });
+
+    await fx.call("peers_send", { to, kind: "update", content: "hi" });
+    expect(fx.sent.map((frame) => frame.to)).toStrictEqual([restarted]);
   });
   test("reports an unavailable scope bound to a listed handle", async () => {
     const fx = await refusedFixture();
@@ -617,10 +682,10 @@ describe("peers_take", () => {
     expect(fx.discoverCalls()).toBe(1);
     expect(first.content[0]?.text).toBe(
       [
-        `from ${local} · label: feat-model-routing · request · id m-1111`,
+        `from ${readable("feat-model-routing", local)} · label: feat-model-routing · request · id m-1111`,
         "local check",
         "",
-        `from ${handle} on machine beta (remote) · label: fix-auth · update · id m-2222`,
+        `from ${readable("fix-auth", handle)} on machine beta (remote) · label: fix-auth · update · id m-2222`,
         "remote check",
       ].join("\n"),
     );
@@ -637,7 +702,7 @@ describe("peers_take", () => {
     const second = await fx.call("peers_take");
     expect(fx.discoverCalls()).toBe(1);
     expect(second.content[0]?.text).toBe(
-      `from ${local} · label: feat-model-routing · update · id m-3333\ncached`,
+      `from ${readable("feat-model-routing", local)} · label: feat-model-routing · update · id m-3333\ncached`,
     );
 
     const reply = await fx.call("peers_send", { to: handle, kind: "update", content: "ack" });

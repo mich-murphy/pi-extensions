@@ -3,7 +3,6 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Schema } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { EnsureGateway } from "../adapter/client.js";
-import { sessionHandle } from "../adapter/handles.js";
 import { AdapterSession } from "../adapter/session.js";
 import { encodeFrame } from "../protocol/wire.js";
 import {
@@ -338,9 +337,7 @@ describe("public adapter transport and notice accounting", () => {
     });
     await expect.poll(() => notices.length).toBe(1);
     const notice = Schema.decodeUnknownSync(Schema.String)(notices[0]?.content);
-    expect(notice).toContain(
-      `${sessionHandle(other.machineId, other.sessionId)} (feat-model-routing)`,
-    );
+    expect(notice).toContain("(from feat-model-routing on machine beta)");
     expect(notice).toContain("peers_take");
     expect(notice).not.toContain(authored().content);
   });

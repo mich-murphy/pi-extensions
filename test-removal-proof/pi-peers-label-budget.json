@@ -1,0 +1,22 @@
+{
+  "removedTests": [
+    {
+      "file": "packages/pi-peers/test/adapter-tools.test.ts",
+      "title": "the label budget counts the machine in the head",
+      "plantedFaults": [
+        {
+          "fault": "shorten peers_list labels to fit 80 columns again, counting the machine in the head",
+          "caughtBy": "packages/pi-peers/test/adapter-tools.test.ts: sessions in one long worktree keep the names that tell them apart"
+        },
+        {
+          "fault": "shorten peers_list labels to fit 80 columns, leaving the machine out of the count",
+          "caughtBy": "packages/pi-peers/test/adapter-tools.test.ts: sessions in one long worktree keep the names that tell them apart"
+        },
+        {
+          "fault": "leave the machine out of the peers_list line",
+          "caughtBy": "packages/pi-peers/test/adapter-tools.test.ts: self, local and remote entries show their machine before the label"
+        }
+      ]
+    }
+  ]
+}
