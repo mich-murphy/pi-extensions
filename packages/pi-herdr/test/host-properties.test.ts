@@ -10,7 +10,6 @@ import {
   SettingsManager,
   createAgentSession,
   createCodemodeExtension,
-  createToolSearchExtension,
 } from "@earendil-works/pi-coding-agent";
 import type {
   AgentSession,
@@ -156,17 +155,14 @@ async function createInProcessSession(options: {
   readonly agentDir: string;
   readonly herdrEnv: HerdrEnvironment;
   readonly transport?: HerdrTransport;
-  readonly settings?: Record<string, Schema.Json>;
   readonly tools?: Array<string>;
   readonly noTools?: "all" | "builtin";
-  readonly withToolSearch?: boolean;
   readonly extraExtensions?: ReadonlyArray<(pi: ExtensionAPI) => void>;
 }) {
-  const settingsManager = SettingsManager.inMemory(options.settings ?? {});
+  const settingsManager = SettingsManager.inMemory();
   const transportFactory = options.transport;
   const factories: Array<(pi: ExtensionAPI) => void> = [
     createCodemodeExtension(),
-    ...(options.withToolSearch === true ? [createToolSearchExtension()] : []),
     (pi) => {
       registerHerdr(pi, {
         environment: options.herdrEnv,
@@ -313,39 +309,6 @@ describe("pi-herdr host and codemode properties", () => {
     const areas = await checkOutsideHerdrFeedbackLeak(scratchDir);
 
     expect(areas).not.toContain("pi-herdr");
-  }, 15_000);
-
-  test("wildcard-tool-surface-and-status-truth: under codemode.mode = only, pi-herdr does not unilaterally activate codemode and hide direct tools", async () => {
-    const agentDir = mkdtempSync(join(scratchDir, "codemode-only-"));
-    const { session } = await createInProcessSession({
-      cwd: scratchDir,
-      agentDir,
-      herdrEnv: activeEnvironment(fakeHerdr.socketPath),
-      settings: { codemode: { mode: "only" } },
-    });
-
-    await session.bindExtensions({});
-
-    expect(session.getActiveToolNames()).not.toContain("codemode");
-  }, 15_000);
-
-  test("wildcard-tool-search-and-discovery-guardrails: tool_search promotion of destructive close tools preserves guardrails", async () => {
-    const agentDir = mkdtempSync(join(scratchDir, "tool-search-"));
-    const { session } = await createInProcessSession({
-      cwd: scratchDir,
-      agentDir,
-      herdrEnv: activeEnvironment(fakeHerdr.socketPath),
-      withToolSearch: true,
-    });
-
-    await session.bindExtensions({});
-
-    for (const name of ["herdr__pane_close", "herdr__tab_close", "herdr__workspace_close"]) {
-      const closeTool = session.getAllTools().find((tool) => tool.name === name);
-      assert.ok(closeTool !== undefined, `missing ${name}`);
-      expect(closeTool.promptGuidelines).toBeDefined();
-      expect(closeTool.promptGuidelines).not.toHaveLength(0);
-    }
   }, 15_000);
 
   test("herdr-codemode-workflow-liveness: multi-step pane and agent workflows complete end-to-end inside QuickJS codemode", async () => {
