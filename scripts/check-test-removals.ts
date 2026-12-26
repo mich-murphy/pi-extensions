@@ -13,7 +13,7 @@ import {
   isTaggedTemplateExpression,
   isTemplateExpression,
   SyntaxKind,
-} from "typescript/unstable/ast";
+} from "typescript/ast";
 import type {
   BinaryExpression,
   CallExpression,
@@ -23,9 +23,9 @@ import type {
   PropertyAccessExpression,
   SourceFile,
   TaggedTemplateExpression,
-} from "typescript/unstable/ast";
-import { createVirtualFileSystem } from "typescript/unstable/fs";
-import { API } from "typescript/unstable/sync";
+} from "typescript/ast";
+import { createFileSystem } from "typescript/fs";
+import { API } from "typescript/sync";
 
 type DiffEntry = { readonly status: string; readonly path: string };
 type RemovedTest = { readonly file: string; readonly title: string; readonly removedCount: number };
@@ -270,16 +270,28 @@ function parseJsFiles(files: ReadonlyArray<readonly [string, string]>): Map<stri
   if (files.length === 0) {
     return result;
   }
-  const virtualFiles: Record<string, string> = {
-    "/virtual/tsconfig.json": JSON.stringify({
-      compilerOptions: { allowJs: true, jsx: "preserve", noLib: true, noResolve: true, types: [] },
-      files: files.map(([path]) => path),
-    }),
-    ...Object.fromEntries(files),
-  };
-  const api = new API({ cwd: "/virtual", fs: createVirtualFileSystem(virtualFiles) });
+  const virtualFiles: ReadonlyArray<readonly [string, string]> = [
+    [
+      "/virtual/tsconfig.json",
+      JSON.stringify({
+        compilerOptions: {
+          allowJs: true,
+          jsx: "preserve",
+          noLib: true,
+          noResolve: true,
+          types: [],
+        },
+        files: files.map(([path]) => path),
+      }),
+    ],
+    ...files,
+  ];
+  const api = new API({ cwd: "/virtual" });
   try {
-    const snapshot = api.updateSnapshot({ openProjects: ["/virtual/tsconfig.json"] });
+    const snapshot = api.createSnapshot({
+      fileSystem: createFileSystem(virtualFiles),
+      openProjects: ["/virtual/tsconfig.json"],
+    });
     try {
       const program = snapshot.getProjects()[0]?.program;
       if (program !== undefined) {
