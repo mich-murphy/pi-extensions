@@ -61,7 +61,7 @@ async fn check_stream(bodies: &[Vec<u8>], chunks: &[Vec<u8>]) {
     let accounting = ledger();
     let (mut sender, mut reader) = tokio::io::duplex(1024);
     let (events, mut received) = mpsc::channel(bodies.len() + 1);
-    let mut read = Box::pin(tokio::task::unconstrained(read_frames(
+    let mut read = std::pin::pin!(tokio::task::unconstrained(read_frames(
         DESTINATION,
         &mut reader,
         &accounting,
@@ -294,7 +294,7 @@ async fn check_output(
         flush_limit: limits.1,
     });
     let (events, mut received) = mpsc::channel(frames.len());
-    let mut task = Box::pin(connection(
+    let mut task = std::pin::pin!(connection(
         DESTINATION,
         Writer(&script),
         accounting.clone(),
