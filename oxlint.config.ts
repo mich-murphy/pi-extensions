@@ -229,6 +229,7 @@ export default defineConfig({
     {
       files: [
         "packages/*/index.ts",
+        "packages/*/worker/index.ts",
         "config/oxlint/*.ts",
         ".agents/skills/*/scripts/*-provider.ts",
         "packages/*/test/bombadil/*.ts",
