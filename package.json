@@ -49,7 +49,7 @@
   },
   "dependencies": {
     "@gotgenes/pi-subagents": "27.0.0",
-    "effect": "4.2.1"
+    "effect": "4.2.2"
   },
   "devDependencies": {
     "@antithesishq/bombadil": "0.9.0",
@@ -58,7 +58,7 @@
     "@earendil-works/pi-ai": "1.12.0",
     "@earendil-works/pi-coding-agent": "1.12.0",
     "@earendil-works/pi-tui": "1.12.0",
-    "@effect/vitest": "4.2.1",
+    "@effect/vitest": "4.2.2",
     "@hegeldev/hegel": "0.6.10",
     "@types/node": "26.6.12",
     "@types/proper-lockfile": "4.1.4",
