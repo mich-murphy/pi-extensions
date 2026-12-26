@@ -31,9 +31,9 @@ To let Claude Code retry a request, set Pi's `retry.provider.maxRetries`. By def
 
 ## Finish announced work
 
-Claude sometimes says it's starting something, and then ends its turn without doing it. If the end of a reply announces work and the reply has no question, the extension asks Claude once whether it has started. Claude then either does the work or replies "Done." The extension hides that reply and the check from later requests.
+Claude sometimes says it's starting something, and then ends its turn without doing it. If the end of a reply announces work and the reply has no question, the extension privately asks Claude whether it has started before it ends the turn. If Claude starts the work, its tool calls are added to the same reply. If it answers in writing instead, that text is added. If it has nothing to do, or the check fails or is cancelled, the reply stays as it was. The session never contains the check.
 
-This happens at most once for each prompt, and only in sessions with a user interface, so subagents and `pi -p` aren't affected.
+This happens at most once for each prompt, and not when another message is queued. It applies only in sessions with a user interface, so subagents and `pi -p` aren't affected. The reply's cost includes the check, but its token counts don't.
 
 ## Send images and thinking
 

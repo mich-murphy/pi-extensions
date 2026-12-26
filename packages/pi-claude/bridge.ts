@@ -3,6 +3,7 @@ import {
   appendAssistantMessageDiagnostic,
   calculateCost,
   createAssistantMessageEventStream,
+  getCurrentTools,
 } from "@earendil-works/pi-ai";
 import type {
   Api,
@@ -17,6 +18,8 @@ import type {
 import { absurd } from "effect/Function";
 import { buildAgentRequest, endsWithPrintedToolCall } from "./agent-request";
 import type { AgentRequest } from "./agent-request";
+import { finishAnnouncedWork } from "./announced-work";
+import type { AnnouncedWorkCheck } from "./announced-work";
 import { SdkProviderDefect } from "./sdk/errors";
 import type { SdkRunError, SdkTurnFailure } from "./sdk/errors";
 import { formatSdkRunError, writeSdkFailureDiagnostic } from "./sdk/failure-diagnostics";
@@ -55,6 +58,7 @@ export type DeferredCall = {
 export type BridgeEvent =
   | { readonly type: "text_delta" | "thinking_delta"; readonly text: string }
   | { readonly type: "usage"; readonly usage: TokenUsage }
+  | { readonly type: "check_usage"; readonly usage: TokenUsage }
   | { readonly type: "done"; readonly reason: "stop" | "length" }
   | { readonly type: "tool_calls"; readonly calls: ReadonlyArray<DeferredCall> }
   | { readonly type: "failed"; readonly error: SdkRunError };
@@ -127,6 +131,29 @@ class AssistantMessageWriter {
         }
 
         calculateCost(this.model, this.output.usage);
+
+        return false;
+      }
+
+      case "check_usage": {
+        const { input, output, cacheRead, cacheWrite, cacheWrite1h } = event.usage;
+        const { cost } = this.output.usage;
+        const added = calculateCost(this.model, {
+          input,
+          output,
+          cacheRead,
+          cacheWrite,
+          ...(cacheWrite1h === undefined ? null : { cacheWrite1h }),
+          totalTokens: input + output + cacheRead + cacheWrite,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        });
+        this.output.usage.cost = {
+          input: cost.input + added.input,
+          output: cost.output + added.output,
+          cacheRead: cost.cacheRead + added.cacheRead,
+          cacheWrite: cost.cacheWrite + added.cacheWrite,
+          total: cost.total + added.total,
+        };
 
         return false;
       }
@@ -300,6 +327,7 @@ export type AgentSdkStreamInput = {
   readonly context: TranscriptContext;
   readonly options: SimpleStreamOptions | undefined;
   readonly run: AgentSdkRun;
+  readonly announcedWork?: AnnouncedWorkCheck;
 };
 
 export function createAgentSdkStream({
@@ -307,10 +335,38 @@ export function createAgentSdkStream({
   context,
   options,
   run,
+  announcedWork,
 }: AgentSdkStreamInput): AssistantMessageEventStream {
   const writer = new AssistantMessageWriter(model, options?.signal);
+
+  const ask = (reply: string): AsyncIterable<BridgeEvent> | undefined => {
+    if (getCurrentTools(context.messages).length === 0 || endsWithPrintedToolCall(reply)) {
+      return undefined;
+    }
+
+    const question = announcedWork?.question(reply, options?.sessionId);
+
+    if (question === undefined) {
+      return undefined;
+    }
+
+    const timestamp = Date.now();
+
+    const messages = [
+      ...context.messages,
+      {
+        ...initialAssistantMessage(model),
+        content: [{ type: "text" as const, text: reply }],
+        stopReason: "stop" as const,
+      },
+      { role: "user" as const, content: question, timestamp },
+    ];
+
+    return run(buildAgentRequest({ ...context, messages }), model, options);
+  };
+
   writer
-    .pump(() => run(buildAgentRequest(context), model, options))
+    .pump(() => finishAnnouncedWork(run(buildAgentRequest(context), model, options), ask))
     .catch(writer.abandon.bind(writer));
 
   return writer.stream;

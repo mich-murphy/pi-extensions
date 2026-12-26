@@ -1,48 +1,72 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Context } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   DefaultResourceLoader,
   initTheme,
-  ModelRuntime,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { afterEach, describe, expect, test } from "vitest";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { afterEach, assert, describe, expect, test } from "vitest";
+import type { AgentSdkRun, BridgeEvent } from "../bridge";
+import { createAgentSdkStream } from "../bridge";
 import registerClaudeProvider from "../index";
+import { SdkResultError } from "../sdk/errors";
+import { contextFixture, drain, sonnet } from "./fixtures";
 
 const announcement = "The parser is fixed. I'm now adding the regression test.";
 const question = "Did your last message say you were doing";
+const paid = { ...sonnet, cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } };
+const stop: BridgeEvent = { type: "done", reason: "stop" };
 const cleanups: Array<() => Promise<void>> = [];
 
+type Turn = (signal: AbortSignal | undefined) => AsyncIterable<BridgeEvent>;
+
+function turn(...events: ReadonlyArray<BridgeEvent>): Turn {
+  return async function* scripted() {
+    yield* events;
+  };
+}
+
+function says(text: string): Turn {
+  return turn({ type: "text_delta", text }, stop);
+}
+
+async function* breaks(): AsyncGenerator<BridgeEvent> {
+  yield { type: "text_delta", text: "Partial" };
+  throw new Error("adapter defect");
+}
+
+const callsProbe = turn({
+  type: "tool_calls",
+  calls: [{ id: "probe-1", name: "probe", arguments: {} }],
+});
+
 async function scriptedSession(
-  replies: ReadonlyArray<string>,
-  { provider = "claude", hasUI = true } = {},
+  turns: ReadonlyArray<Turn>,
+  { hasUI = true, tools = ["probe"] } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "announced-work-"));
-  const faux = fauxProvider({ provider });
   const requests: Array<string> = [];
-  faux.setResponses(
-    replies.map((reply) => (context: Context) => {
-      requests.push(JSON.stringify(context.messages));
+  const counts = { probes: 0 };
 
-      return fauxAssistantMessage(reply);
-    }),
-  );
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(directory, "auth.json"),
-    modelsPath: null,
-    refreshOnCreate: false,
-  });
-  modelRuntime.registerNativeProvider(faux.provider);
-  await modelRuntime.setRuntimeApiKey(provider, "offline");
+  const run: AgentSdkRun = (request, _model, options) => {
+    const next = turns[requests.length];
+    requests.push(JSON.stringify(request.promptBlocks));
+    assert(next !== undefined, "unexpected model request");
+
+    return next(options?.signal);
+  };
+
   const settingsManager = SettingsManager.inMemory({
     retry: { enabled: false },
     compaction: { enabled: false },
   });
+
   const resourceLoader = new DefaultResourceLoader({
     cwd: directory,
     agentDir: directory,
@@ -53,7 +77,18 @@ async function scriptedSession(
     noContextFiles: true,
     extensionFactories: [
       (pi) => {
-        registerClaudeProvider({ ...pi, registerProvider: () => undefined });
+        registerClaudeProvider(pi, () => run);
+        pi.registerTool({
+          name: "probe",
+          label: "Probe",
+          description: "Probe",
+          parameters: Type.Object({}),
+          async execute() {
+            counts.probes++;
+
+            return { content: [{ type: "text", text: "probed" }], details: undefined };
+          },
+        });
       },
     ],
   });
@@ -61,12 +96,11 @@ async function scriptedSession(
   const { session } = await createAgentSession({
     cwd: directory,
     agentDir: directory,
-    model: faux.getModel(),
-    modelRuntime,
+    model: paid,
     settingsManager,
     resourceLoader,
     sessionManager: SessionManager.inMemory(directory),
-    tools: [],
+    tools,
   });
   cleanups.push(async () => {
     session.dispose();
@@ -77,7 +111,15 @@ async function scriptedSession(
     hasUI ? { uiContext: { ...session.extensionRunner.getUIContext() } } : {},
   );
 
-  return { session, requests };
+  return { session, requests, counts };
+}
+
+function replies(session: AgentSession): Array<AssistantMessage> {
+  return session.messages.filter((message) => message.role === "assistant");
+}
+
+function saved(session: AgentSession): string {
+  return JSON.stringify(session.sessionManager.getEntries());
 }
 
 describe("announced work check", () => {
@@ -87,21 +129,43 @@ describe("announced work check", () => {
     }
   });
 
-  test("a reply that announces work and stops is asked once to start it", async () => {
-    const { session, requests } = await scriptedSession([announcement, announcement, "unused"]);
+  test("work started by the check joins the reply that announced it", async () => {
+    const { session, requests, counts } = await scriptedSession([
+      says(announcement),
+      turn(
+        { type: "text_delta", text: "Yes, I hadn't started." },
+        { type: "tool_calls", calls: [{ id: "probe-1", name: "probe", arguments: {} }] },
+      ),
+      says("I added the regression test."),
+    ]);
 
     await session.prompt("Fix the parser and test it");
 
-    expect(requests).toHaveLength(2);
-    expect(requests[0]).not.toContain(question);
+    expect(counts.probes).toBe(1);
+    expect(requests).toHaveLength(3);
     expect(requests[1]).toContain(question);
+    expect(requests[2]).not.toContain(question);
+    expect(replies(session)[0]).toMatchObject({
+      stopReason: "toolUse",
+      content: [
+        { type: "text", text: announcement },
+        { type: "toolCall", name: "probe" },
+      ],
+    });
+    expect(saved(session)).not.toContain(question);
+    expect(saved(session)).not.toContain("hadn't started");
   });
 
-  test("a Done reply leaves the original answer last and is hidden from later requests", async () => {
-    const { session, requests } = await scriptedSession([announcement, "Done.", "Next answer"]);
+  test("a Done answer leaves no trace in the session or the next request", async () => {
+    const { session, requests } = await scriptedSession([
+      says(announcement),
+      says("Done."),
+      says("Next answer"),
+    ]);
 
     await session.prompt("Fix the parser and test it");
     expect(session.getLastAssistantText()).toBe(announcement);
+    expect(saved(session)).not.toContain("Done.");
 
     await session.prompt("Thanks");
     expect(requests).toHaveLength(3);
@@ -110,26 +174,122 @@ describe("announced work check", () => {
     expect(requests[2]).not.toContain("Done.");
   });
 
-  test("a reply that carries on stays in the session", async () => {
-    const { session } = await scriptedSession([announcement, "I added the regression test."]);
+  test("a written answer is added to the reply", async () => {
+    const { session } = await scriptedSession([says(announcement), says("Here is the summary.")]);
 
-    await session.prompt("Fix the parser and test it");
+    await session.prompt("Fix the parser and summarise it");
 
-    expect(session.getLastAssistantText()).toBe("I added the regression test.");
+    expect(replies(session)).toHaveLength(1);
+    expect(session.getLastAssistantText()).toBe(`${announcement}\n\nHere is the summary.`);
   });
 
-  test("each prompt gets its own check", async () => {
+  test("each prompt gets one check", async () => {
     const { session, requests } = await scriptedSession([
-      announcement,
-      "Done.",
-      announcement,
-      "Done.",
+      says(announcement),
+      callsProbe,
+      says(announcement),
+      says(announcement),
+      says("Done."),
     ]);
 
     await session.prompt("First");
-    await session.prompt("Second");
+    expect(requests).toHaveLength(3);
 
-    expect(requests).toHaveLength(4);
+    await session.prompt("Second");
+    expect(requests).toHaveLength(5);
+  });
+
+  test("cancelling the check keeps the reply and never reaches the next request", async () => {
+    const asked = Promise.withResolvers<undefined>();
+    const { session, requests, counts } = await scriptedSession([
+      says(announcement),
+      async function* cancelled(signal) {
+        assert(signal !== undefined);
+        const aborted = new Promise((resolve) => {
+          signal.addEventListener("abort", resolve, { once: true });
+        });
+        asked.resolve(undefined);
+        await aborted;
+        yield { type: "text_delta", text: "Partial" };
+        yield {
+          type: "failed",
+          error: new SdkResultError({ terminalReason: undefined, category: "provider" }),
+        };
+      },
+      says("The capital is Paris."),
+    ]);
+
+    const running = session.prompt("Fix the parser and test it");
+    await asked.promise;
+    await session.abort();
+    await running;
+
+    expect(session.getLastAssistantText()).toBe(announcement);
+    await session.prompt("What is the capital of France?");
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toContain("adding the regression test");
+    expect(requests[2]).not.toContain(question);
+    expect(requests[2]).not.toContain("Partial");
+    expect(counts.probes).toBe(0);
+    expect(saved(session)).not.toContain(question);
+  });
+
+  test.each<[string, Turn]>([
+    [
+      "reports a failure",
+      turn(
+        { type: "text_delta", text: "Partial" },
+        {
+          type: "failed",
+          error: new SdkResultError({ terminalReason: undefined, category: "usage-limit" }),
+        },
+      ),
+    ],
+    ["throws", breaks],
+    [
+      "is cut off",
+      turn({ type: "text_delta", text: "Partial" }, { type: "done", reason: "length" }),
+    ],
+  ])("the reply is unchanged when the check %s", async (_name, check) => {
+    const { session } = await scriptedSession([says(announcement), check]);
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(session.getLastAssistantText()).toBe(announcement);
+    expect(replies(session)).toMatchObject([{ stopReason: "stop" }]);
+  });
+
+  test("a queued message goes ahead of the check", async () => {
+    const active = Promise.withResolvers<AgentSession>();
+    const { session, requests } = await scriptedSession([
+      async function* reply() {
+        yield { type: "text_delta", text: announcement };
+        const running = await active.promise;
+        await running.steer("Leave the test for now");
+        yield stop;
+      },
+      says("Stopped."),
+    ]);
+    active.resolve(session);
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toContain("Leave the test for now");
+    expect(requests[1]).not.toContain(question);
+  });
+
+  test("the reply's cost includes the check and its context size does not", async () => {
+    const usage = { input: 100, output: 10, cacheRead: 0, cacheWrite: 0 };
+    const spends = (text: string) =>
+      turn({ type: "text_delta", text }, { type: "usage", usage }, stop);
+    const { session } = await scriptedSession([spends(announcement), spends("Done.")]);
+
+    await session.prompt("Fix the parser and test it");
+
+    const reply = replies(session)[0];
+    expect(reply?.usage.totalTokens).toBe(110);
+    expect(reply?.usage.cost.total).toBeCloseTo(220 / 1_000_000, 12);
   });
 
   test.each([
@@ -139,21 +299,51 @@ describe("announced work check", () => {
     ["an announcement in code", 'I changed the text to `I\'m now adding "x"`.'],
     ["an announcement far from the end", `${announcement} ${"All of it passed. ".repeat(60)}`],
   ])("%s is left alone", async (_name, reply) => {
-    const { session, requests } = await scriptedSession([reply, "unused"]);
+    const { session, requests } = await scriptedSession([says(reply)]);
 
     await session.prompt("Fix the parser and test it");
+
+    expect(requests).toHaveLength(1);
+    expect(session.getLastAssistantText()).toBe(reply.trim());
+  });
+
+  test.each([
+    ["without a user interface", { hasUI: false }],
+    ["without tools", { tools: [] }],
+  ])("a session %s is left alone", async (_name, options) => {
+    const { session, requests } = await scriptedSession([says(announcement)], options);
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(requests).toHaveLength(1);
+    expect(session.getLastAssistantText()).toBe(announcement);
+  });
+
+  test("a subagent using its parent's provider is left alone", async () => {
+    const { session, requests } = await scriptedSession([says(announcement)]);
+    const provider = session.modelRuntime.getRegisteredProviderConfig("claude");
+    assert(provider?.streamSimple !== undefined);
+    const tool = { name: "probe", description: "Probe", parameters: Type.Object({}) };
+    const context = contextFixture({ messages: [{ role: "user", content: "Go" }], tools: [tool] });
+
+    await drain(provider.streamSimple(paid, context, { sessionId: "child-session" }));
 
     expect(requests).toHaveLength(1);
   });
 
-  test.each([
-    ["another provider", { provider: "openai" }],
-    ["a session without a UI, such as a subagent", { hasUI: false }],
-  ])("%s is left alone", async (_name, options) => {
-    const { session, requests } = await scriptedSession([announcement, "unused"], options);
+  test("events after the final stop are ignored", async () => {
+    const run = turn({ type: "text_delta", text: "Answer" }, stop, {
+      type: "text_delta",
+      text: " extra",
+    });
+    const context = contextFixture({ messages: [{ role: "user", content: "Go" }], tools: [] });
+    const events = await drain(
+      createAgentSdkStream({ model: paid, context, options: {}, run: () => run(undefined) }),
+    );
 
-    await session.prompt("Fix the parser and test it");
-
-    expect(requests).toHaveLength(1);
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      message: { content: [{ type: "text", text: "Answer" }] },
+    });
   });
 });
