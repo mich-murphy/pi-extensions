@@ -366,7 +366,12 @@ export function createAgentSdkStream({
   };
 
   writer
-    .pump(() => finishAnnouncedWork(run(buildAgentRequest(context), model, options), ask))
+    .pump(() =>
+      finishAnnouncedWork(run(buildAgentRequest(context), model, options), ask, {
+        isWanted: () => options?.signal?.aborted !== true && announcedWork?.isOvertaken() !== true,
+        failed: (error) => announcedWork?.failed(error),
+      }),
+    )
     .catch(writer.abandon.bind(writer));
 
   return writer.stream;

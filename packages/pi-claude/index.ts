@@ -15,7 +15,7 @@ import type {
   ToolResultEventResult,
   ContextEvent,
   ContextEventResult,
-  AgentSettledEvent,
+  MessageStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Effect, Layer, Option } from "effect";
 import { USAGE_LIMIT_CHANNEL } from "../shared/usage-limit";
@@ -65,7 +65,7 @@ export type ClaudeEvents = {
   readonly tool_result: Pick<ToolResultEvent, "toolName" | "content" | "structuredContent">;
   readonly context: { readonly messages: ContextEvent["messages"] };
   readonly session_start: Pick<SessionStartEvent, "reason">;
-  readonly agent_settled: Pick<AgentSettledEvent, "aborted">;
+  readonly message_start: Pick<MessageStartEvent, "message">;
   readonly session_shutdown: SessionShutdownEvent;
 };
 
@@ -90,7 +90,7 @@ export type ClaudeHandlers = {
     readonly tool_result: Pick<ToolResultEventResult, "content" | "structuredContent"> | undefined;
     readonly context: Pick<ContextEventResult, "messages">;
     readonly session_start: undefined;
-    readonly agent_settled: undefined;
+    readonly message_start: undefined;
     readonly session_shutdown: Promise<void>;
   }[K];
 };
@@ -120,7 +120,7 @@ export type ClaudeRegistration = Pick<ExtensionAPI, "registerTool"> & {
     (name: "tool_result", handler: ClaudeHandlers["tool_result"]): void;
     (name: "context", handler: ClaudeHandlers["context"]): void;
     (name: "session_start", handler: ClaudeHandlers["session_start"]): void;
-    (name: "agent_settled", handler: ClaudeHandlers["agent_settled"]): void;
+    (name: "message_start", handler: ClaudeHandlers["message_start"]): void;
     (name: "session_shutdown", handler: ClaudeHandlers["session_shutdown"]): void;
   };
 };
@@ -220,8 +220,10 @@ function registerAnnouncedWorkCheck(pi: ClaudeRegistration): AnnouncedWorkCheck 
 
     return undefined;
   });
-  pi.on("agent_settled", () => {
-    check.settled();
+  pi.on("message_start", ({ message }) => {
+    if (message.role === "user") {
+      check.prompted();
+    }
 
     return undefined;
   });

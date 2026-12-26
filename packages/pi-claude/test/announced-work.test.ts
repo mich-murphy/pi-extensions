@@ -41,6 +41,14 @@ async function* breaks(): AsyncGenerator<BridgeEvent> {
   throw new Error("adapter defect");
 }
 
+function spends(text: string, input: number): Turn {
+  return turn(
+    { type: "text_delta", text },
+    { type: "usage", usage: { input, output: 10, cacheRead: 0, cacheWrite: 0 } },
+    stop,
+  );
+}
+
 const callsProbe = turn({
   type: "tool_calls",
   calls: [{ id: "probe-1", name: "probe", arguments: {} }],
@@ -53,6 +61,7 @@ async function scriptedSession(
   const directory = await mkdtemp(join(tmpdir(), "announced-work-"));
   const requests: Array<string> = [];
   const counts = { probes: 0 };
+  const notices: Array<string> = [];
 
   const run: AgentSdkRun = (request, _model, options) => {
     const next = turns[requests.length];
@@ -108,10 +117,19 @@ async function scriptedSession(
   });
   initTheme();
   await session.bindExtensions(
-    hasUI ? { uiContext: { ...session.extensionRunner.getUIContext() } } : {},
+    hasUI
+      ? {
+          uiContext: {
+            ...session.extensionRunner.getUIContext(),
+            notify: (text) => {
+              notices.push(text);
+            },
+          },
+        }
+      : {},
   );
 
-  return { session, requests, counts };
+  return { session, requests, counts, notices };
 }
 
 function replies(session: AgentSession): Array<AssistantMessage> {
@@ -251,12 +269,137 @@ describe("announced work check", () => {
       turn({ type: "text_delta", text: "Partial" }, { type: "done", reason: "length" }),
     ],
   ])("the reply is unchanged when the check %s", async (_name, check) => {
-    const { session } = await scriptedSession([says(announcement), check]);
+    const { session, requests } = await scriptedSession([says(announcement), check]);
 
     await session.prompt("Fix the parser and test it");
 
+    expect(requests).toHaveLength(2);
+
     expect(session.getLastAssistantText()).toBe(announcement);
     expect(replies(session)).toMatchObject([{ stopReason: "stop" }]);
+  });
+
+  test("a message queued during the check goes ahead of the work it started", async () => {
+    const active = Promise.withResolvers<AgentSession>();
+    const { session, requests, counts } = await scriptedSession([
+      says(announcement),
+      async function* overtaken() {
+        const running = await active.promise;
+        await running.steer("Leave the test for now");
+        yield* callsProbe(undefined);
+      },
+      says("Stopped."),
+    ]);
+    active.resolve(session);
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(counts.probes).toBe(0);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toContain("Leave the test for now");
+    expect(replies(session)[0]).toMatchObject({
+      stopReason: "stop",
+      content: [{ type: "text", text: announcement }],
+    });
+  });
+
+  test("cancelling while the check closes keeps the reply unchanged", async () => {
+    const active = Promise.withResolvers<AgentSession>();
+    const { session, counts } = await scriptedSession([
+      says(announcement),
+      async function* closing() {
+        const running = await active.promise;
+
+        try {
+          yield* callsProbe(undefined);
+        } finally {
+          running.agent.abort();
+        }
+      },
+    ]);
+    active.resolve(session);
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(counts.probes).toBe(0);
+    expect(replies(session)).toMatchObject([
+      { stopReason: "stop", content: [{ type: "text", text: announcement }] },
+    ]);
+  });
+
+  test("a follow-up delivered in the same run gets its own check", async () => {
+    const active = Promise.withResolvers<AgentSession>();
+    const { session, requests } = await scriptedSession([
+      says(announcement),
+      callsProbe,
+      async function* reply() {
+        const running = await active.promise;
+        await running.followUp("Now update the docs");
+        yield* says("I added the regression test.")(undefined);
+      },
+      says(announcement),
+      says("Done."),
+    ]);
+    active.resolve(session);
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(requests).toHaveLength(5);
+    expect(requests[4]).toContain(question);
+  });
+
+  test("an automatic retry of the same prompt gets no second check", async () => {
+    const { session, requests } = await scriptedSession([
+      says(announcement),
+      says("Done."),
+      says(announcement),
+      says("Done."),
+    ]);
+
+    await session.prompt("Fix the parser and test it");
+    await session.sendCustomMessage(
+      { customType: "retry", content: "Retrying", display: true },
+      { triggerTurn: true },
+    );
+
+    expect(requests).toHaveLength(3);
+  });
+
+  test("the first request closes before the check starts", async () => {
+    const order: Array<string> = [];
+    const { session } = await scriptedSession([
+      async function* first() {
+        try {
+          yield* says(announcement)(undefined);
+        } finally {
+          await Promise.resolve();
+          order.push("first closed");
+        }
+      },
+      async function* check() {
+        order.push("check started");
+        yield* says("Done.")(undefined);
+      },
+    ]);
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(order).toStrictEqual(["first closed", "check started"]);
+  });
+
+  test("a usage limit reached during the check is shown", async () => {
+    const { session, notices } = await scriptedSession([
+      says(announcement),
+      turn({
+        type: "failed",
+        error: new SdkResultError({ terminalReason: undefined, category: "usage-limit" }),
+      }),
+    ]);
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(notices).toHaveLength(1);
+    expect(session.getLastAssistantText()).toBe(announcement);
   });
 
   test("a queued message goes ahead of the check", async () => {
@@ -280,22 +423,23 @@ describe("announced work check", () => {
   });
 
   test("the reply's cost includes the check and its context size does not", async () => {
-    const usage = { input: 100, output: 10, cacheRead: 0, cacheWrite: 0 };
-    const spends = (text: string) =>
-      turn({ type: "text_delta", text }, { type: "usage", usage }, stop);
-    const { session } = await scriptedSession([spends(announcement), spends("Done.")]);
+    const { session } = await scriptedSession([spends(announcement, 100), spends("Done.", 500)]);
 
     await session.prompt("Fix the parser and test it");
 
     const reply = replies(session)[0];
     expect(reply?.usage.totalTokens).toBe(110);
-    expect(reply?.usage.cost.total).toBeCloseTo(220 / 1_000_000, 12);
+    expect(reply?.usage.cost.total).toBeCloseTo(620 / 1_000_000, 12);
   });
 
   test.each([
     ["a finished answer", "The parser is fixed and tested."],
     ["a question", "I'm adding the regression test next. Should it cover Windows?"],
     ["waiting", "The build has started and I'm waiting for it."],
+    ["waiting now", "The build has started. Now I'm waiting for your approval."],
+    ["holding off", "It works. Now I'm not making any further changes."],
+    ["leaving it", "It works. For now I'm leaving the rest unchanged."],
+    ["being done", "It works. Now I'm done."],
     ["an announcement in code", 'I changed the text to `I\'m now adding "x"`.'],
     ["an announcement far from the end", `${announcement} ${"All of it passed. ".repeat(60)}`],
   ])("%s is left alone", async (_name, reply) => {
