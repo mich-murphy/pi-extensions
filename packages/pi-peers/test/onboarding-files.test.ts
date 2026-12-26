@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import {
   lstat,
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -11,8 +13,34 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
-import { createPrivate } from "../onboarding/files.js";
+import { createPrivate, durableUnlink } from "../onboarding/files.js";
+
+const run = promisify(execFile);
+const repository = path.resolve(import.meta.dirname, "../../..");
+const filesSource = path.resolve(import.meta.dirname, "../onboarding/files.ts");
+
+const swapScript = `
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { createJiti } from "jiti";
+const [source, folder, replacement] = process.argv.slice(1);
+const { rename, unlink } = fs;
+fs.unlink = async (file) => {
+  await unlink(file);
+  await rename(folder, folder + ".aside");
+  await rename(replacement, folder);
+};
+syncBuiltinESMExports();
+const { durableUnlink } = await createJiti(import.meta.url).import(source);
+try {
+  await durableUnlink(folder + "/entry");
+  console.log("synced");
+} catch (error) {
+  console.log(error instanceof Error ? error.message : String(error));
+}
+`;
 
 const roots: Array<string> = [];
 
@@ -22,6 +50,67 @@ async function fixtureRoot(): Promise<string> {
 
   return root;
 }
+
+async function folderWithEntry(root: string): Promise<string> {
+  const folder = path.join(root, "folder");
+  await mkdir(folder, { mode: 0o700 });
+  await writeFile(path.join(folder, "entry"), "x", { mode: 0o600 });
+
+  return folder;
+}
+
+async function unlinkWhileSwapping(folder: string, replacement: string): Promise<string> {
+  const { stdout } = await run(
+    process.execPath,
+    ["--input-type=module", "-e", swapScript, filesSource, folder, replacement],
+    { cwd: repository, timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 65_536 },
+  );
+
+  return stdout.trim();
+}
+
+describe("the folder sync after a change", () => {
+  afterEach(async () => {
+    for (const root of roots.splice(0)) {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("syncs a real directory", async () => {
+    const folder = await folderWithEntry(await fixtureRoot());
+    await expect(durableUnlink(path.join(folder, "entry"))).resolves.toBeUndefined();
+    await expect(readdir(folder)).resolves.toStrictEqual([]);
+  });
+
+  test("refuses a regular file and a symlink without following it", async () => {
+    const root = await fixtureRoot();
+    const folder = await folderWithEntry(root);
+    const link = path.join(root, "link");
+    await symlink(folder, link);
+    await expect(durableUnlink(path.join(link, "entry"))).rejects.toMatchObject({
+      code: "ELOOP",
+      syscall: "open",
+    });
+    await writeFile(path.join(folder, "entry"), "x", { mode: 0o600 });
+    const file = path.join(root, "file");
+    await writeFile(file, "x", { mode: 0o600 });
+    await expect(unlinkWhileSwapping(folder, file)).resolves.toBe(
+      "The folder to sync is not a folder",
+    );
+  });
+
+  test("rejects a named FIFO without blocking", { timeout: 30_000 }, async () => {
+    const root = await fixtureRoot();
+    const folder = await folderWithEntry(root);
+    const fifo = path.join(root, "fifo");
+    await run("/usr/bin/mkfifo", ["-m", "600", fifo], { timeout: 5000 });
+    await expect(unlinkWhileSwapping(folder, fifo)).resolves.toBe(
+      "The folder to sync is not a folder",
+    );
+    const stat = await lstat(folder);
+    expect(stat.isFIFO()).toBe(true);
+  });
+});
 
 function smallestSizeSeen(file: string) {
   let smallest = Number.POSITIVE_INFINITY;
@@ -80,15 +169,5 @@ describe("createPrivate", () => {
     await expect(readFile(file, "utf8")).resolves.toBe("kept");
     const entries = await readdir(root);
     expect(entries.toSorted()).toStrictEqual(["link.json", "setup.json"]);
-  });
-
-  test("a folder reached through a symlink is not synced", async () => {
-    const root = await fixtureRoot();
-    const link = path.join(root, "link");
-    await symlink(root, link);
-    await expect(createPrivate(path.join(link, "setup.json"), "x")).rejects.toMatchObject({
-      code: "ELOOP",
-      syscall: "open",
-    });
   });
 });

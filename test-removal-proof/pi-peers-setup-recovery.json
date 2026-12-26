@@ -1,0 +1,52 @@
+{
+  "removedTests": [
+    {
+      "file": "packages/pi-peers/test/onboarding-cache-capabilities.test.ts",
+      "title": "hash-valid post-reset orphan missing %s acquires NEW native helper and archives exact descriptor",
+      "plantedFaults": [
+        {
+          "fault": "leave the old installed.json in place instead of replacing it",
+          "caughtBy": "packages/pi-peers/test/onboarding-cache-capabilities.test.ts: hash-valid post-reset orphan missing %s acquires NEW native helper and replaces the descriptor"
+        },
+        {
+          "fault": "keep a .previous-* copy when replacing a file",
+          "caughtBy": "packages/pi-peers/test/onboarding-cache-capabilities.test.ts: hash-valid post-reset orphan missing %s acquires NEW native helper and replaces the descriptor"
+        },
+        {
+          "fault": "delete the old gateway program when replacing its record",
+          "caughtBy": "packages/pi-peers/test/onboarding-cache-capabilities.test.ts: hash-valid post-reset orphan missing %s acquires NEW native helper and replaces the descriptor"
+        },
+        {
+          "fault": "reuse a saved program that lacks a required capability",
+          "caughtBy": "packages/pi-peers/test/onboarding-cache-capabilities.test.ts: hash-valid post-reset orphan missing %s acquires NEW native helper and replaces the descriptor"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-peers/test/onboarding-orphan-cache.test.ts",
+      "title": "reset=%s tamper=%s: fresh acquisition preserves old descriptor and unknown files",
+      "plantedFaults": [
+        {
+          "fault": "leave the old installed.json in place instead of replacing it",
+          "caughtBy": "packages/pi-peers/test/onboarding-orphan-cache.test.ts: reset=%s tamper=%s: fresh acquisition replaces the old descriptor and keeps unknown files"
+        },
+        {
+          "fault": "keep a .previous-* copy when replacing a file",
+          "caughtBy": "packages/pi-peers/test/onboarding-orphan-cache.test.ts: reset=%s tamper=%s: fresh acquisition replaces the old descriptor and keeps unknown files"
+        },
+        {
+          "fault": "delete the old gateway program when replacing its record",
+          "caughtBy": "packages/pi-peers/test/onboarding-orphan-cache.test.ts: reset=%s tamper=%s: fresh acquisition replaces the old descriptor and keeps unknown files"
+        },
+        {
+          "fault": "delete a file that setup does not recognise",
+          "caughtBy": "packages/pi-peers/test/onboarding-orphan-cache.test.ts: reset=%s tamper=%s: fresh acquisition replaces the old descriptor and keeps unknown files"
+        },
+        {
+          "fault": "run a saved program without comparing its hash first",
+          "caughtBy": "packages/pi-peers/test/onboarding-orphan-cache.test.ts: reset=%s tamper=%s: fresh acquisition replaces the old descriptor and keeps unknown files"
+        }
+      ]
+    }
+  ]
+}
