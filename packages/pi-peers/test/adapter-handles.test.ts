@@ -237,6 +237,7 @@ describe("own label at connect", () => {
     handles.rememberLabel(peer, "fix-auth · Pi");
     const short = handles.sender(peer, "team");
     const issued = handles.readable(short);
+    expect(issued).toBe(`fix-auth-${short.slice(2)}`);
     handles.rememberLabel(runtime("z", "1"), "fix-login · Pi");
 
     expect(handles.labelFor(peer)).toBeUndefined();

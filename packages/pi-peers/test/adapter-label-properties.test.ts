@@ -613,7 +613,7 @@ function runDeliverStep(
     notice !== undefined &&
     "content" in notice &&
     typeof notice.content === "string" &&
-    notice.content.includes(`(${cached})`)
+    notice.content.includes(`(from ${cached}`)
   ) {
     hit("wake notice included label");
   }
