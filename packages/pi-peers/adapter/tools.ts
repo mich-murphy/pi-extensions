@@ -262,7 +262,6 @@ function ownScope(session: ToolSession, scopeId: string): void {
 
 type Listed = ListValue["peers"][number];
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const RESTARTED = "restarted: unread inbox and receipts reset";
 
 function listLine(entry: Listed): string {
@@ -273,13 +272,8 @@ function listLine(entry: Listed): string {
   ];
 
   const head = `${markers.length === 0 ? entry.handle : `${entry.handle} (${markers.join("; ")})`} · ${entry.machine}`;
-  const room = Math.max(8, 80 - head.length - 3);
-  const characters = Array.from(graphemes.segment(entry.label), (part) => part.segment);
 
-  const label =
-    characters.length > room ? `${characters.slice(0, room - 1).join("")}…` : entry.label;
-
-  return `${head} · ${label}`;
+  return `${head} · ${entry.label}`;
 }
 
 function listText(peers: ReadonlyArray<Listed>): string {

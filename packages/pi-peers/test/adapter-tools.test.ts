@@ -269,11 +269,15 @@ describe("peers_list", () => {
       peers: [{ machine: "alpha" }, { machine: "alpha" }, { machine: "beta" }],
     });
   });
-  test("the label budget counts the machine in the head", async () => {
-    const result = await fixture([{ peer: beta, label: "x".repeat(100) }]).call("peers_list");
-    const [line = ""] = textOf(result).split("\n");
-    const shown = readable("x".repeat(32), handle);
-    expect(line).toBe(`${shown} · beta · ${"x".repeat(80 - shown.length - 10 - 1)}…`);
+  test("sessions in one long worktree keep the names that tell them apart", async () => {
+    const worktree = "very-long-project-worktree-names";
+    const fx = fixture([
+      { peer: beta, label: `${worktree} · Review` },
+      { peer: neighbour, label: `${worktree} · Implement` },
+    ]);
+    const lines = textOf(await fx.call("peers_list")).split("\n");
+    expect(lines[0]).toMatch(/ · Review$/u);
+    expect(lines[1]).toMatch(/ · Implement$/u);
   });
   test("an empty listing says so", async () => {
     const empty = await fixture([]).call("peers_list");
@@ -327,6 +331,20 @@ describe("peers_send", () => {
       content: [{ text: "Unknown handle; call peers_list." }],
     });
     expect(fx.sent).toHaveLength(2);
+  });
+  test("an issued handle still works after its session restarts under another name", async () => {
+    const fx = fixture([{ peer: beta, label: "fix-auth · Pi" }]);
+    const to = readable("fix-auth", handle);
+    await fx.call("peers_list");
+    fx.setRoster([{ peer: restarted, label: "fix-login · Pi" }]);
+    const relisted = await fx.call("peers_list");
+
+    expect(relisted.structuredContent).toMatchObject({
+      peers: [{ handle: to, label: "fix-login · Pi", restarted: true }],
+    });
+
+    await fx.call("peers_send", { to, kind: "update", content: "hi" });
+    expect(fx.sent.map((frame) => frame.to)).toStrictEqual([restarted]);
   });
   test("reports an unavailable scope bound to a listed handle", async () => {
     const fx = await refusedFixture();
