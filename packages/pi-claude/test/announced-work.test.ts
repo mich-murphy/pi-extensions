@@ -9,7 +9,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, test } from "vitest";
 import type { AgentSdkRun, BridgeEvent } from "../bridge";
@@ -48,6 +48,14 @@ function spends(text: string, input: number): Turn {
   );
 }
 
+function holdInput(pi: ExtensionAPI, text: string, hold: () => Promise<void>): void {
+  pi.on("input", async (event) => {
+    if (event.text === text) {
+      await hold();
+    }
+  });
+}
+
 const callsProbe = turn({
   type: "tool_calls",
   calls: [{ id: "probe-1", name: "probe", arguments: {} }],
@@ -55,7 +63,17 @@ const callsProbe = turn({
 
 async function scriptedSession(
   turns: ReadonlyArray<Turn>,
-  { hasUI = true, tools = ["probe"], retry = false } = {},
+  {
+    hasUI = true,
+    tools = ["probe"],
+    retry = false,
+    before = () => undefined,
+  }: {
+    readonly hasUI?: boolean;
+    readonly tools?: Array<string>;
+    readonly retry?: boolean;
+    readonly before?: (pi: ExtensionAPI) => void;
+  } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "announced-work-"));
   const requests: Array<string> = [];
@@ -85,6 +103,7 @@ async function scriptedSession(
     noContextFiles: true,
     extensionFactories: [
       (pi) => {
+        before(pi);
         registerClaudeProvider(pi, () => run);
         pi.registerTool({
           name: "probe",
@@ -419,6 +438,97 @@ describe("announced work check", () => {
     );
 
     expect(requests).toHaveLength(2);
+  });
+
+  test("an extension message queued before a failure gets no check", async () => {
+    const active = Promise.withResolvers<AgentSession>();
+    const { session, requests } = await scriptedSession([
+      async function* fails() {
+        const running = await active.promise;
+        await running.sendCustomMessage(
+          { customType: "wake", content: "A peer replied", display: true },
+          { triggerTurn: true, deliverAs: "steer" },
+        );
+        yield {
+          type: "failed",
+          error: new SdkResultError({ terminalReason: undefined, category: "request" }),
+        };
+      },
+      says(announcement),
+      says("Done."),
+    ]);
+    active.resolve(session);
+
+    await session.prompt("Fix the parser");
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toContain("A peer replied");
+  });
+
+  test("a prompt that starts while the previous one settles keeps its check", async () => {
+    const active = Promise.withResolvers<AgentSession>();
+    const received = Promise.withResolvers<undefined>();
+    const settling = Promise.withResolvers<undefined>();
+    const started = Promise.withResolvers<undefined>();
+    let second: Promise<void> | undefined;
+    const { session, requests } = await scriptedSession(
+      [
+        async function* first() {
+          const running = await active.promise;
+          second = running.prompt("Second", { streamingBehavior: "steer" });
+          await received.promise;
+          yield* says("The parser is fixed.")(undefined);
+        },
+        async function* overlapping() {
+          started.resolve(undefined);
+          await new Promise((resolve) => {
+            setImmediate(resolve);
+          });
+          yield* says(announcement)(undefined);
+        },
+        says("Done."),
+      ],
+      {
+        before: (pi) => {
+          holdInput(pi, "Second", async () => {
+            received.resolve(undefined);
+            await settling.promise;
+          });
+          pi.on("agent_settled", async () => {
+            settling.resolve(undefined);
+            await started.promise;
+          });
+        },
+      },
+    );
+    active.resolve(session);
+
+    await session.prompt("First");
+    await second;
+
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toContain(question);
+  });
+
+  test("a prompt compacted mid-task keeps its check", async () => {
+    const active = Promise.withResolvers<AgentSession>();
+    const { session, requests } = await scriptedSession([
+      callsProbe,
+      async function* compacted() {
+        const { sessionManager } = await active.promise;
+        const kept = sessionManager.getLeafId();
+        assert(kept !== null);
+        sessionManager.appendCompaction("Fixing the parser", kept, 1);
+        yield* says(announcement)(undefined);
+      },
+      says("Done."),
+    ]);
+    active.resolve(session);
+
+    await session.prompt("Fix the parser and test it");
+
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toContain(question);
   });
 
   test("a prompt that Pi retries keeps its check", async () => {

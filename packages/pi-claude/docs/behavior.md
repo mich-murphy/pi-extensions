@@ -35,7 +35,7 @@ Claude sometimes says it's starting something, and then ends its turn without do
 
 The reply stays as it was if Claude has nothing to do, if the check fails, or if you cancel or queue a message before the check ends. Custom messages queued by extensions don't stop the check. If the check reaches a usage limit, the extension shows a warning.
 
-This happens at most once for each message you send. It applies only in sessions with a user interface and available tools, so subagents and `pi -p` aren't affected.
+This happens at most once for each message you send, and not in reply to an extension's custom message. It applies only in sessions with a user interface and available tools, so subagents and `pi -p` aren't affected.
 
 The session never contains the check, but extensions that watch provider requests can see it. The reply's cost includes the check, but its token counts don't.
 

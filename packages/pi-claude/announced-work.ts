@@ -25,16 +25,38 @@ function announcesWork(text: string): boolean {
   return !prose.includes("?") && ANNOUNCEMENTS.some((pattern) => pattern.test(ending));
 }
 
+type Entry = ReturnType<ExtensionContext["sessionManager"]["getBranch"]>[number];
+
+function isUserMessage(entry: Entry): boolean {
+  return entry.type === "message" && entry.message.role === "user";
+}
+
+function isReply(entry: Entry): boolean {
+  return (
+    entry.type === "message" &&
+    (entry.message.role === "assistant" || entry.message.role === "toolResult")
+  );
+}
+
+function latestPrompt(branch: ReadonlyArray<Entry>): string | undefined {
+  const end =
+    branch.findLastIndex((entry) => entry.type === "custom_message" || isUserMessage(entry)) + 1;
+  const start = branch.slice(0, end).findLastIndex((entry) => isReply(entry)) + 1;
+
+  return branch.slice(start, end).findLast((entry) => isUserMessage(entry))?.id;
+}
+
 export type AnnouncedWorkCheck = {
   readonly started: (
     ctx: Pick<ExtensionContext, "hasUI"> &
       Partial<Pick<ExtensionContext, "hasPendingMessages">> & {
         readonly ui: Pick<ExtensionContext["ui"], "notify">;
-        readonly sessionManager?: Pick<ExtensionContext["sessionManager"], "getSessionId">;
+        readonly sessionManager?: Pick<
+          ExtensionContext["sessionManager"],
+          "getBranch" | "getSessionId"
+        >;
       },
   ) => void;
-  readonly prompted: () => void;
-  readonly ended: () => void;
   readonly question: (reply: string, sessionId: string | undefined) => string | undefined;
   readonly isOvertaken: () => boolean;
   readonly failed: (error: SdkRunError) => void;
@@ -44,7 +66,7 @@ export function createAnnouncedWorkCheck(): AnnouncedWorkCheck {
   let interactive:
     | { readonly id: string; readonly ctx: Parameters<AnnouncedWorkCheck["started"]>[0] }
     | undefined;
-  let available = false;
+  let checkedPrompt: string | undefined;
 
   const isOvertaken = (): boolean => interactive?.ctx.hasPendingMessages?.() === true;
 
@@ -52,17 +74,9 @@ export function createAnnouncedWorkCheck(): AnnouncedWorkCheck {
     started: (ctx) => {
       const id = ctx.hasUI ? ctx.sessionManager?.getSessionId() : undefined;
       interactive = id === undefined ? undefined : { id, ctx };
-      available = false;
-    },
-    prompted: () => {
-      available = true;
-    },
-    ended: () => {
-      available = false;
     },
     question: (reply, sessionId) => {
       if (
-        !available ||
         interactive === undefined ||
         sessionId !== interactive.id ||
         !announcesWork(reply) ||
@@ -71,7 +85,13 @@ export function createAnnouncedWorkCheck(): AnnouncedWorkCheck {
         return undefined;
       }
 
-      available = false;
+      const prompt = latestPrompt(interactive.ctx.sessionManager?.getBranch() ?? []);
+
+      if (prompt === undefined || prompt === checkedPrompt) {
+        return undefined;
+      }
+
+      checkedPrompt = prompt;
 
       return CHECK_TEXT;
     },
