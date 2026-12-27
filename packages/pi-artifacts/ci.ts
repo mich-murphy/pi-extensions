@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -9,7 +9,7 @@ import { place } from "./destinations.ts";
 import { cleanTitle } from "./publish.ts";
 import { findSecrets } from "./scan.ts";
 import { openService } from "./service.ts";
-import type { Publication, Service } from "./service.ts";
+import type { Publication, Service, Settings } from "./service.ts";
 import { sessionExporter } from "./session.ts";
 import { takeSnapshot } from "./snapshot.ts";
 import type { Exec } from "./snapshot.ts";
@@ -36,25 +36,15 @@ const decodeGitHubToken = Schema.decodeUnknownSync(Schema.Struct({ value: Schema
 
 type Command = ReturnType<typeof decodeCommand>;
 
-const run: Exec = async (command, args, { cwd, timeout } = {}) => {
-  const { promise, resolve: finish } = Promise.withResolvers<Awaited<ReturnType<Exec>>>();
-  execFile(
-    command,
-    args,
-    { cwd, timeout, encoding: "utf8", maxBuffer: MAX_OUTPUT },
-    (error, stdout, stderr) => {
-      const failed = typeof error?.code === "number" ? error.code : 127;
-      finish({
-        stdout,
-        stderr,
-        code: error === null ? 0 : failed,
-        killed: error?.killed ?? false,
-        truncated: false,
-      });
-    },
-  );
+const run: Exec = async (command, args, options) => {
+  const { signal, status, stderr, stdout } = spawnSync(command, args, {
+    cwd: options?.cwd,
+    timeout: options?.timeout,
+    encoding: "utf8",
+    maxBuffer: MAX_OUTPUT,
+  });
 
-  return promise;
+  return { stdout, stderr, code: status ?? 127, killed: signal !== null, truncated: false };
 };
 
 function readCommand(): Command {
@@ -106,6 +96,20 @@ async function readGitHubToken(audience: string): Promise<string> {
   return decodeGitHubToken(await response.json()).value;
 }
 
+async function chooseSettings(
+  { "lifetime-days": days, title, visibility }: Command,
+  fallbackTitle: string,
+  service: Service,
+): Promise<Settings> {
+  const defaults = await service.readDefaults();
+
+  return {
+    title: cleanTitle(title ?? fallbackTitle),
+    visibility: visibility ?? defaults.visibility,
+    lifetimeDays: days === undefined ? defaults.lifetimeDays : Number(days),
+  };
+}
+
 async function chooseTarget(
   command: Command,
   title: string,
@@ -114,13 +118,7 @@ async function chooseTarget(
   const { id, "lifetime-days": days, visibility } = command;
 
   if (id === undefined) {
-    const defaults = await service.readDefaults();
-
-    return {
-      title: cleanTitle(command.title ?? title),
-      visibility: visibility ?? defaults.visibility,
-      lifetimeDays: days === undefined ? defaults.lifetimeDays : Number(days),
-    };
+    return chooseSettings(command, title, service);
   }
 
   if ([command.title, days, visibility].some((value) => value !== undefined)) {
