@@ -18,6 +18,8 @@ import { regularBytes } from "./files.js";
 import { UNFINISHED } from "./installs.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
+import { refusalText } from "./outcome.js";
+import { setupProblem } from "./repair.js";
 import { decodeGateway, decodeManaged, isRetiredRemote, parseJson } from "./schema.js";
 import { degradedText, tailnetNameMismatch } from "./tailscale.js";
 
@@ -187,15 +189,17 @@ export async function doctorReport(
   const { active, ignored } = stateLocations(agentDir);
   const path = visibleText(inspection.path);
   const technical = [`User-agent config: ${path}`, ...stateSetLines(active, ignored)];
-  const setupFiles = await setupFilesRow(agentDir, inspection.kind === "invalid-fields");
-  const rows: Array<DoctorRow> = setupFiles === undefined ? [] : [setupFiles];
+  const problem =
+    (await setupFilesRow(agentDir, inspection.kind === "invalid-fields")) ??
+    (await setupRow(agentDir, options));
+  const rows: Array<DoctorRow> = problem === undefined ? [] : [problem];
 
   switch (inspection.kind) {
     case "missing": {
       rows.push(
         line(
           "Config file",
-          setupFiles === undefined
+          problem === undefined
             ? `Not found at ${path}. ${SETUP} to create it.`
             : `Not found at ${path}.`,
           "warn",
@@ -253,7 +257,7 @@ export async function doctorReport(
       rows.push(
         line(
           "Config file",
-          `${path} has invalid settings: ${inspection.fields.join(", ")}.${setupFiles === undefined ? ` Fix them, or ${setupClause(options)} to write new ones.` : ""}`,
+          `${path} has invalid settings: ${inspection.fields.join(", ")}.${problem === undefined ? ` Fix them, or ${setupClause(options)} to write new ones.` : ""}`,
           "error",
         ),
       );
@@ -285,6 +289,18 @@ export async function doctorReport(
       : "Start with the first item marked ✗ or !, then run /peers doctor again.",
     technical,
   };
+}
+
+async function setupRow(agentDir: string, options: DoctorOptions): Promise<DoctorRow | undefined> {
+  const problem = await setupProblem(agentDir);
+
+  if (problem === undefined) {
+    return undefined;
+  }
+
+  const repair = `The installed gateway program needs repair. ${setupStep(options)} to repair it.`;
+
+  return line("Setup", problem === "repair" ? repair : refusalText(problem, repair), "warn");
 }
 
 const MARK: Record<DoctorLevel, string> = { ok: "✓", warn: "!", error: "✗" };

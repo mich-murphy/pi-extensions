@@ -22,6 +22,7 @@ const allowEffectTaggedErrorFactories = {
 } satisfies Rules;
 
 const piSharesTheTuiProcess = {
+  "eslint/no-console": "error",
   "unicorn/no-process-exit": "error",
 } satisfies Rules;
 

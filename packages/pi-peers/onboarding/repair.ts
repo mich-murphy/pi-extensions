@@ -2,9 +2,17 @@ import { randomBytes } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
-import { decodeConfiguration } from "../adapter/config.js";
+import { decodeConfiguration, visibleText } from "../adapter/config.js";
 import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
-import { changedSetupFiles, executableDigest, setupPaths } from "./backend.js";
+import {
+  changedSetupFiles,
+  executableDigest,
+  hasResetTarget,
+  readInstalled,
+  savedState,
+  setupPaths,
+  startOver,
+} from "./backend.js";
 import type { SetupBackend } from "./backend.js";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
@@ -26,7 +34,7 @@ import {
   SAVED_NEXT,
 } from "./outcome.js";
 import { replaceOwned } from "./owned-file.js";
-import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
+import { RefusalError, SETTINGS_CHANGED, SETUP_UNFINISHED } from "./refusal.js";
 import type { Acquisition, GatewayControl, Reconnect, UpdateOffer } from "./route.js";
 import {
   cachedSchema,
@@ -78,10 +86,7 @@ async function inspectOwned(agentDir: string, requireRemote = false) {
     );
 
   if (pending !== undefined || prepared !== undefined || reset !== undefined) {
-    throw new RefusalError(
-      "a previous setup or reset did not finish",
-      "Choose Reset in /peers, then Setup again",
-    );
+    throw SETUP_UNFINISHED();
   }
 
   if (installed === undefined || adapter === undefined || gateway === undefined) {
@@ -176,6 +181,10 @@ function validateLedger(
 }
 
 async function healthy(owned: Owned): Promise<boolean> {
+  if (owned.ledger !== undefined) {
+    return false;
+  }
+
   try {
     if ((await executableDigest(owned.record.executable)) !== owned.record.executableSha256) {
       return false;
@@ -192,6 +201,35 @@ async function healthy(owned: Owned): Promise<boolean> {
   }
 }
 
+export async function setupProblem(agentDir: string): Promise<RefusalError | "repair" | undefined> {
+  try {
+    const { existing, pending } = await savedState(agentDir);
+
+    if (pending) {
+      return SETUP_UNFINISHED();
+    }
+
+    if (!existing) {
+      await readInstalled(agentDir);
+    }
+
+    const owned = await inspectOwned(agentDir);
+
+    return owned === undefined || (await healthy(owned)) ? undefined : "repair";
+  } catch (error) {
+    if (error instanceof RefusalError) {
+      return error;
+    }
+
+    return (await hasResetTarget(agentDir).catch(() => false))
+      ? new RefusalError("setup's files are damaged", "Choose Reset in /peers, then Setup again")
+      : new RefusalError(
+          `setup can't read ${visibleText(setupPaths(agentDir).directory)}`,
+          `Check that it is a folder that you own and can open. If that doesn't help, ${startOver(setupPaths(agentDir))}`,
+        );
+  }
+}
+
 const STEPS = [
   "Getting the verified gateway",
   "Updating the install record",
@@ -199,7 +237,7 @@ const STEPS = [
 ] as const;
 
 const REPAIR_TECHNICAL = (owned: Owned): string =>
-  `Missing, tampered or unsafe old file ${owned.record.executable} is NEVER executed. Only a hash-verified prior helper may receive a bounded read-only --version --json probe to check mandatory capabilities; repair never uses it for gateway, lock, key or control operations and never deletes it itself. Only ${owned.paths.metadata} and ${owned.paths.installed} change, under a verified NEW helper's native lock. Create-only repair-install-* acquisition staging, repair.json resumable ledger and .previous-* metadata backups may remain after interruption; once the record is committed, the next gateway start removes superseded install folders older than an hour. Recheck unchanged configuration hashes before any metadata mutation. No configuration or key rewrite, automatic version policy, runtime replacement or uncertain-send replay. Reconnect is bounded and control-free; an already-running older gateway may reject guarded registration until it exits.`;
+  `Missing, tampered or unsafe old file ${owned.record.executable} is NEVER executed. Only a hash-verified prior helper may receive a bounded read-only --version --json probe to check mandatory capabilities; repair never uses it for gateway, lock, key or control operations and never deletes it itself. Only ${owned.paths.metadata} and ${owned.paths.installed} change, under a verified NEW helper's native lock. Create-only repair-install-* acquisition staging and the repair.json resumable ledger may remain after interruption; no previous copy of the metadata is kept; once the record is committed, the next gateway start removes superseded install folders older than an hour. Recheck unchanged configuration hashes before any metadata mutation. No configuration or key rewrite, automatic version policy, runtime replacement or uncertain-send replay. Reconnect is bounded and control-free; an already-running older gateway may reject guarded registration until it exits.`;
 
 async function repairWork(
   agentDir: string,
@@ -319,12 +357,7 @@ export async function updateRoute(
 ): Promise<UpdateOffer | undefined> {
   const owned = await inspectOwned(agentDir);
 
-  if (
-    pinned === undefined ||
-    owned === undefined ||
-    owned.ledger !== undefined ||
-    !(await healthy(owned))
-  ) {
+  if (pinned === undefined || owned === undefined || !(await healthy(owned))) {
     return undefined;
   }
 
@@ -353,7 +386,7 @@ export async function updateRoute(
             ],
             [
               route.description,
-              `Same crash-safe install-record update as repair (repair.json ledger, .previous-* backups). Update does not delete the old program; the next gateway start removes its install folder once no setup record names it and it is over an hour old.`,
+              `Same crash-safe install-record update as repair (repair.json ledger, no previous copy kept). Update does not delete the old program; the next gateway start removes its install folder once no setup record names it and it is over an hour old.`,
             ],
           ),
         detailsDescription: "What updating downloads, changes and restarts.",
@@ -387,7 +420,7 @@ export async function repairRoute(
 ): Promise<RepairRoute | undefined> {
   const owned = await inspectOwned(agentDir, requireRemote);
 
-  if (owned === undefined || (owned.ledger === undefined && (await healthy(owned)))) {
+  if (owned === undefined || (await healthy(owned))) {
     return undefined;
   }
 
