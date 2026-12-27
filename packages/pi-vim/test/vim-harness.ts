@@ -35,6 +35,7 @@ export type VimSession = {
   readonly notices: Array<Notice>;
   readonly command: VimCommand;
   readonly startSession: () => void;
+  readonly installEditor: (factory: EditorFactory | undefined) => void;
   readonly runCommand: (args: string) => Promise<void>;
 };
 
@@ -73,14 +74,16 @@ export function loadVim(
 
   const editors: Array<EditorFactory | undefined> = [];
   const notices: Array<Notice> = [];
+  const installEditor = (factory: EditorFactory | undefined): void => {
+    editors.push(factory);
+  };
 
   const contextDouble = {
     mode,
     sessionManager,
     ui: {
-      setEditorComponent(factory: EditorFactory | undefined): void {
-        editors.push(factory);
-      },
+      setEditorComponent: installEditor,
+      getEditorComponent: () => editors.at(-1),
       notify(message: string, type?: "info" | "warning" | "error"): void {
         notices.push({ message, type });
       },
@@ -94,6 +97,7 @@ export function loadVim(
     editors,
     notices,
     command: registered,
+    installEditor,
     startSession: () => {
       start({ type: "session_start", reason: "startup" }, contextDouble);
     },

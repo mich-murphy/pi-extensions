@@ -44,7 +44,7 @@ function register(root: string, session: SessionManager) {
   });
   pi.registerTestTool(TOOL, "direct");
   pi.start("resume");
-  return { ...pi, reasons, enabled: toggle.enabled };
+  return { ...pi, reasons, enabled: () => toggle.enabled(session) };
 }
 
 class Driver {

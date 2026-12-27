@@ -3,7 +3,7 @@ import type {
   SessionShutdownEvent,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import type { OnOffCommand } from "../shared/on-off-command";
+import type { OnOffCommand, OnOffContext } from "../shared/on-off-command";
 import type { SettingHost, SettingSession } from "../shared/session-setting";
 import { sessionToggle } from "../shared/session-toggle";
 import { createHostAdapter } from "./host";
@@ -29,17 +29,9 @@ export type ScrollRegistration = {
   appendEntry: SettingHost["appendEntry"];
 };
 
-type ScrollContext = Parameters<Parameters<ScrollRegistration["on"]>[1]>[1];
+export type ScrollContext = Parameters<Parameters<ScrollRegistration["on"]>[1]>[1];
 
-export type ScrollCommandContext = {
-  mode: string;
-  sessionManager: SettingSession;
-  ui: {
-    theme: ExtensionUIContext["theme"];
-    setWidget: (key: string, content: Parameters<ExtensionUIContext["setWidget"]>[1]) => void;
-    notify: (message: string, type: "info" | "warning") => void;
-  };
-};
+export type ScrollCommandContext = ScrollContext & OnOffContext;
 
 export default function scrollback(pi: ScrollRegistration): void {
   let cleanup: (() => void) | undefined;
@@ -69,8 +61,10 @@ export default function scrollback(pi: ScrollRegistration): void {
     name: "scrollback",
     label: "Scrollback",
     description: "Turn the scrollback prompt row on or off for this session",
-    changed: (enabled, ctx, previous) => {
-      if (enabled === previous) {
+    changed: (enabled, ctx) => {
+      const installed = cleanup !== undefined;
+
+      if (enabled === installed) {
         return;
       }
 

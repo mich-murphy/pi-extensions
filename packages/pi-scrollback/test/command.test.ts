@@ -99,12 +99,23 @@ describe("/scrollback [on|off]", () => {
     await run("off");
     start();
     expect(adapters).toHaveLength(0);
-    expect(setWidget).toHaveBeenCalledTimes(1);
+    expect(setWidget).not.toHaveBeenCalled();
     await run("on");
     expect(adapters).toHaveLength(1);
     start();
     expect(adapters[0]?.renders).toHaveBeenCalledTimes(1);
     expect(adapters).toHaveLength(2);
+  });
+
+  test("turning on again retries an install that failed", async () => {
+    const { adapters, run, setWidget } = setup();
+    await run("off");
+    setWidget.mockImplementationOnce(() => {
+      throw new Error("no terminal");
+    });
+    await expect(run("on")).rejects.toThrow("no terminal");
+    await run("on");
+    expect(adapters).toHaveLength(1);
   });
 
   test("an invalid argument warns with usage and keeps the state", async () => {

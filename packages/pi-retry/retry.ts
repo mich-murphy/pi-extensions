@@ -14,7 +14,6 @@ import type {
   MessageRenderOptions,
   MessageRenderer,
   ModelSelectEvent,
-  RegisteredCommand,
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
@@ -31,6 +30,7 @@ import {
   isGreaterThan,
   makeFilter,
 } from "effect/Schema";
+import type { OnOffCommand } from "../shared/on-off-command";
 import type { SettingSession } from "../shared/session-setting";
 import { sessionToggle } from "../shared/session-toggle";
 import { UNEXPLAINED_CLAUDE_FAILURES } from "../shared/unexplained-claude-failures";
@@ -112,12 +112,7 @@ export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"
   readonly getSettings: () => RetrySettingsInput | ReturnType<ExtensionAPI["getSettings"]>;
   readonly registerMessageRenderer: (customType: string, renderer: MarkerRenderer) => void;
   readonly events: Pick<ExtensionAPI["events"], "on">;
-  readonly registerCommand: (
-    name: string,
-    options: Pick<RegisteredCommand, "description" | "getArgumentCompletions"> & {
-      readonly handler: (args: string, ctx: RetryContext) => Promise<void>;
-    },
-  ) => void;
+  readonly registerCommand: (name: string, options: OnOffCommand<RetryContext>) => void;
   readonly on: {
     (name: "agent_start", handler: RetryHandlers["agent_start"]): void;
     (name: "turn_start", handler: RetryHandlers["turn_start"]): void;

@@ -35,7 +35,10 @@ type RunStartHandler = () => void;
 
 type AgentEndHandler = (event: { type: "agent_end" }) => Promise<void>;
 
-type CompactHandler = (event: { type: "session_compact" }) => void;
+type CompactHandler = (
+  event: { type: "session_compact" },
+  ctx: { sessionManager: SessionManager },
+) => void;
 
 type Handler =
   | EndHandler
@@ -347,7 +350,7 @@ export function fakePi(
     },
     compacted: () => {
       for (const handler of compactHandlers) {
-        handler({ type: "session_compact" });
+        handler({ type: "session_compact" }, { sessionManager });
       }
     },
     runStart: () => {

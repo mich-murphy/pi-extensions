@@ -12,7 +12,7 @@ export type SessionToggleOptions<C extends ToggleContext> = Pick<
   OnOffOptions<C>,
   "name" | "label" | "description"
 > & {
-  readonly changed: (enabled: boolean, ctx: C, previous: boolean) => void;
+  readonly changed: (enabled: boolean, ctx: C) => void;
   readonly note?: (enabled: boolean) => string;
 };
 
@@ -43,9 +43,8 @@ export function sessionToggle<C extends ToggleContext>(
       description,
       enabled: (ctx) => enabled(ctx.sessionManager),
       apply: (next, ctx) => {
-        const previous = enabled(ctx.sessionManager);
         current = next;
-        changed(next, ctx, previous);
+        changed(next, ctx);
         const failure = saveSessionSetting(pi, customType, next, ctx.sessionManager);
         const text = note?.(next) ?? "";
 

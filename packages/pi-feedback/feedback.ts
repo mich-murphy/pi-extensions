@@ -100,7 +100,10 @@ export type FeedbackResult = {
 };
 
 export type FeedbackContext = {
-  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getHeader" | "getSessionId"> &
+  readonly sessionManager: Pick<
+    ExtensionContext["sessionManager"],
+    "getHeader" | "getSessionId" | "getEntries"
+  > &
     Partial<Pick<ExtensionContext["sessionManager"], "getBranch">>;
   readonly model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "id"> | undefined;
 };
@@ -162,7 +165,10 @@ export type FeedbackRegistration = {
       (name: "session_shutdown", handler: () => Promise<void>): void;
       (name: "agent_end", handler: (event: Pick<AgentEndEvent, "type">) => Promise<void>): void;
       (name: "before_agent_start", handler: () => void): void;
-      (name: "session_compact", handler: (event: Pick<SessionCompactEvent, "type">) => void): void;
+      (
+        name: "session_compact",
+        handler: (event: Pick<SessionCompactEvent, "type">, ctx: ToggleSessionContext) => void,
+      ): void;
     };
   readonly appendEntry: ToggleRegistration["appendEntry"] &
     ((customType: string, data: FeedbackNote) => void);
@@ -558,8 +564,8 @@ export function registerFeedback(
       ctx.ui.notify(text, level);
     }
   };
-  const refreshFooter = (): void => {
-    void footer.refresh(toggle.enabled());
+  const refreshFooter = (ctx: ToggleSessionContext): void => {
+    void footer.refresh(toggle.enabled(ctx.sessionManager));
   };
 
   const notePersisted = (note: FeedbackNote): void => {
@@ -624,19 +630,21 @@ export function registerFeedback(
     }
   };
 
-  pi.on("session_start", async () => {
+  pi.on("session_start", async (_event, ctx) => {
     refreshAreas();
-    await outcomes.start(toggle.enabled());
+    await outcomes.start(toggle.enabled(ctx.sessionManager));
   });
 
   pi.on("session_start", (_event, ctx) => {
     if (!closing) {
       footer.attach(ctx);
-      void footer.refresh(toggle.enabled(), compacting);
+      void footer.refresh(toggle.enabled(ctx.sessionManager), compacting);
     }
   });
 
-  pi.on("session_compact", refreshFooter);
+  pi.on("session_compact", (_event, ctx) => {
+    refreshFooter(ctx);
+  });
 
   pi.on("before_agent_start", () => {
     thisRun.start();
@@ -715,7 +723,7 @@ export function registerFeedback(
       );
       const group = linked?.group ?? groupId(event.owner, event.fingerprint);
       const owner = linked?.owner ?? event.owner;
-      refreshFooter();
+      refreshFooter(ctx);
       notePersisted({ group, owner, summary: event.summary });
 
       return result(`Recorded in group ${group} (owner ${owner}). Carry on with the task.`, {
@@ -761,7 +769,7 @@ export function registerFeedback(
       openWorldHint: false,
     },
     execute: async (_toolCallId, params, _signal, _onUpdate, ctx) =>
-      toggle.enabled()
+      toggle.enabled(ctx.sessionManager)
         ? enqueueReport(ctx, params)
         : result("Harness feedback is off for this session; nothing was recorded.", {
             status: "off",
@@ -794,9 +802,9 @@ export function registerFeedback(
 
       const own = groupId(event.owner, event.fingerprint);
       const groups = groupsOf(failures, event);
-      refreshFooter();
+      refreshFooter(ctx);
       notePersisted({ group: groups[0] ?? own, owner: event.owner, summary: event.reason });
-      notify(ctx, userNotice(groups, own, toggle.enabled()), "info");
+      notify(ctx, userNotice(groups, own, toggle.enabled(ctx.sessionManager)), "info");
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       notify(ctx, `Could not record the feedback: ${why}`, "warning");
@@ -868,7 +876,7 @@ export function registerFeedback(
       error,
     );
 
-    if (!toggle.enabled() || event.toolName === FEEDBACK_TOOL) {
+    if (!toggle.enabled(ctx.sessionManager) || event.toolName === FEEDBACK_TOOL) {
       return;
     }
 

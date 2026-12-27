@@ -333,7 +333,7 @@ export type VimRegistration = {
 
 export type VimCommandContext = Pick<ExtensionContext, "mode"> & {
   readonly sessionManager: SettingSession;
-  readonly ui: Pick<ExtensionContext["ui"], "notify"> & {
+  readonly ui: Pick<ExtensionContext["ui"], "notify" | "getEditorComponent"> & {
     readonly setEditorComponent: (factory: EditorFactory | undefined) => void;
   };
 };
@@ -346,8 +346,8 @@ export default function vimMode(pi: VimRegistration): void {
     name: "vim",
     label: "Vim",
     description: "Turn Vim keys in the prompt editor on or off for this session",
-    changed: (enabled, ctx, previous) => {
-      if (ctx.mode === "tui" && enabled !== previous) {
+    changed: (enabled, ctx) => {
+      if (ctx.mode === "tui" && enabled !== (ctx.ui.getEditorComponent() === vimEditor)) {
         ctx.ui.setEditorComponent(enabled ? vimEditor : undefined);
       }
     },

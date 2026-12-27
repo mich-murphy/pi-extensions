@@ -4,6 +4,8 @@ import { testKeybindings, testTui } from "../../../test-support/pi-tui";
 import type { EditorFactory } from "../index";
 import { loadVim, theme } from "./vim-harness";
 
+const otherEditor: EditorFactory = (tui, colors, keys) => new CustomEditor(tui, colors, keys);
+
 function expectVimEditor(factory: EditorFactory | undefined): void {
   expect(factory).toBeDefined();
   const editor = factory?.(testTui(), theme, testKeybindings());
@@ -43,6 +45,18 @@ describe("/vim", () => {
     expect(session.notices.at(-1)?.message).toBe("Vim is off for this session.");
   });
 
+  test("replaces another extension's editor when turned on, but never removes it", async () => {
+    const session = loadVim("tui");
+    session.startSession();
+    session.installEditor(otherEditor);
+    await session.runCommand("on");
+    expectVimEditor(session.editors.at(-1));
+
+    session.installEditor(otherEditor);
+    await session.runCommand("off");
+    expect(session.editors.at(-1)).toBe(otherEditor);
+  });
+
   test("warns about an invalid argument and keeps the current state", async () => {
     const session = loadVim("tui");
 
@@ -60,7 +74,7 @@ describe("/vim", () => {
 
     session.startSession();
 
-    expect(session.editors).toStrictEqual([undefined]);
+    expect(session.editors).toStrictEqual([]);
   });
 
   test("changes no editor outside TUI mode but still records the state", async () => {

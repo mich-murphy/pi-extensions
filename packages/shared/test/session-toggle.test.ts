@@ -23,8 +23,12 @@ function load(sessionManager: SessionManager) {
       name: "demo",
       label: "Demo",
       description: "Turn demo on or off",
-      changed: (enabled, _ctx, previous) => calls.push(["changed", enabled, previous]),
-      note: (enabled) => ` Note ${String(enabled)}.`,
+      changed: (enabled) => calls.push(["changed", enabled]),
+      note: (enabled) => {
+        calls.push(["note", enabled]);
+
+        return ` Note ${String(enabled)}.`;
+      },
     },
   );
 
@@ -48,8 +52,9 @@ describe("sessionToggle", () => {
     const { calls, run } = load(SessionManager.inMemory("/repo", { id: "session-a" }));
     await run("off");
     expect(calls).toStrictEqual([
-      ["changed", false, true],
+      ["changed", false],
       ["save", "pi-demo-toggle", false],
+      ["note", false],
       ["notify", "Demo is off for this session. Note false.", "info"],
     ]);
   });
@@ -70,7 +75,7 @@ describe("sessionToggle", () => {
     await load(session).run("off");
     const reloaded = load(session);
     await reloaded.run("");
-    expect(reloaded.calls[0]).toStrictEqual(["changed", true, false]);
+    expect(reloaded.calls[0]).toStrictEqual(["changed", true]);
   });
 
   test("ignores a setting copied from another session, so a fork starts on", () => {
@@ -102,5 +107,6 @@ describe("sessionToggle", () => {
       "Demo is off for this session. Note false.",
       "info",
     ]);
+    expect(load(session).toggle.enabled(session)).toBe(false);
   });
 });

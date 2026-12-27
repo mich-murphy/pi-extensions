@@ -14,7 +14,10 @@ export type ToggleSessionContext = {
 
 export type FeedbackCommandContext = {
   readonly ui: Pick<ExtensionContext["ui"], "notify">;
-  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getHeader" | "getSessionId">;
+  readonly sessionManager: Pick<
+    ExtensionContext["sessionManager"],
+    "getHeader" | "getSessionId" | "getEntries"
+  >;
   readonly model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "id"> | undefined;
 };
 
@@ -44,18 +47,22 @@ export function registerFeedbackToggle(
     readonly changed: (recording: boolean) => void;
   },
 ) {
-  let setting = { enabled: true };
-  const enabled = (): boolean => setting.enabled;
+  let setting: { readonly enabled: boolean } | undefined;
 
   const setRecording = (next: boolean) => {
-    const previous = setting;
+    const previous = setting?.enabled ?? true;
     const change = { enabled: next };
     setting = change;
-    if (next !== previous.enabled) {
+    if (next !== previous) {
       options.expose(next ? "direct" : "hidden");
     }
     return change;
   };
+
+  const restore = (session: SettingSession) =>
+    setRecording(readSessionSetting(session, FEEDBACK_TOGGLE_TYPE) ?? true);
+
+  const enabled = (session: SettingSession): boolean => (setting ?? restore(session)).enabled;
 
   const applyToggle = (next: boolean, ctx: FeedbackCommandContext): void => {
     const change = setRecording(next);
@@ -84,7 +91,7 @@ export function registerFeedbackToggle(
   };
 
   pi.on("session_start", (_event, ctx) => {
-    setRecording(readSessionSetting(ctx.sessionManager, FEEDBACK_TOGGLE_TYPE) ?? true);
+    restore(ctx.sessionManager);
   });
 
   pi.registerCommand("feedback", {
@@ -95,7 +102,7 @@ export function registerFeedbackToggle(
         return;
       }
       const reason = args.trim();
-      const next = nextOnOff(reason, enabled);
+      const next = nextOnOff(reason, () => enabled(ctx.sessionManager));
 
       if (next === undefined) {
         await options.report(reason, ctx);
