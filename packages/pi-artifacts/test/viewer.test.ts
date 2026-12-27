@@ -67,7 +67,7 @@ function openServices() {
       store,
       blobs,
       report,
-      readMermaid: async () => new TextEncoder().encode("mermaid"),
+      readAsset: async (name) => new TextEncoder().encode(name),
     }),
   };
 }
@@ -280,12 +280,34 @@ describe("viewing an artifact", () => {
 
     expect(view.entry).toBe("index.md.html");
     expect(text).toContain('<a href="d.csv.html">data</a>');
-    expect(text).toContain('<script src="/live/assets/mermaid-13.0.0.js">');
+    expect(text).toContain('<script src="/live/assets/mermaid-13.0.0.min.js">');
     await expect(folder.text()).resolves.toBe(text);
     const source = await view.get("index.md");
     expect(source.headers.get("content-type")).toBe("text/plain; charset=utf-8");
-    const library = await getContent("/assets/mermaid-13.0.0.js");
-    await expect(library.text()).resolves.toBe("mermaid");
+    const library = await getContent("/assets/mermaid-13.0.0.min.js");
+    await expect(library.text()).resolves.toBe("mermaid-13.0.0.min.js");
+  });
+
+  test("plays recordings with its own player, and serves no other assets", async () => {
+    const view = await openView(await signIn(ana), await publish({ "a.cast": "{}" }, "a.cast"));
+    const page = await view.get(view.entry);
+    const style = await getContent("/assets/asciinema-player-3.19.0.css");
+
+    expect(view.entry).toBe("a.cast.html");
+    await expect(page.text()).resolves.toContain('data-recording="./a.cast"');
+    expect(style.headers.get("content-type")).toBe("text/css; charset=utf-8");
+    await expect(statusOf(getContent("/assets/settings.json"))).resolves.toBe(404);
+    await expect(statusOf(getContent("/assets/..%2Fsettings.json"))).resolves.toBe(404);
+  });
+
+  test("opens a folder at its first index file", async () => {
+    const files = { "index.html": "home", "index.md": "# No", "data/index.csv": "name\nx\n" };
+    const view = await openView(await signIn(ana), await publish(files, "index.html"));
+    const [home, data] = await Promise.all([view.get(""), view.get("data/")]);
+
+    await expect(home.text()).resolves.toBe("home");
+    await expect(data.text()).resolves.toContain("<th>name</th>");
+    await expect(statusOf(view.get("other/"))).resolves.toBe(404);
   });
 
   test.each([

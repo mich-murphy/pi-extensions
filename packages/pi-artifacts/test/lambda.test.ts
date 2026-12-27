@@ -193,7 +193,7 @@ describe("the Lambda functions", () => {
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "pi-artifacts-lambda-"));
     writeFileSync(join(root, "settings.json"), JSON.stringify(SETTINGS));
-    writeFileSync(join(root, "mermaid.min.js"), "mermaid");
+    writeFileSync(join(root, "mermaid-13.0.0.min.js"), "mermaid");
     [database, storage, secrets, provider] = await Promise.all([
       startDatabase(),
       startStorage(),
@@ -290,7 +290,7 @@ describe("the Lambda functions", () => {
 
   test("requires sign-in and serves the diagram library", async () => {
     await expect(sendApp("GET", "/api/me")).resolves.toMatchObject({ status: 401 });
-    await expect(sendContent("/assets/mermaid-13.0.0.js")).resolves.toMatchObject({
+    await expect(sendContent("/assets/mermaid-13.0.0.min.js")).resolves.toMatchObject({
       statusCode: 200,
       body: "mermaid",
     });

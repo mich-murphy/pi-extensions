@@ -128,7 +128,7 @@ async function planNew(options: PublishOptions, content: Bundle): Promise<Plan> 
   }
 
   if (content.entry === undefined) {
-    throw new Error("That folder has no index.html or index.md. Add one, or publish one file.");
+    throw new Error("That folder has no index.html, index.md or other index file. Add one first.");
   }
 
   const title = TITLE_LIMIT.exec(plain((options.title ?? content.title).toWellFormed()))?.[0];
@@ -164,7 +164,7 @@ async function planVersion(
   const entry = current ?? content.entry;
 
   if (entry === undefined) {
-    throw new Error("That folder has no index.html or index.md. Add one, or publish one file.");
+    throw new Error("That folder has no index.html, index.md or other index file. Add one first.");
   }
 
   return {

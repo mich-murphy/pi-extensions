@@ -50,6 +50,14 @@ describe("preparing a snapshot to publish", () => {
     });
   });
 
+  test("accepts a recording as a folder's index", async () => {
+    const files = { "index.cast": '{"version":2}\n', "notes.txt": "x" };
+
+    await expect(bundle("demo", snapshotOf(files), noSessions)).resolves.toMatchObject({
+      entry: "index.cast",
+    });
+  });
+
   test("leaves the entry open when a folder has no index", async () => {
     const result = await bundle("notes", snapshotOf({ "a.txt": "x" }), noSessions);
 

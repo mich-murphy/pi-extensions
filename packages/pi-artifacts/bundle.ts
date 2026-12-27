@@ -1,9 +1,8 @@
 import { lookup } from "mrmime";
-import { MAX_RENDER_BYTES, render, renderedPath } from "./render.ts";
+import { INDEX_FILES, MAX_RENDER_BYTES, render, renderedPath } from "./render.ts";
 import type { PublishFile } from "./service.ts";
 import type { Snapshot, SnapshotFile } from "./snapshot.ts";
 
-const INDEX_FILES = ["index.html", "index.htm", "index.md"];
 const TEXT_TYPE = "text/plain; charset=utf-8";
 const PAGE_TYPE = "text/html; charset=utf-8";
 const OUTSIDE_CONTENT =
@@ -68,7 +67,7 @@ function titleOf(source: Source | undefined): string | undefined {
 
   return /\.html?$/iu.test(path)
     ? /<title[^>]*>(?<title>[^<]+)<\/title>/iu.exec(text)?.groups?.title
-    : render({ path, text, rendered: new Set(), mermaidUrl: "" })?.title;
+    : render({ path, text, rendered: new Set(), assets: "" })?.title;
 }
 
 function findOutsideHosts(sources: ReadonlyArray<Source>): ReadonlyArray<string> {

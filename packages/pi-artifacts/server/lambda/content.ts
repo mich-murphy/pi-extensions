@@ -13,6 +13,6 @@ export const handler = streamHandle(
     store,
     blobs,
     report,
-    readMermaid: async () => readFile(taskFile("mermaid.min.js")),
+    readAsset: async (name) => readFile(taskFile(name)),
   }),
 );

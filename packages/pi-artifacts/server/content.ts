@@ -2,7 +2,15 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { lookup } from "mrmime";
-import { MAX_RENDER_BYTES, canRender, render, renderPlaceholder, renderedPath } from "../render.ts";
+import {
+  ASSETS,
+  INDEX_FILES,
+  MAX_RENDER_BYTES,
+  canRender,
+  render,
+  renderPlaceholder,
+  renderedPath,
+} from "../render.ts";
 import type { Accounts } from "./accounts.ts";
 import type { Blobs } from "./blobs.ts";
 import { ArtifactError } from "./model.ts";
@@ -10,7 +18,7 @@ import type { StoredFile } from "./model.ts";
 import type { Store } from "./store.ts";
 
 const COOKIE = "__Secure-view";
-const LIBRARY = "/assets/mermaid-13.0.0.js";
+const ASSET_NAMES = new Set(Object.values(ASSETS));
 const SECRET = "[A-Za-z0-9_-]{43}";
 const PLAIN = "text/plain; charset=utf-8";
 const PAGE = "text/html; charset=utf-8";
@@ -24,7 +32,7 @@ export type ContentOptions = {
   readonly accounts: Accounts;
   readonly store: Store;
   readonly blobs: Blobs;
-  readonly readMermaid: () => Promise<Uint8Array<ArrayBuffer>>;
+  readonly readAsset: (name: string) => Promise<Uint8Array<ArrayBuffer>>;
   readonly report: (event: string) => void;
 };
 
@@ -65,12 +73,16 @@ function entryPath(file: StoredFile): string {
 function findFile(files: ReadonlyArray<StoredFile>, path: string) {
   const names =
     path === "" || path.endsWith("/")
-      ? [`${path}index.html`, renderedPath(`${path}index.md`)]
+      ? INDEX_FILES.map((name) => `${path}${canRender(name) ? renderedPath(name) : name}`)
       : [path];
-  const file = files.find((candidate) => names.includes(candidate.path));
-  const source = files.find((candidate) => names.includes(renderedPath(candidate.path)));
+  const found = names.find((name) =>
+    files.some((file) => file.path === name || renderedPath(file.path) === name),
+  );
 
-  return { file, source };
+  return {
+    file: files.find((candidate) => candidate.path === found),
+    source: files.find((candidate) => renderedPath(candidate.path) === found),
+  };
 }
 
 function parseRange(header: string | undefined): string | undefined {
@@ -82,7 +94,7 @@ function isRangeError(error: unknown): boolean {
 }
 
 export function createContent(options: ContentOptions) {
-  const { accounts, appOrigin, blobs, readMermaid, report, store, url } = options;
+  const { accounts, appOrigin, blobs, readAsset, report, store, url } = options;
   const { origin, pathname: base } = new URL(url);
   const app = new Hono();
 
@@ -175,7 +187,7 @@ export function createContent(options: ContentOptions) {
         path,
         text: await body.transformToString(),
         rendered: new Set(rendered),
-        mermaidUrl: `${base}${LIBRARY}`,
+        assets: `${base}/assets/`,
       })?.html;
     }
 
@@ -202,11 +214,17 @@ export function createContent(options: ContentOptions) {
     return undefined;
   });
 
-  app.get(LIBRARY, async () => {
-    const headers = new Headers(headersFor("text/javascript; charset=utf-8", []));
+  app.get("/assets/:name", async (c) => {
+    const name = c.req.param("name");
+
+    if (!ASSET_NAMES.has(name)) {
+      return refuse(404, "Not found.");
+    }
+
+    const headers = new Headers(headersFor(`${lookup(name) ?? DOWNLOAD}; charset=utf-8`, []));
     headers.set("cache-control", "public, max-age=31536000, immutable");
 
-    return new Response(await readMermaid(), { headers });
+    return new Response(await readAsset(name), { headers });
   });
 
   app.get(`/t/:ticket{${SECRET}}`, async (c) => {

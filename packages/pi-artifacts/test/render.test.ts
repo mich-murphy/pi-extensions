@@ -1,12 +1,12 @@
 import { describe, expect, test } from "vitest";
 import { canRender, render } from "../render.ts";
 
-const MERMAID_URL = "/live/assets/mermaid.js";
+const ASSETS = "/live/assets/";
+const MERMAID = `${ASSETS}mermaid-13.0.0.min.js`;
 
 function page(path: string, text: string, rendered: ReadonlyArray<string> = []): string {
   return (
-    render({ path, text, rendered: new Set(rendered), mermaidUrl: MERMAID_URL })?.html ??
-    "not rendered"
+    render({ path, text, rendered: new Set(rendered), assets: ASSETS })?.html ?? "not rendered"
   );
 }
 
@@ -16,7 +16,7 @@ describe("rendering files as pages", () => {
       path: "docs/a.md",
       text: "# The **big** `plan`\n\n## Next\n",
       rendered: new Set(),
-      mermaidUrl: MERMAID_URL,
+      assets: ASSETS,
     });
 
     expect(result?.title).toBe("The big plan");
@@ -40,9 +40,9 @@ describe("rendering files as pages", () => {
     const diagram = page("a.md", "```mermaid\nflowchart TD\n  a[<b>] --> c\n```\n");
 
     expect(diagram).toContain('<pre class="mermaid">flowchart TD\n  a[&lt;b&gt;] --&gt; c</pre>');
-    expect(diagram).toContain(`<script src="${MERMAID_URL}">`);
-    expect(page("a.mmd", "flowchart TD")).toContain(MERMAID_URL);
-    expect(page("a.md", "```js\n1\n```\n")).not.toContain(MERMAID_URL);
+    expect(diagram).toContain(`<script src="${MERMAID}">`);
+    expect(page("a.mmd", "flowchart TD")).toContain(MERMAID);
+    expect(page("a.md", "```js\n1\n```\n")).not.toContain(MERMAID);
   });
 
   test("shows CSV and TSV as escaped tables", () => {
@@ -82,6 +82,14 @@ describe("rendering files as pages", () => {
     expect(page("a.jsonl", '{"a":1}\n\n[]\n')).toContain(
       "<pre>{\n  &quot;a&quot;: 1\n}</pre><pre>[]</pre>",
     );
+  });
+
+  test("plays a recording from its original file", () => {
+    const html = page("demos/a b.cast", "{}");
+
+    expect(html).toContain('<div data-recording="./a%20b.cast"></div>');
+    expect(html).toContain(`<script src="${ASSETS}asciinema-player-3.19.0.min.js">`);
+    expect(page("a.md", "# Hi")).not.toContain("asciinema");
   });
 
   test("does not render content that fails to parse", () => {

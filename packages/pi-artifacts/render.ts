@@ -4,6 +4,23 @@ import GithubSlugger from "github-slugger";
 import { Marked } from "marked";
 
 export const MAX_RENDER_BYTES = 5 * 1024 * 1024;
+export const INDEX_FILES = [
+  "index.html",
+  "index.htm",
+  "index.md",
+  "index.mmd",
+  "index.mermaid",
+  "index.csv",
+  "index.json",
+  "index.jsonl",
+  "index.ndjson",
+  "index.cast",
+];
+export const ASSETS = {
+  mermaid: "mermaid-13.0.0.min.js",
+  player: "asciinema-player-3.19.0.min.js",
+  playerStyle: "asciinema-player-3.19.0.css",
+};
 const MAX_ROWS = 5000;
 const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]|[^\s{}[\],:"]+/gu;
 const OPENERS = new Set(["{", "["]);
@@ -45,13 +62,14 @@ type Rendered = {
   readonly body: string;
   readonly wide?: boolean;
   readonly mermaid?: boolean;
+  readonly player?: boolean;
 };
 
 export type Source = {
   readonly path: string;
   readonly text: string;
   readonly rendered: ReadonlySet<string>;
-  readonly mermaidUrl: string;
+  readonly assets: string;
 };
 
 function escapeHtml(text: string): string {
@@ -62,9 +80,15 @@ export function renderedPath(path: string): string {
   return `${path}.html`;
 }
 
-function mermaidScript(url: string): string {
-  return `<script src="${escapeHtml(url)}"></script>
+function mermaidScript(assets: string): string {
+  return `<script src="${escapeHtml(assets)}${ASSETS.mermaid}"></script>
 <script>mermaid.initialize({startOnLoad:true,securityLevel:"strict",theme:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"default"});</script>`;
+}
+
+function playerScript(assets: string): string {
+  return `<link rel="stylesheet" href="${escapeHtml(assets)}${ASSETS.playerStyle}">
+<script src="${escapeHtml(assets)}${ASSETS.player}"></script>
+<script>for(const element of document.querySelectorAll("[data-recording]"))AsciinemaPlayer.create(element.dataset.recording,element,{fit:"width"});</script>`;
 }
 
 function mermaidBlock(text: string): string {
@@ -193,6 +217,17 @@ function renderJsonLines({ text }: Source): Rendered {
   };
 }
 
+function renderRecording({ path }: Source): Rendered {
+  const source = `./${encodeURIComponent(basename(path))}`;
+
+  return {
+    title: undefined,
+    wide: true,
+    player: true,
+    body: `<div data-recording="${escapeHtml(source)}"></div>`,
+  };
+}
+
 const RENDERERS: Readonly<Record<string, (source: Source) => Rendered>> = {
   ".md": renderMarkdown,
   ".markdown": renderMarkdown,
@@ -208,13 +243,14 @@ const RENDERERS: Readonly<Record<string, (source: Source) => Rendered>> = {
   ".json": renderJson,
   ".jsonl": renderJsonLines,
   ".ndjson": renderJsonLines,
+  ".cast": renderRecording,
 };
 
 export function canRender(path: string): boolean {
   return Object.hasOwn(RENDERERS, extname(path).toLowerCase());
 }
 
-function wrap(path: string, page: Rendered, mermaidUrl: string) {
+function wrap(path: string, page: Rendered, assets: string) {
   const name = basename(path);
   const title = page.title ?? name;
   const html = `<!doctype html>
@@ -230,7 +266,8 @@ function wrap(path: string, page: Rendered, mermaidUrl: string) {
 ${page.body}
 <footer><a href="./${encodeURIComponent(name)}">Source: ${escapeHtml(name)}</a></footer>
 </main>
-${page.mermaid === true ? mermaidScript(mermaidUrl) : ""}
+${page.mermaid === true ? mermaidScript(assets) : ""}
+${page.player === true ? playerScript(assets) : ""}
 ${LINK_SCRIPT}
 </body>
 </html>
@@ -247,7 +284,7 @@ export function render(
   try {
     const page = renderer?.(source);
 
-    return page === undefined ? undefined : wrap(source.path, page, source.mermaidUrl);
+    return page === undefined ? undefined : wrap(source.path, page, source.assets);
   } catch {
     return undefined;
   }
