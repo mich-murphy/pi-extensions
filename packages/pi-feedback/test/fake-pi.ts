@@ -31,7 +31,10 @@ type SessionTreeHandler = (event: SessionTreeEvent) => void;
 
 type ShutdownHandler = () => Promise<void>;
 
-type RunStartHandler = () => void;
+type RunStartHandler = (
+  event: { type: "before_agent_start" },
+  ctx: { sessionManager: SessionManager },
+) => void;
 
 type AgentEndHandler = (event: { type: "agent_end" }) => Promise<void>;
 
@@ -355,7 +358,7 @@ export function fakePi(
     },
     runStart: () => {
       for (const handler of runStartHandlers) {
-        handler();
+        handler({ type: "before_agent_start" }, { sessionManager });
       }
     },
     runEnd: async () => {

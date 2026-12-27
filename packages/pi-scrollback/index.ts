@@ -38,7 +38,6 @@ export default function scrollback(pi: ScrollRegistration): void {
 
   const dispose = (): void => {
     cleanup?.();
-    cleanup = undefined;
   };
 
   const install = (ctx: ScrollContext): void => {
@@ -51,9 +50,17 @@ export default function scrollback(pi: ScrollRegistration): void {
         ctx.ui.theme.bg("userMessageBg", ctx.ui.theme.fg("muted", text)),
       );
 
-      cleanup = adapter.dispose;
+      const remove = (): void => {
+        if (cleanup === remove) {
+          cleanup = undefined;
+        }
 
-      return adapter;
+        adapter.dispose();
+      };
+
+      cleanup = remove;
+
+      return { ...adapter, dispose: remove };
     });
   };
 

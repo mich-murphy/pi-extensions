@@ -36,6 +36,8 @@ export type VimSession = {
   readonly command: VimCommand;
   readonly startSession: () => void;
   readonly installEditor: (factory: EditorFactory | undefined) => void;
+  readonly activeEditor: () => EditorFactory | undefined;
+  readonly failNextSwitch: () => void;
   readonly runCommand: (args: string) => Promise<void>;
 };
 
@@ -74,8 +76,17 @@ export function loadVim(
 
   const editors: Array<EditorFactory | undefined> = [];
   const notices: Array<Notice> = [];
+  let active: EditorFactory | undefined;
+  let failing = false;
   const installEditor = (factory: EditorFactory | undefined): void => {
     editors.push(factory);
+
+    if (failing) {
+      failing = false;
+      throw new Error("switch failed");
+    }
+
+    active = factory;
   };
 
   const contextDouble = {
@@ -98,6 +109,10 @@ export function loadVim(
     notices,
     command: registered,
     installEditor,
+    activeEditor: () => active,
+    failNextSwitch: () => {
+      failing = true;
+    },
     startSession: () => {
       start({ type: "session_start", reason: "startup" }, contextDouble);
     },

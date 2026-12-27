@@ -48,7 +48,7 @@ The following table lists the commands. Switching editors discards undo steps an
 | --- | --- |
 | `/vim` | Toggles Vim keys. |
 | `/vim on` | Turns Vim keys on. |
-| `/vim off` | Restores Pi's editor. |
+| `/vim off` | Restores Pi's editor. If another extension has replaced or wrapped the Vim editor, that editor stays, and a wrapped one keeps its Vim keys. |
 
 Pi saves the setting with the session, so it survives `/reload` and reopening. New, forked, and cloned sessions start with Vim keys on.
 

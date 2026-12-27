@@ -342,20 +342,39 @@ const vimEditor: EditorFactory = (tui, theme, keybindings) =>
   new VimEditor(tui, theme, keybindings);
 
 export default function vimMode(pi: VimRegistration): void {
+  let switchUnfinished = false;
+
+  const switchEditor = (
+    ui: Pick<VimCommandContext["ui"], "setEditorComponent">,
+    factory: EditorFactory | undefined,
+  ): void => {
+    switchUnfinished = true;
+    ui.setEditorComponent(factory);
+    switchUnfinished = false;
+  };
+
   const toggle = sessionToggle<VimCommandContext>(pi, {
     name: "vim",
     label: "Vim",
     description: "Turn Vim keys in the prompt editor on or off for this session",
     changed: (enabled, ctx) => {
-      if (ctx.mode === "tui" && enabled !== (ctx.ui.getEditorComponent() === vimEditor)) {
-        ctx.ui.setEditorComponent(enabled ? vimEditor : undefined);
+      if (ctx.mode !== "tui") {
+        return;
+      }
+
+      const wanted = enabled ? vimEditor : undefined;
+      const advertised = ctx.ui.getEditorComponent();
+      const retry = switchUnfinished && advertised === wanted;
+
+      if (retry || enabled !== (advertised === vimEditor)) {
+        switchEditor(ctx.ui, wanted);
       }
     },
   });
 
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode === "tui" && toggle.enabled(ctx.sessionManager)) {
-      ctx.ui.setEditorComponent(vimEditor);
+      switchEditor(ctx.ui, vimEditor);
     }
   });
 

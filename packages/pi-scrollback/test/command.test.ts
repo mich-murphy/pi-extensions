@@ -14,7 +14,7 @@ type CommandContext = Parameters<Command["handler"]>[1];
 
 initTheme("dark");
 
-type Installed = { renders: MockInstance<() => void> };
+type Installed = { renders: MockInstance<() => void>; dispose: () => void };
 
 function setup(mode = "tui", session = SessionManager.inMemory("/repo", { id: "session-a" })) {
   const adapters: Array<Installed> = [];
@@ -36,8 +36,8 @@ function setup(mode = "tui", session = SessionManager.inMemory("/repo", { id: "s
     if (content !== undefined) {
       const tui = testTui();
       const renders = vi.spyOn(tui, "requestRender").mockImplementation(() => undefined);
-      content(tui, testTheme());
-      adapters.push({ renders });
+      const component = content(tui, testTheme());
+      adapters.push({ renders, dispose: () => component.dispose?.() });
     }
   });
 
@@ -116,6 +116,23 @@ describe("/scrollback [on|off]", () => {
     await expect(run("on")).rejects.toThrow("no terminal");
     await run("on");
     expect(adapters).toHaveLength(1);
+  });
+
+  test("turning on reinstalls a row that Pi disposed", async () => {
+    const { adapters, start, run } = setup();
+    start();
+    adapters[0]?.dispose();
+    await run("on");
+    expect(adapters).toHaveLength(2);
+  });
+
+  test("disposing a replaced row again keeps the new one", async () => {
+    const { adapters, start, run } = setup();
+    start();
+    start();
+    adapters[0]?.dispose();
+    await run("on");
+    expect(adapters).toHaveLength(2);
   });
 
   test("an invalid argument warns with usage and keeps the state", async () => {

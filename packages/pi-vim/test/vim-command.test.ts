@@ -57,6 +57,29 @@ describe("/vim", () => {
     expect(session.editors.at(-1)).toBe(otherEditor);
   });
 
+  test.each([
+    { choice: "on", before: "off", vim: true },
+    { choice: "off", before: "on", vim: false },
+  ])("/vim $choice again finishes a switch that failed", async ({ choice, before, vim }) => {
+    const session = loadVim("tui");
+    session.startSession();
+    await session.runCommand(before);
+    session.failNextSwitch();
+    await expect(session.runCommand(choice)).rejects.toThrow("switch failed");
+    await session.runCommand(choice);
+    expect(session.activeEditor() !== undefined).toBe(vim);
+  });
+
+  test("a failed switch doesn't make /vim off remove another extension's editor", async () => {
+    const session = loadVim("tui");
+    session.startSession();
+    session.failNextSwitch();
+    await expect(session.runCommand("off")).rejects.toThrow("switch failed");
+    session.installEditor(otherEditor);
+    await session.runCommand("off");
+    expect(session.activeEditor()).toBe(otherEditor);
+  });
+
   test("warns about an invalid argument and keeps the current state", async () => {
     const session = loadVim("tui");
 

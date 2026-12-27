@@ -3,6 +3,7 @@ import { lstat } from "node:fs/promises";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type {
   AgentEndEvent,
+  BeforeAgentStartEvent,
   AgentToolUpdateCallback,
   EntryRenderOptions,
   ExtensionContext,
@@ -164,7 +165,10 @@ export type FeedbackRegistration = {
       (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): void;
       (name: "session_shutdown", handler: () => Promise<void>): void;
       (name: "agent_end", handler: (event: Pick<AgentEndEvent, "type">) => Promise<void>): void;
-      (name: "before_agent_start", handler: () => void): void;
+      (
+        name: "before_agent_start",
+        handler: (event: Pick<BeforeAgentStartEvent, "type">, ctx: ToggleSessionContext) => void,
+      ): void;
       (
         name: "session_compact",
         handler: (event: Pick<SessionCompactEvent, "type">, ctx: ToggleSessionContext) => void,
@@ -646,7 +650,8 @@ export function registerFeedback(
     refreshFooter(ctx);
   });
 
-  pi.on("before_agent_start", () => {
+  pi.on("before_agent_start", (_event, ctx) => {
+    toggle.enabled(ctx.sessionManager);
     thisRun.start();
     refreshAreas();
   });
