@@ -367,13 +367,12 @@ export async function hasResetTarget(agentDir: string): Promise<boolean> {
   return found.includes(true);
 }
 
-function startOver({ directory, adapter }: SetupPaths): string {
-  const { ignored } = stateLocations(dirname(adapter));
-  const files = [
-    directory,
-    adapter,
-    ...(ignored === undefined ? [] : [ignored.directory, ignored.config]),
-  ];
+export function startOver({ adapter }: { readonly adapter: string }): string {
+  const { active, ignored } = stateLocations(dirname(adapter));
+  const files = [active, ...(ignored === undefined ? [] : [ignored])].flatMap((set) => [
+    set.directory,
+    set.config,
+  ]);
 
   return `read any messages that you need, close every Pi session that uses this setup, move ${files.map((path) => visibleText(path)).join(", ")} aside if they exist, then reopen Pi and choose Setup in /peers`;
 }

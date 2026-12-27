@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { loadConfiguration } from "../adapter/config.js";
 import { applyLocal, hasResetTarget, resetLocal, setupPaths } from "../onboarding/backend.js";
-import { doctorReport } from "../onboarding/doctor.js";
+import { doctor, doctorReport } from "../onboarding/doctor.js";
 import { digest } from "../onboarding/files.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import { RefusalError } from "../onboarding/refusal.js";
@@ -343,6 +343,32 @@ describe("every unfinished or damaged setup has a way out", () => {
     expect(rows[0]).toMatchObject({ label: "Setup", level: "warn" });
     expect(rows[0]?.value).toContain(directory);
     expect(rows.map((row) => row.value).join("\n")).not.toContain("Reset");
+  });
+
+  test("Doctor's advice for an unreadable setup folder does not bring back older files", async () => {
+    await apply(fixture.executable);
+    const paths = setupPaths(agent);
+    const older = join(agent, "session-communication.json");
+    await rename(paths.adapter, older);
+    await rename(paths.directory, join(agent, "comms"));
+    await write(paths.directory, "not a folder");
+
+    const { rows } = await doctorReport(agent, { inMenu: true });
+    await moveNamedFilesAside(rows[0]?.value);
+
+    expect(existsSync(`${older}.aside`)).toBe(true);
+    await expect(loadConfiguration(agent)).resolves.toBeUndefined();
+    await expect(route()).resolves.toBe("Set up");
+  });
+
+  test("Doctor still reports when the home folder can't be found", async () => {
+    await mkdir(agent, { recursive: true, mode: 0o700 });
+    vi.stubEnv("HOME", join(fixture.root, "missing-home"));
+
+    const { rows } = await doctorReport(agent, { inMenu: true });
+    expect(rows[0]).toMatchObject({ label: "Setup", level: "warn" });
+    expect(rows[0]?.value).toContain("your home folder");
+    await expect(doctor(agent)).resolves.toContain("your home folder");
   });
 
   test("Doctor ignores a blocked default socket folder that a working setup does not use", async () => {
