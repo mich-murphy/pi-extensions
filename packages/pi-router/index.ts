@@ -1,9 +1,10 @@
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { Result } from "effect";
 import { registerRouterCommand } from "./command.ts";
-import { thinkingCaps } from "./contract.ts";
+import { PROVIDER, thinkingCaps } from "./contract.ts";
 import type { VirtualModel } from "./contract.ts";
 import { catalogOf, createRouter } from "./route.ts";
 import { runRule } from "./sandbox.ts";
@@ -11,9 +12,30 @@ import { openRouterStore } from "./store.ts";
 import { registerTools } from "./tools.ts";
 import type { OperationHost } from "./tools.ts";
 
-const PROVIDER = "router";
-
 const now = () => Date.now();
+
+type SettingsContext = Pick<ExtensionContext, "cwd" | "isProjectTrusted">;
+
+function piSettings(ctx: SettingsContext): SettingsManager {
+  return SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
+}
+
+function compactionReserve(ctx: SettingsContext, id: string): number {
+  const settings = piSettings(ctx).getCompactionSettings({ provider: PROVIDER, id });
+
+  return settings.enabled ? settings.reserveTokens : 0;
+}
+
+function warn(ctx: Pick<ExtensionContext, "hasUI" | "sessionManager" | "ui">, text: string): void {
+  const line = replaceControlCharacters(`Router: ${text}`);
+  const sharesTerminalWithParent = ctx.sessionManager.getHeader()?.parentSession !== undefined;
+
+  if (ctx.hasUI) {
+    ctx.ui.notify(line, "warning");
+  } else if (!sharesTerminalWithParent) {
+    process.stderr.write(`${line}\n`);
+  }
+}
 
 function offeredLevels(cap: VirtualModel["max_thinking_level"]) {
   const capped = cap === null ? thinkingCaps : thinkingCaps.slice(0, thinkingCaps.indexOf(cap) + 1);
@@ -49,6 +71,27 @@ export default function router(
     },
   });
   const registered = new Map<string, VirtualModel["max_thinking_level"] | undefined>();
+  let hasWarnedAboutFallback = false;
+
+  function warnAboutFallback(ctx: ExtensionContext, problem: string): void {
+    if (!hasWarnedAboutFallback) {
+      hasWarnedAboutFallback = true;
+      warn(ctx, `${problem}. Messages go to the first available route until it works again.`);
+    }
+  }
+
+  function missingDefault(ctx: ExtensionContext): string | undefined {
+    const settings = piSettings(ctx);
+    const id = settings.getDefaultModel();
+
+    if (settings.getDefaultProvider() !== PROVIDER || id === undefined || registered.has(id)) {
+      return undefined;
+    }
+
+    const current = ctx.model === undefined ? "no model" : `${ctx.model.provider}/${ctx.model.id}`;
+
+    return `Your default model ${PROVIDER}/${id} isn't available. Pi is using ${current}.`;
+  }
 
   function syncVirtualModels(): string | undefined {
     const models = saved.listModels();
@@ -73,7 +116,16 @@ export default function router(
           id,
           name: id,
           thinkingLevels: offeredLevels(cap),
-          route: async (request, ctx) => route(id, request, ctx),
+          route: async (request, ctx) =>
+            route(id, request, {
+              modelRegistry: ctx.modelRegistry,
+              sessionManager: ctx.sessionManager,
+              getContextUsage: () => ctx.getContextUsage(),
+              compactionReserve: (virtualModelId) => compactionReserve(ctx, virtualModelId),
+              onDecisionFallback: (problem) => {
+                warnAboutFallback(ctx, problem);
+              },
+            }),
         });
         registered.set(id, cap);
       }
@@ -109,10 +161,13 @@ export default function router(
 
   pi.on("session_start", (_event, ctx) => {
     adoptModelsKeptByReload(ctx);
-    const problem = syncVirtualModels();
+    hasWarnedAboutFallback = false;
+    const problems = [syncVirtualModels(), missingDefault(ctx)].filter(
+      (problem) => problem !== undefined,
+    );
 
-    if (problem !== undefined) {
-      ctx.ui.notify(`Router: ${problem}`, "error");
+    if (problems.length > 0) {
+      warn(ctx, problems.join(" "));
     }
   });
 }

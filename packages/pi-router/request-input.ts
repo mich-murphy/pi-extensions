@@ -17,6 +17,7 @@ type ConversationMessage = Exclude<Message, { role: "system" }>;
 export type RequestInputOptions = {
   readonly virtualModelId: string;
   readonly messages: ReadonlyArray<Message>;
+  readonly fromExtensions?: ReadonlySet<Message>;
   readonly reasoningRequested: boolean;
   readonly maxOutputTokens?: number;
   readonly hasSessionId: boolean;
@@ -100,11 +101,20 @@ function hasImage(message: ConversationMessage): boolean {
   );
 }
 
-function sumTokens(messages: ReadonlyArray<Message>): number {
-  let tokens = 0;
+export function estimateInputTokens(given: ReadonlyArray<Message>): number {
+  const messages = [...given];
+  const tools = getCurrentTools(messages);
+  let tokens = estimateTokens({
+    role: "system",
+    content: getCurrentSystemPrompt(messages),
+    ...(tools.length === 0 ? null : { toolsAdded: tools }),
+    timestamp: 0,
+  });
 
   for (const message of messages) {
-    tokens += estimateTokens(message);
+    if (message.role !== "system") {
+      tokens += estimateTokens(message);
+    }
   }
 
   return tokens;
@@ -114,18 +124,14 @@ export function buildRuleRequest(options: RequestInputOptions): RuleRequest {
   const messages = [...options.messages];
   const systemPrompt = getCurrentSystemPrompt(messages);
   const tools = getCurrentTools(messages);
-  const system: Message = {
-    role: "system",
-    content: systemPrompt,
-    ...(tools.length === 0 ? null : { toolsAdded: tools }),
-    timestamp: 0,
-  };
   const conversation = messages.filter((message) => message.role !== "system");
-  const userText = lastUserText(conversation);
+  const userText = lastUserText(
+    conversation.filter((message) => options.fromExtensions?.has(message) !== true),
+  );
 
   return {
     model: options.virtualModelId,
-    estimatedInputTokens: sumTokens([system, ...conversation]),
+    estimatedInputTokens: estimateInputTokens(messages),
     messageCount: conversation.length,
     hasImages: conversation.some((message) => hasImage(message)),
     hasTools: tools.length > 0,

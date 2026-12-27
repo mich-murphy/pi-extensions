@@ -1,8 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
 import { Result, Schema } from "effect";
 import { modelCandidates } from "./candidates.ts";
-import { Classification } from "./contract.ts";
+import { Classification, RuleSource } from "./contract.ts";
 import type {
   Candidate,
   ConfigSchema,
@@ -17,7 +17,13 @@ import type { CustomRuleOutcome } from "./custom-rule.ts";
 import { buildRuleRequest } from "./request-input.ts";
 import { catalogOf } from "./route.ts";
 import type { RouterRegistry } from "./route.ts";
-import { checkConfigSchema, fieldPath, issuePaths } from "./settings.ts";
+import {
+  checkConfigSchema,
+  problemsIn,
+  sourceHash,
+  strict,
+  withinConfigSchema,
+} from "./settings.ts";
 import type { RouterStore, StoreFailure } from "./store.ts";
 
 const SAMPLE_TEXT = "This is a sample message for testing a routing rule.";
@@ -116,7 +122,7 @@ const Config = Schema.Record(Schema.String, Schema.Json);
 
 const InlineTest = Schema.Struct({
   ...testBase,
-  source: Schema.NonEmptyString,
+  source: RuleSource,
   config_schema: Schema.Unknown,
   config: Config,
 });
@@ -129,7 +135,6 @@ const PublishedTest = Schema.Struct({
 
 type RuleTest = typeof InlineTest.Type | typeof PublishedTest.Type;
 
-const strict = { onExcessProperty: "error", errors: "all" } as const;
 const decodeInline = Schema.decodeUnknownResult(InlineTest, strict);
 const decodePublished = Schema.decodeUnknownResult(PublishedTest, strict);
 const namesPublishedRule = Schema.is(Schema.Struct({ rule_id: Schema.Unknown }));
@@ -211,21 +216,12 @@ function decodeTest(body: unknown): Result.Result<RuleTest, StoreFailure> {
   > = namesPublishedRule(body) ? decodePublished(body) : decodeInline(body);
 
   return Result.isFailure(decoded)
-    ? invalid(
-        issuePaths(decoded.failure.issue).map(({ path, message }) => ({
-          field: fieldPath(path, "body"),
-          message,
-        })),
-      )
+    ? invalid(problemsIn(decoded.failure.issue, "body"))
     : Result.succeed(decoded.success);
 }
 
 function cannotResolve(message: string): Result.Result<RuleTestResult, StoreFailure> {
   return Result.succeed({ ok: false, phase: "resolve", message });
-}
-
-function sha256(source: string): string {
-  return createHash("sha256").update(source).digest("hex");
 }
 
 function resolveRule(
@@ -240,16 +236,13 @@ function resolveRule(
       ? rejected({
           status: 400,
           error: "invalid_request",
-          fields: schema.failure.map(({ field, message }) => ({
-            field: field === "config_schema" ? field : `config_schema.${field}`,
-            message,
-          })),
+          fields: withinConfigSchema(schema.failure),
         })
       : Result.succeed({
           source: test.source,
           configSchema: schema.success,
           config: test.config,
-          rule: { mode: "inline", sourceSha256: sha256(test.source) },
+          rule: { mode: "inline", sourceSha256: sourceHash(test.source) },
         });
   }
 

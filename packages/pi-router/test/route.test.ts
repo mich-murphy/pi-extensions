@@ -175,6 +175,64 @@ describe("Decision", () => {
   });
 });
 
+describe("Decision routes without room for the conversation", () => {
+  test("are not offered when another route has room", async () => {
+    const { ask, classify, save, session } = await fixture({ smallContextWindow: 100_000 });
+    classify.mockResolvedValue(chose("small/one"));
+    await save(decisionModel);
+    session.tokens = 80_000;
+    session.reserve = 20_000;
+
+    await expect(ask([user("one")])).resolves.toMatchObject({ model: "small/one" });
+
+    session.tokens = 80_001;
+
+    await expect(ask([user("one")])).resolves.toMatchObject({ model: "large/one" });
+  });
+
+  test("lose a choice made earlier in the same reply", async () => {
+    const { ask, classify, save, session } = await fixture({ smallContextWindow: 100_000 });
+    classify.mockResolvedValue(chose("small/one"));
+    await save(decisionModel);
+    const first = await ask([user("one")]);
+    session.tokens = 150_000;
+
+    expect(first.model).toBe("small/one");
+    await expect(ask([user("one")], { state: first.state })).resolves.toMatchObject({
+      model: "large/one",
+    });
+  });
+
+  test("are still offered when no route has room", async () => {
+    const { ask, classify, save, session } = await fixture({ smallContextWindow: 100_000 });
+    classify.mockResolvedValue(chose("small/one"));
+    await save(decisionModel);
+    session.tokens = 500_000;
+
+    await expect(ask([user("one")])).resolves.toMatchObject({ model: "small/one" });
+  });
+
+  test("are measured by the request itself outside the agent loop", async () => {
+    const { ask, classify, save } = await fixture({ smallContextWindow: 100_000 });
+    classify.mockResolvedValue(chose("small/one"));
+    await save(decisionModel);
+    const summaryRequest = [user("x".repeat(600_000))];
+
+    await expect(ask(summaryRequest, { reason: "direct" })).resolves.toMatchObject({
+      model: "large/one",
+    });
+  });
+
+  test("leave custom rules free to pick any model", async () => {
+    const { ask, publish, save, session } = await fixture({ smallContextWindow: 100_000 });
+    await publish(choosing("small/one"));
+    await save(customModel);
+    session.tokens = 150_000;
+
+    await expect(ask([user("one")])).resolves.toMatchObject({ model: "small/one" });
+  });
+});
+
 describe("Decision call costs", () => {
   const usage = {
     input: 100,

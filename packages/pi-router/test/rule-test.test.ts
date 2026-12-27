@@ -11,6 +11,8 @@ import {
   user,
 } from "./router-fixture.ts";
 
+const RULE_SOURCE_LIMIT_BYTES = 262_144;
+
 const DEFAULT_RULE =
   "export default { route(input) { return { candidateId: input.defaultCandidateId }; } };";
 
@@ -101,7 +103,12 @@ describe("an inline draft", () => {
     [
       "a malformed schema",
       inline(DEFAULT_RULE, { config_schema: { version: 1, fields: [{ key: "a" }] } }),
-      "config_schema.fields[0].kind",
+      "config_schema.fields[0]",
+    ],
+    [
+      "source that is too large",
+      inline(DEFAULT_RULE.padEnd(RULE_SOURCE_LIMIT_BYTES + 1)),
+      "source",
     ],
   ])("is refused with %s", async (_name, body, field) => {
     const { refuse } = await setup();

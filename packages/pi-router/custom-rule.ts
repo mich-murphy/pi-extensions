@@ -8,6 +8,7 @@ import type {
   RuleInput,
   RunRule,
 } from "./contract.ts";
+import { shorten } from "./failure.ts";
 import { checkConfig, isRecord } from "./settings.ts";
 
 export type CustomRuleJob = {
@@ -75,9 +76,20 @@ function checkDecision(
 
   const candidate = candidates.find(({ id }) => id === decision.candidateId);
 
-  return candidate === undefined
-    ? invalidDecision(`The rule returned an unknown candidate: ${decision.candidateId}`, details)
-    : { ok: true, decision, candidate, ...details };
+  if (candidate === undefined) {
+    const id = shorten(decision.candidateId);
+
+    return invalidDecision(`The rule returned an unknown candidate: ${id}`, details);
+  }
+
+  const { candidateId, reason } = decision;
+
+  return {
+    ok: true,
+    decision: { candidateId, ...(reason === undefined ? null : { reason: shorten(reason) }) },
+    candidate,
+    ...details,
+  };
 }
 
 export async function runCustomRule(job: CustomRuleJob): Promise<CustomRuleOutcome> {

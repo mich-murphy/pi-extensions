@@ -3,6 +3,7 @@ import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import type { Candidate } from "../contract.ts";
 import { reusableDecision, storeChoice, turnKey } from "../turn-cache.ts";
+import { messagesFromExtensions } from "../user-messages.ts";
 
 const HOUR = 3_600_000;
 const DECISION = { candidateId: "p/m", reason: "because" };
@@ -31,12 +32,16 @@ function user(text: string): Message {
 function key(
   messages: ReadonlyArray<Message>,
   sessionId: string | undefined = "s",
+  fromExtensions: ReadonlySet<Message> = new Set(),
 ): string | undefined {
-  return turnKey({ sessionId, virtualModelId: "auto", messages });
+  return turnKey({ sessionId, virtualModelId: "auto", messages, fromExtensions });
 }
 
 function sessionKey(session: SessionManager): string | undefined {
-  return key(convertToLlm(session.buildSessionProjection().messages));
+  const projection = session.buildSessionProjection();
+  const messages = convertToLlm(projection.messages);
+
+  return key(messages, "s", messagesFromExtensions(messages, projection));
 }
 
 function startedSession(): { session: SessionManager; first: string; second: string } {
@@ -78,11 +83,12 @@ describe("turnKey", () => {
 
   test("keeps sessions and virtual models apart", () => {
     const messages = [user("a")];
+    const fromExtensions = new Set<Message>();
 
     const keys = [
-      turnKey({ sessionId: "s", virtualModelId: "auto", messages }),
-      turnKey({ sessionId: "t", virtualModelId: "auto", messages }),
-      turnKey({ sessionId: "s", virtualModelId: "other", messages }),
+      turnKey({ sessionId: "s", virtualModelId: "auto", messages, fromExtensions }),
+      turnKey({ sessionId: "t", virtualModelId: "auto", messages, fromExtensions }),
+      turnKey({ sessionId: "s", virtualModelId: "other", messages, fromExtensions }),
     ];
 
     expect(new Set(keys).size).toBe(3);
@@ -103,7 +109,14 @@ describe("turnKey", () => {
   test("gives no key without a session ID or a user message", () => {
     const messages = [user("a")];
 
-    expect(turnKey({ sessionId: undefined, virtualModelId: "auto", messages })).toBeUndefined();
+    expect(
+      turnKey({
+        sessionId: undefined,
+        virtualModelId: "auto",
+        messages,
+        fromExtensions: new Set(),
+      }),
+    ).toBeUndefined();
     expect(key([user("a")], "")).toBeUndefined();
     expect(key([{ role: "system", content: "a", timestamp: 0 }])).toBeUndefined();
   });
@@ -124,12 +137,31 @@ describe("turnKey", () => {
     expect(sessionKey(session)).not.toBe(before);
   });
 
-  test("starts a new turn for a message an extension adds, because Pi sends it as a user message", () => {
+  test("keeps the turn when an extension adds a message", () => {
     const { session } = startedSession();
     const before = sessionKey(session);
-    session.appendCustomMessageEntry("note", "from an extension", true);
+    session.appendCustomMessageEntry("note", "two", false);
 
-    expect(sessionKey(session)).not.toBe(before);
+    expect(sessionKey(session)).toBe(before);
+  });
+
+  test("still tells turns apart by an extension's message before the user's", () => {
+    const { session } = startedSession();
+    const { session: noted } = startedSession();
+    noted.appendCustomMessageEntry("note", "context", false);
+
+    for (const each of [session, noted]) {
+      each.appendMessage({ role: "user", content: "three", timestamp: 3 });
+    }
+
+    expect(sessionKey(noted)).not.toBe(sessionKey(session));
+  });
+
+  test("uses an extension's message when the user has written none", () => {
+    const session = SessionManager.inMemory("/repo", { id: "s" });
+    session.appendCustomMessageEntry("note", "start", true);
+
+    expect(sessionKey(session)).toBeDefined();
   });
 
   test("stays the same when Pi stores router state on the branch", () => {

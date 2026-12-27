@@ -94,6 +94,47 @@ describe("finalRoutingError", () => {
     expect(reactions(message)).toStrictEqual(NO_REACTION);
   });
 
+  test("strips terminal control characters from the summary and the detail", () => {
+    const { message } = finalRoutingError({
+      virtualModel: "router/auto",
+      summary: "The rule\u001B[2J failed.",
+      detail: "\u001B]52;c;UFdORUQ=\u0007\u009B31mSPOOF",
+    });
+
+    expect(message).toBe(
+      "Routing failed for router/auto: The rule [2J failed.  ]52;c;UFdORUQ= 31mSPOOF",
+    );
+  });
+
+  test("limits the summary and the detail to 1,000 characters each", () => {
+    const { message } = finalRoutingError({
+      virtualModel: "router/auto",
+      summary: "s".repeat(5000),
+      detail: "d".repeat(250_000),
+    });
+
+    expect(message).toBe(`Routing failed for router/auto: ${"s".repeat(999)}… ${"d".repeat(999)}…`);
+  });
+
+  test("hides rule text that Pi would retry only once it is cleaned", () => {
+    const detail = "timed\u001B\u0007out";
+    expect(reactions(detail).retries).toBe(false);
+
+    const { message } = finalRoutingError({ virtualModel: "router/auto", summary, detail });
+
+    expect(reactions(message)).toStrictEqual(NO_REACTION);
+    expect(message).toContain("Test the rule");
+  });
+
+  test("keeps rule text whose retryable part is cut off", () => {
+    const detail = `${"x".repeat(2000)} overloaded`;
+    expect(reactions(detail).retries).toBe(true);
+
+    const { message } = finalRoutingError({ virtualModel: "router/auto", summary, detail });
+
+    expect(message).toContain("xxx…");
+  });
+
   test("stays final when the summary itself would be retried", () => {
     const { message } = finalRoutingError({
       virtualModel: "router/auto",

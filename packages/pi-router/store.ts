@@ -1,14 +1,30 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Result, Schema } from "effect";
-import type { SchemaIssue } from "effect";
 import { lock } from "proper-lockfile";
 import { errnoCode } from "../shared/errno.ts";
-import { RuleDraft, RuleId, RuleVersion, VirtualModel, thinkingCaps } from "./contract.ts";
-import type { ConfigSchema } from "./contract.ts";
-import { checkConfig, checkConfigSchema, fieldPath, isRecord, issuePaths } from "./settings.ts";
+import { RuleDraft, RuleId, VirtualModel, thinkingCaps } from "./contract.ts";
+import type { ConfigSchema, RuleVersion } from "./contract.ts";
+import {
+  checkConfig,
+  checkConfigSchema,
+  isRecord,
+  problemsIn,
+  sourceHash,
+  strict,
+  withinConfigSchema,
+} from "./settings.ts";
 import type { Catalog, Problems } from "./settings.ts";
 
 const FORMAT_VERSION = 1;
@@ -77,17 +93,17 @@ export type RouterStore = {
   readonly deleteModel: (id: string) => Promise<Outcome<void>>;
 };
 
-const { active_at: _activeAt, ...immutableVersionFields } = RuleVersion.fields;
+const { rule_id: _ruleId, ...draftFields } = RuleDraft.fields;
 
-const StoredVersion = Schema.Struct(immutableVersionFields);
+const StoredVersion = Schema.Struct({ ...draftFields, created_at: Schema.NonEmptyString });
 
 type StoredVersion = typeof StoredVersion.Type;
 
+const ERASED = null;
+
 const StoredRule = Schema.Struct({
   rule_id: RuleId,
-  active: Schema.NullOr(Schema.Struct({ version: Schema.Int, active_at: Schema.NonEmptyString })),
-  revoked: Schema.Array(Schema.Struct({ version: Schema.Int, revoked_at: Schema.NonEmptyString })),
-  versions: Schema.Array(StoredVersion),
+  versions: Schema.Array(Schema.NullOr(StoredVersion)),
 });
 
 type StoredRule = typeof StoredRule.Type;
@@ -104,7 +120,6 @@ type Change<A> = { readonly state: State; readonly value: A };
 
 const EMPTY: State = { version: FORMAT_VERSION, rules: [], virtual_models: [] };
 
-const strict = { onExcessProperty: "error", errors: "all" } as const;
 const decodeState = Schema.decodeUnknownResult(State, strict);
 const decodeModel = Schema.decodeUnknownResult(VirtualModel, strict);
 const isVersioned = Schema.is(Schema.Struct({ version: Schema.Number }));
@@ -183,21 +198,19 @@ export function openRouterStore(options: {
     listVersions: (ruleId) =>
       inRule(ruleId, (rule) =>
         Result.succeed(
-          visibleVersions(rule)
-            .map((version) => summary(rule, version))
+          keptVersions(rule)
+            .map((version) => summary(version))
             .toReversed(),
         ),
       ),
     readVersion: (ruleId, version) =>
-      inRule(ruleId, (rule) => {
-        const stored = visibleVersions(rule).find((entry) => entry.version === version);
-
-        return found(
-          stored === undefined ? undefined : versionView(rule, stored),
+      inRule(ruleId, (rule) =>
+        found(
+          keptVersions(rule).find((entry) => entry.version === version),
           "version",
           `${ruleId}@${version}`,
-        );
-      }),
+        ),
+      ),
     publishRule: async (draft) => {
       const checked = checkDraft(draft);
 
@@ -205,7 +218,7 @@ export function openRouterStore(options: {
         ? Result.fail(checked.failure)
         : update(path, (state) => publish(state, checked.success, timestamp(), options.catalog()));
     },
-    revokeRule: async (ruleId) => update(path, (state) => revoke(state, ruleId, timestamp())),
+    revokeRule: async (ruleId) => update(path, (state) => revoke(state, ruleId)),
     listModels: () => query((state) => Result.succeed(state.virtual_models)),
     createModel: async (settings) =>
       update(path, (state) => create(state, settings, options.catalog())),
@@ -235,18 +248,13 @@ function checkDraft(draft: unknown): Outcome<RuleDraft> {
   const decoded = decodeDraft(draft);
 
   if (Result.isFailure(decoded)) {
-    return invalidRequest(requestProblems(decoded.failure.issue));
+    return invalidRequest(problemsIn(decoded.failure.issue, "body"));
   }
 
   const schema = checkConfigSchema(decoded.success.config_schema);
 
   return Result.isFailure(schema)
-    ? invalidRequest(
-        schema.failure.map(({ field, message }) => ({
-          field: field === "config_schema" ? field : `config_schema.${field}`,
-          message,
-        })),
-      )
+    ? invalidRequest(withinConfigSchema(schema.failure))
     : Result.succeed({ ...decoded.success, config_schema: schema.success });
 }
 
@@ -271,35 +279,22 @@ function publish(
   }
 
   const previous = state.rules.find((rule) => rule.rule_id === draft.rule_id);
-  const number = (previous?.versions.length ?? 0) + 1;
-
-  const version: StoredVersion = {
-    ...draft,
-    id: `${draft.rule_id}@${number}`,
-    version: number,
-    source_sha256: createHash("sha256").update(draft.source).digest("hex"),
-    created_at: now,
-  };
-
-  const rule: StoredRule = {
-    rule_id: draft.rule_id,
-    active: { version: number, active_at: now },
-    revoked: previous?.revoked ?? [],
-    versions: [...(previous?.versions ?? []), version],
-  };
+  const { rule_id, ...content } = draft;
+  const version: StoredVersion = { ...content, created_at: now };
+  const rule: StoredRule = { rule_id, versions: [...(previous?.versions ?? []), version] };
 
   const rules =
     previous === undefined
       ? [...state.rules, rule]
       : state.rules.map((entry) => (entry === previous ? rule : entry));
 
-  return changed({ ...state, rules }, versionView(rule, version));
+  return changed({ ...state, rules }, versionView(rule, version, rule.versions.length));
 }
 
-function revoke(state: State, ruleId: string, now: string): Outcome<Change<void>> {
+function revoke(state: State, ruleId: string): Outcome<Change<void>> {
   const rule = activeRule(state, ruleId);
 
-  if (rule === undefined || rule.active === null) {
+  if (rule === undefined) {
     return notFound("rule", ruleId);
   }
 
@@ -313,14 +308,12 @@ function revoke(state: State, ruleId: string, now: string): Outcome<Change<void>
     });
   }
 
-  const revoked = [...rule.revoked, { version: rule.active.version, revoked_at: now }];
+  const versions = [...rule.versions.slice(0, -1), ERASED];
 
   return changed(
     {
       ...state,
-      rules: state.rules.map((entry) =>
-        entry === rule ? { ...rule, active: null, revoked } : entry,
-      ),
+      rules: state.rules.map((entry) => (entry === rule ? { ...rule, versions } : entry)),
     },
     undefined,
   );
@@ -379,7 +372,7 @@ function modelRequest(
   );
 
   return Result.isFailure(decoded)
-    ? invalidRequest(requestProblems(decoded.failure.issue))
+    ? invalidRequest(problemsIn(decoded.failure.issue, "body"))
     : Result.succeed(decoded.success);
 }
 
@@ -437,12 +430,7 @@ function checkModel(
   const model = decodeModel(request);
 
   return Result.isFailure(model)
-    ? invalidConfig(
-        issuePaths(model.failure.issue).map(({ path, message }) => ({
-          field: fieldPath(path.slice(1), "config"),
-          message,
-        })),
-      )
+    ? invalidConfig(problemsIn(model.failure.issue, "config", 1))
     : Result.succeed(model.success);
 }
 
@@ -487,39 +475,37 @@ function customModels(state: State, ruleId: string): ReadonlyArray<VirtualModel>
 }
 
 function activeRule(state: State, ruleId: string): StoredRule | undefined {
-  return state.rules.find((rule) => rule.rule_id === ruleId && rule.active !== null);
+  return state.rules.find((rule) => rule.rule_id === ruleId && Boolean(rule.versions.at(-1)));
 }
 
 function activeVersion(rule: StoredRule): RuleVersion | undefined {
-  const version = rule.versions.find((entry) => entry.version === rule.active?.version);
+  const version = rule.versions.at(-1);
 
-  return version === undefined ? undefined : versionView(rule, version);
+  return version ? versionView(rule, version, rule.versions.length) : undefined;
 }
 
-function visibleVersions(rule: StoredRule): ReadonlyArray<StoredVersion> {
-  return rule.versions.filter(
-    ({ version }) => !rule.revoked.some((entry) => entry.version === version),
+function keptVersions(rule: StoredRule): ReadonlyArray<RuleVersion> {
+  return rule.versions.flatMap((version, index) =>
+    version === ERASED ? [] : [versionView(rule, version, index + 1)],
   );
 }
 
-function versionView(rule: StoredRule, version: StoredVersion): RuleVersion {
+function versionView(rule: StoredRule, stored: StoredVersion, version: number): RuleVersion {
+  const { created_at, ...content } = stored;
+
   return {
-    ...version,
-    active_at: rule.active?.version === version.version ? rule.active.active_at : null,
+    rule_id: rule.rule_id,
+    ...content,
+    id: `${rule.rule_id}@${version}`,
+    version,
+    source_sha256: sourceHash(content.source),
+    created_at,
+    active_at: version === rule.versions.length ? created_at : null,
   };
 }
 
-function summary(rule: StoredRule, version: StoredVersion): RuleVersionSummary {
-  const { source: _source, ...rest } = version;
-
-  return { ...rest, active: rule.active?.version === version.version };
-}
-
-function requestProblems(issue: SchemaIssue.Issue): Problems {
-  return issuePaths(issue).map(({ path, message }) => ({
-    field: fieldPath(path, "body"),
-    message,
-  }));
+function summary({ source: _source, active_at, ...rest }: RuleVersion): RuleVersionSummary {
+  return { ...rest, active: active_at !== null };
 }
 
 function found<A>(
@@ -554,23 +540,29 @@ async function update<A>(
   path: string,
   change: (state: State) => Outcome<Change<A>>,
 ): Promise<Outcome<A>> {
+  let target: string;
   let release: () => Promise<void>;
 
   try {
     mkdirSync(dirname(path), { recursive: true });
-    release = await lock(path, LOCK_OPTIONS);
+    target = followLinks(path);
+    release = await lock(target, LOCK_OPTIONS);
   } catch (error) {
     return ioFailure("save", path, error);
   }
 
   try {
-    return changeLocked(path, change);
+    return changeLocked(path, target, change);
   } finally {
     await release().catch(ignoreSystemError);
   }
 }
 
-function changeLocked<A>(path: string, change: (state: State) => Outcome<Change<A>>): Outcome<A> {
+function changeLocked<A>(
+  path: string,
+  target: string,
+  change: (state: State) => Outcome<Change<A>>,
+): Outcome<A> {
   const state = load(path);
 
   if (Result.isFailure(state)) {
@@ -584,12 +576,28 @@ function changeLocked<A>(path: string, change: (state: State) => Outcome<Change<
   }
 
   try {
-    replaceFile(path, `${JSON.stringify(result.success.state, null, 2)}\n`);
+    replaceFile(target, `${JSON.stringify(result.success.state, null, 2)}\n`);
   } catch (error) {
     return ioFailure("save", path, error);
   }
 
   return Result.succeed(result.success.value);
+}
+
+function followLinks(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    if (errnoCode(error) !== "ENOENT") {
+      throw error;
+    }
+  }
+
+  const isDanglingLink = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+
+  return isDanglingLink
+    ? followLinks(resolve(realpathSync(dirname(path)), readlinkSync(path)))
+    : path;
 }
 
 function replaceFile(path: string, content: string): void {
@@ -635,32 +643,20 @@ function parseState(path: string, content: string): Outcome<State> {
   const state = decodeState(document);
 
   if (Result.isFailure(state)) {
-    const [problem] = requestProblems(state.failure.issue);
+    const [problem] = problemsIn(state.failure.issue, "body");
 
     return corrupt(path, `${problem?.field ?? "body"}: ${problem?.message ?? "unexpected value"}`);
   }
 
-  return isConsistent(state.success)
+  return hasUniqueIds(state.success)
     ? Result.succeed(state.success)
-    : corrupt(path, "its IDs or version numbers contradict each other");
+    : corrupt(path, "an ID is used twice");
 }
 
-function isConsistent(state: State): boolean {
+function hasUniqueIds(state: State): boolean {
   return (
     allUnique(state.rules.map((rule) => rule.rule_id)) &&
-    allUnique(state.virtual_models.map((model) => model.id)) &&
-    state.rules.every((rule) => hasConsistentVersions(rule))
-  );
-}
-
-function hasConsistentVersions(rule: StoredRule): boolean {
-  const { active } = rule;
-
-  return (
-    rule.versions.every(
-      (entry, index) => entry.version === index + 1 && entry.rule_id === rule.rule_id,
-    ) &&
-    (active === null || visibleVersions(rule).some((entry) => entry.version === active.version))
+    allUnique(state.virtual_models.map((model) => model.id))
   );
 }
 

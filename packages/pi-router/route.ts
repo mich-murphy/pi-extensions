@@ -1,4 +1,4 @@
-import type { ClassifierApi, ClassifierModel } from "@earendil-works/pi-ai";
+import type { ClassifierApi, ClassifierModel, Message } from "@earendil-works/pi-ai";
 import type {
   ExtensionAPI,
   ModelRegistry,
@@ -6,7 +6,7 @@ import type {
   ModelRouteRequest,
 } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
-import { modelCandidates } from "./candidates.ts";
+import { candidatesWithRoom, modelCandidates } from "./candidates.ts";
 import { DECISION_TIMEOUT_MS } from "./contract.ts";
 import type {
   Candidate,
@@ -21,12 +21,14 @@ import type { CustomRuleOutcome } from "./custom-rule.ts";
 import { classifyInTime, decideRoute } from "./decision.ts";
 import { finalRoutingError } from "./failure.ts";
 import type { RoutingProblem } from "./failure.ts";
-import { buildRuleRequest } from "./request-input.ts";
+import { buildRuleRequest, estimateInputTokens } from "./request-input.ts";
 import type { Catalog } from "./settings.ts";
 import { chooseStatic } from "./static.ts";
 import type { RouterStore } from "./store.ts";
 import { thinkingLevelWithinCap } from "./thinking.ts";
 import { reusableDecision, storeChoice, turnKey } from "./turn-cache.ts";
+import { messagesFromExtensions } from "./user-messages.ts";
+import type { SessionMessages } from "./user-messages.ts";
 
 export type RouterRegistry = Pick<
   ModelRegistry,
@@ -35,7 +37,13 @@ export type RouterRegistry = Pick<
 
 export type RouteContext = {
   readonly modelRegistry: RouterRegistry;
-  readonly sessionManager: { readonly getSessionId: () => string };
+  readonly sessionManager: {
+    readonly getSessionId: () => string;
+    readonly buildSessionProjection: () => SessionMessages;
+  };
+  readonly getContextUsage: () => { readonly tokens: number | null } | undefined;
+  readonly compactionReserve: (virtualModelId: string) => number;
+  readonly onDecisionFallback: (problem: string) => void;
 };
 
 export type RouterOptions = {
@@ -53,8 +61,10 @@ type RuleTurn = {
   readonly virtualModel: VirtualModel;
   readonly candidates: ReadonlyArray<Candidate>;
   readonly request: ModelRouteRequest;
+  readonly fromExtensions: ReadonlySet<Message>;
   readonly registry: RouterRegistry;
   readonly sessionId: string;
+  readonly onDecisionFallback: RouteContext["onDecisionFallback"];
 };
 
 function decisionModels(registry: RouterRegistry): ReadonlyArray<ClassifierModel<ClassifierApi>> {
@@ -139,6 +149,40 @@ function customChoice(outcome: CustomRuleOutcome): Choice {
   });
 }
 
+function conversationIndexes(
+  messages: ReadonlyArray<Message>,
+  wanted: ReadonlySet<Message>,
+): ReadonlySet<number> {
+  return new Set(
+    messages
+      .filter(({ role }) => role !== "system")
+      .flatMap((message, index) => (wanted.has(message) ? [index] : [])),
+  );
+}
+
+function usableCandidates(
+  virtualModel: VirtualModel,
+  candidates: ReadonlyArray<Candidate>,
+  request: ModelRouteRequest,
+  ctx: RouteContext,
+): ReadonlyArray<Candidate> {
+  if (
+    virtualModel.routing_rule_kind !== "builtin" ||
+    virtualModel.routing_rule_id !== "classify_route"
+  ) {
+    return candidates;
+  }
+
+  const measured = request.reason === "direct" ? undefined : ctx.getContextUsage()?.tokens;
+
+  return candidatesWithRoom({
+    candidates,
+    routeIds: virtualModel.routing_rule_config.routes.map(({ modelId }) => modelId),
+    tokensNeeded:
+      (measured ?? estimateInputTokens(request.messages)) + ctx.compactionReserve(virtualModel.id),
+  });
+}
+
 export function createRouter({ store, runRule, now, recordUsage }: RouterOptions) {
   function recordingClassify(registry: RouterRegistry): ModelRegistry["classify"] {
     return async (...call) => {
@@ -154,7 +198,7 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
   }
 
   async function chooseByRule(turn: RuleTurn): Promise<Choice> {
-    const { virtualModel, candidates, request, registry, sessionId } = turn;
+    const { virtualModel, candidates, request, fromExtensions, registry, sessionId } = turn;
 
     if (
       virtualModel.routing_rule_kind === "builtin" &&
@@ -171,6 +215,7 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
     const ruleRequest = buildRuleRequest({
       virtualModelId: virtualModel.id,
       messages: request.messages,
+      fromExtensions,
       reasoningRequested: request.thinkingLevel !== "off",
       hasSessionId: sessionId !== "",
     });
@@ -182,6 +227,8 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
         await decideRoute({
           routes,
           request: ruleRequest,
+          fromExtensions: conversationIndexes(request.messages, fromExtensions),
+          onFallback: turn.onDecisionFallback,
           candidates,
           classifier: findDecisionModel(registry, classifierModel),
           classify: recordingClassify(registry),
@@ -267,12 +314,29 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
     const registry = ctx.modelRegistry;
     const sessionId = ctx.sessionManager.getSessionId();
     const available = registry.getAvailable();
-    const candidates = modelCandidates(available);
-    const turn = turnKey({ sessionId, virtualModelId, messages: request.messages });
+    const candidates = usableCandidates(virtualModel, modelCandidates(available), request, ctx);
+    const fromExtensions = messagesFromExtensions(
+      request.messages,
+      ctx.sessionManager.buildSessionProjection(),
+    );
+    const turn = turnKey({
+      sessionId,
+      virtualModelId,
+      messages: request.messages,
+      fromExtensions,
+    });
     const reused = reusableDecision({ state: request.state, turn, candidates, now: now() });
     const choice =
       reused === undefined
-        ? await choose({ virtualModel, candidates, request, registry, sessionId })
+        ? await choose({
+            virtualModel,
+            candidates,
+            request,
+            fromExtensions,
+            registry,
+            sessionId,
+            onDecisionFallback: ctx.onDecisionFallback,
+          })
         : Result.succeed(reused);
 
     request.signal?.throwIfAborted();

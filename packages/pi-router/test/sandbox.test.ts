@@ -3,7 +3,7 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import type { RuleCall, RuleInput } from "../contract";
 import { runRule } from "../sandbox";
 
@@ -66,6 +66,29 @@ function fakeRuntime(script: string): string {
   chmodSync(path, 0o755);
 
   return path;
+}
+
+function slowRuntime(): string {
+  return fakeRuntime(`#!${realExecPath}
+const replies = [{ step: "started" }, { step: "ready" }, { step: "loaded", loadMs: 1 }];
+process.on("message", () => {
+  if (replies.length > 0) process.send(replies.shift());
+  else setTimeout(() => process.send({ step: "returned", json: "1", runMs: 1 }), 700);
+});
+process.send(replies.shift());`);
+}
+
+function countStartedChildren(): { readonly count: () => number } {
+  let started = 0;
+  const count = (): void => {
+    started += 1;
+  };
+  subscribe("child_process", count);
+  onTestFinished(() => {
+    unsubscribe("child_process", count);
+  });
+
+  return { count: () => started };
 }
 
 describe("runRule", () => {
@@ -222,6 +245,11 @@ describe("runRule", () => {
       message: /longer than 1000 ms/u,
     },
     {
+      problem: "source nested too deeply",
+      body: "return eval('['.repeat(1e5) + ']'.repeat(1e5))",
+      message: /call stack/u,
+    },
+    {
       problem: "runaway recursion",
       body: "const f = () => f() + 1; return f()",
       message: /call stack/u,
@@ -241,6 +269,52 @@ describe("runRule", () => {
       message: expectedMessage,
     });
   });
+
+  test.each([
+    ["parsing", "JSON.parse('['.repeat(1e5) + ']'.repeat(1e5))"],
+    ["recursion", "(function f() { return f() + 1; })()"],
+  ])("lets a rule catch too much %s and carry on", async (_name, expression) => {
+    const source = ruleReturning(
+      `try { ${expression} } catch (error) { return [error.name, 1 + 1] }`,
+    );
+
+    await expect(runRule(source, route)).resolves.toMatchObject({
+      ok: true,
+      value: ["RangeError", 2],
+    });
+  });
+
+  test("runs at most four children, without charging the wait to the time limit", async () => {
+    startSandboxWith(slowRuntime());
+    const started = countStartedChildren();
+    const runs = Array.from({ length: 9 }, async () => runRule("", route));
+
+    expect(started.count()).toBe(4);
+    await expect(Promise.all(runs)).resolves.toMatchObject(
+      Array.from({ length: 9 }, () => ({ ok: true, value: 1 })),
+    );
+    expect(started.count()).toBe(9);
+  }, 15_000);
+
+  test("cancels a waiting rule at once, without starting it or losing its place", async () => {
+    startSandboxWith(slowRuntime());
+    const started = countStartedChildren();
+    const running = Promise.all(Array.from({ length: 4 }, async () => runRule("", route)));
+    const controller = new AbortController();
+    const waiting = runRule("", route, controller.signal);
+    const next = runRule("", route);
+    controller.abort();
+    const first = await Promise.race([waiting, running]);
+
+    expect(first).toStrictEqual({
+      ok: false,
+      phase: "aborted",
+      message: "The request was cancelled.",
+    });
+    await expect(running).resolves.toHaveLength(4);
+    await expect(next).resolves.toMatchObject({ ok: true });
+    expect(started.count()).toBe(5);
+  }, 15_000);
 
   test("lets a rule use most of its CPU allowance", async () => {
     const source = ruleReturning(
@@ -370,6 +444,20 @@ setInterval(() => {}, 1e3);`),
     await expect(runRule(ruleReturning("return 1"), route)).resolves.toMatchObject({
       phase: "setup",
       message: "The sandbox stopped early (exit code 3).",
+    });
+  });
+
+  test("includes a short, cleaned part of what the runtime printed before it exited", async () => {
+    startSandboxWith(
+      fakeRuntime(
+        `#!${realExecPath}\nprocess.stderr.write("\\u001B[31mno types\\n" + "x".repeat(1e5), () => process.exit(1));`,
+      ),
+    );
+
+    await expect(runRule(ruleReturning("return 1"), route)).resolves.toStrictEqual({
+      ok: false,
+      phase: "setup",
+      message: `The sandbox stopped early (exit code 1): [31mno types ${"x".repeat(486)}`,
     });
   });
 

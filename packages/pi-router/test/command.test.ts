@@ -174,6 +174,40 @@ describe("the /router menu", () => {
 });
 
 describe("a virtual model's page", () => {
+  test("shows the last choice in this session and its reason", async () => {
+    const session = await commandSession();
+    const virtual = session.registry.find("router", "auto");
+    assert(virtual !== undefined);
+    await session.save(decisionModel);
+    await session.play(pick("auto"));
+
+    expect(session.screens[1]).toContain("Rule: Decision");
+    expect(session.screens[1]).not.toContain("Last choice");
+
+    await session.session.setModel(virtual);
+    await session.session.prompt("one");
+    session.classify.mockRejectedValue(new Error("judge is down"));
+    await session.session.prompt("two");
+    await session.play(pick("auto"));
+
+    expect(session.screens[1]).toContain("Last choice in this session: small/one");
+    expect(session.screens[1]).toContain("Reason: The decision model failed: judge is down");
+  });
+
+  test("doesn't show another virtual model's choice", async () => {
+    const session = await commandSession();
+    const virtual = session.registry.find("router", "auto");
+    assert(virtual !== undefined);
+    await session.save(decisionModel);
+    assert(Result.isSuccess(await session.store.createModel({ ...staticModel, id: "unused" })));
+    await session.session.setModel(virtual);
+    await session.session.prompt("one");
+    await session.play(pick("unused"));
+
+    expect(session.screens[1]).toContain("Rule: Static");
+    expect(session.screens[1]).not.toContain("Last choice");
+  });
+
   test("disables and enables", async () => {
     const session = await commandSession();
     await session.save({ ...decisionModel, max_thinking_level: "low" });

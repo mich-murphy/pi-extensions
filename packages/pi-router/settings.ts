@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { Result, Schema, SchemaIssue } from "effect";
 import { ConfigSchema } from "./contract.ts";
 import type { FieldProblem } from "./contract.ts";
 
 const MAX_ITEMS = 64;
+const MAX_SCHEMA_PROBLEMS = 20;
 
 export type Catalog = {
   readonly languageModels: ReadonlySet<string>;
@@ -13,38 +15,22 @@ type ConfigField = ConfigSchema["fields"][number];
 type ListField = Extract<ConfigField, { readonly kind: "list" }>;
 type SelectField = Extract<ConfigField, { readonly kind: "select" }>;
 export type Problems = ReadonlyArray<FieldProblem>;
-export type Path = ReadonlyArray<PropertyKey>;
 
-const SCALAR_KINDS = ["model", "classifier", "number", "text", "select"];
-const FIELD_KINDS = [...SCALAR_KINDS, "models", "list"];
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-const PROPERTIES_OF_KIND = new Map([
-  ["select", new Set<PropertyKey>(["options"])],
-  ["list", new Set<PropertyKey>(["minItems", "maxItems", "fields"])],
-]);
-
-const EXCESS_PROPERTY = "Unknown property.";
 
 const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1();
 
-const decodeConfigSchema = Schema.decodeUnknownResult(ConfigSchema, {
-  onExcessProperty: "error",
-  errors: "all",
-});
+export const strict = { onExcessProperty: "error", errors: "all" } as const;
+
+const decodeConfigSchema = Schema.decodeUnknownResult(ConfigSchema, strict);
 
 export const isRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 
-export function issuePaths(
-  issue: SchemaIssue.Issue,
-): ReadonlyArray<{ readonly path: Path; readonly message: string }> {
-  return formatIssue(issue).issues.map(({ path, message }) => ({
-    path: (path ?? []).map((segment) => (typeof segment === "object" ? segment.key : segment)),
-    message: message === "Expected no excess property" ? EXCESS_PROPERTY : message,
-  }));
+export function sourceHash(source: string): string {
+  return createHash("sha256").update(source).digest("hex");
 }
 
-export function fieldPath(path: Path, root: string): string {
+function fieldPath(path: ReadonlyArray<PropertyKey>, root: string): string {
   const joined = path
     .map((segment) => (typeof segment === "number" ? `[${segment}]` : `.${String(segment)}`))
     .join("");
@@ -52,73 +38,39 @@ export function fieldPath(path: Path, root: string): string {
   return joined === "" ? root : joined.replace(/^\./u, "");
 }
 
+export function problemsIn(issue: SchemaIssue.Issue, root: string, skippedSegments = 0): Problems {
+  return formatIssue(issue).issues.map(({ path = [], message }) => ({
+    field: fieldPath(
+      path
+        .slice(skippedSegments)
+        .map((segment) => (typeof segment === "object" ? segment.key : segment)),
+      root,
+    ),
+    message: message === "Expected no excess property" ? "Unknown property." : message,
+  }));
+}
+
+export function withinConfigSchema(problems: Problems): Problems {
+  return problems.map(({ field, message }) => ({
+    field: field === "config_schema" ? field : `config_schema.${field}`,
+    message,
+  }));
+}
+
 export function checkConfigSchema(value: unknown): Result.Result<ConfigSchema, Problems> {
   const decoded = decodeConfigSchema(value);
 
   if (Result.isFailure(decoded)) {
-    return Result.fail(shapeProblems(value, decoded.failure.issue));
+    return Result.fail(
+      problemsIn(decoded.failure.issue, "config_schema").slice(0, MAX_SCHEMA_PROBLEMS),
+    );
   }
 
   const problems = fieldListProblems(decoded.success.fields, "fields");
 
-  return problems.length === 0 ? Result.succeed(decoded.success) : Result.fail(problems);
-}
-
-function shapeProblems(value: unknown, issue: SchemaIssue.Issue): Problems {
-  const issues = issuePaths(issue);
-  const relevant = issues.filter(
-    (entry) => !comesFromAnotherKind(value, entry.path, entry.message),
-  );
-  const problems = new Map<string, FieldProblem>();
-
-  for (const { path, message } of relevant.length === 0 ? issues : relevant) {
-    const field = fieldPath(path, "config_schema");
-    problems.set(field, {
-      field,
-      message: path.at(-1) === "kind" ? `Expected one of: ${kindsAt(path).join(", ")}.` : message,
-    });
-  }
-
-  return [...problems.values()];
-}
-
-function kindsAt(path: Path): ReadonlyArray<string> {
-  return path.length > 3 ? SCALAR_KINDS : FIELD_KINDS;
-}
-
-function comesFromAnotherKind(value: unknown, path: Path, message: string): boolean {
-  const property = path.at(-1);
-  const kind = kindAt(value, path.slice(0, -1));
-
-  if (property === undefined || kind === undefined) {
-    return false;
-  }
-
-  if (property === "kind") {
-    return kindsAt(path).includes(kind);
-  }
-
-  return message === EXCESS_PROPERTY && PROPERTIES_OF_KIND.get(kind)?.has(property) === true;
-}
-
-function kindAt(value: unknown, path: Path): string | undefined {
-  let current = value;
-
-  for (const segment of path) {
-    if (Array.isArray(current) && typeof segment === "number") {
-      current = current[segment];
-    } else if (
-      isRecord(current) &&
-      typeof segment === "string" &&
-      Object.hasOwn(current, segment)
-    ) {
-      current = current[segment];
-    } else {
-      return undefined;
-    }
-  }
-
-  return isRecord(current) && typeof current.kind === "string" ? current.kind : undefined;
+  return problems.length === 0
+    ? Result.succeed(decoded.success)
+    : Result.fail(problems.slice(0, MAX_SCHEMA_PROBLEMS));
 }
 
 function fieldListProblems(fields: ReadonlyArray<ConfigField>, path: string): Problems {

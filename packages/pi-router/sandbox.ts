@@ -1,11 +1,14 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { Option, Schema } from "effect";
+import { replaceControlCharacters } from "@earendil-works/pi-tui";
+import { Effect, Option, Schema, Semaphore } from "effect";
 import { nodeEvenWhenPiIsBunCompiled } from "../shared/node-runtime";
 import { RULE_CPU_MS, RULE_WALL_MS } from "./contract";
 import type { RuleCall, RuleRun, RunRule } from "./contract";
 
+const MAX_RUNNING_CHILDREN = 4;
+const STDERR_LIMIT = 500;
 const STARTUP_LIMIT_MS = 5000;
 const KERNEL_CPU_LIMIT_SECONDS = Math.ceil((STARTUP_LIMIT_MS + RULE_WALL_MS) / 1000);
 const STOP_EVEN_IF_PI_IS_KILLED = `ulimit -t ${KERNEL_CPU_LIMIT_SECONDS} && exec "$0" "$@"`;
@@ -44,7 +47,7 @@ function startChild(): ChildProcess {
     cwd: trustedDirectoryBecauseBunRunsPreloadsFromCwd,
     env,
     serialization: "json",
-    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
   });
 }
 
@@ -69,6 +72,7 @@ async function runInChild(
   const { promise, resolve } = Promise.withResolvers<RuleRun>();
   let phase: "setup" | "load" | "execute" = "setup";
   let loadMs = 0;
+  let stderr = "";
 
   function fail(message: string): void {
     resolve({ ok: false, phase, message });
@@ -124,8 +128,13 @@ async function runInChild(
   child.on("error", (error) => {
     fail(`The sandbox failed: ${error.message}`);
   });
-  child.on("exit", (code, exitSignal) => {
-    fail(`The sandbox stopped early (${exitSignal ?? `exit code ${code}`}).`);
+  child.stderr?.setEncoding("utf8").on("data", (text: string) => {
+    stderr = (stderr + text).slice(0, STDERR_LIMIT);
+  });
+  child.on("close", (code, exitSignal) => {
+    const output = replaceControlCharacters(stderr).trim();
+    const cause = exitSignal ?? `exit code ${code}`;
+    fail(`The sandbox stopped early (${cause})${output === "" ? "." : `: ${output}`}`);
   });
   signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -173,11 +182,11 @@ function forgetExitedChild(child: ChildProcess): void {
   }
 }
 
-export const runRule: RunRule = async (source, call, signal) => {
-  if (signal?.aborted === true) {
-    return aborted;
-  }
-
+async function runInNewChild(
+  source: string,
+  call: RuleCall,
+  signal: AbortSignal | undefined,
+): Promise<RuleRun> {
   const job = describeJob(source, call);
   let child: ChildProcess;
 
@@ -194,5 +203,23 @@ export const runRule: RunRule = async (source, call, signal) => {
   } finally {
     await killAndWaitForExit(child);
     forgetExitedChild(child);
+  }
+}
+
+const childSlots = Semaphore.makeUnsafe(MAX_RUNNING_CHILDREN);
+
+export const runRule: RunRule = async (source, call, signal) => {
+  const untilChildExits = Effect.uninterruptible(
+    Effect.promise(async () => runInNewChild(source, call, signal)),
+  );
+
+  try {
+    return await Effect.runPromise(childSlots.withPermit(untilChildExits), { signal });
+  } catch (error) {
+    if (signal?.aborted === true) {
+      return aborted;
+    }
+
+    throw error;
   }
 };

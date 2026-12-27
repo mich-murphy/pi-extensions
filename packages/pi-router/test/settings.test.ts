@@ -90,11 +90,11 @@ describe("settings schema", () => {
     ["missing options", [{ ...model, kind: "select" }], "fields[0].options"],
     ["a repeated option", [{ ...select, options: [option, option] }], "fields[0].options[1].value"],
     ["a list without fields", [{ ...list, fields: [] }], "fields[0].fields"],
-    ["a list in a list", [{ ...list, fields: [list] }], "fields[0].fields[0].kind"],
+    ["a list in a list", [{ ...list, fields: [list] }], "fields[0].fields[0]"],
     [
       "models in a list",
       [{ ...list, fields: [{ ...model, kind: "models" }] }],
-      "fields[0].fields[0].kind",
+      "fields[0].fields[0]",
     ],
     ["minItems -1", [{ ...list, minItems: -1 }], "fields[0].minItems"],
     ["minItems 65", [{ ...list, minItems: 65 }], "fields[0].minItems"],
@@ -102,7 +102,7 @@ describe("settings schema", () => {
     ["maxItems 0", [{ ...list, maxItems: 0 }], "fields[0].maxItems"],
     ["maxItems 65", [{ ...list, maxItems: 65 }], "fields[0].maxItems"],
     ["a default", [{ ...model, default: "a/fast" }], "fields[0].default"],
-    ["an unknown kind", [{ ...model, kind: "date" }], "fields[0].kind"],
+    ["an unknown kind", [{ ...model, kind: "date" }], "fields[0]"],
     ["a long description", [{ ...model, description: "x".repeat(301) }], "fields[0].description"],
     ["a long placeholder", [{ ...model, placeholder: "x".repeat(201) }], "fields[0].placeholder"],
   ])("rejects %s", (_name, fields, field) => {
@@ -123,18 +123,37 @@ describe("settings schema", () => {
     expect(checkConfigSchema({ version: 1, fields: [wrong] })).toStrictEqual(
       Result.fail([
         {
-          field: "fields[0].kind",
-          message: "Expected one of: model, classifier, number, text, select, models, list.",
+          field: "fields[0]",
+          message:
+            "Expected an object whose kind is one of: model, classifier, number, text, select, models, list",
         },
       ]),
     );
     expect(checkConfigSchema({ version: 1, fields: [{ ...list, fields: [wrong] }] })).toStrictEqual(
       Result.fail([
         {
-          field: "fields[0].fields[0].kind",
-          message: "Expected one of: model, classifier, number, text, select.",
+          field: "fields[0].fields[0]",
+          message:
+            "Expected an object whose kind is one of: model, classifier, number, text, select",
         },
       ]),
+    );
+  });
+
+  test("reports at most 20 problems, and checks 16,000 unknown properties quickly", () => {
+    const unknown = Object.fromEntries(
+      Array.from({ length: 16_000 }, (_, index) => [`p${index}`, 1]),
+    );
+    const startedAt = performance.now();
+    const fields = fieldsOf({ version: 1, fields: [{ ...model, ...unknown }] });
+
+    expect(performance.now() - startedAt).toBeLessThan(2000);
+    expect(fields).toStrictEqual(Array.from({ length: 20 }, (_, index) => `fields[0].p${index}`));
+  });
+
+  test("reports at most 20 repeated keys", () => {
+    expect(fieldsOf({ version: 1, fields: Array.from({ length: 50 }, () => model) })).toHaveLength(
+      20,
     );
   });
 });

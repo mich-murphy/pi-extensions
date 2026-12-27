@@ -28,6 +28,20 @@ function candidateFor(model: Model<Api>): Candidate {
   };
 }
 
+export function candidatesWithRoom(options: {
+  readonly candidates: ReadonlyArray<Candidate>;
+  readonly routeIds: ReadonlyArray<string>;
+  readonly tokensNeeded: number;
+}): ReadonlyArray<Candidate> {
+  const { candidates, routeIds, tokensNeeded } = options;
+
+  const roomy = candidates.filter(
+    ({ contextWindow }) => contextWindow <= 0 || contextWindow >= tokensNeeded,
+  );
+
+  return roomy.some(({ routeId }) => routeIds.includes(routeId)) ? roomy : candidates;
+}
+
 export function modelCandidates(available: ReadonlyArray<Model<Api>>): ReadonlyArray<Candidate> {
   const candidates = new Map<string, Candidate>();
 

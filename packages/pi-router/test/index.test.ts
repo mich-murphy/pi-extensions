@@ -1,9 +1,12 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   DefaultResourceLoader,
   SessionManager,
   SettingsManager,
   createAgentSession,
 } from "@earendil-works/pi-coding-agent";
+import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { assert, describe, expect, onTestFinished, test, vi } from "vitest";
 import router from "../index.ts";
@@ -11,14 +14,24 @@ import { chose, decisionModel, fixture, staticModel } from "./router-fixture.ts"
 
 const STATE_ENTRY = "pi.virtual-model-state";
 
-async function startSession(models: ReadonlyArray<object>) {
-  const setup = await fixture();
+async function startSession(
+  models: ReadonlyArray<object>,
+  options: {
+    readonly extensions?: ReadonlyArray<ExtensionFactory>;
+    readonly parentSession?: string;
+    readonly settings?: object;
+    readonly smallContextWindow?: number;
+  } = {},
+) {
+  const { extensions = [], parentSession, settings = {}, ...fixtureOptions } = options;
+  const setup = await fixture(fixtureOptions);
   const { directory, registry, runtime, store } = setup;
 
   for (const model of models) {
     assert(Result.isSuccess(await store.createModel(model)));
   }
 
+  writeFileSync(join(directory, "settings.json"), JSON.stringify(settings));
   vi.stubEnv("PI_CODING_AGENT_DIR", directory);
   onTestFinished(() => {
     vi.unstubAllEnvs();
@@ -29,7 +42,7 @@ async function startSession(models: ReadonlyArray<object>) {
     cwd: directory,
     agentDir: directory,
     settingsManager,
-    extensionFactories: [router],
+    extensionFactories: [router, ...extensions],
   });
   await resourceLoader.reload();
 
@@ -41,7 +54,10 @@ async function startSession(models: ReadonlyArray<object>) {
     model: initial,
     modelRuntime: runtime,
     resourceLoader,
-    sessionManager: SessionManager.inMemory(directory),
+    sessionManager: SessionManager.inMemory(
+      directory,
+      parentSession === undefined ? {} : { parentSession },
+    ),
     settingsManager,
   });
   onTestFinished(() => {
@@ -86,6 +102,146 @@ async function startSession(models: ReadonlyArray<object>) {
 
   return { ...setup, ask, callTool, lastUserEntry, select, session, storedChoices };
 }
+
+function watchStderr() {
+  const write = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  onTestFinished(() => {
+    write.mockRestore();
+  });
+
+  return () => write.mock.calls.flat().join("");
+}
+
+const addsHiddenNote: ExtensionFactory = (pi) => {
+  pi.on("before_agent_start", () => ({
+    message: { customType: "note", content: "A HIDDEN NOTE", display: false },
+  }));
+};
+
+describe("messages from other extensions", () => {
+  test("don't stand in for the user's message", async () => {
+    const { ask, classify, select } = await startSession([{ ...decisionModel, id: "decides" }], {
+      extensions: [addsHiddenNote],
+    });
+    await select("decides");
+    await ask("my question");
+
+    expect(classify.mock.calls[0]?.[1].state).toMatchObject({
+      recentMessages: [
+        { role: "user", text: "my question" },
+        { role: "extension", text: "A HIDDEN NOTE" },
+      ],
+    });
+  });
+
+  test("don't start a new choice", async () => {
+    const { ask, classify, select, session } = await startSession([
+      { ...decisionModel, id: "decides" },
+    ]);
+    await select("decides");
+    await ask("my question");
+    classify.mockResolvedValue(chose("small/one"));
+    await session.sendCustomMessage(
+      { customType: "note", content: "go on", display: true },
+      { triggerTurn: true },
+    );
+
+    expect(session.messages.at(-1)).toMatchObject({ role: "assistant", provider: "large" });
+    expect(classify).toHaveBeenCalledOnce();
+  });
+});
+
+describe("long sessions", () => {
+  test("aren't compacted to fit a smaller route", async () => {
+    const { ask, classify, select, session } = await startSession(
+      [{ ...decisionModel, id: "decides" }],
+      { smallContextWindow: 40_000 },
+    );
+    classify.mockResolvedValue(chose("small/one"));
+    await select("decides");
+    await ask("x".repeat(80_000));
+    await ask("x".repeat(80_000));
+
+    await expect(ask("quick question")).resolves.toBe("large/one");
+    expect(session.sessionManager.getBranch().map(({ type }) => type)).not.toContain("compaction");
+  });
+
+  test("count the reserve set for the virtual model", async () => {
+    const { ask, classify, select } = await startSession([{ ...decisionModel, id: "decides" }], {
+      smallContextWindow: 100_000,
+      settings: { compaction: { modelOverrides: { "router/decides": { reserveTokens: 99_999 } } } },
+    });
+    classify.mockResolvedValue(chose("small/one"));
+    await select("decides");
+
+    await expect(ask("quick question")).resolves.toBe("large/one");
+  });
+});
+
+describe("sessions with automatic compaction turned off", () => {
+  test("ignore the reserve", async () => {
+    const { ask, classify, select } = await startSession([{ ...decisionModel, id: "decides" }], {
+      smallContextWindow: 100_000,
+      settings: { compaction: { enabled: false, reserveTokens: 99_999 } },
+    });
+    classify.mockResolvedValue(chose("small/one"));
+    await select("decides");
+
+    await expect(ask("quick question")).resolves.toBe("small/one");
+  });
+});
+
+describe("warnings", () => {
+  const usesRouterByDefault = { defaultProvider: "router", defaultModel: "auto" };
+
+  test("name the model in use when the default virtual model is missing", async () => {
+    const written = watchStderr();
+    await startSession([], { settings: usesRouterByDefault });
+
+    expect(written()).toBe(
+      "Router: Your default model router/auto isn't available. Pi is using small/one.\n",
+    );
+  });
+
+  test("explain a damaged settings file", async () => {
+    const written = watchStderr();
+    const { path, session } = await startSession([]);
+    writeFileSync(path, "{");
+    await session.reload();
+
+    expect(written()).toContain("is damaged: it isn't valid JSON");
+  });
+
+  test("stay off the terminal in a subagent's session", async () => {
+    const written = watchStderr();
+    await startSession([], { settings: usesRouterByDefault, parentSession: "/parent.jsonl" });
+
+    expect(written()).toBe("");
+  });
+
+  test("stay silent when nothing is wrong", async () => {
+    const written = watchStderr();
+    const { ask, select } = await startSession([{ ...decisionModel, id: "auto" }], {
+      settings: usesRouterByDefault,
+    });
+    await select("auto");
+    await ask("one");
+
+    expect(written()).toBe("");
+  });
+
+  test("report a failing decision model once per session", async () => {
+    const written = watchStderr();
+    const { ask, classify, select } = await startSession([{ ...decisionModel, id: "decides" }]);
+    classify.mockRejectedValue(new Error("judge is down"));
+    await select("decides");
+    await ask("one");
+    await ask("two");
+
+    expect(classify).toHaveBeenCalledTimes(2);
+    expect(written().match(/judge is down/gu)).toHaveLength(1);
+  });
+});
 
 describe("the extension in a Pi session", () => {
   test("offers enabled virtual models and routes them", async () => {

@@ -17,7 +17,7 @@ Each virtual model has one routing rule. The following table lists the kinds of 
 | Decision | Asks a small decision model which of your 2 to 16 routes fits the message. |
 | Custom | Runs JavaScript that you or Pi write. |
 
-Decision and custom rules choose once for each message, and then keep that model while Pi works on the reply, for up to an hour. Your next message gets a new choice. The rule also chooses again if Pi compacts the session, or an extension adds a message, during a reply.
+Decision and custom rules choose once for each message, and then keep that model while Pi works on the reply, for up to an hour. Your next message gets a new choice. The rule also chooses again if Pi compacts the session during a reply. Messages that other extensions add don't cause a new choice.
 
 A rule only picks the model. It doesn't change your messages.
 
@@ -33,7 +33,9 @@ A rule only picks the model. It doesn't change your messages.
 
 A Decision rule needs a decision model, such as `typesafe/jev-latest`, and a description of when to use each route. For example, you might describe one route as "Small edits and questions about one file" and another as "Changes that need a design or touch many files".
 
-Put your safest choice first. The rule uses the first available route if the decision model fails, gives an invalid answer, or takes longer than 2 seconds.
+Put your safest choice first. The rule uses the first available route if the decision model fails, gives an invalid answer, or takes longer than 2 seconds. Pi warns you the first time that this happens in a session. To see the last choice and its reason, run `/router`, and choose the virtual model.
+
+The rule skips a model if the conversation is too long for it and another route has room. If no route has room, the rule considers them all, and Pi compacts the session to fit the one that it picks.
 
 The decision model's provider receives shortened text from up to six recent messages. That includes tool results, which can hold file contents or secrets. It doesn't receive the system prompt, images, tool arguments, or the model's thinking.
 
@@ -69,7 +71,11 @@ Restart Pi, and then choose `typesafe/jev-1.16.0` as the decision model in `/rou
 
 Ask Pi for the rule that you want, such as "Add a routing rule that uses my large model when a message has an image." Pi can test a draft without publishing it or calling a model. When you publish a change, every virtual model that uses the rule switches to the new version.
 
-A rule runs in a separate process, without access to your files or the network. It can use 50 ms of processor time, and must finish within 1 second.
+A rule runs in a separate process, without access to your files or the network. It can use 50 ms of processor time, and must finish within 1 second. Its source can be up to 256 KiB, and deeply nested function calls fail.
+
+**Warning:** A custom rule sees your system prompt and conversation. If it asks a decision model a question, it can send that text to the decision model's provider. Read a rule before you publish it.
+
+Deleting a rule erases the source of its active version only. Earlier versions stay in the settings file, so don't put secrets in a rule.
 
 To read a rule's source, settings, and earlier versions, run `/router`, and choose **Routing rules**.
 
@@ -79,11 +85,13 @@ To read a rule's source, settings, and earlier versions, run `/router`, and choo
 - If a model can't think within the virtual model's maximum thinking level, the request fails.
 - Custom rules don't run on Windows.
 - Pi tells the answering model that it's the virtual model, because Pi names the model that you selected.
-- Pi's settings for a single model, such as `compaction.modelOverrides`, apply to `router/ID`, not to the model that answers.
+- Pi's settings for a single model, such as `compaction.modelOverrides`, apply to `router/ID`, not to the model that answers. Set `reserveTokens` for the smallest context window among your routes. If it's larger than a model's window, Pi compacts the session each time that model answers.
+- If a custom rule picks a model that's too small for the conversation, Pi compacts the session to fit. Later messages to a larger model get only the summary. To prevent this, compare `estimatedInputTokens` with each candidate's `contextWindow` in your rule.
+- Changing models can cost more than staying with one, because the new model hasn't cached the conversation. Pi also doesn't keep the prompt cache warm for virtual models.
 
 ## Troubleshoot
 
-If a virtual model isn't in `/model`, run `/router`, and check that it's enabled.
+If a virtual model isn't in `/model`, run `/router`, and check that it's enabled. If your default virtual model isn't available when Pi starts, Pi uses another model and tells you which one.
 
 The extension saves virtual models and rules in `~/.pi/agent/pi-router.json`. If Pi reports a problem with that file when it starts, fix the file, or move it elsewhere to start again.
 

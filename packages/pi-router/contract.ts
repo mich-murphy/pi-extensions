@@ -1,7 +1,9 @@
 import { Schema } from "effect";
 
+export const PROVIDER = "router";
 export const CONTENT_LIMIT = 64_000;
 export const CLASSIFY_LIMIT_BYTES = 64 * 1024;
+const RULE_SOURCE_LIMIT_BYTES = 256 * 1024;
 export const RULE_CPU_MS = 50;
 export const RULE_WALL_MS = 1000;
 export const DECISION_TIMEOUT_MS = 2000;
@@ -13,6 +15,14 @@ export const RuleId = Schema.String.check(
   Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u),
 );
 
+export const RuleSource = Schema.NonEmptyString.check(
+  Schema.makeFilter(
+    (source) =>
+      Buffer.byteLength(source) <= RULE_SOURCE_LIMIT_BYTES ||
+      `The source is larger than ${RULE_SOURCE_LIMIT_BYTES} bytes.`,
+  ),
+);
+
 export const thinkingCaps = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 const fieldBase = {
@@ -22,11 +32,11 @@ const fieldBase = {
   placeholder: Schema.optionalKey(text(200)),
 };
 
-const ScalarField = Schema.Union([
-  Schema.Struct({
-    ...fieldBase,
-    kind: Schema.Literals(["model", "classifier", "number", "text"]),
-  }),
+const scalarFields = [
+  Schema.Struct({ ...fieldBase, kind: Schema.Literal("model") }),
+  Schema.Struct({ ...fieldBase, kind: Schema.Literal("classifier") }),
+  Schema.Struct({ ...fieldBase, kind: Schema.Literal("number") }),
+  Schema.Struct({ ...fieldBase, kind: Schema.Literal("text") }),
   Schema.Struct({
     ...fieldBase,
     kind: Schema.Literal("select"),
@@ -34,10 +44,14 @@ const ScalarField = Schema.Union([
       Schema.Struct({ value: Schema.NonEmptyString, label: Schema.NonEmptyString }),
     ),
   }),
-]);
+] as const;
+
+const ScalarField = Schema.Union(scalarFields).annotate({
+  expected: "an object whose kind is one of: model, classifier, number, text, select",
+});
 
 const ConfigField = Schema.Union([
-  ScalarField,
+  ...scalarFields,
   Schema.Struct({ ...fieldBase, kind: Schema.Literal("models") }),
   Schema.Struct({
     ...fieldBase,
@@ -46,7 +60,9 @@ const ConfigField = Schema.Union([
     maxItems: Schema.optionalKey(Schema.Int),
     fields: Schema.Array(ScalarField),
   }),
-]);
+]).annotate({
+  expected: "an object whose kind is one of: model, classifier, number, text, select, models, list",
+});
 
 export const ConfigSchema = Schema.Struct({
   version: Schema.Literal(1),
@@ -63,22 +79,19 @@ export const RuleDraft = Schema.Struct({
   rule_id: RuleId,
   name: text(120),
   description: text(2000),
-  source: Schema.NonEmptyString,
+  source: RuleSource,
   config_schema: ConfigSchema,
 });
 
 export type RuleDraft = typeof RuleDraft.Type;
 
-export const RuleVersion = Schema.Struct({
-  ...RuleDraft.fields,
-  id: Schema.NonEmptyString,
-  version: Schema.Int,
-  source_sha256: Schema.NonEmptyString,
-  created_at: Schema.NonEmptyString,
-  active_at: Schema.NullOr(Schema.NonEmptyString),
-});
-
-export type RuleVersion = typeof RuleVersion.Type;
+export type RuleVersion = RuleDraft & {
+  readonly id: string;
+  readonly version: number;
+  readonly source_sha256: string;
+  readonly created_at: string;
+  readonly active_at: string | null;
+};
 
 const virtualModelBase = {
   id: RuleId,

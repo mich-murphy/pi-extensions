@@ -203,6 +203,8 @@ function fieldListMutations(fields: ReadonlyArray<Field>, path: Path): Array<Mut
 function fieldMutations(field: Field, path: Path): Array<Mutation> {
   const at = (name: string, property: string, ...values: ReadonlyArray<Json | undefined>) =>
     values.map((value) => mutation(name, [...path, property], value));
+  const badKinds = (name: string, ...values: ReadonlyArray<Json | undefined>) =>
+    values.map((value) => mutation(name, [...path, "kind"], value, named(path)));
 
   return [
     ...at("bad key", "key", "9a", "", "a-b", "é", 5, undefined),
@@ -210,9 +212,9 @@ function fieldMutations(field: Field, path: Path): Array<Mutation> {
     ...at("blank label", "label", "", " \t", undefined),
     ...at("bad help text", "description", "", "x".repeat(301)),
     ...at("bad help text", "placeholder", "", "x".repeat(201)),
-    ...at("bad kind", "kind", "date", undefined),
+    ...badKinds("bad kind", "date", undefined),
     ...at("unknown property", "default", "x"),
-    ...(path.length > 2 ? at("nested list", "kind", "list", "models") : []),
+    ...(path.length > 2 ? badKinds("nested list", "list", "models") : []),
     ...(field.kind === "select"
       ? optionMutations(field, path)
       : at("unknown property", "options", [])),

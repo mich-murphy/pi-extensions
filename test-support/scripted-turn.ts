@@ -7,6 +7,7 @@ export function scriptedTurn(
   model: Pick<Model<string>, "api" | "provider" | "id">,
   toolCalls: ReadonlyArray<ToolCall>,
   text: string,
+  inputTokens = 1,
 ) {
   const stream = createAssistantMessageEventStream();
   const stopReason = toolCalls.length > 0 ? "toolUse" : "stop";
@@ -18,11 +19,11 @@ export function scriptedTurn(
     provider: model.provider,
     model: model.id,
     usage: {
-      input: 1,
+      input: inputTokens,
       output: 1,
       cacheRead: 0,
       cacheWrite: 0,
-      totalTokens: 2,
+      totalTokens: inputTokens + 1,
       cost: ZERO_COST,
     },
     stopReason,

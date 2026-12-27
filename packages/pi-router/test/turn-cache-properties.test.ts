@@ -81,7 +81,12 @@ function drawHistory(tc: TestCase) {
 }
 
 function keyOf(messages: ReadonlyArray<Message>): string {
-  const key = turnKey({ sessionId: "s", virtualModelId: "auto", messages });
+  const key = turnKey({
+    sessionId: "s",
+    virtualModelId: "auto",
+    messages,
+    fromExtensions: new Set(),
+  });
   assert.ok(key !== undefined);
 
   return key;

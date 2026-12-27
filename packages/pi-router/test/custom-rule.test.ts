@@ -95,6 +95,28 @@ describe("a rule that picks a candidate", () => {
     expect(outcome).toMatchObject({ ok: false, phase: "decision", message: containsMessage });
   });
 
+  test("cuts a long reason instead of failing", async () => {
+    const outcome = await runCustomRule(
+      job(
+        `export default { route(input) { return { candidateId: input.defaultCandidateId, reason: "r".repeat(250_000) }; } };`,
+      ),
+    );
+
+    expect(outcome).toMatchObject({ ok: true, decision: { reason: `${"r".repeat(999)}…` } });
+  });
+
+  test("cuts a long unknown candidate ID in its error", async () => {
+    const outcome = await runCustomRule(
+      job(`export default { route() { return { candidateId: "c".repeat(250_000) }; } };`),
+    );
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      phase: "decision",
+      message: `The rule returned an unknown candidate: ${"c".repeat(999)}…`,
+    });
+  });
+
   test("fails when the rule throws", async () => {
     const outcome = await runCustomRule(
       job(`export default { route() { throw new Error("broken rule"); } };`),

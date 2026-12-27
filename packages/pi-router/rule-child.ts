@@ -4,6 +4,7 @@ import type { JSValueHandle } from "quickjs-wasi";
 import type { RuleJob } from "./sandbox.ts";
 
 const MEMORY_LIMIT_BYTES = 128 * 1024 * 1024;
+const LARGEST_STACK_THAT_FAILS_INSIDE_THE_VM_BYTES = 64 * 1024;
 const RESULT_LIMIT = 256 * 1024;
 const MESSAGE_LIMIT = 1000;
 
@@ -134,6 +135,7 @@ async function createVm(): Promise<QuickJS> {
   return QuickJS.create({
     wasm,
     memoryLimit: MEMORY_LIMIT_BYTES,
+    maxStackSize: LARGEST_STACK_THAT_FAILS_INSIDE_THE_VM_BYTES,
     interruptHandler: () => threadCpuMs() > cpuDeadline,
   });
 }

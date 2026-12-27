@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
+import { VIRTUAL_MODEL_STATE_ENTRY } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Option, Schema } from "effect";
-import { CHOICE_LIFETIME_MS, Decision } from "./contract.ts";
+import { CHOICE_LIFETIME_MS, Decision, PROVIDER } from "./contract.ts";
 import type { Candidate } from "./contract.ts";
 
 const StoredChoice = Schema.Struct({
@@ -14,6 +16,27 @@ export type StoredChoice = typeof StoredChoice.Type;
 
 const decodeStoredChoice = Schema.decodeUnknownOption(StoredChoice);
 
+const decodeSavedState = Schema.decodeUnknownOption(
+  Schema.Struct({
+    provider: Schema.Literal(PROVIDER),
+    modelId: Schema.String,
+    state: StoredChoice,
+  }),
+);
+
+export function lastDecision(
+  branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>,
+  virtualModelId: string,
+): Decision | undefined {
+  return branch
+    .flatMap((entry) =>
+      entry.type === "custom" && entry.customType === VIRTUAL_MODEL_STATE_ENTRY
+        ? Option.toArray(decodeSavedState(entry.data))
+        : [],
+    )
+    .findLast(({ modelId }) => modelId === virtualModelId)?.state.decision;
+}
+
 function hashedParts(message: Message): ReadonlyArray<unknown> {
   return message.role === "toolResult"
     ? [message.role, message.content, message.toolCallId, message.toolName, message.isError]
@@ -24,9 +47,12 @@ export function turnKey(options: {
   readonly sessionId: string | undefined;
   readonly virtualModelId: string;
   readonly messages: ReadonlyArray<Message>;
+  readonly fromExtensions: ReadonlySet<Message>;
 }): string | undefined {
-  const { sessionId, virtualModelId, messages } = options;
-  const latestUser = messages.findLastIndex((message) => message.role === "user");
+  const { sessionId, virtualModelId, messages, fromExtensions } = options;
+  const latestUser = messages.findLastIndex(
+    (message) => message.role === "user" && !fromExtensions.has(message),
+  );
 
   if (sessionId === undefined || sessionId === "" || latestUser === -1) {
     return undefined;

@@ -12,6 +12,7 @@ import type {
   ProviderClassifier,
 } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRouteReason } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { assert, expect, onTestFinished, vi } from "vitest";
 import { scriptedTurn } from "../../../test-support/scripted-turn.ts";
@@ -96,10 +97,11 @@ export function chose(choice: string): ClassifierResult {
 export async function fixture(
   options: {
     readonly sessionId?: string;
+    readonly smallContextWindow?: number;
     readonly thinkingLevelMap?: NonNullable<Model<Api>["thinkingLevelMap"]>;
   } = {},
 ) {
-  const { thinkingLevelMap = {} } = options;
+  const { thinkingLevelMap = {}, smallContextWindow = 200_000 } = options;
   const directory = mkdtempSync(join(tmpdir(), "pi-router-route-"));
   onTestFinished(() => {
     rmSync(directory, { recursive: true, force: true });
@@ -113,12 +115,16 @@ export async function fixture(
   const registry = new ModelRegistry(runtime);
   const classify = vi.fn<ProviderClassifier["classify"]>(async () => chose("large/one"));
 
-  for (const provider of ["small", "large"]) {
+  for (const [provider, contextWindow] of [
+    ["small", smallContextWindow],
+    ["large", 200_000],
+  ] as const) {
     runtime.registerProvider(provider, {
       baseUrl: "scripted://offline",
       apiKey: "offline",
       api: "offline-api",
-      streamSimple: (model) => scriptedTurn(model, [], "done"),
+      streamSimple: (model, context) =>
+        scriptedTurn(model, [], "done", Math.ceil(JSON.stringify(context.messages).length / 4)),
       models: [
         {
           id: "one",
@@ -127,7 +133,7 @@ export async function fixture(
           thinkingLevelMap,
           input: ["text"],
           cost: NO_COST,
-          contextWindow: 200_000,
+          contextWindow,
           maxTokens: 8192,
         },
       ],
@@ -162,6 +168,8 @@ export async function fixture(
   const recordUsage = vi.fn<RouterOptions["recordUsage"]>();
   const route = createRouter({ store, runRule: run, now: () => clock.now, recordUsage });
   const sessionId = options.sessionId ?? "session-1";
+  const session = { tokens: 0, reserve: 0 };
+  const onDecisionFallback = vi.fn<(problem: string) => void>();
 
   runtime.registerVirtualModel({
     provider: "router",
@@ -171,7 +179,13 @@ export async function fixture(
     route: async (request) =>
       route("auto", request, {
         modelRegistry: registry,
-        sessionManager: { getSessionId: () => sessionId },
+        sessionManager: {
+          getSessionId: () => sessionId,
+          buildSessionProjection: () => ({ messages: [] }),
+        },
+        getContextUsage: () => ({ tokens: session.tokens }),
+        compactionReserve: () => session.reserve,
+        onDecisionFallback,
       }),
   });
 
@@ -189,6 +203,7 @@ export async function fixture(
       readonly state?: unknown;
       readonly thinkingLevel?: ModelThinkingLevel;
       readonly signal?: AbortSignal;
+      readonly reason?: ModelRouteReason;
     } = {},
   ) {
     const virtual = registry.find("router", "auto");
@@ -214,6 +229,7 @@ export async function fixture(
     classify,
     clock,
     directory,
+    onDecisionFallback,
     path,
     publish,
     recordUsage,
@@ -222,6 +238,7 @@ export async function fixture(
     run,
     runtime,
     save,
+    session,
     store,
   };
 }

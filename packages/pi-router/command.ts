@@ -1,9 +1,9 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { thinkingCaps } from "./contract.ts";
-import type { ConfigSchema, RuleConfig, VirtualModel } from "./contract.ts";
-import { operations } from "./operations.ts";
-import type { OperationContext, OperationName, OperationValue } from "./operations.ts";
+import type { ConfigSchema, Decision, RuleConfig, RuleVersion, VirtualModel } from "./contract.ts";
+import { builtinRules, listModels } from "./operations.ts";
+import type { BuiltinRule, ListedModel, OperationContext } from "./operations.ts";
 import {
   clean,
   describeProblem,
@@ -13,8 +13,9 @@ import {
   startingValues,
 } from "./settings-form.ts";
 import type { Choice, FormRow, ModelChoices, Screens } from "./settings-form.ts";
-import type { StoreFailure } from "./store.ts";
+import type { Outcome, StoreFailure } from "./store.ts";
 import type { OperationHost } from "./tools.ts";
+import { lastDecision } from "./turn-cache.ts";
 
 const DEFAULT_DECISION_MODEL = "typesafe/jev-latest";
 const NO_LIMIT = "none";
@@ -24,8 +25,7 @@ const ID_RULES =
 
 type Fields = ConfigSchema["fields"];
 type Lines = ReadonlyArray<string>;
-type Listed = Extract<OperationValue, { readonly profiles: unknown }>["profiles"][number];
-type VirtualProfile = Extract<Listed, { readonly built_in: false }>;
+type VirtualProfile = Extract<ListedModel, { readonly built_in: false }>;
 
 type Rule = {
   readonly id: string;
@@ -55,25 +55,14 @@ type Session = {
   readonly ui: ExtensionCommandContext["ui"];
   readonly context: OperationContext;
   readonly modelsChanged: () => void;
+  readonly lastDecision: (virtualModelId: string) => Decision | undefined;
 };
 
-type Outcome<A> = Result.Result<A, StoreFailure>;
-
-async function read<A>(
-  context: OperationContext,
-  name: OperationName,
-  params: object,
-  select: (value: OperationValue) => A,
-): Promise<Outcome<A>> {
-  return Result.map(await operations[name](params, context), select);
-}
-
 async function write(
-  { context, modelsChanged }: Session,
-  name: "models.create" | "models.delete" | "routingRules.revoke",
-  params: object,
+  { modelsChanged }: Session,
+  change: Promise<Outcome<unknown>>,
 ): Promise<StoreFailure | undefined> {
-  const result = await operations[name](params, context);
+  const result = await change;
 
   if (Result.isFailure(result)) {
     return result.failure;
@@ -85,7 +74,7 @@ async function write(
 }
 
 async function changeModel(
-  { context, modelsChanged }: Session,
+  session: Session,
   shown: VirtualProfile,
   changes: object,
 ): Promise<StoreFailure | undefined> {
@@ -96,28 +85,25 @@ async function changeModel(
     available: _available,
     ...expected
   } = shown;
-  const result = await context.store.upsertModel(shown.id, { ...expected, ...changes }, expected);
 
-  if (Result.isFailure(result)) {
-    return result.failure;
-  }
-
-  modelsChanged();
-
-  return undefined;
+  return write(
+    session,
+    session.context.store.upsertModel(shown.id, { ...expected, ...changes }, expected),
+  );
 }
 
-function modelChoices(profiles: ReadonlyArray<Listed>): ModelChoices {
+function choices(
+  listed: ReadonlyArray<ListedModel>,
+  kind: ListedModel["type"],
+  value: string,
+): ReadonlyArray<Choice> {
+  return listed.flatMap(({ id, type }) => (type === kind ? [{ id, label: id, value }] : []));
+}
+
+function modelChoices(profiles: ReadonlyArray<ListedModel>): ModelChoices {
   const physical = profiles.filter((profile) => profile.built_in);
   const usable = physical.filter((profile) => profile.available);
   const unusable = physical.filter((profile) => !profile.available);
-
-  const choices = (
-    listed: ReadonlyArray<Listed>,
-    kind: Listed["type"],
-    value: string,
-  ): ReadonlyArray<Choice> =>
-    listed.flatMap(({ id, type }) => (type === kind ? [{ id, label: id, value }] : []));
 
   return {
     language: [
@@ -128,32 +114,24 @@ function modelChoices(profiles: ReadonlyArray<Listed>): ModelChoices {
   };
 }
 
-function rulesIn(value: OperationValue): ReadonlyArray<Rule> {
-  return "rules" in value
-    ? value.rules.map((rule) => ({
-        id: rule.rule_id,
-        kind: "version" in rule ? "custom" : "builtin",
-        name: clean(rule.name),
-        description: rule.description,
-        source: rule.source,
-        fields: rule.config_schema?.fields ?? [],
-        ...("version" in rule ? { version: rule.version } : null),
-      }))
-    : [];
+function ruleOf(rule: RuleVersion | BuiltinRule): Rule {
+  return {
+    id: rule.rule_id,
+    kind: "version" in rule ? "custom" : "builtin",
+    name: clean(rule.name),
+    description: rule.description,
+    source: rule.source,
+    fields: rule.config_schema?.fields ?? [],
+    ...("version" in rule ? { version: rule.version } : null),
+  };
 }
 
-async function load(context: OperationContext): Promise<Outcome<Snapshot>> {
-  const profiles = await read(context, "models.list", {}, (value) =>
-    "profiles" in value ? value.profiles : [],
-  );
-  const builtin = await read(context, "routingRules.builtins.list", {}, rulesIn);
-  const custom = await read(context, "routingRules.list", {}, rulesIn);
-
-  return Result.all([profiles, builtin, custom]).pipe(
-    Result.map(([listed, builtinRules, customRules]) => ({
+function load(context: OperationContext): Outcome<Snapshot> {
+  return Result.all([listModels(context), context.store.listRules()]).pipe(
+    Result.map(([listed, customRules]) => ({
       virtualModels: listed.flatMap((profile) => (profile.built_in ? [] : [profile])),
       models: modelChoices(listed),
-      rules: [...builtinRules, ...customRules],
+      rules: [...builtinRules(), ...customRules].map((rule) => ruleOf(rule)),
     })),
   );
 }
@@ -201,8 +179,8 @@ function explain(failure: StoreFailure, fields: Fields = []): Lines {
   }
 }
 
-async function loadOrNotify({ context, ui }: Session): Promise<Snapshot | undefined> {
-  const loaded = await load(context);
+function loadOrNotify({ context, ui }: Session): Snapshot | undefined {
+  const loaded = load(context);
 
   if (Result.isFailure(loaded)) {
     ui.notify(explain(loaded.failure).join("\n"), "error");
@@ -229,6 +207,15 @@ function ruleName(snapshot: Snapshot, model: VirtualModel): string {
 
 function status(model: VirtualProfile): string {
   return `${model.enabled ? "Enabled" : "Disabled"} · ${model.available ? "Available" : "Not available"}`;
+}
+
+function lastChoiceLines(decision: Decision | undefined): Lines {
+  return decision === undefined
+    ? []
+    : [
+        `Last choice in this session: ${clean(decision.candidateId)}`,
+        ...(decision.reason === undefined ? [] : [`Reason: ${clean(decision.reason)}`]),
+      ];
 }
 
 function usersOf({ virtualModels }: Snapshot, rule: Rule): string {
@@ -406,7 +393,7 @@ async function editVirtualModel(
       };
 
       const failure = await (existing === undefined
-        ? write(session, "models.create", { id: draft.id, ...settings })
+        ? write(session, session.context.store.createModel({ id: draft.id, ...settings }))
         : changeModel(session, existing, settings));
 
       return failure === undefined ? [] : [NOT_SAVED, ...explain(failure, rule.fields)];
@@ -454,7 +441,7 @@ async function virtualModelPage(
   problems: Lines = [],
   selected?: string,
 ): Promise<void> {
-  const snapshot = await loadOrNotify(session);
+  const snapshot = loadOrNotify(session);
 
   if (snapshot === undefined) {
     return;
@@ -475,7 +462,12 @@ async function virtualModelPage(
 
   const action = await session.screens.choose({
     title: id,
-    note: [`Rule: ${ruleName(snapshot, model)}`, status(model), ...problems],
+    note: [
+      `Rule: ${ruleName(snapshot, model)}`,
+      status(model),
+      ...lastChoiceLines(session.lastDecision(id)),
+      ...problems,
+    ],
     selected,
     choices: [
       { id: "edit", label: "Edit" },
@@ -518,7 +510,7 @@ async function virtualModelPage(
         return virtualModelPage(session, id, [], action);
       }
 
-      const failure = await write(session, "models.delete", { name: id });
+      const failure = await write(session, session.context.store.deleteModel(id));
 
       if (failure !== undefined) {
         return virtualModelPage(session, id, explain(failure), action);
@@ -546,12 +538,8 @@ function settingLines(fields: Fields, indent = "  "): Lines {
 }
 
 async function versionsPage(session: Session, rule: Rule, selected?: string): Promise<void> {
-  const listed = await read(
-    session.context,
-    "routingRules.versions.list",
-    { ruleId: rule.id },
-    (value) => ("versions" in value ? value.versions.filter(({ active }) => !active) : []),
-  );
+  const { store } = session.context;
+  const listed = store.listVersions(rule.id);
 
   if (Result.isFailure(listed)) {
     session.ui.notify(explain(listed.failure).join("\n"), "error");
@@ -559,7 +547,9 @@ async function versionsPage(session: Session, rule: Rule, selected?: string): Pr
     return;
   }
 
-  if (listed.success.length === 0) {
+  const earlier = listed.success.filter(({ active }) => !active);
+
+  if (earlier.length === 0) {
     session.ui.notify("This rule has no earlier versions.", "info");
 
     return;
@@ -569,7 +559,7 @@ async function versionsPage(session: Session, rule: Rule, selected?: string): Pr
     title: `${rule.name}: earlier versions`,
     note: ["To go back to one, ask Pi to publish its source as a new version."],
     selected,
-    choices: listed.success.map(({ version, created_at: created }) => ({
+    choices: earlier.map(({ version, created_at: created }) => ({
       id: String(version),
       label: `Version ${version}`,
       value: `Published ${created}`,
@@ -580,17 +570,12 @@ async function versionsPage(session: Session, rule: Rule, selected?: string): Pr
     return;
   }
 
-  const found = await read(
-    session.context,
-    "routingRules.versions.read",
-    { ruleId: rule.id, version: Number(choice) },
-    (value) => ("version" in value ? value.version.source : ""),
-  );
+  const found = store.readVersion(rule.id, Number(choice));
 
   if (Result.isFailure(found)) {
     session.ui.notify(explain(found.failure).join("\n"), "error");
   } else {
-    await session.screens.showText(`${rule.name}, version ${choice}`, found.success);
+    await session.screens.showText(`${rule.name}, version ${choice}`, found.success.source);
   }
 
   return versionsPage(session, rule, choice);
@@ -633,7 +618,7 @@ async function rulePage(
     await versionsPage(session, rule);
   } else if (action === "delete") {
     if (await session.ui.confirm(`Delete ${rule.name}?`, "This can't be undone.")) {
-      const failure = await write(session, "routingRules.revoke", { ruleId: rule.id });
+      const failure = await write(session, session.context.store.revokeRule(rule.id));
 
       if (failure === undefined) {
         session.ui.notify(`Deleted ${rule.name}.`, "info");
@@ -651,7 +636,7 @@ async function rulePage(
 }
 
 async function rulesPage(session: Session, selected?: string): Promise<void> {
-  const snapshot = await loadOrNotify(session);
+  const snapshot = loadOrNotify(session);
 
   if (snapshot === undefined) {
     return;
@@ -680,7 +665,7 @@ async function rulesPage(session: Session, selected?: string): Promise<void> {
 }
 
 async function mainPage(session: Session, selected?: string): Promise<void> {
-  const snapshot = await loadOrNotify(session);
+  const snapshot = loadOrNotify(session);
 
   if (snapshot === undefined) {
     return;
@@ -728,7 +713,7 @@ export function registerRouterCommand(
       const context = host.contextFor(ctx);
 
       if (!ctx.hasUI) {
-        const loaded = await load(context);
+        const loaded = load(context);
         const lines = Result.isFailure(loaded) ? explain(loaded.failure) : summary(loaded.success);
         process.stderr.write(`${lines.join("\n")}\n`);
       } else if (args.trim() === "") {
@@ -737,6 +722,7 @@ export function registerRouterCommand(
           ui: ctx.ui,
           context,
           modelsChanged: host.modelsChanged,
+          lastDecision: (id) => lastDecision(ctx.sessionManager.getBranch(), id),
         });
       } else {
         ctx.ui.notify("Usage: /router", "warning");

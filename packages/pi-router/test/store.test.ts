@@ -6,9 +6,11 @@ import fs, {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -24,6 +26,7 @@ const SOURCE = "export default { route: (input) => ({ candidateId: input.default
 const START = Date.parse("2026-01-01T00:00:00.000Z");
 const CHILD_TIMEOUT_MS = 60_000;
 const PUBLISHES_PER_PROCESS = 15;
+const RULE_SOURCE_LIMIT_BYTES = 262_144;
 
 const catalog = {
   languageModels: new Set(["a/fast", "b/strong"]),
@@ -217,6 +220,12 @@ describe("routing rules", () => {
     ["a long name", { name: "x".repeat(121) }, "name"],
     ["a long description", { description: "x".repeat(2001) }, "description"],
     ["an empty source", { source: "" }, "source"],
+    ["a source over the limit", { source: "x".repeat(RULE_SOURCE_LIMIT_BYTES + 1) }, "source"],
+    [
+      "a source over the limit only in bytes",
+      { source: "é".repeat(RULE_SOURCE_LIMIT_BYTES / 2 + 1) },
+      "source",
+    ],
     ["no schema", { config_schema: null }, "config_schema"],
     [
       "a schema that breaks a rule",
@@ -229,6 +238,37 @@ describe("routing rules", () => {
 
     expect(failure).toMatchObject({ status: 400, error: "invalid_request", fields: [{ field }] });
     expect(existsSync(path)).toBe(false);
+  });
+
+  test("accepts a source of exactly the limit", async () => {
+    const { store } = fixture();
+    const source = "é".repeat(RULE_SOURCE_LIMIT_BYTES / 2);
+
+    expect(ok(await store.publishRule({ ...draft, source })).source).toBe(source);
+  });
+
+  test("erases a deleted version from the file and keeps the earlier one", async () => {
+    const { path, store } = fixture();
+    ok(await store.publishRule({ ...draft, source: "earlier" }));
+    ok(await store.publishRule({ ...draft, source: "pasted-secret" }));
+    expect(readFileSync(path, "utf8")).toContain("pasted-secret");
+    ok(await store.revokeRule("prefer"));
+
+    expect(readFileSync(path, "utf8")).not.toContain("pasted-secret");
+    ok(await store.publishRule(draft));
+    expect(ok(store.readVersion("prefer", 1)).source).toBe("earlier");
+  });
+
+  test("stores no version field that can be derived", async () => {
+    const { path, store } = fixture();
+    ok(await store.publishRule(draft));
+    const { rule_id, ...content } = draft;
+
+    expect(JSON.parse(readFileSync(path, "utf8"))).toStrictEqual({
+      version: 1,
+      rules: [{ rule_id, versions: [{ ...content, created_at: "2026-01-01T00:00:01.000Z" }] }],
+      virtual_models: [],
+    });
   });
 
   test("accepts a 64-character ID", async () => {
@@ -493,8 +533,8 @@ describe("router data file", () => {
     ["empty", "", "corrupt"],
     ["the wrong shape", '{"version":1,"rules":{}}', "corrupt"],
     [
-      "an active version that doesn't exist",
-      '{"version":1,"rules":[{"rule_id":"a","active":{"version":1,"active_at":"x"},"revoked":[],"versions":[]}],"virtual_models":[]}',
+      "using one rule ID twice",
+      '{"version":1,"rules":[{"rule_id":"a","versions":[]},{"rule_id":"a","versions":[]}],"virtual_models":[]}',
       "corrupt",
     ],
     ["from a newer format", '{"version":2,"anything":true}', "newer_format"],
@@ -516,6 +556,32 @@ describe("router data file", () => {
 
     expect(readFileSync(path, "utf8")).toBe(content);
     expect(readdirSync(dirname(path))).toStrictEqual(["pi-router.json"]);
+  });
+
+  test.each([
+    ["an existing file", "router.json"],
+    ["a file that doesn't exist yet", "other.json"],
+  ])("stays a symlink to %s, which gets the change", async (_name, existing) => {
+    const { path, store } = fixture();
+    const target = join(dirname(path), "..", "dotfiles", "router.json");
+    const link = "../dotfiles/router.json";
+    write(join(dirname(target), existing), '{"version":1,"rules":[],"virtual_models":[]}');
+    mkdirSync(dirname(path), { recursive: true });
+    symlinkSync(link, path);
+    ok(await store.publishRule(draft));
+
+    expect(readlinkSync(path)).toBe(link);
+    expect(readFileSync(target, "utf8")).toContain("prefer");
+    expect(ok(store.readRule("prefer")).version).toBe(1);
+    expect(readdirSync(dirname(path))).toStrictEqual(["pi-router.json"]);
+  });
+
+  test("reports a symlink that points to itself", async () => {
+    const { path, store } = fixture();
+    mkdirSync(dirname(path), { recursive: true });
+    symlinkSync("pi-router.json", path);
+
+    expect(failed(await store.publishRule(draft))).toMatchObject({ status: 503, reason: "io" });
   });
 
   test("survives a write that stops partway", async () => {

@@ -7,6 +7,7 @@ import type {
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { DECISION_TIMEOUT_MS } from "./contract.ts";
 import type { Candidate, Decision, RuleMessage, RuleRequest, VirtualModel } from "./contract.ts";
+import { shorten as shortenProblem } from "./failure.ts";
 
 const RECENT_MESSAGES = 6;
 const LATEST_USER_TEXT_LIMIT = 8000;
@@ -32,6 +33,8 @@ type AvailableRoute = {
 export type DecisionOptions = {
   readonly routes: DecisionRoutes;
   readonly request: RuleRequest;
+  readonly fromExtensions: ReadonlySet<number>;
+  readonly onFallback: (problem: string) => void;
   readonly candidates: ReadonlyArray<Candidate>;
   readonly classifier: ClassifierModel<ClassifierApi> | undefined;
   readonly classify: ModelRegistry["classify"];
@@ -56,7 +59,7 @@ function shorten(text: string, limit: number): string {
   return `${text.slice(0, head)}${ELLIPSIS}${text.slice(text.length - (kept - head))}`.toWellFormed();
 }
 
-function summarize(message: RuleMessage, limit: number) {
+function summarize(message: RuleMessage, role: RuleMessage["role"] | "extension", limit: number) {
   const blocks =
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
@@ -71,16 +74,24 @@ function summarize(message: RuleMessage, limit: number) {
       : blocks.flatMap((block) => (block.type === "toolCall" ? [block.name] : []));
 
   return {
-    role: message.role,
+    role,
     text: shorten(text, limit),
     ...(images === 0 ? null : { images }),
     ...(toolNames.length === 0 ? null : { tools: shorten(toolNames.join(", "), TOOL_NAMES_LIMIT) }),
   };
 }
 
-function classifierState(request: RuleRequest): ClassifierContext["state"] {
-  const recent = request.context.messages.slice(-RECENT_MESSAGES);
-  const latestUser = recent.findLastIndex((message) => message.role === "user");
+function classifierState(
+  request: RuleRequest,
+  fromExtensions: ReadonlySet<number>,
+): ClassifierContext["state"] {
+  const recent = request.context.messages
+    .map((message, index) => ({
+      message,
+      role: fromExtensions.has(index) ? ("extension" as const) : message.role,
+    }))
+    .slice(-RECENT_MESSAGES);
+  const latestUser = recent.findLastIndex(({ role }) => role === "user");
 
   return {
     stats: {
@@ -90,8 +101,8 @@ function classifierState(request: RuleRequest): ClassifierContext["state"] {
       hasTools: request.hasTools,
       reasoningRequested: request.reasoningRequested,
     },
-    recentMessages: recent.map((message, index) =>
-      summarize(message, index === latestUser ? LATEST_USER_TEXT_LIMIT : OTHER_TEXT_LIMIT),
+    recentMessages: recent.map(({ message, role }, index) =>
+      summarize(message, role, index === latestUser ? LATEST_USER_TEXT_LIMIT : OTHER_TEXT_LIMIT),
     ),
   };
 }
@@ -153,24 +164,17 @@ export async function classifyInTime(call: ClassifyCall): Promise<ClassifierResu
   }
 }
 
-function fallback(route: AvailableRoute, problem: string): Decision {
-  return {
-    candidateId: route.candidate.id,
-    reason: `${problem}; using the first available route`,
-  };
-}
-
 function chosenRoute(
   result: ClassifierResult | "timeout",
   available: ReadonlyArray<AvailableRoute>,
-  first: AvailableRoute,
+  fallback: (problem: string) => Decision,
 ): Decision {
   if (result === "timeout") {
-    return fallback(first, `The decision model took longer than ${DECISION_TIMEOUT_MS} ms`);
+    return fallback(`The decision model took longer than ${DECISION_TIMEOUT_MS} ms`);
   }
 
   if (result.stopReason !== "stop") {
-    return fallback(first, `The decision model failed: ${result.errorMessage ?? "no details"}`);
+    return fallback(`The decision model failed: ${result.errorMessage ?? "no details"}`);
   }
 
   const answer = result.answers[QUESTION];
@@ -178,7 +182,7 @@ function chosenRoute(
   const route = available.find(({ name }) => name === choice);
 
   return route === undefined
-    ? fallback(first, "The decision model returned an invalid answer")
+    ? fallback("The decision model returned an invalid answer")
     : {
         candidateId: route.candidate.id,
         reason: `The decision model chose ${route.candidate.routeId}`,
@@ -186,7 +190,7 @@ function chosenRoute(
 }
 
 export async function decideRoute(options: DecisionOptions): Promise<Decision> {
-  const { classifier, classify, request, signal } = options;
+  const { classifier, classify, request, signal, onFallback } = options;
   signal?.throwIfAborted();
 
   const available = availableRoutes(options.routes, options.candidates);
@@ -203,12 +207,22 @@ export async function decideRoute(options: DecisionOptions): Promise<Decision> {
     };
   }
 
+  const fallback = (fullProblem: string): Decision => {
+    const problem = shortenProblem(fullProblem);
+    onFallback(problem);
+
+    return {
+      candidateId: first.candidate.id,
+      reason: `${problem}; using the first available route`,
+    };
+  };
+
   if (classifier === undefined) {
-    return fallback(first, "The decision model is unavailable");
+    return fallback("The decision model is unavailable");
   }
 
   const context: ClassifierContext = {
-    state: classifierState(request),
+    state: classifierState(request, options.fromExtensions),
     questions: {
       [QUESTION]: {
         type: "choice",
@@ -222,12 +236,11 @@ export async function decideRoute(options: DecisionOptions): Promise<Decision> {
     const result = await classifyInTime({ classifier, classify, context, signal });
     signal?.throwIfAborted();
 
-    return chosenRoute(result, available, first);
+    return chosenRoute(result, available, fallback);
   } catch (error) {
     signal?.throwIfAborted();
 
     return fallback(
-      first,
       `The decision model failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }

@@ -191,6 +191,21 @@ describe("buildRuleRequest", () => {
 });
 
 describe("lastUserText", () => {
+  test("skips messages that extensions added", () => {
+    const note = user("a note");
+
+    const request = buildRuleRequest({
+      virtualModelId: "auto",
+      messages: [user("ask"), note],
+      fromExtensions: new Set([note]),
+      reasoningRequested: false,
+      hasSessionId: true,
+    });
+
+    expect(request.lastUserText).toBe("ask");
+    expect(request.messageCount).toBe(2);
+  });
+
   test("joins text blocks with newlines, ignores images and trims the ends", () => {
     const content = [
       { type: "text" as const, text: "  first " },

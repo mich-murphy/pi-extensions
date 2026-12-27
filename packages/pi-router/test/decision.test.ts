@@ -82,6 +82,8 @@ function options(classify: Classify, overrides: Partial<DecisionOptions> = {}): 
   return {
     routes: ROUTES,
     request: request([{ role: "user", content: "Fix it" }]),
+    fromExtensions: new Set(),
+    onFallback: () => undefined,
     candidates: ROUTES.map(({ modelId }) => candidate(modelId)),
     classifier: CLASSIFIER,
     classify,
@@ -278,6 +280,28 @@ describe("what the decision model receives", () => {
     expect(JSON.stringify(sentContext(classify).state).length).toBeLessThan(11_000);
   });
 
+  test("labels extension messages and keeps the longer limit for the user's own", async () => {
+    const classify = classifyWith(choosing("p/fast"));
+    const long = "x".repeat(20_000);
+
+    await decideRoute(
+      options(classify, {
+        fromExtensions: new Set([1]),
+        request: request([
+          { role: "user", content: long },
+          { role: "user", content: long },
+        ]),
+      }),
+    );
+
+    expect(sentContext(classify).state).toMatchObject({
+      recentMessages: [
+        { role: "user", text: `${"x".repeat(4000)}…${"x".repeat(3999)}` },
+        { role: "extension", text: `${"x".repeat(500)}…${"x".repeat(499)}` },
+      ],
+    });
+  });
+
   test("never sends half of a surrogate pair", async () => {
     const classify = classifyWith(choosing("p/fast"));
     const content = `x${"😀".repeat(10_000)}`;
@@ -309,8 +333,10 @@ describe("fallback to the first available route", () => {
     ["an error result", failed, "HTTP 500"],
   ])("covers %s", async (_, result, reason) => {
     const candidates = [candidate("p/strong"), candidate("p/huge")];
-    const decision = await decideRoute(options(classifyWith(result), { candidates }));
+    const onFallback = vi.fn<(problem: string) => void>();
+    const decision = await decideRoute(options(classifyWith(result), { candidates, onFallback }));
 
+    expect(onFallback).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
     expect(decision.candidateId).toBe("p/strong");
     expect(decision.reason).toContain(reason);
   });
@@ -324,6 +350,17 @@ describe("fallback to the first available route", () => {
       candidateId: "p/fast",
       reason: "The decision model failed: offline; using the first available route",
     });
+  });
+
+  test("shortens a long error", async () => {
+    const onFallback = vi.fn<(problem: string) => void>();
+    const classify = vi.fn<Classify>(async () => {
+      throw new Error("x".repeat(5000));
+    });
+    const decision = await decideRoute(options(classify, { onFallback }));
+
+    expect(onFallback.mock.calls[0]?.[0]).toHaveLength(1000);
+    expect(decision.reason).toMatch(/x…; using the first available route$/u);
   });
 
   test("covers a decision model that is not in the catalog", async () => {
