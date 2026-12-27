@@ -10,7 +10,17 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Value } from "typebox/value";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { registerArtifacts } from "../artifacts.ts";
 import type { ArtifactsRegistration } from "../artifacts.ts";
 import { createSignIn } from "../sign-in.ts";
@@ -343,6 +353,24 @@ describe("the artifacts extension", () => {
     expect(screen.questions).toStrictEqual([
       "Change Plan one in Acme?\nNew title: Budget\nWho can see it: everyone in Acme\nExpires in: 365 days",
     ]);
+  });
+
+  test("shows and uses the company's defaults, unless told otherwise", async () => {
+    const admin = await service.browseAs({ id: "ada", name: "Ada", role: "admin" });
+    onTestFinished(async () => {
+      await admin.post("/defaults", { visibility: "private", lifetimeDays: "30" });
+    });
+    await admin.post("/defaults", { visibility: "organization", lifetimeDays: "90" });
+    const pi = await load();
+    const screen = fakeUi();
+
+    await expect(pi.call("artifacts_publish", { path: "plan.md" }, screen)).resolves.toContain(
+      "organization, expires in 90 days",
+    );
+    expect(screen.questions[0]).toContain("Who can see it: everyone in Acme\nExpires in: 90 days");
+    await expect(
+      pi.call("artifacts_publish", { path: "plan.md", visibility: "private", lifetimeDays: 7 }),
+    ).resolves.toContain("private, expires in 7 days");
   });
 
   test("shows names that try to disguise the question as plain text", async () => {

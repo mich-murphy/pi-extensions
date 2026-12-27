@@ -14,7 +14,6 @@ import { takeSnapshot } from "./snapshot.ts";
 import type { Exec, Snapshot } from "./snapshot.ts";
 
 const SHOWN = 8;
-const DEFAULT_DAYS = 30;
 const TITLE_LIMIT = /^.{0,200}/su;
 
 export type PublishOptions = Partial<Settings> & {
@@ -122,7 +121,12 @@ async function locate(named: string, context: PublishContext): Promise<Placement
   return { destination, path, base: dirname(path), repository: undefined };
 }
 
-async function planNew(options: PublishOptions, content: Bundle): Promise<Plan> {
+async function planNew(
+  options: PublishOptions,
+  content: Bundle,
+  service: Service,
+  signal: AbortSignal | undefined,
+): Promise<Plan> {
   if (options.keepOtherFiles === true) {
     throw new Error("keepOtherFiles needs the id of the artifact to update.");
   }
@@ -131,11 +135,12 @@ async function planNew(options: PublishOptions, content: Bundle): Promise<Plan> 
     throw new Error("That folder has no index.html, index.md or other index file. Add one first.");
   }
 
+  const defaults = await service.readDefaults(signal);
   const title = TITLE_LIMIT.exec(plain((options.title ?? content.title).toWellFormed()))?.[0];
   const settings = {
     title: title === undefined || title === "" ? "Untitled" : title,
-    visibility: options.visibility ?? "private",
-    lifetimeDays: options.lifetimeDays ?? DEFAULT_DAYS,
+    visibility: options.visibility ?? defaults.visibility,
+    lifetimeDays: options.lifetimeDays ?? defaults.lifetimeDays,
   } as const;
 
   return {
@@ -228,7 +233,7 @@ export async function publish(
   const content = await bundle(basename(named), snapshot, sessionExporter(exec, signal));
   const service = await signIn(destination, ui, signal);
   const plan = await (options.id === undefined
-    ? planNew(options, content)
+    ? planNew(options, content, service, signal)
     : planVersion(options.id, options, content, service, signal));
   await askPerson(
     ui,

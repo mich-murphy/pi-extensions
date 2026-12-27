@@ -43,6 +43,8 @@ const PublishRequest = Schema.Struct({
   ),
 });
 
+const Defaults = Schema.Struct({ visibility: Visibility, lifetimeDays: Lifetime });
+
 const Changes = Schema.Struct({
   title: Schema.optionalKey(Title),
   visibility: Schema.optionalKey(Visibility),
@@ -91,6 +93,7 @@ const Upload = Schema.Struct({
 export type Principal = { readonly id: string; readonly role: "admin" | "member" };
 export type PublishRequest = typeof PublishRequest.Type;
 export type Changes = typeof Changes.Type;
+export type Defaults = typeof Defaults.Type;
 export type StoredFile = typeof StoredFile.Type;
 export type Artifact = typeof Artifact.Type;
 export type Version = typeof Version.Type;
@@ -98,6 +101,7 @@ export type Upload = typeof Upload.Type;
 
 export const decodePublishRequest = Schema.decodeUnknownSync(PublishRequest);
 export const decodeChanges = Schema.decodeUnknownSync(Changes);
+export const decodeDefaults = Schema.decodeUnknownSync(Defaults);
 export const decodeArtifact = Schema.decodeUnknownSync(Artifact);
 export const decodeVersion = Schema.decodeUnknownSync(Version);
 export const decodeUpload = Schema.decodeUnknownSync(Upload);

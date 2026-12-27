@@ -192,7 +192,7 @@ function registerTools(pi: ArtifactsRegistration, dependencies: ArtifactsDepende
     name: "artifacts_publish",
     label: "Publish artifact",
     description:
-      "Publish a file or folder to the company's artifacts service and get a link that needs a company sign-in. Markdown, Mermaid, CSV, JSON, JSON Lines, asciinema recordings and Pi sessions become readable pages. To share several documents, add an index.md that links to them. HTML can run its own scripts, but can't load anything from outside. The user confirms each publish. Artifacts are private and last 30 days unless you say otherwise.",
+      "Publish a file or folder to the company's artifacts service and get a link that needs a company sign-in. Markdown, Mermaid, CSV, JSON, JSON Lines, asciinema recordings and Pi sessions become readable pages. To share several documents, add an index.md that links to them. HTML can run its own scripts, but can't load anything from outside. The user confirms each publish. The company's default audience and lifetime apply unless you set them, and the confirmation shows both.",
     promptGuidelines: [
       "Call artifacts_publish only when the user asks to publish or share something.",
     ],

@@ -4,7 +4,7 @@ import type { SecureHeadersVariables } from "hono/secure-headers";
 import type { Accounts, Person } from "./accounts.ts";
 import { decodeAccess } from "./accounts.ts";
 import { artifactPage, listPage, peoplePage } from "./manage-pages.ts";
-import { ArtifactError, decodeChanges, parse } from "./model.ts";
+import { ArtifactError, decodeChanges, decodeDefaults, parse } from "./model.ts";
 import type { Store } from "./store.ts";
 
 const MANAGE = "/manage/:id{[A-Za-z0-9_-]{22}}";
@@ -121,9 +121,10 @@ export function createManagement({ accounts, store }: ManagementOptions) {
 
   app.get("/people", async (c) => {
     const person = c.get("person");
-    const [{ cursor, people }, storage] = await Promise.all([
+    const [{ cursor, people }, storage, defaults] = await Promise.all([
       accounts.listPeople(person, c.req.query("cursor")),
       store.readStorage(person),
+      store.readDefaults(),
     ]);
 
     return c.html(
@@ -133,8 +134,16 @@ export function createManagement({ accounts, store }: ManagementOptions) {
         people,
         cursor,
         storage,
+        defaults,
       }),
     );
+  });
+
+  app.post("/defaults", async (c) => {
+    const defaults = parse(decodeDefaults, readChanges(await c.req.parseBody()));
+    await store.setDefaults(c.get("person"), defaults);
+
+    return c.redirect("/people", 303);
   });
 
   app.post("/people", async (c) => {

@@ -1,6 +1,6 @@
 import { html, raw } from "hono/html";
 import type { Access, Person } from "./accounts.ts";
-import type { Artifact, Version } from "./model.ts";
+import type { Artifact, Defaults, Version } from "./model.ts";
 import type { Page } from "./pages.ts";
 
 const STYLE = `
@@ -39,6 +39,7 @@ export type PeopleView = Shared & {
   readonly people: ReadonlyArray<Member>;
   readonly cursor: string | undefined;
   readonly storage: { readonly bytes: number; readonly limit: number };
+  readonly defaults: Defaults;
 };
 
 function day(timestamp: number): string {
@@ -67,7 +68,7 @@ function layout({ nonce, person }: Shared, title: string, body: Page): Page {
       <body>
         <header>
           <a href="/">Artifacts</a>
-          ${person.role === "admin" ? html`<a href="/people">People and storage</a>` : ""}
+          ${person.role === "admin" ? html`<a href="/people">Admin</a>` : ""}
           <form method="post" action="/sign-out">${person.name} <button>Sign out</button></form>
         </header>
         <main>
@@ -237,14 +238,38 @@ export function artifactPage(view: ArtifactView): Page {
   );
 }
 
+function defaultsForm({ lifetimeDays, visibility }: Defaults): Page {
+  return html`<section>
+    <h2>New artifacts</h2>
+    <form method="post" action="/defaults">
+      <label
+        >Who can see them
+        <select name="visibility">
+          <option value="private">Owner and admins</option>
+          <option value="organization" ${visibility === "organization" ? "selected" : ""}>
+            Everyone in the company
+          </option>
+        </select>
+      </label>
+      <label
+        >Days until they expire
+        <input type="number" name="lifetimeDays" value="${lifetimeDays}" min="1" max="365" required
+      /></label>
+      <button>Save defaults</button>
+    </form>
+  </section>`;
+}
+
 export function peoplePage(view: PeopleView): Page {
-  const { cursor, people, person, storage } = view;
+  const { cursor, defaults, people, person, storage } = view;
   const more = new URLSearchParams({ cursor: cursor ?? "" }).toString();
 
   return layout(
     view,
-    "People and storage",
+    "Admin",
     html`<p>Using ${megabytes(storage.bytes)} of ${megabytes(storage.limit)}.</p>
+      ${defaultsForm(defaults)}
+      <h2>People</h2>
       <div class="scroll">
         <table>
           <thead>

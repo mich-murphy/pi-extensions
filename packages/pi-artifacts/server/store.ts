@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Schema } from "effect";
 import type { Blobs, SignedUpload } from "./blobs.ts";
 import {
+  DEFAULTS_KEY,
   STORAGE_KEY,
   artifactKey,
   manifestKey,
@@ -15,6 +16,7 @@ import {
   MAX_BYTES,
   MAX_FILES,
   decodeArtifact,
+  decodeDefaults,
   decodeManifest,
   decodeUpload,
   decodeVersion,
@@ -23,6 +25,7 @@ import {
 import type {
   Artifact,
   Changes,
+  Defaults,
   Principal,
   PublishRequest,
   StoredFile,
@@ -383,6 +386,17 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
       const artifact = await read(principal, id);
       requireAdmin(principal);
       await changeLive(artifact, { owner });
+    },
+
+    readDefaults: async (): Promise<Defaults> => {
+      const defaults = await table.read(DEFAULTS_KEY, decodeDefaults);
+
+      return defaults ?? { visibility: "private", lifetimeDays: 30 };
+    },
+
+    setDefaults: async (principal: Principal, defaults: Defaults): Promise<void> => {
+      requireAdmin(principal);
+      await table.transact([table.change(DEFAULTS_KEY, { set: defaults })]);
     },
 
     readStorage: async (principal: Principal) => {

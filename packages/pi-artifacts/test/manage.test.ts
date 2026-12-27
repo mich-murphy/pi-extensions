@@ -192,6 +192,34 @@ describe("managing artifacts in the browser", () => {
     await expect(statusOf(adaBrowser.post(`${path}/owner`, { owner: "cy" }))).resolves.toBe(400);
   });
 
+  test("lets only an admin set the defaults for new artifacts", async () => {
+    const client = openService(service.url, token);
+    const defaults = { visibility: "organization", lifetimeDays: "90" };
+    await expect(client.readDefaults()).resolves.toStrictEqual({
+      visibility: "private",
+      lifetimeDays: 30,
+    });
+
+    await expect(statusOf(anaBrowser.post("/defaults", defaults))).resolves.toBe(403);
+    await expect(
+      statusOf(adaBrowser.post("/defaults", defaults, "https://evil.example")),
+    ).resolves.toBe(403);
+    await expect(
+      statusOf(adaBrowser.post("/defaults", { ...defaults, lifetimeDays: "366" })),
+    ).resolves.toBe(400);
+    await expect(statusOf(adaBrowser.post("/defaults", { visibility: "private" }))).resolves.toBe(
+      400,
+    );
+    await expect(statusOf(adaBrowser.post("/defaults", defaults))).resolves.toBe(303);
+    await expect(client.readDefaults()).resolves.toStrictEqual({
+      visibility: "organization",
+      lifetimeDays: 90,
+    });
+    await expect(read(adaBrowser, "/people")).resolves.toMatch(
+      /value="organization" selected[\s\S]*value="90"/u,
+    );
+  });
+
   test("refuses forms sent from another site", async () => {
     const { path } = await publish("Forged");
     const origin = "https://evil.example";

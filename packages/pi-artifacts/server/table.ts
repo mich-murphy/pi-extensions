@@ -36,7 +36,7 @@ export type Values = Readonly<
 >;
 
 export type Condition = { readonly when: string; readonly values?: Values };
-export type Change = Condition & { readonly set?: Values; readonly add?: Values };
+export type Change = Partial<Condition> & { readonly set?: Values; readonly add?: Values };
 
 const Cursor = Schema.fromJsonString(
   Schema.Struct({
@@ -262,7 +262,7 @@ export function openTable(client: DynamoDBClient, name: string) {
       },
     }),
 
-    change: (key: Key, { add = {}, set = {}, values = {}, when }: Change): Write => {
+    change: (key: Key, { add = {}, set = {}, values = {}, when = "" }: Change): Write => {
       const expression = `${clause("SET", set, (field) => `#${field} = :set_${field}`)}${clause("ADD", add, (field) => `#${field} :add_${field}`)}`;
 
       return {
@@ -270,7 +270,7 @@ export function openTable(client: DynamoDBClient, name: string) {
           TableName: name,
           Key: key,
           UpdateExpression: expression,
-          ConditionExpression: when,
+          ...(when === "" ? null : { ConditionExpression: when }),
           ExpressionAttributeNames: namesIn(`${expression}${when}`),
           ExpressionAttributeValues: {
             ...placeholders(values, ""),

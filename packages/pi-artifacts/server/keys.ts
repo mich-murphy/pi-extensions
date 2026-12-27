@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Key } from "./table.ts";
 
 export const STORAGE_KEY: Key = { pk: "STORAGE", sk: "META" };
+export const DEFAULTS_KEY: Key = { pk: "DEFAULTS", sk: "META" };
 
 export function artifactKey(id: string): Key {
   return { pk: `A#${id}`, sk: "META" };

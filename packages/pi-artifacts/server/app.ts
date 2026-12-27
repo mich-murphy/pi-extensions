@@ -320,7 +320,7 @@ export function createApp({ accounts, contentUrl, origin, provider, report, stor
     return undefined;
   });
 
-  for (const path of ["/", "/manage/*", "/people"]) {
+  for (const path of ["/", "/manage/*", "/people", "/defaults"]) {
     app.use(path, requireBrowser);
   }
 
@@ -354,6 +354,8 @@ export function createApp({ accounts, contentUrl, origin, provider, report, stor
 
     return c.json({ id, name, role });
   });
+
+  app.get("/api/defaults", async (c) => c.json(await store.readDefaults()));
 
   app.get("/api/people", async (c) =>
     c.json(await accounts.listPeople(c.get("person"), c.req.query("cursor"))),

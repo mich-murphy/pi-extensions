@@ -26,6 +26,12 @@ const Version = Schema.Struct({
   bytes: Schema.Int,
 });
 const decodeArtifact = Schema.decodeUnknownSync(Artifact);
+const decodeDefaults = Schema.decodeUnknownSync(
+  Schema.Struct({
+    visibility: Schema.Literals(["private", "organization"]),
+    lifetimeDays: Schema.Int,
+  }),
+);
 const decodePage = Schema.decodeUnknownSync(
   Schema.Struct({ artifacts: Schema.Array(Artifact), cursor: Schema.optionalKey(Schema.String) }),
 );
@@ -195,6 +201,9 @@ export function openService(url: string, token: string) {
         { method: "GET", signal },
         decodePage,
       ),
+
+    readDefaults: async (signal?: AbortSignal) =>
+      send("defaults", { method: "GET", signal }, decodeDefaults),
 
     read: async (id: string, signal?: AbortSignal): Promise<Artifact> =>
       send(`artifacts/${id}`, { method: "GET", signal }, decodeArtifact),
