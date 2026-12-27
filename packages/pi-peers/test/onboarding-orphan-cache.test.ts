@@ -79,9 +79,9 @@ describe("orphan installation recovery with actual native flock", () => {
     [false, false],
     [false, true],
   ])(
-    "reset=%s tamper=%s: fresh acquisition preserves old descriptor and unknown files",
+    "reset=%s tamper=%s: fresh acquisition replaces the old descriptor and keeps unknown files",
     async (reset, tamper) => {
-      const { paths, installed, marker, replacement } = await orphan(reset, tamper);
+      const { paths, marker, replacement } = await orphan(reset, tamper);
       const sentinel = join(paths.directory, "unknown-key-floor");
       await writeFile(sentinel, "retain");
       await expect(reusableExecutable(agent)).resolves.toBeUndefined();
@@ -91,9 +91,11 @@ describe("orphan installation recovery with actual native flock", () => {
       expect(setup.executable).toBe(replacement);
       expect(existsSync(marker)).toBe(false);
       const entries = await readdir(paths.directory);
-      const backups = entries.filter((name) => name.startsWith("installed.json.previous-"));
-      expect(backups).toHaveLength(1);
-      await expect(readFile(join(paths.directory, ...backups))).resolves.toStrictEqual(installed);
+      expect(entries.filter((name) => name.includes(".previous-"))).toStrictEqual([]);
+      expect(JSON.parse(await readFile(paths.installed, "utf8"))).toStrictEqual({
+        executable: replacement,
+        sha256: await executableDigest(replacement),
+      });
       await expect(readFile(sentinel, "utf8")).resolves.toBe("retain");
       expect(existsSync(fixture.executable)).toBe(tamper);
       await resetLocal(agent);
@@ -171,7 +173,7 @@ describe("orphan installation recovery with actual native flock", () => {
     async (drift) => {
       const { paths, marker, acquire, expectedInstalled } = await driftCase(drift);
       await expect(applyLocal(agent, plan(), { acquire }, () => undefined)).rejects.toThrow(
-        /changed|already set up|JSON/u,
+        /changed|already set up|damaged/u,
       );
       expect(acquire).toHaveBeenCalledOnce();
       expect(existsSync(marker)).toBe(false);
@@ -205,9 +207,11 @@ describe("orphan installation recovery with actual native flock", () => {
       paths.installed,
       JSON.stringify({ executable: fixture.executable, sha256: "not a digest" }),
     );
-    await expect(reusableExecutable(agent)).rejects.toThrow("sha256");
+    await expect(reusableExecutable(agent)).rejects.toThrow("damaged");
     const acquire = vi.fn<SetupBackend["acquire"]>();
-    await expect(applyLocal(agent, plan(), { acquire }, () => undefined)).rejects.toThrow("sha256");
+    await expect(applyLocal(agent, plan(), { acquire }, () => undefined)).rejects.toThrow(
+      "damaged",
+    );
     expect(acquire).not.toHaveBeenCalled();
   });
   test("committed metadata never gets orphan fallback when its helper is lost", async () => {

@@ -2,10 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { hostname, homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { errnoCode } from "../../shared/errno.js";
-import { loadConfiguration } from "../adapter/config.js";
+import { loadConfiguration, visibleText } from "../adapter/config.js";
 import type { Configuration } from "../adapter/config.js";
 import { stateLocations } from "../adapter/locations.js";
 import { MAX_BINARY } from "./artifact.js";
@@ -42,6 +42,17 @@ export type SetupBackend = {
   acquire: (directory: string, progress: (message: string) => void) => Promise<string>;
 };
 
+function homeFolder(): string {
+  try {
+    return realpathSync(homedir());
+  } catch {
+    throw new RefusalError(
+      "your home folder can't be found",
+      "Check that HOME names a folder that you can open, then reopen Pi",
+    );
+  }
+}
+
 export function setupPaths(agentDir: string) {
   const { active } = stateLocations(agentDir);
   const directory = active.directory;
@@ -55,7 +66,7 @@ export function setupPaths(agentDir: string) {
     prepared: join(directory, "prepared.json"),
     installed: join(directory, "installed.json"),
     lock: join(directory, "apply.lock"),
-    socket: join(realpathSync(homedir()), ".pi", active.socketRoot, active.id, "s"),
+    socket: join(homeFolder(), ".pi", active.socketRoot, active.id, "s"),
   };
 }
 
@@ -193,7 +204,7 @@ export async function withReviewedSetup<T>(
   });
 }
 
-export async function inspectSetup(agentDir: string, socketPath?: string) {
+export async function savedState(agentDir: string) {
   const paths = setupPaths(agentDir);
   let existing = false;
 
@@ -206,10 +217,19 @@ export async function inspectSetup(agentDir: string, socketPath?: string) {
     }
   }
 
+  const pending = existing
+    ? (await regularBytes(paths.journal)) !== undefined
+    : await hasResetTarget(agentDir);
+
+  return { paths, existing, pending };
+}
+
+export async function inspectSetup(agentDir: string, socketPath?: string) {
+  const state = await savedState(agentDir);
   let sharedInstance = false;
 
   try {
-    const socket = await lstat(socketPath ?? paths.socket);
+    const socket = await lstat(socketPath ?? state.paths.socket);
     sharedInstance = socket.isSocket();
   } catch (error) {
     if (errnoCode(error) !== "ENOENT") {
@@ -217,13 +237,9 @@ export async function inspectSetup(agentDir: string, socketPath?: string) {
     }
   }
 
-  const pending = await regularBytes(paths.journal);
-
   return {
-    paths,
-    existing,
+    ...state,
     sharedInstance,
-    pending: pending !== undefined,
     choices: defaultChoices(hostname()),
     platform: `${process.platform}/${process.arch}`,
   };
@@ -269,11 +285,7 @@ export async function applyLocal(
 
     const state = await inspectSetup(agentDir);
 
-    if (
-      state.existing ||
-      state.pending ||
-      (await regularBytes(join(paths.directory, "repair.json"))) !== undefined
-    ) {
+    if (state.existing || state.pending) {
       throw new RefusalError(
         "another setup or reset did not finish",
         "Choose Reset in /peers, then Setup again",
@@ -346,7 +358,7 @@ export async function hasResetTarget(agentDir: string): Promise<boolean> {
   const paths = setupPaths(agentDir);
 
   const found = await Promise.all(
-    [...resetPaths(paths), join(paths.directory, "reset.json")].map(async (path) => {
+    setupBlockers(paths).map(async (path) => {
       try {
         await lstat(path);
 
@@ -366,14 +378,43 @@ export async function hasResetTarget(agentDir: string): Promise<boolean> {
   return found.includes(true);
 }
 
+export function startOver({ adapter }: { readonly adapter: string }): string {
+  const { active, ignored } = stateLocations(dirname(adapter));
+  const files = [active, ...(ignored === undefined ? [] : [ignored])].flatMap((set) => [
+    set.directory,
+    set.config,
+  ]);
+
+  return `read any messages that you need, close every Pi session that uses this setup, move ${files.map((path) => visibleText(path)).join(", ")} aside if they exist, then reopen Pi and choose Setup in /peers`;
+}
+
+async function readForReset(paths: SetupPaths, path: string): Promise<Buffer | undefined> {
+  try {
+    return await regularBytes(path);
+  } catch {
+    throw new RefusalError(
+      `${visibleText(path)} can't be read, or is not a normal file`,
+      `To start again, ${startOver(paths)}`,
+    );
+  }
+}
+
 export async function resetLocal(agentDir: string): Promise<string> {
   const paths = setupPaths(agentDir);
-  const executable = await cachedExecutable(paths);
+
+  const executable = await cachedExecutable(paths).catch((error: unknown) => {
+    throw new RefusalError(
+      error instanceof RefusalError
+        ? error.reason
+        : "the gateway program that setup installed is missing or was changed",
+      `Choose Setup to repair it. If Setup can't, ${startOver(paths)}`,
+    );
+  });
 
   if (executable === undefined) {
     throw new RefusalError(
-      "setup never finished, so peers is not on",
-      "Choose Setup to start again",
+      "setup never finished, or its install record is missing",
+      `To start again, ${startOver(paths)}`,
     );
   }
 
@@ -412,9 +453,17 @@ function resetPaths(paths: SetupPaths): Array<string> {
   ];
 }
 
+function setupBlockers(paths: SetupPaths): Array<string> {
+  return [
+    ...resetPaths(paths),
+    join(paths.directory, "reset.json"),
+    join(paths.directory, "repair.json"),
+  ];
+}
+
 async function resetEntries(paths: SetupPaths): Promise<Array<ResetEntry>> {
   const path = join(paths.directory, "reset.json");
-  const interrupted = await regularBytes(path);
+  const interrupted = await readForReset(paths, path);
 
   if (interrupted !== undefined) {
     const damaged = new RefusalError(
@@ -479,11 +528,29 @@ function matchReset(
   }
 }
 
+function damagedRecords(paths: SetupPaths): RefusalError {
+  return new RefusalError(
+    "setup's own records are missing or damaged",
+    `To start again, ${startOver(paths)}`,
+  );
+}
+
+function ownershipRecords(paths: SetupPaths, recorded: Buffer, pending: Buffer | undefined) {
+  try {
+    return {
+      record: decodeOwnership(parseJson(recorded)),
+      transition: pending === undefined ? undefined : decodeOwnership(parseJson(pending)),
+    };
+  } catch {
+    throw damagedRecords(paths);
+  }
+}
+
 async function preflightReset(paths: SetupPaths): Promise<void> {
-  if ((await regularBytes(join(paths.directory, "repair.json"))) !== undefined) {
+  if ((await readForReset(paths, join(paths.directory, "repair.json"))) !== undefined) {
     throw new RefusalError(
       "a gateway repair is unfinished",
-      "Choose Setup to finish the repair first",
+      `Choose Setup to finish the repair first. If Setup can't, ${startOver(paths)}`,
     );
   }
 
@@ -495,20 +562,21 @@ async function preflightReset(paths: SetupPaths): Promise<void> {
       paths.adapter,
       paths.gateway,
       join(paths.directory, "pairing.json"),
-    ].map(async (path) => regularBytes(path)),
+    ].map(async (path) => readForReset(paths, path)),
   );
 
   const recordBytes = metadata ?? prepared ?? pending;
 
   if (recordBytes === undefined) {
-    throw new RefusalError(
-      "pi-peers.json was written by hand",
-      "Remove it by hand to turn peers off",
-    );
+    throw adapter === undefined
+      ? damagedRecords(paths)
+      : new RefusalError(
+          "pi-peers.json was written by hand",
+          "Remove it by hand to turn peers off",
+        );
   }
 
-  const record = decodeOwnership(parseJson(recordBytes));
-  const transition = pending === undefined ? undefined : decodeOwnership(parseJson(pending));
+  const { record, transition } = ownershipRecords(paths, recordBytes, pending);
   matchReset(
     adapter,
     [record.adapterSha256, transition?.adapterSha256, transition?.previousAdapterSha256],
@@ -547,20 +615,32 @@ async function archiveResetEntry(entry: ResetEntry): Promise<void> {
   }
 }
 
+function decodeInstalled(paths: SetupPaths, bytes: Buffer): ReturnType<typeof decodeCached> {
+  try {
+    return decodeCached(parseJson(bytes));
+  } catch {
+    throw new RefusalError(
+      "the record of the installed gateway program is damaged",
+      `To start again, ${startOver(paths)}`,
+    );
+  }
+}
+
+export async function readInstalled(agentDir: string) {
+  const paths = setupPaths(agentDir);
+  const bytes = await regularBytes(paths.installed);
+
+  return bytes === undefined ? undefined : decodeInstalled(paths, bytes);
+}
+
 export async function reusableExecutable(
   agentDir: string,
   requiredCapabilities: ReadonlyArray<string> = GATEWAY_LOCAL_SETUP_CAPABILITIES,
 ): Promise<string | undefined> {
-  const cached = await regularBytes(setupPaths(agentDir).installed);
+  const installed = await readInstalled(agentDir);
 
-  if (cached === undefined) {
+  if (installed === undefined) {
     return undefined;
-  }
-
-  const installed = decodeCached(parseJson(cached));
-
-  if (!isAbsolute(installed.executable)) {
-    throw new Error("The saved gateway path is not absolute; it was kept");
   }
 
   try {
@@ -582,16 +662,7 @@ export async function reusableExecutable(
 
 async function bootstrapSnapshot(paths: SetupPaths, requiredCapabilities: ReadonlyArray<string>) {
   const projections = await Promise.all(
-    [
-      paths.adapter,
-      paths.metadata,
-      paths.gateway,
-      paths.journal,
-      paths.prepared,
-      join(paths.directory, "pairing.json"),
-      join(paths.directory, "reset.json"),
-      join(paths.directory, "repair.json"),
-    ].map(async (path) => regularBytes(path)),
+    setupBlockers(paths).map(async (path) => regularBytes(path)),
   );
 
   if (projections.some((bytes) => bytes !== undefined)) {
@@ -607,11 +678,7 @@ async function bootstrapSnapshot(paths: SetupPaths, requiredCapabilities: Readon
     return { installed: undefined, reusable: undefined, target: undefined };
   }
 
-  const record = decodeCached(parseJson(installed));
-
-  if (!isAbsolute(record.executable)) {
-    throw new Error("The saved gateway path is not absolute; it was kept");
-  }
+  const record = decodeInstalled(paths, installed);
 
   let target;
 

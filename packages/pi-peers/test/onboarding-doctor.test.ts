@@ -337,7 +337,7 @@ describe("doctor on files that setup wrote", () => {
     ["an invalid pi-peers.json", none, adapter, "x", "Blocked"],
     ["an added pairing.json", none, pairing, "{}", "Blocked"],
     ["a missing gateway.json", gateway, none, "", "Blocked"],
-    ["a missing pi-peers.json", adapter, none, "", "Set up"],
+    ["a missing pi-peers.json", adapter, none, "", "Interrupted"],
     [
       "a second edited file",
       none,
@@ -345,7 +345,7 @@ describe("doctor on files that setup wrote", () => {
       "\n",
       "Blocked",
     ],
-    ["a missing file beside an edited one", adapter, gateway, "\n", "Set up"],
+    ["a missing file beside an edited one", adapter, gateway, "\n", "Interrupted"],
     ["a pairing.json too large to read", none, pairing, "x".repeat(32_769), "Blocked"],
   ];
 
@@ -367,6 +367,7 @@ describe("doctor on files that setup wrote", () => {
       expect(route.value).toBe(offered);
       expect(report.ok).toBe(false);
       expect(problem).toMatchObject({ label: "Setup files", level: "error" });
+      expect(report.rows.map((row) => row.label)).not.toContain("Setup");
       for (const path of [...missing, ...changed]) {
         expect(problem?.value).toContain(path);
       }

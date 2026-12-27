@@ -1,10 +1,27 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import {
+  link,
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  rm,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, parse, resolve as absolutePath, join } from "node:path";
 import { errnoCode } from "../../shared/errno.js";
-import { foreignFolder, linkedFolder, openFolder, SETUP_BUSY, SETUP_LOCK_LOST } from "./refusal.js";
+import {
+  foreignFolder,
+  linkedFolder,
+  noHardLinks,
+  openFolder,
+  SETUP_BUSY,
+  SETUP_LOCK_LOST,
+} from "./refusal.js";
 import { decodeRecord, parseJson } from "./schema.js";
 
 export function digest(bytes: string | Buffer): string {
@@ -93,24 +110,41 @@ export async function privateDirectory(path: string): Promise<void> {
   }
 }
 
-export async function createPrivate(path: string, content: string): Promise<void> {
-  const file = await open(
-    path,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-    0o600,
-  );
+export async function discardStaged(staged: string): Promise<void> {
+  await rm(staged, { force: true }).catch(() => undefined);
+}
+
+export async function stagePrivate(path: string, content: string): Promise<string> {
+  const staged = `${path}.staged-${randomBytes(12).toString("hex")}`;
 
   try {
-    await file.writeFile(content);
-    await file.sync();
+    await writeFile(staged, content, { flag: "wx", mode: 0o600, flush: true });
+  } catch (error) {
+    await discardStaged(staged);
+
+    throw error;
+  }
+
+  return staged;
+}
+
+const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM"]);
+
+export async function createPrivate(path: string, content: string): Promise<void> {
+  const staged = await stagePrivate(path, content);
+
+  try {
+    await link(staged, path);
+  } catch (error) {
+    throw NO_HARD_LINKS.has(errnoCode(error) ?? "") ? noHardLinks(dirname(path)) : error;
   } finally {
-    await file.close();
+    await discardStaged(staged);
   }
 
   await syncDirectory(dirname(path));
 }
 
-export async function syncDirectory(path: string): Promise<void> {
+async function syncDirectory(path: string): Promise<void> {
   const directory = await open(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,

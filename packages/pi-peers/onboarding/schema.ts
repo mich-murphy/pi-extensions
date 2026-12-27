@@ -30,8 +30,8 @@ export const cachedSchema = Schema.Struct({ executable: path, sha256: hash });
 const resetSchema = Schema.Array(Schema.Struct({ path, backup: path, sha256: hash }));
 
 const ownershipSchema = Schema.Struct({
-  adapterSha256: Schema.optionalKey(hash),
-  gatewaySha256: Schema.optionalKey(hash),
+  adapterSha256: hash,
+  gatewaySha256: hash,
   pairingSha256: Schema.optionalKey(hash),
   previousAdapterSha256: Schema.optionalKey(hash),
   previousGatewaySha256: Schema.optionalKey(hash),
