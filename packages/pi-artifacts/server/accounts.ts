@@ -11,11 +11,12 @@ const CODE_MS = MINUTE_MS;
 const TICKET_MS = MINUTE_MS;
 const SESSION_MS = 480 * MINUTE_MS;
 const IDLE_MS = 60 * MINUTE_MS;
+const WORKFLOW_MS = 15 * MINUTE_MS;
 const TOUCH_MS = 5 * MINUTE_MS;
 const SECRET_BYTES = 32;
 const PAGE = 100;
 
-const Client = Schema.Literals(["browser", "pi"]);
+const Client = Schema.Literals(["browser", "pi", "workflow"]);
 const Access = Schema.Literals(["active", "removed"]);
 const SignIn = Schema.Struct({
   state: Schema.String,
@@ -88,7 +89,7 @@ function newSecret(): string {
 }
 
 function isUsable(session: typeof Session.Type, client: Client, time: number): boolean {
-  return session.client === client && (client === "pi" || time < session.seenAt + IDLE_MS);
+  return session.client === client && (client !== "browser" || time < session.seenAt + IDLE_MS);
 }
 
 function isAllowed(person: Person, session: typeof Session.Type): boolean {
@@ -150,6 +151,15 @@ export function openAccounts({ now, table }: AccountsOptions) {
     return person === undefined || !isAllowed(person, session) ? undefined : { person, session };
   };
 
+  const admit = async ({ id, name, role }: Identity): Promise<boolean> =>
+    table.transact([
+      table.change(personKey(id), {
+        set: { kind: "person", id, name, role, state: "active", updatedAt: now() },
+        when: "attribute_not_exists(#pk) OR #state = :active",
+        values: { active: "active" },
+      }),
+    ]);
+
   return {
     openSession,
 
@@ -200,14 +210,29 @@ export function openAccounts({ now, table }: AccountsOptions) {
     finishSignIn: async (secret: string): Promise<SignIn | undefined> =>
       ifCurrent(await table.take(secretKey("SIGNIN", secret), decodeSignIn)),
 
-    admit: async ({ id, name, role }: Identity): Promise<boolean> =>
-      table.transact([
-        table.change(personKey(id), {
-          set: { kind: "person", id, name, role, state: "active", updatedAt: now() },
-          when: "attribute_not_exists(#pk) OR #state = :active",
-          values: { active: "active" },
+    admit,
+
+    openWorkflowSession: async (
+      identity: Identity,
+      tokenId: string,
+    ): Promise<string | undefined> => {
+      if (!(await admit(identity))) {
+        return undefined;
+      }
+
+      const secret = newSecret();
+      const opened = await table.transact([
+        keep("WORKFLOW", tokenId, IDLE_MS, {}),
+        keep("SESSION", secret, WORKFLOW_MS, {
+          person: identity.id,
+          client: "workflow",
+          createdAt: now(),
+          seenAt: now(),
         }),
-      ]),
+      ]);
+
+      return opened ? secret : undefined;
+    },
 
     closeSession: async (secret: string): Promise<void> => {
       await table.take(secretKey("SESSION", secret), decodeSession);

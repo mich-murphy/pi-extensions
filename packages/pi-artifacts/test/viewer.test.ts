@@ -9,6 +9,7 @@ import type { Principal } from "../server/model.ts";
 import { openProvider } from "../server/provider.ts";
 import { openStore } from "../server/store.ts";
 import { openTable } from "../server/table.ts";
+import { openWorkflows } from "../server/workflows.ts";
 import { startDatabase, startStorage } from "./local-aws.ts";
 
 const ORIGIN = "https://artifacts.acme.example";
@@ -52,6 +53,7 @@ function openServices() {
       accounts,
       store,
       report,
+      workflows: openWorkflows({ audience: ORIGIN, workflows: [] }),
       provider: openProvider({
         directory: { kind: "entra", tenant: "unused" },
         clientId: "unused",

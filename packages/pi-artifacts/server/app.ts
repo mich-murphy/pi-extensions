@@ -16,12 +16,14 @@ import type { Artifact, Problem } from "./model.ts";
 import { connectPage, messagePage, viewerPage } from "./pages.ts";
 import type { Provider } from "./provider.ts";
 import type { Store } from "./store.ts";
+import type { WorkflowProvider } from "./workflows.ts";
 
 const MAX_BODY_BYTES = 512 * 1024;
 const SESSION_COOKIE = "__Host-session";
 const SIGN_IN_COOKIE = "__Host-signin";
 const COOKIE = { httpOnly: true, path: "/", sameSite: "Lax", secure: true } as const;
 const LOCAL_PATH = /^\/(?!\/)[^\\\p{Cc}]*$/u;
+const WORKFLOW_ROUTES = /^\/api\/(?:defaults|uploads(?:\/[\w-]{22}\/commit)?)$/u;
 const ARTIFACT = "/api/artifacts/:id{[A-Za-z0-9_-]{22}}";
 const STATUS = {
   invalid: 400,
@@ -50,12 +52,17 @@ const decodeRedeem = Schema.decodeUnknownSync(
   }),
 );
 
+const decodeWorkflowToken = Schema.decodeUnknownSync(
+  Schema.Struct({ token: Schema.String.check(Schema.isMaxLength(20_000)) }),
+);
+
 export type AppOptions = {
   readonly origin: string;
   readonly contentUrl: string;
   readonly store: Store;
   readonly accounts: Accounts;
   readonly provider: Provider;
+  readonly workflows: WorkflowProvider;
   readonly report: (event: string) => void;
 };
 
@@ -115,7 +122,8 @@ function allowLoopback(c: Context): string {
   return Option.isSome(request) ? `http://127.0.0.1:${request.value.port}` : "'self'";
 }
 
-export function createApp({ accounts, contentUrl, origin, provider, report, store }: AppOptions) {
+export function createApp(options: AppOptions) {
+  const { accounts, contentUrl, origin, provider, report, store, workflows } = options;
   const app = new Hono<AppEnv>();
   const protectForms = csrf({ origin });
 
@@ -126,9 +134,15 @@ export function createApp({ accounts, contentUrl, origin, provider, report, stor
         ? getCookie(c, SESSION_COOKIE)
         : /^Bearer (?<token>\S+)$/u.exec(authorization)?.groups?.token;
 
-    return token === undefined
-      ? undefined
-      : accounts.authenticate(token, authorization === undefined ? "browser" : "pi");
+    if (token === undefined || authorization === undefined) {
+      return token === undefined ? undefined : accounts.authenticate(token, "browser");
+    }
+
+    const person = await accounts.authenticate(token, "pi");
+
+    return person === undefined && WORKFLOW_ROUTES.test(c.req.path)
+      ? accounts.authenticate(token, "workflow")
+      : person;
   };
 
   app.onError(async (error, c) => {
@@ -333,6 +347,32 @@ export function createApp({ accounts, contentUrl, origin, provider, report, stor
     return token === undefined
       ? c.json({ error: "This sign-in code is wrong, used or expired." }, 400)
       : c.json({ token });
+  });
+
+  app.post("/api/workflow-token", async (c) => {
+    const { token } = await readBody(c, decodeWorkflowToken);
+    let found: Awaited<ReturnType<WorkflowProvider["identify"]>>;
+
+    try {
+      found = await workflows.identify(token);
+    } catch (error) {
+      report(`workflow token failed: ${codeOf(error)}`);
+
+      return c.json({ error: "GitHub's workflow token could not be verified." }, 400);
+    }
+
+    const session =
+      found === undefined
+        ? undefined
+        : await accounts.openWorkflowSession(found.identity, found.tokenId);
+
+    if (session === undefined) {
+      report("workflow refused");
+
+      return c.json({ error: "This workflow run is not allowed to publish." }, 403);
+    }
+
+    return c.json({ token: session });
   });
 
   const requirePerson = defineMiddleware<AppEnv>(async (c, next) => {

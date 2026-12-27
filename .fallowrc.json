@@ -15,6 +15,12 @@
       "entryPointRole": "support"
     },
     {
+      "name": "artifacts-ci-command",
+      "enablers": ["@hono/aws-lambda"],
+      "entryPoints": ["packages/pi-artifacts/ci.ts"],
+      "entryPointRole": "runtime"
+    },
+    {
       "name": "artifacts-lambda-functions",
       "enablers": ["@hono/aws-lambda"],
       "entryPoints": ["packages/pi-artifacts/server/lambda/*.ts"],

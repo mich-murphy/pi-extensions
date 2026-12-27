@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { readManifest } from "../../../test-support/pi-manifest.ts";
 import { connectPi } from "../connect.ts";
 import { openTokens } from "../tokens.ts";
+import { writeFakeGitleaks } from "./fake-gitleaks.ts";
 import { startService } from "./local-service.ts";
 
 const REPOSITORY = realpathSync(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -17,13 +18,6 @@ const PI_PACKAGE = join(REPOSITORY, "node_modules/@earendil-works/pi-coding-agen
 const FIXTURE = fileURLToPath(new URL("fixtures/scripted-model.ts", import.meta.url));
 const TIMEOUT = 60_000;
 const PUBLISH = [[{ name: "artifacts_publish", arguments: { path: "plan.md" } }]];
-const FAKE_GITLEAKS = `#!/bin/sh
-for arg; do
-  case "$arg" in
-    --report-path=*) printf '[]' > "\${arg#--report-path=}" ;;
-  esac
-done
-`;
 const ana = { id: "ana", name: "Ana", role: "member" } as const;
 
 const decodeRow = Schema.decodeUnknownSync(
@@ -158,9 +152,8 @@ describe("artifacts in a real Pi session", () => {
   beforeAll(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "pi-artifacts-rpc-")));
     mkdirSync(join(root, "acme"));
-    mkdirSync(join(root, "bin"));
     writeFileSync(join(root, "acme/plan.md"), "# Ship it\n");
-    writeFileSync(join(root, "bin/gitleaks"), FAKE_GITLEAKS, { mode: 0o755 });
+    writeFakeGitleaks(join(root, "bin"));
     service = await startService();
   }, TIMEOUT);
 

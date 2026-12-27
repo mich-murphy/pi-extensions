@@ -7,6 +7,7 @@ import { openAccounts } from "./accounts.ts";
 import { openBlobs } from "./blobs.ts";
 import { openStore } from "./store.ts";
 import { openTable } from "./table.ts";
+import { Workflows } from "./workflows.ts";
 
 const Name = Schema.String.check(Schema.isMinLength(1));
 const Emails = Schema.Array(Schema.String.check(Schema.isPattern(/^[^\sA-Z@]+@[^\sA-Z@]+$/u)));
@@ -20,6 +21,7 @@ const Settings = Schema.Struct({
   ),
   clientId: Name,
   clientSecretId: Name,
+  workflows: Schema.optionalKey(Workflows),
   directory: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("entra"), tenant: Name }),
     Schema.Struct({

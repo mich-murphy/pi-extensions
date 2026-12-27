@@ -8,6 +8,7 @@ import { openProvider } from "../server/provider.ts";
 import type { Directory } from "../server/provider.ts";
 import { openStore } from "../server/store.ts";
 import { openTable } from "../server/table.ts";
+import { openWorkflows } from "../server/workflows.ts";
 import { CLIENT_ID, CLIENT_SECRET, startProvider } from "./fake-provider.ts";
 import { startDatabase, startStorage } from "./local-aws.ts";
 
@@ -62,6 +63,7 @@ async function openApp(directory = ENTRA, issuer = ENTRA_ISSUER) {
       now,
       storageLimit: 1_000_000,
     }),
+    workflows: openWorkflows({ audience: ORIGIN, workflows: [] }),
     provider: openProvider({
       directory,
       clientId: CLIENT_ID,

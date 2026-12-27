@@ -10,6 +10,7 @@ import type { handler as AppHandler } from "../server/lambda/app.ts";
 import type { handler as CleanupHandler } from "../server/lambda/cleanup.ts";
 import type { handler as ContentHandler } from "../server/lambda/content.ts";
 import { openServices } from "../server/services.ts";
+import { WORKFLOW } from "./fake-github.ts";
 import { CLIENT_ID, CLIENT_SECRET, startProvider } from "./fake-provider.ts";
 import { startDatabase, startSecrets, startStorage } from "./local-aws.ts";
 
@@ -27,6 +28,7 @@ const SETTINGS = {
   clientId: CLIENT_ID,
   clientSecretId: "sign-in",
   directory: { kind: "entra", tenant: TENANT },
+  workflows: [WORKFLOW],
 };
 const CONTEXT = {
   callbackWaitsForEmptyEventLoop: false,
@@ -296,11 +298,31 @@ describe("the Lambda functions", () => {
     });
   });
 
+  test("checks workflow tokens", async () => {
+    const sent = {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: "nonsense" }),
+    };
+
+    await expect(sendApp("POST", "/api/workflow-token", sent)).resolves.toMatchObject({
+      status: 400,
+      body: expect.stringContaining("could not be verified") as unknown,
+    });
+  });
+
   test("cleans up on a schedule", async () => {
     await expect(cleanup.handler()).resolves.toStrictEqual({ expired: 0, deleted: 0, uploads: 0 });
   });
 
   test.each([
+    [
+      "a workflow on any branch",
+      { workflows: [{ ...WORKFLOW, workflow: "acme/docs/.github/workflows/a.yml@refs/heads/*" }] },
+    ],
+    [
+      "a workflow that pull requests can start",
+      { workflows: [{ ...WORKFLOW, events: ["pull_request"] }] },
+    ],
     ["an address without HTTPS", { appOrigin: "http://artifacts.acme.example" }],
     ["a content address without its stage", { contentUrl: `https://${CONTENT_HOST}` }],
     ["no storage limit", { storageLimit: 0 }],

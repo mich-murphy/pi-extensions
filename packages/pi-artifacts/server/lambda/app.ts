@@ -3,6 +3,7 @@ import { handle } from "@hono/aws-lambda";
 import { createApp } from "../app.ts";
 import { openProvider } from "../provider.ts";
 import { CLIENT_OPTIONS, openServices } from "../services.ts";
+import { openWorkflows } from "../workflows.ts";
 
 const { accounts, report, settings, store } = openServices();
 const secrets = new SecretsManagerClient(CLIENT_OPTIONS);
@@ -26,6 +27,10 @@ export const handler = handle(
     accounts,
     store,
     report,
+    workflows: openWorkflows({
+      audience: settings.appOrigin,
+      workflows: settings.workflows ?? [],
+    }),
     provider: openProvider({
       directory: settings.directory,
       clientId: settings.clientId,

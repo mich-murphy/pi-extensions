@@ -13,7 +13,7 @@ export function personKey(id: string): Key {
 }
 
 export function secretKey(
-  purpose: "SIGNIN" | "SESSION" | "CODE" | "TICKET" | "VIEW",
+  purpose: "SIGNIN" | "SESSION" | "CODE" | "TICKET" | "VIEW" | "WORKFLOW",
   secret: string,
 ): Key {
   return { pk: `${purpose}#${createHash("sha256").update(secret).digest("hex")}`, sk: "META" };

@@ -9,7 +9,11 @@ import { createApp } from "../server/app.ts";
 import { openBlobs } from "../server/blobs.ts";
 import { openStore } from "../server/store.ts";
 import { openTable } from "../server/table.ts";
+import { openWorkflows } from "../server/workflows.ts";
+import { WORKFLOW, startGitHub } from "./fake-github.ts";
 import { startDatabase, startStorage } from "./local-aws.ts";
+
+export const RUNNER_SECRET = "runner-secret";
 
 function now(): number {
   return Date.now();
@@ -20,7 +24,11 @@ async function unusedProvider(): Promise<never> {
 }
 
 export async function startService() {
-  const [database, storage] = await Promise.all([startDatabase(), startStorage()]);
+  const [database, storage, github] = await Promise.all([
+    startDatabase(),
+    startStorage(),
+    startGitHub(),
+  ]);
   const name = `service-${randomUUID()}`;
   await database.createTable(name);
   const table = openTable(database.client, name);
@@ -28,6 +36,17 @@ export async function startService() {
   const blobs = openBlobs(storage.client, storage.bucket);
   const store = openStore({ table, blobs, now, storageLimit: 1_000_000 });
   const failures: Array<string> = [];
+
+  const sendRunnerToken = async (
+    { headers, url = "" }: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> => {
+    const audience = new URL(url, "http://127.0.0.1").searchParams.get("audience") ?? "";
+    const allowed = headers.authorization === `Bearer ${RUNNER_SECRET}`;
+    response
+      .writeHead(allowed ? 200 : 401, { "content-type": "application/json" })
+      .end(JSON.stringify({ value: await github.sign(audience) }));
+  };
 
   const answer = async (
     app: ReturnType<typeof createApp>,
@@ -70,9 +89,12 @@ export async function startService() {
     store,
     provider: { start: unusedProvider, finish: unusedProvider },
     report: () => undefined,
+    workflows: openWorkflows({ audience: url, fetch: github.fetch, workflows: [WORKFLOW] }),
   });
   server.on("request", (request, response) => {
-    void answer(app, request, response);
+    void (request.url?.startsWith("/runner-token") === true
+      ? sendRunnerToken(request, response)
+      : answer(app, request, response));
   });
 
   const signIn = async (person: Identity): Promise<string> => {
@@ -83,6 +105,7 @@ export async function startService() {
 
   return {
     url,
+    github,
 
     browseAs: async (person: Identity) => {
       const cookie = await signIn(person);

@@ -54,6 +54,12 @@ export function plain(text: string): string {
   return text.replaceAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim();
 }
 
+export function cleanTitle(text: string): string {
+  const title = TITLE_LIMIT.exec(plain(text.toWellFormed()))?.[0] ?? "";
+
+  return title === "" ? "Untitled" : title;
+}
+
 export function describeAudience(visibility: Settings["visibility"], company: string): string {
   return visibility === "private" ? "only the owner and admins" : `everyone in ${company}`;
 }
@@ -136,9 +142,8 @@ async function planNew(
   }
 
   const defaults = await service.readDefaults(signal);
-  const title = TITLE_LIMIT.exec(plain((options.title ?? content.title).toWellFormed()))?.[0];
   const settings = {
-    title: title === undefined || title === "" ? "Untitled" : title,
+    title: cleanTitle(options.title ?? content.title),
     visibility: options.visibility ?? defaults.visibility,
     lifetimeDays: options.lifetimeDays ?? defaults.lifetimeDays,
   } as const;

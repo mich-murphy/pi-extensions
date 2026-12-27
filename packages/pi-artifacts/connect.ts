@@ -36,22 +36,21 @@ function readCode(request: IncomingMessage, host: string, state: string): string
   return expected && CODE.test(code) ? code : undefined;
 }
 
-async function redeem(
-  url: string,
-  code: string,
-  verifier: string,
+export async function requestToken(
+  endpoint: string,
+  proof: object,
   signal: AbortSignal,
 ): Promise<string> {
-  const response = await fetch(`${url}/api/token`, {
+  const response = await fetch(endpoint, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code, verifier }),
+    body: JSON.stringify(proof),
     redirect: "error",
     signal,
   });
 
   if (!response.ok) {
-    throw new Error("The artifacts service refused the sign-in. Try again.");
+    throw new Error(`The artifacts service refused the sign-in with status ${response.status}.`);
   }
 
   return decodeToken(await response.json()).token;
@@ -100,7 +99,7 @@ export async function connectPi(
   try {
     const [code] = await Promise.all([promise, openPage(`${url}/connect?${query.toString()}`)]);
 
-    return await redeem(url, code, verifier, stop);
+    return await requestToken(`${url}/api/token`, { code, verifier }, stop);
   } finally {
     server.close();
     server.closeAllConnections();
