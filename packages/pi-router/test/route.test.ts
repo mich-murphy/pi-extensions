@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import type { Message } from "@earendil-works/pi-ai";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { assert, describe, expect, test } from "vitest";
 import { CHOICE_LIFETIME_MS } from "../contract.ts";
@@ -180,12 +181,12 @@ describe("Decision routes without room for the conversation", () => {
     const { ask, classify, save, session } = await fixture({ smallContextWindow: 100_000 });
     classify.mockResolvedValue(chose("small/one"));
     await save(decisionModel);
-    session.tokens = 80_000;
+    session.tokens = 71_808;
     session.reserve = 20_000;
 
     await expect(ask([user("one")])).resolves.toMatchObject({ model: "small/one" });
 
-    session.tokens = 80_001;
+    session.tokens = 71_809;
 
     await expect(ask([user("one")])).resolves.toMatchObject({ model: "large/one" });
   });
@@ -230,6 +231,29 @@ describe("Decision routes without room for the conversation", () => {
     session.tokens = 150_000;
 
     await expect(ask([user("one")])).resolves.toMatchObject({ model: "small/one" });
+  });
+});
+
+describe("a direct request", () => {
+  test("labels an extension's message even when its saved time differs", async () => {
+    const { ask, classify, save, session } = await fixture();
+    await save(decisionModel);
+    session.messages = [
+      { role: "custom", customType: "note", content: "a note", display: false, timestamp: 1 },
+    ];
+    const note: Message = {
+      role: "user",
+      content: [{ type: "text", text: "a note" }],
+      timestamp: 2,
+    };
+    await ask([user("my question"), note], { reason: "direct" });
+
+    expect(classify.mock.calls[0]?.[1].state).toMatchObject({
+      recentMessages: [
+        { role: "user", text: "my question" },
+        { role: "context", text: "a note" },
+      ],
+    });
   });
 });
 

@@ -33,7 +33,7 @@ type AvailableRoute = {
 export type DecisionOptions = {
   readonly routes: DecisionRoutes;
   readonly request: RuleRequest;
-  readonly fromExtensions: ReadonlySet<number>;
+  readonly notFromUser: ReadonlySet<number>;
   readonly onFallback: (problem: string) => void;
   readonly candidates: ReadonlyArray<Candidate>;
   readonly classifier: ClassifierModel<ClassifierApi> | undefined;
@@ -59,7 +59,7 @@ function shorten(text: string, limit: number): string {
   return `${text.slice(0, head)}${ELLIPSIS}${text.slice(text.length - (kept - head))}`.toWellFormed();
 }
 
-function summarize(message: RuleMessage, role: RuleMessage["role"] | "extension", limit: number) {
+function summarize(message: RuleMessage, role: RuleMessage["role"] | "context", limit: number) {
   const blocks =
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
@@ -83,12 +83,12 @@ function summarize(message: RuleMessage, role: RuleMessage["role"] | "extension"
 
 function classifierState(
   request: RuleRequest,
-  fromExtensions: ReadonlySet<number>,
+  notFromUser: ReadonlySet<number>,
 ): ClassifierContext["state"] {
   const recent = request.context.messages
     .map((message, index) => ({
       message,
-      role: fromExtensions.has(index) ? ("extension" as const) : message.role,
+      role: notFromUser.has(index) ? ("context" as const) : message.role,
     }))
     .slice(-RECENT_MESSAGES);
   const latestUser = recent.findLastIndex(({ role }) => role === "user");
@@ -222,7 +222,7 @@ export async function decideRoute(options: DecisionOptions): Promise<Decision> {
   }
 
   const context: ClassifierContext = {
-    state: classifierState(request, options.fromExtensions),
+    state: classifierState(request, options.notFromUser),
     questions: {
       [QUESTION]: {
         type: "choice",

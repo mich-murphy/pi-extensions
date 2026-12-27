@@ -20,6 +20,7 @@ import { catalogOf, createRouter } from "../route.ts";
 import type { RouterOptions } from "../route.ts";
 import { runRule } from "../sandbox.ts";
 import { openRouterStore } from "../store.ts";
+import type { SessionMessages } from "../user-messages.ts";
 
 const NO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 export const MISSING_KEY = "$PI_ROUTER_TEST_KEY_THAT_IS_NEVER_SET";
@@ -168,7 +169,11 @@ export async function fixture(
   const recordUsage = vi.fn<RouterOptions["recordUsage"]>();
   const route = createRouter({ store, runRule: run, now: () => clock.now, recordUsage });
   const sessionId = options.sessionId ?? "session-1";
-  const session = { tokens: 0, reserve: 0 };
+  const session: {
+    tokens: number;
+    reserve: number;
+    messages: SessionMessages["messages"];
+  } = { tokens: 0, reserve: 0, messages: [] };
   const onDecisionFallback = vi.fn<(problem: string) => void>();
 
   runtime.registerVirtualModel({
@@ -181,7 +186,7 @@ export async function fixture(
         modelRegistry: registry,
         sessionManager: {
           getSessionId: () => sessionId,
-          buildSessionProjection: () => ({ messages: [] }),
+          buildSessionProjection: () => ({ messages: session.messages }),
         },
         getContextUsage: () => ({ tokens: session.tokens }),
         compactionReserve: () => session.reserve,

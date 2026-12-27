@@ -82,7 +82,7 @@ function options(classify: Classify, overrides: Partial<DecisionOptions> = {}): 
   return {
     routes: ROUTES,
     request: request([{ role: "user", content: "Fix it" }]),
-    fromExtensions: new Set(),
+    notFromUser: new Set(),
     onFallback: () => undefined,
     candidates: ROUTES.map(({ modelId }) => candidate(modelId)),
     classifier: CLASSIFIER,
@@ -280,13 +280,13 @@ describe("what the decision model receives", () => {
     expect(JSON.stringify(sentContext(classify).state).length).toBeLessThan(11_000);
   });
 
-  test("labels extension messages and keeps the longer limit for the user's own", async () => {
+  test("labels messages the user didn't write and keeps the longer limit for the user's own", async () => {
     const classify = classifyWith(choosing("p/fast"));
     const long = "x".repeat(20_000);
 
     await decideRoute(
       options(classify, {
-        fromExtensions: new Set([1]),
+        notFromUser: new Set([1]),
         request: request([
           { role: "user", content: long },
           { role: "user", content: long },
@@ -297,7 +297,7 @@ describe("what the decision model receives", () => {
     expect(sentContext(classify).state).toMatchObject({
       recentMessages: [
         { role: "user", text: `${"x".repeat(4000)}…${"x".repeat(3999)}` },
-        { role: "extension", text: `${"x".repeat(500)}…${"x".repeat(499)}` },
+        { role: "context", text: `${"x".repeat(500)}…${"x".repeat(499)}` },
       ],
     });
   });

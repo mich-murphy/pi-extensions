@@ -85,7 +85,7 @@ function keyOf(messages: ReadonlyArray<Message>): string {
     sessionId: "s",
     virtualModelId: "auto",
     messages,
-    fromExtensions: new Set(),
+    notFromUser: new Set(),
   });
   assert.ok(key !== undefined);
 

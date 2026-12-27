@@ -197,7 +197,7 @@ describe("lastUserText", () => {
     const request = buildRuleRequest({
       virtualModelId: "auto",
       messages: [user("ask"), note],
-      fromExtensions: new Set([note]),
+      notFromUser: new Set([note]),
       reasoningRequested: false,
       hasSessionId: true,
     });

@@ -26,13 +26,13 @@ function compactionReserve(ctx: SettingsContext, id: string): number {
   return settings.enabled ? settings.reserveTokens : 0;
 }
 
-function warn(ctx: Pick<ExtensionContext, "hasUI" | "sessionManager" | "ui">, text: string): void {
+function warn(ctx: Pick<ExtensionContext, "hasUI" | "ui">, text: string): void {
   const line = replaceControlCharacters(`Router: ${text}`);
-  const sharesTerminalWithParent = ctx.sessionManager.getHeader()?.parentSession !== undefined;
+  const wouldGarbleParentScreen = process.stdin.isRaw;
 
   if (ctx.hasUI) {
     ctx.ui.notify(line, "warning");
-  } else if (!sharesTerminalWithParent) {
+  } else if (!wouldGarbleParentScreen) {
     process.stderr.write(`${line}\n`);
   }
 }

@@ -2,6 +2,7 @@ import { Schema } from "effect";
 
 export const PROVIDER = "router";
 export const CONTENT_LIMIT = 64_000;
+export const ANSWER_ROOM_TOKENS = 8192;
 export const CLASSIFY_LIMIT_BYTES = 64 * 1024;
 const RULE_SOURCE_LIMIT_BYTES = 256 * 1024;
 export const RULE_CPU_MS = 50;

@@ -129,7 +129,7 @@ describe("messages from other extensions", () => {
     expect(classify.mock.calls[0]?.[1].state).toMatchObject({
       recentMessages: [
         { role: "user", text: "my question" },
-        { role: "extension", text: "A HIDDEN NOTE" },
+        { role: "context", text: "A HIDDEN NOTE" },
       ],
     });
   });
@@ -214,9 +214,21 @@ describe("warnings", () => {
 
   test("stay off the terminal in a subagent's session", async () => {
     const written = watchStderr();
+    const { isRaw } = process.stdin;
+    onTestFinished(() => {
+      process.stdin.isRaw = isRaw;
+    });
+    process.stdin.isRaw = true;
     await startSession([], { settings: usesRouterByDefault, parentSession: "/parent.jsonl" });
 
     expect(written()).toBe("");
+  });
+
+  test("reach the terminal in a forked session without a screen", async () => {
+    const written = watchStderr();
+    await startSession([], { settings: usesRouterByDefault, parentSession: "/parent.jsonl" });
+
+    expect(written()).toContain("isn't available");
   });
 
   test("stay silent when nothing is wrong", async () => {

@@ -47,11 +47,11 @@ export function turnKey(options: {
   readonly sessionId: string | undefined;
   readonly virtualModelId: string;
   readonly messages: ReadonlyArray<Message>;
-  readonly fromExtensions: ReadonlySet<Message>;
+  readonly notFromUser: ReadonlySet<Message>;
 }): string | undefined {
-  const { sessionId, virtualModelId, messages, fromExtensions } = options;
+  const { sessionId, virtualModelId, messages, notFromUser } = options;
   const latestUser = messages.findLastIndex(
-    (message) => message.role === "user" && !fromExtensions.has(message),
+    (message) => message.role === "user" && !notFromUser.has(message),
   );
 
   if (sessionId === undefined || sessionId === "" || latestUser === -1) {

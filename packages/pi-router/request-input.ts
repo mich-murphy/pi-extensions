@@ -17,7 +17,7 @@ type ConversationMessage = Exclude<Message, { role: "system" }>;
 export type RequestInputOptions = {
   readonly virtualModelId: string;
   readonly messages: ReadonlyArray<Message>;
-  readonly fromExtensions?: ReadonlySet<Message>;
+  readonly notFromUser?: ReadonlySet<Message>;
   readonly reasoningRequested: boolean;
   readonly maxOutputTokens?: number;
   readonly hasSessionId: boolean;
@@ -126,7 +126,7 @@ export function buildRuleRequest(options: RequestInputOptions): RuleRequest {
   const tools = getCurrentTools(messages);
   const conversation = messages.filter((message) => message.role !== "system");
   const userText = lastUserText(
-    conversation.filter((message) => options.fromExtensions?.has(message) !== true),
+    conversation.filter((message) => options.notFromUser?.has(message) !== true),
   );
 
   return {

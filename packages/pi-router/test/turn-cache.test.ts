@@ -3,7 +3,7 @@ import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import type { Candidate } from "../contract.ts";
 import { reusableDecision, storeChoice, turnKey } from "../turn-cache.ts";
-import { messagesFromExtensions } from "../user-messages.ts";
+import { messagesNotFromUser } from "../user-messages.ts";
 
 const HOUR = 3_600_000;
 const DECISION = { candidateId: "p/m", reason: "because" };
@@ -32,16 +32,16 @@ function user(text: string): Message {
 function key(
   messages: ReadonlyArray<Message>,
   sessionId: string | undefined = "s",
-  fromExtensions: ReadonlySet<Message> = new Set(),
+  notFromUser: ReadonlySet<Message> = new Set(),
 ): string | undefined {
-  return turnKey({ sessionId, virtualModelId: "auto", messages, fromExtensions });
+  return turnKey({ sessionId, virtualModelId: "auto", messages, notFromUser });
 }
 
 function sessionKey(session: SessionManager): string | undefined {
   const projection = session.buildSessionProjection();
   const messages = convertToLlm(projection.messages);
 
-  return key(messages, "s", messagesFromExtensions(messages, projection));
+  return key(messages, "s", messagesNotFromUser(messages, projection, "user"));
 }
 
 function startedSession(): { session: SessionManager; first: string; second: string } {
@@ -83,12 +83,12 @@ describe("turnKey", () => {
 
   test("keeps sessions and virtual models apart", () => {
     const messages = [user("a")];
-    const fromExtensions = new Set<Message>();
+    const notFromUser = new Set<Message>();
 
     const keys = [
-      turnKey({ sessionId: "s", virtualModelId: "auto", messages, fromExtensions }),
-      turnKey({ sessionId: "t", virtualModelId: "auto", messages, fromExtensions }),
-      turnKey({ sessionId: "s", virtualModelId: "other", messages, fromExtensions }),
+      turnKey({ sessionId: "s", virtualModelId: "auto", messages, notFromUser }),
+      turnKey({ sessionId: "t", virtualModelId: "auto", messages, notFromUser }),
+      turnKey({ sessionId: "s", virtualModelId: "other", messages, notFromUser }),
     ];
 
     expect(new Set(keys).size).toBe(3);
@@ -114,7 +114,7 @@ describe("turnKey", () => {
         sessionId: undefined,
         virtualModelId: "auto",
         messages,
-        fromExtensions: new Set(),
+        notFromUser: new Set(),
       }),
     ).toBeUndefined();
     expect(key([user("a")], "")).toBeUndefined();
@@ -141,6 +141,22 @@ describe("turnKey", () => {
     const { session } = startedSession();
     const before = sessionKey(session);
     session.appendCustomMessageEntry("note", "two", false);
+
+    expect(sessionKey(session)).toBe(before);
+  });
+
+  test("keeps the turn when the user runs a command with !", () => {
+    const { session } = startedSession();
+    const before = sessionKey(session);
+    session.appendMessage({
+      role: "bashExecution",
+      command: "echo hello",
+      output: "hello",
+      exitCode: 0,
+      cancelled: false,
+      truncated: false,
+      timestamp: 3,
+    });
 
     expect(sessionKey(session)).toBe(before);
   });

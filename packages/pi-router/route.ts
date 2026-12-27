@@ -7,7 +7,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { candidatesWithRoom, modelCandidates } from "./candidates.ts";
-import { DECISION_TIMEOUT_MS } from "./contract.ts";
+import { ANSWER_ROOM_TOKENS, DECISION_TIMEOUT_MS } from "./contract.ts";
 import type {
   Candidate,
   Classification,
@@ -27,7 +27,7 @@ import { chooseStatic } from "./static.ts";
 import type { RouterStore } from "./store.ts";
 import { thinkingLevelWithinCap } from "./thinking.ts";
 import { reusableDecision, storeChoice, turnKey } from "./turn-cache.ts";
-import { messagesFromExtensions } from "./user-messages.ts";
+import { messagesNotFromUser } from "./user-messages.ts";
 import type { SessionMessages } from "./user-messages.ts";
 
 export type RouterRegistry = Pick<
@@ -61,7 +61,7 @@ type RuleTurn = {
   readonly virtualModel: VirtualModel;
   readonly candidates: ReadonlyArray<Candidate>;
   readonly request: ModelRouteRequest;
-  readonly fromExtensions: ReadonlySet<Message>;
+  readonly notFromUser: ReadonlySet<Message>;
   readonly registry: RouterRegistry;
   readonly sessionId: string;
   readonly onDecisionFallback: RouteContext["onDecisionFallback"];
@@ -179,7 +179,9 @@ function usableCandidates(
     candidates,
     routeIds: virtualModel.routing_rule_config.routes.map(({ modelId }) => modelId),
     tokensNeeded:
-      (measured ?? estimateInputTokens(request.messages)) + ctx.compactionReserve(virtualModel.id),
+      (measured ?? estimateInputTokens(request.messages)) +
+      ANSWER_ROOM_TOKENS +
+      ctx.compactionReserve(virtualModel.id),
   });
 }
 
@@ -198,7 +200,7 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
   }
 
   async function chooseByRule(turn: RuleTurn): Promise<Choice> {
-    const { virtualModel, candidates, request, fromExtensions, registry, sessionId } = turn;
+    const { virtualModel, candidates, request, notFromUser, registry, sessionId } = turn;
 
     if (
       virtualModel.routing_rule_kind === "builtin" &&
@@ -215,7 +217,7 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
     const ruleRequest = buildRuleRequest({
       virtualModelId: virtualModel.id,
       messages: request.messages,
-      fromExtensions,
+      notFromUser,
       reasoningRequested: request.thinkingLevel !== "off",
       hasSessionId: sessionId !== "",
     });
@@ -227,7 +229,7 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
         await decideRoute({
           routes,
           request: ruleRequest,
-          fromExtensions: conversationIndexes(request.messages, fromExtensions),
+          notFromUser: conversationIndexes(request.messages, notFromUser),
           onFallback: turn.onDecisionFallback,
           candidates,
           classifier: findDecisionModel(registry, classifierModel),
@@ -315,15 +317,16 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
     const sessionId = ctx.sessionManager.getSessionId();
     const available = registry.getAvailable();
     const candidates = usableCandidates(virtualModel, modelCandidates(available), request, ctx);
-    const fromExtensions = messagesFromExtensions(
+    const notFromUser = messagesNotFromUser(
       request.messages,
       ctx.sessionManager.buildSessionProjection(),
+      request.reason,
     );
     const turn = turnKey({
       sessionId,
       virtualModelId,
       messages: request.messages,
-      fromExtensions,
+      notFromUser,
     });
     const reused = reusableDecision({ state: request.state, turn, candidates, now: now() });
     const choice =
@@ -332,7 +335,7 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
             virtualModel,
             candidates,
             request,
-            fromExtensions,
+            notFromUser,
             registry,
             sessionId,
             onDecisionFallback: ctx.onDecisionFallback,
