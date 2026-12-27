@@ -55,6 +55,7 @@ The following table gives you one thing to try with each extension:
 | [`pi-scrollback`](packages/pi-scrollback/README.md) | In fullscreen mode, scroll back. |
 | [`pi-search`](packages/pi-search/README.md) | To turn off history search, run `/search off`. |
 | [`pi-skills`](packages/pi-skills/README.md) | To choose skills, run `/skills`. This isn't a sandbox. |
+| [`pi-unattended`](packages/pi-unattended/README.md) | Before you leave Pi working alone, run `/unattended on`. |
 | [`pi-vim`](packages/pi-vim/README.md) | For Normal mode, press <kbd>Esc</kbd>. |
 
 ## Repository layout
