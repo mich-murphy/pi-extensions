@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      packages: ${{ steps.find.outputs.packages }}
+      plan: ${{ steps.find.outputs.plan }}
     env:
       SINCE_INPUT: ${{ inputs.since }}
     steps:
@@ -33,7 +33,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: List them by package
+      - name: Split their packages into parts of about 50 KB of source
         id: find
         shell: bash
         run: |
@@ -44,24 +44,42 @@ jobs:
               done > "$RUNNER_TEMP/changed-tests.txt"
           echo "Test files changed since ${since}:"
           cat "$RUNNER_TEMP/changed-tests.txt"
-          packages=$(jq -Rnc '[inputs | select(length > 0)] | group_by(split("/")[1])
-            | map({package: (.[0] | split("/")[1]), files: join(" ")})' < "$RUNNER_TEMP/changed-tests.txt")
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          git ls-files 'packages/*.ts' ':!packages/*/test/*' | xargs stat -c '%s %n' > "$RUNNER_TEMP/sources.txt"
+          plan=$(jq -nc --rawfile tests "$RUNNER_TEMP/changed-tests.txt" --rawfile sources "$RUNNER_TEMP/sources.txt" '
+            def lines: split("\n") | map(select(length > 0));
+            def package: split("/")[1];
+            ($sources | lines | map(split(" ") | {size: (.[0] | tonumber), file: .[1]})) as $all
+            | $tests | lines | group_by(package) | map(
+                (.[0] | package) as $package
+                | join(" ") as $files
+                | ($all | map(select((.file | package) == $package)) | sort_by(-.size, .file)) as $own
+                | (($own | map(.size) | add // 0) / 50000 | ceil) as $parts
+                | range($parts) as $i
+                | {
+                    package: $package,
+                    part: ($i + 1),
+                    tests: $files,
+                    sources: ([range($i; $own | length; $parts) as $j | $own[$j].file] | join(" "))
+                  })')
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
 
   audit:
-    name: Tests audit (${{ matrix.package }})
+    name: Tests audit (${{ matrix.package }} ${{ matrix.part }})
     needs: changes
-    if: ${{ needs.changes.outputs.packages != '[]' }}
+    if: ${{ needs.changes.outputs.plan != '[]' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 300
     strategy:
       fail-fast: false
+      max-parallel: 10
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.packages) }}
+        include: ${{ fromJSON(needs.changes.outputs.plan) }}
     env:
       CARGO_BUILD_JOBS: 2
       PACKAGE: ${{ matrix.package }}
-      FILES: ${{ matrix.files }}
+      PART: ${{ matrix.part }}
+      TESTS: ${{ matrix.tests }}
+      SOURCES: ${{ matrix.sources }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,29 +97,49 @@ jobs:
       - name: Build the gateway for native tests
         run: nix develop -c bash -c 'cd packages/pi-peers/gateway && cargo build --locked'
       - name: Run the kill matrix of each changed test file
-        id: mutation
-        timeout-minutes: 210
+        timeout-minutes: 270
         run: |
           mkdir -p "$RUNNER_TEMP/reports"
           targets=()
-          for file in $FILES; do targets+=(--kill-matrix-for "$file"); done
-          nix develop -c npx fallow mutation "packages/${PACKAGE}" -c config/fallow-mutation.jsonc \
-            "${targets[@]}" --allow-side-effects --concurrency 2 --time-budget 180m \
-            --format json --quiet --output-file "$RUNNER_TEMP/reports/${PACKAGE}.json"
-      - name: Write the job summary
-        if: ${{ !cancelled() && steps.mutation.outcome != 'skipped' }}
-        run: |
-          report="$RUNNER_TEMP/reports/${PACKAGE}.json"
-          if [[ ! -s "$report" ]]; then
-            echo "Evidence unavailable for $FILES. See the mutation step." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          nix develop -c node --experimental-strip-types scripts/tests-audit.ts "$report" >> "$GITHUB_STEP_SUMMARY"
+          for file in $TESTS; do targets+=(--kill-matrix-for "$file"); done
+          read -ra sources <<< "$SOURCES"
+          nix develop -c npx fallow mutation "${sources[@]}" -c config/fallow-mutation.jsonc \
+            "${targets[@]}" --allow-side-effects --concurrency 2 --time-budget 240m \
+            --format json --quiet --output-file "$RUNNER_TEMP/reports/${PACKAGE}-${PART}.json"
       - name: Keep the report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: tests-audit-${{ matrix.package }}-${{ github.run_id }}
+          name: tests-audit-${{ matrix.package }}-${{ matrix.part }}-${{ github.run_id }}
           path: ${{ runner.temp }}/reports/
           if-no-files-found: ignore
           retention-days: 30
+
+  summary:
+    name: Tests audit summary
+    needs: [changes, audit]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAN: ${{ needs.changes.outputs.plan }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install dependencies
+        run: nix develop -c npm ci
+      - name: Download the reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tests-audit-*
+          path: ${{ runner.temp }}/reports
+          merge-multiple: true
+      - name: Judge each test on all parts of its package
+        run: |
+          nix develop -c node --experimental-strip-types scripts/tests-audit.ts "$PLAN" "$RUNNER_TEMP/reports" >> "$GITHUB_STEP_SUMMARY"
