@@ -111,7 +111,7 @@ export async function fixture(
     refreshOnCreate: false,
   });
   const registry = new ModelRegistry(runtime);
-  const classify = vi.fn<ProviderClassifier["classify"]>(async () => chose("route_2"));
+  const classify = vi.fn<ProviderClassifier["classify"]>(async () => chose("large/one"));
 
   for (const provider of ["small", "large"]) {
     runtime.registerProvider(provider, {

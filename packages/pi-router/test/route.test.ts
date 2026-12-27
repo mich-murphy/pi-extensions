@@ -97,7 +97,7 @@ describe("Decision", () => {
     expect(followUp.model).toBe("large/one");
     expect(classify).toHaveBeenCalledOnce();
 
-    classify.mockResolvedValue(chose("route_1"));
+    classify.mockResolvedValue(chose("small/one"));
 
     await expect(ask([user("one"), user("two")], { state: first.state })).resolves.toMatchObject({
       model: "small/one",
@@ -113,7 +113,10 @@ describe("Decision", () => {
       ...decisionModel,
       routing_rule_config: {
         ...decisionModel.routing_rule_config,
-        routes: decisionModel.routing_rule_config.routes.toReversed(),
+        routes: decisionModel.routing_rule_config.routes.map((route) => ({
+          ...route,
+          modelId: "small/one",
+        })),
       },
     });
 
@@ -185,7 +188,7 @@ describe("Decision call costs", () => {
 
   test("are recorded once per decision call, under the decision model", async () => {
     const { ask, classify, recordUsage, save } = await fixture();
-    classify.mockResolvedValue({ ...chose("route_2"), usage });
+    classify.mockResolvedValue({ ...chose("large/one"), usage });
     await save(decisionModel);
     const first = await ask([user("one")]);
     await ask([user("one")], { state: first.state });
@@ -195,7 +198,7 @@ describe("Decision call costs", () => {
 
   test("are recorded for a custom rule's decision call", async () => {
     const { ask, classify, publish, recordUsage, save } = await fixture();
-    classify.mockResolvedValue({ ...chose("route_2"), usage });
+    classify.mockResolvedValue({ ...chose("large/one"), usage });
     await publish(
       `export default {
         route() { return { classify: { model: "judge/jev", context: { state: {}, questions: { hard: { type: "bool", instructions: "Hard?", criteria: { true: "yes", false: "no" } } } } } }; },

@@ -35,7 +35,35 @@ A Decision rule needs a decision model, such as `typesafe/jev-latest`, and a des
 
 Put your safest choice first. The rule uses the first available route if the decision model fails, gives an invalid answer, or takes longer than 2 seconds.
 
-The decision model's provider receives shortened text from up to six recent messages. It doesn't receive the system prompt, images, tool arguments, or the model's thinking. Pi adds the cost of each decision to the session total.
+The decision model's provider receives shortened text from up to six recent messages. That includes tool results, which can hold file contents or secrets. It doesn't receive the system prompt, images, tool arguments, or the model's thinking.
+
+Pi adds the cost of each decision to the session total if it knows the decision model's price. It has no price for `typesafe/jev-latest`, so those decisions show as free.
+
+### Keep one version of Jev
+
+`typesafe/jev-latest` moves to newer versions of Jev, which can change your routing. To stay on one version and see its cost, add that version to `~/.pi/agent/models.json`:
+
+```json
+{
+  "providers": {
+    "typesafe": {
+      "models": [
+        {
+          "type": "classifier",
+          "id": "jev-1.16.0",
+          "name": "Jev 1.16",
+          "api": "typesafe-system-one",
+          "baseUrl": "https://api.typesafe.ai/v1/",
+          "contextWindow": 64000,
+          "cost": { "input": 0.042, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        }
+      ]
+    }
+  }
+}
+```
+
+Restart Pi, and then choose `typesafe/jev-1.16.0` as the decision model in `/router`. For current versions and prices, see [TypeSafe's models](https://docs.typesafe.ai/models).
 
 ## Write a custom rule
 

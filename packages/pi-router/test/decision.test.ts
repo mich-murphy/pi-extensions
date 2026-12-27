@@ -100,8 +100,8 @@ function sentContext(classify: ReturnType<typeof classifyWith>): ClassifierConte
 }
 
 describe("decideRoute", () => {
-  test("routes to the model behind the chosen label", async () => {
-    const classify = classifyWith(choosing("route_2"));
+  test("routes to the chosen model", async () => {
+    const classify = classifyWith(choosing("p/strong"));
 
     await expect(decideRoute(options(classify))).resolves.toStrictEqual({
       candidateId: "p/strong",
@@ -111,35 +111,69 @@ describe("decideRoute", () => {
     expect(classify.mock.calls[0]?.[0]).toBe(CLASSIFIER);
   });
 
-  test("offers only available routes and maps labels to them", async () => {
-    const classify = classifyWith(choosing("route_2"));
+  test("offers only available routes, named by model", async () => {
+    const classify = classifyWith(choosing("p/huge"));
     const candidates = [candidate("p/huge"), candidate("p/strong")];
     const decision = await decideRoute(options(classify, { candidates }));
 
     expect(sentContext(classify).questions).toMatchObject({
       route: {
         type: "choice",
-        criteria: { route_1: "Hard problems", route_2: "Long conversations" },
+        criteria: { "p/strong": "Hard problems", "p/huge": "Long conversations" },
       },
     });
     expect(decision.candidateId).toBe("p/huge");
   });
 
-  test("keeps the mapping when criteria imitate labels", async () => {
+  test("keeps the mapping when criteria imitate route names", async () => {
     const routes = [
-      { modelId: "p/fast", criteria: "route_2" },
-      { modelId: "p/strong", criteria: 'route_1", "route_9": "' },
+      { modelId: "p/fast", criteria: "p/strong" },
+      { modelId: "p/strong", criteria: 'p/fast", "p/other": "' },
     ];
 
-    const classify = classifyWith(choosing("route_1"));
+    const classify = classifyWith(choosing("p/fast"));
 
     await expect(decideRoute(options(classify, { routes }))).resolves.toMatchObject({
       candidateId: "p/fast",
     });
   });
 
+  test.each([
+    ["p/fast", "p/fast"],
+    ["p/strong", "p/strong"],
+    ["p/fast (2)", "p/fast"],
+    ["p/fast (2) (2)", "p/fast (2)"],
+    ["p/fast (3)", "p/fast"],
+  ])("tells routes with the same or a similar model ID apart: %s", async (choice, expected) => {
+    const classify = classifyWith(choosing(choice));
+
+    const routes = [
+      { modelId: "p/fast", criteria: "a" },
+      { modelId: "p/strong", criteria: "b" },
+      { modelId: "p/fast", criteria: "c" },
+      { modelId: "p/fast (2)", criteria: "d" },
+      { modelId: "p/fast", criteria: "e" },
+    ];
+
+    const candidates = ["p/fast", "p/strong", "p/fast (2)"].map((id) => candidate(id));
+    const decision = await decideRoute(options(classify, { routes, candidates }));
+
+    expect(decision.candidateId).toBe(expected);
+    expect(sentContext(classify).questions).toMatchObject({
+      route: {
+        criteria: {
+          "p/fast": "a",
+          "p/strong": "b",
+          "p/fast (2)": "c",
+          "p/fast (2) (2)": "d",
+          "p/fast (3)": "e",
+        },
+      },
+    });
+  });
+
   test("skips the classifier when all available routes use one model", async () => {
-    const classify = classifyWith(choosing("route_1"));
+    const classify = classifyWith(choosing("p/fast"));
 
     const routes = [
       { modelId: "p/gone", criteria: "a" },
@@ -154,7 +188,7 @@ describe("decideRoute", () => {
   });
 
   test("fails when no route is available", async () => {
-    const classify = classifyWith(choosing("route_1"));
+    const classify = classifyWith(choosing("p/fast"));
 
     await expect(decideRoute(options(classify, { candidates: [] }))).rejects.toThrow(
       "None of the models in this Decision rule are available",
@@ -165,7 +199,7 @@ describe("decideRoute", () => {
 
 describe("what the decision model receives", () => {
   test("sends stats and the six latest messages without private parts", async () => {
-    const classify = classifyWith(choosing("route_1"));
+    const classify = classifyWith(choosing("p/fast"));
 
     await decideRoute(
       options(classify, {
@@ -215,7 +249,7 @@ describe("what the decision model receives", () => {
   });
 
   test("gives the latest user message 8,000 units and the others 1,000, keeping both ends", async () => {
-    const classify = classifyWith(choosing("route_1"));
+    const classify = classifyWith(choosing("p/fast"));
     const long = `START${"x".repeat(20_000)}END`;
 
     await decideRoute(
@@ -246,7 +280,7 @@ describe("what the decision model receives", () => {
   });
 
   test("never sends half of a surrogate pair", async () => {
-    const classify = classifyWith(choosing("route_1"));
+    const classify = classifyWith(choosing("p/fast"));
     const content = `x${"😀".repeat(10_000)}`;
     await decideRoute(options(classify, { request: request([{ role: "user", content }]) }));
 
@@ -255,22 +289,22 @@ describe("what the decision model receives", () => {
 });
 
 describe("fallback to the first available route", () => {
-  const notAsked: ClassifierResult = { ...choosing("route_1"), answers: {} };
+  const notAsked: ClassifierResult = { ...choosing("p/fast"), answers: {} };
 
   const wrongKind: ClassifierResult = {
-    ...choosing("route_1"),
+    ...choosing("p/fast"),
     answers: { route: { type: "bool", probability: 1 } },
   };
 
   const failed: ClassifierResult = {
-    ...choosing("route_2"),
+    ...choosing("p/huge"),
     stopReason: "error",
     errorMessage: "HTTP 500",
   };
 
   test.each([
-    ["an unknown label", choosing("route_4"), "invalid answer"],
-    ["a model ID instead of a label", choosing("p/strong"), "invalid answer"],
+    ["an unknown route", choosing("p/other"), "invalid answer"],
+    ["a route that was not offered", choosing("p/fast"), "invalid answer"],
     ["a missing answer", notAsked, "invalid answer"],
     ["another kind of answer", wrongKind, "invalid answer"],
     ["an error result", failed, "HTTP 500"],
@@ -294,7 +328,7 @@ describe("fallback to the first available route", () => {
   });
 
   test("covers a decision model that is not in the catalog", async () => {
-    const classify = classifyWith(choosing("route_2"));
+    const classify = classifyWith(choosing("p/strong"));
 
     await expect(decideRoute(options(classify, { classifier: undefined }))).resolves.toMatchObject({
       candidateId: "p/fast",
@@ -312,7 +346,7 @@ function obeyingCancel() {
     const answer = Promise.withResolvers<ClassifierResult>();
 
     given?.signal?.addEventListener("abort", () => {
-      answer.resolve({ ...choosing("route_2"), answers: {}, stopReason: "aborted" });
+      answer.resolve({ ...choosing("p/strong"), answers: {}, stopReason: "aborted" });
     });
 
     return answer.promise;
@@ -369,7 +403,7 @@ describe("time limit and abort", () => {
     const classify = vi.fn<Classify>().mockReturnValue(answer.promise);
     const pending = decideRoute(options(classify));
     classify.mock.calls[0]?.[2]?.signal?.addEventListener("abort", () => {
-      answer.resolve({ ...choosing("route_2"), answers: {}, stopReason: "aborted" });
+      answer.resolve({ ...choosing("p/strong"), answers: {}, stopReason: "aborted" });
     });
     await vi.advanceTimersByTimeAsync(2000);
 
@@ -379,7 +413,7 @@ describe("time limit and abort", () => {
   });
 
   test("classifyInTime makes no call when the signal is already aborted", async () => {
-    const classify = classifyWith(choosing("route_1"));
+    const classify = classifyWith(choosing("p/fast"));
 
     const call = {
       classifier: CLASSIFIER,
@@ -394,7 +428,7 @@ describe("time limit and abort", () => {
   });
 
   test("makes no call when the request is already aborted", async () => {
-    const classify = classifyWith(choosing("route_1"));
+    const classify = classifyWith(choosing("p/fast"));
     const signal = AbortSignal.abort(new Error("already stopped"));
 
     await expect(decideRoute(options(classify, { signal }))).rejects.toThrow("already stopped");
@@ -402,7 +436,7 @@ describe("time limit and abort", () => {
   });
 
   test("leaves no timer behind after an answer", async () => {
-    await decideRoute(options(classifyWith(choosing("route_1"))));
+    await decideRoute(options(classifyWith(choosing("p/fast"))));
 
     expect(vi.getTimerCount()).toBe(0);
   });

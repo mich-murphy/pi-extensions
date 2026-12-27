@@ -115,7 +115,7 @@ describe("the extension in a Pi session", () => {
     assert(second !== undefined);
 
     await session.navigateTree(second.id);
-    classify.mockResolvedValue(chose("route_1"));
+    classify.mockResolvedValue(chose("small/one"));
 
     await expect(ask("second")).resolves.toBe("small/one");
     expect(session.sessionManager.getSessionId()).toBe(sessionId);
@@ -135,7 +135,7 @@ describe("the extension in a Pi session", () => {
       { ...decisionModel, id: "decides" },
     ]);
     classify.mockResolvedValue({
-      ...chose("route_2"),
+      ...chose("large/one"),
       usage: {
         input: 100,
         output: 1,
