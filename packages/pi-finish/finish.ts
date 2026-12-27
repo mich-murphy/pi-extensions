@@ -69,17 +69,18 @@ export function registerFinish(
 
   let compactionCancelled = false;
 
-  pi.on("agent_start", () => {
+  pi.on("agent_settled", () => {
     compactionCancelled = false;
   });
 
   pi.on("session_compact_failed", (event) => {
-    compactionCancelled = event.aborted;
+    compactionCancelled ||= event.aborted && event.reason !== "manual";
   });
 
   pi.on("agent_before_settle", (event, ctx): BoundaryResult | undefined => {
     if (
       compactionCancelled ||
+      event.continue ||
       event.context.pendingMessages.length > 0 ||
       !ctx.hasUI ||
       !toggle.enabled(ctx.sessionManager) ||

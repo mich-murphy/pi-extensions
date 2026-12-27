@@ -11,7 +11,7 @@ The extension continues a turn only when all of these are true:
 - The last paragraph says "I'm" or "I am" doing something, and doesn't hand back to you or wait for someone.
 - The reply has no question mark outside code and links.
 - No subagent is running or has a result that Pi hasn't passed on yet, and no message is queued.
-- You didn't just cancel an automatic compaction.
+- You didn't cancel an automatic compaction during the turn.
 - The session has a user interface. Subagents and `pi -p` aren't affected.
 
 It continues at most three times for each of your prompts, and stops sooner if a continuation leads to no tool call.

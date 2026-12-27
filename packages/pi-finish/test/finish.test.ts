@@ -219,6 +219,9 @@ describe("automatic continue", () => {
     ["work that waits for a reviewer", "I'm merging it after the reviewers report."],
     ["a pause for approval", "I'm pausing here. Please approve the deployment."],
     ["a CI run being watched", "I'm watching CI, which is still pending."],
+    ["standing by for a login", "I'm standing by for you to sign in."],
+    ["work held for approval", "I'm running the migration as soon as you approve it."],
+    ["doing nothing for now", "I'm doing nothing until CI passes."],
     ["a login being awaited", "I'm awaiting your login."],
     ["a statement of waiting", "I'm waiting for CI."],
     ["an announcement only inside code", "Here is the text:\n\n```\nI'm now running it.\n```"],
@@ -300,6 +303,32 @@ describe("automatic continue", () => {
     expect(requests).toHaveLength(2);
   });
 
+  test("does not continue after the user cancels compaction before the prompt starts", async () => {
+    const cancelled: Array<string> = [];
+    const { session, requests } = await start(["Noted.", ANNOUNCEMENT], {
+      compaction: { enabled: true, reserveTokens: 199_999, keepRecentTokens: 1 },
+      onRequest: [
+        () => undefined,
+        (active) => {
+          active.setAutoCompactionEnabled(false);
+        },
+      ],
+      before: (pi) => {
+        pi.on("session_before_compact", (event) => {
+          cancelled.push(event.reason);
+
+          return { cancel: true };
+        });
+      },
+    });
+    await session.prompt("Read the parser");
+    const beforePrompt = cancelled.length;
+    await session.prompt("Fix the parser");
+
+    expect(cancelled.length).toBeGreaterThan(beforePrompt);
+    expect(requests).toHaveLength(2);
+  });
+
   test("does not continue a run that no user prompt started", async () => {
     const { session, requests } = await start([ANNOUNCEMENT]);
     await session.sendCustomMessage(
@@ -346,6 +375,22 @@ describe("automatic continue", () => {
     await session.prompt("Fix the parser");
 
     expect(requests).toHaveLength(2);
+    expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain(PUSH);
+  });
+
+  test("adds nothing when another extension asks to continue without a message", async () => {
+    const { requests, session } = await start([ANNOUNCEMENT], {
+      before: (pi) => {
+        const continueOnce = vi.fn<() => BoundaryResult | undefined>().mockReturnValueOnce({
+          entries: [{ type: "custom", customType: "note", data: {} }],
+          continue: true,
+        });
+        pi.on("agent_before_settle", () => continueOnce());
+      },
+    });
+    await session.prompt("Fix the parser");
+
+    expect(requests).toHaveLength(1);
     expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain(PUSH);
   });
 

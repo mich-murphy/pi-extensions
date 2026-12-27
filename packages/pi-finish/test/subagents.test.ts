@@ -239,4 +239,88 @@ describe("background subagents", () => {
     expect(requests).toHaveLength(4);
     expect(requests[3]).toContain(PUSH);
   });
+
+  test("waits for every result when two arrive during the last reply", async () => {
+    const first = Promise.withResolvers<true>();
+    const second = Promise.withResolvers<true>();
+    const waiting = [first, second];
+    const { requests, session } = await start(
+      [
+        { reply: () => spawn },
+        { reply: () => ({ ...spawn, id: "spawn-2" }) },
+        { reply: ANNOUNCEMENT, after: Promise.all([first.promise, second.promise]) },
+        { reply: ANNOUNCEMENT },
+        { reply: "All done." },
+      ],
+      { reply: "Reviewed." },
+      () => undefined,
+      () => {
+        waiting.shift()?.resolve(true);
+      },
+    );
+    await session.prompt(PROMPT);
+    await vi.waitFor(() => {
+      expect(requests).toHaveLength(5);
+    });
+    await session.waitForIdle();
+
+    expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain(PUSH);
+  });
+
+  test("still waits for a result after a failed attempt to collect it", async () => {
+    const done = Promise.withResolvers<true>();
+    const { requests, session } = await start(
+      [
+        { reply: () => spawn },
+        {
+          after: done.promise,
+          reply: (transcript) => ({
+            type: "toolCall",
+            id: "collect",
+            name: "get_subagent_result",
+            arguments: { agent_id: agentId(transcript), wait: true, timeout: 0 },
+          }),
+        },
+        { reply: ANNOUNCEMENT },
+        { reply: "All done." },
+      ],
+      { reply: "Reviewed." },
+      () => undefined,
+      () => {
+        done.resolve(true);
+      },
+    );
+    await session.prompt(PROMPT);
+    await vi.waitFor(() => {
+      expect(requests).toHaveLength(4);
+    });
+    await session.waitForIdle();
+
+    expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain(PUSH);
+  });
+
+  test("continues again after a subagent's result has been delivered", async () => {
+    const done = Promise.withResolvers<true>();
+    const { requests, session } = await start(
+      [
+        { reply: () => spawn },
+        { reply: ANNOUNCEMENT, after: done.promise },
+        { reply: ANNOUNCEMENT },
+        { reply: "Done." },
+      ],
+      { reply: "Reviewed." },
+      () => undefined,
+      () => {
+        done.resolve(true);
+      },
+    );
+    await session.prompt(PROMPT);
+    await vi.waitFor(() => {
+      expect(requests).toHaveLength(4);
+    });
+    await session.waitForIdle();
+
+    expect(requests[2]).toContain("Review it");
+    expect(requests[3]).toContain(PUSH);
+  });
 });
