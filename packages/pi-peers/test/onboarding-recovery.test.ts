@@ -361,14 +361,26 @@ describe("every unfinished or damaged setup has a way out", () => {
     await expect(route()).resolves.toBe("Set up");
   });
 
-  test("Doctor still reports when the home folder can't be found", async () => {
-    await mkdir(agent, { recursive: true, mode: 0o700 });
+  test("a home folder that can't be found is named, and the working setup is left alone", async () => {
+    await apply(fixture.executable);
     vi.stubEnv("HOME", join(fixture.root, "missing-home"));
 
     const { rows } = await doctorReport(agent, { inMenu: true });
-    expect(rows[0]).toMatchObject({ label: "Setup", level: "warn" });
-    expect(rows[0]?.value).toContain("your home folder");
-    await expect(doctor(agent)).resolves.toContain("your home folder");
+    expect(rows[0]).toStrictEqual({
+      label: "Setup",
+      value:
+        "Your home folder can't be found. Check that HOME names a folder that you can open, then reopen Pi.",
+      level: "warn",
+    });
+    expect(rows.map((row) => row.value).join("\n")).not.toMatch(/aside|Reset/u);
+    await expect(doctor(agent)).resolves.toContain("Your home folder can't be found.");
+    await expect(route()).resolves.toBe("Blocked");
+    await expect(resetRefusal(agent)).resolves.toMatchObject({
+      reason: "your home folder can't be found",
+    });
+
+    vi.stubEnv("HOME", fixture.root);
+    await expect(route()).resolves.toBe("Manage");
   });
 
   test("Doctor ignores a blocked default socket folder that a working setup does not use", async () => {

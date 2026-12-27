@@ -42,6 +42,17 @@ export type SetupBackend = {
   acquire: (directory: string, progress: (message: string) => void) => Promise<string>;
 };
 
+function homeFolder(): string {
+  try {
+    return realpathSync(homedir());
+  } catch {
+    throw new RefusalError(
+      "your home folder can't be found",
+      "Check that HOME names a folder that you can open, then reopen Pi",
+    );
+  }
+}
+
 export function setupPaths(agentDir: string) {
   const { active } = stateLocations(agentDir);
   const directory = active.directory;
@@ -55,7 +66,7 @@ export function setupPaths(agentDir: string) {
     prepared: join(directory, "prepared.json"),
     installed: join(directory, "installed.json"),
     lock: join(directory, "apply.lock"),
-    socket: join(realpathSync(homedir()), ".pi", active.socketRoot, active.id, "s"),
+    socket: join(homeFolder(), ".pi", active.socketRoot, active.id, "s"),
   };
 }
 

@@ -3,7 +3,6 @@ import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { decodeConfiguration, visibleText } from "../adapter/config.js";
-import { stateLocations } from "../adapter/locations.js";
 import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
 import {
   changedSetupFiles,
@@ -222,13 +221,11 @@ export async function setupProblem(agentDir: string): Promise<RefusalError | "re
       return error;
     }
 
-    const { active } = stateLocations(agentDir);
-
     return (await hasResetTarget(agentDir).catch(() => false))
       ? new RefusalError("setup's files are damaged", "Choose Reset in /peers, then Setup again")
       : new RefusalError(
-          `setup can't read ${visibleText(active.directory)} or your home folder`,
-          `Check that both are folders that you own and can open. If that doesn't help, ${startOver({ adapter: active.config })}`,
+          `setup can't read ${visibleText(setupPaths(agentDir).directory)}`,
+          `Check that it is a folder that you own and can open. If that doesn't help, ${startOver(setupPaths(agentDir))}`,
         );
   }
 }
