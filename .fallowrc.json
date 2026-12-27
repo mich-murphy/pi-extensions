@@ -21,6 +21,12 @@
       "entryPointRole": "runtime"
     },
     {
+      "name": "artifacts-lambda-build",
+      "enablers": ["rolldown"],
+      "entryPoints": ["packages/pi-artifacts/build.ts"],
+      "entryPointRole": "support"
+    },
+    {
       "name": "artifacts-lambda-functions",
       "enablers": ["@hono/aws-lambda"],
       "entryPoints": ["packages/pi-artifacts/server/lambda/*.ts"],
