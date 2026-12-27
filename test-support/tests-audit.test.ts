@@ -32,7 +32,6 @@ void test("a completed mutation run with an unmatched target does not prove uniq
   const output = audit({
     ...incomplete,
     candidates: [],
-    coverage_without_kills: [],
     targets: [{ ...incomplete, target: "native.test.ts", test_ids: [] }],
     tests: [],
   });
@@ -48,7 +47,6 @@ void test("the audit distinguishes shared detections, unique kills and no observ
     ...complete,
     targets: [{ ...complete, target: "unit.test.ts", test_ids: ["A", "B", "C"] }],
     candidates: ["A"],
-    coverage_without_kills: ["C"],
     tests: [
       {
         test_id: "A",
@@ -70,7 +68,6 @@ const incompleteTarget = {
   status: "incomplete",
   reasons: ["incomplete-mutant-results"],
   candidates: [],
-  coverage_without_kills: [],
   targets: [],
 };
 const sharedKill = { kills: ["m"], unique_kills: [] };
@@ -133,3 +130,14 @@ for (const status of ["timeout", "pending", "flaky", "runtime_error"]) {
     assert.doesNotMatch(output, /planted faults: A/u);
   });
 }
+
+void test("a test with no observed kills stays undecided while a change it covers is unsettled", () => {
+  const tests = ["A", "C"].map((id) => ({ test_id: id, kills: [], unique_kills: [] }));
+  const output = audit({ ...incompleteTarget, tests }, [
+    { ...unsettled, status: "pending", killing_tests: [] },
+  ]);
+
+  assert.match(output, /Undecided: 1 tests .*a\.ts:7/u);
+  assert.match(output, /No observed kills: C/u);
+  assert.doesNotMatch(output, /No observed kills: A/u);
+});

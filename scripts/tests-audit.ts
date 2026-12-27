@@ -32,7 +32,6 @@ const decodeReport = Schema.decodeUnknownSync(
         status: Schema.String,
         reasons: strings,
         candidates: strings,
-        coverage_without_kills: strings,
         targets: Schema.Array(Target),
         tests: Schema.Array(TestRow),
       }),
@@ -93,19 +92,22 @@ function possibleUniqueKills(mutants: Mutants): Map<string, Set<string>> {
 
 const PLACES_SHOWN = 10;
 
-function sharedKillLines(matrix: Matrix, mutants: Mutants): Array<string> {
+function unprovenLine(row: Matrix["tests"][number]): string {
+  return row.kills.length === 0
+    ? `- No observed kills: ${row.test_id}`
+    : `- Check with planted faults: ${row.test_id} (${row.kills.length} kills, none unique)`;
+}
+
+function unprovenLines(matrix: Matrix, mutants: Mutants): Array<string> {
   const possible = possibleUniqueKills(mutants);
   const candidates = new Set(matrix.candidates);
-  const shared = matrix.tests.filter(
-    (row) => row.kills.length > 0 && row.unique_kills.length === 0 && !candidates.has(row.test_id),
+  const unproven = matrix.tests.filter(
+    (row) => row.unique_kills.length === 0 && !candidates.has(row.test_id),
   );
-  const undecided = shared.filter((row) => possible.has(row.test_id));
-  const lines = shared
+  const undecided = unproven.filter((row) => possible.has(row.test_id));
+  const lines = unproven
     .filter((row) => !possible.has(row.test_id))
-    .map(
-      (row) =>
-        `- Check with planted faults: ${row.test_id} (${row.kills.length} kills, none unique)`,
-    );
+    .map((row) => unprovenLine(row));
 
   if (undecided.length > 0) {
     const places = [...new Set(undecided.flatMap((row) => [...(possible.get(row.test_id) ?? [])]))];
@@ -150,12 +152,7 @@ function summary(path: string): string {
     }
   }
 
-  return [
-    ...lines,
-    ...candidateLines(matrix),
-    ...sharedKillLines(matrix, mutants),
-    ...matrix.coverage_without_kills.map((id) => `- No observed kills: ${id}`),
-  ].join("\n");
+  return [...lines, ...candidateLines(matrix), ...unprovenLines(matrix, mutants)].join("\n");
 }
 
 const reports = process.argv.slice(2).map((path) => summary(path));
