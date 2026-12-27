@@ -1,10 +1,10 @@
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent";
+import { nextOnOff, onOffCompletions } from "../shared/on-off-command.ts";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
-import { readSessionSetting } from "../shared/session-setting.ts";
-import type { SavedSetting, SettingSession } from "../shared/session-setting.ts";
+import { readSessionSetting, saveSessionSetting } from "../shared/session-setting.ts";
+import type { SettingHost, SettingSession } from "../shared/session-setting.ts";
 
 const FEEDBACK_TOGGLE_TYPE = "pi-feedback-toggle";
-const RESERVED = ["on", "off"];
 
 export type FeedbackExposure = "direct" | "hidden";
 
@@ -14,7 +14,10 @@ export type ToggleSessionContext = {
 
 export type FeedbackCommandContext = {
   readonly ui: Pick<ExtensionContext["ui"], "notify">;
-  readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getHeader" | "getSessionId">;
+  readonly sessionManager: Pick<
+    ExtensionContext["sessionManager"],
+    "getHeader" | "getSessionId" | "getEntries"
+  >;
   readonly model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "id"> | undefined;
 };
 
@@ -24,7 +27,7 @@ export type ToggleRegistration = {
     handler: (event: SessionStartEvent, ctx: ToggleSessionContext) => void,
   ) => void;
   readonly registerCommand: (name: string, options: OnOffCommand<FeedbackCommandContext>) => void;
-  readonly appendEntry: (customType: string, data: SavedSetting) => void;
+  readonly appendEntry: SettingHost["appendEntry"];
   readonly getActiveTools: () => Array<string>;
   readonly setActiveTools: (names: Array<string>) => void;
 };
@@ -44,18 +47,22 @@ export function registerFeedbackToggle(
     readonly changed: (recording: boolean) => void;
   },
 ) {
-  let setting = { enabled: true };
-  const enabled = (): boolean => setting.enabled;
+  let setting: { readonly enabled: boolean } | undefined;
 
   const setRecording = (next: boolean) => {
-    const previous = setting;
+    const previous = setting?.enabled ?? true;
     const change = { enabled: next };
     setting = change;
-    if (next !== previous.enabled) {
+    if (next !== previous) {
       options.expose(next ? "direct" : "hidden");
     }
     return change;
   };
+
+  const restore = (session: SettingSession) =>
+    setRecording(readSessionSetting(session, FEEDBACK_TOGGLE_TYPE) ?? true);
+
+  const enabled = (session: SettingSession): boolean => (setting ?? restore(session)).enabled;
 
   const applyToggle = (next: boolean, ctx: FeedbackCommandContext): void => {
     const change = setRecording(next);
@@ -68,16 +75,7 @@ export function registerFeedbackToggle(
       }
     }
 
-    let unsaved: string | undefined;
-    try {
-      pi.appendEntry(FEEDBACK_TOGGLE_TYPE, {
-        version: 1,
-        enabled: next,
-        sessionId: ctx.sessionManager.getSessionId(),
-      });
-    } catch (error) {
-      unsaved = error instanceof Error ? error.message : String(error);
-    }
+    const unsaved = saveSessionSetting(pi, FEEDBACK_TOGGLE_TYPE, next, ctx.sessionManager);
 
     if (setting !== change || !options.active()) {
       return;
@@ -93,26 +91,25 @@ export function registerFeedbackToggle(
   };
 
   pi.on("session_start", (_event, ctx) => {
-    setRecording(readSessionSetting(ctx.sessionManager, FEEDBACK_TOGGLE_TYPE) ?? true);
+    restore(ctx.sessionManager);
   });
 
   pi.registerCommand("feedback", {
     description: "Turn harness feedback on or off, or report a problem with /feedback <reason>",
-    getArgumentCompletions: (prefix) =>
-      RESERVED.flatMap((value) => (value.startsWith(prefix) ? [{ value, label: value }] : [])),
+    getArgumentCompletions: onOffCompletions,
     handler: async (args, ctx) => {
       if (!options.active()) {
         return;
       }
       const reason = args.trim();
+      const next = nextOnOff(reason, () => enabled(ctx.sessionManager));
 
-      if (reason !== "" && reason !== "on" && reason !== "off") {
+      if (next === undefined) {
         await options.report(reason, ctx);
 
         return;
       }
 
-      const next = reason === "" ? !enabled() : reason === "on";
       applyToggle(next, ctx);
     },
   });

@@ -135,6 +135,30 @@ describe("/feedback for the whole session", () => {
     await expectOff(reloaded);
   });
 
+  test("a saved off applies from the first tool failure, before session_start", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    await registered(session).command("off");
+    await expectOff(registered(session));
+  });
+
+  test("a saved off hides the tool from the first run, before session_start", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    await registered(session).command("off");
+    const reopened = registered(session);
+    expect(reopened.active()).toContain(FEEDBACK_TOOL);
+    reopened.runStart();
+    expect(reopened.active()).not.toContain(FEEDBACK_TOOL);
+  });
+
+  test("a bare /feedback before session_start turns a saved off back on", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    await registered(session).command("off");
+    const reopened = registered(session);
+    await reopened.command("");
+    await expectRecording(reopened);
+    expect(reopened.active()).toContain(FEEDBACK_TOOL);
+  });
+
   test("restoring off keeps a restored tool that registers later", async () => {
     const session = SessionManager.inMemory("/repo", { id: "session-a" });
     exchange(session, "first");

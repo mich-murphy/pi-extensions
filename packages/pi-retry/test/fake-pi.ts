@@ -5,7 +5,6 @@ import type {
   ExtensionContext,
   ProjectedSessionEntry,
   SessionBoundaryDraft,
-  SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { ProcessTerminal, TuiAltScreen } from "@earendil-works/pi-tui";
 import type { Component } from "@earendil-works/pi-tui";
@@ -240,9 +239,6 @@ export function fakePi(
     },
     publish: (channel: string, data: TestUsageNotice) => {
       channels.get(channel)?.(data);
-    },
-    startSession: (reason: SessionStartEvent["reason"] = "startup") => {
-      handlers.session_start?.({ type: "session_start", reason }, ctx);
     },
     startRun: () => {
       handler("agent_start")({ type: "agent_start" });

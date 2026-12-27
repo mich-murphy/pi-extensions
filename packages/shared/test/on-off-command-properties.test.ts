@@ -11,7 +11,7 @@ import type { OnOffContext } from "../on-off-command";
 const LABELS = [
   "unicode-trim",
   "invalid-after-off",
-  "note-sees-new-state",
+  "state-transition",
   "explicit-same-value",
 ] as const;
 type Label = (typeof LABELS)[number];
@@ -30,10 +30,8 @@ function harness(initial: boolean) {
       applied.push(ctx);
       calls.push(["apply", next]);
       state = next;
-    },
-    note: (next) => {
-      calls.push(["note", next, state]);
-      return ` Stored: ${String(state)}.`;
+
+      return { note: ` Stored: ${String(state)}.`, level: "info" };
     },
   });
   return {
@@ -96,7 +94,6 @@ function assertApplied(env: ReturnType<typeof harness>, ctx: Context, next: bool
   assert.equal(env.applied[0], ctx);
   assert.deepEqual(env.calls, [
     ["apply", next],
-    ["note", next, next],
     ["info", `Switch is ${next ? "on" : "off"} for this session. Stored: ${String(next)}.`],
   ]);
 }
@@ -142,7 +139,7 @@ function markApplied(
     hit("unicode-trim");
   }
   if (old !== next) {
-    hit("note-sees-new-state");
+    hit("state-transition");
   }
   if (old === next && (step.action === "on" || step.action === "off")) {
     hit("explicit-same-value");

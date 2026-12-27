@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { CoffeeHandlers, CoffeeRegistration } from "../coffee-lifecycle";
 
 type Events = { [K in keyof CoffeeHandlers]: { readonly type: K } };
@@ -25,7 +26,10 @@ export function fakeClock() {
   };
 }
 
-export function fakePi(hasUI = true) {
+export function fakePi(
+  hasUI = true,
+  sessionManager = SessionManager.inMemory("/repo", { id: "session-a" }),
+) {
   const handlers = new Map<string, Array<() => void | Promise<void>>>();
 
   const events: Events = {
@@ -40,9 +44,11 @@ export function fakePi(hasUI = true) {
   const notifications: Array<{ message: string; level: string }> = [];
   let idle = true;
   let stale = false;
+  let appendError: Error | undefined;
 
   const ctx = {
     hasUI,
+    sessionManager,
     isIdle: () => {
       if (stale) {
         throw new Error("stale context");
@@ -55,6 +61,13 @@ export function fakePi(hasUI = true) {
   };
 
   const api: CoffeeRegistration = {
+    appendEntry: (customType, data) => {
+      if (appendError !== undefined) {
+        throw appendError;
+      }
+
+      sessionManager.appendCustomEntry(customType, data);
+    },
     registerCommand: (name, options) => {
       commands.set(name, options);
     },
@@ -89,6 +102,9 @@ export function fakePi(hasUI = true) {
     registeredEvents: () => [...registered],
     registeredCommands: () => [...commands.keys()],
     notifications,
+    failAppends: (error: Error) => {
+      appendError = error;
+    },
     setIdle: (value: boolean) => {
       idle = value;
     },

@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { onOffCommand } from "../shared/on-off-command";
 import type { OnOffCommand } from "../shared/on-off-command";
+import type { SettingHost, SettingSession } from "../shared/session-setting";
+import { sessionToggle } from "../shared/session-toggle";
 
 export class CaffeinateProcessError extends Error {
   readonly _tag = "CaffeinateProcessError" as const;
@@ -41,6 +42,7 @@ export type CoffeeDependencies = {
 };
 
 export type CoffeeContext = Pick<ExtensionContext, "hasUI" | "isIdle"> & {
+  readonly sessionManager: SettingSession;
   readonly ui: Pick<ExtensionContext["ui"], "notify">;
 };
 
@@ -53,6 +55,7 @@ export type CoffeeHandlers = {
 
 export type CoffeeRegistration = {
   readonly registerCommand: (name: string, options: OnOffCommand<CoffeeContext>) => void;
+  readonly appendEntry: SettingHost["appendEntry"];
   readonly on: {
     (name: "agent_start", handler: CoffeeHandlers["agent_start"]): void;
     (name: "agent_settled", handler: CoffeeHandlers["agent_settled"]): void;
@@ -80,7 +83,6 @@ function notify(ctx: CoffeeContext, message: string, level: "warning" | "error")
 
 export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDependencies): void {
   const supported = dependencies.platform === "darwin";
-  let enabled = true;
   let releaseHold: (() => void) | undefined;
   let closed = false;
 
@@ -129,39 +131,37 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
     }
   };
 
-  pi.registerCommand(
-    "coffee",
-    onOffCommand<CoffeeContext>({
-      name: "coffee",
-      label: "Coffee",
-      description: "Turn sleep prevention while Pi works on or off for this session",
-      enabled: () => enabled,
-      apply: (next, ctx) => {
-        enabled = next;
-        if (!supported) {
-          return;
-        }
-        if (!enabled) {
-          releaseHold?.();
-          return;
-        }
-        const idle = readIdle(ctx);
-        if (idle === false) {
-          holdOnce(ctx);
-        } else if (idle === undefined) {
-          releaseHold?.();
-        }
-      },
-      note: () => (supported ? "" : " Sleep prevention is unavailable: it works on macOS only."),
-    }),
-  );
+  const settings: SettingHost = supported ? pi : { appendEntry: () => undefined };
+  const toggle = sessionToggle<CoffeeContext>(settings, {
+    name: "coffee",
+    label: "Coffee",
+    description: "Turn sleep prevention while Pi works on or off for this session",
+    changed: (enabled, ctx) => {
+      if (!supported) {
+        return;
+      }
+      if (!enabled) {
+        releaseHold?.();
+        return;
+      }
+      const idle = readIdle(ctx);
+      if (idle === false) {
+        holdOnce(ctx);
+      } else if (idle === undefined) {
+        releaseHold?.();
+      }
+    },
+    note: () => (supported ? "" : " Sleep prevention is unavailable: it works on macOS only."),
+  });
+
+  pi.registerCommand("coffee", toggle.command);
 
   if (!supported) {
     return;
   }
 
   const start = (_event: unknown, ctx: CoffeeContext): void => {
-    if (enabled && readIdle(ctx) !== undefined) {
+    if (readIdle(ctx) !== undefined && toggle.enabled(ctx.sessionManager)) {
       holdOnce(ctx);
     }
   };

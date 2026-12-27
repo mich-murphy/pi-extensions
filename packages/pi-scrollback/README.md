@@ -20,13 +20,15 @@ Before you begin, make sure that Pi uses fullscreen mode, which is the default. 
 
 ## Turn the row on or off
 
-The following table lists the commands. Pi doesn't save the setting, so the row is on again after you reload Pi, or start or switch sessions.
+The following table lists the commands.
 
 | Command | Effect |
 | --- | --- |
 | `/scrollback` | Toggles the row. |
 | `/scrollback on` | Turns the row on. |
 | `/scrollback off` | Turns the row off. |
+
+Pi saves the setting with the session, so it survives `/reload` and reopening. New, forked, and cloned sessions start with the row on.
 
 ## Limitations
 
