@@ -129,6 +129,16 @@ describe("plain-language status summary", () => {
     expect(text).toContain("Technical details:");
     expect(text.indexOf("Technical details:")).toBeLessThan(text.indexOf(peer.runtimeNonce));
   });
+  test("connected explains messages held after a failed turn, but not an empty inbox", () => {
+    const held = { enabled: true, status: "connected", peer, heldForRetry: true };
+
+    expect(statusSummary({ ...held, inboxMessages: 1 }, "enabled").next).toContain(
+      "won't wake the model until a turn completes",
+    );
+    expect(statusSummary({ ...held, inboxMessages: 0 }, "enabled").next).toBe(
+      "Open another Pi session to collaborate.",
+    );
+  });
   test.each([
     [undefined, "not enabled (no user-agent pi-peers.json)", "off"],
     [undefined, "participation disabled", "off"],
