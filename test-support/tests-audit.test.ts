@@ -6,19 +6,20 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { JsonObject } from "@earendil-works/pi-ai";
 
-function auditParts(parts: Array<JsonObject | undefined>): string {
+function audit(matrix: JsonObject, mutants: Array<JsonObject> = []): string {
   const dir = mkdtempSync(join(tmpdir(), "tests-audit-"));
   try {
-    for (const [index, report] of parts.entries()) {
-      if (report !== undefined) {
-        writeFileSync(join(dir, `pi-demo-${index + 1}.json`), JSON.stringify(report));
-      }
-    }
+    const path = join(dir, "report.json");
+    const report = {
+      completion: { status: "complete", reasons: [] },
+      kill_matrix: matrix,
+      mutants,
+    };
+    writeFileSync(path, JSON.stringify(report));
 
-    const plan = parts.map((_, index) => ({ package: "pi-demo", part: index + 1 }));
     return execFileSync(
       process.execPath,
-      ["--experimental-strip-types", "scripts/tests-audit.ts", JSON.stringify(plan), dir],
+      ["--experimental-strip-types", "scripts/tests-audit.ts", path],
       { encoding: "utf8" },
     );
   } finally {
@@ -26,42 +27,37 @@ function auditParts(parts: Array<JsonObject | undefined>): string {
   }
 }
 
-function part(matrix: JsonObject, mutants: Array<JsonObject> = []): JsonObject {
-  return { completion: { status: "complete", reasons: [] }, kill_matrix: matrix, mutants };
-}
-
-function audit(matrix: JsonObject, mutants: Array<JsonObject> = []): string {
-  return auditParts([part(matrix, mutants)]);
-}
-
 void test("a completed mutation run with an unmatched target does not prove unique detection", () => {
   const incomplete = { status: "incomplete", reasons: ["unmatched-target"] };
   const output = audit({
     ...incomplete,
-    targets: [{ ...incomplete, target: "native.test.ts" }],
+    candidates: [],
+    coverage_without_kills: [],
+    targets: [{ ...incomplete, target: "native.test.ts", test_ids: [] }],
     tests: [],
   });
 
-  assert.match(output, /Tests: 0\. With a unique kill: 0\./u);
-  assert.match(output, /Evidence limits: unmatched-target/u);
-  assert.match(output, /No tests matched: native\.test\.ts/u);
+  assert.match(output, /Run: complete\. Evidence: incomplete/u);
+  assert.match(output, /native\.test\.ts \(unmatched-target\)/u);
+  assert.doesNotMatch(output, /Every audited test has a unique kill/u);
 });
 
 void test("the audit distinguishes shared detections, unique kills and no observed kills", () => {
   const complete = { status: "complete", reasons: [] };
   const output = audit({
     ...complete,
-    targets: [{ ...complete, target: "unit.test.ts" }],
+    targets: [{ ...complete, target: "unit.test.ts", test_ids: ["A", "B", "C"] }],
+    candidates: ["A"],
+    coverage_without_kills: ["C"],
     tests: [
       {
         test_id: "A",
-        file: "unit.test.ts",
         kills: ["m"],
         unique_kills: [],
         target_only_kills: [{ mutant_id: "m", targets: ["B"] }],
       },
-      { test_id: "B", file: "unit.test.ts", kills: ["m", "unique"], unique_kills: ["unique"] },
-      { test_id: "C", file: "unit.test.ts", kills: [], unique_kills: [] },
+      { test_id: "B", kills: ["m", "unique"], unique_kills: ["unique"] },
+      { test_id: "C", kills: [], unique_kills: [] },
     ],
   });
 
@@ -73,16 +69,11 @@ void test("the audit distinguishes shared detections, unique kills and no observ
 const incompleteTarget = {
   status: "incomplete",
   reasons: ["incomplete-mutant-results"],
-  targets: [
-    { target: "unit.test.ts", status: "incomplete", reasons: ["incomplete-mutant-results"] },
-  ],
+  candidates: [],
+  coverage_without_kills: [],
+  targets: [],
 };
-const completeTarget = {
-  status: "complete",
-  reasons: [],
-  targets: [{ target: "unit.test.ts", status: "complete", reasons: [] }],
-};
-const sharedKill = { file: "unit.test.ts", kills: ["m"], unique_kills: [] };
+const sharedKill = { kills: ["m"], unique_kills: [] };
 const unsettled = {
   file: "a.ts",
   line: 7,
@@ -142,46 +133,3 @@ for (const status of ["timeout", "pending", "flaky", "runtime_error"]) {
     assert.doesNotMatch(output, /planted faults: A/u);
   });
 }
-
-const sharedPart = part({ ...completeTarget, tests: [{ ...sharedKill, test_id: "A" }] });
-
-void test("a unique kill in one part keeps a test that looks shared in another", () => {
-  const uniquePart = part({
-    ...completeTarget,
-    tests: [{ ...sharedKill, test_id: "A", unique_kills: ["m"] }],
-  });
-
-  for (const parts of [
-    [sharedPart, uniquePart],
-    [uniquePart, sharedPart],
-  ]) {
-    const output = auditParts(parts);
-    assert.match(output, /Tests: 1\. With a unique kill: 1\./u);
-    assert.doesNotMatch(output, /^- /mu);
-  }
-});
-
-void test("a test is a candidate only when its evidence is complete in every part", () => {
-  const incompletePart = part({
-    ...incompleteTarget,
-    tests: [{ ...sharedKill, test_id: "A" }],
-  });
-
-  assert.match(auditParts([sharedPart, sharedPart]), /Candidate: A \(2 kills/u);
-  assert.match(auditParts([sharedPart, incompletePart]), /Check with planted faults: A \(2 kills/u);
-});
-
-void test("an unsettled change in one part leaves the test undecided in the whole package", () => {
-  const pendingPart = part({ ...incompleteTarget, tests: [] }, [
-    { ...unsettled, status: "pending", killing_tests: [] },
-  ]);
-
-  assert.match(auditParts([sharedPart, pendingPart]), /Undecided: 1 tests .*a\.ts:7/u);
-});
-
-void test("a missing part withholds every verdict of its package", () => {
-  const output = auditParts([sharedPart, undefined]);
-
-  assert.match(output, /No verdicts: 1 of 2 reports are missing/u);
-  assert.doesNotMatch(output, /Candidate|planted faults|Undecided/u);
-});

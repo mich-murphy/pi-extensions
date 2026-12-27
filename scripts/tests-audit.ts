@@ -1,5 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { Schema } from "effect";
 
 const strings = Schema.Array(Schema.String);
@@ -10,7 +9,6 @@ const Target = Schema.Struct({
 });
 const TestRow = Schema.Struct({
   test_id: Schema.String,
-  file: Schema.String,
   kills: strings,
   unique_kills: strings,
   target_only_kills: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
@@ -33,6 +31,8 @@ const decodeReport = Schema.decodeUnknownSync(
       kill_matrix: Schema.Struct({
         status: Schema.String,
         reasons: strings,
+        candidates: strings,
+        coverage_without_kills: strings,
         targets: Schema.Array(Target),
         tests: Schema.Array(TestRow),
       }),
@@ -40,13 +40,8 @@ const decodeReport = Schema.decodeUnknownSync(
   ),
 );
 
-const decodePlan = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ package: Schema.String, part: Schema.Number })),
-  ),
-);
-
 type Report = ReturnType<typeof decodeReport>;
+type Matrix = Report["kill_matrix"];
 type Mutants = Report["mutants"];
 
 const settledStatuses = new Set([
@@ -96,110 +91,77 @@ function possibleUniqueKills(mutants: Mutants): Map<string, Set<string>> {
   return possible;
 }
 
-type TestResult = {
-  id: string;
-  kills: number;
-  uniqueKills: number;
-  targetOnlyKills: number;
-  complete: boolean;
-};
-
-function mergeTests(reports: ReadonlyArray<Report>): Array<TestResult> {
-  const targets = reports.flatMap((report) => report.kill_matrix.targets);
-  const incomplete = new Set(
-    targets.flatMap((target) => (target.status === "complete" ? [] : [target.target])),
-  );
-  const rows = Map.groupBy(
-    reports.flatMap((report) => report.kill_matrix.tests),
-    (row) => row.test_id,
-  );
-  return [...rows].map(([id, parts]) => ({
-    id,
-    kills: parts.flatMap((row) => row.kills).length,
-    uniqueKills: parts.flatMap((row) => row.unique_kills).length,
-    targetOnlyKills: parts.flatMap((row) => row.target_only_kills ?? []).length,
-    complete: !parts.some((row) => incomplete.has(row.file)),
-  }));
-}
-
 const PLACES_SHOWN = 10;
 
-function undecidedLines(
-  tests: Array<TestResult>,
-  possible: Map<string, Set<string>>,
-): Array<string> {
-  if (tests.length === 0) {
-    return [];
-  }
-
-  const places = [...new Set(tests.flatMap((test) => [...(possible.get(test.id) ?? [])]))];
-  const more = places.length > PLACES_SHOWN ? ` and ${places.length - PLACES_SHOWN} more` : "";
-  return [
-    `- Undecided: ${tests.length} tests with no unique kill, because of changes at ${places.slice(0, PLACES_SHOWN).join(", ")}${more}`,
-  ];
-}
-
-function verdictLine(test: TestResult): string {
-  if (test.kills === 0) {
-    return `- No observed kills: ${test.id}`;
-  }
-
-  return test.complete
-    ? `- Candidate: ${test.id} (${test.kills} kills, ${test.targetOnlyKills} shared only with targets)`
-    : `- Check with planted faults: ${test.id} (${test.kills} kills, none unique)`;
-}
-
-function limitLines(reports: ReadonlyArray<Report>): Array<string> {
-  const limits = new Set(
-    reports.flatMap((report) => [...report.completion.reasons, ...report.kill_matrix.reasons]),
+function sharedKillLines(matrix: Matrix, mutants: Mutants): Array<string> {
+  const possible = possibleUniqueKills(mutants);
+  const candidates = new Set(matrix.candidates);
+  const shared = matrix.tests.filter(
+    (row) => row.kills.length > 0 && row.unique_kills.length === 0 && !candidates.has(row.test_id),
   );
-  const targets = reports
-    .flatMap((report) => report.kill_matrix.targets)
-    .filter((target) => target.reasons.includes("unmatched-target"));
-  return [
-    ...(limits.size > 0 ? [`- Evidence limits: ${[...limits].join(", ")}`] : []),
-    ...new Set(targets.map((target) => `- No tests matched: ${target.target}`)),
-  ];
+  const undecided = shared.filter((row) => possible.has(row.test_id));
+  const lines = shared
+    .filter((row) => !possible.has(row.test_id))
+    .map(
+      (row) =>
+        `- Check with planted faults: ${row.test_id} (${row.kills.length} kills, none unique)`,
+    );
+
+  if (undecided.length > 0) {
+    const places = [...new Set(undecided.flatMap((row) => [...(possible.get(row.test_id) ?? [])]))];
+    const more = places.length > PLACES_SHOWN ? ` and ${places.length - PLACES_SHOWN} more` : "";
+    lines.push(
+      `- Undecided: ${undecided.length} tests with no unique kill, because of changes at ${places.slice(0, PLACES_SHOWN).join(", ")}${more}`,
+    );
+  }
+
+  return lines;
 }
 
-function verdictLines(reports: ReadonlyArray<Report>): Array<string> {
-  const tests = mergeTests(reports);
-  const possible = possibleUniqueKills(reports.flatMap((report) => report.mutants));
-  const shared = tests.filter((test) => test.uniqueKills === 0);
-  return [
-    `Tests: ${tests.length}. With a unique kill: ${tests.length - shared.length}.`,
+function candidateLines(matrix: Matrix): Array<string> {
+  const tests = new Map(matrix.tests.map((row) => [row.test_id, row]));
+  return matrix.candidates.map((id) => {
+    const row = tests.get(id);
+    if (row === undefined) {
+      throw new Error(`Missing test in kill matrix: ${id}`);
+    }
+
+    return `- Candidate: ${id} (${row.kills.length} kills, ${row.target_only_kills?.length ?? 0} shared only with targets)`;
+  });
+}
+
+function summary(path: string): string {
+  const { completion, kill_matrix: matrix, mutants } = decodeReport(readFileSync(path, "utf8"));
+  const lines = [
+    `#### ${path}`,
     "",
-    ...limitLines(reports),
-    ...shared.filter((test) => !possible.has(test.id)).map((test) => verdictLine(test)),
-    ...undecidedLines(
-      shared.filter((test) => possible.has(test.id)),
-      possible,
-    ),
+    `Run: ${completion.status}. Evidence: ${matrix.status}. Candidates: ${matrix.candidates.length}.`,
+    "",
   ];
+
+  const limits = new Set([...completion.reasons, ...matrix.reasons]);
+  if (limits.size > 0) {
+    lines.push(`- Evidence limits: ${[...limits].join(", ")}`);
+  }
+
+  for (const target of matrix.targets) {
+    if (target.status !== "complete") {
+      lines.push(`- Incomplete: ${target.target} (${target.reasons.join(", ")})`);
+    }
+  }
+
+  return [
+    ...lines,
+    ...candidateLines(matrix),
+    ...sharedKillLines(matrix, mutants),
+    ...matrix.coverage_without_kills.map((id) => `- No observed kills: ${id}`),
+  ].join("\n");
 }
 
-function packageSummary(name: string, paths: ReadonlyArray<string>): string {
-  const missing = paths.filter((path) => !existsSync(path));
-  const lines =
-    missing.length > 0
-      ? [
-          `No verdicts: ${missing.length} of ${paths.length} reports are missing. Rerun the failed jobs.`,
-        ]
-      : verdictLines(paths.map((path) => decodeReport(readFileSync(path, "utf8"))));
-  return [`#### ${name}`, "", ...lines].join("\n");
-}
-
-const [planJson = "[]", directory = "."] = process.argv.slice(2);
-const packages = Map.groupBy(decodePlan(planJson), (entry) => entry.package);
-const summaries = [...packages].map(([name, parts]) =>
-  packageSummary(
-    name,
-    parts.map(({ part }) => join(directory, `${name}-${part}.json`)),
-  ),
-);
+const reports = process.argv.slice(2).map((path) => summary(path));
 const intro =
-  summaries.length === 0
+  reports.length === 0
     ? "No test file changed this week."
     : "Review candidates individually. Keep shared detections. See CONTRIBUTING.md.";
 
-process.stdout.write(`${["### Tests audit", intro, ...summaries].join("\n\n")}\n`);
+process.stdout.write(`${["### Tests audit", intro, ...reports].join("\n\n")}\n`);
