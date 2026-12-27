@@ -1,0 +1,286 @@
+import { Schema } from "effect";
+
+export const CONTENT_LIMIT = 64_000;
+export const CLASSIFY_LIMIT_BYTES = 64 * 1024;
+export const RULE_CPU_MS = 50;
+export const RULE_WALL_MS = 1000;
+export const DECISION_TIMEOUT_MS = 2000;
+export const CHOICE_LIFETIME_MS = 60 * 60 * 1000;
+
+const text = (max: number) => Schema.NonEmptyString.check(Schema.isMaxLength(max));
+
+export const RuleId = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u),
+);
+
+export const thinkingCaps = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+const fieldBase = {
+  key: Schema.String.check(Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9_]*$/u)),
+  label: Schema.NonEmptyString,
+  description: Schema.optionalKey(text(300)),
+  placeholder: Schema.optionalKey(text(200)),
+};
+
+const ScalarField = Schema.Union([
+  Schema.Struct({
+    ...fieldBase,
+    kind: Schema.Literals(["model", "classifier", "number", "text"]),
+  }),
+  Schema.Struct({
+    ...fieldBase,
+    kind: Schema.Literal("select"),
+    options: Schema.Array(
+      Schema.Struct({ value: Schema.NonEmptyString, label: Schema.NonEmptyString }),
+    ),
+  }),
+]);
+
+const ConfigField = Schema.Union([
+  ScalarField,
+  Schema.Struct({ ...fieldBase, kind: Schema.Literal("models") }),
+  Schema.Struct({
+    ...fieldBase,
+    kind: Schema.Literal("list"),
+    minItems: Schema.optionalKey(Schema.Int),
+    maxItems: Schema.optionalKey(Schema.Int),
+    fields: Schema.Array(ScalarField),
+  }),
+]);
+
+export const ConfigSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  fields: Schema.Array(ConfigField),
+});
+
+export type ConfigSchema = typeof ConfigSchema.Type;
+
+const RuleConfig = Schema.Record(Schema.String, Schema.Json);
+
+export type RuleConfig = typeof RuleConfig.Type;
+
+export const RuleDraft = Schema.Struct({
+  rule_id: RuleId,
+  name: text(120),
+  description: text(2000),
+  source: Schema.NonEmptyString,
+  config_schema: ConfigSchema,
+});
+
+export type RuleDraft = typeof RuleDraft.Type;
+
+export const RuleVersion = Schema.Struct({
+  ...RuleDraft.fields,
+  id: Schema.NonEmptyString,
+  version: Schema.Int,
+  source_sha256: Schema.NonEmptyString,
+  created_at: Schema.NonEmptyString,
+  active_at: Schema.NullOr(Schema.NonEmptyString),
+});
+
+export type RuleVersion = typeof RuleVersion.Type;
+
+const virtualModelBase = {
+  id: RuleId,
+  enabled: Schema.Boolean,
+  max_thinking_level: Schema.NullOr(Schema.Literals(thinkingCaps)),
+};
+
+export const VirtualModel = Schema.Union([
+  Schema.Struct({
+    ...virtualModelBase,
+    routing_rule_kind: Schema.Literal("builtin"),
+    routing_rule_id: Schema.Literal("select_fixed_model"),
+    routing_rule_config: Schema.Struct({ modelId: Schema.NonEmptyString }),
+  }),
+  Schema.Struct({
+    ...virtualModelBase,
+    routing_rule_kind: Schema.Literal("builtin"),
+    routing_rule_id: Schema.Literal("classify_route"),
+    routing_rule_config: Schema.Struct({
+      classifierModel: Schema.NonEmptyString,
+      routes: Schema.Array(
+        Schema.Struct({ modelId: Schema.NonEmptyString, criteria: text(1000) }),
+      ).check(Schema.isMinLength(2), Schema.isMaxLength(16)),
+    }),
+  }),
+  Schema.Struct({
+    ...virtualModelBase,
+    routing_rule_kind: Schema.Literal("custom"),
+    routing_rule_id: RuleId,
+    routing_rule_config: RuleConfig,
+  }),
+]);
+
+export type VirtualModel = typeof VirtualModel.Type;
+
+export type FieldProblem = { readonly field: string; readonly message: string };
+
+export type Candidate = {
+  readonly id: string;
+  readonly routeId: string;
+  readonly providerId: string;
+  readonly upstreamModel: string;
+  readonly billing: "credits" | "byok";
+  readonly api: string;
+  readonly name: string;
+  readonly reasoning: boolean;
+  readonly input: ReadonlyArray<"text" | "image">;
+  readonly supportsImages: boolean;
+  readonly supportsReasoning: boolean;
+  readonly contextWindow: number;
+  readonly maxTokens: number;
+  readonly cost: {
+    readonly input: number;
+    readonly output: number;
+    readonly cacheRead: number;
+    readonly cacheWrite: number;
+  };
+};
+
+export type ContentBlock =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "image"; readonly mimeType?: string; readonly omittedData: true }
+  | { readonly type: "thinking"; readonly text: string; readonly redacted?: boolean }
+  | { readonly type: "toolCall"; readonly name: string; readonly id?: string };
+
+export type RuleMessage =
+  | {
+      readonly role: "user";
+      readonly content: string | ReadonlyArray<ContentBlock>;
+      readonly timestamp?: number;
+    }
+  | {
+      readonly role: "assistant";
+      readonly content: ReadonlyArray<ContentBlock>;
+      readonly model?: string;
+      readonly timestamp?: number;
+    }
+  | {
+      readonly role: "toolResult";
+      readonly content: ReadonlyArray<ContentBlock>;
+      readonly toolCallId?: string;
+      readonly toolName?: string;
+      readonly isError?: boolean;
+      readonly timestamp?: number;
+    };
+
+export type RuleRequest = {
+  readonly model: string;
+  readonly estimatedInputTokens: number;
+  readonly messageCount: number;
+  readonly hasImages: boolean;
+  readonly hasTools: boolean;
+  readonly toolNames: ReadonlyArray<string>;
+  readonly reasoningRequested: boolean;
+  readonly maxOutputTokens?: number;
+  readonly hasSessionId: boolean;
+  readonly lastUserText?: string;
+  readonly context: {
+    readonly systemPrompt?: string;
+    readonly messages: ReadonlyArray<RuleMessage>;
+    readonly tools?: ReadonlyArray<{ readonly name: string; readonly description?: string }>;
+  };
+};
+
+export type RuleInput = {
+  readonly version: 1;
+  readonly profile: {
+    readonly id: string;
+    readonly routing: { readonly componentId: string; readonly config: RuleConfig };
+  };
+  readonly request: RuleRequest;
+  readonly candidates: ReadonlyArray<Candidate>;
+  readonly defaultCandidateId: string;
+};
+
+export const Decision = Schema.Struct({
+  candidateId: Schema.NonEmptyString,
+  reason: Schema.optionalKey(Schema.String),
+});
+
+export type Decision = typeof Decision.Type;
+
+const Question = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("choice"),
+    instructions: Schema.String,
+    criteria: Schema.Record(Schema.String, Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("score"),
+    instructions: Schema.String,
+    criteria: Schema.mutable(Schema.Array(Schema.String)).check(Schema.isMinLength(2)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("bool"),
+    instructions: Schema.String,
+    criteria: Schema.Struct({ true: Schema.String, false: Schema.String }),
+  }),
+]);
+
+export const ClassifyRequest = Schema.Struct({
+  classify: Schema.Struct({
+    model: Schema.NonEmptyString,
+    context: Schema.Struct({
+      state: Schema.Record(Schema.String, Schema.Json),
+      questions: Schema.Record(Schema.String, Question),
+    }),
+  }),
+});
+
+export type ClassifyRequest = typeof ClassifyRequest.Type;
+
+const Answer = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("choice"),
+    choice: Schema.String,
+    probabilities: Schema.Record(Schema.String, Schema.Number),
+    confidence: Schema.Number,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("score"),
+    score: Schema.Number,
+    confidence: Schema.Number,
+  }),
+  Schema.Struct({ type: Schema.Literal("bool"), probability: Schema.Number }),
+]);
+
+export const Classification = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    model: Schema.String,
+    answers: Schema.Record(Schema.String, Answer),
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    model: Schema.String,
+    code: Schema.String,
+    message: Schema.String,
+  }),
+]);
+
+export type Classification = typeof Classification.Type;
+
+export type RuleCall =
+  | { readonly method: "route"; readonly input: RuleInput }
+  | {
+      readonly method: "afterClassify";
+      readonly input: RuleInput;
+      readonly classification: Classification;
+    };
+
+export type RuleRun =
+  | {
+      readonly ok: true;
+      readonly value: unknown;
+      readonly loadMs: number;
+      readonly runMs: number;
+    }
+  | {
+      readonly ok: false;
+      readonly phase: "setup" | "load" | "execute" | "aborted";
+      readonly message: string;
+    };
+
+export type RunRule = (source: string, call: RuleCall, signal?: AbortSignal) => Promise<RuleRun>;

@@ -13,7 +13,7 @@ The following diagram shows when each extension helps:
 
 <picture>
   <source media="(max-width: 1150px)" srcset="docs/images/extensions-narrow.svg">
-  <img src="docs/images/extensions.svg" alt="Before a prompt: pi-vim, pi-skills. While Pi works: pi-claude, pi-retry, pi-coffee, pi-herdr, pi-peers, pi-feedback. Looking back: pi-scrollback, pi-search.">
+  <img src="docs/images/extensions.svg" alt="Before a prompt: pi-vim, pi-skills. While Pi works: pi-claude, pi-router, pi-retry, pi-coffee, pi-herdr, pi-peers, pi-feedback. Looking back: pi-scrollback, pi-search.">
 </picture>
 
 **Figure 1.** The stages show where each extension is most useful, and you can turn any of them off.
@@ -52,6 +52,7 @@ The following table gives you one thing to try with each extension:
 | [`pi-herdr`](packages/pi-herdr/README.md) | Inside Herdr, ask Pi to use `codemode` to show the layout. |
 | [`pi-peers`](packages/pi-peers/README.md) | To start guided setup, run `/peers setup`. |
 | [`pi-retry`](packages/pi-retry/README.md) | To cancel a pending retry, run `/retry off`. |
+| [`pi-router`](packages/pi-router/README.md) | To pick a model for each message, run `/router`. |
 | [`pi-scrollback`](packages/pi-scrollback/README.md) | In fullscreen mode, scroll back. |
 | [`pi-search`](packages/pi-search/README.md) | To turn off history search, run `/search off`. |
 | [`pi-skills`](packages/pi-skills/README.md) | To choose skills, run `/skills`. This isn't a sandbox. |

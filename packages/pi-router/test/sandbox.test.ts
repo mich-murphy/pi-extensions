@@ -1,0 +1,411 @@
+import { execFileSync } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import type { RuleCall, RuleInput } from "../contract";
+import { runRule } from "../sandbox";
+
+const input: RuleInput = {
+  version: 1,
+  profile: { id: "auto", routing: { componentId: "rule", config: { model: "example/strong" } } },
+  request: {
+    model: "auto",
+    estimatedInputTokens: 10,
+    messageCount: 1,
+    hasImages: false,
+    hasTools: false,
+    toolNames: [],
+    reasoningRequested: false,
+    hasSessionId: true,
+    lastUserText: "naïve 🦊",
+    context: { messages: [{ role: "user", content: "naïve 🦊" }] },
+  },
+  candidates: [],
+  defaultCandidateId: "candidate-1",
+};
+
+const route: RuleCall = { method: "route", input };
+
+const afterClassify: RuleCall = {
+  method: "afterClassify",
+  input,
+  classification: { ok: false, model: "jev", code: "unavailable", message: "No answer" },
+};
+
+const anyNumber: unknown = expect.any(Number);
+
+const realExecPath = process.execPath;
+
+const temporaryDirectories: Array<string> = [];
+
+function ruleReturning(body: string): string {
+  return `export default { route(input) { ${body} } };`;
+}
+
+function livingChildren(): Array<string> {
+  return execFileSync("ps", ["-A", "-o", "ppid=,stat=,args="], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => line.trim().startsWith(`${process.pid} `) && line.includes("rule-child"));
+}
+
+function expectNoLivingChildren(): void {
+  expect(livingChildren()).toStrictEqual([]);
+}
+
+function startSandboxWith(executable: string): void {
+  process.execPath = executable;
+}
+
+function fakeRuntime(script: string): string {
+  const directory = mkdtempSync(join(tmpdir(), "pi-router-"));
+  temporaryDirectories.push(directory);
+  const path = join(directory, "runtime");
+  writeFileSync(path, script);
+  chmodSync(path, 0o755);
+
+  return path;
+}
+
+describe("runRule", () => {
+  afterEach(() => {
+    process.execPath = realExecPath;
+    vi.unstubAllEnvs();
+
+    for (const directory of temporaryDirectories.splice(0)) {
+      rmSync(directory, { recursive: true });
+    }
+
+    expectNoLivingChildren();
+  });
+
+  test("the child check sees a sandbox while it runs", async () => {
+    const running = runRule(ruleReturning("return 1"), route);
+
+    expect(livingChildren()).toHaveLength(1);
+
+    await running;
+  });
+
+  test.each([
+    { kind: "sync", source: "export default { route(input) { return input } }" },
+    { kind: "async", source: "export default { async route(input) { return await input } }" },
+    {
+      kind: "top-level await",
+      source: "const x = await 1; export default { route: (input) => input }",
+    },
+  ])("gives a $kind rule its exact input and returns its result", async ({ source }) => {
+    await expect(runRule(source, route)).resolves.toStrictEqual({
+      ok: true,
+      value: input,
+      loadMs: anyNumber,
+      runMs: anyNumber,
+    });
+  });
+
+  test("calls afterClassify on the rule object with the input and classification", async () => {
+    const source = `export default {
+      name: "mine",
+      route() {},
+      async afterClassify(input, classification) {
+        return [this.name, input.defaultCandidateId, classification.code];
+      },
+    }`;
+
+    await expect(runRule(source, afterClassify)).resolves.toMatchObject({
+      ok: true,
+      value: ["mine", "candidate-1", "unavailable"],
+    });
+  });
+
+  test("resolves only after the child has exited", async () => {
+    const children: Array<unknown> = [];
+    const remember = (message: unknown): void => {
+      children.push(message);
+    };
+    subscribe("child_process", remember);
+
+    try {
+      await runRule(ruleReturning("return 1"), route);
+
+      expect(children).toMatchObject([{ process: { signalCode: "SIGKILL" } }]);
+    } finally {
+      unsubscribe("child_process", remember);
+    }
+  });
+
+  test("starts every call with fresh top-level variables", async () => {
+    const source = "let calls = 0; export default { route() { return ++calls } }";
+
+    await expect(runRule(source, route)).resolves.toMatchObject({ value: 1 });
+    await expect(runRule(source, route)).resolves.toMatchObject({ value: 1 });
+  });
+
+  test.each([
+    { problem: "a syntax error", source: "export default {", message: /SyntaxError/u },
+    { problem: "a top-level throw", source: "throw new Error('no')", message: /^no$/u },
+    { problem: "no default export", source: "export const a = 1", message: /default-export/u },
+    { problem: "no route method", source: "export default {}", message: /no route method/u },
+    { problem: "a static import", source: "import 'node:fs'", message: /could not load/u },
+    { problem: "a top-level loop", source: "for (;;) {}", message: /more than 50 ms of CPU/u },
+    {
+      problem: "top-level await that never settles",
+      source: "await new Promise(() => {})",
+      message: /never settles/u,
+    },
+  ])("reports $problem in the load phase", async ({ source, message }) => {
+    const expectedMessage: unknown = expect.stringMatching(message);
+
+    await expect(runRule(source, route)).resolves.toStrictEqual({
+      ok: false,
+      phase: "load",
+      message: expectedMessage,
+    });
+  });
+
+  test("requires afterClassify only when it is called", async () => {
+    const source = ruleReturning("return 1");
+
+    await expect(runRule(source, route)).resolves.toMatchObject({ ok: true });
+    await expect(runRule(source, afterClassify)).resolves.toMatchObject({
+      phase: "load",
+      message: "The rule's default export has no afterClassify method.",
+    });
+  });
+
+  test.each([
+    { problem: "a throw", body: "throw new Error('no')", message: /^no$/u },
+    { problem: "a rejection", body: "return Promise.reject(new Error('no'))", message: /^no$/u },
+    {
+      problem: "a thrown value that throws when shown",
+      body: "throw { toString() { throw 1 } }",
+      message: /./u,
+    },
+    { problem: "undefined", body: "", message: /isn't JSON/u },
+    { problem: "a function", body: "return () => 1", message: /isn't JSON/u },
+    { problem: "a BigInt", body: "return 1n", message: /BigInt/iu },
+    {
+      problem: "a circular result",
+      body: "const a = {}; a.a = a; return a",
+      message: /circular/iu,
+    },
+    { problem: "a plain loop", body: "for (;;) {}", message: /more than 50 ms of CPU/u },
+    {
+      problem: "a loop that catches its interruption",
+      body: "for (;;) { try { for (;;) {} } catch {} }",
+      message: /more than 50 ms of CPU/u,
+    },
+    {
+      problem: "a microtask loop",
+      body: "const f = () => Promise.resolve().then(f); return f()",
+      message: /more than 50 ms of CPU/u,
+    },
+    {
+      problem: "a loop while showing its error",
+      body: "throw { toString() { for (;;) {} } }",
+      message: /more than 50 ms of CPU/u,
+    },
+    {
+      problem: "a promise that never settles",
+      body: "return new Promise(() => {})",
+      message: /never settles/u,
+    },
+    {
+      problem: "repeated sorting",
+      body: "const a = Array.from({ length: 3e5 }, (_, i) => (i * 7919) % 1e6); for (;;) a.sort()",
+      message: /more than 50 ms of CPU|longer than 1000 ms/u,
+    },
+    {
+      problem: "one indexOf that can't be interrupted",
+      body: "return 'a'.repeat(5e6).indexOf('a'.repeat(2e6) + 'b')",
+      message: /longer than 1000 ms/u,
+    },
+    {
+      problem: "runaway recursion",
+      body: "const f = () => f() + 1; return f()",
+      message: /call stack/u,
+    },
+    { problem: "a huge string", body: "return 'a'.repeat(2 ** 29)", message: /out of memory/u },
+    {
+      problem: "a huge reply",
+      body: "return 'a'.repeat(300_000)",
+      message: /longer than 262144 characters/u,
+    },
+  ])("reports $problem in the execute phase", async ({ body, message }) => {
+    const expectedMessage: unknown = expect.stringMatching(message);
+
+    await expect(runRule(ruleReturning(body), route)).resolves.toStrictEqual({
+      ok: false,
+      phase: "execute",
+      message: expectedMessage,
+    });
+  });
+
+  test("lets a rule use most of its CPU allowance", async () => {
+    const source = ruleReturning(
+      "const end = Date.now() + 40; while (Date.now() < end) {} return 1",
+    );
+
+    await expect(runRule(source, route)).resolves.toMatchObject({ ok: true, value: 1 });
+  });
+
+  test("shares one CPU allowance between loading and running", async () => {
+    const spin = "const end = Date.now() + 35; while (Date.now() < end) {}";
+
+    await expect(
+      runRule(`${spin} ${ruleReturning(`${spin} return 1`)}`, route),
+    ).resolves.toMatchObject({
+      phase: "execute",
+      message: "The rule used more than 50 ms of CPU time.",
+    });
+  });
+
+  test("limits the length of a rule's error message", async () => {
+    const run = await runRule(ruleReturning("throw new Error('a'.repeat(1e6))"), route);
+
+    expect(run).toMatchObject({ phase: "execute", message: "a".repeat(1000) });
+  });
+
+  test("offers no host globals and no working import", async () => {
+    const source = `export default { async route() {
+      const names = ["process", "require", "fetch", "setTimeout", "setInterval", "Bun", "std",
+        "os", "console", "WebAssembly", "XMLHttpRequest", "module"];
+      const load = async (name) => import(name).then(() => name, () => "refused");
+      return {
+        found: names.filter((name) => name in globalThis),
+        imports: await Promise.all(["node:fs", "fs", "bun", "./contract.ts"].map(load)),
+      };
+    } }`;
+
+    await expect(runRule(source, route)).resolves.toMatchObject({
+      ok: true,
+      value: { found: [], imports: ["refused", "refused", "refused", "refused"] },
+    });
+  });
+
+  test("treats a result shaped like a sandbox reply as an ordinary result", async () => {
+    const forged = { step: "failed", message: "forged" };
+    const source = ruleReturning(`return ${JSON.stringify(forged)}`);
+
+    await expect(runRule(source, route)).resolves.toMatchObject({ ok: true, value: forged });
+  });
+
+  test("still reads the real result after a rule patches the built-ins", async () => {
+    const source = `
+      JSON.stringify = () => "forged";
+      Reflect.apply = () => "forged";
+      Promise.prototype.then = () => "forged";
+      String.prototype.toString = () => "forged";
+      ${ruleReturning("return { candidateId: 'real' }")}`;
+
+    await expect(runRule(source, route)).resolves.toMatchObject({
+      ok: true,
+      value: { candidateId: "real" },
+    });
+  });
+
+  test("doesn't start a cancelled request", async () => {
+    await expect(
+      runRule(ruleReturning("return 1"), route, AbortSignal.abort()),
+    ).resolves.toMatchObject({
+      phase: "aborted",
+    });
+  });
+
+  test("stops an uninterruptible rule when the request is cancelled", async () => {
+    const controller = new AbortController();
+    const source = ruleReturning("return 'a'.repeat(5e6).indexOf('a'.repeat(2e6) + 'b')");
+    const running = runRule(source, route, controller.signal);
+    setTimeout(() => {
+      controller.abort();
+    }, 400);
+
+    await expect(running).resolves.toStrictEqual({
+      ok: false,
+      phase: "aborted",
+      message: "The request was cancelled.",
+    });
+  });
+
+  test("runs many rules at once without leaking listeners", async () => {
+    const before = process.listenerCount("exit");
+    const runs = Array.from({ length: 12 }, async (_, index) =>
+      runRule(ruleReturning(`return ${index}`), route),
+    );
+
+    expect(process.listenerCount("exit")).toBe(before + 1);
+    await expect(Promise.all(runs)).resolves.toMatchObject(
+      Array.from({ length: 12 }, (_, value) => ({ ok: true, value })),
+    );
+    expect(process.listenerCount("exit")).toBe(before);
+  });
+
+  test("reports a missing runtime in the setup phase", async () => {
+    startSandboxWith("/missing/pi");
+    const shellExitCode: unknown = expect.stringMatching(/stopped early \(exit code 12[67]\)/u);
+
+    await expect(runRule(ruleReturning("return 1"), route)).resolves.toMatchObject({
+      phase: "setup",
+      message: shellExitCode,
+    });
+  });
+
+  test("has the kernel stop a spinning rule even if Pi is killed", async () => {
+    startSandboxWith(
+      fakeRuntime(`#!${realExecPath}
+const message = require("node:child_process").execSync("ulimit -t", { encoding: "utf8" }).trim();
+process.send({ step: "failed", message });
+setInterval(() => {}, 1e3);`),
+    );
+
+    await expect(runRule(ruleReturning("return 1"), route)).resolves.toMatchObject({
+      message: "6",
+    });
+  });
+
+  test("reports a runtime that exits at once in the setup phase", async () => {
+    startSandboxWith(fakeRuntime("#!/bin/sh\nexit 3\n"));
+
+    await expect(runRule(ruleReturning("return 1"), route)).resolves.toMatchObject({
+      phase: "setup",
+      message: "The sandbox stopped early (exit code 3).",
+    });
+  });
+
+  test("starts the runtime outside the project and without Pi's environment", async () => {
+    vi.stubEnv("PI_ROUTER_TEST_SECRET", "secret");
+    startSandboxWith(
+      fakeRuntime(`#!${realExecPath}
+const message = [process.cwd(), process.env.PI_ROUTER_TEST_SECRET, process.env.HOME].join("|");
+process.send({ step: "failed", message });
+setInterval(() => {}, 1e3);`),
+    );
+
+    await expect(runRule(ruleReturning("return 1"), route)).resolves.toMatchObject({
+      message: `${realpathSync(join(import.meta.dirname, ".."))}||`,
+    });
+  });
+
+  test("reports an unreadable reply", async () => {
+    startSandboxWith(
+      fakeRuntime(
+        `#!${realExecPath}\nprocess.send({ step: "other" }); setInterval(() => {}, 1e3);`,
+      ),
+    );
+
+    await expect(runRule(ruleReturning("return 1"), route)).resolves.toMatchObject({
+      phase: "setup",
+      message: "The sandbox sent a reply that can't be read.",
+    });
+  });
+
+  test("gives up on a runtime that never replies", { timeout: 15_000 }, async () => {
+    startSandboxWith(fakeRuntime("#!/bin/sh\nexec /bin/sleep 60\n"));
+
+    await expect(runRule(ruleReturning("return 1"), route)).resolves.toMatchObject({
+      phase: "setup",
+      message: "The sandbox didn't start within 5000 ms.",
+    });
+  });
+});

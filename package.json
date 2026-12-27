@@ -117,6 +117,7 @@
       "./packages/pi-feedback/index.ts",
       "./packages/pi-search/index.ts",
       "./packages/pi-herdr/index.ts",
+      "./packages/pi-router/index.ts",
       "./node_modules/@gotgenes/pi-subagents/src/index.ts"
     ]
   }
