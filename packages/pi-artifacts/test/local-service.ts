@@ -75,9 +75,35 @@ export async function startService() {
     void answer(app, request, response);
   });
 
+  const signIn = async (person: Identity): Promise<string> => {
+    await accounts.admit(person);
+
+    return `__Host-session=${await accounts.openSession(person.id, "browser")}`;
+  };
+
   return {
     url,
-    accounts,
+
+    browseAs: async (person: Identity) => {
+      const cookie = await signIn(person);
+
+      return {
+        get: async (path: string): Promise<Response> =>
+          fetch(`${url}${path}`, { headers: { cookie }, redirect: "manual" }),
+        post: async (
+          path: string,
+          fields: Readonly<Record<string, string>>,
+          origin = url,
+        ): Promise<Response> =>
+          fetch(`${url}${path}`, {
+            method: "POST",
+            headers: { cookie, origin },
+            body: new URLSearchParams(fields),
+            redirect: "manual",
+          }),
+      };
+    },
+
     objects: storage.objects,
 
     failOnce: (path: string): void => {
@@ -85,8 +111,7 @@ export async function startService() {
     },
 
     approveAs: async (person: Identity) => {
-      await accounts.admit(person);
-      const cookie = `__Host-session=${await accounts.openSession(person.id, "browser")}`;
+      const cookie = await signIn(person);
 
       return async (page: string): Promise<void> => {
         const granted = await fetch(`${url}/connect`, {

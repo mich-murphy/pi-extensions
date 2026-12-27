@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Schema } from "effect";
 import { personKey, secretKey } from "./keys.ts";
-import { ArtifactError } from "./model.ts";
+import { ArtifactError, requireAdmin } from "./model.ts";
 import type { Principal } from "./model.ts";
 import type { Key, Table, Values, Write } from "./table.ts";
 
@@ -85,12 +85,6 @@ export const decodeAccess = Schema.decodeUnknownSync(Schema.Struct({ access: Acc
 
 function newSecret(): string {
   return randomBytes(SECRET_BYTES).toString("base64url");
-}
-
-function requireAdmin(principal: Principal): void {
-  if (principal.role !== "admin") {
-    throw new ArtifactError("forbidden", "Only an admin can do this.");
-  }
 }
 
 function isUsable(session: typeof Session.Type, client: Client, time: number): boolean {
@@ -192,6 +186,12 @@ export function openAccounts({ now, table }: AccountsOptions) {
       const person = await table.read(personKey(id), decodePerson);
 
       return person?.name ?? "Unknown";
+    },
+
+    isActive: async (id: string): Promise<boolean> => {
+      const person = await table.read(personKey(id), decodePerson);
+
+      return person?.state === "active";
     },
 
     beginSignIn: async (fields: Omit<SignIn, "expiresAt">): Promise<string> =>

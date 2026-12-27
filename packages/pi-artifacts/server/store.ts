@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { Schema } from "effect";
 import type { Blobs, SignedUpload } from "./blobs.ts";
 import {
   STORAGE_KEY,
@@ -17,6 +18,7 @@ import {
   decodeManifest,
   decodeUpload,
   decodeVersion,
+  requireAdmin,
 } from "./model.ts";
 import type {
   Artifact,
@@ -32,6 +34,8 @@ import type { Table, Values, Write } from "./table.ts";
 const ID_BYTES = 16;
 const PAGE = 100;
 const MAX_MANIFEST_BYTES = 300_000;
+
+const decodeStorage = Schema.decodeUnknownSync(Schema.Struct({ bytes: Schema.Int }));
 
 export type Store = ReturnType<typeof openStore>;
 
@@ -373,6 +377,19 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
       await changeLive(artifact, set);
 
       return { ...artifact, ...set };
+    },
+
+    transfer: async (principal: Principal, id: string, owner: string): Promise<void> => {
+      const artifact = await read(principal, id);
+      requireAdmin(principal);
+      await changeLive(artifact, { owner });
+    },
+
+    readStorage: async (principal: Principal) => {
+      requireAdmin(principal);
+      const used = await table.read(STORAGE_KEY, decodeStorage);
+
+      return { bytes: used?.bytes ?? 0, limit: storageLimit };
     },
 
     remove: async (principal: Principal, id: string): Promise<void> => {

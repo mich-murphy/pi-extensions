@@ -116,3 +116,17 @@ export class ArtifactError extends Error {
     this.problem = problem;
   }
 }
+
+export function parse<T>(decode: (value: unknown) => T, value: unknown): T {
+  try {
+    return decode(value);
+  } catch (error) {
+    throw new ArtifactError("invalid", error instanceof Error ? error.message : "Not valid.");
+  }
+}
+
+export function requireAdmin(principal: Principal): void {
+  if (principal.role !== "admin") {
+    throw new ArtifactError("forbidden", "Only an admin can do this.");
+  }
+}

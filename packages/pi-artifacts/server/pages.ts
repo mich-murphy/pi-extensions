@@ -75,6 +75,7 @@ link.addEventListener("click", () => dialog.close());
 
 export type Viewer = {
   readonly nonce: string;
+  readonly id: string;
   readonly title: string;
   readonly publisher: string;
   readonly version: number;
@@ -83,7 +84,7 @@ export type Viewer = {
 };
 
 export function viewerPage(viewer: Viewer): Page {
-  const { frame, nonce, publishedAt, publisher, title, version } = viewer;
+  const { frame, id, nonce, publishedAt, publisher, title, version } = viewer;
 
   return html`<!doctype html>
     <html lang="en">
@@ -102,6 +103,7 @@ export function viewerPage(viewer: Viewer): Page {
             >Version ${version}, published by ${publisher} on
             ${new Date(publishedAt).toISOString().slice(0, 10)}</span
           >
+          <a href="/manage/${id}">Details</a>
           <span>Never enter a password below this bar.</span>
         </header>
         <iframe

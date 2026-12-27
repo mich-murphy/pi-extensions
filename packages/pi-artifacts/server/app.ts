@@ -7,10 +7,11 @@ import { csrf } from "hono/csrf";
 import { defineMiddleware } from "hono/handler";
 import { HTTPException } from "hono/http-exception";
 import { NONCE, secureHeaders } from "hono/secure-headers";
-import type { SecureHeadersVariables } from "hono/secure-headers";
 import { decodeAccess } from "./accounts.ts";
 import type { Accounts, Person } from "./accounts.ts";
-import { ArtifactError, decodeChanges, decodePublishRequest } from "./model.ts";
+import { createManagement } from "./manage.ts";
+import type { AppEnv } from "./manage.ts";
+import { ArtifactError, decodeChanges, decodePublishRequest, parse } from "./model.ts";
 import type { Artifact, Problem } from "./model.ts";
 import { connectPage, messagePage, viewerPage } from "./pages.ts";
 import type { Provider } from "./provider.ts";
@@ -82,14 +83,6 @@ function describe(artifact: Artifact) {
   };
 }
 
-function parse<T>(decode: (value: unknown) => T, value: unknown): T {
-  try {
-    return decode(value);
-  } catch (error) {
-    throw new ArtifactError("invalid", error instanceof Error ? error.message : "Not valid.");
-  }
-}
-
 async function readBody<T>(c: Context, decode: (value: unknown) => T): Promise<T> {
   let body: unknown;
 
@@ -121,8 +114,6 @@ function allowLoopback(c: Context): string {
 
   return Option.isSome(request) ? `http://127.0.0.1:${request.value.port}` : "'self'";
 }
-
-type AppEnv = { Variables: { person: Person } & SecureHeadersVariables };
 
 export function createApp({ accounts, contentUrl, origin, provider, report, store }: AppOptions) {
   const app = new Hono<AppEnv>();
@@ -304,6 +295,7 @@ export function createApp({ accounts, contentUrl, origin, provider, report, stor
     return c.html(
       viewerPage({
         nonce: c.get("secureHeadersNonce") ?? "",
+        id: artifact.id,
         title: artifact.title,
         publisher,
         version: version.number,
@@ -312,6 +304,27 @@ export function createApp({ accounts, contentUrl, origin, provider, report, stor
       }),
     );
   });
+
+  const requireBrowser = defineMiddleware<AppEnv>(async (c, next) => {
+    const secret = getCookie(c, SESSION_COOKIE);
+    const person =
+      secret === undefined ? undefined : await accounts.authenticate(secret, "browser");
+
+    if (person === undefined) {
+      return signInFirst(c);
+    }
+
+    c.set("person", person);
+    await next();
+
+    return undefined;
+  });
+
+  for (const path of ["/", "/manage/*", "/people"]) {
+    app.use(path, requireBrowser);
+  }
+
+  app.route("/", createManagement({ accounts, store }));
 
   app.post("/api/token", async (c) => {
     const { code, verifier } = await readBody(c, decodeRedeem);
