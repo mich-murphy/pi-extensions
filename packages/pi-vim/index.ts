@@ -346,21 +346,17 @@ export default function vimMode(pi: VimRegistration): void {
     name: "vim",
     label: "Vim",
     description: "Turn Vim keys in the prompt editor on or off for this session",
-    changed: (enabled, ctx) => {
-      if (ctx.mode === "tui") {
+    changed: (enabled, ctx, previous) => {
+      if (ctx.mode === "tui" && enabled !== previous) {
         ctx.ui.setEditorComponent(enabled ? vimEditor : undefined);
       }
     },
   });
 
   pi.on("session_start", (_event, ctx) => {
-    toggle.restore(ctx.sessionManager);
-
-    if (ctx.mode !== "tui" || !toggle.enabled()) {
-      return;
+    if (ctx.mode === "tui" && toggle.enabled(ctx.sessionManager)) {
+      ctx.ui.setEditorComponent(vimEditor);
     }
-
-    ctx.ui.setEditorComponent(vimEditor);
   });
 
   pi.registerCommand("vim", toggle.command);

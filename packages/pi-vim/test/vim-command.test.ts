@@ -32,6 +32,17 @@ describe("/vim", () => {
     expect(session.editors).toHaveLength(3);
   });
 
+  test("leaves the editor alone when the setting doesn't change", async () => {
+    const session = loadVim("tui");
+    session.startSession();
+    await session.runCommand("on");
+    expect(session.editors).toHaveLength(1);
+    await session.runCommand("off");
+    await session.runCommand("off");
+    expect(session.editors).toHaveLength(2);
+    expect(session.notices.at(-1)?.message).toBe("Vim is off for this session.");
+  });
+
   test("warns about an invalid argument and keeps the current state", async () => {
     const session = loadVim("tui");
 

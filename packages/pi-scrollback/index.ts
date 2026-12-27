@@ -86,9 +86,8 @@ export default function scrollback(pi: ScrollRegistration): void {
 
   pi.on("session_start", (_event, ctx) => {
     dispose();
-    toggle.restore(ctx.sessionManager);
 
-    if (toggle.enabled()) {
+    if (toggle.enabled(ctx.sessionManager)) {
       install(ctx);
     }
   });

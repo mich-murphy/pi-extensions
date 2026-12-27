@@ -10,14 +10,14 @@ export type ToggleContext = OnOffContext & { readonly sessionManager: SettingSes
 
 export type SessionToggleOptions<C extends ToggleContext> = Pick<
   OnOffOptions<C>,
-  "name" | "label" | "description" | "note"
+  "name" | "label" | "description"
 > & {
   readonly changed: (enabled: boolean, ctx: C, previous: boolean) => void;
+  readonly note?: (enabled: boolean) => string;
 };
 
 export type SessionToggle<C extends ToggleContext> = {
-  readonly enabled: () => boolean;
-  readonly restore: (session: SettingSession) => void;
+  readonly enabled: (session: SettingSession) => boolean;
   readonly command: OnOffCommand<C>;
 };
 
@@ -27,26 +27,32 @@ export function sessionToggle<C extends ToggleContext>(
 ): SessionToggle<C> {
   const { name, label, description, note, changed } = options;
   const customType = `pi-${name}-toggle`;
-  let enabled = true;
-  let unsaved = false;
+  let current: boolean | undefined;
+
+  const enabled = (session: SettingSession): boolean => {
+    current ??= readSessionSetting(session, customType) ?? true;
+
+    return current;
+  };
 
   return {
-    enabled: () => enabled,
-    restore: (session) => {
-      enabled = readSessionSetting(session, customType) ?? true;
-    },
+    enabled,
     command: onOffCommand<C>({
       name,
       label,
       description,
-      enabled: () => enabled,
+      enabled: (ctx) => enabled(ctx.sessionManager),
       apply: (next, ctx) => {
-        const previous = enabled;
-        enabled = next;
+        const previous = enabled(ctx.sessionManager);
+        current = next;
         changed(next, ctx, previous);
-        unsaved = saveSessionSetting(pi, customType, next, ctx.sessionManager) !== undefined;
+        const failure = saveSessionSetting(pi, customType, next, ctx.sessionManager);
+        const text = note?.(next) ?? "";
+
+        return failure === undefined
+          ? { note: text, level: "info" }
+          : { note: `${text}${UNSAVED_NOTE}`, level: "warning" };
       },
-      note: (next) => `${note?.(next) ?? ""}${unsaved ? UNSAVED_NOTE : ""}`,
     }),
   };
 }

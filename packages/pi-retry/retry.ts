@@ -15,7 +15,6 @@ import type {
   MessageRenderer,
   ModelSelectEvent,
   RegisteredCommand,
-  SessionStartEvent,
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
@@ -91,7 +90,6 @@ export type RetryContext = Pick<ExtensionContext, "mode" | "isIdle"> & {
 };
 
 export type RetryHandlers = {
-  session_start: (event: Pick<SessionStartEvent, "type" | "reason">, ctx: RetryContext) => void;
   agent_start: (event: { readonly type: "agent_start" }) => void;
   turn_start: (event: { readonly type: "turn_start" }) => void;
   turn_end: (event: { readonly type: "turn_end" }, ctx: RetryContext) => void;
@@ -121,7 +119,6 @@ export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"
     },
   ) => void;
   readonly on: {
-    (name: "session_start", handler: RetryHandlers["session_start"]): void;
     (name: "agent_start", handler: RetryHandlers["agent_start"]): void;
     (name: "turn_start", handler: RetryHandlers["turn_start"]): void;
     (name: "turn_end", handler: RetryHandlers["turn_end"]): void;
@@ -460,7 +457,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     const current = now();
     const delay = resetsAt - current;
 
-    if (!toggle.enabled() || delay < -CLOCK_SKEW_MS || delay > MAX_WAIT_MS) {
+    if (!toggle.enabled(ctx.sessionManager) || delay < -CLOCK_SKEW_MS || delay > MAX_WAIT_MS) {
       return undefined;
     }
 
@@ -477,7 +474,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     ctx: RetryContext,
   ): ContextEditEntryDraft | undefined => {
     if (
-      !toggle.enabled() ||
+      !toggle.enabled(ctx.sessionManager) ||
       (ctx.mode !== "tui" && ctx.mode !== "rpc") ||
       !isTransientFailure(failed.message, ctx.model?.contextWindow)
     ) {
@@ -520,10 +517,6 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   for (const type of MARKER_TYPES) {
     pi.registerMessageRenderer(type, renderMarker);
   }
-
-  pi.on("session_start", (_event, ctx) => {
-    toggle.restore(ctx.sessionManager);
-  });
 
   pi.on("agent_start", () => {
     cancel();

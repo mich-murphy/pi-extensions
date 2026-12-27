@@ -55,7 +55,7 @@ export function fakePi(session: SessionManager, initial: ReadonlyArray<string> =
   const tools = new Map<string, Registered>();
   const commands = new Map<string, Command>();
   const handlers = new Map<string, Array<AnyHandler>>();
-  const notices: Array<string> = [];
+  const notices: Array<{ readonly message: string; readonly level: string | undefined }> = [];
   let active = [...initial];
   let failSave = false;
   const on = (name: string, handler: AnyHandler): void => {
@@ -98,8 +98,8 @@ export function fakePi(session: SessionManager, initial: ReadonlyArray<string> =
       await commands.get("search")?.handler(args, {
         sessionManager: session,
         ui: {
-          notify: (message) => {
-            notices.push(message);
+          notify: (message, level) => {
+            notices.push({ message, level });
           },
         },
       });

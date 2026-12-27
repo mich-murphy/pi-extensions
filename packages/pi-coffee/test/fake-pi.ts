@@ -33,7 +33,6 @@ export function fakePi(
   const handlers = new Map<string, Array<() => void | Promise<void>>>();
 
   const events: Events = {
-    session_start: { type: "session_start" },
     agent_start: { type: "agent_start" },
     agent_settled: { type: "agent_settled" },
     session_before_compact: { type: "session_before_compact" },

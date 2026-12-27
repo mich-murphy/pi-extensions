@@ -47,21 +47,16 @@ export type CoffeeContext = Pick<ExtensionContext, "hasUI" | "isIdle"> & {
 };
 
 export type CoffeeHandlers = {
-  [
-    K in
-      | "session_start"
-      | "agent_start"
-      | "agent_settled"
-      | "session_before_compact"
-      | "session_shutdown"
-  ]: (event: { readonly type: K }, ctx: CoffeeContext) => void | Promise<void>;
+  [K in "agent_start" | "agent_settled" | "session_before_compact" | "session_shutdown"]: (
+    event: { readonly type: K },
+    ctx: CoffeeContext,
+  ) => void | Promise<void>;
 };
 
 export type CoffeeRegistration = {
   readonly registerCommand: (name: string, options: OnOffCommand<CoffeeContext>) => void;
   readonly appendEntry: SettingHost["appendEntry"];
   readonly on: {
-    (name: "session_start", handler: CoffeeHandlers["session_start"]): void;
     (name: "agent_start", handler: CoffeeHandlers["agent_start"]): void;
     (name: "agent_settled", handler: CoffeeHandlers["agent_settled"]): void;
     (name: "session_before_compact", handler: CoffeeHandlers["session_before_compact"]): void;
@@ -136,7 +131,8 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
     }
   };
 
-  const toggle = sessionToggle<CoffeeContext>(pi, {
+  const settings: SettingHost = supported ? pi : { appendEntry: () => undefined };
+  const toggle = sessionToggle<CoffeeContext>(settings, {
     name: "coffee",
     label: "Coffee",
     description: "Turn sleep prevention while Pi works on or off for this session",
@@ -164,12 +160,8 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
     return;
   }
 
-  pi.on("session_start", (_event, ctx) => {
-    toggle.restore(ctx.sessionManager);
-  });
-
   const start = (_event: unknown, ctx: CoffeeContext): void => {
-    if (toggle.enabled() && readIdle(ctx) !== undefined) {
+    if (readIdle(ctx) !== undefined && toggle.enabled(ctx.sessionManager)) {
       holdOnce(ctx);
     }
   };

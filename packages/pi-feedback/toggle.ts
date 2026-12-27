@@ -1,10 +1,10 @@
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent";
+import { nextOnOff, onOffCompletions } from "../shared/on-off-command.ts";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
 import { readSessionSetting, saveSessionSetting } from "../shared/session-setting.ts";
 import type { SettingHost, SettingSession } from "../shared/session-setting.ts";
 
 const FEEDBACK_TOGGLE_TYPE = "pi-feedback-toggle";
-const RESERVED = ["on", "off"];
 
 export type FeedbackExposure = "direct" | "hidden";
 
@@ -89,21 +89,20 @@ export function registerFeedbackToggle(
 
   pi.registerCommand("feedback", {
     description: "Turn harness feedback on or off, or report a problem with /feedback <reason>",
-    getArgumentCompletions: (prefix) =>
-      RESERVED.flatMap((value) => (value.startsWith(prefix) ? [{ value, label: value }] : [])),
+    getArgumentCompletions: onOffCompletions,
     handler: async (args, ctx) => {
       if (!options.active()) {
         return;
       }
       const reason = args.trim();
+      const next = nextOnOff(reason, enabled);
 
-      if (reason !== "" && reason !== "on" && reason !== "off") {
+      if (next === undefined) {
         await options.report(reason, ctx);
 
         return;
       }
 
-      const next = reason === "" ? !enabled() : reason === "on";
       applyToggle(next, ctx);
     },
   });

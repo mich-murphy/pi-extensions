@@ -191,7 +191,7 @@ export function registerSearch(pi: SearchRegistration, scheduler: Scheduler): vo
   let declared = false;
 
   const sync = (_event: unknown, ctx: SessionContext): void => {
-    declared = toggle.enabled() && hasCompaction(ctx);
+    declared = toggle.enabled(ctx.sessionManager) && hasCompaction(ctx);
     const active = pi.getActiveTools();
     const next = declared
       ? [...active, ...TOOL_NAMES.filter((name) => !active.includes(name))]
@@ -220,10 +220,7 @@ export function registerSearch(pi: SearchRegistration, scheduler: Scheduler): vo
     note: (enabled) => (enabled && !declared ? PENDING_NOTE : ""),
   });
 
-  pi.on("session_start", (event, ctx) => {
-    toggle.restore(ctx.sessionManager);
-    sync(event, ctx);
-  });
+  pi.on("session_start", sync);
   pi.on("session_compact", sync);
   pi.on("session_tree", sync);
   pi.on("session_shutdown", warmer.stop);

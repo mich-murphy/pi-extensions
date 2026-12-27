@@ -30,7 +30,7 @@ function load(sessionManager: SessionManager) {
 
   const ctx = {
     sessionManager,
-    ui: { notify: (message: string) => calls.push(["notify", message]) },
+    ui: { notify: (message: string, level: string) => calls.push(["notify", message, level]) },
   };
 
   return {
@@ -50,22 +50,27 @@ describe("sessionToggle", () => {
     expect(calls).toStrictEqual([
       ["changed", false, true],
       ["save", "pi-demo-toggle", false],
-      ["notify", "Demo is off for this session. Note false."],
+      ["notify", "Demo is off for this session. Note false.", "info"],
     ]);
   });
 
   test("restores the newest saved setting, and starts on without one", async () => {
     const session = SessionManager.inMemory("/repo", { id: "session-a" });
     const first = load(session);
-    first.toggle.restore(session);
-    expect(first.toggle.enabled()).toBe(true);
-    await first.run("off");
+    expect(first.toggle.enabled(session)).toBe(true);
     await first.run("on");
     await first.run("off");
 
     const reloaded = load(session);
-    reloaded.toggle.restore(session);
-    expect(reloaded.toggle.enabled()).toBe(false);
+    expect(reloaded.toggle.enabled(session)).toBe(false);
+  });
+
+  test("a bare command starts from the saved setting", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    await load(session).run("off");
+    const reloaded = load(session);
+    await reloaded.run("");
+    expect(reloaded.calls[0]).toStrictEqual(["changed", true, false]);
   });
 
   test("ignores a setting copied from another session, so a fork starts on", () => {
@@ -76,23 +81,26 @@ describe("sessionToggle", () => {
       sessionId: "session-a",
     });
     const { toggle } = load(session);
-    toggle.restore(session);
-    expect(toggle.enabled()).toBe(true);
+    expect(toggle.enabled(session)).toBe(true);
   });
 
   test("keeps an unsaved change and says so until a save works", async () => {
-    const { toggle, calls, run, failSaves } = load(
-      SessionManager.inMemory("/repo", { id: "session-a" }),
-    );
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    const { toggle, calls, run, failSaves } = load(session);
     failSaves(true);
     await run("off");
-    expect(toggle.enabled()).toBe(false);
+    expect(toggle.enabled(session)).toBe(false);
     expect(calls.at(-1)).toStrictEqual([
       "notify",
       "Demo is off for this session. Note false. Saving it failed, so it lasts only until this session is reloaded or reopened.",
+      "warning",
     ]);
     failSaves(false);
     await run("off");
-    expect(calls.at(-1)).toStrictEqual(["notify", "Demo is off for this session. Note false."]);
+    expect(calls.at(-1)).toStrictEqual([
+      "notify",
+      "Demo is off for this session. Note false.",
+      "info",
+    ]);
   });
 });

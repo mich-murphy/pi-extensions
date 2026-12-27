@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import { registerRetry } from "../retry";
@@ -7,8 +8,8 @@ import { assistantEntry, fakePi, userEntry } from "./fake-pi";
 const RETRY_TYPE = "retry";
 const MINUTE = 60_000;
 
-function harness() {
-  const pi = fakePi("tui", {});
+function harness(session?: SessionManager) {
+  const pi = fakePi("tui", {}, session);
   registerRetry(pi.pi, pi.deps);
 
   return pi;
@@ -41,6 +42,16 @@ function failAndResume(pi: ReturnType<typeof harness>, clock: { now: number }): 
 }
 
 describe("retrying a transient failure", () => {
+  test("a saved off applies from the first failure after the extension is registered again", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    await harness(session).command("off");
+
+    const reloaded = harness(session);
+
+    expect(fail(reloaded)).toBeUndefined();
+    expect(reloaded.timerCount()).toBe(0);
+  });
+
   test("omits the failed attempt, shows the retry, and resumes after the delay", () => {
     const pi = harness();
 

@@ -30,10 +30,8 @@ function harness(initial: boolean) {
       applied.push(ctx);
       calls.push(["apply", next]);
       state = next;
-    },
-    note: (next) => {
-      calls.push(["note", next, state]);
-      return ` Stored: ${String(state)}.`;
+
+      return { note: ` Stored: ${String(state)}.`, level: "info" };
     },
   });
   return {
@@ -96,7 +94,6 @@ function assertApplied(env: ReturnType<typeof harness>, ctx: Context, next: bool
   assert.equal(env.applied[0], ctx);
   assert.deepEqual(env.calls, [
     ["apply", next],
-    ["note", next, next],
     ["info", `Switch is ${next ? "on" : "off"} for this session. Stored: ${String(next)}.`],
   ]);
 }

@@ -42,7 +42,7 @@ In the following table, keys that insert, open, or change text also switch to In
 
 ## Turn Vim keys on or off
 
-The following table lists the commands. These commands discard the Vim editor's undo steps and prompt history.
+The following table lists the commands. Switching editors discards undo steps and prompt history.
 
 | Command | Effect |
 | --- | --- |
