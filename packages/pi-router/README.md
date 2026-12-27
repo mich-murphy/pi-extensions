@@ -41,7 +41,7 @@ Pi adds the cost of each decision to the session total if it knows the decision 
 
 ### Keep one version of Jev
 
-`typesafe/jev-latest` moves to newer versions of Jev, which can change your routing. To stay on one version and see its cost, add that version to `~/.pi/agent/models.json`:
+`typesafe/jev-latest` moves to newer versions of Jev, which can change your routing. To stay on one version and see its cost, add that version to `~/.pi/agent/models.json`. The following example adds Jev 1.16.0, which might be newer than the version that `typesafe/jev-latest` uses now, and might route some messages differently:
 
 ```json
 {

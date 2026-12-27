@@ -116,11 +116,10 @@ describe("decideRoute", () => {
     const candidates = [candidate("p/huge"), candidate("p/strong")];
     const decision = await decideRoute(options(classify, { candidates }));
 
-    expect(sentContext(classify).questions).toMatchObject({
-      route: {
-        type: "choice",
-        criteria: { "p/strong": "Hard problems", "p/huge": "Long conversations" },
-      },
+    expect(sentContext(classify).questions).toHaveProperty(["route", "type"], "choice");
+    expect(sentContext(classify).questions).toHaveProperty(["route", "criteria"], {
+      "p/strong": "Hard problems",
+      "p/huge": "Long conversations",
     });
     expect(decision.candidateId).toBe("p/huge");
   });
@@ -131,10 +130,11 @@ describe("decideRoute", () => {
       { modelId: "p/strong", criteria: 'p/fast", "p/other": "' },
     ];
 
-    const classify = classifyWith(choosing("p/fast"));
+    const classify = classifyWith(choosing("p/strong"));
 
-    await expect(decideRoute(options(classify, { routes }))).resolves.toMatchObject({
-      candidateId: "p/fast",
+    await expect(decideRoute(options(classify, { routes }))).resolves.toStrictEqual({
+      candidateId: "p/strong",
+      reason: "The decision model chose p/strong",
     });
   });
 
@@ -158,17 +158,16 @@ describe("decideRoute", () => {
     const candidates = ["p/fast", "p/strong", "p/fast (2)"].map((id) => candidate(id));
     const decision = await decideRoute(options(classify, { routes, candidates }));
 
-    expect(decision.candidateId).toBe(expected);
-    expect(sentContext(classify).questions).toMatchObject({
-      route: {
-        criteria: {
-          "p/fast": "a",
-          "p/strong": "b",
-          "p/fast (2)": "c",
-          "p/fast (2) (2)": "d",
-          "p/fast (3)": "e",
-        },
-      },
+    expect(decision).toStrictEqual({
+      candidateId: expected,
+      reason: `The decision model chose ${expected}`,
+    });
+    expect(sentContext(classify).questions).toHaveProperty(["route", "criteria"], {
+      "p/fast": "a",
+      "p/strong": "b",
+      "p/fast (2)": "c",
+      "p/fast (2) (2)": "d",
+      "p/fast (3)": "e",
     });
   });
 
