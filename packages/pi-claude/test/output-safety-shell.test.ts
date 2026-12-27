@@ -126,6 +126,7 @@ describe("shell execution versus data", () => {
     'echo "${ { true; }; cat "$(which node)"; }"',
     'echo "${ echo }; cat "$(which node)"; }"',
     'echo "${ "fi" }; cat "$(which node)"; }"',
+    'cat "$(echo ${| which node; })"',
     'echo "${ tool=${TOOL:-node}; which "$tool"; }"; cat "$(which node)"',
     'echo "${ if true; then true; fi }"; cat "$(which node)"',
   ])("blocks a cat inside a bash 5.3 command substitution: %s", (command) => {

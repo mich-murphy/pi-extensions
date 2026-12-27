@@ -365,14 +365,19 @@ class ShellScan {
       result.quoted ||= this.source[this.position] !== "\n";
       result.text += this.escape(quote);
     } else if (!delimiter && quote !== "'" && this.isExpansion(character)) {
-      const expansion = this.expansion(character, depth);
-      result.discovered ||= expansion.discovered;
-      result.text += "\0";
+      this.expandInto(result, character, depth);
     } else {
       result.text += character;
     }
 
     return quote;
+  }
+
+  private expandInto(result: Word, character: string, depth: number): void {
+    const printsPastWord = character === "$" && this.source.startsWith("{|", this.position);
+    const { discovered } = this.expansion(character, depth);
+    result[printsPastWord ? "discoveredInside" : "discovered"] ||= discovered;
+    result.text += "\0";
   }
 
   private dollarDelimiter(): string {
@@ -454,11 +459,9 @@ class ShellScan {
   private expansion(character: string, depth: number): Scope {
     if (character === "$") {
       if (this.source[this.position] === "{") {
-        const setsReply = this.source[this.position + 1] === "|";
         this.position += 2;
-        const { blocked, discovered } = this.scan("}", depth + 1);
 
-        return { blocked, discovered: discovered && !setsReply };
+        return this.scan("}", depth + 1);
       }
 
       this.position += 1;
