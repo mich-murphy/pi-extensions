@@ -36,6 +36,8 @@ Fix findings instead of silencing them. Don't raise Fallow thresholds or exclude
 - Its evidence is incomplete, unless planted faults clear it. Evidence is incomplete when a covering mutant timed out or broke the file, or `kill_matrix_complete` is `false`.
 - Only another package's tests share its detections.
 
+The weekly tests audit lists tests with no unique detection. _Candidate_ means the evidence is complete. _Check with planted faults_ means the only gaps are changes that broke the whole file, or that another test is known to catch. _Undecided_ names the code whose results are missing, so keep those tests.
+
 To clear a test with planted faults, break each behaviour it guards, one at a time, and run the package's tests. The test is cleared if other tests catch every fault it catches.
 
 ```sh
