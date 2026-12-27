@@ -330,8 +330,8 @@ export async function runForm<State>(
   return show(form.initial, [], undefined);
 }
 
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+function itemCount(count: number): string {
+  return `${count} ${count === 1 ? "item" : "items"}`;
 }
 
 function isList(value: Value | undefined): value is ReadonlyArray<Value> {
@@ -356,7 +356,7 @@ function shownValue(field: Field, value: Value | undefined): string {
   }
 
   if (field.kind === "list") {
-    return plural(listOf(value).length, "item");
+    return itemCount(listOf(value).length);
   }
 
   if (field.kind === "models") {
@@ -454,10 +454,10 @@ async function editModels(
 
 function itemLimits({ minItems = 0, maxItems }: FieldOf<"list">): Lines {
   if (maxItems !== undefined) {
-    return [`Needs ${minItems} to ${plural(maxItems, "item")}.`];
+    return [`Needs ${minItems} to ${itemCount(maxItems)}.`];
   }
 
-  return minItems === 0 ? [] : [`Needs at least ${plural(minItems, "item")}.`];
+  return minItems === 0 ? [] : [`Needs at least ${itemCount(minItems)}.`];
 }
 
 async function editItem(
