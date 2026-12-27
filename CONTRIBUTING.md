@@ -17,6 +17,18 @@ The native adapter test needs the built gateway. In a fresh clone, run `npm run 
 
 Install the hooks with `prek install`. If a fixer changes a file, stage the result and commit again. Before a change to terminal behaviour, the gateway, or a property, run `prek run --stage manual --all-files`.
 
+### Prove a bug fix
+
+When you fix a bug, check that its regression test fails without the fix:
+
+```sh
+npm run check:bug-fix -- --base origin/main
+```
+
+The command runs each changed test file three times with the fix and three times without it. It passes when every test passes with the fix and at least one fails an assertion without it. Uncommitted changes count. Tests that start the gateway need `npm run check:rust` first.
+
+A refactor can fail this check with nothing wrong, so CI doesn't run it.
+
 ### Lint policy
 
 [`oxlint.config.ts`](oxlint.config.ts) extends [`@cloudflare/oxlint-config`](https://www.npmjs.com/package/@cloudflare/oxlint-config). When you update the preset, turn on its new rules and fix their findings in the same change.
