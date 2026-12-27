@@ -35,7 +35,7 @@ import {
 } from "./outcome.js";
 import { localReview } from "./plan.js";
 import type { LocalPlan } from "./plan.js";
-import { RefusalError, UnsafeFolderError } from "./refusal.js";
+import { RefusalError, SetupUnfinishedError, UnsafeFolderError } from "./refusal.js";
 import { repairRoute, updateRoute } from "./repair.js";
 import type {
   Acquisition,
@@ -197,7 +197,18 @@ function reportRoute(
   };
 }
 
+function interruptedRoute(): SetupRoute {
+  return reportRoute("Interrupted", "A previous setup or reset was interrupted.", PENDING_LINES, {
+    message: "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
+    level: "warning",
+  });
+}
+
 function unreadableRoute(error: Error | undefined): SetupRoute {
+  if (error instanceof SetupUnfinishedError) {
+    return interruptedRoute();
+  }
+
   if (error instanceof RefusalError) {
     const why = `${error.reason}.`;
 
@@ -255,10 +266,7 @@ async function existingRoute(
   control: GatewayControl,
 ): Promise<SetupRoute> {
   if (state.pending) {
-    return reportRoute("Interrupted", "A previous setup was interrupted.", PENDING_LINES, {
-      message: "A previous setup did not finish. Choose Reset in /peers, then Setup again.",
-      level: "warning",
-    });
+    return interruptedRoute();
   }
 
   const repair = await repairRoute(
