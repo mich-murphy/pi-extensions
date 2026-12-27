@@ -19,47 +19,6 @@ type SentNotice = Parameters<ExtensionAPI["sendMessage"]>;
 
 const NOTICE_TYPE = "peers-wake";
 
-async function idleSessionWithMessage() {
-  const fixture = await gateway(() => undefined);
-  const notices: Array<SentNotice[0]> = [];
-
-  const session = new AdapterSession(
-    fixture.config,
-    peer,
-    {
-      getActiveTools: () => ["peers_take"],
-      sendMessage: (message) => {
-        notices.push(message);
-      },
-    },
-    () => ({ isIdle: () => true, ui: { setStatus: () => undefined } }),
-    () => undefined,
-  );
-
-  cleanups.push(async () => {
-    session.close();
-  });
-  await session.start();
-
-  const deliver = async (digit: string, unread: number) => {
-    fixture.sendFrame({
-      v: 2,
-      op: "deliver",
-      rid: digit.repeat(32),
-      from: other,
-      to: peer,
-      scopeId: "team",
-      budgetMs: 15_000,
-      message: authored(digit.repeat(32)),
-    });
-    await expect.poll(() => session.state.stats().inboxMessages).toBe(unread);
-  };
-
-  await deliver("4", 1);
-
-  return { session, notices, deliver };
-}
-
 describe("public adapter transport and notice accounting", () => {
   afterEach(runCleanups);
   test("transfers FIFO payloads once, retains receipts, and retires only exact identified notices", async () => {
@@ -105,12 +64,12 @@ describe("public adapter transport and notice accounting", () => {
       { type: "custom" as const, customType: "other-owner", data: { count: 1 } },
       { type: "context_edit" as const, targetId: "failed", replacement: null },
     ];
-    expect(session.beforeSettle({ entries: proposed, outcome: "completed" })).toMatchObject({
+    expect(session.beforeSettle({ entries: proposed })).toMatchObject({
       entries: [...proposed, { type: "custom_message", customType: NOTICE_TYPE }],
       continue: true,
     });
-    expect(session.beforeSettle({ entries: [], outcome: "completed" })).toBeUndefined();
-    session.settled(false);
+    expect(session.beforeSettle({ entries: [] })).toBeUndefined();
+    session.settled();
     idle = true;
     fixture.sendFrame({
       v: 2,
@@ -246,45 +205,14 @@ describe("public adapter transport and notice accounting", () => {
     deliver("5", "b");
     await expect.poll(() => session.state.stats().inboxMessages).toBe(2);
     expect(session.take(1).messages).toHaveLength(1);
-    expect(session.beforeSettle({ entries: [], outcome: "completed" })?.continue).toBe(true);
+    expect(session.beforeSettle({ entries: [] })?.continue).toBe(true);
     deliver("6", "c");
     await expect.poll(() => session.state.stats().inboxMessages).toBe(2);
     expect(session.take(8).messages).toHaveLength(2);
-    expect(session.beforeSettle({ entries: [], outcome: "completed" })).toBeUndefined();
+    expect(session.beforeSettle({ entries: [] })).toBeUndefined();
     idle = true;
     session.pumpIdle();
     expect(notices).toHaveLength(0);
-  });
-  test("a message that arrives after a failed turn does not wake the model", async () => {
-    const { session, notices, deliver } = await idleSessionWithMessage();
-    session.beforeSettle({ entries: [], outcome: "error" });
-    session.settled(false);
-    await deliver("5", 2);
-    session.pumpIdle();
-    expect(notices).toHaveLength(0);
-  });
-  test("a failed turn holds the wake until a turn completes", async () => {
-    const { session, notices } = await idleSessionWithMessage();
-    expect(session.beforeSettle({ entries: [], outcome: "error" })).toBeUndefined();
-    session.settled(false);
-    session.pumpIdle();
-    expect(notices).toHaveLength(0);
-    expect(session.beforeSettle({ entries: [], outcome: "completed" })).toMatchObject({
-      entries: [{ type: "custom_message", customType: NOTICE_TYPE }],
-      continue: true,
-    });
-  });
-  test("aborting after a failed turn drops the held wake, and the next message wakes again", async () => {
-    const { session, notices, deliver } = await idleSessionWithMessage();
-    session.beforeSettle({ entries: [], outcome: "error" });
-    session.settled(false);
-    session.beforeSettle({ entries: [], outcome: "aborted" });
-    session.settled(true);
-    session.pumpIdle();
-    expect(notices).toHaveLength(0);
-    await deliver("5", 2);
-    session.pumpIdle();
-    expect(notices).toHaveLength(1);
   });
   test("the footer follows unread mail and waits: ● on arrival, ✓ after take, waiting… while waiting", async () => {
     const fixture = await gateway(() => undefined);
@@ -613,6 +541,6 @@ describe("public adapter transport and notice accounting", () => {
     await expect.poll(() => session.client.status().connected).toBe(false);
     session.close();
     session.afterCompaction();
-    expect(session.beforeSettle({ entries: [], outcome: "completed" })).toBeUndefined();
+    expect(session.beforeSettle({ entries: [] })).toBeUndefined();
   });
 });

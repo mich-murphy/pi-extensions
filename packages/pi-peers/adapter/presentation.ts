@@ -509,6 +509,7 @@ export type StatusSnapshot = {
   readonly relations?: number;
   readonly notice?: string;
   readonly waiting?: boolean;
+  readonly heldForRetry?: boolean;
   readonly links?: ReadonlyArray<LinkState>;
 };
 
@@ -638,7 +639,7 @@ export function statusSummary(
 
   return liveSummary(
     text(status.status, "disconnected"),
-    { machine, scopes, rows, technical },
+    { machine, scopes, rows, technical, held: status.heldForRetry === true && inbox > 0 },
     options,
   );
 }
@@ -686,6 +687,7 @@ type LiveFacts = {
   readonly scopes: ReadonlyArray<string>;
   readonly rows: Array<[string, string]>;
   readonly technical: Array<string>;
+  readonly held: boolean;
 };
 
 function liveSummary(code: string, facts: LiveFacts, options: PresentationOptions): StatusSummary {
@@ -716,7 +718,7 @@ function liveSummary(code: string, facts: LiveFacts, options: PresentationOption
   };
 }
 
-function connectedSummary({ machine, scopes, rows, technical }: LiveFacts): StatusSummary {
+function connectedSummary({ machine, scopes, rows, technical, held }: LiveFacts): StatusSummary {
   const scopeText =
     scopes.length === 0
       ? ""
@@ -726,7 +728,9 @@ function connectedSummary({ machine, scopes, rows, technical }: LiveFacts): Stat
     state: "connected",
     headline: `Connected as ${machine}${scopeText}`,
     rows,
-    next: "Open another Pi session to collaborate.",
+    next: held
+      ? "The last turn failed, so waiting messages won't wake the model until a turn completes. Wait for the retry, or send a prompt."
+      : "Open another Pi session to collaborate.",
     technical,
   };
 }

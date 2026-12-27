@@ -623,7 +623,7 @@ function runDeliverStep(
   }
 
   state.pending.push({ id: delivery.message.id, from, scopeId });
-  const settled = fx.session.beforeSettle({ entries: [], outcome: "completed" });
+  const settled = fx.session.beforeSettle({ entries: [] });
   const notice = settled?.entries.at(-1);
   const cached = state.knownLabels.get(runtimeId(from));
 

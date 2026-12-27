@@ -151,6 +151,7 @@ export type PeersEventPayloads = {
   };
   agent_before_settle: Pick<AgentBeforeSettleEvent, "entries" | "outcome" | "type">;
   agent_settled: Pick<AgentSettledEvent, "aborted" | "type">;
+  session_tree: { readonly type: "session_tree" };
   session_compact: { readonly type: "session_compact" };
   session_compact_failed: Pick<SessionCompactFailedEvent, "aborted" | "type">;
 };
@@ -177,6 +178,7 @@ export type PeersHost = Pick<
       (name: "message_end", handler: PeersEvents["message_end"]): void;
       (name: "agent_before_settle", handler: PeersEvents["agent_before_settle"]): void;
       (name: "agent_settled", handler: PeersEvents["agent_settled"]): void;
+      (name: "session_tree", handler: PeersEvents["session_tree"]): void;
       (name: "session_compact", handler: PeersEvents["session_compact"]): void;
       (name: "session_compact_failed", handler: PeersEvents["session_compact_failed"]): void;
     };
@@ -201,6 +203,7 @@ export default function registerCommunication(
   let owned: Runtime | undefined;
   let diagnostic = "not enabled (no user-agent pi-peers.json)";
   let generation = 0;
+  let wakeHeldForRetry = false;
   const isOpen = (started: number): boolean =>
     started === generation && (started === 0 || current !== undefined);
   let running = 0;
@@ -240,10 +243,15 @@ export default function registerCommunication(
         runtimeNonce: freshId(),
       },
       pi,
-      (publisher) =>
-        isOpen(started) && (publisher === undefined || publisher === owned?.session)
-          ? (current ?? ctx)
-          : undefined,
+      (publisher) => {
+        if (!isOpen(started) || (publisher !== undefined && publisher !== owned?.session)) {
+          return undefined;
+        }
+
+        const host = current ?? ctx;
+
+        return { ui: host.ui, isIdle: () => !wakeHeldForRetry && host.isIdle() };
+      },
       setup === undefined ? undefined : reloadManagedLauncher(getAgentDir(), config, setup),
       start,
     );
@@ -331,15 +339,30 @@ export default function registerCommunication(
   pi.on("message_end", (event) => {
     owned?.session.observed(event.message);
   });
-  pi.on("agent_before_settle", (event) => owned?.session.beforeSettle(event));
+  pi.on("agent_before_settle", (event, ctx) => {
+    wakeHeldForRetry = event.outcome === "error" && (ctx.mode === "tui" || ctx.mode === "rpc");
+
+    return wakeHeldForRetry || event.outcome === "aborted"
+      ? undefined
+      : owned?.session.beforeSettle(event);
+  });
   pi.on("agent_settled", (event) => {
-    owned?.session.settled(event.aborted);
+    wakeHeldForRetry &&= !event.aborted;
+
+    if (!wakeHeldForRetry) {
+      owned?.session.settled();
+    }
+  });
+  pi.on("session_tree", () => {
+    wakeHeldForRetry = false;
   });
   pi.on("session_compact", () => {
     owned?.session.afterCompaction();
   });
   pi.on("session_compact_failed", (event) => {
-    owned?.session.afterCompaction(event.aborted);
+    if (!wakeHeldForRetry) {
+      owned?.session.afterCompaction(event.aborted);
+    }
   });
 
   const replaceRuntime = async (
@@ -445,7 +468,9 @@ export default function registerCommunication(
     return { connected: session.status().connected, technical: [] };
   };
 
-  const summary = () => statusSummary(owned?.session.status(), diagnostic);
+  const liveStatus = () =>
+    owned === undefined ? undefined : { ...owned.session.status(), heldForRetry: wakeHeldForRetry };
+  const summary = () => statusSummary(liveStatus(), diagnostic);
   const liveLinks = () => owned?.session.linkStates() ?? [];
 
   const reconnectOutcome = async (ctx: PeersContext): Promise<Outcome> => {
@@ -555,7 +580,7 @@ export default function registerCommunication(
       hasResetTarget(agentDir).catch(() => true),
     ]);
 
-    const status = statusSummary(owned?.session.status(), diagnostic, { inMenu: true });
+    const status = statusSummary(liveStatus(), diagnostic, { inMenu: true });
 
     return {
       status: { value: STATE_VALUES[status.state], lines: statusText(status).split("\n") },

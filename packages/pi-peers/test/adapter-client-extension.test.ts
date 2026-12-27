@@ -1,17 +1,8 @@
-import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveTranscriptTools } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  initTheme,
-  ModelRuntime,
-  SessionManager,
-  SettingsManager,
-} from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, test } from "vitest";
 import { sessionHandle } from "../adapter/handles.js";
 import { createAdapterRuntime } from "../adapter/runtime.js";
@@ -22,7 +13,6 @@ import type { Reply, Request } from "../adapter/transport.js";
 import type { PeersContext } from "../index.js";
 import sessionCommunication from "../index.js";
 import {
-  authored,
   cleanups,
   discoveryReply,
   gateway,
@@ -32,6 +22,7 @@ import {
 } from "./adapter-gateway-fixture.js";
 import { toolRecorder } from "./adapter-tool-fixture.js";
 import { extensionFixture } from "./extension-fixture.js";
+import { offlinePeersSession, restoreAgentDir } from "./offline-peers-session.js";
 
 type SessionHolder = { session?: AdapterSession };
 
@@ -93,14 +84,6 @@ async function flaggedResult(
   };
 }
 
-function restoreAgentDir(previous: string | undefined): void {
-  if (previous === undefined) {
-    delete process.env.PI_CODING_AGENT_DIR;
-  } else {
-    process.env.PI_CODING_AGENT_DIR = previous;
-  }
-}
-
 function extensionHost(select: PeersContext["ui"]["select"] = async () => undefined) {
   const fixture = extensionFixture();
   const notifications: Array<string> = [];
@@ -141,91 +124,6 @@ function extensionHost(select: PeersContext["ui"]["select"] = async () => undefi
     ) => fixture.event(name, payload, context),
     command: async (args: string, name = "peers") => fixture.command(name, args, context),
   };
-}
-
-async function offlinePeersSession(tools: Array<string>) {
-  const fixture = await gateway(() => undefined);
-  const directory = await mkdtemp(join(tmpdir(), "psc-sdk-"));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = directory;
-  cleanups.push(async () => {
-    restoreAgentDir(previous);
-    await rm(directory, { recursive: true, force: true });
-  });
-  await writeFile(join(directory, "pi-peers.json"), JSON.stringify(fixture.config));
-  const authPath = join(directory, "auth.json");
-  await writeFile(authPath, JSON.stringify({ faux: { type: "api_key", key: "faux" } }));
-  const faux = fauxProvider({ provider: "faux" });
-  const modelRuntime = await ModelRuntime.create({
-    authPath,
-    modelsPath: null,
-    refreshOnCreate: false,
-  });
-  modelRuntime.registerNativeProvider(faux.provider);
-  const settingsManager = SettingsManager.inMemory({
-    retry: { enabled: false },
-    compaction: { enabled: false },
-  });
-  settingsManager.setProjectTrusted(true);
-  const resourceLoader = new DefaultResourceLoader({
-    cwd: directory,
-    agentDir: directory,
-    settingsManager,
-    extensionFactories: [
-      (pi) => {
-        sessionCommunication(pi);
-      },
-    ],
-  });
-  await resourceLoader.reload();
-  const manager = SessionManager.inMemory(directory);
-  const { session } = await createAgentSession({
-    cwd: directory,
-    agentDir: directory,
-    model: faux.getModel(),
-    modelRuntime,
-    settingsManager,
-    resourceLoader,
-    sessionManager: manager,
-    tools,
-  });
-  cleanups.push(async () => {
-    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    session.dispose();
-  });
-  const errors: Array<string> = [];
-  initTheme();
-  await session.bindExtensions({
-    onError: ({ error }) => {
-      errors.push(error);
-    },
-  });
-  await expect.poll(() => fixture.requests[0]?.op).toBe("register");
-  const registration = fixture.requests[0];
-  assert(registration?.op === "register");
-
-  const deliver = async (key: string) => {
-    const rid = key.repeat(32);
-    fixture.sendFrame({
-      v: 2,
-      op: "deliver",
-      rid,
-      from: other,
-      to: { ...peer, sessionId: registration.sessionId, runtimeNonce: registration.runtimeNonce },
-      scopeId: "team",
-      budgetMs: 15_000,
-      message: authored(rid),
-    });
-    await expect
-      .poll(() => fixture.replies.find((reply) => reply.rid === rid)?.outcome)
-      .toMatchObject({ tag: "admitted" });
-  };
-  const notices = () =>
-    manager
-      .getEntries()
-      .filter((entry) => entry.type === "custom_message" && entry.customType === "peers-wake");
-
-  return { session, faux, deliver, notices, errors };
 }
 
 const taskReport = "W7 completed the queue apart from the approved holds.";
@@ -493,15 +391,9 @@ describe("Peers wake eligibility in a real Pi SDK session (offline)", () => {
   afterEach(runCleanups);
 
   test("a restricted child keeps its task result when mail arrives during the final answer and while idle", async () => {
-    const { session, faux, deliver, notices, errors } = await offlinePeersSession([
-      "read",
-      "bash",
-      "edit",
-      "write",
-      "grep",
-      "find",
-      "ls",
-    ]);
+    const { session, faux, deliver, notices, errors } = await offlinePeersSession({
+      tools: ["read", "bash", "edit", "write", "grep", "find", "ls"],
+    });
     faux.setResponses([
       async (context) => {
         expect(
