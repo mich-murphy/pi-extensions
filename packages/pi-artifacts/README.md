@@ -5,60 +5,107 @@
 </picture>
 </h1>
 
-`pi-artifacts` publishes a file or folder from Pi, and gives you a link to share.
+`pi-artifacts` publishes a file or folder from Pi to your company's own artifacts service, and gives you a link to share with colleagues.
 
 ## How it works
 
-Pi turns Markdown, Mermaid, CSV, JSON, and Pi sessions into pages on your computer, and then uploads them to your own Cloudflare account. A Cloudflare Worker serves them from R2 storage.
+The following diagram shows what happens when you ask Pi to publish:
 
-Links stop working 30 days after the last publish. R2 then deletes the files, typically within another 24 hours.
+```mermaid
+sequenceDiagram
+    actor You
+    participant Pi
+    participant Service as Company service
+    You->>Pi: Publish report.md
+    Pi->>Pi: Copy the files and check for secrets
+    Pi->>You: Show company, audience and files
+    You->>Pi: Confirm
+    Pi->>Service: Upload the checked copy
+    Pi->>You: Link that needs a company sign-in
+```
+
+Pi picks the company from the folder that holds the file. Each company runs its own copy of the service, with separate sign-in and storage.
+
+No artifact is public. The service checks who is signed in each time it sends a file.
 
 ## Get started
 
-**Warning:** Anyone with an artifact's link can open it, without signing in. Check for secrets before you publish, especially in a Pi session.
-
 Before you begin, make sure that you have these things:
 
-- A Cloudflare account with [R2 turned on](https://developers.cloudflare.com/r2/get-started/). Cloudflare takes you through a checkout, even for the free tier.
-- `npx` or `nix`, which setup uses to run Wrangler, the Cloudflare command-line tool.
+- The address of your company's artifacts service. To set one up, see [Host the service](docs/hosting.md).
+- [Gitleaks](https://github.com/gitleaks/gitleaks) or [Nix](https://nixos.org/), which Pi uses to check for secrets.
 
 1. [Install the Pi extensions](../../README.md#get-started).
-2. In Pi's terminal UI, run `/artifacts setup`.
-3. If your browser opens, sign in to Cloudflare.
-4. Check the plan, and confirm it.
+2. Create `pi-artifacts.json` in the Pi agent directory, which is `~/.pi/agent` by default:
 
-Setup creates an R2 bucket and a Worker, both named `pi-artifacts`. You can run it again at any time. It keeps your links and your token.
+   ```json
+   {
+     "version": 2,
+     "destinations": [
+       {
+         "name": "Acme",
+         "url": "https://artifacts.acme.example",
+         "roots": ["~/acme"]
+       }
+     ]
+   }
+   ```
+
+   Under `roots`, list the folders that belong to the company. Pi refuses to publish files from anywhere else, except the current Pi session and Git worktrees of repositories in those folders.
+3. Run `/reload`.
+4. Run `/artifacts`, and sign in when your browser opens. The sign-in lasts 8 hours.
 
 ## Publish a file
 
-Ask Pi to publish it. For example, "Publish report.md as an artifact" or "Publish the site in ./report".
+Ask Pi to publish it. For example, "Publish report.md as an artifact" or "Publish the site in ./report for everyone in the company".
 
-A folder needs an `index.html` or `index.md` file. Pi leaves out hidden files, symbolic links, and `node_modules`, and tells you which ones.
+The following types become readable pages: Markdown, Mermaid, CSV, TSV, JSON, JSON Lines, asciinema recordings, and Pi sessions. HTML runs with its own scripts, styles, and images.
 
-To update an artifact, ask Pi to publish to the same link. The link then opens the new version. Each earlier version keeps its own link until 30 days after you published it.
+A folder needs an index file, such as `index.html`, `index.md`, or `index.csv`. To share several documents, add an `index.md` that links to them.
+
+Pi leaves out hidden files, links, `node_modules`, and files that Git ignores. The confirmation lists them. If you name an ignored folder yourself, such as `dist`, Pi publishes it and warns you first.
+
+**Warning:** A Pi session includes tool output, which can hold private data. The secret check doesn't find everything, so read a session before you share it.
+
+## Update an artifact
+
+Ask Pi to publish to the same link. The link opens the new version, and earlier versions stay in the artifact's details. You can also ask Pi to replace some files and keep the rest.
+
+## Choose who can see it
+
+The following table shows what each setting allows:
+
+| Setting | Who can open it | Who can add versions |
+| --- | --- | --- |
+| Private | The owner and admins | The owner and admins |
+| Organization | Everyone in the company | Everyone in the company |
+
+Only the owner can change this setting. The owner and admins can change the title and expiry, or delete the artifact.
 
 ## Manage artifacts
 
-The following table lists the commands:
+In Pi's terminal UI, run `/artifacts`. To search titles, add text, such as `/artifacts budget`. Select an artifact to open it, copy its link, change who can see it, or delete it.
 
-| Command | Effect |
-| --- | --- |
-| `/artifacts` | Lists your artifacts. Select one to copy its link or delete it. |
-| `/artifacts setup` | Sets up Cloudflare, or updates the Worker after you update the extension. |
+To see version history and change the expiry, open the service's address in your browser. Admins can also set defaults for new artifacts, transfer ownership, see storage use, and remove someone's access.
 
-## Costs
+## How long artifacts last
 
-R2 includes 10 GB of storage each month for free, and the Workers Free plan includes 100,000 requests each day. For what happens beyond that, see [R2 pricing](https://developers.cloudflare.com/r2/pricing/) and [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/).
+New artifacts last 30 days unless an admin changes the default. You can choose from 1 to 365 days for each one. Publishing a new version starts the count again.
 
-## Use another computer
-
-Copy `pi-artifacts.json` from the Pi agent directory, which is `~/.pi/agent` by default, to the same place on the other computer. The file contains the token that lets Pi publish, so keep it private. Don't run setup there without the file, because that replaces the token.
+You can't restore an artifact after it expires or you delete it.
 
 ## Limitations
 
-- One artifact can have up to 500 files and 50 MB.
-- Published pages run in a sandbox, so they can't use cookies or local storage.
-- Pages with Mermaid diagrams load Mermaid from the jsDelivr network.
+- One version can have up to 500 files and 50 MB.
+- Pages can't load anything from other sites, unless an admin allows specific hosts for that artifact.
+- Artifacts can share browser storage with each other, so don't publish pages that keep private data there.
+- To sign in, Pi and your browser must be on the same computer.
+- Pi can't publish without a person to confirm. For automation, [publish from GitHub Actions](docs/github-actions.md).
+
+## Learn more
+
+- [Host the service](docs/hosting.md)
+- [Publish from GitHub Actions](docs/github-actions.md)
 
 ## Get help
 

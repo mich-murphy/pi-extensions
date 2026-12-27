@@ -46,7 +46,7 @@ The following table gives you one thing to try with each extension:
 
 | Extension | Try this first |
 | --- | --- |
-| [`pi-artifacts`](packages/pi-artifacts/README.md) | To set up sharing, run `/artifacts setup`. |
+| [`pi-artifacts`](packages/pi-artifacts/README.md) | To share files inside your company, [add its artifacts service](packages/pi-artifacts/README.md#get-started). |
 | [`pi-claude`](packages/pi-claude/README.md) | Sign in to Claude Code, and then run `/model`. |
 | [`pi-coffee`](packages/pi-coffee/README.md) | To stop Pi from keeping macOS awake, run `/coffee off`. |
 | [`pi-feedback`](packages/pi-feedback/README.md) | To report a problem, run `/feedback REASON`. Replace `REASON` with a short description, and leave out secrets. |
