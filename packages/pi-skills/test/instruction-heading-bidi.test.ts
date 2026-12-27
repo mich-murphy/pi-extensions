@@ -29,6 +29,10 @@ describe("instruction heading direction controls", () => {
     expect(instructionHeading("# \u202E\n---\n# Real\n", "/repo/AGENTS.md")).toBe("Real");
   });
 
+  test("skips an underlined heading that holds only direction controls", () => {
+    expect(instructionHeading("\u202E\n=====\n---\n# Real\n", "/repo/AGENTS.md")).toBe("Real");
+  });
+
   test("replaces a direction override in a setext heading with a space", () => {
     expect(instructionHeading("Notes \u202Egnp.exe\n=====\n", "/repo/AGENTS.md")).toBe(
       "Notes  gnp.exe",

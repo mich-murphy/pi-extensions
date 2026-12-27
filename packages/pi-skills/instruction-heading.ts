@@ -8,8 +8,11 @@ export function instructionHeading(content: string, path: string): string {
     const atx = /^ {0,3}#{1,6}[\t ]+(?<heading>.+?)(?:[\t ]+#+)?[\t ]*$/u.exec(line)?.groups
       ?.heading;
 
-    if (atx !== undefined) {
-      const heading = printable(atx);
+    const setext = previous !== "" && /^ {0,3}(?:=+|-+)[\t ]*$/u.test(line);
+    const title = atx ?? (setext ? previous : undefined);
+
+    if (title !== undefined) {
+      const heading = printable(title);
 
       if (heading !== "") {
         return distinctHeading(heading, path);
@@ -17,12 +20,6 @@ export function instructionHeading(content: string, path: string): string {
 
       previous = "";
       continue;
-    }
-
-    const setext = previous !== "" && /^ {0,3}(?:=+|-+)[\t ]*$/u.test(line);
-
-    if (setext && printable(previous) !== "") {
-      return distinctHeading(printable(previous), path);
     }
 
     previous = /^\S/u.test(line) ? line.trim() : "";

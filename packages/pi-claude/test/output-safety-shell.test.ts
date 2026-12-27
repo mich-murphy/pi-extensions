@@ -65,6 +65,8 @@ describe("shell execution versus data", () => {
     'cat <(true) "$(which node)"',
     'cat >(true) "$(which node)"',
     'cat < <(true) "$(which node)"',
+    'echo "`head -n 1 < <(printf ok)`"; cat "$(which node)"',
+    'echo `head -n 1 <notes.txt`; cat "$(which node)"',
     'cat 2>|>(true) "$(which node)"',
     'X=<(true) cat "$(which node)"',
     'cat "$(echo <(which node))"',
@@ -77,6 +79,9 @@ describe("shell execution versus data", () => {
 
   test("reads an unfinished process substitution to its end", () => {
     expect(inspectBashCommand(">( $(which node) | 2 >(")).toBeUndefined();
+    expect(inspectBashCommand('>( $(which node) | 2 >(cat "$(which node)"')).toContain(
+      'file "$(which COMMAND)"',
+    );
   });
 
   test.each([
@@ -85,6 +90,7 @@ describe("shell execution versus data", () => {
     "< <(command -v node) cat",
     "diff <(true) >(true)",
     'echo <(true) cat "$(which node)"',
+    'cat "${| which node; REPLY=notes.txt; }"',
   ])("allows a process substitution that passes no discovered path: %s", (command) => {
     expect(inspectBashCommand(command)).toBeUndefined();
   });
@@ -119,6 +125,8 @@ describe("shell execution versus data", () => {
     'echo "${ tool=${TOOL:-node}; cat "$(which "$tool")"; }"',
     'echo "${ { true; }; cat "$(which node)"; }"',
     'echo "${ echo }; cat "$(which node)"; }"',
+    'echo "${ "fi" }; cat "$(which node)"; }"',
+    'echo "${ tool=${TOOL:-node}; which "$tool"; }"; cat "$(which node)"',
     'echo "${ if true; then true; fi }"; cat "$(which node)"',
   ])("blocks a cat inside a bash 5.3 command substitution: %s", (command) => {
     expect(inspectBashCommand(command)).toContain('file "$(which COMMAND)"');

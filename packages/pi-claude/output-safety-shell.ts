@@ -2,13 +2,15 @@ type Word = { text: string; discovered: boolean; discoveredInside: boolean; quot
 
 type Heredoc = { delimiter: string; quoted: boolean; tabs: boolean };
 
+type Redirects = { input: boolean; inside: boolean };
+
 type Scope = { discovered: boolean; blocked: boolean };
 
 const WORD_END = /[\s;&|()<>]/u;
 const FILE_DESCRIPTOR = /\d+(?=[<>])/uy;
 const REDIRECT = /<<<|<>|<&|>>|>&|>\||[<>]/uy;
 const GROUP_PREFIXES = new Set(["!", "if", "then", "elif", "else", "do", "while", "until"]);
-const GROUP_ENDS = new Set(["}", "fi", "done", "esac"]);
+const BEFORE_CLOSING_BRACE = new Set([...GROUP_PREFIXES, "fi", "done", "esac"]);
 
 type WrapperOptions = { flags: ReadonlyArray<string>; values: ReadonlyArray<string> };
 
@@ -131,17 +133,37 @@ function isDiscovery(words: ReadonlyArray<Word>): boolean {
   return words[offset]?.text === "-v";
 }
 
-function inspectCommand(words: ReadonlyArray<Word>, redirects: ReadonlyArray<Word>): Scope {
+function onlyReserved(words: ReadonlyArray<Word>, reserved: ReadonlySet<string>): boolean {
+  let index = words.length - 1;
+
+  while (index >= 0) {
+    const word = words[index];
+
+    if (word === undefined || word.quoted || !reserved.has(word.text)) {
+      return false;
+    }
+
+    index -= 1;
+  }
+
+  return true;
+}
+
+function endsScope(character: string, stop: string, words: ReadonlyArray<Word>): boolean {
+  return character === stop && (stop !== "}" || onlyReserved(words, BEFORE_CLOSING_BRACE));
+}
+
+function inspectCommand(words: ReadonlyArray<Word>, redirects: Readonly<Redirects>): Scope {
   const executable = commandWords(words);
   const name = executable[0]?.text.split("/").at(-1);
 
   return {
     blocked:
-      name === "cat" && [...executable.slice(1), ...redirects].some((word) => word.discovered),
+      name === "cat" && (redirects.input || executable.slice(1).some((word) => word.discovered)),
     discovered:
       isDiscovery(executable) ||
-      words.some((word) => word.discovered) ||
-      [...words, ...redirects].some((word) => word.discoveredInside),
+      redirects.inside ||
+      words.some((word) => word.discovered || word.discoveredInside),
   };
 }
 
@@ -167,14 +189,14 @@ class ShellScan {
 
     let words: Array<Word> = [];
     let discovered = false;
-    const redirects: Array<Word> = [];
+    let redirects: Redirects = { input: false, inside: false };
 
     const finish = () => {
       const command = inspectCommand(words, redirects);
       this.blocked ||= command.blocked;
       discovered ||= command.discovered;
       words = [];
-      redirects.length = 0;
+      redirects = { input: false, inside: false };
     };
 
     const group = (close: string) => {
@@ -186,7 +208,7 @@ class ShellScan {
     while (this.position < this.source.length) {
       const character = this.source[this.position] ?? "";
 
-      if (character === stop && this.closes(stop, words)) {
+      if (endsScope(character, stop, words)) {
         this.position += 1;
         break;
       }
@@ -201,7 +223,7 @@ class ShellScan {
       } else if (";&|)".includes(character)) {
         finish();
         this.position += 1;
-      } else if (!this.skipToken(character, heredocs, redirects, depth)) {
+      } else if (!this.skipToken(heredocs, redirects, depth, stop)) {
         const word = this.word(depth, false, stop);
 
         if (this.reservedBrace(word, words)) {
@@ -217,36 +239,24 @@ class ShellScan {
     return { discovered, blocked: this.blocked };
   }
 
-  private closes(stop: string, words: ReadonlyArray<Word>): boolean {
-    return (
-      stop !== "}" ||
-      words.every(
-        ({ quoted, text }) => !quoted && (GROUP_PREFIXES.has(text) || GROUP_ENDS.has(text)),
-      )
-    );
-  }
-
   private reservedBrace(word: Word, words: ReadonlyArray<Word>): boolean {
-    return (
-      !word.quoted &&
-      word.text === "{" &&
-      words.every((prefix) => !prefix.quoted && GROUP_PREFIXES.has(prefix.text))
-    );
+    return !word.quoted && word.text === "{" && onlyReserved(words, GROUP_PREFIXES);
   }
 
   private skipToken(
-    character: string,
     heredocs: Array<Heredoc>,
-    redirects: Array<Word>,
+    redirects: Redirects,
     depth: number,
+    stop: string,
   ): boolean {
+    const character = this.source[this.position] ?? "";
     FILE_DESCRIPTOR.lastIndex = this.position;
     const descriptor = FILE_DESCRIPTOR.exec(this.source);
 
     if (descriptor) {
       this.position += descriptor[0].length;
 
-      return this.skipToken(this.source[this.position] ?? "", heredocs, redirects, depth);
+      return true;
     }
 
     if (this.source.startsWith("\\\n", this.position)) {
@@ -261,7 +271,7 @@ class ShellScan {
     ) {
       heredocs.push(this.heredocDelimiter(depth));
     } else if ("<>".includes(character) && !this.atProcessSubstitution()) {
-      redirects.push(this.redirect(depth));
+      this.redirect(redirects, depth, stop);
     } else {
       return false;
     }
@@ -287,7 +297,9 @@ class ShellScan {
   }
 
   private atProcessSubstitution(): boolean {
-    return /^[<>]\(/u.test(this.source.slice(this.position, this.position + 2));
+    return (
+      this.source.startsWith("<(", this.position) || this.source.startsWith(">(", this.position)
+    );
   }
 
   private word(depth: number, delimiter = false, stop = ""): Word {
@@ -415,19 +427,15 @@ class ShellScan {
     return { delimiter: delimiter.text, quoted: delimiter.quoted, tabs };
   }
 
-  private redirect(depth: number): Word {
+  private redirect(redirects: Redirects, depth: number, stop: string): void {
     REDIRECT.lastIndex = this.position;
     const operator = REDIRECT.exec(this.source)?.[0] ?? "";
     this.position += operator.length;
     this.skipSpace();
-    const target = this.word(depth);
+    const target = this.word(depth, false, stop);
     const hereString = operator === "<<<";
-
-    return {
-      ...target,
-      discovered: target.discovered && operator.startsWith("<") && !hereString,
-      discoveredInside: target.discoveredInside || (target.discovered && hereString),
-    };
+    redirects.input ||= target.discovered && operator.startsWith("<") && !hereString;
+    redirects.inside ||= target.discoveredInside || (target.discovered && hereString);
   }
 
   private isExpansion(character: string): boolean {
@@ -446,9 +454,11 @@ class ShellScan {
   private expansion(character: string, depth: number): Scope {
     if (character === "$") {
       if (this.source[this.position] === "{") {
+        const setsReply = this.source[this.position + 1] === "|";
         this.position += 2;
+        const { blocked, discovered } = this.scan("}", depth + 1);
 
-        return this.scan("}", depth + 1);
+        return { blocked, discovered: discovered && !setsReply };
       }
 
       this.position += 1;
