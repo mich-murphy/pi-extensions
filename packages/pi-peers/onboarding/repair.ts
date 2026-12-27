@@ -2,9 +2,16 @@ import { randomBytes } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
-import { decodeConfiguration } from "../adapter/config.js";
+import { decodeConfiguration, visibleText } from "../adapter/config.js";
 import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
-import { changedSetupFiles, executableDigest, inspectSetup, setupPaths } from "./backend.js";
+import {
+  changedSetupFiles,
+  executableDigest,
+  hasResetTarget,
+  readInstalled,
+  savedState,
+  setupPaths,
+} from "./backend.js";
 import type { SetupBackend } from "./backend.js";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
@@ -26,7 +33,7 @@ import {
   SAVED_NEXT,
 } from "./outcome.js";
 import { replaceOwned } from "./owned-file.js";
-import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
+import { RefusalError, SETTINGS_CHANGED, SETUP_UNFINISHED } from "./refusal.js";
 import type { Acquisition, GatewayControl, Reconnect, UpdateOffer } from "./route.js";
 import {
   cachedSchema,
@@ -78,10 +85,7 @@ async function inspectOwned(agentDir: string, requireRemote = false) {
     );
 
   if (pending !== undefined || prepared !== undefined || reset !== undefined) {
-    throw new RefusalError(
-      "a previous setup or reset did not finish",
-      "Choose Reset in /peers, then Setup again",
-    );
+    throw SETUP_UNFINISHED();
   }
 
   if (installed === undefined || adapter === undefined || gateway === undefined) {
@@ -196,19 +200,32 @@ async function healthy(owned: Owned): Promise<boolean> {
   }
 }
 
-export async function setupCondition(agentDir: string): Promise<"reset" | "repair" | undefined> {
+export async function setupProblem(agentDir: string): Promise<RefusalError | "repair" | undefined> {
   try {
-    const { pending } = await inspectSetup(agentDir);
+    const { existing, pending } = await savedState(agentDir);
 
     if (pending) {
-      return "reset";
+      return SETUP_UNFINISHED();
+    }
+
+    if (!existing) {
+      await readInstalled(agentDir);
     }
 
     const owned = await inspectOwned(agentDir);
 
     return owned === undefined || (await healthy(owned)) ? undefined : "repair";
-  } catch {
-    return "reset";
+  } catch (error) {
+    if (error instanceof RefusalError) {
+      return error;
+    }
+
+    return (await hasResetTarget(agentDir).catch(() => false))
+      ? new RefusalError("setup's files are damaged", "Choose Reset in /peers, then Setup again")
+      : new RefusalError(
+          `the setup files in ${visibleText(setupPaths(agentDir).directory)} can't be read`,
+          "Check that it is a folder that you own and can open, or move it aside",
+        );
   }
 }
 

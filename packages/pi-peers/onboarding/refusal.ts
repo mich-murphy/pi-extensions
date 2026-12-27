@@ -60,6 +60,12 @@ export function noHardLinks(folder: string): UnsafeFolderError {
 export const SETTINGS_CHANGED = (): RefusalError =>
   new RefusalError("the saved settings changed", "Open /peers again to review them");
 
+export const SETUP_UNFINISHED = (): RefusalError =>
+  new RefusalError(
+    "a previous setup or reset did not finish",
+    "Choose Reset in /peers, then Setup again",
+  );
+
 export const SETUP_BUSY = (): RefusalError =>
   new RefusalError("another Pi is changing the setup", "Wait for it to finish, then try again");
 

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants, realpathSync } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { hostname, homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { errnoCode } from "../../shared/errno.js";
 import { loadConfiguration, visibleText } from "../adapter/config.js";
@@ -193,7 +193,7 @@ export async function withReviewedSetup<T>(
   });
 }
 
-export async function inspectSetup(agentDir: string, socketPath?: string) {
+export async function savedState(agentDir: string) {
   const paths = setupPaths(agentDir);
   let existing = false;
 
@@ -206,10 +206,19 @@ export async function inspectSetup(agentDir: string, socketPath?: string) {
     }
   }
 
+  const pending = existing
+    ? (await regularBytes(paths.journal)) !== undefined
+    : await hasResetTarget(agentDir);
+
+  return { paths, existing, pending };
+}
+
+export async function inspectSetup(agentDir: string, socketPath?: string) {
+  const state = await savedState(agentDir);
   let sharedInstance = false;
 
   try {
-    const socket = await lstat(socketPath ?? paths.socket);
+    const socket = await lstat(socketPath ?? state.paths.socket);
     sharedInstance = socket.isSocket();
   } catch (error) {
     if (errnoCode(error) !== "ENOENT") {
@@ -217,15 +226,9 @@ export async function inspectSetup(agentDir: string, socketPath?: string) {
     }
   }
 
-  const pending = existing
-    ? (await regularBytes(paths.journal)) !== undefined
-    : await hasResetTarget(agentDir);
-
   return {
-    paths,
-    existing,
+    ...state,
     sharedInstance,
-    pending,
     choices: defaultChoices(hostname()),
     platform: `${process.platform}/${process.arch}`,
   };
@@ -344,11 +347,7 @@ export async function hasResetTarget(agentDir: string): Promise<boolean> {
   const paths = setupPaths(agentDir);
 
   const found = await Promise.all(
-    [
-      ...resetPaths(paths),
-      join(paths.directory, "reset.json"),
-      join(paths.directory, "repair.json"),
-    ].map(async (path) => {
+    setupBlockers(paths).map(async (path) => {
       try {
         await lstat(path);
 
@@ -368,8 +367,26 @@ export async function hasResetTarget(agentDir: string): Promise<boolean> {
   return found.includes(true);
 }
 
-function startOver(paths: SetupPaths): string {
-  return `move ${visibleText(paths.directory)} and, if it exists, ${visibleText(paths.adapter)} aside, then choose Setup`;
+function startOver({ directory, adapter }: SetupPaths): string {
+  const { ignored } = stateLocations(dirname(adapter));
+  const files = [
+    directory,
+    adapter,
+    ...(ignored === undefined ? [] : [ignored.directory, ignored.config]),
+  ];
+
+  return `read any messages that you need, close every Pi session that uses this setup, move ${files.map((path) => visibleText(path)).join(", ")} aside if they exist, then reopen Pi and choose Setup in /peers`;
+}
+
+async function readForReset(paths: SetupPaths, path: string): Promise<Buffer | undefined> {
+  try {
+    return await regularBytes(path);
+  } catch {
+    throw new RefusalError(
+      `${visibleText(path)} can't be read, or is not a normal file`,
+      `To start again, ${startOver(paths)}`,
+    );
+  }
 }
 
 export async function resetLocal(agentDir: string): Promise<string> {
@@ -426,9 +443,17 @@ function resetPaths(paths: SetupPaths): Array<string> {
   ];
 }
 
+function setupBlockers(paths: SetupPaths): Array<string> {
+  return [
+    ...resetPaths(paths),
+    join(paths.directory, "reset.json"),
+    join(paths.directory, "repair.json"),
+  ];
+}
+
 async function resetEntries(paths: SetupPaths): Promise<Array<ResetEntry>> {
   const path = join(paths.directory, "reset.json");
-  const interrupted = await regularBytes(path);
+  const interrupted = await readForReset(paths, path);
 
   if (interrupted !== undefined) {
     const damaged = new RefusalError(
@@ -493,26 +518,26 @@ function matchReset(
   }
 }
 
-function ownershipRecords(
-  paths: SetupPaths,
-  recorded: Buffer | undefined,
-  pending: Buffer | undefined,
-) {
+function damagedRecords(paths: SetupPaths): RefusalError {
+  return new RefusalError(
+    "setup's own records are missing or damaged",
+    `To start again, ${startOver(paths)}`,
+  );
+}
+
+function ownershipRecords(paths: SetupPaths, recorded: Buffer, pending: Buffer | undefined) {
   try {
     return {
-      record: decodeOwnership(parseJson(recorded ?? "")),
+      record: decodeOwnership(parseJson(recorded)),
       transition: pending === undefined ? undefined : decodeOwnership(parseJson(pending)),
     };
   } catch {
-    throw new RefusalError(
-      "setup's own records are missing or damaged",
-      `To start again, ${startOver(paths)}`,
-    );
+    throw damagedRecords(paths);
   }
 }
 
 async function preflightReset(paths: SetupPaths): Promise<void> {
-  if ((await regularBytes(join(paths.directory, "repair.json"))) !== undefined) {
+  if ((await readForReset(paths, join(paths.directory, "repair.json"))) !== undefined) {
     throw new RefusalError(
       "a gateway repair is unfinished",
       `Choose Setup to finish the repair first. If Setup can't, ${startOver(paths)}`,
@@ -527,16 +552,18 @@ async function preflightReset(paths: SetupPaths): Promise<void> {
       paths.adapter,
       paths.gateway,
       join(paths.directory, "pairing.json"),
-    ].map(async (path) => regularBytes(path)),
+    ].map(async (path) => readForReset(paths, path)),
   );
 
   const recordBytes = metadata ?? prepared ?? pending;
 
-  if (recordBytes === undefined && adapter !== undefined) {
-    throw new RefusalError(
-      "pi-peers.json was written by hand",
-      "Remove it by hand to turn peers off",
-    );
+  if (recordBytes === undefined) {
+    throw adapter === undefined
+      ? damagedRecords(paths)
+      : new RefusalError(
+          "pi-peers.json was written by hand",
+          "Remove it by hand to turn peers off",
+        );
   }
 
   const { record, transition } = ownershipRecords(paths, recordBytes, pending);
@@ -579,35 +606,32 @@ async function archiveResetEntry(entry: ResetEntry): Promise<void> {
 }
 
 function decodeInstalled(paths: SetupPaths, bytes: Buffer): ReturnType<typeof decodeCached> {
-  let installed;
-
   try {
-    installed = decodeCached(parseJson(bytes));
+    return decodeCached(parseJson(bytes));
   } catch {
     throw new RefusalError(
       "the record of the installed gateway program is damaged",
       `To start again, ${startOver(paths)}`,
     );
   }
+}
 
-  if (!isAbsolute(installed.executable)) {
-    throw new Error("The saved gateway path is not absolute; it was kept");
-  }
+export async function readInstalled(agentDir: string) {
+  const paths = setupPaths(agentDir);
+  const bytes = await regularBytes(paths.installed);
 
-  return installed;
+  return bytes === undefined ? undefined : decodeInstalled(paths, bytes);
 }
 
 export async function reusableExecutable(
   agentDir: string,
   requiredCapabilities: ReadonlyArray<string> = GATEWAY_LOCAL_SETUP_CAPABILITIES,
 ): Promise<string | undefined> {
-  const cached = await regularBytes(setupPaths(agentDir).installed);
+  const installed = await readInstalled(agentDir);
 
-  if (cached === undefined) {
+  if (installed === undefined) {
     return undefined;
   }
-
-  const installed = decodeInstalled(setupPaths(agentDir), cached);
 
   try {
     if ((await executableDigest(installed.executable)) !== installed.sha256) {
@@ -628,16 +652,7 @@ export async function reusableExecutable(
 
 async function bootstrapSnapshot(paths: SetupPaths, requiredCapabilities: ReadonlyArray<string>) {
   const projections = await Promise.all(
-    [
-      paths.adapter,
-      paths.metadata,
-      paths.gateway,
-      paths.journal,
-      paths.prepared,
-      join(paths.directory, "pairing.json"),
-      join(paths.directory, "reset.json"),
-      join(paths.directory, "repair.json"),
-    ].map(async (path) => regularBytes(path)),
+    setupBlockers(paths).map(async (path) => regularBytes(path)),
   );
 
   if (projections.some((bytes) => bytes !== undefined)) {

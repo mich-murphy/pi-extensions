@@ -18,7 +18,8 @@ import { regularBytes } from "./files.js";
 import { UNFINISHED } from "./installs.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
-import { setupCondition } from "./repair.js";
+import { refusalText } from "./outcome.js";
+import { setupProblem } from "./repair.js";
 import { decodeGateway, decodeManaged, isRetiredRemote, parseJson } from "./schema.js";
 import { degradedText, tailnetNameMismatch } from "./tailscale.js";
 
@@ -291,19 +292,15 @@ export async function doctorReport(
 }
 
 async function setupRow(agentDir: string, options: DoctorOptions): Promise<DoctorRow | undefined> {
-  const condition = await setupCondition(agentDir);
+  const problem = await setupProblem(agentDir);
 
-  if (condition === undefined) {
+  if (problem === undefined) {
     return undefined;
   }
 
-  return line(
-    "Setup",
-    condition === "reset"
-      ? "A previous setup did not finish, or its files are damaged. Choose Reset in /peers, then Setup again."
-      : `The installed gateway program needs repair. ${setupStep(options)} to repair it.`,
-    "warn",
-  );
+  const repair = `The installed gateway program needs repair. ${setupStep(options)} to repair it.`;
+
+  return line("Setup", problem === "repair" ? repair : refusalText(problem, repair), "warn");
 }
 
 const MARK: Record<DoctorLevel, string> = { ok: "✓", warn: "!", error: "✗" };

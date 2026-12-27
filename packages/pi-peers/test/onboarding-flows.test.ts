@@ -389,7 +389,7 @@ describe("unreadable setup files", () => {
       ]);
 
       expect(shown).toContain("the record of the installed gateway program is damaged");
-      expect(shown).toContain("aside, then choose Setup");
+      expect(shown).toContain("aside if they exist, then reopen Pi");
       expect(shown).not.toContain(secret);
     } finally {
       await rm(agent, { recursive: true, force: true });
