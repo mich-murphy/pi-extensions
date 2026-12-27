@@ -1,12 +1,9 @@
-import { randomBytes } from "node:crypto";
-import { link } from "node:fs/promises";
-import { join } from "node:path";
 import {
-  createPrivate,
   digest,
-  regularBytes,
+  discardStaged,
   durableRename as rename,
-  syncDirectory,
+  regularBytes,
+  stagePrivate,
 } from "./files.js";
 import { SETTINGS_CHANGED } from "./refusal.js";
 
@@ -17,16 +14,19 @@ export async function replaceOwned(path: string, expected: string, content: stri
     throw SETTINGS_CHANGED();
   }
 
-  const temporary = `${path}.staged-${randomBytes(12).toString("hex")}`;
-  await createPrivate(temporary, content);
-  const backup = `${path}.previous-${randomBytes(12).toString("hex")}`;
-  await link(path, backup);
-  await syncDirectory(join(path, ".."));
-  const current = await regularBytes(path);
+  const temporary = await stagePrivate(path, content);
 
-  if (current === undefined || digest(current) !== expected) {
-    throw SETTINGS_CHANGED();
+  try {
+    const current = await regularBytes(path);
+
+    if (current === undefined || digest(current) !== expected) {
+      throw SETTINGS_CHANGED();
+    }
+
+    await rename(temporary, path);
+  } catch (error) {
+    await discardStaged(temporary);
+
+    throw error;
   }
-
-  await rename(temporary, path);
 }

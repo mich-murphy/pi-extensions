@@ -198,6 +198,17 @@ function reportRoute(
 }
 
 function unreadableRoute(error: Error | undefined): SetupRoute {
+  if (error instanceof RefusalError) {
+    const why = `${error.reason}.`;
+
+    return reportRoute(
+      "Blocked",
+      `Setup can't continue: ${why}`,
+      [`Setup can't continue: ${why}`, `Next: ${error.fix}.`],
+      { message: `Setup blocked: ${why} ${error.fix}.`, level: "warning" },
+    );
+  }
+
   const reason = safeReason(error);
   const what = reason === "" ? "saved files are unreadable" : "saved files were changed";
 
@@ -223,7 +234,7 @@ const PENDING_LINES = withTechnical(
     "A previous setup or reset did not finish. Your files and keys were kept.",
     "Next: choose Reset to turn peers off, then Setup to start again.",
   ],
-  ["An interrupted setup record exists."],
+  ["Setup files remain without a finished setup, or an interrupted setup record exists."],
 );
 
 const EXTERNAL_LINES = withTechnical(
@@ -469,12 +480,12 @@ function effectReview(
     `Platform: ${state.platform}; account UID ${process.getuid?.() ?? "unknown"} (not cross-user/root isolation).`,
     acquisition.description,
     `Private files: ${state.paths.gateway}; ${state.paths.metadata}; ${state.paths.adapter}; ${state.paths.journal}; ${state.paths.prepared}; ${state.paths.installed}; ${state.paths.lock}.`,
-    `Owned directory ${state.paths.directory}: create-only install-* staging (each gateway start removes install-*/repair-install-* folders older than an hour that neither setup.json nor installed.json names, unless a setup, reset or repair is unfinished), startup-*.log (gateway output; each start keeps the newest 20 and deletes others older than 14 days), reset.json recovery ledger, reversible .previous-*/.disabled-* snapshots. No existing directory is chmodded; other unknown artifacts are not removed.`,
+    `Owned directory ${state.paths.directory}: create-only install-* staging (each gateway start removes install-*/repair-install-* folders older than an hour that neither setup.json nor installed.json names, unless a setup, reset or repair is unfinished), startup-*.log (gateway output; each start keeps the newest 20 and deletes others older than 14 days), reset.json recovery ledger, .disabled-* copies that Reset makes of the files it turns off. A changed settings file is replaced in place and no previous copy is kept; .previous-* files left by an earlier version are not read or removed. No existing directory is chmodded; other unknown artifacts are not removed.`,
     `Socket: ${socketPath}. Detached shared process, no OS service definition: the first participating Pi starts it and the last closes it.`,
     shared
       ? "A pre-existing shared socket is present. Apply restarts a running gateway only if this Pi can verify that the machine name matches. Otherwise close the Pi sessions using the socket and reopen Pi."
       : "No pre-existing shared socket observed. Admission still verifies the exact loaded configuration generation; a concurrent old gateway cannot silently serve this Pi.",
-    "Apply acquires a verified gateway into per-attempt staging, then takes its native lock, rechecks unchanged cache/state, preserves any unavailable orphan installation descriptor in a hash-checked .previous-* backup, and writes a recovery ledger/configuration before activating this Pi directly. Failed apply may retain owned files; reset never deletes keys.",
+    "Apply acquires a verified gateway into per-attempt staging, then takes its native lock, rechecks unchanged cache/state, replaces any unavailable orphan installation descriptor only after a hash check, and writes a recovery ledger/configuration before activating this Pi directly. Failed apply may retain owned files; reset never deletes keys.",
   ].join("\n");
 }
 
