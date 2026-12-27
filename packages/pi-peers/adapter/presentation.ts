@@ -729,7 +729,7 @@ function connectedSummary({ machine, scopes, rows, technical, held }: LiveFacts)
     headline: `Connected as ${machine}${scopeText}`,
     rows,
     next: held
-      ? "The last turn failed, so waiting messages won't wake the model until a turn completes. Wait for the retry, or send a prompt."
+      ? "The last turn failed, so waiting messages won't wake the model until a turn completes. If no retry is scheduled, send a prompt."
       : "Open another Pi session to collaborate.",
     technical,
   };

@@ -1,12 +1,10 @@
+import { setImmediate } from "node:timers/promises";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { afterEach, assert, describe, expect, test } from "vitest";
+import peers from "../../../pi-peers/index.js";
 import { runCleanups } from "../../../pi-peers/test/adapter-gateway-fixture.js";
-import {
-  offlinePeersSession,
-  peersExtension,
-} from "../../../pi-peers/test/offline-peers-session.js";
-import type { ExtensionFactory } from "../../../pi-peers/test/offline-peers-session.js";
+import { offlinePeersSession } from "../../../pi-peers/test/offline-peers-session.js";
 import { registerRetry } from "../../../pi-retry/retry";
 import { fakePi } from "../../../pi-retry/test/fake-pi";
 
@@ -21,18 +19,19 @@ async function retryAndPeers(
     readonly order?: "retry first" | "peers first";
     readonly mode?: "rpc" | "print";
     readonly configured?: boolean;
+    readonly last?: ExtensionFactory;
   } = {},
 ) {
-  const { order = "retry first", mode = "rpc", configured = true } = options;
+  const { order = "retry first", mode = "rpc", configured = true, last = vetoCompaction } = options;
   const clock = fakePi(mode);
   const retryExtension: ExtensionFactory = (pi) => {
     registerRetry(pi, clock.deps);
   };
-  const pair = [retryExtension, peersExtension];
+  const pair = [retryExtension, peers];
   const host = await offlinePeersSession({
     mode,
     configured,
-    factories: [...(order === "retry first" ? pair : pair.toReversed()), vetoCompaction],
+    factories: [...(order === "retry first" ? pair : pair.toReversed()), last],
   });
   const { session, faux, notices } = host;
 
@@ -43,6 +42,11 @@ async function retryAndPeers(
       waits: clock.timerCount(),
       notices: notices().length,
     }),
+    status: async () => {
+      await session.prompt("/peers status");
+
+      return host.notified.at(-1);
+    },
     retryDue: async () => {
       clock.advanceTo(120_000, "scheduled");
       await expect.poll(() => session.isIdle && faux.state.callCount > 1).toBe(true);
@@ -51,6 +55,7 @@ async function retryAndPeers(
   };
 }
 
+const HELD = "won't wake the model until a turn completes";
 const WAITING = { modelCalls: 1, waits: 1, notices: 0 };
 const READ_AFTER_RETRY = { modelCalls: 3, waits: 0, notices: 1 };
 
@@ -91,8 +96,7 @@ describe("a peer message around a failed turn, with pi-retry and pi-peers in a r
     await host.deliver("4");
     await host.session.waitForIdle();
     expect(host.state()).toStrictEqual(WAITING);
-    await host.session.prompt("/peers status");
-    expect(host.notified.at(-1)).toContain("won't wake the model until a turn completes");
+    await expect(host.status()).resolves.toContain(HELD);
     await host.retryDue();
     expect(host.state()).toStrictEqual(READ_AFTER_RETRY);
   });
@@ -126,17 +130,22 @@ describe("a peer message around a failed turn, with pi-retry and pi-peers in a r
     host.faux.setResponses([
       fauxAssistantMessage("first"),
       failure(),
+      fauxAssistantMessage("ordinary"),
       fauxAssistantMessage("done"),
     ]);
     await host.session.prompt("one");
     const good = host.session.sessionManager.getLeafId();
     await host.session.prompt("two");
     expect(host.state()).toStrictEqual({ modelCalls: 2, waits: 1, notices: 0 });
+    await host.deliver("4");
     assert(good !== null);
     await host.session.navigateTree(good);
     expect(host.state()).toStrictEqual({ modelCalls: 2, waits: 0, notices: 0 });
-    await host.deliver("4");
-    await expect.poll(() => host.faux.state.callCount).toBe(3);
+    await expect(host.status()).resolves.not.toContain(HELD);
+    await host.session.prompt("three");
+    expect(host.state()).toStrictEqual({ modelCalls: 3, waits: 0, notices: 0 });
+    await host.deliver("5");
+    await expect.poll(() => host.faux.state.callCount).toBe(4);
     expect(host.notices()).toHaveLength(1);
   });
 
@@ -157,6 +166,7 @@ describe("a peer message around a failed turn, with pi-retry and pi-peers in a r
 
         return fauxAssistantMessage([], { stopReason: "aborted" });
       },
+      fauxAssistantMessage("ordinary"),
       fauxAssistantMessage("done"),
     ]);
     await host.session.prompt("go");
@@ -164,9 +174,41 @@ describe("a peer message around a failed turn, with pi-retry and pi-peers in a r
     await host.session.prompt("again");
     expect(host.faux.state.callCount).toBe(2);
     expect(host.notices()).toHaveLength(0);
+    await expect(host.status()).resolves.not.toContain(HELD);
+    await host.session.prompt("ordinary");
+    expect(host.faux.state.callCount).toBe(3);
+    expect(host.notices()).toHaveLength(0);
     await host.deliver("5");
-    await expect.poll(() => host.faux.state.callCount).toBe(3);
+    await expect.poll(() => host.faux.state.callCount).toBe(4);
     expect(host.notices()).toHaveLength(1);
+  });
+
+  test("a new session doesn't inherit the hold of the one before it", async () => {
+    const host = await retryAndPeers();
+    host.faux.setResponses([failure(), fauxAssistantMessage("done")]);
+    await host.session.prompt("go");
+    await host.restart();
+    await host.deliver("4");
+    await expect.poll(() => host.faux.state.callCount).toBe(2);
+    expect(host.notices()).toHaveLength(1);
+  });
+
+  test("a message that arrives while a completed turn settles still wakes the model", async () => {
+    const whileSettling: Array<() => Promise<void>> = [];
+    const host = await retryAndPeers({
+      last: (pi) => {
+        pi.on("agent_before_settle", async () => whileSettling.shift()?.());
+      },
+    });
+    whileSettling.push(async () => {
+      await host.deliver("4");
+      await setImmediate();
+    });
+    host.faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("done")]);
+    await host.session.prompt("go");
+    await expect.poll(() => host.faux.state.callCount).toBe(2);
+    await host.session.waitForIdle();
+    expect(host.state()).toStrictEqual({ modelCalls: 2, waits: 0, notices: 1 });
   });
 
   test("a failed turn that nothing will retry doesn't hold messages back", async () => {

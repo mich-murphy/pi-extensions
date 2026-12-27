@@ -31,7 +31,7 @@ The following table lists the tools that a model can call:
 
 A session can appear in `peers_list` even if you don't have permission to message it.
 
-If `peers_take` is in a session's active tools, an incoming message can wake the model, even if no call is waiting. After a failed turn in an interactive or RPC session, messages don't wake the model until a later turn completes, so they can't cut short an automatic retry. If nothing retries the turn, send a prompt. Aborting a turn or moving to another branch with `/tree` ends the hold, and the next message to arrive wakes the model.
+If `peers_take` is in a session's active tools, an incoming message can wake the model, even if no call is waiting. After a failed turn in an interactive or RPC session, messages don't wake the model until a later turn completes, so they can't cut short an automatic retry. If nothing retries the turn, send a prompt. Aborting a turn or moving to another point with `/tree` ends the hold. The next message to arrive can then wake the model as usual.
 
 ### Call the tools from codemode
 

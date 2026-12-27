@@ -243,15 +243,11 @@ export default function registerCommunication(
         runtimeNonce: freshId(),
       },
       pi,
-      (publisher) => {
-        if (!isOpen(started) || (publisher !== undefined && publisher !== owned?.session)) {
-          return undefined;
-        }
-
-        const host = current ?? ctx;
-
-        return { ui: host.ui, isIdle: () => !wakeHeldForRetry && host.isIdle() };
-      },
+      (publisher) =>
+        isOpen(started) &&
+        (publisher === undefined ? !wakeHeldForRetry : publisher === owned?.session)
+          ? (current ?? ctx)
+          : undefined,
       setup === undefined ? undefined : reloadManagedLauncher(getAgentDir(), config, setup),
       start,
     );
@@ -325,6 +321,7 @@ export default function registerCommunication(
   });
   pi.on("session_shutdown", async (event, ctx) => {
     generation += 1;
+    wakeHeldForRetry = false;
     const previous = owned;
     owned = undefined;
     current = undefined;
@@ -342,19 +339,30 @@ export default function registerCommunication(
   pi.on("agent_before_settle", (event, ctx) => {
     wakeHeldForRetry = event.outcome === "error" && (ctx.mode === "tui" || ctx.mode === "rpc");
 
-    return wakeHeldForRetry || event.outcome === "aborted"
-      ? undefined
-      : owned?.session.beforeSettle(event);
+    if (event.outcome === "aborted") {
+      owned?.session.settled();
+    }
+
+    return wakeHeldForRetry ? undefined : owned?.session.beforeSettle(event);
   });
   pi.on("agent_settled", (event) => {
     wakeHeldForRetry &&= !event.aborted;
 
-    if (!wakeHeldForRetry) {
-      owned?.session.settled();
+    if (wakeHeldForRetry) {
+      return;
     }
+
+    if (!event.aborted) {
+      owned?.session.pumpIdle();
+    }
+
+    owned?.session.settled();
   });
   pi.on("session_tree", () => {
-    wakeHeldForRetry = false;
+    if (wakeHeldForRetry) {
+      wakeHeldForRetry = false;
+      owned?.session.settled();
+    }
   });
   pi.on("session_compact", () => {
     owned?.session.afterCompaction();

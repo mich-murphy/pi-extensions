@@ -11,16 +11,10 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { expect } from "vitest";
-import sessionCommunication from "../index.js";
+import peers from "../index.js";
 import { authored, cleanups, gateway, other, peer } from "./adapter-gateway-fixture.js";
-
-export type ExtensionFactory = (pi: ExtensionAPI) => void;
-
-export const peersExtension: ExtensionFactory = (pi) => {
-  sessionCommunication(pi);
-};
 
 export function restoreAgentDir(previous: string | undefined): void {
   if (previous === undefined) {
@@ -38,7 +32,7 @@ export async function offlinePeersSession(
     readonly configured?: boolean;
   } = {},
 ) {
-  const { tools, factories = [peersExtension], mode = "print", configured = true } = options;
+  const { tools, factories = [peers], mode = "print", configured = true } = options;
   const fixture = await gateway(() => undefined);
   const directory = await mkdtemp(join(tmpdir(), "psc-sdk-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
@@ -137,5 +131,12 @@ export async function offlinePeersSession(
       .getEntries()
       .filter((entry) => entry.type === "custom_message" && entry.customType === "peers-wake");
 
-  return { session, faux, configure, deliver, notices, notified, errors };
+  const restart = async () => {
+    const previousNonce = registration()?.runtimeNonce;
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "new" });
+    await session.extensionRunner.emit({ type: "session_start", reason: "new" });
+    await expect.poll(() => registration()?.runtimeNonce).not.toBe(previousNonce);
+  };
+
+  return { session, faux, configure, restart, deliver, notices, notified, errors };
 }
