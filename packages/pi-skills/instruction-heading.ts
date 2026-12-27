@@ -8,16 +8,18 @@ export function instructionHeading(content: string, path: string): string {
     const atx = /^ {0,3}#{1,6}[\t ]+(?<heading>.+?)(?:[\t ]+#+)?[\t ]*$/u.exec(line)?.groups
       ?.heading;
 
-    const heading = atx === undefined ? "" : printable(atx);
-
-    if (heading !== "") {
-      return distinctHeading(heading, path);
-    }
-
     const setext = previous !== "" && /^ {0,3}(?:=+|-+)[\t ]*$/u.test(line);
+    const title = atx ?? (setext ? previous : undefined);
 
-    if (setext && printable(previous) !== "") {
-      return distinctHeading(printable(previous), path);
+    if (title !== undefined) {
+      const heading = printable(title);
+
+      if (heading !== "") {
+        return distinctHeading(heading, path);
+      }
+
+      previous = "";
+      continue;
     }
 
     previous = /^\S/u.test(line) ? line.trim() : "";
@@ -27,7 +29,7 @@ export function instructionHeading(content: string, path: string): string {
 }
 
 function printable(text: string): string {
-  return text.replaceAll(/\p{Cc}/gu, " ").trim();
+  return text.replaceAll(/\p{Cc}|\p{Bidi_Control}/gu, " ").trim();
 }
 
 function withoutFrontmatter(content: string): ReadonlyArray<string> {
