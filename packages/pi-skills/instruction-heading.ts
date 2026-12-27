@@ -8,10 +8,15 @@ export function instructionHeading(content: string, path: string): string {
     const atx = /^ {0,3}#{1,6}[\t ]+(?<heading>.+?)(?:[\t ]+#+)?[\t ]*$/u.exec(line)?.groups
       ?.heading;
 
-    const heading = atx === undefined ? "" : printable(atx);
+    if (atx !== undefined) {
+      const heading = printable(atx);
 
-    if (heading !== "") {
-      return distinctHeading(heading, path);
+      if (heading !== "") {
+        return distinctHeading(heading, path);
+      }
+
+      previous = "";
+      continue;
     }
 
     const setext = previous !== "" && /^ {0,3}(?:=+|-+)[\t ]*$/u.test(line);
