@@ -4,7 +4,6 @@ import { acquireGateway, discoverNixExecutable } from "./acquire.js";
 import { restartAndConnect } from "./activation.js";
 import {
   applyLocal,
-  hasUnfinishedFiles,
   inspectSetup,
   resetLocal,
   ResetFailureError,
@@ -49,7 +48,6 @@ import type {
   SetupRoute,
 } from "./route.js";
 import { NO_CHANGES, SETUP_STEPS } from "./route.js";
-import { finishSavedEdit } from "./update.js";
 import { manageRoute } from "./upgrade.js";
 
 export type SetupOptions = { catalog?: GatewayCatalog; running?: RunningGateway };
@@ -200,6 +198,17 @@ function reportRoute(
 }
 
 function unreadableRoute(error: Error | undefined): SetupRoute {
+  if (error instanceof RefusalError) {
+    const why = `${error.reason}.`;
+
+    return reportRoute(
+      "Blocked",
+      `Setup can't continue: ${why}`,
+      [`Setup can't continue: ${why}`, `Next: ${error.fix}.`],
+      { message: `Setup blocked: ${why} ${error.fix}.`, level: "warning" },
+    );
+  }
+
   const reason = safeReason(error);
   const what = reason === "" ? "saved files are unreadable" : "saved files were changed";
 
@@ -447,27 +456,14 @@ export async function prepareSetup(
   const catalog = options.catalog ?? gatewayCatalog;
 
   try {
-    const observed = await inspectSetup(agentDir);
-    const state =
-      observed.pending && (await finishSavedEdit(agentDir))
-        ? await inspectSetup(agentDir)
-        : observed;
-    const pending = state.pending || (!state.existing && (await hasUnfinishedFiles(agentDir)));
+    const state = await inspectSetup(agentDir);
     const control = {
       running: options.running,
       restart: supplied?.restart ?? requestManagedRestart,
     };
 
-    return state.existing || pending
-      ? await existingRoute(
-          agentDir,
-          { ...state, pending },
-          activate,
-          supplied,
-          reconnect,
-          catalog,
-          control,
-        )
+    return state.existing || state.pending
+      ? await existingRoute(agentDir, state, activate, supplied, reconnect, catalog, control)
       : await freshRoute(agentDir, state, activate, supplied, catalog, control);
   } catch (error) {
     return unreadableRoute(error instanceof Error ? error : undefined);

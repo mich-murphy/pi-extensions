@@ -19,7 +19,6 @@ import { UNFINISHED } from "./installs.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
 import { setupCondition } from "./repair.js";
-import type { SetupCondition } from "./repair.js";
 import { decodeGateway, decodeManaged, isRetiredRemote, parseJson } from "./schema.js";
 import { degradedText, tailnetNameMismatch } from "./tailscale.js";
 
@@ -189,15 +188,17 @@ export async function doctorReport(
   const { active, ignored } = stateLocations(agentDir);
   const path = visibleText(inspection.path);
   const technical = [`User-agent config: ${path}`, ...stateSetLines(active, ignored)];
-  const setupFiles = await setupFilesRow(agentDir, inspection.kind === "invalid-fields");
-  const rows: Array<DoctorRow> = setupFiles === undefined ? [] : [setupFiles];
+  const problem =
+    (await setupFilesRow(agentDir, inspection.kind === "invalid-fields")) ??
+    (await setupRow(agentDir, options));
+  const rows: Array<DoctorRow> = problem === undefined ? [] : [problem];
 
   switch (inspection.kind) {
     case "missing": {
       rows.push(
         line(
           "Config file",
-          setupFiles === undefined
+          problem === undefined
             ? `Not found at ${path}. ${SETUP} to create it.`
             : `Not found at ${path}.`,
           "warn",
@@ -255,7 +256,7 @@ export async function doctorReport(
       rows.push(
         line(
           "Config file",
-          `${path} has invalid settings: ${inspection.fields.join(", ")}.${setupFiles === undefined ? ` Fix them, or ${setupClause(options)} to write new ones.` : ""}`,
+          `${path} has invalid settings: ${inspection.fields.join(", ")}.${problem === undefined ? ` Fix them, or ${setupClause(options)} to write new ones.` : ""}`,
           "error",
         ),
       );
@@ -275,12 +276,6 @@ export async function doctorReport(
     }
   }
 
-  const condition = setupFiles === undefined ? await setupCondition(agentDir) : undefined;
-
-  if (condition !== undefined) {
-    rows.push(line("Setup", setupConditionText(condition, options), "warn"));
-  }
-
   rows.push(stateSetRow(active, ignored));
   const ok = rows.every((row) => row.level !== "error");
   const clean = rows.every((row) => row.level === "ok");
@@ -295,14 +290,20 @@ export async function doctorReport(
   };
 }
 
-function setupConditionText(condition: SetupCondition, options: DoctorOptions): string {
-  if (condition.kind === "blocked") {
-    return `Setup can't continue: ${visibleText(condition.reason)}.`;
+async function setupRow(agentDir: string, options: DoctorOptions): Promise<DoctorRow | undefined> {
+  const condition = await setupCondition(agentDir);
+
+  if (condition === undefined) {
+    return undefined;
   }
 
-  return condition.kind === "interrupted"
-    ? "A previous setup did not finish. Choose Reset, then Setup again."
-    : `The installed gateway program needs repair. ${setupStep(options)} to repair it.`;
+  return line(
+    "Setup",
+    condition === "reset"
+      ? "A previous setup did not finish, or its files are damaged. Choose Reset in /peers, then Setup again."
+      : `The installed gateway program needs repair. ${setupStep(options)} to repair it.`,
+    "warn",
+  );
 }
 
 const MARK: Record<DoctorLevel, string> = { ok: "✓", warn: "!", error: "✗" };

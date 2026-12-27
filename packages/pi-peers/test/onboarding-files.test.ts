@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
-import {
+import { existsSync } from "node:fs";
+import fs, {
   lstat,
   mkdir,
   mkdtemp,
@@ -11,10 +11,11 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { createPrivate, durableUnlink } from "../onboarding/files.js";
 
 const run = promisify(execFile);
@@ -112,29 +113,18 @@ describe("the folder sync after a change", () => {
   });
 });
 
-function smallestSizeSeen(file: string) {
-  let smallest = Number.POSITIVE_INFINITY;
-  let pending: NodeJS.Immediate | undefined;
-
-  const poll = () => {
-    const size = statSync(file, { throwIfNoEntry: false })?.size;
-    smallest = Math.min(smallest, size ?? smallest);
-    pending = setImmediate(poll);
-  };
-
-  pending = setImmediate(poll);
-
-  return {
-    stop: () => {
-      clearImmediate(pending);
-
-      return smallest;
-    },
-  };
+function interceptLink(replaced: (staged: string, file: string) => Promise<void>): void {
+  vi.spyOn(fs, "link").mockImplementation(async (staged, file) =>
+    replaced(String(staged), String(file)),
+  );
+  syncBuiltinESMExports();
 }
 
 describe("createPrivate", () => {
   afterEach(async () => {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+
     for (const root of roots.splice(0)) {
       await rm(root, { recursive: true, force: true });
     }
@@ -143,15 +133,15 @@ describe("createPrivate", () => {
   test("the file never exists under its name with less than its whole content", async () => {
     const root = await fixtureRoot();
     const file = path.join(root, "setup.json");
-    const content = "x".repeat(64 * 1024 * 1024);
-    const watch = smallestSizeSeen(file);
-
-    try {
-      await createPrivate(file, content);
-    } finally {
-      expect(watch.stop()).toBe(content.length);
-    }
-
+    const seen: Array<readonly [string, boolean]> = [];
+    const { link } = fs;
+    interceptLink(async (staged, target) => {
+      seen.push([await readFile(staged, "utf8"), existsSync(target)]);
+      await link(staged, target);
+    });
+    await createPrivate(file, "content");
+    expect(seen).toStrictEqual([["content", false]]);
+    await expect(readFile(file, "utf8")).resolves.toBe("content");
     await expect(readdir(root)).resolves.toStrictEqual(["setup.json"]);
     const stat = await lstat(file);
     expect([stat.mode & 0o777, stat.nlink]).toStrictEqual([0o600, 1]);
@@ -170,4 +160,19 @@ describe("createPrivate", () => {
     const entries = await readdir(root);
     expect(entries.toSorted()).toStrictEqual(["link.json", "setup.json"]);
   });
+
+  test.each(["ENOTSUP", "EPERM"])(
+    "%s from the hard link names the folder and leaves no staged file",
+    async (code) => {
+      const root = await fixtureRoot();
+      interceptLink(async () => {
+        throw Object.assign(new Error(code), { code });
+      });
+      await expect(createPrivate(path.join(root, "setup.json"), "x")).rejects.toMatchObject({
+        reason: `${root} doesn't allow hard links, which setup needs`,
+        fix: "Use a Pi agent folder on a file system that supports them",
+      });
+      await expect(readdir(root)).resolves.toStrictEqual([]);
+    },
+  );
 });

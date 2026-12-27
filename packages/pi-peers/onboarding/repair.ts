@@ -4,13 +4,7 @@ import { join } from "node:path";
 import { Schema } from "effect";
 import { decodeConfiguration } from "../adapter/config.js";
 import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
-import {
-  changedSetupFiles,
-  executableDigest,
-  hasUnfinishedFiles,
-  inspectSetup,
-  setupPaths,
-} from "./backend.js";
+import { changedSetupFiles, executableDigest, inspectSetup, setupPaths } from "./backend.js";
 import type { SetupBackend } from "./backend.js";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
@@ -43,7 +37,6 @@ import {
   isRetiredRemote,
   parseJson,
 } from "./schema.js";
-import { savedEditComplete } from "./update.js";
 
 const decodeRepair = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -60,7 +53,7 @@ type Ledger = ReturnType<typeof decodeRepair>;
 
 const json = (value: Schema.Json): string => `${JSON.stringify(value, null, 2)}\n`;
 
-async function inspectOwned(agentDir: string, requireRemote = false, editFinished = false) {
+async function inspectOwned(agentDir: string, requireRemote = false) {
   const paths = setupPaths(agentDir);
   const metadata = await regularBytes(paths.metadata);
 
@@ -84,7 +77,7 @@ async function inspectOwned(agentDir: string, requireRemote = false, editFinishe
       ].map(async (path) => regularBytes(path)),
     );
 
-  if ((pending !== undefined && !editFinished) || prepared !== undefined || reset !== undefined) {
+  if (pending !== undefined || prepared !== undefined || reset !== undefined) {
     throw new RefusalError(
       "a previous setup or reset did not finish",
       "Choose Reset in /peers, then Setup again",
@@ -183,6 +176,10 @@ function validateLedger(
 }
 
 async function healthy(owned: Owned): Promise<boolean> {
+  if (owned.ledger !== undefined) {
+    return false;
+  }
+
   try {
     if ((await executableDigest(owned.record.executable)) !== owned.record.executableSha256) {
       return false;
@@ -199,41 +196,19 @@ async function healthy(owned: Owned): Promise<boolean> {
   }
 }
 
-export type SetupCondition =
-  | { readonly kind: "interrupted" | "repair" }
-  | { readonly kind: "blocked"; readonly reason: string };
-
-function blockedReason(error: unknown): string {
-  if (error instanceof RefusalError) {
-    return `${error.reason}. ${error.fix}`;
-  }
-
-  const [first = ""] = error instanceof Error ? error.message.split("\n") : [];
-
-  return first === "" ? "its saved files are unreadable" : first.slice(0, 160);
-}
-
-export async function setupCondition(agentDir: string): Promise<SetupCondition | undefined> {
+export async function setupCondition(agentDir: string): Promise<"reset" | "repair" | undefined> {
   try {
-    const state = await inspectSetup(agentDir);
+    const { pending } = await inspectSetup(agentDir);
 
-    const editFinished = state.pending && (await savedEditComplete(state.paths)) !== undefined;
-
-    if (state.pending && !editFinished) {
-      return { kind: "interrupted" };
+    if (pending) {
+      return "reset";
     }
 
-    if (!state.existing && !state.pending) {
-      return (await hasUnfinishedFiles(agentDir)) ? { kind: "interrupted" } : undefined;
-    }
+    const owned = await inspectOwned(agentDir);
 
-    const owned = await inspectOwned(agentDir, false, editFinished);
-
-    return owned === undefined || (owned.ledger === undefined && (await healthy(owned)))
-      ? undefined
-      : { kind: "repair" };
-  } catch (error) {
-    return { kind: "blocked", reason: blockedReason(error) };
+    return owned === undefined || (await healthy(owned)) ? undefined : "repair";
+  } catch {
+    return "reset";
   }
 }
 
@@ -364,12 +339,7 @@ export async function updateRoute(
 ): Promise<UpdateOffer | undefined> {
   const owned = await inspectOwned(agentDir);
 
-  if (
-    pinned === undefined ||
-    owned === undefined ||
-    owned.ledger !== undefined ||
-    !(await healthy(owned))
-  ) {
+  if (pinned === undefined || owned === undefined || !(await healthy(owned))) {
     return undefined;
   }
 
@@ -432,7 +402,7 @@ export async function repairRoute(
 ): Promise<RepairRoute | undefined> {
   const owned = await inspectOwned(agentDir, requireRemote);
 
-  if (owned === undefined || (owned.ledger === undefined && (await healthy(owned)))) {
+  if (owned === undefined || (await healthy(owned))) {
     return undefined;
   }
 

@@ -23,6 +23,8 @@ When you open **Peers** again, the **Setup** row shows the state:
 | **Manage** | Change your settings, or use the [actions for a saved setup](#manage-a-saved-setup). |
 | **Repair needed** | Open **Setup**, and select **Repair installation**. |
 | **Update available** | Open **Setup** > **Update gateway**. Review the details, go back, and then select **Update gateway** again. |
+| **Interrupted** | A setup, change, or reset stopped partway. [Turn off peers](#turn-off-peers), and then set up again. |
+| **Blocked** | Follow the instructions in **Setup**. |
 
 Setup never repairs or updates the gateway by itself.
 

@@ -49,6 +49,14 @@ export function openFolder(folder: string): UnsafeFolderError {
   );
 }
 
+export function noHardLinks(folder: string): UnsafeFolderError {
+  return new UnsafeFolderError(
+    folder,
+    "doesn't allow hard links, which setup needs",
+    "Use a Pi agent folder on a file system that supports them",
+  );
+}
+
 export const SETTINGS_CHANGED = (): RefusalError =>
   new RefusalError("the saved settings changed", "Open /peers again to review them");
 

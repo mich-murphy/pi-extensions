@@ -173,7 +173,7 @@ describe("orphan installation recovery with actual native flock", () => {
     async (drift) => {
       const { paths, marker, acquire, expectedInstalled } = await driftCase(drift);
       await expect(applyLocal(agent, plan(), { acquire }, () => undefined)).rejects.toThrow(
-        /changed|already set up|JSON/u,
+        /changed|already set up|damaged/u,
       );
       expect(acquire).toHaveBeenCalledOnce();
       expect(existsSync(marker)).toBe(false);
@@ -207,9 +207,11 @@ describe("orphan installation recovery with actual native flock", () => {
       paths.installed,
       JSON.stringify({ executable: fixture.executable, sha256: "not a digest" }),
     );
-    await expect(reusableExecutable(agent)).rejects.toThrow("sha256");
+    await expect(reusableExecutable(agent)).rejects.toThrow("damaged");
     const acquire = vi.fn<SetupBackend["acquire"]>();
-    await expect(applyLocal(agent, plan(), { acquire }, () => undefined)).rejects.toThrow("sha256");
+    await expect(applyLocal(agent, plan(), { acquire }, () => undefined)).rejects.toThrow(
+      "damaged",
+    );
     expect(acquire).not.toHaveBeenCalled();
   });
   test("committed metadata never gets orphan fallback when its helper is lost", async () => {

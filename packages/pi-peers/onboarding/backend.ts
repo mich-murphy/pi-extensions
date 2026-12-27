@@ -5,7 +5,7 @@ import { hostname, homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { errnoCode } from "../../shared/errno.js";
-import { loadConfiguration } from "../adapter/config.js";
+import { loadConfiguration, visibleText } from "../adapter/config.js";
 import type { Configuration } from "../adapter/config.js";
 import { stateLocations } from "../adapter/locations.js";
 import { MAX_BINARY } from "./artifact.js";
@@ -217,13 +217,15 @@ export async function inspectSetup(agentDir: string, socketPath?: string) {
     }
   }
 
-  const pending = await regularBytes(paths.journal);
+  const pending = existing
+    ? (await regularBytes(paths.journal)) !== undefined
+    : await hasResetTarget(agentDir);
 
   return {
     paths,
     existing,
     sharedInstance,
-    pending: pending !== undefined,
+    pending,
     choices: defaultChoices(hostname()),
     platform: `${process.platform}/${process.arch}`,
   };
@@ -269,11 +271,7 @@ export async function applyLocal(
 
     const state = await inspectSetup(agentDir);
 
-    if (
-      state.existing ||
-      state.pending ||
-      (await regularBytes(join(paths.directory, "repair.json"))) !== undefined
-    ) {
+    if (state.existing || state.pending) {
       throw new RefusalError(
         "another setup or reset did not finish",
         "Choose Reset in /peers, then Setup again",
@@ -346,7 +344,11 @@ export async function hasResetTarget(agentDir: string): Promise<boolean> {
   const paths = setupPaths(agentDir);
 
   const found = await Promise.all(
-    [...resetPaths(paths), join(paths.directory, "reset.json")].map(async (path) => {
+    [
+      ...resetPaths(paths),
+      join(paths.directory, "reset.json"),
+      join(paths.directory, "repair.json"),
+    ].map(async (path) => {
       try {
         await lstat(path);
 
@@ -366,28 +368,26 @@ export async function hasResetTarget(agentDir: string): Promise<boolean> {
   return found.includes(true);
 }
 
-export async function hasUnfinishedFiles(agentDir: string): Promise<boolean> {
-  return (
-    (await hasResetTarget(agentDir)) ||
-    (await regularBytes(join(setupPaths(agentDir).directory, "repair.json"))) !== undefined
-  );
+function startOver(paths: SetupPaths): string {
+  return `move ${visibleText(paths.directory)} and, if it exists, ${visibleText(paths.adapter)} aside, then choose Setup`;
 }
 
 export async function resetLocal(agentDir: string): Promise<string> {
   const paths = setupPaths(agentDir);
+
   const executable = await cachedExecutable(paths).catch((error: unknown) => {
-    throw errnoCode(error) === "ENOENT"
-      ? new RefusalError(
-          "the gateway program that setup installed is missing",
-          "Choose Setup to repair the installation, then Reset again",
-        )
-      : error;
+    throw new RefusalError(
+      error instanceof RefusalError
+        ? error.reason
+        : "the gateway program that setup installed is missing or was changed",
+      `Choose Setup to repair it. If Setup can't, ${startOver(paths)}`,
+    );
   });
 
   if (executable === undefined) {
     throw new RefusalError(
-      "setup never finished, so peers is not on",
-      "Choose Setup to start again",
+      "setup never finished, or its install record is missing",
+      `To start again, ${startOver(paths)}`,
     );
   }
 
@@ -493,11 +493,29 @@ function matchReset(
   }
 }
 
+function ownershipRecords(
+  paths: SetupPaths,
+  recorded: Buffer | undefined,
+  pending: Buffer | undefined,
+) {
+  try {
+    return {
+      record: decodeOwnership(parseJson(recorded ?? "")),
+      transition: pending === undefined ? undefined : decodeOwnership(parseJson(pending)),
+    };
+  } catch {
+    throw new RefusalError(
+      "setup's own records are missing or damaged",
+      `To start again, ${startOver(paths)}`,
+    );
+  }
+}
+
 async function preflightReset(paths: SetupPaths): Promise<void> {
   if ((await regularBytes(join(paths.directory, "repair.json"))) !== undefined) {
     throw new RefusalError(
       "a gateway repair is unfinished",
-      "Choose Setup to finish the repair first",
+      `Choose Setup to finish the repair first. If Setup can't, ${startOver(paths)}`,
     );
   }
 
@@ -514,15 +532,14 @@ async function preflightReset(paths: SetupPaths): Promise<void> {
 
   const recordBytes = metadata ?? prepared ?? pending;
 
-  if (recordBytes === undefined) {
+  if (recordBytes === undefined && adapter !== undefined) {
     throw new RefusalError(
       "pi-peers.json was written by hand",
       "Remove it by hand to turn peers off",
     );
   }
 
-  const record = decodeOwnership(parseJson(recordBytes));
-  const transition = pending === undefined ? undefined : decodeOwnership(parseJson(pending));
+  const { record, transition } = ownershipRecords(paths, recordBytes, pending);
   matchReset(
     adapter,
     [record.adapterSha256, transition?.adapterSha256, transition?.previousAdapterSha256],
@@ -561,6 +578,25 @@ async function archiveResetEntry(entry: ResetEntry): Promise<void> {
   }
 }
 
+function decodeInstalled(paths: SetupPaths, bytes: Buffer): ReturnType<typeof decodeCached> {
+  let installed;
+
+  try {
+    installed = decodeCached(parseJson(bytes));
+  } catch {
+    throw new RefusalError(
+      "the record of the installed gateway program is damaged",
+      `To start again, ${startOver(paths)}`,
+    );
+  }
+
+  if (!isAbsolute(installed.executable)) {
+    throw new Error("The saved gateway path is not absolute; it was kept");
+  }
+
+  return installed;
+}
+
 export async function reusableExecutable(
   agentDir: string,
   requiredCapabilities: ReadonlyArray<string> = GATEWAY_LOCAL_SETUP_CAPABILITIES,
@@ -571,11 +607,7 @@ export async function reusableExecutable(
     return undefined;
   }
 
-  const installed = decodeCached(parseJson(cached));
-
-  if (!isAbsolute(installed.executable)) {
-    throw new Error("The saved gateway path is not absolute; it was kept");
-  }
+  const installed = decodeInstalled(setupPaths(agentDir), cached);
 
   try {
     if ((await executableDigest(installed.executable)) !== installed.sha256) {
@@ -621,11 +653,7 @@ async function bootstrapSnapshot(paths: SetupPaths, requiredCapabilities: Readon
     return { installed: undefined, reusable: undefined, target: undefined };
   }
 
-  const record = decodeCached(parseJson(installed));
-
-  if (!isAbsolute(record.executable)) {
-    throw new Error("The saved gateway path is not absolute; it was kept");
-  }
+  const record = decodeInstalled(paths, installed);
 
   let target;
 

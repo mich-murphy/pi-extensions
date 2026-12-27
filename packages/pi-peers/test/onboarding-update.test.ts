@@ -1,17 +1,12 @@
-import { existsSync } from "node:fs";
 import { lstat, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { applyLocal, setupPaths } from "../onboarding/backend.js";
-import { doctorReport } from "../onboarding/doctor.js";
 import { createPrivate, digest } from "../onboarding/files.js";
 import type { ManagedSetup } from "../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
-import { decodeManaged, parseJson } from "../onboarding/schema.js";
-import type { decodeRecord } from "../onboarding/schema.js";
-import { prepareSetup } from "../onboarding/setup.js";
 import { saveOwnedPlan } from "../onboarding/update.js";
-import { builtGateway, nativeFixture, noPins } from "./onboarding-fixtures.js";
+import { nativeFixture } from "./onboarding-fixtures.js";
 
 const metadataFields = [
   "version",
@@ -180,160 +175,4 @@ describe("reviewed maintenance refuses metadata/pairing drift before mutation", 
     );
     await expect(snapshot(agent)).resolves.toStrictEqual(before);
   });
-});
-
-describe("a saved edit that stopped before clearing its journal", () => {
-  let fixture: Awaited<ReturnType<typeof nativeFixture>>;
-  let agent: string;
-  beforeEach(async () => {
-    fixture = await nativeFixture();
-    vi.stubEnv("HOME", fixture.root);
-    agent = join(fixture.root, "agent");
-  });
-  afterEach(async () => {
-    vi.unstubAllEnvs();
-    await rm(fixture.root, { recursive: true, force: true });
-  });
-
-  type Journal = ReturnType<typeof decodeRecord>;
-  type Disturbance = (paths: ReturnType<typeof setupPaths>) => Promise<void>;
-
-  async function editedWithJournal(
-    journalled: (journal: Journal) => Journal,
-    disturb: Disturbance = async () => undefined,
-  ) {
-    const paths = setupPaths(agent);
-    const backend = { acquire: async () => fixture.executable };
-    const plan = localPlan(defaultChoices("Maintenance"), paths.socket);
-    const previous = await applyLocal(agent, plan, backend, () => undefined);
-    const renamed = localPlan({ ...defaultChoices("Maintenance"), label: "renamed" }, paths.socket);
-    await saveOwnedPlan(agent, previous, renamed, true);
-    const saved = decodeManaged(parseJson(await readFile(paths.metadata)));
-    await createPrivate(
-      paths.journal,
-      JSON.stringify(
-        journalled({
-          ...saved,
-          phase: "reviewed-config-update",
-          previousAdapterSha256: previous.adapterSha256,
-          previousGatewaySha256: previous.gatewaySha256,
-        }),
-      ),
-    );
-    await disturb(paths);
-
-    const route = await prepareSetup(
-      agent,
-      vi.fn(),
-      { backend, description: "TEST" },
-      undefined,
-      noPins,
-    );
-
-    return { route: route.value, entries: await readdir(paths.directory) };
-  }
-
-  test("every file already matches the journal: the edit is done and the journal is cleared", async () => {
-    const { route, entries } = await editedWithJournal((journal) => journal);
-    expect([route, entries.includes("pending.json")]).toStrictEqual(["Manage", false]);
-  });
-
-  test("doctor does not call a finished edit interrupted, and leaves its journal alone", async () => {
-    const seen: Array<boolean> = [];
-    await editedWithJournal(
-      (journal) => journal,
-      async (paths) => {
-        const report = await doctorReport(agent);
-        seen.push(
-          report.rows.some((row) => row.label === "Setup"),
-          existsSync(paths.journal),
-        );
-      },
-    );
-    expect(seen).toStrictEqual([false, true]);
-  });
-
-  test("doctor still reports another unfinished record beside a finished edit", async () => {
-    const seen: Array<string | undefined> = [];
-    await editedWithJournal(
-      (journal) => journal,
-      async (paths) => {
-        await writeFile(paths.prepared, "{}", { mode: 0o600 });
-        const report = await doctorReport(agent);
-        seen.push(report.rows.find((row) => row.label === "Setup")?.value);
-      },
-    );
-    expect(seen).toStrictEqual([
-      "Setup can't continue: a previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
-    ]);
-  });
-
-  test("a file that changes while the setup lock is taken keeps the journal", async () => {
-    const armed = join(fixture.root, "armed");
-    const { gateway } = setupPaths(agent);
-    await rm(fixture.executable);
-    await writeFile(
-      fixture.executable,
-      `#!/bin/sh\nif [ "$1" = --setup-lock ] && [ -f ${JSON.stringify(armed)} ]; then\n  printf '{}\\n' > ${JSON.stringify(gateway)}\nfi\nexec ${JSON.stringify(builtGateway)} "$@"\n`,
-      { mode: 0o500 },
-    );
-    const { route, entries } = await editedWithJournal(
-      (journal) => journal,
-      async () => writeFile(armed, ""),
-    );
-    await expect(readFile(gateway, "utf8")).resolves.toBe("{}\n");
-    expect([route, entries.includes("pending.json")]).toStrictEqual(["Interrupted", true]);
-  });
-
-  test.each<{ name: string; journalled: (journal: Journal) => Journal }>([
-    {
-      name: "a journal whose record differs from setup.json",
-      journalled: (journal) => ({ ...journal, adapterSha256: "0".repeat(64) }),
-    },
-    {
-      name: "a journal of another phase",
-      journalled: (journal) => ({ ...journal, phase: "other" }),
-    },
-    {
-      name: "a journal without the previous adapter hash",
-      journalled: ({ previousAdapterSha256: _dropped, ...journal }) => journal,
-    },
-    {
-      name: "a journal without the previous gateway hash",
-      journalled: ({ previousGatewaySha256: _dropped, ...journal }) => journal,
-    },
-  ])("$name stays Interrupted and the journal is kept", async ({ journalled }) => {
-    const { route, entries } = await editedWithJournal(journalled);
-    expect([route, entries.includes("pending.json")]).toStrictEqual(["Interrupted", true]);
-  });
-
-  test.each<{ name: string; disturb: Disturbance }>([
-    {
-      name: "pi-peers.json",
-      disturb: async (paths) => writeFile(paths.adapter, "{}\n"),
-    },
-    {
-      name: "gateway.json",
-      disturb: async (paths) => writeFile(paths.gateway, "{}\n"),
-    },
-    {
-      name: "pairing.json",
-      disturb: async (paths) => writeFile(join(paths.directory, "pairing.json"), "{}\n"),
-    },
-    {
-      name: "the gateway program",
-      disturb: async () => {
-        await rm(fixture.executable);
-        await writeFile(fixture.executable, `#!/bin/sh\nexec ${builtGateway} "$@"\n`, {
-          mode: 0o500,
-        });
-      },
-    },
-  ])(
-    "the journal equals setup.json but $name differs from its recorded hash: stays Interrupted, journal kept",
-    async ({ disturb }) => {
-      const { route, entries } = await editedWithJournal((journal) => journal, disturb);
-      expect([route, entries.includes("pending.json")]).toStrictEqual(["Interrupted", true]);
-    },
-  );
 });

@@ -480,7 +480,7 @@ describe("capability-incompatible orphan cache: simulated old VERSION only, actu
     async (drift) => {
       const { paths, marker, acquire } = await driftDuringAcquire(drift);
       await expect(applyLocal(agent, plan(), { acquire }, () => undefined)).rejects.toThrow(
-        /JSON|changed|already set up/u,
+        /damaged|changed|already set up/u,
       );
       expect(acquire).toHaveBeenCalledOnce();
       expect(existsSync(marker)).toBe(false);

@@ -1,5 +1,10 @@
-import { rm } from "node:fs/promises";
-import { digest, regularBytes, durableRename as rename, stagePrivate } from "./files.js";
+import {
+  digest,
+  discardStaged,
+  durableRename as rename,
+  regularBytes,
+  stagePrivate,
+} from "./files.js";
 import { SETTINGS_CHANGED } from "./refusal.js";
 
 export async function replaceOwned(path: string, expected: string, content: string): Promise<void> {
@@ -20,7 +25,7 @@ export async function replaceOwned(path: string, expected: string, content: stri
 
     await rename(temporary, path);
   } catch (error) {
-    await rm(temporary, { force: true });
+    await discardStaged(temporary);
 
     throw error;
   }
