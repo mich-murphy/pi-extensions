@@ -1,0 +1,366 @@
+import { randomBytes } from "node:crypto";
+import type { Blobs, SignedUpload } from "./blobs.ts";
+import {
+  STORAGE_KEY,
+  artifactKey,
+  manifestKey,
+  uploadKey,
+  uploadPrefix,
+  versionKey,
+} from "./keys.ts";
+import {
+  ArtifactError,
+  DAY_MS,
+  MAX_BYTES,
+  MAX_FILES,
+  decodeArtifact,
+  decodeManifest,
+  decodeUpload,
+  decodeVersion,
+} from "./model.ts";
+import type {
+  Artifact,
+  Changes,
+  Principal,
+  PublishRequest,
+  StoredFile,
+  Upload,
+  Version,
+} from "./model.ts";
+import type { Table, Values, Write } from "./table.ts";
+
+const ID_BYTES = 16;
+const PAGE = 100;
+const MAX_MANIFEST_BYTES = 300_000;
+
+export type StoreOptions = {
+  readonly table: Table;
+  readonly blobs: Blobs;
+  readonly now: () => number;
+  readonly storageLimit: number;
+};
+
+export type StartedUpload = {
+  readonly uploadId: string;
+  readonly artifactId: string;
+  readonly uploads: ReadonlyArray<SignedUpload>;
+};
+
+export type Receipt = { readonly artifactId: string; readonly version: number };
+
+export type ArtifactPage = {
+  readonly artifacts: ReadonlyArray<Artifact>;
+  readonly cursor: string | undefined;
+};
+
+function newId(): string {
+  return randomBytes(ID_BYTES).toString("base64url");
+}
+
+function totalBytes(files: ReadonlyArray<{ readonly bytes: number }>): number {
+  let total = 0;
+
+  for (const { bytes } of files) {
+    total += bytes;
+  }
+
+  return total;
+}
+
+function canView(principal: Principal, artifact: Artifact): boolean {
+  return (
+    principal.role === "admin" ||
+    artifact.owner === principal.id ||
+    artifact.visibility === "organization"
+  );
+}
+
+function notFound(): ArtifactError {
+  return new ArtifactError("not-found", "This artifact does not exist, or it has expired.");
+}
+
+function checkFiles(files: ReadonlyArray<StoredFile>, entry: string): void {
+  const paths = new Set(files.map(({ path }) => path));
+
+  if (paths.size < files.length) {
+    throw new ArtifactError("invalid", "Two files have the same path.");
+  }
+
+  if (!paths.has(entry)) {
+    throw new ArtifactError("invalid", "The page to open first is not one of the files.");
+  }
+
+  if (
+    files.length > MAX_FILES ||
+    totalBytes(files) > MAX_BYTES ||
+    Buffer.byteLength(JSON.stringify(files)) > MAX_MANIFEST_BYTES
+  ) {
+    throw new ArtifactError("invalid", "The artifact has too many files, or they are too large.");
+  }
+}
+
+function placeFiles(
+  request: PublishRequest,
+  base: ReadonlyArray<StoredFile>,
+  prefix: string,
+): ReadonlyArray<StoredFile> {
+  const stored = new Map(base.map((file) => [`${file.sha256}:${file.bytes}`, file.key]));
+  const files = request.files.map((file, index) => ({
+    ...file,
+    key: stored.get(`${file.sha256}:${file.bytes}`) ?? `${prefix}${index}`,
+  }));
+  const paths = new Set(files.map(({ path }) => path));
+  const keep = "artifactId" in request.target && request.target.keepOtherFiles;
+
+  return keep ? [...base.filter(({ path }) => !paths.has(path)), ...files] : files;
+}
+
+export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
+  const readUpload = async (id: string) => table.read(uploadKey(id), decodeUpload);
+
+  const readFiles = async (id: string, version: number): Promise<ReadonlyArray<StoredFile>> => {
+    const manifest = await table.read(manifestKey(id, version), decodeManifest);
+
+    if (manifest === undefined) {
+      throw notFound();
+    }
+
+    return manifest.files;
+  };
+
+  const isVisible = (principal: Principal, artifact: Artifact): boolean =>
+    artifact.state === "live" && now() < artifact.expiresAt && canView(principal, artifact);
+
+  const read = async (principal: Principal, id: string): Promise<Artifact> => {
+    const artifact = await table.read(artifactKey(id), decodeArtifact);
+
+    if (artifact === undefined || !isVisible(principal, artifact)) {
+      throw notFound();
+    }
+
+    return artifact;
+  };
+
+  const readManaged = async (principal: Principal, id: string): Promise<Artifact> => {
+    const artifact = await read(principal, id);
+
+    if (principal.role !== "admin" && artifact.owner !== principal.id) {
+      throw new ArtifactError("forbidden", "Only the owner or an admin can do this.");
+    }
+
+    return artifact;
+  };
+
+  const start = async (principal: Principal, request: PublishRequest): Promise<StartedUpload> => {
+    const { entry, notes, target } = request;
+    const current = "artifactId" in target ? await read(principal, target.artifactId) : undefined;
+    const base = current === undefined ? [] : await readFiles(current.id, current.version);
+    const artifactId = current?.id ?? newId();
+    const uploadId = newId();
+    const prefix = uploadPrefix(artifactId, uploadId);
+    const files = placeFiles(request, base, prefix);
+    checkFiles(files, entry);
+    const added = files.filter(({ key }) => key.startsWith(prefix));
+    const newBytes = totalBytes(added);
+    const reserved = await table.transact([
+      table.change(STORAGE_KEY, {
+        add: { bytes: newBytes },
+        when: "attribute_not_exists(#bytes) OR #bytes <= :room",
+        values: { room: storageLimit - newBytes },
+      }),
+      table.create(uploadKey(uploadId), {
+        kind: "upload",
+        id: uploadId,
+        artifactId,
+        publisher: principal.id,
+        state: "open",
+        baseVersion: current?.version ?? 0,
+        newBytes,
+        updatedAt: now(),
+        entry,
+        notes,
+        files,
+        ...("artifactId" in target ? null : { settings: target }),
+      }),
+    ]);
+
+    if (!reserved) {
+      throw new ArtifactError("full", "Artifact storage is full. Delete some, or ask an admin.");
+    }
+
+    return {
+      uploadId,
+      artifactId,
+      uploads: await Promise.all(added.map(async (file) => blobs.signUpload(file))),
+    };
+  };
+
+  const checkUploaded = async ({ artifactId, files, id }: Upload): Promise<void> => {
+    const prefix = uploadPrefix(artifactId, id);
+    const sizes = await blobs.readSizes(prefix);
+    const missing = files.filter(
+      ({ bytes, key }) => key.startsWith(prefix) && sizes.get(key) !== bytes,
+    );
+
+    if (missing.length > 0) {
+      throw new ArtifactError("invalid", `${missing.length} files have not been uploaded.`);
+    }
+  };
+
+  const writeArtifact = async (principal: Principal, upload: Upload): Promise<Write> => {
+    const { artifactId, baseVersion, newBytes, settings } = upload;
+    const time = now();
+
+    if (settings !== undefined) {
+      return table.create(artifactKey(artifactId), {
+        ...settings,
+        kind: "artifact",
+        id: artifactId,
+        owner: principal.id,
+        state: "live",
+        version: 1,
+        storedBytes: newBytes,
+        createdAt: time,
+        updatedAt: time,
+        expiresAt: time + settings.lifetimeDays * DAY_MS,
+      });
+    }
+
+    const { lifetimeDays, owner, visibility } = await read(principal, artifactId);
+
+    return table.change(artifactKey(artifactId), {
+      set: {
+        version: baseVersion + 1,
+        updatedAt: time,
+        expiresAt: time + lifetimeDays * DAY_MS,
+      },
+      add: { storedBytes: newBytes },
+      when: "#state = :live AND #version = :base AND #expiresAt > :now AND #owner = :owner AND #visibility = :visibility AND #lifetimeDays = :lifetimeDays",
+      values: { live: "live", base: baseVersion, now: time, owner, visibility, lifetimeDays },
+    });
+  };
+
+  const commit = async (principal: Principal, uploadId: string): Promise<Receipt> => {
+    const upload = await readUpload(uploadId);
+
+    if (upload === undefined || upload.publisher !== principal.id) {
+      throw new ArtifactError("not-found", "This upload does not exist, or it has expired.");
+    }
+
+    const { artifactId, baseVersion, entry, files, notes, state } = upload;
+    const receipt = { artifactId, version: baseVersion + 1 };
+
+    if (state === "committed") {
+      return receipt;
+    }
+
+    await checkUploaded(upload);
+    const committed = await table.transact([
+      await writeArtifact(principal, upload),
+      table.create(versionKey(artifactId, receipt.version), {
+        number: receipt.version,
+        publisher: principal.id,
+        publishedAt: now(),
+        entry,
+        notes,
+        files: files.length,
+        bytes: totalBytes(files),
+      }),
+      table.create(manifestKey(artifactId, receipt.version), { files }),
+      table.change(uploadKey(uploadId), {
+        set: { state: "committed" },
+        when: "#state = :open",
+        values: { open: "open" },
+      }),
+    ]);
+    const latest = committed ? undefined : await readUpload(uploadId);
+
+    if (!committed && latest?.state !== "committed") {
+      throw new ArtifactError("conflict", "The artifact changed while you published. Try again.");
+    }
+
+    return receipt;
+  };
+
+  const list = async (
+    principal: Principal,
+    search: string,
+    cursor?: string,
+  ): Promise<ArtifactPage> => {
+    const page = await table.readPage("artifact", PAGE, cursor);
+    const wanted = search.toLowerCase();
+    const artifacts = page.items
+      .map((item) => decodeArtifact(item))
+      .filter(
+        (artifact) =>
+          isVisible(principal, artifact) && artifact.title.toLowerCase().includes(wanted),
+      );
+
+    return artifacts.length === 0 && page.cursor !== undefined
+      ? list(principal, search, page.cursor)
+      : { artifacts, cursor: page.cursor };
+  };
+
+  const changeLive = async (artifact: Artifact, set: Values) => {
+    const changed = await table.transact([
+      table.change(artifactKey(artifact.id), {
+        set,
+        when: "#state = :live AND #owner = :owner",
+        values: { live: "live", owner: artifact.owner },
+      }),
+    ]);
+
+    if (!changed) {
+      throw new ArtifactError("conflict", "The artifact changed at the same time. Try again.");
+    }
+  };
+
+  return {
+    start,
+    commit,
+    list,
+    read,
+
+    readVersions: async (principal: Principal, id: string): Promise<ReadonlyArray<Version>> => {
+      const { version } = await read(principal, id);
+      const versions = await table.readChildren(artifactKey(id).pk, "V#");
+
+      return versions
+        .map((item) => decodeVersion(item))
+        .filter((candidate) => candidate.number <= version);
+    },
+
+    readManifest: async (principal: Principal, id: string, version?: number) => {
+      const artifact = await read(principal, id);
+
+      return readFiles(id, version ?? artifact.version);
+    },
+
+    change: async (principal: Principal, id: string, changes: Changes): Promise<Artifact> => {
+      const artifact = await readManaged(principal, id);
+      const { lifetimeDays, visibility } = changes;
+
+      if (visibility !== undefined && artifact.owner !== principal.id) {
+        throw new ArtifactError("forbidden", "Only the owner can change who sees this.");
+      }
+
+      const set = {
+        ...changes,
+        ...(lifetimeDays === undefined ? null : { expiresAt: now() + lifetimeDays * DAY_MS }),
+      };
+
+      if (Object.keys(set).length === 0) {
+        throw new ArtifactError("invalid", "There is nothing to change.");
+      }
+
+      await changeLive(artifact, set);
+
+      return { ...artifact, ...set };
+    },
+
+    remove: async (principal: Principal, id: string): Promise<void> => {
+      const artifact = await readManaged(principal, id);
+      await changeLive(artifact, { state: "deleting", deletedAt: now() });
+    },
+  };
+}

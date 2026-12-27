@@ -1,0 +1,111 @@
+import { Schema } from "effect";
+
+export const MAX_FILES = 500;
+export const MAX_BYTES = 50 * 1024 * 1024;
+export const DAY_MS = 86_400_000;
+
+const Id = Schema.String.check(Schema.isPattern(/^[\w-]{22}$/u));
+const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
+const Path = Schema.String.check(
+  Schema.isMaxLength(400),
+  Schema.isPattern(/^(?!.*(?:^|\/)(?:\.{0,2})(?:\/|$))[^\\\p{Cc}]+$/u),
+);
+const Title = Schema.String.check(Schema.isPattern(/^(?=.*\S)[^\p{Cc}]{1,200}$/u));
+const Lifetime = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 }));
+const Visibility = Schema.Literals(["private", "organization"]);
+
+const fileFields = {
+  path: Path,
+  type: Schema.String.check(Schema.isPattern(/^[\w.+-]+\/[\w.+-]+(?:; charset=utf-8)?$/u)),
+  bytes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_BYTES })),
+  sha256: Schema.String.check(Schema.isPattern(/^[A-Za-z\d+/]{43}=$/u)),
+};
+const versionFields = {
+  entry: Path,
+  notes: Schema.String.check(Schema.isMaxLength(2000)),
+};
+const settingsFields = { title: Title, visibility: Visibility, lifetimeDays: Lifetime };
+
+const PublishRequest = Schema.Struct({
+  ...versionFields,
+  target: Schema.Union([
+    Schema.Struct({ artifactId: Id, keepOtherFiles: Schema.Boolean }),
+    Schema.Struct(settingsFields),
+  ]),
+  files: Schema.Array(Schema.Struct(fileFields)).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(MAX_FILES),
+  ),
+});
+
+const Changes = Schema.Struct({
+  title: Schema.optionalKey(Title),
+  visibility: Schema.optionalKey(Visibility),
+  lifetimeDays: Schema.optionalKey(Lifetime),
+});
+
+const StoredFile = Schema.Struct({ ...fileFields, key: Schema.String });
+
+const Artifact = Schema.Struct({
+  ...settingsFields,
+  id: Id,
+  owner: Schema.String,
+  state: Schema.Literals(["live", "deleting"]),
+  version: Count,
+  storedBytes: Count,
+  createdAt: Count,
+  updatedAt: Count,
+  expiresAt: Count,
+  deletedAt: Schema.optionalKey(Count),
+});
+
+const Version = Schema.Struct({
+  ...versionFields,
+  number: Count,
+  publisher: Schema.String,
+  publishedAt: Count,
+  files: Count,
+  bytes: Count,
+});
+
+const Upload = Schema.Struct({
+  ...versionFields,
+  id: Id,
+  artifactId: Id,
+  publisher: Schema.String,
+  state: Schema.Literals(["open", "committed", "abandoned"]),
+  baseVersion: Count,
+  newBytes: Count,
+  updatedAt: Count,
+  settings: Schema.optionalKey(Schema.Struct(settingsFields)),
+  files: Schema.Array(StoredFile),
+});
+
+export type Principal = { readonly id: string; readonly role: "admin" | "member" };
+export type PublishRequest = typeof PublishRequest.Type;
+export type Changes = typeof Changes.Type;
+export type StoredFile = typeof StoredFile.Type;
+export type Artifact = typeof Artifact.Type;
+export type Version = typeof Version.Type;
+export type Upload = typeof Upload.Type;
+
+export const decodePublishRequest = Schema.decodeUnknownSync(PublishRequest);
+export const decodeChanges = Schema.decodeUnknownSync(Changes);
+export const decodeArtifact = Schema.decodeUnknownSync(Artifact);
+export const decodeVersion = Schema.decodeUnknownSync(Version);
+export const decodeUpload = Schema.decodeUnknownSync(Upload);
+export const decodeManifest = Schema.decodeUnknownSync(
+  Schema.Struct({ files: Schema.Array(StoredFile) }),
+);
+
+export type Problem = "invalid" | "not-found" | "forbidden" | "conflict" | "full";
+
+export class ArtifactError extends Error {
+  readonly problem: Problem;
+
+  constructor(problem: Problem, message: string) {
+    super(message);
+    this.name = "ArtifactError";
+    this.problem = problem;
+  }
+}
