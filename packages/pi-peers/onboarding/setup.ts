@@ -198,8 +198,8 @@ function reportRoute(
 }
 
 function interruptedRoute(): SetupRoute {
-  return reportRoute("Interrupted", "A previous setup was interrupted.", PENDING_LINES, {
-    message: "A previous setup did not finish. Choose Reset in /peers, then Setup again.",
+  return reportRoute("Interrupted", "A previous setup or reset was interrupted.", PENDING_LINES, {
+    message: "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
     level: "warning",
   });
 }

@@ -416,7 +416,7 @@ describe("explicit owned installation repair with actual native helper", () => {
         description: "TEST",
       });
       expect(ui.ui.notify).toHaveBeenCalledWith(
-        "A previous setup did not finish. Choose Reset in /peers, then Setup again.",
+        "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
         "warning",
       );
       expect(activate).not.toHaveBeenCalled();
