@@ -2,6 +2,7 @@ import { TransactionCanceledException } from "@aws-sdk/client-dynamodb";
 import type { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
   BatchGetCommand,
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   QueryCommand,
@@ -10,6 +11,7 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import type { TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import { Effect, Schedule, Schema } from "effect";
+import { ArtifactError } from "./model.ts";
 import type { StoredFile, Upload } from "./model.ts";
 
 const INDEX = "byKind";
@@ -18,7 +20,7 @@ const TRANSACTION_ITEMS = 100;
 const UNFINISHED = "DynamoDB did not return every record.";
 const RETRYABLE = new Set(["TransactionConflict", "ThrottlingError"]);
 
-export type Kind = "artifact" | "upload";
+export type Kind = "artifact" | "upload" | "person";
 export type Key = { readonly pk: string; readonly sk: string };
 export type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
 
@@ -43,6 +45,14 @@ const decodeKeys = Schema.decodeUnknownSync(
 );
 
 export type Table = ReturnType<typeof openTable>;
+
+function parseCursor(cursor: string): typeof Cursor.Type {
+  try {
+    return decodeCursor(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    throw new ArtifactError("invalid", "The page cursor is not valid.");
+  }
+}
 
 function namesIn(expression: string): Record<string, string> {
   return Object.fromEntries(
@@ -157,6 +167,14 @@ export function openTable(client: DynamoDBClient, name: string) {
       return Item === undefined ? undefined : decode(Item);
     },
 
+    take: async <T>(key: Key, decode: (item: unknown) => T): Promise<T | undefined> => {
+      const { Attributes } = await db.send(
+        new DeleteCommand({ TableName: name, Key: key, ReturnValues: "ALL_OLD" }),
+      );
+
+      return Attributes === undefined ? undefined : decode(Attributes);
+    },
+
     readChildren: async (pk: string, prefix: string): Promise<ReadonlyArray<unknown>> => {
       const items: Array<unknown> = [];
 
@@ -188,7 +206,7 @@ export function openTable(client: DynamoDBClient, name: string) {
           ...(cursor === undefined
             ? null
             : {
-                ExclusiveStartKey: decodeCursor(Buffer.from(cursor, "base64url").toString("utf8")),
+                ExclusiveStartKey: parseCursor(cursor),
               }),
         }),
       );

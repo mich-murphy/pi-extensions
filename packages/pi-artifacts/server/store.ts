@@ -33,6 +33,8 @@ const ID_BYTES = 16;
 const PAGE = 100;
 const MAX_MANIFEST_BYTES = 300_000;
 
+export type Store = ReturnType<typeof openStore>;
+
 export type StoreOptions = {
   readonly table: Table;
   readonly blobs: Blobs;

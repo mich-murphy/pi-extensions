@@ -1,9 +1,18 @@
+import { createHash } from "node:crypto";
 import type { Key } from "./table.ts";
 
 export const STORAGE_KEY: Key = { pk: "STORAGE", sk: "META" };
 
 export function artifactKey(id: string): Key {
   return { pk: `A#${id}`, sk: "META" };
+}
+
+export function personKey(id: string): Key {
+  return { pk: `P#${id}`, sk: "META" };
+}
+
+export function secretKey(purpose: "SIGNIN" | "SESSION" | "CODE", secret: string): Key {
+  return { pk: `${purpose}#${createHash("sha256").update(secret).digest("hex")}`, sk: "META" };
 }
 
 export function uploadKey(id: string): Key {
