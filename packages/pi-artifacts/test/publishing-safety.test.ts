@@ -225,6 +225,14 @@ describe("publishing safely", () => {
       await expect(snapshot("acme/../other/plan.md")).rejects.toThrow("isn't in a folder");
     });
 
+    test("refuses a name that could not be published", async () => {
+      write({ "acme/site/index.md": "x", "acme/site/a\nb.txt": "x" });
+
+      await expect(snapshot("acme/site")).rejects.toThrow(
+        String.raw`"a\nb.txt" has a backslash or control`,
+      );
+    });
+
     test("refuses too many files or bytes", async () => {
       write(
         Object.fromEntries(Array.from({ length: 501 }, (_, index) => [`acme/many/${index}`, "x"])),

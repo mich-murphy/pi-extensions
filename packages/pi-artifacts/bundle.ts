@@ -1,32 +1,27 @@
-import { readFile, readdir, stat } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
 import { lookup } from "mrmime";
-import { canRender, render, renderedPath } from "./render.ts";
+import { MAX_RENDER_BYTES, render, renderedPath } from "./render.ts";
+import type { PublishFile } from "./service.ts";
+import type { Snapshot, SnapshotFile } from "./snapshot.ts";
 
-const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@13.0.0/dist/mermaid.min.js";
-const MAX_FILES = 500;
-const MAX_BYTES = 50 * 1024 * 1024;
-const MAX_RENDER_BYTES = 5 * 1024 * 1024;
 const INDEX_FILES = ["index.html", "index.htm", "index.md"];
 const TEXT_TYPE = "text/plain; charset=utf-8";
-
-export type BundleFile = {
-  readonly path: string;
-  readonly type: string;
-  readonly bytes: Uint8Array<ArrayBuffer>;
-};
+const PAGE_TYPE = "text/html; charset=utf-8";
+const OUTSIDE_CONTENT =
+  /(?:<(?:script|img|link|iframe|video|audio|source)\b[^>]{0,500}?\b(?:src|href)\s{0,5}=\s{0,5}["']?|url\(\s{0,5}["']?|@import\s{1,5}["']|!\[[^\]]{0,200}\]\()(?:https?:)?\/\/(?<host>[^/"'\s)>]+)/giu;
 
 export type Bundle = {
   readonly title: string;
-  readonly entry: string;
-  readonly files: ReadonlyArray<BundleFile>;
-  readonly bytes: number;
-  readonly skipped: ReadonlyArray<string>;
+  readonly entry: string | undefined;
+  readonly files: ReadonlyArray<PublishFile>;
+  readonly hasSession: boolean;
+  readonly outsideHosts: ReadonlyArray<string>;
 };
 
-export type SessionExporter = (sessionFile: string) => Promise<Uint8Array<ArrayBuffer>>;
+export type SessionExporter = (
+  session: Uint8Array<ArrayBuffer>,
+) => Promise<Uint8Array<ArrayBuffer>>;
 
-type Found = { readonly path: string; readonly absolute: string; readonly size: number };
+type Source = PublishFile & { readonly text: string | undefined };
 
 function decodeText(bytes: Uint8Array): string | undefined {
   try {
@@ -50,160 +45,71 @@ function contentType(path: string, text: string | undefined): string {
   return type.startsWith("text/") ? `${type}; charset=utf-8` : type;
 }
 
-async function findFiles(root: string): Promise<{ found: Array<Found>; skipped: Array<string> }> {
-  const found: Array<Found> = [];
-  const skipped: Array<string> = [];
-
-  const visit = async (directory: string): Promise<void> => {
-    const entries = await readdir(directory, { withFileTypes: true });
-    await Promise.all(
-      entries.map(async (entry) => {
-        const absolute = join(directory, entry.name);
-        const path = relative(root, absolute).split(sep).join("/");
-
-        if (entry.name.startsWith(".") || entry.name === "node_modules") {
-          skipped.push(path);
-        } else if (entry.isDirectory()) {
-          await visit(absolute);
-        } else if (entry.isFile()) {
-          const { size } = await stat(absolute);
-          found.push({ path, absolute, size });
-        } else {
-          skipped.push(path);
-        }
-      }),
-    );
-  };
-
-  await visit(root);
-
-  return {
-    found: found.toSorted((left, right) => left.path.localeCompare(right.path)),
-    skipped: skipped.toSorted((left, right) => left.localeCompare(right)),
-  };
-}
-
-function checkLimits(found: ReadonlyArray<Found>): void {
-  if (found.length > MAX_FILES) {
-    throw new Error(`That folder has ${found.length} files. The limit is ${MAX_FILES}.`);
-  }
-
-  let total = 0;
-
-  for (const { size } of found) {
-    total += size;
-  }
-
-  if (total > MAX_BYTES) {
-    throw new Error(
-      `That is ${Math.ceil(total / 1024 / 1024)} MB. The limit is ${MAX_BYTES / 1024 / 1024} MB.`,
-    );
-  }
-}
-
-function isSession(path: string, text: string): boolean {
-  if (!path.endsWith(".jsonl")) {
-    return false;
-  }
-
-  const [first = ""] = text.split("\n", 1);
-
-  return /^\{\s*"type"\s*:\s*"session"/u.test(first);
-}
-
-function htmlTitle(text: string): string | undefined {
-  const title = /<title[^>]*>(?<title>[^<]+)<\/title>/iu.exec(text)?.groups?.title?.trim();
-
-  return title === "" ? undefined : title;
-}
-
-type Prepared = {
-  readonly source: BundleFile;
-  readonly page: BundleFile | undefined;
-  readonly title: string | undefined;
-};
-
-async function prepare(
-  file: Found,
-  rendered: ReadonlySet<string>,
-  exportSession: SessionExporter,
-): Promise<Prepared> {
-  const { path } = file;
-  const bytes = await readFile(file.absolute);
+function readSource({ bytes, path }: SnapshotFile): Source {
   const text = decodeText(bytes);
-  const source = { path, bytes, type: contentType(path, text) };
-  const pagePath = renderedPath(path);
-  const type = "text/html; charset=utf-8";
 
-  if (text === undefined) {
-    return { source, page: undefined, title: undefined };
-  }
-
-  if (isSession(path, text)) {
-    return {
-      source,
-      page: { path: pagePath, type, bytes: await exportSession(file.absolute) },
-      title: "Pi session",
-    };
-  }
-
-  const page = rendered.has(path)
-    ? render({ path, text, rendered, mermaidUrl: MERMAID_URL })
-    : undefined;
-
-  return page === undefined
-    ? { source, page: undefined, title: /\.html?$/iu.test(path) ? htmlTitle(text) : undefined }
-    : {
-        source,
-        page: { path: pagePath, type, bytes: new TextEncoder().encode(page.html) },
-        title: page.title,
-      };
+  return { path, bytes, text, type: contentType(path, text) };
 }
 
-export async function bundle(root: string, exportSession: SessionExporter): Promise<Bundle> {
-  const info = await stat(root);
-  const name = basename(root);
-  const { found, skipped } = info.isDirectory()
-    ? await findFiles(root)
-    : { found: [{ path: name, absolute: root, size: info.size }], skipped: [] };
-  const entryPath = info.isDirectory()
-    ? INDEX_FILES.find((index) => found.some((file) => file.path === index))
-    : name;
+function isSession({ path, text = "" }: Source): boolean {
+  return path.endsWith(".jsonl") && /^\{\s*"type"\s*:\s*"session"/u.test(text);
+}
 
-  if (entryPath === undefined) {
-    throw new Error(
-      "That folder has no index.html or index.md. Add one, or publish a single file.",
-    );
+function titleOf(source: Source | undefined): string | undefined {
+  if (source?.text === undefined || source.bytes.byteLength > MAX_RENDER_BYTES) {
+    return undefined;
   }
 
-  checkLimits(found);
-  const paths = new Set(found.map((file) => file.path));
-  const rendered = new Set(
-    found
-      .filter(
-        ({ path, size }) =>
-          canRender(path) && size <= MAX_RENDER_BYTES && !paths.has(renderedPath(path)),
-      )
-      .map((file) => file.path),
-  );
-  const prepared = await Promise.all(
-    found.map(async (file) => prepare(file, rendered, exportSession)),
-  );
-  const entry = prepared.find((file) => file.source.path === entryPath);
-  const files = prepared.flatMap(({ source, page }) =>
-    page === undefined ? [source] : [source, page],
-  );
-  let bytes = 0;
-
-  for (const file of files) {
-    bytes += file.bytes.byteLength;
+  if (isSession(source)) {
+    return "Pi session";
   }
+
+  const { path, text } = source;
+
+  return /\.html?$/iu.test(path)
+    ? /<title[^>]*>(?<title>[^<]+)<\/title>/iu.exec(text)?.groups?.title
+    : render({ path, text, rendered: new Set(), mermaidUrl: "" })?.title;
+}
+
+function findOutsideHosts(sources: ReadonlyArray<Source>): ReadonlyArray<string> {
+  const hosts = sources.flatMap(({ path, text = "" }) =>
+    /\.(?:html?|css|md|markdown)$/iu.test(path)
+      ? [...text.matchAll(OUTSIDE_CONTENT)].map((match) => match.groups?.host ?? "")
+      : [],
+  );
+
+  return [...new Set(hosts)].toSorted((left, right) => left.localeCompare(right));
+}
+
+export async function bundle(
+  name: string,
+  snapshot: Snapshot,
+  exportSession: SessionExporter,
+): Promise<Bundle> {
+  const sources = snapshot.files.map((file) => readSource(file));
+
+  if (sources.length === 0) {
+    throw new Error("There is nothing to publish. Every file is hidden, linked or ignored by Git.");
+  }
+
+  const paths = new Set(sources.map(({ path }) => path));
+  const entry = snapshot.folder ? INDEX_FILES.find((path) => paths.has(path)) : sources[0]?.path;
+  const sessions = sources.filter(
+    (source) => isSession(source) && !paths.has(renderedPath(source.path)),
+  );
+  const pages = await Promise.all(
+    sessions.map(async ({ bytes, path }) => ({
+      path: renderedPath(path),
+      type: PAGE_TYPE,
+      bytes: await exportSession(bytes),
+    })),
+  );
 
   return {
-    title: entry?.title ?? name,
-    entry: entry?.page?.path ?? entryPath,
-    files,
-    bytes,
-    skipped,
+    title: titleOf(sources.find(({ path }) => path === entry)) ?? name,
+    entry,
+    files: [...sources.map(({ bytes, path, type }) => ({ path, type, bytes })), ...pages],
+    hasSession: sources.some((source) => isSession(source)),
+    outsideHosts: findOutsideHosts(sources),
   };
 }

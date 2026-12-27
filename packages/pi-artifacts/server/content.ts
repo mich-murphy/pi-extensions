@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { lookup } from "mrmime";
-import { canRender, render, renderPlaceholder, renderedPath } from "../render.ts";
+import { MAX_RENDER_BYTES, canRender, render, renderPlaceholder, renderedPath } from "../render.ts";
 import type { Accounts } from "./accounts.ts";
 import type { Blobs } from "./blobs.ts";
 import { ArtifactError } from "./model.ts";
@@ -15,7 +15,6 @@ const SECRET = "[A-Za-z0-9_-]{43}";
 const PLAIN = "text/plain; charset=utf-8";
 const PAGE = "text/html; charset=utf-8";
 const DOWNLOAD = "application/octet-stream";
-const MAX_RENDER_BYTES = 5 * 1024 * 1024;
 const INLINE =
   /^(?:text\/(?:html|css|javascript)|application\/(?:json|wasm)|(?:image|audio|video|font)\/[\w.+-]+)$/u;
 

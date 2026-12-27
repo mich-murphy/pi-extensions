@@ -143,6 +143,16 @@ function checkCount(paths: ReadonlyArray<string>): void {
   }
 }
 
+function checkNames(paths: ReadonlyArray<string>): void {
+  const unusable = paths.find((path) => /[\\\p{Cc}]/u.test(path));
+
+  if (unusable !== undefined) {
+    throw new Error(
+      `${JSON.stringify(unusable)} has a backslash or control character in its name. Rename it first.`,
+    );
+  }
+}
+
 export async function takeSnapshot(
   named: string,
   placement: Placement,
@@ -184,6 +194,7 @@ export async function takeSnapshot(
     .toSorted((left, right) => left.localeCompare(right));
   const top = folder ? path : dirname(path);
   const publicPath = (absolute: string): string => relative(top, absolute).split(sep).join("/");
+  checkNames(kept.map((absolute) => publicPath(absolute)));
   const files = await Promise.all(
     kept.map(async (absolute) => ({
       path: folder ? publicPath(absolute) : basename(path),

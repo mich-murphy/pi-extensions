@@ -15,12 +15,6 @@
       "entryPointRole": "support"
     },
     {
-      "name": "artifacts-cloudflare-worker",
-      "enablers": ["miniflare"],
-      "entryPoints": ["packages/pi-artifacts/worker/index.ts"],
-      "entryPointRole": "runtime"
-    },
-    {
       "name": "artifacts-lambda-functions",
       "enablers": ["@hono/aws-lambda"],
       "entryPoints": ["packages/pi-artifacts/server/lambda/*.ts"],
@@ -79,7 +73,6 @@
   "includeEntryExports": true,
   "ignoreExports": [
     { "file": "packages/*/index.ts", "exports": ["default"] },
-    { "file": "packages/pi-artifacts/worker/index.ts", "exports": ["default"] },
     { "file": "packages/pi-artifacts/server/lambda/*.ts", "exports": ["handler"] },
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }

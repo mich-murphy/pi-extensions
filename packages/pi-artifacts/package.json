@@ -2,7 +2,7 @@
   "name": "pi-artifacts",
   "version": "0.1.0",
   "private": true,
-  "description": "Publish files from Pi to a link on your own Cloudflare account",
+  "description": "Publish files from Pi to your company's own artifacts service",
   "license": "MIT",
   "type": "module",
   "dependencies": {
@@ -10,7 +10,8 @@
     "effect": "4.2.2",
     "github-slugger": "2.0.0",
     "marked": "18.4.4",
-    "mrmime": "2.0.1"
+    "mrmime": "2.0.1",
+    "open": "11.0.4"
   },
   "devDependencies": {
     "@aws-sdk/client-dynamodb": "3.1197.0",

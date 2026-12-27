@@ -1,32 +1,24 @@
-import type { CommandContext } from "../artifacts.ts";
+import type { ToolContext } from "../artifacts.ts";
 
 export function fakeUi(
   answers: {
     readonly choose?: (title: string, options: ReadonlyArray<string>) => string | undefined;
-    readonly confirm?: boolean;
+    readonly confirm?: (title: string) => boolean;
   } = {},
 ) {
   const notices: Array<string> = [];
   const questions: Array<string> = [];
-  const statuses: Array<string | undefined> = [];
-  const ui: CommandContext["ui"] = {
-    select: async (title, options) => {
-      questions.push(title);
-
-      return answers.choose?.(title, options);
-    },
+  const ui: ToolContext["ui"] = {
+    select: async (title, options) => answers.choose?.(title, options),
     confirm: async (title, message) => {
-      questions.push(`${title} ${message}`);
+      questions.push(`${title}\n${message}`);
 
-      return answers.confirm ?? true;
+      return answers.confirm?.(title) ?? true;
     },
     notify: (message, type) => {
       notices.push(`${type ?? "info"}: ${message}`);
     },
-    setStatus: (_key, text) => {
-      statuses.push(text);
-    },
   };
 
-  return { ui, notices, questions, statuses };
+  return { ui, notices, questions };
 }

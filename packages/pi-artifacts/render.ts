@@ -3,6 +3,7 @@ import { parse as parseCsv } from "csv-parse/sync";
 import GithubSlugger from "github-slugger";
 import { Marked } from "marked";
 
+export const MAX_RENDER_BYTES = 5 * 1024 * 1024;
 const MAX_ROWS = 5000;
 const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]|[^\s{}[\],:"]+/gu;
 const OPENERS = new Set(["{", "["]);

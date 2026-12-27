@@ -1,20 +1,23 @@
 import { homedir } from "node:os";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { copyToClipboard, getAgentDir } from "@earendil-works/pi-coding-agent";
+import open from "open";
 import { registerArtifacts } from "./artifacts.ts";
 import type { ArtifactsRegistration } from "./artifacts.ts";
-import { createClient } from "./client.ts";
-import { configPath } from "./config.ts";
+import { createSignIn } from "./sign-in.ts";
+import { openTokens } from "./tokens.ts";
 
-const READY_RETRY_MS = 5000;
+async function openPage(url: string): Promise<void> {
+  await open(url);
+}
 
-export default function artifacts(pi: ArtifactsRegistration): void {
-  registerArtifacts(pi, {
-    configFile: configPath(getAgentDir()),
+export default async function artifacts(pi: ArtifactsRegistration): Promise<void> {
+  const directory = getAgentDir();
+  await registerArtifacts(pi, {
+    settingsFile: join(directory, "pi-artifacts.json"),
     home: homedir(),
-    workerEntry: fileURLToPath(new URL("worker/index.ts", import.meta.url)),
-    connect: createClient,
+    signIn: createSignIn(openTokens(join(directory, "pi-artifacts")), openPage),
+    openPage,
     copy: copyToClipboard,
-    readyRetryMs: READY_RETRY_MS,
   });
 }
