@@ -21,6 +21,12 @@
       "entryPointRole": "runtime"
     },
     {
+      "name": "artifacts-lambda-functions",
+      "enablers": ["@hono/aws-lambda"],
+      "entryPoints": ["packages/pi-artifacts/server/lambda/*.ts"],
+      "entryPointRole": "runtime"
+    },
+    {
       "name": "bombadil-terminal-specifications",
       "enablers": ["@antithesishq/bombadil"],
       "entryPoints": ["packages/*/test/bombadil/*.ts", "scripts/bombadil-pi.ts"],
@@ -74,6 +80,7 @@
   "ignoreExports": [
     { "file": "packages/*/index.ts", "exports": ["default"] },
     { "file": "packages/pi-artifacts/worker/index.ts", "exports": ["default"] },
+    { "file": "packages/pi-artifacts/server/lambda/*.ts", "exports": ["handler"] },
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
   ],

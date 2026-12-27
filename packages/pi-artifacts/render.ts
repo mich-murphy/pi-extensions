@@ -3,8 +3,6 @@ import { parse as parseCsv } from "csv-parse/sync";
 import GithubSlugger from "github-slugger";
 import { Marked } from "marked";
 
-const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@13.0.0/dist/mermaid.min.js";
-const MERMAID_INTEGRITY = "sha384-TxQHtmX41zT7+Usuq2Lc2q3Scx8O5jnvSSzQp9Gc4i6ikEsihcZ8gi3eLehP3b5F";
 const MAX_ROWS = 5000;
 const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]|[^\s{}[\],:"]+/gu;
 const OPENERS = new Set(["{", "["]);
@@ -39,8 +37,7 @@ th{background:var(--soft)}
 footer{color:var(--muted);font-size:.875rem;margin-top:2rem}
 `;
 
-const MERMAID_SCRIPT = `<script src="${MERMAID_URL}" integrity="${MERMAID_INTEGRITY}" crossorigin="anonymous"></script>
-<script>mermaid.initialize({startOnLoad:true,securityLevel:"strict",theme:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"default"});</script>`;
+const LINK_SCRIPT = `<script>addEventListener("click",(event)=>{const link=event.target.closest?.("a[href]");if(!link||link.origin===location.origin)return;event.preventDefault();parent.postMessage({openLink:link.href},"*")});</script>`;
 
 type Rendered = {
   readonly title: string | undefined;
@@ -53,6 +50,7 @@ export type Source = {
   readonly path: string;
   readonly text: string;
   readonly rendered: ReadonlySet<string>;
+  readonly mermaidUrl: string;
 };
 
 function escapeHtml(text: string): string {
@@ -61,6 +59,11 @@ function escapeHtml(text: string): string {
 
 export function renderedPath(path: string): string {
   return `${path}.html`;
+}
+
+function mermaidScript(url: string): string {
+  return `<script src="${escapeHtml(url)}"></script>
+<script>mermaid.initialize({startOnLoad:true,securityLevel:"strict",theme:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"default"});</script>`;
 }
 
 function mermaidBlock(text: string): string {
@@ -210,23 +213,8 @@ export function canRender(path: string): boolean {
   return Object.hasOwn(RENDERERS, extname(path).toLowerCase());
 }
 
-export function render(
-  source: Source,
-): { readonly title: string; readonly html: string } | undefined {
-  const renderer = RENDERERS[extname(source.path).toLowerCase()];
-  let page: Rendered | undefined;
-
-  try {
-    page = renderer?.(source);
-  } catch {
-    return undefined;
-  }
-
-  if (page === undefined) {
-    return undefined;
-  }
-
-  const name = basename(source.path);
+function wrap(path: string, page: Rendered, mermaidUrl: string) {
+  const name = basename(path);
   const title = page.title ?? name;
   const html = `<!doctype html>
 <html lang="en">
@@ -241,10 +229,35 @@ export function render(
 ${page.body}
 <footer><a href="./${encodeURIComponent(name)}">Source: ${escapeHtml(name)}</a></footer>
 </main>
-${page.mermaid === true ? MERMAID_SCRIPT : ""}
+${page.mermaid === true ? mermaidScript(mermaidUrl) : ""}
+${LINK_SCRIPT}
 </body>
 </html>
 `;
 
   return { title, html };
+}
+
+export function render(
+  source: Source,
+): { readonly title: string; readonly html: string } | undefined {
+  const renderer = RENDERERS[extname(source.path).toLowerCase()];
+
+  try {
+    const page = renderer?.(source);
+
+    return page === undefined ? undefined : wrap(source.path, page, source.mermaidUrl);
+  } catch {
+    return undefined;
+  }
+}
+
+export function renderPlaceholder(path: string): string {
+  const name = basename(path);
+  const body =
+    extname(path).toLowerCase() === ".svg"
+      ? `<img src="./${encodeURIComponent(name)}" alt="${escapeHtml(name)}">`
+      : `<p>${escapeHtml(name)} can't be shown here. Use the link below to open or download it.</p>`;
+
+  return wrap(path, { title: undefined, body }, "").html;
 }

@@ -1,18 +1,77 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
 import { CreateTableCommand, DescribeTableCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { S3Client } from "@aws-sdk/client-s3";
 import { start } from "@extenddb/dev";
+import { Schema } from "effect";
 import { expect, vi } from "vitest";
 
 const BUCKET = "artifacts-test";
 const LIST_PAGE = 2;
+const decodeSecretRequest = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ SecretId: Schema.String })),
+);
 
 function xml(response: ServerResponse, body: string): void {
   response.writeHead(200, { "content-type": "application/xml" }).end(body);
+}
+
+function sendObject(
+  object: Buffer | undefined,
+  range: string | undefined,
+  response: ServerResponse,
+): void {
+  const { from, to } = /^bytes=(?<from>\d+)-(?<to>\d*)$/u.exec(range ?? "")?.groups ?? {};
+
+  if (object === undefined) {
+    response.writeHead(404).end();
+  } else if (from === undefined) {
+    response.writeHead(200, { "content-length": object.length }).end(object);
+  } else if (Number(from) >= object.length) {
+    response
+      .writeHead(416, { "content-type": "application/xml" })
+      .end("<Error><Code>InvalidRange</Code></Error>");
+  } else {
+    const end = to === undefined || to === "" ? object.length : Number(to) + 1;
+    const part = object.subarray(Number(from), end);
+    response
+      .writeHead(206, {
+        "content-length": part.length,
+        "content-range": `bytes ${from}-${Number(from) + part.length - 1}/${object.length}`,
+      })
+      .end(part);
+  }
+}
+
+async function listen(server: Server): Promise<string> {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+
+  return `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
+}
+
+async function close(server: Server): Promise<void> {
+  server.closeAllConnections();
+  server.close();
+  await once(server, "close");
+}
+
+export async function startSecrets(values: Readonly<Record<string, string>>) {
+  const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const { SecretId } = decodeSecretRequest(await buffer(request).then(String));
+    response
+      .writeHead(200, { "content-type": "application/x-amz-json-1.1" })
+      .end(JSON.stringify({ Name: SecretId, SecretString: values[SecretId] }));
+  };
+  const server = createServer((request, response) => {
+    void answer(request, response);
+  });
+
+  return { endpoint: await listen(server), stop: async (): Promise<void> => close(server) };
 }
 
 export async function startStorage() {
@@ -67,32 +126,29 @@ export async function startStorage() {
       }
 
       xml(response, "<DeleteResult></DeleteResult>");
-    } else {
+    } else if (key === "") {
       xml(response, list(url));
+    } else {
+      sendObject(objects.get(key), request.headers.range, response);
     }
   };
 
   const server = createServer((request, response) => {
     void answer(request, response);
-  }).listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  const port = typeof address === "object" && address !== null ? address.port : 0;
+  });
+  const endpoint = await listen(server);
 
   return {
     bucket: BUCKET,
+    endpoint,
     objects,
     client: new S3Client({
-      endpoint: `http://127.0.0.1:${port}`,
+      endpoint,
       forcePathStyle: true,
       region: "us-east-1",
       credentials: { accessKeyId: "test", secretAccessKey: "test" },
     }),
-    stop: async (): Promise<void> => {
-      server.closeAllConnections();
-      server.close();
-      await once(server, "close");
-    },
+    stop: async (): Promise<void> => close(server),
   };
 }
 
@@ -106,6 +162,9 @@ export async function startDatabase() {
 
   return {
     client,
+    endpoint: server.endpoint,
+    region: server.region,
+    credentials: server.credentials,
     createTable: async (name: string): Promise<void> => {
       await client.send(
         new CreateTableCommand({

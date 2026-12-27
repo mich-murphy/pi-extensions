@@ -25,7 +25,14 @@ export type Key = { readonly pk: string; readonly sk: string };
 export type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
 
 export type Values = Readonly<
-  Record<string, string | number | ReadonlyArray<StoredFile> | NonNullable<Upload["settings"]>>
+  Record<
+    string,
+    | string
+    | number
+    | ReadonlyArray<string>
+    | ReadonlyArray<StoredFile>
+    | NonNullable<Upload["settings"]>
+  >
 >;
 
 export type Condition = { readonly when: string; readonly values?: Values };

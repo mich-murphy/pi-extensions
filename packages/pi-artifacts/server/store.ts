@@ -332,6 +332,17 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
         .filter((candidate) => candidate.number <= version);
     },
 
+    readVersion: async (principal: Principal, id: string, number?: number) => {
+      const artifact = await read(principal, id);
+      const version = await table.read(versionKey(id, number ?? artifact.version), decodeVersion);
+
+      if (version === undefined) {
+        throw notFound();
+      }
+
+      return { artifact, version };
+    },
+
     readManifest: async (principal: Principal, id: string, version?: number) => {
       const artifact = await read(principal, id);
 
@@ -340,7 +351,11 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
 
     change: async (principal: Principal, id: string, changes: Changes): Promise<Artifact> => {
       const artifact = await readManaged(principal, id);
-      const { lifetimeDays, visibility } = changes;
+      const { allowedHosts, lifetimeDays, visibility } = changes;
+
+      if (allowedHosts !== undefined && principal.role !== "admin") {
+        throw new ArtifactError("forbidden", "Only an admin can allow outside hosts.");
+      }
 
       if (visibility !== undefined && artifact.owner !== principal.id) {
         throw new ArtifactError("forbidden", "Only the owner can change who sees this.");

@@ -1,8 +1,13 @@
 import { describe, expect, test } from "vitest";
 import { canRender, render } from "../render.ts";
 
+const MERMAID_URL = "/live/assets/mermaid.js";
+
 function page(path: string, text: string, rendered: ReadonlyArray<string> = []): string {
-  return render({ path, text, rendered: new Set(rendered) })?.html ?? "not rendered";
+  return (
+    render({ path, text, rendered: new Set(rendered), mermaidUrl: MERMAID_URL })?.html ??
+    "not rendered"
+  );
 }
 
 describe("rendering files as pages", () => {
@@ -11,6 +16,7 @@ describe("rendering files as pages", () => {
       path: "docs/a.md",
       text: "# The **big** `plan`\n\n## Next\n",
       rendered: new Set(),
+      mermaidUrl: MERMAID_URL,
     });
 
     expect(result?.title).toBe("The big plan");
@@ -34,9 +40,9 @@ describe("rendering files as pages", () => {
     const diagram = page("a.md", "```mermaid\nflowchart TD\n  a[<b>] --> c\n```\n");
 
     expect(diagram).toContain('<pre class="mermaid">flowchart TD\n  a[&lt;b&gt;] --&gt; c</pre>');
-    expect(diagram).toMatch(/<script src="[^"]+" integrity="sha384-/u);
-    expect(page("a.mmd", "flowchart TD")).toContain("integrity=");
-    expect(page("a.md", "```js\n1\n```\n")).not.toContain("<script");
+    expect(diagram).toContain(`<script src="${MERMAID_URL}">`);
+    expect(page("a.mmd", "flowchart TD")).toContain(MERMAID_URL);
+    expect(page("a.md", "```js\n1\n```\n")).not.toContain(MERMAID_URL);
   });
 
   test("shows CSV and TSV as escaped tables", () => {

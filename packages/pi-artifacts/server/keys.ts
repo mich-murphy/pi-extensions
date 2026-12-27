@@ -11,7 +11,10 @@ export function personKey(id: string): Key {
   return { pk: `P#${id}`, sk: "META" };
 }
 
-export function secretKey(purpose: "SIGNIN" | "SESSION" | "CODE", secret: string): Key {
+export function secretKey(
+  purpose: "SIGNIN" | "SESSION" | "CODE" | "TICKET" | "VIEW",
+  secret: string,
+): Key {
   return { pk: `${purpose}#${createHash("sha256").update(secret).digest("hex")}`, sk: "META" };
 }
 

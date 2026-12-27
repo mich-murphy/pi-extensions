@@ -3,6 +3,7 @@ import { basename, join, relative, sep } from "node:path";
 import { lookup } from "mrmime";
 import { canRender, render, renderedPath } from "./render.ts";
 
+const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@13.0.0/dist/mermaid.min.js";
 const MAX_FILES = 500;
 const MAX_BYTES = 50 * 1024 * 1024;
 const MAX_RENDER_BYTES = 5 * 1024 * 1024;
@@ -146,7 +147,9 @@ async function prepare(
     };
   }
 
-  const page = rendered.has(path) ? render({ path, text, rendered }) : undefined;
+  const page = rendered.has(path)
+    ? render({ path, text, rendered, mermaidUrl: MERMAID_URL })
+    : undefined;
 
   return page === undefined
     ? { source, page: undefined, title: /\.html?$/iu.test(path) ? htmlTitle(text) : undefined }

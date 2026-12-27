@@ -1,4 +1,9 @@
-import { DeleteObjectsCommand, PutObjectCommand, paginateListObjectsV2 } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  paginateListObjectsV2,
+} from "@aws-sdk/client-s3";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { StoredFile } from "./model.ts";
@@ -51,6 +56,22 @@ export function openBlobs(client: S3Client, bucket: string) {
         url,
         headers: { "content-type": type, "if-none-match": "*", "x-amz-checksum-sha256": sha256 },
       };
+    },
+
+    read: async (key: string, range?: string) => {
+      const { Body, ContentLength, ContentRange } = await client.send(
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          ...(range === undefined ? null : { Range: range }),
+        }),
+      );
+
+      if (Body === undefined) {
+        throw new Error("Storage returned no file.");
+      }
+
+      return { body: Body, length: ContentLength, range: ContentRange };
     },
 
     readSizes: async (prefix: string): Promise<ReadonlyMap<string, number>> => {

@@ -15,6 +15,7 @@ import type { Configuration, CustomFetch, IDToken } from "openid-client";
 import type { Identity, SignIn } from "./accounts.ts";
 
 const NAME_LIMIT = 200;
+const TIMEOUT_SECONDS = 10;
 
 export type Directory =
   | { readonly kind: "entra"; readonly tenant: string }
@@ -30,7 +31,7 @@ export type ProviderOptions = {
   readonly clientId: string;
   readonly readClientSecret: () => Promise<string>;
   readonly callback: string;
-  readonly fetch: CustomFetch;
+  readonly fetch?: CustomFetch;
 };
 
 export type Provider = ReturnType<typeof openProvider>;
@@ -111,7 +112,8 @@ export function openProvider(options: ProviderOptions) {
 
   const configure = async (): Promise<Configuration> =>
     discovery(new URL(issuer), clientId, undefined, ClientSecretPost(await readClientSecret()), {
-      [customFetch]: options.fetch,
+      ...(options.fetch === undefined ? null : { [customFetch]: options.fetch }),
+      timeout: TIMEOUT_SECONDS,
       execute: [enableNonRepudiationChecks],
     });
 

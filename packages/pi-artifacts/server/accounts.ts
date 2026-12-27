@@ -3,11 +3,12 @@ import { Schema } from "effect";
 import { personKey, secretKey } from "./keys.ts";
 import { ArtifactError } from "./model.ts";
 import type { Principal } from "./model.ts";
-import type { Key, Table, Values } from "./table.ts";
+import type { Key, Table, Values, Write } from "./table.ts";
 
 const MINUTE_MS = 60_000;
 const SIGN_IN_MS = 10 * MINUTE_MS;
 const CODE_MS = MINUTE_MS;
+const TICKET_MS = MINUTE_MS;
 const SESSION_MS = 480 * MINUTE_MS;
 const IDLE_MS = 60 * MINUTE_MS;
 const TOUCH_MS = 5 * MINUTE_MS;
@@ -43,6 +44,22 @@ const Person = Schema.Struct({
   validAfter: Schema.optionalKey(Schema.Int),
 });
 
+const Ticket = Schema.Struct({
+  view: Schema.String,
+  secret: Schema.String,
+  entry: Schema.String,
+  expiresAt: Schema.Int,
+});
+const View = Schema.Struct({
+  session: Schema.String,
+  artifactId: Schema.String,
+  version: Schema.Int,
+  hosts: Schema.Array(Schema.String),
+  expiresAt: Schema.Int,
+});
+
+const decodeTicket = Schema.decodeUnknownSync(Ticket);
+const decodeView = Schema.decodeUnknownSync(View);
 const decodeSignIn = Schema.decodeUnknownSync(SignIn);
 const decodeSession = Schema.decodeUnknownSync(Session);
 const decodeCode = Schema.decodeUnknownSync(Code);
@@ -55,9 +72,20 @@ export type Person = typeof Person.Type;
 export type Identity = Principal & { readonly name: string };
 export type Accounts = ReturnType<typeof openAccounts>;
 
+export type ViewTarget = {
+  readonly artifactId: string;
+  readonly version: number;
+  readonly entry: string;
+  readonly hosts: ReadonlyArray<string>;
+};
+
 export type AccountsOptions = { readonly table: Table; readonly now: () => number };
 
 export const decodeAccess = Schema.decodeUnknownSync(Schema.Struct({ access: Access }));
+
+function newSecret(): string {
+  return randomBytes(SECRET_BYTES).toString("base64url");
+}
 
 function requireAdmin(principal: Principal): void {
   if (principal.role !== "admin") {
@@ -74,20 +102,28 @@ function isAllowed(person: Person, session: typeof Session.Type): boolean {
 }
 
 export function openAccounts({ now, table }: AccountsOptions) {
+  const keep = (
+    purpose: Parameters<typeof secretKey>[0],
+    secret: string,
+    lifetime: number,
+    fields: Values,
+  ): Write => {
+    const expiresAt = now() + lifetime;
+
+    return table.create(secretKey(purpose, secret), {
+      ...fields,
+      expiresAt,
+      deleteAfter: Math.ceil(expiresAt / 1000),
+    });
+  };
+
   const save = async (
     purpose: Parameters<typeof secretKey>[0],
     lifetime: number,
     fields: Values,
   ): Promise<string> => {
-    const secret = randomBytes(SECRET_BYTES).toString("base64url");
-    const expiresAt = now() + lifetime;
-    await table.transact([
-      table.create(secretKey(purpose, secret), {
-        ...fields,
-        expiresAt,
-        deleteAfter: Math.ceil(expiresAt / 1000),
-      }),
-    ]);
+    const secret = newSecret();
+    await table.transact([keep(purpose, secret, lifetime, fields)]);
 
     return secret;
   };
@@ -108,8 +144,55 @@ export function openAccounts({ now, table }: AccountsOptions) {
     }
   };
 
+  const findSession = async (key: Key, client: Client) => {
+    const session = ifCurrent(await table.read(key, decodeSession));
+
+    if (session === undefined || !isUsable(session, client, now())) {
+      return undefined;
+    }
+
+    const person = await table.read(personKey(session.person), decodePerson);
+
+    return person === undefined || !isAllowed(person, session) ? undefined : { person, session };
+  };
+
   return {
     openSession,
+
+    openView: async (
+      sessionSecret: string,
+      { artifactId, entry, hosts, version }: ViewTarget,
+    ): Promise<string> => {
+      const [ticket, view, secret] = [newSecret(), newSecret(), newSecret()];
+      const { pk } = secretKey("SESSION", sessionSecret);
+      await table.transact([
+        keep("TICKET", ticket, TICKET_MS, { view, secret, entry }),
+        keep("VIEW", `${view}.${secret}`, SESSION_MS, { session: pk, artifactId, version, hosts }),
+      ]);
+
+      return ticket;
+    },
+
+    takeTicket: async (ticket: string) =>
+      ifCurrent(await table.take(secretKey("TICKET", ticket), decodeTicket)),
+
+    readView: async (id: string, secret: string) => {
+      const view = ifCurrent(await table.read(secretKey("VIEW", `${id}.${secret}`), decodeView));
+
+      if (view === undefined) {
+        return undefined;
+      }
+
+      const found = await findSession({ pk: view.session, sk: "META" }, "browser");
+
+      return found === undefined ? undefined : { ...view, person: found.person };
+    },
+
+    readName: async (id: string): Promise<string> => {
+      const person = await table.read(personKey(id), decodePerson);
+
+      return person?.name ?? "Unknown";
+    },
 
     beginSignIn: async (fields: Omit<SignIn, "expiresAt">): Promise<string> =>
       save("SIGNIN", SIGN_IN_MS, fields),
@@ -132,21 +215,13 @@ export function openAccounts({ now, table }: AccountsOptions) {
 
     authenticate: async (secret: string, client: Client): Promise<Person | undefined> => {
       const key = secretKey("SESSION", secret);
-      const session = ifCurrent(await table.read(key, decodeSession));
+      const found = await findSession(key, client);
 
-      if (session === undefined || !isUsable(session, client, now())) {
-        return undefined;
+      if (found !== undefined) {
+        await touch(key, found.session);
       }
 
-      const person = await table.read(personKey(session.person), decodePerson);
-
-      if (person === undefined || !isAllowed(person, session)) {
-        return undefined;
-      }
-
-      await touch(key, session);
-
-      return person;
+      return found?.person;
     },
 
     issueCode: async (person: string, challenge: string): Promise<string> =>

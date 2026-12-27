@@ -54,6 +54,7 @@ async function openApp(directory = ENTRA, issuer = ENTRA_ISSUER) {
   const table = openTable(database.client, "sign-in");
   const app = createApp({
     origin: ORIGIN,
+    contentUrl: "https://content.example/live",
     accounts: openAccounts({ table, now }),
     store: openStore({
       table,

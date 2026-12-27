@@ -13,6 +13,11 @@ const Path = Schema.String.check(
 const Title = Schema.String.check(Schema.isPattern(/^(?=.*\S)[^\p{Cc}]{1,200}$/u));
 const Lifetime = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 }));
 const Visibility = Schema.Literals(["private", "organization"]);
+const Hosts = Schema.Array(
+  Schema.String.check(
+    Schema.isPattern(/^(?=.{4,253}$)(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,63}$/u),
+  ),
+).check(Schema.isMaxLength(10));
 
 const fileFields = {
   path: Path,
@@ -42,6 +47,7 @@ const Changes = Schema.Struct({
   title: Schema.optionalKey(Title),
   visibility: Schema.optionalKey(Visibility),
   lifetimeDays: Schema.optionalKey(Lifetime),
+  allowedHosts: Schema.optionalKey(Hosts),
 });
 
 const StoredFile = Schema.Struct({ ...fileFields, key: Schema.String });
@@ -57,6 +63,7 @@ const Artifact = Schema.Struct({
   updatedAt: Count,
   expiresAt: Count,
   deletedAt: Schema.optionalKey(Count),
+  allowedHosts: Schema.optionalKey(Hosts),
 });
 
 const Version = Schema.Struct({

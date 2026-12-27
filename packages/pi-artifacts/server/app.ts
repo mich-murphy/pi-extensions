@@ -6,12 +6,13 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { csrf } from "hono/csrf";
 import { defineMiddleware } from "hono/handler";
 import { HTTPException } from "hono/http-exception";
-import { secureHeaders } from "hono/secure-headers";
+import { NONCE, secureHeaders } from "hono/secure-headers";
+import type { SecureHeadersVariables } from "hono/secure-headers";
 import { decodeAccess } from "./accounts.ts";
 import type { Accounts, Person } from "./accounts.ts";
 import { ArtifactError, decodeChanges, decodePublishRequest } from "./model.ts";
 import type { Artifact, Problem } from "./model.ts";
-import { connectPage, messagePage } from "./pages.ts";
+import { connectPage, messagePage, viewerPage } from "./pages.ts";
 import type { Provider } from "./provider.ts";
 import type { Store } from "./store.ts";
 
@@ -50,6 +51,7 @@ const decodeRedeem = Schema.decodeUnknownSync(
 
 export type AppOptions = {
   readonly origin: string;
+  readonly contentUrl: string;
   readonly store: Store;
   readonly accounts: Accounts;
   readonly provider: Provider;
@@ -76,6 +78,7 @@ function describe(artifact: Artifact) {
     createdAt,
     updatedAt,
     expiresAt,
+    allowedHosts: artifact.allowedHosts ?? [],
   };
 }
 
@@ -99,15 +102,29 @@ async function readBody<T>(c: Context, decode: (value: unknown) => T): Promise<T
   return parse(decode, body);
 }
 
+function parseVersion(text: string | undefined): number | undefined {
+  if (text !== undefined && !/^[1-9]\d{0,8}$/u.test(text)) {
+    throw new ArtifactError("not-found", "This version does not exist.");
+  }
+
+  return text === undefined ? undefined : Number(text);
+}
+
+function signInFirst(c: Context): Response {
+  const { pathname, search } = new URL(c.req.url);
+
+  return c.redirect(`/sign-in?to=${encodeURIComponent(`${pathname}${search}`)}`);
+}
+
 function allowLoopback(c: Context): string {
   const request = c.req.path === "/connect" ? decodeConnect(c.req.query()) : Option.none();
 
   return Option.isSome(request) ? `http://127.0.0.1:${request.value.port}` : "'self'";
 }
 
-type AppEnv = { Variables: { person: Person } };
+type AppEnv = { Variables: { person: Person } & SecureHeadersVariables };
 
-export function createApp({ accounts, origin, provider, report, store }: AppOptions) {
+export function createApp({ accounts, contentUrl, origin, provider, report, store }: AppOptions) {
   const app = new Hono<AppEnv>();
   const protectForms = csrf({ origin });
 
@@ -123,9 +140,13 @@ export function createApp({ accounts, origin, provider, report, store }: AppOpti
       : accounts.authenticate(token, authorization === undefined ? "browser" : "pi");
   };
 
-  app.onError((error, c) => {
+  app.onError(async (error, c) => {
     if (error instanceof ArtifactError) {
-      return c.json({ error: error.message }, STATUS[error.problem]);
+      const status = STATUS[error.problem];
+
+      return c.req.path.startsWith("/api/")
+        ? c.json({ error: error.message }, status)
+        : c.html(messagePage("Can't open this", error.message), status);
     }
 
     if (error instanceof HTTPException) {
@@ -143,6 +164,11 @@ export function createApp({ accounts, origin, provider, report, store }: AppOpti
       xFrameOptions: "DENY",
       contentSecurityPolicy: {
         defaultSrc: ["'none'"],
+        scriptSrc: [NONCE],
+        styleSrc: [NONCE],
+        frameSrc: [new URL(contentUrl).origin],
+        requireTrustedTypesFor: ["'script'"],
+        trustedTypes: ["'none'"],
         baseUri: ["'none'"],
         formAction: ["'self'", allowLoopback],
         frameAncestors: ["'none'"],
@@ -233,9 +259,7 @@ export function createApp({ accounts, origin, provider, report, store }: AppOpti
 
     const person = await findPerson(c);
 
-    return person === undefined
-      ? c.redirect(`/sign-in?to=${encodeURIComponent(`/connect${new URL(c.req.url).search}`)}`)
-      : c.html(connectPage(person.name, request));
+    return person === undefined ? signInFirst(c) : c.html(connectPage(person.name, request));
   });
 
   app.post("/connect", async (c) => {
@@ -251,6 +275,42 @@ export function createApp({ accounts, origin, provider, report, store }: AppOpti
     target.searchParams.set("state", request.state);
 
     return c.redirect(target.href, 303);
+  });
+
+  app.get("/a/:id{[A-Za-z0-9_-]{22}}", async (c) => {
+    const secret = getCookie(c, SESSION_COOKIE);
+    const person =
+      secret === undefined ? undefined : await accounts.authenticate(secret, "browser");
+
+    if (secret === undefined || person === undefined) {
+      return signInFirst(c);
+    }
+
+    const { artifact, version } = await store.readVersion(
+      person,
+      c.req.param("id"),
+      parseVersion(c.req.query("version")),
+    );
+    const [ticket, publisher] = await Promise.all([
+      accounts.openView(secret, {
+        artifactId: artifact.id,
+        version: version.number,
+        entry: version.entry,
+        hosts: artifact.allowedHosts ?? [],
+      }),
+      accounts.readName(version.publisher),
+    ]);
+
+    return c.html(
+      viewerPage({
+        nonce: c.get("secureHeadersNonce") ?? "",
+        title: artifact.title,
+        publisher,
+        version: version.number,
+        publishedAt: version.publishedAt,
+        frame: `${contentUrl}/t/${ticket}`,
+      }),
+    );
   });
 
   app.post("/api/token", async (c) => {
