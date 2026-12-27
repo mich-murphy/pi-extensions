@@ -20,10 +20,9 @@ const args = ["", "  ", "on", "off"] as const;
 type Argument = (typeof args)[number];
 type Host = ReturnType<typeof fakePi>;
 
-function sessionHost(session: SessionManager, reason: Parameters<Host["startSession"]>[0]) {
+function sessionHost(session: SessionManager) {
   const pi = fakePi("rpc", {}, session);
   registerRetry(pi.pi, pi.deps);
-  pi.startSession(reason);
   return pi;
 }
 
@@ -36,7 +35,7 @@ function checkToggleNotice(pi: Host, enabled: boolean, failed: boolean): void {
     ? " Saving it failed, so it lasts only until this session is reloaded or reopened."
     : "";
   assert.deepEqual(pi.notifications.at(-1), {
-    level: "info",
+    level: failed ? "warning" : "info",
     message: `Retry is ${enabled ? "on" : "off"} for this session.${warning}`,
   });
 }
@@ -53,7 +52,7 @@ class History {
   constructor(session: SessionManager, delay: number) {
     this.session = session;
     this.delay = delay;
-    this.pi = sessionHost(session, "startup");
+    this.pi = sessionHost(session);
   }
 
   say(message: string): string {
@@ -120,11 +119,11 @@ class History {
     assert.deepEqual(this.pi.sent, [], "no background submission");
   }
 
-  rebuild(reason: Parameters<Host["startSession"]>[0], reopen = () => this.session): void {
+  rebuild(reopen = () => this.session): void {
     this.dispose();
     this.session = reopen();
     this.enabled = this.saved.get(this.session.getSessionId()) ?? true;
-    this.pi = sessionHost(this.session, reason);
+    this.pi = sessionHost(this.session);
     this.pi.advanceTo(this.delay);
     this.checkWait();
     this.probe();
@@ -214,13 +213,13 @@ async function finishHistory(
         history.session.getBranch().some(({ id }) => id === toggleId),
         false,
       );
-      history.rebuild("resume", () => SessionManager.open(diskPath(history.session), dir, dir));
+      history.rebuild(() => SessionManager.open(diskPath(history.session), dir, dir));
     },
     "fork-copies-off": () => {
       const parent = history.session.getSessionId();
       const toggleId = history.session.getLeafId();
       const leaf = history.say("fork from here");
-      history.rebuild("fork", () => {
+      history.rebuild(() => {
         history.session.createBranchedSession(leaf);
         assert.notEqual(history.session.getSessionId(), parent);
         assert.ok(
@@ -233,7 +232,7 @@ async function finishHistory(
     "compact-while-off": () => {
       const kept = history.say("first retained message");
       history.session.appendCompaction("older work summarized", kept, 4000);
-      history.rebuild("reload");
+      history.rebuild();
     },
     "no-first-message-file": () => {
       assert.equal(
@@ -241,12 +240,12 @@ async function finishHistory(
         false,
         "toggles alone do not write a session file",
       );
-      history.rebuild("reload");
-      history.rebuild("new", () => newSession(history));
+      history.rebuild();
+      history.rebuild(() => newSession(history));
     },
     "failed-on-then-rebuilt": async () => {
       await history.toggle("on", true);
-      history.rebuild("reload");
+      history.rebuild();
       hit("reload-with-armed-wait");
     },
     "failed-off-then-successful-on": async () => {
@@ -254,7 +253,7 @@ async function finishHistory(
       await history.toggle("off", true);
       hit("failed-save-with-armed-wait");
       await history.toggle("on", false);
-      history.rebuild("reload");
+      history.rebuild();
       hit("reload-with-armed-wait");
     },
   };
@@ -302,7 +301,7 @@ async function assertHistory(tc: TestCase, hit: HistoryHit, dir: string): Promis
       await history.toggle(step.choice, step.failWrite);
       history.noise(step.decoration);
       if (step.reload) {
-        history.rebuild("reload");
+        history.rebuild();
         hit(step.decoration);
       }
     }

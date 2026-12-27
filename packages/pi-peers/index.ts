@@ -3,6 +3,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type {
   AgentBeforeSettleEvent,
   AgentBeforeSettleEventResult,
+  AgentSettledEvent,
   ExtensionAPI,
   ExtensionContext,
   RegisteredCommand,
@@ -148,8 +149,9 @@ export type PeersEventPayloads = {
   message_end: { readonly type: "message_end" } & {
     message: Parameters<AdapterSession["observed"]>[0];
   };
-  agent_before_settle: Pick<AgentBeforeSettleEvent, "entries" | "type">;
-  agent_settled: { readonly type: "agent_settled" };
+  agent_before_settle: Pick<AgentBeforeSettleEvent, "entries" | "outcome" | "type">;
+  agent_settled: Pick<AgentSettledEvent, "aborted" | "type">;
+  session_tree: { readonly type: "session_tree" };
   session_compact: { readonly type: "session_compact" };
   session_compact_failed: Pick<SessionCompactFailedEvent, "aborted" | "type">;
 };
@@ -176,6 +178,7 @@ export type PeersHost = Pick<
       (name: "message_end", handler: PeersEvents["message_end"]): void;
       (name: "agent_before_settle", handler: PeersEvents["agent_before_settle"]): void;
       (name: "agent_settled", handler: PeersEvents["agent_settled"]): void;
+      (name: "session_tree", handler: PeersEvents["session_tree"]): void;
       (name: "session_compact", handler: PeersEvents["session_compact"]): void;
       (name: "session_compact_failed", handler: PeersEvents["session_compact_failed"]): void;
     };
@@ -200,6 +203,7 @@ export default function registerCommunication(
   let owned: Runtime | undefined;
   let diagnostic = "not enabled (no user-agent pi-peers.json)";
   let generation = 0;
+  let wakeHeldForRetry = false;
   const isOpen = (started: number): boolean =>
     started === generation && (started === 0 || current !== undefined);
   let running = 0;
@@ -240,7 +244,8 @@ export default function registerCommunication(
       },
       pi,
       (publisher) =>
-        isOpen(started) && (publisher === undefined || publisher === owned?.session)
+        isOpen(started) &&
+        (publisher === undefined ? !wakeHeldForRetry : publisher === owned?.session)
           ? (current ?? ctx)
           : undefined,
       setup === undefined ? undefined : reloadManagedLauncher(getAgentDir(), config, setup),
@@ -316,6 +321,7 @@ export default function registerCommunication(
   });
   pi.on("session_shutdown", async (event, ctx) => {
     generation += 1;
+    wakeHeldForRetry = false;
     const previous = owned;
     owned = undefined;
     current = undefined;
@@ -330,15 +336,37 @@ export default function registerCommunication(
   pi.on("message_end", (event) => {
     owned?.session.observed(event.message);
   });
-  pi.on("agent_before_settle", (event) => owned?.session.beforeSettle(event));
-  pi.on("agent_settled", () => {
-    owned?.session.settled();
+  pi.on("agent_before_settle", (event, ctx) => {
+    wakeHeldForRetry = event.outcome === "error" && (ctx.mode === "tui" || ctx.mode === "rpc");
+
+    if (event.outcome === "aborted") {
+      owned?.session.settled();
+    }
+
+    return wakeHeldForRetry ? undefined : owned?.session.beforeSettle(event);
+  });
+  pi.on("agent_settled", (event) => {
+    wakeHeldForRetry &&= !event.aborted;
+
+    if (event.aborted) {
+      owned?.session.settled();
+    } else {
+      owned?.session.pumpSoon();
+    }
+  });
+  pi.on("session_tree", () => {
+    if (wakeHeldForRetry) {
+      wakeHeldForRetry = false;
+      owned?.session.settled();
+    }
   });
   pi.on("session_compact", () => {
     owned?.session.afterCompaction();
   });
   pi.on("session_compact_failed", (event) => {
-    owned?.session.afterCompaction(event.aborted);
+    if (!wakeHeldForRetry) {
+      owned?.session.afterCompaction(event.aborted);
+    }
   });
 
   const replaceRuntime = async (
@@ -444,7 +472,9 @@ export default function registerCommunication(
     return { connected: session.status().connected, technical: [] };
   };
 
-  const summary = () => statusSummary(owned?.session.status(), diagnostic);
+  const liveStatus = () =>
+    owned === undefined ? undefined : { ...owned.session.status(), heldForRetry: wakeHeldForRetry };
+  const summary = () => statusSummary(liveStatus(), diagnostic);
   const liveLinks = () => owned?.session.linkStates() ?? [];
 
   const reconnectOutcome = async (ctx: PeersContext): Promise<Outcome> => {
@@ -554,7 +584,7 @@ export default function registerCommunication(
       hasResetTarget(agentDir).catch(() => true),
     ]);
 
-    const status = statusSummary(owned?.session.status(), diagnostic, { inMenu: true });
+    const status = statusSummary(liveStatus(), diagnostic, { inMenu: true });
 
     return {
       status: { value: STATE_VALUES[status.state], lines: statusText(status).split("\n") },

@@ -22,13 +22,15 @@ Before you begin, make sure that you're on macOS. The extension uses `/usr/bin/c
 
 ## Turn sleep prevention on or off
 
-The following table lists the commands. Pi doesn't save the setting, so sleep prevention is on again after you reload Pi, or start or switch sessions.
+The following table lists the commands.
 
 | Command | Effect |
 | --- | --- |
 | `/coffee` | Toggles sleep prevention. |
 | `/coffee on` | Turns sleep prevention on, even in the middle of a turn. |
 | `/coffee off` | Turns sleep prevention off, and stops `caffeinate`. |
+
+Pi saves the setting with the session, so it survives `/reload` and reopening. New, forked, and cloned sessions start with sleep prevention on.
 
 ## Troubleshoot
 

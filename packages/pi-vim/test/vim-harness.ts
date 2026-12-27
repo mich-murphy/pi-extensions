@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { CustomEditor, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   KeybindingsManager,
@@ -34,14 +35,23 @@ export type VimSession = {
   readonly notices: Array<Notice>;
   readonly command: VimCommand;
   readonly startSession: () => void;
+  readonly installEditor: (factory: EditorFactory | undefined) => void;
+  readonly activeEditor: () => EditorFactory | undefined;
+  readonly failNextSwitch: () => void;
   readonly runCommand: (args: string) => Promise<void>;
 };
 
-export function loadVim(mode: ExtensionContext["mode"]): VimSession {
+export function loadVim(
+  mode: ExtensionContext["mode"],
+  sessionManager = SessionManager.inMemory("/repo", { id: "session-a" }),
+): VimSession {
   let sessionStart: SessionStartHandler | undefined;
   let command: VimCommand | undefined;
 
   const piDouble: VimRegistration = {
+    appendEntry(customType, data): void {
+      sessionManager.appendCustomEntry(customType, data);
+    },
     on(event, handler): void {
       if (event === "session_start") {
         sessionStart = handler;
@@ -66,13 +76,25 @@ export function loadVim(mode: ExtensionContext["mode"]): VimSession {
 
   const editors: Array<EditorFactory | undefined> = [];
   const notices: Array<Notice> = [];
+  let active: EditorFactory | undefined;
+  let failing = false;
+  const installEditor = (factory: EditorFactory | undefined): void => {
+    editors.push(factory);
+
+    if (failing) {
+      failing = false;
+      throw new Error("switch failed");
+    }
+
+    active = factory;
+  };
 
   const contextDouble = {
     mode,
+    sessionManager,
     ui: {
-      setEditorComponent(factory: EditorFactory | undefined): void {
-        editors.push(factory);
-      },
+      setEditorComponent: installEditor,
+      getEditorComponent: () => editors.at(-1),
       notify(message: string, type?: "info" | "warning" | "error"): void {
         notices.push({ message, type });
       },
@@ -86,6 +108,11 @@ export function loadVim(mode: ExtensionContext["mode"]): VimSession {
     editors,
     notices,
     command: registered,
+    installEditor,
+    activeEditor: () => active,
+    failNextSwitch: () => {
+      failing = true;
+    },
     startSession: () => {
       start({ type: "session_start", reason: "startup" }, contextDouble);
     },

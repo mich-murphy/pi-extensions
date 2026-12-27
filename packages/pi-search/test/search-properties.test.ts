@@ -83,7 +83,7 @@ class Driver {
     const notice = this.fake.notices.at(-1);
 
     if (next === undefined) {
-      assert.equal(notice, "Usage: /search [on|off]");
+      assert.deepEqual(notice, { message: "Usage: /search [on|off]", level: "warning" });
       this.hit("invalid argument");
       return;
     }
@@ -95,10 +95,10 @@ class Driver {
     }
 
     const pending = next && !this.compacted() ? PENDING : "";
-    assert.equal(
-      notice,
-      `History search is ${next ? "on" : "off"} for this session.${pending}${fail ? UNSAVED : ""}`,
-    );
+    assert.deepEqual(notice, {
+      message: `History search is ${next ? "on" : "off"} for this session.${pending}${fail ? UNSAVED : ""}`,
+      level: fail ? "warning" : "info",
+    });
     this.reachedBy(next, wasDeclared, fail);
   }
 

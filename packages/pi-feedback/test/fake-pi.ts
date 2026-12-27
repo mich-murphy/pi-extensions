@@ -31,11 +31,17 @@ type SessionTreeHandler = (event: SessionTreeEvent) => void;
 
 type ShutdownHandler = () => Promise<void>;
 
-type RunStartHandler = () => void;
+type RunStartHandler = (
+  event: { type: "before_agent_start" },
+  ctx: { sessionManager: SessionManager },
+) => void;
 
 type AgentEndHandler = (event: { type: "agent_end" }) => Promise<void>;
 
-type CompactHandler = (event: { type: "session_compact" }) => void;
+type CompactHandler = (
+  event: { type: "session_compact" },
+  ctx: { sessionManager: SessionManager },
+) => void;
 
 type Handler =
   | EndHandler
@@ -347,12 +353,12 @@ export function fakePi(
     },
     compacted: () => {
       for (const handler of compactHandlers) {
-        handler({ type: "session_compact" });
+        handler({ type: "session_compact" }, { sessionManager });
       }
     },
     runStart: () => {
       for (const handler of runStartHandlers) {
-        handler();
+        handler({ type: "before_agent_start" }, { sessionManager });
       }
     },
     runEnd: async () => {

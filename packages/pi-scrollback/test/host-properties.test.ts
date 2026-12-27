@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import type { TestCase } from "@hegeldev/hegel";
 import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
@@ -99,7 +100,11 @@ type Command = Parameters<ScrollRegistration["registerCommand"]>[1];
 function lifecycle(tui: ReturnType<typeof propertyTui>["tui"]) {
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, Command>();
+  const session = SessionManager.inMemory("/repo", { id: "session-a" });
   scrollback({
+    appendEntry: (customType, data) => {
+      session.appendCustomEntry(customType, data);
+    },
     on: (name, handler) => {
       handlers.set(name, handler);
     },
@@ -113,6 +118,7 @@ function lifecycle(tui: ReturnType<typeof propertyTui>["tui"]) {
   let widget: (Component & { dispose?: () => void }) | undefined;
   const ctx: ScrollCommandContext = {
     mode: "tui",
+    sessionManager: session,
     ui: {
       theme,
       notify: () => undefined,

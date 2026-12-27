@@ -8,6 +8,7 @@ const SOURCES = [
   "history.ts",
   "../shared/on-off-command.ts",
   "../shared/session-setting.ts",
+  "../shared/session-toggle.ts",
 ];
 
 export type Counts = {

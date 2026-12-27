@@ -1,16 +1,16 @@
-import type { Types } from "effect";
 import { describe, expect, test } from "vitest";
 import { onOffCommand } from "../on-off-command";
-import type { OnOffContext, OnOffOptions } from "../on-off-command";
+import type { OnOffContext } from "../on-off-command";
 
+type Outcome = { readonly note: string; readonly level: "info" | "warning" };
 type Notice = readonly [string, "info" | "warning"];
 
-function harness(note?: (enabled: boolean) => string) {
+function harness(outcome: (enabled: boolean) => Outcome = () => ({ note: "", level: "info" })) {
   const notices: Array<Notice> = [];
   const applied: Array<boolean> = [];
   let state = true;
 
-  const options: Types.Mutable<OnOffOptions<OnOffContext>> = {
+  const command = onOffCommand<OnOffContext>({
     name: "demo",
     label: "Demo",
     description: "Turn demo on or off",
@@ -18,14 +18,10 @@ function harness(note?: (enabled: boolean) => string) {
     apply: (enabled) => {
       state = enabled;
       applied.push(enabled);
+
+      return outcome(enabled);
     },
-  };
-
-  if (note !== undefined) {
-    options.note = note;
-  }
-
-  const command = onOffCommand(options);
+  });
 
   const ctx = {
     ui: { notify: (message: string, type: "info" | "warning") => notices.push([message, type]) },
@@ -72,8 +68,11 @@ describe("onOffCommand", () => {
   });
 
   test("appends the note to the confirmation", async () => {
-    const { run, notices } = harness((enabled) => ` Requested: ${String(enabled)}.`);
+    const { run, notices } = harness((enabled) => ({
+      note: ` Requested: ${String(enabled)}.`,
+      level: "warning",
+    }));
     await run("off");
-    expect(notices).toStrictEqual([["Demo is off for this session. Requested: false.", "info"]]);
+    expect(notices).toStrictEqual([["Demo is off for this session. Requested: false.", "warning"]]);
   });
 });

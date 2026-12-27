@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import { CaffeinateProcessError, registerCoffee } from "../coffee-lifecycle";
 import type { CaffeinateNotice } from "../coffee-lifecycle";
@@ -30,8 +31,12 @@ class FakeCaffeinate {
   }
 }
 
-function harness(platform: NodeJS.Platform = "darwin", exitsWhenStopped = true) {
-  const pi = fakePi(true);
+function harness(
+  platform: NodeJS.Platform = "darwin",
+  exitsWhenStopped = true,
+  session = SessionManager.inMemory("/repo", { id: "session-a" }),
+) {
+  const pi = fakePi(true, session);
   const clock = fakeClock();
   const spawned: Array<{ args: ReadonlyArray<string>; child: FakeCaffeinate }> = [];
   registerCoffee(pi.pi, {
@@ -51,7 +56,8 @@ function harness(platform: NodeJS.Platform = "darwin", exitsWhenStopped = true) 
 
 describe("coffee lifecycle", () => {
   test("registers only /coffee outside macOS and never spawns", async () => {
-    const pi = harness("linux");
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    const pi = harness("linux", true, session);
 
     await pi.emit("agent_start");
     pi.setIdle(false);
@@ -59,6 +65,7 @@ describe("coffee lifecycle", () => {
     await pi.command("");
     await pi.command("");
 
+    expect(session.getEntries()).toStrictEqual([]);
     expect(pi.registeredEvents()).toStrictEqual([]);
     expect(pi.registeredCommands()).toStrictEqual(["coffee"]);
     expect(pi.spawned).toHaveLength(0);
@@ -294,5 +301,40 @@ describe("/coffee command", () => {
     pi.setIdle(true);
     await pi.emit("agent_settled");
     expect(pi.spawned[0]?.child.stops).toBe(1);
+  });
+});
+
+describe("the saved /coffee setting", () => {
+  test.each(["agent_start", "session_before_compact"])(
+    "keeps off after the extension is registered again, from the first %s",
+    async (event) => {
+      const session = SessionManager.inMemory("/repo", { id: "session-a" });
+      const first = harness("darwin", true, session);
+      await first.command("off");
+      await first.emit("session_shutdown");
+
+      const reloaded = harness("darwin", true, session);
+      reloaded.setIdle(false);
+      await reloaded.emit(event);
+
+      expect(reloaded.spawned).toHaveLength(0);
+      expect(reloaded.clock.active.size).toBe(0);
+      await reloaded.command("");
+      expect(reloaded.notifications.at(-1)?.message).toBe("Coffee is on for this session.");
+    },
+  );
+
+  test("still applies a setting that cannot be saved, and warns", async () => {
+    const pi = harness();
+    pi.failAppends(new Error("disk full"));
+    await pi.command("off");
+    await pi.emit("agent_start");
+
+    expect(pi.spawned).toHaveLength(0);
+    expect(pi.notifications.at(-1)).toStrictEqual({
+      message:
+        "Coffee is off for this session. Saving it failed, so it lasts only until this session is reloaded or reopened.",
+      level: "warning",
+    });
   });
 });

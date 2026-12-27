@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { MockInstance } from "vitest";
 import { describe, expect, test, vi } from "vitest";
 import { initTheme } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme";
@@ -13,13 +14,16 @@ type CommandContext = Parameters<Command["handler"]>[1];
 
 initTheme("dark");
 
-type Installed = { renders: MockInstance<() => void> };
+type Installed = { renders: MockInstance<() => void>; dispose: () => void };
 
-function setup(mode = "tui") {
+function setup(mode = "tui", session = SessionManager.inMemory("/repo", { id: "session-a" })) {
   const adapters: Array<Installed> = [];
   const handlers = new Map<string, Handler>();
   const commands = new Map<string, Command>();
   scrollback({
+    appendEntry: (customType, data) => {
+      session.appendCustomEntry(customType, data);
+    },
     on: (name, handler) => {
       handlers.set(name, handler);
     },
@@ -32,13 +36,17 @@ function setup(mode = "tui") {
     if (content !== undefined) {
       const tui = testTui();
       const renders = vi.spyOn(tui, "requestRender").mockImplementation(() => undefined);
-      content(tui, testTheme());
-      adapters.push({ renders });
+      const component = content(tui, testTheme());
+      adapters.push({ renders, dispose: () => component.dispose?.() });
     }
   });
 
   const notify = vi.fn<CommandContext["ui"]["notify"]>();
-  const ctx: CommandContext = { mode, ui: { setWidget, notify, theme: testTheme() } };
+  const ctx: CommandContext = {
+    mode,
+    sessionManager: session,
+    ui: { setWidget, notify, theme: testTheme() },
+  };
   const command = commands.get("scrollback");
 
   if (command === undefined) {
@@ -91,11 +99,39 @@ describe("/scrollback [on|off]", () => {
     await run("off");
     start();
     expect(adapters).toHaveLength(0);
-    expect(setWidget).toHaveBeenCalledTimes(1);
+    expect(setWidget).not.toHaveBeenCalled();
     await run("on");
     expect(adapters).toHaveLength(1);
     start();
     expect(adapters[0]?.renders).toHaveBeenCalledTimes(1);
+    expect(adapters).toHaveLength(2);
+  });
+
+  test("turning on again retries an install that failed", async () => {
+    const { adapters, run, setWidget } = setup();
+    await run("off");
+    setWidget.mockImplementationOnce(() => {
+      throw new Error("no terminal");
+    });
+    await expect(run("on")).rejects.toThrow("no terminal");
+    await run("on");
+    expect(adapters).toHaveLength(1);
+  });
+
+  test("turning on reinstalls a row that Pi disposed", async () => {
+    const { adapters, start, run } = setup();
+    start();
+    adapters[0]?.dispose();
+    await run("on");
+    expect(adapters).toHaveLength(2);
+  });
+
+  test("disposing a replaced row again keeps the new one", async () => {
+    const { adapters, start, run } = setup();
+    start();
+    start();
+    adapters[0]?.dispose();
+    await run("on");
     expect(adapters).toHaveLength(2);
   });
 
@@ -107,5 +143,22 @@ describe("/scrollback [on|off]", () => {
     expect(adapters[0]?.renders).not.toHaveBeenCalled();
     await run("");
     expect(notify).toHaveBeenLastCalledWith("Scrollback is off for this session.", "info");
+  });
+});
+
+describe("the saved /scrollback setting", () => {
+  test("keeps off after the extension is registered again on the same session", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    const first = setup("tui", session);
+    first.start();
+    await first.run("off");
+
+    const reloaded = setup("tui", session);
+    reloaded.start();
+
+    expect(reloaded.adapters).toHaveLength(0);
+    await reloaded.run("");
+    expect(reloaded.notify).toHaveBeenLastCalledWith("Scrollback is on for this session.", "info");
+    expect(reloaded.adapters).toHaveLength(1);
   });
 });

@@ -14,15 +14,12 @@ import type {
   MessageRenderOptions,
   MessageRenderer,
   ModelSelectEvent,
-  RegisteredCommand,
-  SessionStartEvent,
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import { formatIsoOffset, makeZoned, zoneMakeLocal } from "effect/DateTime";
 import { isSome } from "effect/Option";
-import { isFailure, try as tryResult } from "effect/Result";
 import {
   Boolean as SchemaBoolean,
   Finite,
@@ -33,9 +30,9 @@ import {
   isGreaterThan,
   makeFilter,
 } from "effect/Schema";
-import { onOffCommand } from "../shared/on-off-command";
-import { readSessionSetting } from "../shared/session-setting";
+import type { OnOffCommand } from "../shared/on-off-command";
 import type { SettingSession } from "../shared/session-setting";
+import { sessionToggle } from "../shared/session-toggle";
 import { UNEXPLAINED_CLAUDE_FAILURES } from "../shared/unexplained-claude-failures";
 import { USAGE_LIMIT_CHANNEL, ceilMinute, readUsageLimitNotice } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
@@ -43,8 +40,6 @@ import type { UsageLimitNotice } from "../shared/usage-limit";
 const RETRY_TYPE = "retry";
 
 const LEGACY_RETRY_TYPE = "auto-resume";
-
-const SETTING_TYPE = "pi-retry-toggle";
 
 const MARKER_TYPES: ReadonlySet<string> = new Set([RETRY_TYPE, LEGACY_RETRY_TYPE]);
 
@@ -95,7 +90,6 @@ export type RetryContext = Pick<ExtensionContext, "mode" | "isIdle"> & {
 };
 
 export type RetryHandlers = {
-  session_start: (event: Pick<SessionStartEvent, "type" | "reason">, ctx: RetryContext) => void;
   agent_start: (event: { readonly type: "agent_start" }) => void;
   turn_start: (event: { readonly type: "turn_start" }) => void;
   turn_end: (event: { readonly type: "turn_end" }, ctx: RetryContext) => void;
@@ -118,14 +112,8 @@ export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"
   readonly getSettings: () => RetrySettingsInput | ReturnType<ExtensionAPI["getSettings"]>;
   readonly registerMessageRenderer: (customType: string, renderer: MarkerRenderer) => void;
   readonly events: Pick<ExtensionAPI["events"], "on">;
-  readonly registerCommand: (
-    name: string,
-    options: Pick<RegisteredCommand, "description" | "getArgumentCompletions"> & {
-      readonly handler: (args: string, ctx: RetryContext) => Promise<void>;
-    },
-  ) => void;
+  readonly registerCommand: (name: string, options: OnOffCommand<RetryContext>) => void;
   readonly on: {
-    (name: "session_start", handler: RetryHandlers["session_start"]): void;
     (name: "agent_start", handler: RetryHandlers["agent_start"]): void;
     (name: "turn_start", handler: RetryHandlers["turn_start"]): void;
     (name: "turn_end", handler: RetryHandlers["turn_end"]): void;
@@ -297,14 +285,12 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   const { now, monotonicNow, every, after, random, formatTime, writeStderr } = dependencies;
   const timeFor = (plan: WaitPlan): number =>
     plan.reason === "usage-limit" ? now() : monotonicNow();
-  let enabled = true;
   let acceptingNotice = false;
   let switchedAway = false;
   let publishedThisTurn: UsageLimitNotice | undefined;
   let wait: Wait | undefined;
   let streak: Streak | undefined;
   let warnedAboutSettings = false;
-  let unsaved = false;
 
   const cancel = (): void => {
     if (wait === undefined) {
@@ -316,6 +302,19 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     stop();
     ctx.ui.setWidget(RETRY_TYPE, undefined);
   };
+
+  const toggle = sessionToggle<RetryContext>(pi, {
+    name: RETRY_TYPE,
+    label: "Retry",
+    description:
+      "Turn automatic retry after usage limits and transient provider errors on or off for this session",
+    changed: (enabled) => {
+      if (!enabled) {
+        cancel();
+        streak = undefined;
+      }
+    },
+  });
 
   const giveUp = (ctx: RetryContext, retries: number): void => {
     streak = undefined;
@@ -453,7 +452,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     const current = now();
     const delay = resetsAt - current;
 
-    if (!enabled || delay < -CLOCK_SKEW_MS || delay > MAX_WAIT_MS) {
+    if (!toggle.enabled(ctx.sessionManager) || delay < -CLOCK_SKEW_MS || delay > MAX_WAIT_MS) {
       return undefined;
     }
 
@@ -470,7 +469,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     ctx: RetryContext,
   ): ContextEditEntryDraft | undefined => {
     if (
-      !enabled ||
+      !toggle.enabled(ctx.sessionManager) ||
       (ctx.mode !== "tui" && ctx.mode !== "rpc") ||
       !isTransientFailure(failed.message, ctx.model?.contextWindow)
     ) {
@@ -513,10 +512,6 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   for (const type of MARKER_TYPES) {
     pi.registerMessageRenderer(type, renderMarker);
   }
-
-  pi.on("session_start", (_event, ctx) => {
-    enabled = readSessionSetting(ctx.sessionManager, SETTING_TYPE) ?? true;
-  });
 
   pi.on("agent_start", () => {
     cancel();
@@ -613,36 +608,5 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     streak = undefined;
   });
 
-  pi.registerCommand(
-    RETRY_TYPE,
-    onOffCommand<RetryContext>({
-      name: RETRY_TYPE,
-      label: "Retry",
-      description:
-        "Turn automatic retry after usage limits and transient provider errors on or off for this session",
-      enabled: () => enabled,
-      apply: (next, ctx) => {
-        enabled = next;
-
-        if (!enabled) {
-          cancel();
-          streak = undefined;
-        }
-
-        unsaved = isFailure(
-          tryResult(() => {
-            pi.appendEntry(SETTING_TYPE, {
-              version: 1,
-              enabled: next,
-              sessionId: ctx.sessionManager.getSessionId(),
-            });
-          }),
-        );
-      },
-      note: () =>
-        unsaved
-          ? " Saving it failed, so it lasts only until this session is reloaded or reopened."
-          : "",
-    }),
-  );
+  pi.registerCommand(RETRY_TYPE, toggle.command);
 }
