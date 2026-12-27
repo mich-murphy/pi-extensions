@@ -51,7 +51,12 @@ describe("claude SDK release contract", () => {
 
   test("overrides every SDK platform binary with the empty stub", async () => {
     const root = Schema.decodeUnknownSync(
-      Schema.Struct({ overrides: Schema.Record(Schema.String, Schema.String) }),
+      Schema.Struct({
+        overrides: Schema.Record(
+          Schema.String,
+          Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.String)]),
+        ),
+      }),
     )(await readJson(new URL("../../../package.json", import.meta.url)));
 
     const lock = Schema.decodeUnknownSync(
