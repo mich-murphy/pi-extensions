@@ -405,19 +405,22 @@ describe("explicit owned installation repair with actual native helper", () => {
   test.each(["prepared", "reset"] as const)(
     "an unfinished %s record alone blocks setup",
     async (kind) => {
-      const { agent, paths, journal } = await recordRepair(fixture);
+      const { agent, paths, metadata, journal } = await recordRepair(fixture);
       await rm(journal);
       const unfinished = { prepared: paths.prepared, reset: join(paths.directory, "reset.json") };
       await writeFile(unfinished[kind], "{}", { mode: 0o600 });
       const ui = dialog(["APPLY"]);
-      await setupCommand(agent, ui, vi.fn<ActivatePlan>(), {
+      const activate = vi.fn<ActivatePlan>();
+      await setupCommand(agent, ui, activate, {
         backend: { acquire: async () => builtGateway },
         description: "TEST",
       });
       expect(ui.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("Setup blocked"),
+        "A previous setup did not finish. Choose Reset in /peers, then Setup again.",
         "warning",
       );
+      expect(activate).not.toHaveBeenCalled();
+      await expect(readFile(paths.metadata)).resolves.toStrictEqual(metadata);
     },
   );
 });

@@ -102,6 +102,14 @@ const resettable: ReadonlyArray<Case> = [
     route: "Interrupted",
   },
   {
+    name: "a reset that stopped before archiving anything",
+    disturb: async (state) => {
+      const { adapter, gateway, metadata } = state.paths;
+      await leaveResetLedger(state, [adapter, gateway, metadata]);
+    },
+    route: "Interrupted",
+  },
+  {
     name: "a reset that stopped after archiving pi-peers.json",
     disturb: async (state) => {
       const { adapter, gateway, metadata } = state.paths;
@@ -113,7 +121,7 @@ const resettable: ReadonlyArray<Case> = [
   {
     name: "a leftover prepared.json",
     disturb: async ({ paths }) => write(paths.prepared, "{}"),
-    route: "Blocked",
+    route: "Interrupted",
   },
 ];
 
