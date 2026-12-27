@@ -138,16 +138,12 @@ function localRows(
 
 const PERMISSIONS_HELP = "What other sessions on this account may do with this one.";
 
-function permissionsRow(
-  choices: () => LocalChoices,
-  set: (next: LocalChoices) => void,
-  description = PERMISSIONS_HELP,
-): Row {
+function permissionsRow(choices: () => LocalChoices, set: (next: LocalChoices) => void): Row {
   return {
     id: "permissions",
     label: "Permissions",
     value: `${choices().permissions.length} of ${permissions.length} on`,
-    description,
+    description: PERMISSIONS_HELP,
     activation: {
       kind: "open",
       screen: () => ({
