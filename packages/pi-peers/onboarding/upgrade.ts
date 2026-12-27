@@ -204,7 +204,7 @@ const CHANGE_LINES = [
 ];
 
 const CHANGE_TECHNICAL =
-  "Owned config/metadata replaced only by CAS under the setup lock; .previous-* snapshots kept. No blanket /reload, process/PID killing or uncertain-send replay.";
+  "Owned config/metadata rechecked against their saved hashes under the setup lock, then replaced; no previous copy is kept. No blanket /reload, process/PID killing or uncertain-send replay.";
 
 async function otherAddress(command: string, self: TailscaleSelf, host: string): Promise<string> {
   const address = await resolveHost(command, host);
@@ -398,7 +398,7 @@ function editDetails(manage: Manage, plan: LocalPlan | undefined): Array<string>
     ],
     [
       ...(plan === undefined ? [] : [localReview(plan, link !== undefined)]),
-      `Owned config/metadata replaced only by CAS under the setup lock; .previous-* snapshots kept. Socket ${visibleText(manage.config.socketPath)} unchanged. A single machine-bound restart may be sent; it is never replayed. This Pi runtime is replaced only while idle, with a new nonce. No send replay.`,
+      `Owned config/metadata rechecked against their saved hashes under the setup lock, then replaced; no previous copy is kept. Socket ${visibleText(manage.config.socketPath)} unchanged. A single machine-bound restart may be sent; it is never replayed. This Pi runtime is replaced only while idle, with a new nonce. No send replay.`,
     ],
   );
 }

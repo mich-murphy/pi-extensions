@@ -388,7 +388,8 @@ describe("unreadable setup files", () => {
         vi.mocked(ctx.ui.notify).mock.calls,
       ]);
 
-      expect(shown).toContain("saved files are unreadable");
+      expect(shown).toContain("the record of the installed gateway program is damaged");
+      expect(shown).toContain("aside if they exist, then reopen Pi");
       expect(shown).not.toContain(secret);
     } finally {
       await rm(agent, { recursive: true, force: true });
