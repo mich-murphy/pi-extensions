@@ -263,6 +263,9 @@ export class AdapterSession {
       return;
     }
 
+    this.pumpSoon();
+  }
+  pumpSoon(): void {
     if (this.disposed || this.deferred !== undefined) {
       return;
     }

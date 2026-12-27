@@ -19,6 +19,7 @@ async function retryAndPeers(
     readonly order?: "retry first" | "peers first";
     readonly mode?: "rpc" | "print";
     readonly configured?: boolean;
+    readonly first?: ExtensionFactory;
     readonly last?: ExtensionFactory;
   } = {},
 ) {
@@ -28,10 +29,11 @@ async function retryAndPeers(
     registerRetry(pi, clock.deps);
   };
   const pair = [retryExtension, peers];
+  const { first = () => undefined } = options;
   const host = await offlinePeersSession({
     mode,
     configured,
-    factories: [...(order === "retry first" ? pair : pair.toReversed()), last],
+    factories: [first, ...(order === "retry first" ? pair : pair.toReversed()), last],
   });
   const { session, faux, notices } = host;
 
@@ -209,6 +211,42 @@ describe("a peer message around a failed turn, with pi-retry and pi-peers in a r
     await expect.poll(() => host.faux.state.callCount).toBe(2);
     await host.session.waitForIdle();
     expect(host.state()).toStrictEqual({ modelCalls: 2, waits: 0, notices: 1 });
+  });
+
+  test("a message that arrives while settling doesn't cancel a retry another extension causes", async () => {
+    const whileSettling: Array<() => Promise<void>> = [];
+    const onceSettled: Array<() => void> = [];
+    const host = await retryAndPeers({
+      first: (pi) => {
+        onceSettled.push(() => {
+          pi.sendMessage(
+            { customType: "other", content: "more work", display: false },
+            { triggerTurn: true },
+          );
+        });
+        pi.on("agent_settled", () => onceSettled.shift()?.());
+      },
+      last: (pi) => {
+        pi.on("agent_before_settle", async () => whileSettling.shift()?.());
+      },
+    });
+    whileSettling.push(async () => {
+      await host.deliver("4");
+      await setImmediate();
+    });
+    host.faux.setResponses([
+      fauxAssistantMessage("first"),
+      failure(),
+      fauxAssistantMessage("retried"),
+      fauxAssistantMessage("done"),
+    ]);
+    await host.session.prompt("go");
+    await expect.poll(() => host.state().waits).toBe(1);
+    await setImmediate();
+    await host.session.waitForIdle();
+    expect(host.state()).toStrictEqual({ modelCalls: 2, waits: 1, notices: 0 });
+    await host.retryDue();
+    expect(host.state()).toStrictEqual({ modelCalls: 4, waits: 0, notices: 1 });
   });
 
   test("a failed turn that nothing will retry doesn't hold messages back", async () => {

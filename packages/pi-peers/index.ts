@@ -348,15 +348,11 @@ export default function registerCommunication(
   pi.on("agent_settled", (event) => {
     wakeHeldForRetry &&= !event.aborted;
 
-    if (wakeHeldForRetry) {
-      return;
+    if (event.aborted) {
+      owned?.session.settled();
+    } else {
+      owned?.session.pumpSoon();
     }
-
-    if (!event.aborted) {
-      owned?.session.pumpIdle();
-    }
-
-    owned?.session.settled();
   });
   pi.on("session_tree", () => {
     if (wakeHeldForRetry) {
