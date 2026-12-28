@@ -17,8 +17,6 @@ if (!existsSync(piAiExtensionView)) {
   );
 }
 
-const SERIALIZE_CPU_HEAVY_NATIVE_CLI_BOOT_FILES_ON_SHARED_CI_RUNNERS = process.env.CI === "true";
-
 export default defineConfig({
   resolve: {
     alias: [
@@ -30,7 +28,6 @@ export default defineConfig({
     include: ["packages/*/test/**/*.test.ts"],
     exclude: [...configDefaults.exclude, "**/onboarding-entry-native-properties.test.ts"],
     setupFiles: ["test-support/isolate-git.ts"],
-    fileParallelism: !SERIALIZE_CPU_HEAVY_NATIVE_CLI_BOOT_FILES_ON_SHARED_CI_RUNNERS,
     maxWorkers: 2,
     coverage: {
       provider: "istanbul",
