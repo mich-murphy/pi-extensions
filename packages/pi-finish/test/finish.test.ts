@@ -20,6 +20,7 @@ const UNFINISHED = "The parser is fixed. The regression test is next.";
 const WAITING = "CI is still running, and the docs are still to do.";
 const FINISHED = "The parser is fixed and tested.";
 const PUSH = "Automated check from the harness";
+const FAILING = "Automatic continue: last check failed";
 const PROBE = { calls: "probe" } as const;
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const cleanups: Array<() => Promise<void>> = [];
@@ -47,6 +48,12 @@ async function fakeJev({ state, questions }: ClassifierContext): Promise<Answere
     ),
   };
 }
+
+const noSignIn: Classify = async () => ({
+  stopReason: "error",
+  answers: {},
+  errorMessage: "No sign-in",
+});
 
 function fullPackets(sent: ReadonlyArray<ClassifierContext>): Array<string> {
   return sent.flatMap(({ state }) => (typeof state.packet === "string" ? [state.packet] : []));
@@ -88,6 +95,7 @@ async function start(
   const requests: Array<string> = [];
   const sentToJev: Array<ClassifierContext> = [];
   const notices: Array<string> = [];
+  const statuses: Array<string | undefined> = [];
   const counts = { probes: 0 };
   const running: { session?: AgentSession } = {};
   const settingsManager = SettingsManager.inMemory({
@@ -218,6 +226,9 @@ async function start(
             notify: (message: string) => {
               notices.push(message);
             },
+            setStatus: (_key: string, text: string | undefined) => {
+              statuses.push(text);
+            },
           },
         }
       : {},
@@ -230,7 +241,7 @@ async function start(
         entry.type === "custom" && entry.customType === "pi-finish-decision" ? [entry.data] : [],
       );
 
-  return { session, requests, counts, sentToJev, notices, decisions };
+  return { session, requests, counts, sentToJev, notices, statuses, decisions };
 }
 
 describe("automatic continue", () => {
@@ -304,7 +315,7 @@ describe("automatic continue", () => {
 
   test("ends the turn as normal when Jev fails, and warns once", async () => {
     const { session, requests, notices, decisions } = await start([UNFINISHED, UNFINISHED], {
-      classify: async () => ({ stopReason: "error", answers: {}, errorMessage: "No sign-in" }),
+      classify: noSignIn,
     });
     await session.prompt("Fix the parser");
     await session.prompt("And the lexer");
@@ -315,6 +326,33 @@ describe("automatic continue", () => {
       { push: false, error: "No sign-in" },
       { push: false, error: "No sign-in" },
     ]);
+  });
+
+  test("shows a failed check in the footer until a check works, then warns afresh", async () => {
+    const jev = { classify: noSignIn };
+    const { session, notices, statuses } = await start([FINISHED, FINISHED, FINISHED, FINISHED], {
+      classify: async (context, signal) => jev.classify(context, signal),
+    });
+    await session.prompt("Fix the parser");
+    await session.prompt("Fix the lexer");
+    expect(statuses).toStrictEqual([FAILING]);
+
+    jev.classify = fakeJev;
+    await session.prompt("Fix the printer");
+    expect(statuses).toStrictEqual([FAILING, undefined]);
+
+    jev.classify = noSignIn;
+    await session.prompt("Fix the docs");
+    expect(statuses).toStrictEqual([FAILING, undefined, FAILING]);
+    expect(notices).toHaveLength(2);
+  });
+
+  test("clears a failed check from the footer on /finish off", async () => {
+    const { session, statuses } = await start([FINISHED], { classify: noSignIn });
+    await session.prompt("Fix the parser");
+    await session.prompt("/finish off");
+
+    expect(statuses).toStrictEqual([FAILING, undefined]);
   });
 
   test("ends the turn as normal when Jev leaves a question unanswered", async () => {
@@ -340,13 +378,13 @@ describe("automatic continue", () => {
           signal.addEventListener("abort", resolve);
         });
 
-        return { stopReason: "aborted", answers: {}, errorMessage: "Timed out" };
+        return { stopReason: "aborted", answers: {}, errorMessage: "Request aborted" };
       },
     });
     await session.prompt("Fix the parser");
 
     expect(requests).toHaveLength(1);
-    expect(decisions()).toStrictEqual([{ push: false, error: "Timed out" }]);
+    expect(decisions()).toStrictEqual([{ push: false, error: "Jev took longer than two seconds" }]);
   });
 
   test("does not continue when the user cancels during the check", async () => {

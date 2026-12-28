@@ -123,6 +123,10 @@ function requests({ packet, conversation, final }: Packet): ReadonlyArray<Classi
 }
 
 function read({ answers, stopReason, errorMessage }: ClassifierResult): Answers {
+  if (stopReason === "aborted") {
+    throw new Error("Jev took longer than two seconds");
+  }
+
   if (stopReason !== "stop") {
     throw new Error(errorMessage ?? `Jev ended with ${stopReason}`);
   }
