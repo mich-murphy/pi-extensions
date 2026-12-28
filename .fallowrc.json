@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
-  "minimumVersion": "4.0.1",
+  "minimumVersion": "4.1.0",
   "framework": [
     {
       "name": "gateway-nix-consumer-ci",
