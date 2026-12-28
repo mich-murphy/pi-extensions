@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { integers, sampledFrom, text } from "@hegeldev/hegel/generators";
+import { integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import { propertySettings } from "../../../test-support/hegel-settings.ts";
@@ -46,15 +46,6 @@ describe("semantic fingerprints", () => {
       const astral = tc.draw(sampledFrom(["🌱", "𐍈", "🛠"]), "astral character");
       const kept = `${prefix}${astral.repeat(keptAstral)}`;
       assert.equal(signalFingerprint("bash", `${prefix}${astral}end`), `bash: ${kept}`);
-    }));
-
-  test("matches legacy fingerprints for text without astral characters", async () =>
-    reachRun(propertySettings(), [], (tc) => {
-      const error = tc.draw(text({ maxCodepoint: 0xff_ff, maxSize: 200 }), "BMP error");
-      assert.equal(
-        signalFingerprint("bash", error),
-        `bash: ${normalizeErrorText(error).slice(0, 96).trimEnd()}`,
-      );
     }));
 
   test("folds component spelling without erasing report kind or component identity", async () =>

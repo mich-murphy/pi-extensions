@@ -67,8 +67,24 @@ repos:
         pass_filenames: false
         priority: checks
         stages: [pre-commit]
+      - id: fallow-production
+        name: fallow class members only tests use
+        entry: "npm run fallow:production"
+        language: system
+        types_or: [javascript, jsx, ts, tsx, json]
+        pass_filenames: false
+        priority: checks
+        stages: [pre-commit]
+      - id: fallow-architecture
+        name: fallow architecture
+        entry: "npm run fallow:architecture"
+        language: system
+        types_or: [javascript, jsx, ts, tsx, json]
+        pass_filenames: false
+        priority: checks
+        stages: [pre-commit]
       - id: fallow-dupes
-        name: fallow dupes
+        name: fallow duplication
         entry: "npm run fallow:dupes"
         language: system
         types_or: [javascript, jsx, ts, tsx]

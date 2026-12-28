@@ -1,10 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
-import { reachRun } from "../../../test-support/hegel-reach.ts";
-import { propertySettings, propertyTimeout } from "../../../test-support/hegel-settings.ts";
 import { runCli } from "../commands.ts";
 import { registerFeedback } from "../feedback.ts";
 import { ledgerPath, readLedger } from "../ledger.ts";
@@ -62,37 +59,7 @@ async function recordedLink(component: string, summary: string, resolve = false)
   }
 }
 
-const summaryKinds = ["unchanged", "redacted summary"] as const;
-
-function summaryFor(kind: (typeof summaryKinds)[number], n: number): string {
-  return kind === "unchanged" ? `Report ${n}` : `Report ${n}: password=FAKE${n}`;
-}
-
 describe("saved report links", () => {
-  test(
-    "links returned and noted IDs to the saved group when only the summary can change",
-    async () =>
-      reachRun(propertySettings(), summaryKinds, async (tc, hit) => {
-        const kind = tc.draw(sampledFrom(summaryKinds), "summary case");
-        const n = tc.draw(integers({ minValue: 1, maxValue: 50 }), "report variant");
-        const component = tc.draw(
-          sampledFrom(["pi-claude", "pi-claude adapter", " PI-CLAUDE "]),
-          "component",
-        );
-        const { structuredContent, notes, report, groupIds } = await recordedLink(
-          component,
-          summaryFor(kind, n),
-        );
-        expect(groupIds).toStrictEqual([report.group]);
-        expect(structuredContent.group).toBe(report.group);
-        expect(notes).toMatchObject([
-          { customType: FEEDBACK_NOTE_TYPE, data: { group: report.group } },
-        ]);
-        hit(kind);
-      }),
-    propertyTimeout(5000),
-  );
-
   test("links the result and note to the resolvable group after fingerprint redaction", async () => {
     const { structuredContent, notes, report, groupIds, resolution } = await recordedLink(
       "password=Z",

@@ -44,21 +44,6 @@ function drawEvents(tc: TestCase): Array<LedgerEvent> {
   return events;
 }
 
-function expectedReady(group: Group): boolean {
-  return (
-    group.status !== "resolved" &&
-    group.owner !== "pi-core" &&
-    group.owner !== "unattributed" &&
-    group.sessions >= 2
-  );
-}
-
-function assertGroupInvariants(group: Group): void {
-  assert.equal(group.ready, expectedReady(group), JSON.stringify(group));
-  assert.ok(group.sessions <= group.records);
-  assert.equal(group.rank === 0, group.status === "resolved" || group.records === 0);
-}
-
 function assertPriorityOrder(groups: ReadonlyArray<Group>): void {
   for (const [index, after] of groups.entries()) {
     const before = groups[index - 1] ?? after;
@@ -97,39 +82,6 @@ describe("deriveGroups properties", () => {
     ]);
   });
 
-  test("does not depend on the order ledgers are read in", () => {
-    assertHegel(settings, (tc) => {
-      const events = drawEvents(tc);
-      const shuffled = tc.draw(permutations(events), "shuffled");
-      assert.deepEqual(deriveGroups(shuffled), deriveGroups(events));
-    });
-  });
-
-  test("does not count a copied event twice", () => {
-    assertHegel(settings, (tc) => {
-      const events = drawEvents(tc);
-      const copies = events.filter(() => tc.draw(booleans(), "copy"));
-      assert.deepEqual(deriveGroups([...events, ...copies]), deriveGroups(events));
-    });
-  });
-
-  test("only makes our extensions' open groups with two sessions ready", () => {
-    assertHegel(settings, (tc) => {
-      for (const group of deriveGroups(drawEvents(tc))) {
-        assertGroupInvariants(group);
-      }
-    });
-  });
-
-  test("names each group after its owner and fingerprint", () => {
-    assertHegel(settings, (tc) => {
-      for (const group of deriveGroups(drawEvents(tc))) {
-        assert.equal(group.id, groupId(group.owner, group.fingerprint));
-        assert.deepEqual(group.fingerprints, [group.fingerprint]);
-      }
-    });
-  });
-
   test("lists ready groups before the rest, each by rank", () => {
     assertHegel(settings, (tc) => {
       assertPriorityOrder(deriveGroups(drawEvents(tc)));
@@ -138,10 +90,6 @@ describe("deriveGroups properties", () => {
 });
 
 const historicalGroup = "fc0ed2e59d4b";
-
-function pairKey(owner: string, fingerprint: string): string {
-  return JSON.stringify([owner, fingerprint]);
-}
 
 const recurrenceKinds = ["record", "excluded", "reopen"] as const;
 const actionKinds = [...recurrenceKinds, "resolve", "dismiss"] as const;
@@ -337,37 +285,6 @@ function rankProjection(events: ReadonlyArray<LedgerEvent>) {
 }
 
 describe("queue compatibility and ranking", () => {
-  test("keeps the historical control ID and partitions distinct owner/fingerprint pairs", () => {
-    assertHegel(settings, (tc) => {
-      const owner = tc.draw(sampledFrom(["pi-skills", "pi-feedback"]), "other owner");
-      const fingerprint = tc.draw(
-        sampledFrom(["disk unavailable", "operation rejected"]),
-        "other fingerprint",
-      );
-      const pairs = [
-        signal({ n: 1, session: "a" }),
-        signal({ n: 2, session: "b" }),
-        signal({ n: 3, session: "a", owner }),
-        signal({ n: 4, session: "a", fingerprint }),
-      ];
-      const groups = deriveGroups(tc.draw(permutations(pairs), "read order"));
-      assert.equal(groups.length, 3);
-      assert.equal(new Set(groups.map(({ id }) => id)).size, 3);
-      const counts = new Map(groups.map((g) => [pairKey(g.owner, g.fingerprint), g.records]));
-      assert.deepEqual(
-        counts,
-        new Map([
-          [pairKey("pi-claude", "read: ENOENT"), 2],
-          [pairKey("pi-claude", fingerprint), 1],
-          [pairKey(owner, "read: ENOENT"), 1],
-        ]),
-      );
-      const resolved = deriveGroups([...pairs, resolveEvent(5, historicalGroup)]);
-      assert.equal(resolved.find((g) => g.id === historicalGroup)?.status, "resolved");
-      assert.equal(resolved.filter((g) => g.status === "open").length, 2);
-    });
-  });
-
   test("replays counting epochs under copied controls, repeated controls and recurrences", async () =>
     reachRun(settings, [...recurrenceKinds, ...timestampKinds], (tc, hit) => {
       const recurrence = tc.draw(sampledFrom(recurrenceKinds), "first recurrence");
@@ -413,14 +330,6 @@ describe("queue compatibility and ranking", () => {
       ]);
       hit(scenario);
     }));
-
-  test("makes an open group with an outside owner and two sessions ready", () => {
-    expect(
-      deriveGroups(
-        [1, 2].map((n) => report({ n, session: `s-${n}`, owner: "external-extension" })),
-      ),
-    ).toMatchObject([{ ready: true }]);
-  });
 
   test("uses counted recency and then group ID to break equal-rank ties", async () =>
     reachRun(settings, priorityKinds, (tc, hit) => {

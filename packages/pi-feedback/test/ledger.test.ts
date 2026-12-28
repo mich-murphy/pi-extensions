@@ -297,4 +297,42 @@ describe("ledger", () => {
     writeFileSync(join(root, "dir-marker"), "");
     await expect(readLedger(root)).rejects.toThrow(/EISDIR/u);
   });
+
+  test("rejects triage usage with negative or non-finite cost", () => {
+    const base = {
+      type: "triage",
+      id: "00000000-0000-4000-8000-000000000001",
+      at: "2026-11-25T00:00:00.001Z",
+      group: "0123456789ab",
+      promptVersion: "0123456789abcdef",
+      ledgerDigest: "0".repeat(64),
+      model: "test-model",
+      outcome: "recorded",
+      extensions: [],
+      trace: "trace-1",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: 0 },
+    };
+    const valid = JSON.stringify(base);
+    const negative = JSON.stringify({ ...base, usage: { ...base.usage, cost: -0.01 } });
+    const infinite = valid.replace('"cost":0', '"cost":1e400');
+
+    expect(parseLedger([valid, negative, infinite].join("\n"))).toStrictEqual({
+      events: [base],
+      skipped: 2,
+    });
+  });
+
+  test("settles on the first read attempt when the ledger file stays in place", async () => {
+    const row = await appendEvent(file, draft, fakeClock());
+    const spy = vi.spyOn(fsPromises, "open");
+    syncBuiltinESMExports();
+
+    try {
+      await expect(readLedger(file)).resolves.toStrictEqual({ events: [row], skipped: 0 });
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
 });

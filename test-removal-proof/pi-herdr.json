@@ -1,0 +1,60 @@
+{
+  "removedTests": [
+    {
+      "file": "packages/pi-herdr/test/contract-properties.test.ts",
+      "title": "herdr-structured-output-codemode-budget: herdr__pane_read preserves >50 KiB up to 512 KiB and caps >512 KiB with truncated: true",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-herdr -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare /workspace/pi-trim-2/reports/pi-herdr-base-slim.json",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "cap structuredContent read text at 50 KiB instead of 512 KiB or skip setting truncated: true when capping >512 KiB",
+          "caughtBy": "packages/pi-herdr/test/herdr.test.ts: truncates pane text at 50 KiB while keeping structuredContent up to 512 KiB and capping larger reads"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-herdr/test/herdr.test.ts",
+      "title": "session shutdown cancels a running call %s",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-herdr -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare /workspace/pi-trim-2/reports/pi-herdr-base-slim.json",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "skip aborting shutdownController on session_shutdown when call has no signal (the 'with its own signal' case was retained as a single test)",
+          "caughtBy": "packages/pi-herdr/test/host-properties.test.ts: herdr-shutdown-socket-cleanup: session_shutdown aborts an in-flight herdr__pane_wait_output socket cleanly"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-herdr/test/host-properties.test.ts",
+      "title": "wildcard-tool-search-and-discovery-guardrails: tool_search promotion of destructive close tools preserves guardrails",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-herdr -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare /workspace/pi-trim-2/reports/pi-herdr-base-slim.json",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "omit promptGuidelines on herdr__pane_close, herdr__tab_close, or herdr__workspace_close",
+          "caughtBy": "packages/pi-herdr/test/herdr.test.ts: registers 24 herdr__* codemode tools with accurate annotations and close guidelines"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-herdr/test/host-properties.test.ts",
+      "title": "wildcard-tool-surface-and-status-truth: under codemode.mode = only, pi-herdr does not unilaterally activate codemode and hide direct tools",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-herdr -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare /workspace/pi-trim-2/reports/pi-herdr-base-slim.json",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "activate codemode in shouldActivateCodemode when pi.getSettings().codemode.mode === 'only'",
+          "caughtBy": "packages/pi-herdr/test/herdr.test.ts: activates codemode under --no-builtin-tools, skips when absent or in codemode-only mode"
+        }
+      ]
+    }
+  ]
+}

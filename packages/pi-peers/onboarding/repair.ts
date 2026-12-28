@@ -34,7 +34,7 @@ import {
   SAVED_NEXT,
 } from "./outcome.js";
 import { replaceOwned } from "./owned-file.js";
-import { RefusalError, SETTINGS_CHANGED, SETUP_UNFINISHED } from "./refusal.js";
+import { RefusalError, SETTINGS_CHANGED, SetupUnfinishedError } from "./refusal.js";
 import type { Acquisition, GatewayControl, Reconnect, UpdateOffer } from "./route.js";
 import {
   cachedSchema,
@@ -86,7 +86,7 @@ async function inspectOwned(agentDir: string, requireRemote = false) {
     );
 
   if (pending !== undefined || prepared !== undefined || reset !== undefined) {
-    throw SETUP_UNFINISHED();
+    throw new SetupUnfinishedError();
   }
 
   if (installed === undefined || adapter === undefined || gateway === undefined) {
@@ -206,7 +206,7 @@ export async function setupProblem(agentDir: string): Promise<RefusalError | "re
     const { existing, pending } = await savedState(agentDir);
 
     if (pending) {
-      return SETUP_UNFINISHED();
+      return new SetupUnfinishedError();
     }
 
     if (!existing) {
