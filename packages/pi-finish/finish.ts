@@ -6,13 +6,15 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { sessionToggle } from "../shared/session-toggle";
-import { announcesWork } from "./announced-work";
+import { hasGate, judge } from "./gate";
+import { buildPacket } from "./packet";
 
 const MESSAGE_TYPE = "pi-finish";
+const DECISION_TYPE = "pi-finish-decision";
 const MAX_PUSHES_PER_PROMPT = 3;
 
 const PUSH =
-  "Automated check from the harness, not a message from the user. It gives you no new permission. Your last message said you were doing something, but it ended your turn without a tool call. Start that work now, and stay within what the user asked for and the limits they set. Don't push, merge, deploy, delete, or change accounts or live systems unless the user has already approved that step. If the work needs the user's decision, approval or sign-in, or is waiting on something already running, reply with only: Done.";
+  "Automated check from the harness, not a message from the user. It gives you no new permission. The user wants you to continue as far as you can, and to raise all outstanding questions together only when nothing else can move without an answer. Something they ordered looks unfinished and able to start now. Carry on with it, and stay within what they asked for and the limits they set. Don't push, merge, deploy, delete, spend, message anyone or change live systems unless they have already approved that step. If everything left needs the user or is waiting on something already running, start nothing new: list the open questions together and end your turn.";
 
 function isPush(entry: SessionEntry): boolean {
   return entry.type === "custom_message" && entry.customType === MESSAGE_TYPE;
@@ -22,63 +24,95 @@ function hasRole(entry: SessionEntry, role: "user" | "toolResult"): boolean {
   return entry.type === "message" && entry.message.role === role;
 }
 
-function mayPush(branch: ReadonlyArray<SessionEntry>): boolean {
+function pushesIfAnotherIsAllowed(branch: ReadonlyArray<SessionEntry>): number | undefined {
   const prompt = branch.findLastIndex((entry) => hasRole(entry, "user"));
 
   if (prompt === -1) {
-    return false;
+    return undefined;
   }
 
   const sincePrompt = branch.slice(prompt + 1);
+  const pushes = sincePrompt.filter((entry) => isPush(entry)).length;
   const latestPush = sincePrompt.findLastIndex((entry) => isPush(entry));
+  const ledToWork =
+    latestPush === -1 ||
+    sincePrompt.slice(latestPush).some((entry) => hasRole(entry, "toolResult"));
 
-  return (
-    sincePrompt.filter((entry) => isPush(entry)).length < MAX_PUSHES_PER_PROMPT &&
-    (latestPush === -1 ||
-      sincePrompt.slice(latestPush).some((entry) => hasRole(entry, "toolResult")))
-  );
+  return pushes < MAX_PUSHES_PER_PROMPT && ledToWork ? pushes : undefined;
 }
 
-function endsOnAnnouncement({ context }: AgentBeforeSettleEvent): boolean {
+function endedBy({ context, outcome }: AgentBeforeSettleEvent): string | undefined {
   const reply = context.contextMessages.at(-1);
 
-  if (reply?.role !== "assistant" || reply.stopReason !== "stop") {
-    return false;
-  }
-
-  const text = reply.content.flatMap((block) => (block.type === "text" ? [block.text] : []));
-
-  return announcesWork(text.join("\n\n"));
+  return outcome === "completed" && reply?.role === "assistant" && reply.stopReason === "stop"
+    ? reply.model
+    : undefined;
 }
 
 export function registerFinish(
   pi: Pick<ExtensionAPI, "on" | "registerCommand" | "appendEntry">,
 ): void {
+  let warned = false;
+
   const toggle = sessionToggle<ExtensionContext>(pi, {
     name: "finish",
     label: "Automatic continue",
-    description: "Continue when the model says it is starting work but ends its turn [on|off]",
+    description: "Continue when the turn ends with ordered work that can still go ahead [on|off]",
     changed: () => undefined,
   });
 
-  pi.on("agent_before_settle", (event, ctx): BoundaryResult | undefined => {
+  pi.on("agent_before_settle", async (event, ctx): Promise<BoundaryResult | undefined> => {
+    const modelId = endedBy(event);
+
     if (
+      modelId === undefined ||
+      !hasGate(modelId) ||
+      event.continue ||
       event.context.pendingMessages.length > 0 ||
       !ctx.hasUI ||
-      !toggle.enabled(ctx.sessionManager) ||
-      !endsOnAnnouncement(event) ||
-      !mayPush(ctx.sessionManager.getBranch())
+      !toggle.enabled(ctx.sessionManager)
     ) {
       return undefined;
     }
 
-    return {
-      entries: [
-        ...event.entries,
-        { type: "custom_message", customType: MESSAGE_TYPE, content: PUSH, display: true },
-      ],
-      continue: true,
-    };
+    const branch = ctx.sessionManager.getBranch();
+    const pushes = pushesIfAnotherIsAllowed(branch);
+    const packet = pushes === undefined ? undefined : buildPacket(branch);
+
+    if (packet === undefined) {
+      return undefined;
+    }
+
+    const decided = (data: object): NonNullable<BoundaryResult["entries"]> => [
+      ...event.entries,
+      { type: "custom", customType: DECISION_TYPE, data },
+    ];
+
+    try {
+      const verdict = await judge(packet, modelId, ctx.modelRegistry);
+      const waitedAlready = pushes !== 0 && verdict.reason.startsWith("waiting");
+      const push = verdict.push && !waitedAlready;
+      const entries = decided({ ...verdict, push });
+
+      return push
+        ? {
+            entries: [
+              ...entries,
+              { type: "custom_message", customType: MESSAGE_TYPE, content: PUSH, display: true },
+            ],
+            continue: true,
+          }
+        : { entries };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+
+      if (!warned) {
+        warned = true;
+        ctx.ui.notify(`Automatic continue couldn't check this turn: ${reason}`, "warning");
+      }
+
+      return { entries: decided({ push: false, error: reason }) };
+    }
   });
 
   pi.registerCommand("finish", toggle.command);
