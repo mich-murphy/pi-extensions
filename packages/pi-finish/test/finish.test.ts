@@ -221,6 +221,7 @@ describe("automatic continue", () => {
     ["a CI run being watched", "I'm watching CI, which is still pending."],
     ["standing by for a login", "I'm standing by for you to sign in."],
     ["work held for approval", "I'm running the migration as soon as you approve it."],
+    ["work pending approval", "I'm proceeding with deployment pending approval from you."],
     ["doing nothing for now", "I'm doing nothing until CI passes."],
     ["a login being awaited", "I'm awaiting your login."],
     ["a statement of waiting", "I'm waiting for CI."],
@@ -327,6 +328,41 @@ describe("automatic continue", () => {
 
     expect(cancelled.length).toBeGreaterThan(beforePrompt);
     expect(requests).toHaveLength(2);
+  });
+
+  test("continues again after a prompt that failed to start following a cancelled compaction", async () => {
+    const cancelled: Array<string> = [];
+    const { session, requests } = await start(["Noted.", ANNOUNCEMENT, "Done."], {
+      compaction: { enabled: true, reserveTokens: 199_999, keepRecentTokens: 1 },
+      before: (pi) => {
+        const breakSecondPrompt = vi
+          .fn<(options: object) => void>()
+          .mockImplementationOnce(() => undefined)
+          .mockImplementationOnce((options) => {
+            Reflect.deleteProperty(options, "selectedTools");
+          });
+        pi.on("session_before_compact", (event) => {
+          cancelled.push(event.reason);
+
+          return { cancel: true };
+        });
+        pi.on("before_agent_start", (event) => {
+          breakSecondPrompt(event.systemPromptOptions);
+        });
+      },
+    });
+    await session.prompt("Read the parser");
+    const beforePrompt = cancelled.length;
+    await expect(session.prompt("Fix the parser")).rejects.toThrow(
+      "Cannot read properties of undefined",
+    );
+    expect(cancelled.length).toBeGreaterThan(beforePrompt);
+
+    session.setAutoCompactionEnabled(false);
+    await session.prompt("Fix the parser");
+
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toContain(PUSH);
   });
 
   test("does not continue a run that no user prompt started", async () => {

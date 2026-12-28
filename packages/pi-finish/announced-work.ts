@@ -2,7 +2,7 @@ const STARTING =
   /\bI(?:['’]m| am) (?:now |currently |also |then )?(?!doing nothing\b|(?:waiting|standing|awaiting|pausing|watching|monitoring|holding|stopping|asking|leaving|recommending|assuming|treating|keeping)\b)\w+ing\b/iu;
 
 const HANDS_BACK =
-  /\b(?:as soon as|once|when|if|after|until|unless|before)\b[^.\n]{0,80}\b(?:you|your|you['’]ve|they|they['’]re|reviewers?|subagents?|agents?|reports?|finish\w*|back)\b|\b(?:for you to|reply|tell me|let me know|your (?:call|decision|approval))\b/iu;
+  /\b(?:pending|subject to|as soon as|once|when|if|after|until|unless|before)\b[^.\n]{0,80}\b(?:approval|you|your|you['’]ve|they|they['’]re|reviewers?|subagents?|agents?|reports?|finish\w*|back)\b|\b(?:for you to|reply|tell me|let me know|your (?:call|decision|approval))\b/iu;
 
 export function announcesWork(text: string): boolean {
   const prose = text

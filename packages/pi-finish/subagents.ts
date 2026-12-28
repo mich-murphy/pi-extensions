@@ -15,6 +15,12 @@ export function trackSubagents(pi: Pick<ExtensionAPI, "on" | "events">): () => b
     service = getSubagentsService();
   });
 
+  pi.on("input", (_event, ctx) => {
+    if (ctx.isIdle()) {
+      uncollected.clear();
+    }
+  });
+
   pi.on("message_end", ({ message }) => {
     if (
       message.role === "custom" &&
@@ -33,8 +39,14 @@ export function trackSubagents(pi: Pick<ExtensionAPI, "on" | "events">): () => b
 
   for (const channel of FINISHED) {
     pi.events.on(channel, (report) => {
-      if (isReport(report) && service?.getRecord(report.id)?.isBackground === true) {
+      if (!isReport(report)) {
+        return;
+      }
+
+      if (service?.getRecord(report.id)?.isBackground === true) {
         uncollected.add(report.id);
+      } else {
+        uncollected.delete(report.id);
       }
     });
   }

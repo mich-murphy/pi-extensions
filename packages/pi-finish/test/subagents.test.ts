@@ -11,6 +11,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { getSubagentsService } from "@gotgenes/pi-subagents";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
 import { scriptedTurn } from "../../../test-support/scripted-turn";
 import finish from "../index";
@@ -322,5 +323,102 @@ describe("background subagents", () => {
 
     expect(requests[2]).toContain("Review it");
     expect(requests[3]).toContain(PUSH);
+  });
+
+  test("continues after a finished subagent was resumed in the foreground", async () => {
+    const done = Promise.withResolvers<true>();
+    const { requests, session } = await start(
+      [
+        { reply: () => spawn },
+        {
+          after: done.promise,
+          reply: (transcript) => ({
+            ...spawn,
+            id: "resume",
+            arguments: {
+              ...spawn.arguments,
+              prompt: "CHILD TASK again",
+              resume: agentId(transcript),
+              run_in_background: false,
+            },
+          }),
+        },
+        { reply: ANNOUNCEMENT },
+        { reply: "Done." },
+      ],
+      { reply: "Reviewed." },
+      () => undefined,
+      () => {
+        done.resolve(true);
+      },
+    );
+    await session.prompt(PROMPT);
+
+    expect(requests).toHaveLength(4);
+    expect(requests[3]).toContain(PUSH);
+  });
+
+  test("continues on the next prompt when a result was claimed and never delivered", async () => {
+    const { requests, session } = await start(
+      [
+        { reply: () => spawn },
+        {
+          reply: (transcript) => ({
+            type: "toolCall",
+            id: "collect",
+            name: "get_subagent_result",
+            arguments: { agent_id: agentId(transcript), wait: true },
+          }),
+        },
+        { reply: "Noted." },
+        { reply: ANNOUNCEMENT },
+        { reply: "Done." },
+      ],
+      { reply: "Reviewed." },
+      () => undefined,
+      () => undefined,
+    );
+    const service = getSubagentsService();
+    assert(service !== undefined);
+    await session.prompt(PROMPT);
+    const resumed = await service.resume(
+      agentId(JSON.stringify(session.sessionManager.getEntries())),
+      "CHILD TASK again",
+      { claimOutcome: true },
+    );
+    expect(resumed.kind).toBe("resumed");
+    await session.prompt("Carry on");
+
+    expect(requests).toHaveLength(5);
+    expect(requests[4]).toContain(PUSH);
+  });
+
+  test("still waits for a result when the user sends a message during the turn", async () => {
+    const done = Promise.withResolvers<true>();
+    const release = Promise.withResolvers<true>();
+    const { requests, session } = await start(
+      [
+        { reply: () => spawn },
+        { reply: "Noted.", after: release.promise },
+        { reply: ANNOUNCEMENT },
+        { reply: "All done." },
+      ],
+      { reply: "Reviewed." },
+      () => undefined,
+      () => {
+        done.resolve(true);
+      },
+    );
+    const running = session.prompt(PROMPT);
+    await done.promise;
+    await session.prompt("Also update the docs", { streamingBehavior: "followUp" });
+    release.resolve(true);
+    await running;
+    await vi.waitFor(() => {
+      expect(requests).toHaveLength(4);
+    });
+    await session.waitForIdle();
+
+    expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain(PUSH);
   });
 });

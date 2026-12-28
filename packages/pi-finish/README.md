@@ -8,9 +8,9 @@ Sometimes a model writes "I'm running the tests now" and ends its turn without c
 
 The extension continues a turn only when all of these are true:
 
-- The last paragraph says "I'm" or "I am" doing something, and doesn't hand back to you or wait for someone.
+- The last paragraph says "I'm" or "I am" doing something, and has none of the usual wording for handing back to you or waiting for someone.
 - The reply has no question mark outside code and links.
-- No subagent is running or has a result that Pi hasn't passed on yet, and no message is queued.
+- No subagent is running or has a result that Pi hasn't passed on yet, and no queued message is ready to run.
 - You didn't cancel an automatic compaction during the turn.
 - The session has a user interface. Subagents and `pi -p` aren't affected.
 
@@ -36,6 +36,7 @@ Pi saves the setting with the session, so it survives `/reload` and reopening. N
 ## Limitations
 
 - It matches wording. It doesn't judge whether the whole task is done, and it misses early stops that don't end with "I'm doing" something.
+- It can mistake a wait for work if the wording is unusual. The automated message tells the model to stop again in that case.
 - It can't see background commands or CI runs, so it can continue a turn that was waiting for one.
 - The continued turn has the same tools and access as any other turn. This isn't a sandbox.
 
