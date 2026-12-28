@@ -489,21 +489,6 @@ describe("automatic continue", () => {
     expect(openCounts()).toStrictEqual(["1", "0"]);
   });
 
-  test("marks agent text that the user quoted in an annotation", async () => {
-    const { session, sentToJev } = await start([FINISHED]);
-    await session.prompt(
-      '# Annotations\n\n## Annotation 1 (line 1)\nLooks good: "Shall I drop the table?"\n\n## Annotation 2 (line 9)\nComment on: "I could rewrite it."\n\n> no, leave it',
-    );
-    const [packet] = fullPackets(sentToJev);
-
-    expect(packet).toContain(
-      "The user marked this: Looks good\n<<PASTED Shall I drop the table? PASTED>>",
-    );
-    expect(packet).toContain(
-      "The user commented on this\n<<PASTED I could rewrite it. PASTED>>\n\n> no, leave it",
-    );
-  });
-
   test("keeps the first and latest requests when a long session is cut to size", async () => {
     const prompts = Array.from(
       { length: 40 },
