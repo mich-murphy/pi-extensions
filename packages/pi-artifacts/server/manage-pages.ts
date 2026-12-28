@@ -1,6 +1,7 @@
 import { html, raw } from "hono/html";
 import type { Access, Person } from "./accounts.ts";
 import type { Artifact, Defaults, Scope, Version } from "./model.ts";
+import { audience, day, visibilityForm } from "./pages.ts";
 import type { Page } from "./pages.ts";
 
 const STYLE = `
@@ -43,16 +44,8 @@ export type PeopleView = Shared & {
   readonly defaults: Defaults;
 };
 
-function day(timestamp: number): string {
-  return new Date(timestamp).toISOString().slice(0, 10);
-}
-
 function megabytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function audience({ visibility }: Artifact): string {
-  return visibility === "private" ? "Owner and admins" : "Everyone in the company";
 }
 
 function layout({ nonce, person }: Shared, title: string, body: Page): Page {
@@ -139,11 +132,8 @@ export function listPage(view: ListView): Page {
 }
 
 function ownerControls({ artifact, person }: ArtifactView): Page {
-  const { id, lifetimeDays, title, visibility } = artifact;
+  const { id, lifetimeDays, title } = artifact;
   const action = `/manage/${id}`;
-  const next = visibility === "private" ? "organization" : "private";
-  const label =
-    visibility === "private" ? "Show to everyone in the company" : "Show only to owner and admins";
 
   return html`<section>
     <h2>Change</h2>
@@ -158,14 +148,7 @@ function ownerControls({ artifact, person }: ArtifactView): Page {
       /></label>
       <button>Reset expiry</button>
     </form>
-    ${
-      artifact.owner === person.id
-        ? html`<form method="post" action="${action}">
-            <input type="hidden" name="visibility" value="${next}" />
-            <button>${label}</button>
-          </form>`
-        : ""
-    }
+    ${artifact.owner === person.id ? visibilityForm(artifact, "details") : ""}
     <details>
       <summary>Delete</summary>
       <form method="post" action="${action}/delete">

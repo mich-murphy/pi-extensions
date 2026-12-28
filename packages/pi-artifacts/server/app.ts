@@ -9,13 +9,15 @@ import { HTTPException } from "hono/http-exception";
 import { NONCE, secureHeaders } from "hono/secure-headers";
 import { decodeAccess } from "./accounts.ts";
 import type { Accounts, Person } from "./accounts.ts";
+import { openContentAddress } from "./content-address.ts";
 import { createManagement } from "./manage.ts";
 import type { AppEnv } from "./manage.ts";
 import { ArtifactError, decodeChanges, decodePublishRequest, decodeScope, parse } from "./model.ts";
 import type { Artifact, Problem } from "./model.ts";
-import { connectPage, messagePage, viewerPage } from "./pages.ts";
+import { connectPage, messagePage } from "./pages.ts";
 import type { Provider } from "./provider.ts";
 import type { Store } from "./store.ts";
+import { viewerPage } from "./viewer-page.ts";
 import type { WorkflowProvider } from "./workflows.ts";
 
 const MAX_BODY_BYTES = 512 * 1024;
@@ -126,6 +128,7 @@ export function createApp(options: AppOptions) {
   const { accounts, contentUrl, origin, provider, report, store, workflows } = options;
   const app = new Hono<AppEnv>();
   const protectForms = csrf({ origin });
+  const content = openContentAddress(contentUrl);
 
   const findPerson = async (c: Context): Promise<Person | undefined> => {
     const authorization = c.req.header("authorization");
@@ -171,7 +174,7 @@ export function createApp(options: AppOptions) {
         defaultSrc: ["'none'"],
         scriptSrc: [NONCE],
         styleSrc: [NONCE],
-        frameSrc: [new URL(contentUrl).origin],
+        frameSrc: [content.source],
         requireTrustedTypesFor: ["'script'"],
         trustedTypes: ["'none'"],
         baseUri: ["'none'"],
@@ -291,30 +294,46 @@ export function createApp(options: AppOptions) {
       return signInFirst(c);
     }
 
-    const { artifact, version } = await store.readVersion(
-      person,
-      c.req.param("id"),
-      parseVersion(c.req.query("version")),
-    );
-    const [ticket, publisher] = await Promise.all([
+    const id = c.req.param("id");
+    const wanted = parseVersion(c.req.query("version"));
+    const { artifact, version } = await store.readVersion(person, id, wanted);
+    const [manifest, versions] = await Promise.all([
+      store.readManifest(person, id, version.number),
+      store.readVersions(person, id),
+    ]);
+    const files = manifest.map(({ path }) => path);
+    const file = c.req.query("file") ?? version.entry;
+
+    if (!files.includes(file)) {
+      throw new ArtifactError("not-found", "This version has no file with that name.");
+    }
+
+    const [ticket, names] = await Promise.all([
       accounts.openView(secret, {
-        artifactId: artifact.id,
+        artifactId: id,
         version: version.number,
-        entry: version.entry,
+        entry: file,
         hosts: artifact.allowedHosts ?? [],
       }),
-      accounts.readName(version.publisher),
+      accounts.readNames([
+        artifact.owner,
+        version.publisher,
+        ...versions.map(({ publisher }) => publisher),
+      ]),
     ]);
 
     return c.html(
       viewerPage({
         nonce: c.get("secureHeadersNonce") ?? "",
-        id: artifact.id,
-        title: artifact.title,
-        publisher,
-        version: version.number,
-        publishedAt: version.publishedAt,
-        frame: `${contentUrl}/t/${ticket}`,
+        address: `${origin}/a/${id}`,
+        artifact,
+        version,
+        versions,
+        files,
+        file,
+        names,
+        isOwner: artifact.owner === person.id,
+        frame: `${content.urlFor(id)}/t/${ticket}`,
       }),
     );
   });

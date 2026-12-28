@@ -13,6 +13,7 @@ import {
 } from "../render.ts";
 import type { Accounts } from "./accounts.ts";
 import type { Blobs } from "./blobs.ts";
+import { openContentAddress } from "./content-address.ts";
 import { ArtifactError } from "./model.ts";
 import type { StoredFile } from "./model.ts";
 import type { Store } from "./store.ts";
@@ -95,7 +96,8 @@ function isRangeError(error: unknown): boolean {
 
 export function createContent(options: ContentOptions) {
   const { accounts, appOrigin, blobs, readAsset, report, store, url } = options;
-  const { origin, pathname: base } = new URL(url);
+  const address = openContentAddress(url);
+  const { base } = address;
   const app = new Hono();
 
   const headersFor = (type: string, hosts: ReadonlyArray<string>): Record<string, string> => {
@@ -119,6 +121,7 @@ export function createContent(options: ContentOptions) {
       ].join("; "),
       "content-type": type,
       "cross-origin-resource-policy": "same-origin",
+      "origin-agent-cluster": "?1",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
     };
@@ -205,7 +208,7 @@ export function createContent(options: ContentOptions) {
   });
   app.notFound(() => refuse(404, "Not found."));
   app.use(async (c, next) => {
-    if (new URL(c.req.url).origin !== origin) {
+    if (!address.serves(new URL(c.req.url).origin)) {
       return refuse(404, "Not found.");
     }
 
@@ -235,6 +238,10 @@ export function createContent(options: ContentOptions) {
       return refuse(410, "This view has ended. Reload the page.");
     }
 
+    if (!address.servesArtifact(new URL(c.req.url).origin, view.artifactId)) {
+      return refuse(404, "Not found.");
+    }
+
     const files = await store.readManifest(view.person, view.artifactId, view.version);
     const entry = files.find(({ path }) => path === ticket.entry);
 
@@ -253,7 +260,10 @@ export function createContent(options: ContentOptions) {
       c.header(name, value);
     }
 
-    c.header("clear-site-data", '"storage"');
+    if (!address.separate) {
+      c.header("clear-site-data", '"storage"');
+    }
+
     setCookie(c, COOKIE, ticket.secret, {
       httpOnly: true,
       partitioned: true,
@@ -274,7 +284,12 @@ export function createContent(options: ContentOptions) {
       return refuse(403, "Open this artifact from its link, and sign in.");
     }
 
-    const { pathname } = new URL(c.req.url);
+    const { origin, pathname } = new URL(c.req.url);
+
+    if (!address.servesArtifact(origin, view.artifactId)) {
+      return refuse(404, "Not found.");
+    }
+
     const files = await store.readManifest(view.person, view.artifactId, view.version);
     const { file, source } = findFile(files, safeDecode(pathname.slice(`/v/${id}/`.length)));
 

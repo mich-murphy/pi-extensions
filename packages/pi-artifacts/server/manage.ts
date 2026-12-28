@@ -41,16 +41,6 @@ function readChanges(form: unknown) {
 export function createManagement({ accounts, store }: ManagementOptions) {
   const app = new Hono<AppEnv>();
 
-  const readNames = async (ids: ReadonlyArray<string>): Promise<ReadonlyMap<string, string>> =>
-    new Map(
-      await Promise.all(
-        [...new Set(ids)].map(async (id): Promise<[string, string]> => [
-          id,
-          await accounts.readName(id),
-        ]),
-      ),
-    );
-
   app.get("/", async (c) => {
     const person = c.get("person");
     const search = c.req.query("search") ?? "";
@@ -60,7 +50,7 @@ export function createManagement({ accounts, store }: ManagementOptions) {
       scope,
       cursor: c.req.query("cursor"),
     });
-    const names = await readNames(artifacts.map(({ owner }) => owner));
+    const names = await accounts.readNames(artifacts.map(({ owner }) => owner));
 
     return c.html(
       listPage({
@@ -83,7 +73,7 @@ export function createManagement({ accounts, store }: ManagementOptions) {
       store.readVersions(person, id),
     ]);
     const [names, people] = await Promise.all([
-      readNames([artifact.owner, ...versions.map(({ publisher }) => publisher)]),
+      accounts.readNames([artifact.owner, ...versions.map(({ publisher }) => publisher)]),
       person.role === "admin" ? accounts.listPeople(person) : undefined,
     ]);
 
@@ -101,9 +91,10 @@ export function createManagement({ accounts, store }: ManagementOptions) {
 
   app.post(MANAGE, async (c) => {
     const id = c.req.param("id");
-    await store.change(c.get("person"), id, readChanges(await c.req.parseBody()));
+    const form = await c.req.parseBody();
+    await store.change(c.get("person"), id, readChanges(form));
 
-    return c.redirect(`/manage/${id}`, 303);
+    return c.redirect(form.from === "viewer" ? `/a/${id}` : `/manage/${id}`, 303);
   });
 
   app.post(`${MANAGE}/owner`, async (c) => {

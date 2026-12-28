@@ -22,7 +22,7 @@ The following table lists the functions, which use the `nodejs26.x` runtime:
 | Handler | Runs on | Needs |
 | --- | --- | --- |
 | `app.handler` | A REST API with your own hostname | The table, read, write, and list access to the bucket, and the sign-in secret |
-| `content.handler` | A second REST API, on its AWS hostname, with the response transfer mode set to `STREAM` | The table, and read access to the bucket |
+| `content.handler` | A second REST API, with the response transfer mode set to `STREAM`. See [Content address](#content-address) | The table, and read access to the bucket |
 | `cleanup.handler` | A daily schedule | The table, and list and delete access to the bucket |
 
 Give each function its own role. Keep the two APIs on separate sites, because published pages run their own scripts.
@@ -36,6 +36,23 @@ The DynamoDB table needs these settings:
 The S3 bucket must be private. Pi uploads and downloads through short-lived signed addresses, and browsers never read from it directly.
 
 Cleanup logs an event that starts with `cleanup finished:`. Set an alarm for when that event is missing.
+
+## Content address
+
+Published pages run their own scripts, so `contentUrl` decides how far apart they are kept. The following table compares the two forms:
+
+| `contentUrl` | Needs | Effect |
+| --- | --- | --- |
+| `https://*.acme-view.example` | A domain used for nothing else | Each artifact has its own address, so browsers keep its storage and files apart from other artifacts |
+| `https://API_ID.execute-api.REGION.amazonaws.com/live` | Nothing extra | All artifacts share one address, so a page can read what another artifact stored in the same browser |
+
+To use a wildcard address:
+
+1. Register a separate domain. Don't use a subdomain of the domain in `appOrigin`, because browsers treat the two as the same site.
+2. Request a wildcard certificate for it in AWS Certificate Manager, in the API's Region.
+3. Create a [wildcard custom domain name](https://docs.aws.amazon.com/apigateway/latest/developerguide/how-to-custom-domains.html) for the content API, and map it to the stage with no base path.
+4. Point the wildcard DNS record at the API's Regional hostname.
+5. Turn off the content API's default AWS hostname.
 
 ## Settings
 
@@ -55,7 +72,7 @@ Cleanup logs an event that starts with `cleanup finished:`. Set an alarm for whe
 }
 ```
 
-`storageLimit` is in bytes. `clientSecretId` names the Secrets Manager secret whose text value is the client secret. For `workflows`, see [Publish from GitHub Actions](github-actions.md).
+For `contentUrl`, see [Content address](#content-address). `storageLimit` is in bytes. `clientSecretId` names the Secrets Manager secret whose text value is the client secret. For `workflows`, see [Publish from GitHub Actions](github-actions.md).
 
 ## Sign-in with Microsoft Entra
 

@@ -69,7 +69,8 @@ Pi leaves out hidden files, links, `node_modules`, and files that Git ignores. T
 
 ## Update an artifact
 
-Ask Pi to publish to the same link. The link opens the new version, and earlier versions stay in the artifact's details.
+Ask Pi to publish to the same link. The link opens the new version. To open an earlier one, use the version menu above the artifact.
+
 The artifact's other files stay unless you ask Pi to remove them or to replace everything. Before you confirm, Pi lists the files that stay and the files that go.
 
 Pi stores a single document as `index` with its own extension, such as `index.md`, so publishing it again replaces the page.
@@ -93,6 +94,10 @@ The following table shows what each setting allows:
 
 Only the owner can change this setting. The owner and admins can change the title and expiry, or delete the artifact.
 
+## Share an artifact
+
+The bar above an artifact lists its files and versions, and shows who can see it and when it expires. Select **Share** to copy the link. On an earlier version, you can also copy a link to that version. The owner can change who can see the artifact there too.
+
 ## Manage artifacts
 
 In Pi's terminal UI, run `/artifacts`. To search, add part of a title or an ID, such as `/artifacts budget`. Select an artifact to open it, copy its link, change who can see it, or delete it.
@@ -109,7 +114,7 @@ You can't restore an artifact after it expires or you delete it.
 
 - One version can have up to 500 files and 50 MB.
 - Pages can't load anything from other sites, unless an admin allows specific hosts for that artifact.
-- Artifacts can share browser storage with each other, so don't publish pages that keep private data there.
+- Unless your company's service gives each artifact its own [content address](docs/hosting.md#content-address), artifacts share browser storage. In that case, don't publish pages that keep private data there.
 - To sign in, Pi and your browser must be on the same computer.
 - Pi can't publish without a person to confirm. For automation, [publish from GitHub Actions](docs/github-actions.md).
 

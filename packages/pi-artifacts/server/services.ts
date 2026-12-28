@@ -13,7 +13,9 @@ const Name = Schema.String.check(Schema.isMinLength(1));
 const Emails = Schema.Array(Schema.String.check(Schema.isPattern(/^[^\sA-Z@]+@[^\sA-Z@]+$/u)));
 const Settings = Schema.Struct({
   appOrigin: Schema.String.check(Schema.isPattern(/^https:\/\/[a-z\d.-]+$/u)),
-  contentUrl: Schema.String.check(Schema.isPattern(/^https:\/\/[a-z\d.-]+\/[\w-]+$/u)),
+  contentUrl: Schema.String.check(
+    Schema.isPattern(/^https:\/\/(?:\*(?:\.[a-z\d-]+){2,}|[a-z\d.-]+\/[\w-]+)$/u),
+  ),
   table: Name,
   bucket: Name,
   storageLimit: Schema.Int.check(

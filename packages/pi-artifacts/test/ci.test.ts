@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { WORKFLOW } from "./fake-github.ts";
 import { writeFakeGitleaks } from "./fake-gitleaks.ts";
 import { RUNNER_SECRET, startService } from "./local-service.ts";
 
 const COMMAND = fileURLToPath(new URL("../ci.ts", import.meta.url));
 const TIMEOUT = 60_000;
 const ana = { id: "ana", name: "Ana", role: "member" } as const;
+const ada = { id: "ada", name: "Ada", role: "admin" } as const;
 
 type Finished = { readonly failed: boolean; readonly stdout: string; readonly stderr: string };
 
@@ -116,6 +118,32 @@ describe("publishing from a GitHub workflow", () => {
         expect.stringContaining("GitHub refused to issue a workflow token with status 401"),
       ]);
       expect(service.objects.size).toBe(before);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "moves a workflow's artifacts to the admin who removes its access",
+    async () => {
+      const published = await run([service.url, "site", "--title", "Orphan"]);
+      const id = published.stdout.trim().slice(-22);
+      const admin = await service.browseAs(ada);
+      const read = async (path: string): Promise<string> => {
+        const response = await admin.get(path);
+
+        return response.text();
+      };
+      await expect.poll(async () => read("/?scope=private&search=Orphan")).toContain(id);
+      await expect(read(`/manage/${id}`)).resolves.toContain("Owner: Docs build.");
+
+      await admin.post("/people", {
+        id: `github:${WORKFLOW.repositoryId}:${WORKFLOW.workflow}`,
+        access: "removed",
+      });
+      const refused = await run([service.url, "site", "--id", id]);
+
+      await expect(read(`/manage/${id}`)).resolves.toContain("Owner: Ada.");
+      expect(refused).toMatchObject({ failed: true, stdout: "" });
     },
     TIMEOUT,
   );

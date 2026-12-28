@@ -33,7 +33,7 @@ function now(): number {
   return time;
 }
 
-function openServices() {
+function openServices(contentUrl = CONTENT) {
   const table = openTable(database.client, "viewer");
   const blobs = openBlobs(storage.client, storage.bucket);
   const accounts = openAccounts({ table, now });
@@ -49,7 +49,7 @@ function openServices() {
     events,
     app: createApp({
       origin: ORIGIN,
-      contentUrl: CONTENT,
+      contentUrl,
       accounts,
       store,
       report,
@@ -63,7 +63,7 @@ function openServices() {
       }),
     }),
     content: createContent({
-      url: CONTENT,
+      url: contentUrl,
       appOrigin: ORIGIN,
       accounts,
       store,
@@ -74,12 +74,12 @@ function openServices() {
   };
 }
 
-async function publish(files: Files, entry: string, visibility = "private", types: Files = {}) {
+async function send(target: object, files: Files, entry: string, types: Files = {}, notes = "") {
   const { store } = services;
   const request = decodePublishRequest({
-    target: { title: "Plan <b>", visibility, lifetimeDays: 30 },
+    target,
     entry,
-    notes: "",
+    notes,
     files: Object.entries(files).map(([path, text]) => ({
       path,
       type: types[path] ?? "application/octet-stream",
@@ -96,6 +96,10 @@ async function publish(files: Files, entry: string, visibility = "private", type
   await store.commit(ana, uploadId);
 
   return artifactId;
+}
+
+async function publish(files: Files, entry: string, visibility = "private", types: Files = {}) {
+  return send({ title: "Plan <b>", visibility, lifetimeDays: 30 }, files, entry, types);
 }
 
 async function signIn(person: Principal & { readonly name: string }): Promise<string> {
@@ -122,6 +126,27 @@ async function openTicket(session: string, path: string): Promise<string> {
 
 async function getContent(path: string, headers: Files = {}): Promise<Response> {
   return services.content.request(new Request(`${HOST}${path}`, { headers }));
+}
+
+function locationOf(response: Response): string {
+  return response.headers.get("location") ?? "";
+}
+
+function cookieOf(response: Response): string {
+  const [pair = ""] = (response.headers.get("set-cookie") ?? "").split(";");
+
+  return pair;
+}
+
+async function openOwnAddress(session: string, text: string) {
+  const id = await publish({ "index.html": text }, "index.html");
+  const shell = await openShell(session, id);
+  const page = await shell.text();
+  const { host = "", path = "" } =
+    /src="(?<host>https:\/\/[\da-f]{32}\.view\.example)(?<path>\/t\/[\w-]{43})"/u.exec(page)
+      ?.groups ?? {};
+
+  return { host, path, policy: policyOf(shell) };
 }
 
 async function openView(session: string, path: string) {
@@ -178,11 +203,73 @@ describe("viewing an artifact", () => {
     const nonce = nonceIn(policy);
 
     expect(page).toContain("<strong>Plan &lt;b&gt;</strong>");
-    expect(page).toMatch(/Version 1, published by Ana &lt;i&gt; on\s+2027-01-01/u);
+    expect(page).toMatch(/Published by Ana &lt;i&gt; on\s+2027-01-01/u);
     expect(page).toContain('sandbox="allow-scripts allow-same-origin allow-downloads"');
     expect(page).toContain(`<script nonce="${nonce}">`);
     expect(policy).toContain(`frame-src ${HOST};`);
     expect(policy).toContain("require-trusted-types-for 'script'");
+  });
+
+  test("offers every file and version, and says who can see it and until when", async () => {
+    const id = await publish({ "index.md": "# One", "b c.txt": "b" }, "index.md", "organization");
+    const target = { artifactId: id, remove: [], replaceAll: false };
+    await send(target, { "index.md": "# Two" }, "index.md", {}, "Second <try>");
+    const session = await signIn(ben);
+    const [latest, first] = await Promise.all([
+      openShell(session, id).then(async (response) => response.text()),
+      openShell(session, `${id}?version=1`).then(async (response) => response.text()),
+    ]);
+
+    expect(latest).toContain("<summary>Files (2)</summary>");
+    expect(latest).toContain(`href="/a/${id}?file=b+c.txt"`);
+    expect(latest).toContain("<summary>Version 2 (latest)</summary>");
+    expect(latest).toContain(`href="/a/${id}?version=1"`);
+    expect(latest).toContain("Ana &lt;i&gt;, 2027-01-01: Second &lt;try&gt;");
+    expect(latest).toContain("Everyone in the company · Expires 2027-01-31");
+    expect(latest).toContain(`data-copy="${ORIGIN}/a/${id}"`);
+    expect(latest).toContain("Only Ana &lt;i&gt; can change who sees it.");
+    expect(first).toContain("<summary>Version 1</summary>");
+    expect(first).toContain(`href="/a/${id}?version=1&amp;file=b+c.txt"`);
+    expect(first).toContain(`data-copy="${ORIGIN}/a/${id}?version=1"`);
+  });
+
+  test("opens the file that a link names, and hides a session's generated page", async () => {
+    const files = { "index.md": "# Hi", "s.jsonl": "{}", "s.jsonl.html": "session page" };
+    const id = await publish(files, "index.md");
+    const session = await signIn(ana);
+    const shell = await openShell(session, id);
+    const view = await openView(session, `${id}?file=s.jsonl`);
+    const page = await view.get(view.entry);
+
+    await expect(shell.text()).resolves.not.toContain("s.jsonl.html");
+    await expect(page.text()).resolves.toBe("session page");
+    await expect(statusOf(openShell(session, `${id}?file=none.txt`))).resolves.toBe(404);
+  });
+
+  test("can give each artifact its own web address", async () => {
+    services = openServices("https://*.view.example");
+    const session = await signIn(ana);
+    const request = async (url: string, headers: Files = {}) =>
+      services.content.request(new Request(url, { headers }));
+    const [one, two, spare] = await Promise.all([
+      openOwnAddress(session, "one"),
+      openOwnAddress(session, "two"),
+      openOwnAddress(session, "spare"),
+    ]);
+    const opened = await request(`${one.host}${one.path}`);
+    const location = locationOf(opened);
+    const cookie = cookieOf(opened);
+    const page = await request(`${one.host}${location}`, { cookie });
+
+    expect(one.host).not.toBe(two.host);
+    expect(one.policy).toContain("frame-src https://*.view.example;");
+    expect(opened.headers.get("clear-site-data")).toBeNull();
+    expect(page.headers.get("origin-agent-cluster")).toBe("?1");
+    await expect(page.text()).resolves.toBe("one");
+    await expect(statusOf(request(`${two.host}${location}`, { cookie }))).resolves.toBe(404);
+    await expect(statusOf(request(`${two.host}${spare.path}`))).resolves.toBe(404);
+    await expect(statusOf(request(`https://view.example${location}`))).resolves.toBe(404);
+    await expect(statusOf(request(`https://x.view.example${location}`))).resolves.toBe(404);
   });
 
   test("asks for sign-in first and hides what someone may not see", async () => {

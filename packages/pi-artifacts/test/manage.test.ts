@@ -141,6 +141,8 @@ describe("managing artifacts in the browser", () => {
       expect([response.status, response.headers.get("location")]).toStrictEqual([303, path]);
     }
 
+    const shared = await anaBrowser.post(path, { visibility: "organization", from: "viewer" });
+    expect(shared.headers.get("location")).toBe(`/a/${id}`);
     await expect(client.read(id)).resolves.toMatchObject({
       title: "After",
       lifetimeDays: 365,

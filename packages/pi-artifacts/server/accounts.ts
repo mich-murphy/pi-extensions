@@ -207,11 +207,16 @@ export function openAccounts({ now, table }: AccountsOptions) {
       return found === undefined ? undefined : { ...view, person: found.person };
     },
 
-    readName: async (id: string): Promise<string> => {
-      const person = await table.read(personKey(id), decodePerson);
+    readNames: async (ids: ReadonlyArray<string>): Promise<ReadonlyMap<string, string>> =>
+      new Map(
+        await Promise.all(
+          [...new Set(ids)].map(async (id): Promise<[string, string]> => {
+            const person = await table.read(personKey(id), decodePerson);
 
-      return person?.name ?? "Unknown";
-    },
+            return [id, person?.name ?? "Unknown"];
+          }),
+        ),
+      ),
 
     isActive: async (id: string): Promise<boolean> => {
       const person = await table.read(personKey(id), decodePerson);

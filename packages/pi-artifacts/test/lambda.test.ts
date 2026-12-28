@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Writable } from "node:stream";
 import type { LambdaEvent } from "@hono/aws-lambda";
 import { Schema } from "effect";
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import type { handler as AppHandler } from "../server/lambda/app.ts";
 import type { handler as CleanupHandler } from "../server/lambda/cleanup.ts";
 import type { handler as ContentHandler } from "../server/lambda/content.ts";
@@ -138,8 +138,12 @@ async function sendApp(method: string, target: string, sent: Sent = {}) {
   };
 }
 
-async function sendContent(target: string, headers: Readonly<Record<string, string>> = {}) {
-  const event = eventFor(CONTENT_HOST, "GET", target, { headers });
+async function sendContent(
+  target: string,
+  headers: Readonly<Record<string, string>> = {},
+  host = CONTENT_HOST,
+) {
+  const event = eventFor(host, "GET", target, { headers });
 
   return decodeStreamed(await content.handler(event, CONTEXT, () => undefined));
 }
@@ -148,6 +152,13 @@ function pairIn(cookies: ReadonlyArray<string>, name: string): string {
   const cookie = cookies.find((value) => value.startsWith(`${name}=`)) ?? "";
 
   return cookie.split(";", 1).join("");
+}
+
+function frameIn(page: string): { readonly host: string; readonly ticket: string } {
+  const { host = "", ticket = "" } =
+    /src="https:\/\/(?<host>[^/"]+)(?:\/live)?(?<ticket>\/t\/[\w-]{43})"/u.exec(page)?.groups ?? {};
+
+  return { host, ticket };
 }
 
 function stubStreaming(): void {
@@ -175,6 +186,16 @@ function stubStreaming(): void {
   });
 }
 
+async function loadFunctions(contentUrl: string): Promise<void> {
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ ...SETTINGS, contentUrl }));
+  vi.resetModules();
+  [app, content, cleanup] = await Promise.all([
+    import("../server/lambda/app.ts"),
+    import("../server/lambda/content.ts"),
+    import("../server/lambda/cleanup.ts"),
+  ]);
+}
+
 async function signIn(): Promise<string> {
   const started = await sendApp("GET", "/sign-in");
   const callback = provider.approve(started.location, {
@@ -194,7 +215,6 @@ async function signIn(): Promise<string> {
 describe("the Lambda functions", () => {
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "pi-artifacts-lambda-"));
-    writeFileSync(join(root, "settings.json"), JSON.stringify(SETTINGS));
     writeFileSync(join(root, "mermaid-13.0.0.min.js"), "mermaid");
     [database, storage, secrets, provider] = await Promise.all([
       startDatabase(),
@@ -221,11 +241,7 @@ describe("the Lambda functions", () => {
     }
 
     stubStreaming();
-    [app, content, cleanup] = await Promise.all([
-      import("../server/lambda/app.ts"),
-      import("../server/lambda/content.ts"),
-      import("../server/lambda/cleanup.ts"),
-    ]);
+    await loadFunctions(SETTINGS.contentUrl);
   }, SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
@@ -235,7 +251,12 @@ describe("the Lambda functions", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("sign in, publish and view through REST API events", async () => {
+  test.each([
+    ["one shared address", SETTINGS.contentUrl, /^abc\.execute-api\.example$/u],
+    ["an address for each artifact", "https://*.view.example", /^[\da-f]{32}\.view\.example$/u],
+  ])("sign in, publish and view at %s through REST API events", async (_name, url, hosts) => {
+    onTestFinished(async () => loadFunctions(SETTINGS.contentUrl));
+    await loadFunctions(url);
     const network = globalThis.fetch;
     vi.stubGlobal("fetch", provider.fetch);
     const Cookie = await signIn();
@@ -278,16 +299,20 @@ describe("the Lambda functions", () => {
     ).resolves.toMatchObject({ status: 200 });
 
     const shell = await sendApp("GET", `/a/${artifactId}`, { headers: { Cookie } });
-    const ticket = /\/live(?<path>\/t\/[\w-]{43})"/u.exec(shell.body)?.groups?.path;
-    const opened = await sendContent(String(ticket));
+    const { host, ticket } = frameIn(shell.body);
+    const opened = await sendContent(ticket, {}, host);
     const page = String(opened.headers.location).replace(/^\/live/u, "");
-    const shown = await sendContent(page, { Cookie: pairIn(opened.cookies, "__Secure-view") });
-    const refused = await sendContent(page);
+    const view = { Cookie: pairIn(opened.cookies, "__Secure-view") };
+    const shown = await sendContent(page, view, host);
+    const refused = await sendContent(page, {}, host);
+    const elsewhere = await sendContent(page, view, `${"0".repeat(32)}.view.example`);
 
+    expect(host).toMatch(hosts);
     expect(opened.statusCode).toBe(302);
     expect(shown.statusCode).toBe(200);
     expect(shown.body).toContain("Héllo</h1>");
     expect(refused.statusCode).toBe(403);
+    expect(elsewhere.statusCode).toBe(404);
   });
 
   test("requires sign-in and serves the diagram library", async () => {
@@ -325,6 +350,7 @@ describe("the Lambda functions", () => {
     ],
     ["an address without HTTPS", { appOrigin: "http://artifacts.acme.example" }],
     ["a content address without its stage", { contentUrl: `https://${CONTENT_HOST}` }],
+    ["a wildcard over a whole top-level domain", { contentUrl: "https://*.example" }],
     ["no storage limit", { storageLimit: 0 }],
   ])("refuses to start with %s", (_name, change) => {
     writeFileSync(join(root, "settings.json"), JSON.stringify({ ...SETTINGS, ...change }));
