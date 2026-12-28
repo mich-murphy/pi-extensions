@@ -3,6 +3,7 @@ import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { Result } from "effect";
+import { contextWindowOf, modelCandidates } from "./candidates.ts";
 import { registerRouterCommand } from "./command.ts";
 import { PROVIDER, thinkingCaps } from "./contract.ts";
 import type { VirtualModel } from "./contract.ts";
@@ -70,7 +71,8 @@ export default function router(
       pi.appendUsage(record);
     },
   });
-  const registered = new Map<string, VirtualModel["max_thinking_level"] | undefined>();
+  const registered = new Map<string, string | undefined>();
+  let registry: Pick<ExtensionContext["modelRegistry"], "getAll" | "getAvailable"> | undefined;
   let hasWarnedAboutFallback = false;
 
   function warnAboutFallback(ctx: ExtensionContext, problem: string): void {
@@ -109,12 +111,22 @@ export default function router(
       }
     }
 
-    for (const { id, max_thinking_level: cap } of enabled) {
-      if (registered.get(id) !== cap) {
+    const candidates = {
+      all: modelCandidates(registry?.getAll() ?? []),
+      available: modelCandidates(registry?.getAvailable() ?? []),
+    };
+
+    for (const model of enabled) {
+      const { id, max_thinking_level: cap } = model;
+      const contextWindow = contextWindowOf(model, candidates);
+      const shape = JSON.stringify({ cap, contextWindow });
+
+      if (registered.get(id) !== shape) {
         pi.registerVirtualModel({
           provider: PROVIDER,
           id,
           name: id,
+          contextWindow,
           thinkingLevels: offeredLevels(cap),
           route: async (request, ctx) =>
             route(id, request, {
@@ -127,7 +139,7 @@ export default function router(
               },
             }),
         });
-        registered.set(id, cap);
+        registered.set(id, shape);
       }
     }
 
@@ -160,6 +172,7 @@ export default function router(
   }
 
   pi.on("session_start", (_event, ctx) => {
+    registry = ctx.modelRegistry;
     adoptModelsKeptByReload(ctx);
     hasWarnedAboutFallback = false;
     const problems = [syncVirtualModels(), missingDefault(ctx)].filter(
