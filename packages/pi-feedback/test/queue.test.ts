@@ -131,4 +131,18 @@ describe("deriveGroups", () => {
 
     expect(deriveGroups([failure, elsewhere])).toHaveLength(2);
   });
+
+  test("excludes non-signal reports in the same group from the failure rate", () => {
+    const [group] = deriveGroups([
+      signal({ n: 1, session: "a" }),
+      report({ n: 2, session: "a", fingerprint: "read: ENOENT" }),
+      calls(3, "a", 4, 2),
+    ]);
+
+    expect(group).toMatchObject({
+      tool: "read",
+      records: 2,
+      rate: { calls: 4, records: 1, rate: 0.25 },
+    });
+  });
 });
