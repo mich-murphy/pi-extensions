@@ -107,8 +107,7 @@
     "@google/genai": false,
     "fsevents": false,
     "koffi": false,
-    "protobufjs": false,
-    "workerd": false
+    "protobufjs": false
   },
   "pi": {
     "extensions": [
