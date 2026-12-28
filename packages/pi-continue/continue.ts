@@ -10,8 +10,8 @@ import { sessionToggle } from "../shared/session-toggle";
 import { hasGate, judge } from "./gate";
 import { buildPacket } from "./packet";
 
-const MESSAGE_TYPE = "pi-finish";
-const DECISION_TYPE = "pi-finish-decision";
+const MESSAGE_TYPE = "pi-continue";
+const DECISION_TYPE = "pi-continue-decision";
 const MAX_PUSHES_PER_PROMPT = 3;
 const FAILING = "Automatic continue: last check failed";
 
@@ -61,7 +61,7 @@ function endedBy({ context, outcome }: AgentBeforeSettleEvent): string | undefin
     : undefined;
 }
 
-export function registerFinish(
+export function registerContinue(
   pi: Pick<ExtensionAPI, "on" | "registerCommand" | "appendEntry">,
 ): void {
   let failing = false;
@@ -69,12 +69,12 @@ export function registerFinish(
   const showFailing = (next: boolean, ctx: ExtensionContext): void => {
     if (next !== failing) {
       failing = next;
-      ctx.ui.setStatus("finish", next ? FAILING : undefined);
+      ctx.ui.setStatus("continue", next ? FAILING : undefined);
     }
   };
 
   const toggle = sessionToggle<ExtensionContext>(pi, {
-    name: "finish",
+    name: "continue",
     label: "Automatic continue",
     description: "Continue when the turn ends with ordered work that can still go ahead [on|off]",
     changed: (_enabled, ctx) => {
@@ -143,5 +143,5 @@ export function registerFinish(
     return kept.length === messages.length ? undefined : { messages: kept };
   });
 
-  pi.registerCommand("finish", toggle.command);
+  pi.registerCommand("continue", toggle.command);
 }

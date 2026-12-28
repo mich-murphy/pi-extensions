@@ -1,6 +1,6 @@
-# pi-finish
+# pi-continue
 
-`pi-finish` sends the agent back to work when it ends its turn while something you ordered can still go ahead.
+`pi-continue` sends the agent back to work when it ends its turn while something you ordered can still go ahead.
 
 ## How it works
 
@@ -20,7 +20,7 @@ It continues at most three times for each of your prompts, or once if the agent 
 
 At the end of each checked turn, the extension sends two requests to Radius, which passes them to a provider that runs Jev. They contain parts of your messages, the agent's final messages, any compaction summary, and recent tool calls with their output. Long text is shortened.
 
-The extension first removes text that looks like a secret, an email address, or a sign-in code. This matches patterns, so it can miss some. To send nothing from a session, run `/finish off`.
+The extension first removes text that looks like a secret, an email address, or a sign-in code. This matches patterns, so it can miss some. To send nothing from a session, run `/continue off`.
 
 ## Get started
 
@@ -35,15 +35,15 @@ The following table lists the commands:
 
 | Command | Effect |
 | --- | --- |
-| `/finish` | Toggles automatic continue. |
-| `/finish on` | Turns automatic continue on. |
-| `/finish off` | Turns automatic continue off. |
+| `/continue` | Toggles automatic continue. |
+| `/continue on` | Turns automatic continue on. |
+| `/continue off` | Turns automatic continue off. |
 
 Pi saves the setting with the session, so it survives `/reload` and reopening. New, forked, and cloned sessions start with automatic continue on.
 
 ## See why it did or didn't continue
 
-The session file records every decision as a `pi-finish-decision` entry, with the score, the cut-off, and Jev's reason. The model doesn't see these entries.
+The session file records every decision as a `pi-continue-decision` entry, with the score, the cut-off, and Jev's reason. The model doesn't see these entries.
 
 ## Limitations
 

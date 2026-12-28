@@ -14,7 +14,7 @@ import type { AgentSession, BoundaryResult, ExtensionAPI } from "@earendil-works
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
 import { scriptedTurn } from "../../../test-support/scripted-turn";
-import finish from "../index";
+import registerContinue from "../index";
 
 const UNFINISHED = "The parser is fixed. The regression test is next.";
 const WAITING = "CI is still running, and the docs are still to do.";
@@ -91,7 +91,7 @@ async function start(
     readonly onRequest?: ReadonlyArray<(session: AgentSession) => void>;
   } = {},
 ) {
-  const directory = await mkdtemp(join(tmpdir(), "pi-finish-"));
+  const directory = await mkdtemp(join(tmpdir(), "pi-continue-"));
   const requests: Array<string> = [];
   const sentToJev: Array<ClassifierContext> = [];
   const notices: Array<string> = [];
@@ -132,14 +132,14 @@ async function start(
               type: "classifier",
               id: "jev",
               name: "Jev",
-              api: "finish-jev",
+              api: "continue-jev",
               input: ["text"],
               cost,
               contextWindow: 64_000,
             },
           ],
           classifiers: {
-            "finish-jev": {
+            "continue-jev": {
               async classify(model, context, options) {
                 sentToJev.push(context);
 
@@ -154,11 +154,11 @@ async function start(
             },
           },
         });
-        pi.registerProvider("finish-test", {
+        pi.registerProvider("continue-test", {
           name: "Offline scripted model",
           baseUrl: "scripted://offline",
           apiKey: "scripted-offline",
-          api: "finish-scripted",
+          api: "continue-scripted",
           models: [scripted],
           streamSimple: (model, context) => {
             const index = requests.length;
@@ -193,7 +193,7 @@ async function start(
           },
         });
         before(pi);
-        finish(pi);
+        registerContinue(pi);
       },
     ],
   });
@@ -203,8 +203,8 @@ async function start(
     agentDir: directory,
     model: {
       ...scripted,
-      api: "finish-scripted",
-      provider: "finish-test",
+      api: "continue-scripted",
+      provider: "continue-test",
       baseUrl: "scripted://offline",
     },
     settingsManager,
@@ -238,7 +238,7 @@ async function start(
     session.sessionManager
       .getEntries()
       .flatMap((entry) =>
-        entry.type === "custom" && entry.customType === "pi-finish-decision" ? [entry.data] : [],
+        entry.type === "custom" && entry.customType === "pi-continue-decision" ? [entry.data] : [],
       );
 
   return { session, requests, counts, sentToJev, notices, statuses, decisions };
@@ -276,7 +276,7 @@ describe("automatic continue", () => {
     expect(decisions()).toStrictEqual([expect.objectContaining({ push: false })]);
 
     await session.prompt("Thanks");
-    expect(requests[1]).not.toContain("pi-finish-decision");
+    expect(requests[1]).not.toContain("pi-continue-decision");
     expect(requests[1]).not.toContain("not_ordered");
   });
 
@@ -347,10 +347,10 @@ describe("automatic continue", () => {
     expect(notices).toHaveLength(2);
   });
 
-  test("clears a failed check from the footer on /finish off", async () => {
+  test("clears a failed check from the footer on /continue off", async () => {
     const { session, statuses } = await start([FINISHED], { classify: noSignIn });
     await session.prompt("Fix the parser");
-    await session.prompt("/finish off");
+    await session.prompt("/continue off");
 
     expect(statuses).toStrictEqual([FAILING, undefined]);
   });
@@ -432,14 +432,14 @@ describe("automatic continue", () => {
     expect(sentToJev).toHaveLength(0);
   });
 
-  test("sends nothing to Jev after /finish off, and works again after /finish on", async () => {
+  test("sends nothing to Jev after /continue off, and works again after /continue on", async () => {
     const { session, requests, sentToJev } = await start([UNFINISHED, UNFINISHED, FINISHED]);
-    await session.prompt("/finish off");
+    await session.prompt("/continue off");
     await session.prompt("Fix the parser");
     expect(requests).toHaveLength(1);
     expect(sentToJev).toHaveLength(0);
 
-    await session.prompt("/finish on");
+    await session.prompt("/continue on");
     await session.prompt("Fix the parser");
     expect(requests).toHaveLength(3);
   });
