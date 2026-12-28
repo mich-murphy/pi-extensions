@@ -67,7 +67,6 @@ export function registerFinish(
     if (
       modelId === undefined ||
       !hasGate(modelId) ||
-      event.continue ||
       event.context.pendingMessages.length > 0 ||
       !ctx.hasUI ||
       !toggle.enabled(ctx.sessionManager)

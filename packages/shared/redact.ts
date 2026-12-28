@@ -24,7 +24,7 @@ const TOKENS: ReadonlyArray<RegExp> = [
 
 const KEYWORD = String.raw`(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|passw(?:or)?d|pwd|token|credentials?|auth|session[_-]?id|sessid|cookie)`;
 
-const NAME = String.raw`(?<=^|[^A-Za-z0-9_.\\-]|\\[nrt])(?<name>[A-Za-z0-9_.-]{0,128}${KEYWORD}[A-Za-z0-9_.-]{0,128})`;
+const NAME = String.raw`(?<=^|[^A-Za-z0-9_.\\-]|\\[nrt])(?<name>[A-Za-z0-9_.-]*${KEYWORD}[A-Za-z0-9_.-]{0,128})`;
 
 const QUOTE = String.raw`(?:\\?["'])`;
 
@@ -69,7 +69,7 @@ const QUOTED_KEY = String.raw`${QUOTE}${NAME}${QUOTE}[ \t]*(?::|=(?!=))[ \t]*`;
 
 const COLON_KEY = String.raw`${NAME}:[ \t]+`;
 
-const FLAG = String.raw`(?<![A-Za-z0-9_.-])--(?<name>[A-Za-z0-9_.-]{0,128}${KEYWORD}[A-Za-z0-9_.-]{0,128})[ \t]+`;
+const FLAG = String.raw`(?<![A-Za-z0-9_.-])--(?<name>[A-Za-z0-9_.-]*${KEYWORD}[A-Za-z0-9_.-]{0,128})[ \t]+`;
 
 const VALUE_RULES: ReadonlyArray<RegExp> = [
   URL_USERINFO,

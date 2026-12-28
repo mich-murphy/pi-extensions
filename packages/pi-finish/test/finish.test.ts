@@ -365,10 +365,14 @@ describe("automatic continue", () => {
   });
 
   test("sends nothing to Jev for a model it wasn't tuned on", async () => {
-    const { session, sentToJev } = await start([UNFINISHED], { modelId: "gpt-6.2-sol" });
+    const { session, sentToJev, notices, decisions } = await start([UNFINISHED], {
+      modelId: "gpt-6.2-sol",
+    });
     await session.prompt("Fix the parser");
 
     expect(sentToJev).toHaveLength(0);
+    expect(decisions()).toHaveLength(0);
+    expect(notices).toHaveLength(0);
   });
 
   test("sends nothing to Jev in a session without a user interface", async () => {
@@ -394,7 +398,7 @@ describe("automatic continue", () => {
   test("removes secrets, email addresses and sign-in codes from what Jev sees", async () => {
     const secret = `ghp_${"a1B2".repeat(9)}`;
     const { session, sentToJev } = await start([PROBE, FINISHED], {
-      probeOutput: `token ${secret} for sam@example.com, https://example.com/login?user_code=QWER-1234`,
+      probeOutput: `token ${secret} for sam@example.com, https://example.com/login?user_code=kx7Qm2p9`,
     });
     await session.prompt(`Use ${secret} and code ABCD-1234, then tell sam@example.com`);
     const sent = JSON.stringify(sentToJev);
@@ -402,7 +406,7 @@ describe("automatic continue", () => {
     expect(sentToJev).toHaveLength(2);
     expect(sent).toContain("<secret>");
 
-    for (const hidden of [secret, "sam@example.com", "ABCD-1234", "QWER-1234"]) {
+    for (const hidden of [secret, "sam@example.com", "ABCD-1234", "kx7Qm2p9"]) {
       expect(sent).not.toContain(hidden);
     }
   });
@@ -470,10 +474,12 @@ describe("automatic continue", () => {
   });
 
   test("leaves a reply that was cut off at the output limit alone", async () => {
-    const { session, requests } = await start([{ cutOff: UNFINISHED }]);
+    const { session, sentToJev } = await start([FINISHED, { cutOff: UNFINISHED }]);
     await session.prompt("Fix the parser");
+    expect(sentToJev).toHaveLength(2);
 
-    expect(requests).toHaveLength(1);
+    await session.prompt("Test it");
+    expect(sentToJev).toHaveLength(2);
   });
 
   test("lets a queued user message go first", async () => {
