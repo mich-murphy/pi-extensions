@@ -319,7 +319,7 @@ describe("tool hints", () => {
 
   test.each([
     ["routing_rules_publish", "read the active source before replacing it"],
-    ["routing_rules_publish", "confirm the intended effect with the user"],
+    ["routing_rules_publish", "Confirm the intended effect with the user first"],
     ["routing_rules_revoke", "Confirm with the user unless they explicitly asked"],
     ["models_upsert", "Read the current models with models_list before changing one"],
     ["models_delete", "Confirm with the user unless they explicitly asked"],

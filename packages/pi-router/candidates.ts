@@ -1,5 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { Candidate, VirtualModel } from "./contract.ts";
+import type { Candidate } from "./contract.ts";
 
 const VIRTUAL_MODEL_API = "pi-virtual";
 const PROVIDER_BILLED_IN_CREDITS = "radius";
@@ -40,33 +40,6 @@ export function candidatesWithRoom(options: {
   );
 
   return roomy.some(({ routeId }) => routeIds.includes(routeId)) ? roomy : candidates;
-}
-
-function modelsNamedBy(virtualModel: VirtualModel): ReadonlyArray<string> {
-  if (virtualModel.routing_rule_kind === "custom") {
-    return [];
-  }
-
-  return virtualModel.routing_rule_id === "select_fixed_model"
-    ? [virtualModel.routing_rule_config.modelId]
-    : virtualModel.routing_rule_config.routes.map(({ modelId }) => modelId);
-}
-
-function largestWindow(candidates: ReadonlyArray<Candidate>): number {
-  return Math.max(0, ...candidates.map(({ contextWindow }) => contextWindow));
-}
-
-export function contextWindowOf(
-  virtualModel: VirtualModel,
-  models: { readonly all: ReadonlyArray<Candidate>; readonly available: ReadonlyArray<Candidate> },
-): number {
-  const named = modelsNamedBy(virtualModel);
-
-  return (
-    largestWindow(models.all.filter(({ routeId }) => named.includes(routeId))) ||
-    largestWindow(models.available) ||
-    largestWindow(models.all)
-  );
 }
 
 export function modelCandidates(available: ReadonlyArray<Model<Api>>): ReadonlyArray<Candidate> {

@@ -10,15 +10,7 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { assert, describe, expect, onTestFinished, test, vi } from "vitest";
 import router from "../index.ts";
-import {
-  choosing,
-  chose,
-  customModel,
-  decisionModel,
-  draft,
-  fixture,
-  staticModel,
-} from "./router-fixture.ts";
+import { chose, decisionModel, fixture, staticModel } from "./router-fixture.ts";
 
 const STATE_ENTRY = "pi.virtual-model-state";
 
@@ -71,6 +63,7 @@ async function startSession(
   onTestFinished(() => {
     session.dispose();
   });
+  session.setScopedModels(registry.getAvailable().map((model) => ({ model })));
   await session.bindExtensions({});
 
   async function select(id: string): Promise<void> {
@@ -192,6 +185,37 @@ describe("long sessions", () => {
     expect(events).not.toContain("compaction_start");
   });
 
+  test("aren't compacted when routing fails for a model chosen by cycling", async () => {
+    const { ask, removeProvider, session } = await startSession([{ ...staticModel, id: "fixed" }]);
+    const events: Array<string> = [];
+    session.subscribe(({ type }) => {
+      events.push(type);
+    });
+    await session.cycleModel("backward");
+    await ask("x".repeat(80_000));
+    await ask("x".repeat(80_000));
+    await removeProvider("small");
+
+    await expect(ask("quick question")).resolves.toBe("router/fixed");
+    expect(events).not.toContain("compaction_start");
+  });
+
+  test("aren't compacted when routing fails for a message larger than any model's window", async () => {
+    const { ask, removeProvider, select, session } = await startSession([
+      { ...staticModel, id: "fixed" },
+    ]);
+    const events: Array<string> = [];
+    session.subscribe(({ type }) => {
+      events.push(type);
+    });
+    await select("fixed");
+    await ask("quick question");
+    await removeProvider("small");
+
+    await expect(ask("x".repeat(1_000_000))).resolves.toBe("router/fixed");
+    expect(events).not.toContain("compaction_start");
+  });
+
   test("count the reserve set for the virtual model", async () => {
     const { ask, classify, select } = await startSession([{ ...decisionModel, id: "decides" }], {
       smallContextWindow: 100_000,
@@ -204,55 +228,16 @@ describe("long sessions", () => {
   });
 });
 
-describe("the context window of a virtual model", () => {
-  test.each([
-    ["a Static rule's model", staticModel, 50_000],
-    ["the largest Decision route", decisionModel, 200_000],
-  ])("is that of %s", async (_case, model, contextWindow) => {
-    const { registry } = await startSession([{ ...model, id: "made" }], {
+describe("a change of rule", () => {
+  test("doesn't register the virtual model again", async () => {
+    const { callTool, registry } = await startSession([{ ...staticModel, id: "made" }], {
       smallContextWindow: 50_000,
     });
-
-    expect(registry.find("router", "made")?.contextWindow).toBe(contextWindow);
-  });
-
-  test("is the largest of the available models for a custom rule", async () => {
-    const { callTool, registry } = await startSession([], { smallContextWindow: 50_000 });
-    await callTool("router__routing_rules_publish", draft(choosing("small/one")));
-    await callTool("router__models_create", { ...customModel, id: "made" });
-
-    expect(registry.find("router", "made")?.contextWindow).toBe(200_000);
-  });
-
-  test("follows a change of rule in the session that uses it", async () => {
-    const { callTool, select, session } = await startSession([{ ...staticModel, id: "made" }], {
-      smallContextWindow: 50_000,
-    });
-    await select("made");
+    const before = registry.find("router", "made");
     await callTool("router__models_upsert", { ...decisionModel, id: "made", name: "made" });
 
-    expect(session.model?.contextWindow).toBe(200_000);
-  });
-
-  test("stays known when its only model has gone", async () => {
-    const { registry, removeProvider, session } = await startSession([
-      { ...staticModel, id: "made" },
-    ]);
-    await removeProvider("small");
-    await session.reload();
-
-    expect(registry.find("router", "made")?.contextWindow).toBe(200_000);
-  });
-
-  test("stays known when no model is available", async () => {
-    const { registry, removeProvider, session } = await startSession([
-      { ...staticModel, id: "made" },
-    ]);
-    await removeProvider("small");
-    await removeProvider("large");
-    await session.reload();
-
-    expect(registry.find("router", "made")?.contextWindow).toBeGreaterThan(0);
+    expect(before).toBeDefined();
+    expect(registry.find("router", "made")).toBe(before);
   });
 });
 

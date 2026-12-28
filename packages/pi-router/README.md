@@ -86,6 +86,7 @@ To read a rule's source, settings, and earlier versions, run `/router`, and choo
 - Custom rules don't run on Windows.
 - Pi tells the answering model that it's the virtual model, because Pi names the model that you selected.
 - Pi's settings for a single model, such as `compaction.modelOverrides`, apply to `router/ID`, not to the model that answers. Set `reserveTokens` for the smallest context window among your routes. If it's larger than a model's window, Pi can compact the session after each answer from that model.
+- Until a model answers, Pi's footer shows a context window of `10M`, because the router hasn't picked a model yet.
 - If a custom rule picks a model that's too small for the conversation, Pi compacts the session to fit. Later messages to a larger model get only the summary. To make this less likely, have your rule skip a candidate if `estimatedInputTokens` is more than its `contextWindow` minus Pi's `reserveTokens` (16,384 by default), minus room for the answer, such as 8,192. Rules can't read `reserveTokens`, so if you change it, change your rule too.
 - Changing models can cost more than staying with one, because the new model hasn't cached the conversation. Pi also doesn't keep the prompt cache warm for virtual models.
 

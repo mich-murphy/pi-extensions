@@ -167,7 +167,7 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
   operation({
     name: "routing_rules_publish",
     description:
-      "Publish a custom rule. The source isn't run, so test it first. The same rule_id creates a new version, which every virtual model using the rule switches to: read the active source before replacing it, and confirm the intended effect with the user.",
+      "Publish a custom rule. Confirm the intended effect with the user first. The source isn't run, so test it before publishing. The same rule_id creates a new version, which every virtual model using the rule switches to, so read the active source before replacing it.",
     parameters: Type.Object({
       rule_id: ruleId,
       name: Type.String(),
