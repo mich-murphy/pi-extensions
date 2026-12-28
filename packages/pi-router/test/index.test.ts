@@ -63,7 +63,12 @@ async function startSession(
   onTestFinished(() => {
     session.dispose();
   });
-  session.setScopedModels(registry.getAvailable().map((model) => ({ model })));
+  session.setScopedModels(
+    registry
+      .getAll()
+      .filter(({ provider }) => ["small", "router"].includes(provider))
+      .map((model) => ({ model })),
+  );
   await session.bindExtensions({});
 
   async function select(id: string): Promise<void> {
@@ -191,7 +196,8 @@ describe("long sessions", () => {
     session.subscribe(({ type }) => {
       events.push(type);
     });
-    await session.cycleModel("backward");
+    await session.cycleModel();
+    expect(session.model).toMatchObject({ provider: "router", id: "fixed" });
     await ask("x".repeat(80_000));
     await ask("x".repeat(80_000));
     await removeProvider("small");

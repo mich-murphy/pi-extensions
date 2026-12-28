@@ -29,7 +29,7 @@ export default defineConfig({
   test: {
     include: ["packages/*/test/**/*.test.ts"],
     exclude: [...configDefaults.exclude, "**/onboarding-entry-native-properties.test.ts"],
-    setupFiles: ["test-support/isolate-git.ts"],
+    setupFiles: ["test-support/isolate-git.ts", "test-support/isolate-provider-keys.ts"],
     fileParallelism: !SERIALIZE_CPU_HEAVY_NATIVE_CLI_BOOT_FILES_ON_SHARED_CI_RUNNERS,
     maxWorkers: 2,
     coverage: {
