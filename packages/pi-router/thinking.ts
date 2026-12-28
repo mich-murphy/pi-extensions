@@ -17,3 +17,10 @@ export function thinkingLevelWithinCap(
 
   return allowed.findLast((level) => ascending.indexOf(level) <= wanted) ?? allowed[0];
 }
+
+export function cappedThinkingLevel(
+  requested: ModelThinkingLevel,
+  cap: VirtualModel["max_thinking_level"],
+): ModelThinkingLevel {
+  return cap !== null && ascending.indexOf(requested) > ascending.indexOf(cap) ? cap : requested;
+}

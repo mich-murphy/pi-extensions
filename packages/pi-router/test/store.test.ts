@@ -265,7 +265,9 @@ describe("routing rules", () => {
     const { rule_id, ...content } = draft;
 
     expect(JSON.parse(readFileSync(path, "utf8"))).toStrictEqual({
-      version: 1,
+      version: 2,
+      rewrite_rules: [],
+      builtin_priorities: { compact_git_diff: 1, compact_git_status: 2, compact_grep: 3 },
       rules: [{ rule_id, versions: [{ ...content, created_at: "2026-01-01T00:00:01.000Z" }] }],
       virtual_models: [],
     });
@@ -353,10 +355,10 @@ describe("Virtual models", () => {
     const created = ok(await store.createModel(fixed));
     ok(await store.createModel({ ...fixed, id: "off", enabled: false, max_thinking_level: "low" }));
 
-    expect(created).toStrictEqual({ ...fixed, max_thinking_level: null });
+    expect(created).toStrictEqual({ ...fixed, max_thinking_level: null, rewrite_rules: [] });
     expect(ok(store.listModels())).toStrictEqual([
       created,
-      { ...fixed, id: "off", enabled: false, max_thinking_level: "low" },
+      { ...fixed, id: "off", enabled: false, max_thinking_level: "low", rewrite_rules: [] },
     ]);
   });
 
@@ -369,6 +371,7 @@ describe("Virtual models", () => {
       ...fixed,
       enabled: false,
       max_thinking_level: "high",
+      rewrite_rules: [],
     });
     expect(
       ok(await store.upsertModel("auto", { ...body, max_thinking_level: null })).max_thinking_level,
@@ -408,6 +411,7 @@ describe("Virtual models", () => {
       ...fixed,
       id: "renamed",
       max_thinking_level: "max",
+      rewrite_rules: [],
     });
     expect(ok(store.listModels()).map(({ id }) => id)).toStrictEqual(["renamed", "second"]);
   });
@@ -518,6 +522,31 @@ describe("Virtual models", () => {
 });
 
 describe("router data file", () => {
+  test("opens format 1 with its models and routing rules intact, then writes format 2", async () => {
+    const { path, store } = fixture();
+    const saved = { ...custom, max_thinking_level: null };
+    const { rule_id, ...version } = draft;
+    const document = {
+      version: 1,
+      rules: [{ rule_id, versions: [{ ...version, created_at: new Date(START).toISOString() }] }],
+      virtual_models: [saved],
+    };
+    const content = `${JSON.stringify(document, null, 2)}\n`;
+    write(path, content);
+
+    expect(ok(store.listModels())).toStrictEqual([{ ...saved, rewrite_rules: [] }]);
+    expect(ok(store.readRule(rule_id))).toMatchObject({ ...draft, version: 1 });
+    expect(readFileSync(path, "utf8")).toBe(content);
+    ok(await store.upsertModel(saved.id, { ...custom, enabled: false }));
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
+      ...document,
+      version: 2,
+      virtual_models: [{ ...saved, enabled: false, rewrite_rules: [] }],
+      rewrite_rules: [],
+    });
+    expect(ok(store.readRule(rule_id))).toMatchObject({ ...draft, version: 1 });
+  });
+
   test("is readable only by its owner and leaves no other files", async () => {
     const { path, store } = fixture();
     ok(await store.publishRule(draft));
@@ -537,7 +566,7 @@ describe("router data file", () => {
       '{"version":1,"rules":[{"rule_id":"a","versions":[]},{"rule_id":"a","versions":[]}],"virtual_models":[]}',
       "corrupt",
     ],
-    ["from a newer format", '{"version":2,"anything":true}', "newer_format"],
+    ["from a newer format", '{"version":3,"anything":true}', "newer_format"],
   ])("is never overwritten when it's %s", async (_name, content, reason) => {
     const { path, store } = fixture();
     write(path, content);
@@ -675,4 +704,129 @@ describe("router data file", () => {
     },
     CHILD_TIMEOUT_MS,
   );
+});
+
+const rewrite = {
+  rule_id: "shorten",
+  name: "Shorten",
+  description: "Shortens text.",
+  source: "export default { rewrite() { return { systemPrompt: '' }; } };",
+};
+const selection = { kind: "custom", rule_id: rewrite.rule_id } as const;
+
+describe("rewrite selections", () => {
+  test("starts with no rules and does not select a rule on publish", async () => {
+    const { store } = fixture();
+    expect(ok(await store.createModel(fixed)).rewrite_rules).toStrictEqual([]);
+    ok(await store.publishRewrite({ ...rewrite, priority: 1 }));
+    expect(ok(store.listModels()).map(({ rewrite_rules }) => rewrite_rules)).toStrictEqual([[]]);
+  });
+
+  test("accepts eight selections and refuses nine", async () => {
+    const { store } = fixture();
+    const selections = await Promise.all(
+      Array.from({ length: 9 }, async (_, index) => {
+        const rule = ok(
+          await store.publishRewrite({ ...rewrite, rule_id: `shorten-${index}`, priority: index }),
+        );
+
+        return { kind: "custom", rule_id: rule.rule_id };
+      }),
+    );
+    expect(
+      ok(await store.createModel({ ...fixed, rewrite_rules: selections.slice(0, 8) })),
+    ).toMatchObject({ rewrite_rules: selections.slice(0, 8) });
+    expect(
+      failed(await store.upsertModel(fixed.id, { ...fixed, rewrite_rules: selections })),
+    ).toMatchObject({ status: 400, fields: [{ field: "rewrite_rules" }] });
+  });
+
+  test("persists selections, preserves omission, and clears on an empty list", async () => {
+    const { store } = fixture();
+    ok(await store.publishRewrite({ ...rewrite, priority: 1 }));
+    const chosen = [selection, { kind: "builtin", rule_id: "compact_grep" }];
+    ok(await store.createModel({ ...fixed, rewrite_rules: chosen }));
+    expect(ok(store.listModels())).toMatchObject([{ rewrite_rules: chosen }]);
+    ok(await store.upsertModel(fixed.id, { ...fixed, max_thinking_level: "low" }));
+    expect(ok(store.listModels())).toMatchObject([
+      { rewrite_rules: chosen, max_thinking_level: "low" },
+    ]);
+    ok(await store.upsertModel(fixed.id, { ...fixed, rewrite_rules: [] }));
+    expect(ok(store.listModels())).toMatchObject([{ rewrite_rules: [] }]);
+  });
+
+  test("refuses duplicate selections", async () => {
+    const { store } = fixture();
+    ok(await store.publishRewrite({ ...rewrite, priority: 1 }));
+    expect(
+      failed(await store.createModel({ ...fixed, rewrite_rules: [selection, { ...selection }] })),
+    ).toMatchObject({ status: 400, fields: [{ field: "rewrite_rules" }] });
+  });
+
+  test("refuses missing selections and enabling a model with a revoked selection", async () => {
+    const { store } = fixture();
+    const settings = { ...fixed, enabled: false, rewrite_rules: [selection] };
+    const failure = { status: 400, fields: [{ field: "rewrite_rules" }] };
+    expect(failed(await store.createModel(settings))).toMatchObject(failure);
+    expect(failed(await store.upsertModel(fixed.id, settings))).toMatchObject(failure);
+    ok(await store.publishRewrite({ ...rewrite, priority: 1 }));
+    ok(await store.createModel(settings));
+    ok(await store.revokeRewrite(rewrite.rule_id));
+    expect(failed(await store.upsertModel(fixed.id, { ...fixed, enabled: true }))).toMatchObject(
+      failure,
+    );
+  });
+});
+
+describe("rewrite rule IDs and priorities", () => {
+  test.each([-2_147_483_648, 2_147_483_647])(
+    "accepts signed 32-bit priority %s",
+    async (priority) => {
+      const { store } = fixture();
+      expect(ok(await store.publishRewrite({ ...rewrite, priority })).priority).toBe(priority);
+    },
+  );
+
+  test.each([-2_147_483_649, 2_147_483_648, 0.5])(
+    "rejects out-of-range or fractional priority %s",
+    async (priority) => {
+      const { store } = fixture();
+      expect(failed(await store.publishRewrite({ ...rewrite, priority }))).toMatchObject({
+        status: 400,
+        fields: [{ field: "priority" }],
+      });
+    },
+  );
+
+  test("keeps the same priority for subsequent versions when omitted", async () => {
+    const { store } = fixture();
+    ok(await store.publishRewrite({ ...rewrite, priority: -13 }));
+    expect(ok(await store.publishRewrite(rewrite))).toMatchObject({ version: 2, priority: -13 });
+  });
+
+  test.each(["a", "0-1", `a${"-".repeat(62)}0`])("accepts custom rule ID %s", async (rule_id) => {
+    const { store } = fixture();
+    expect(ok(await store.publishRewrite({ ...rewrite, rule_id, priority: 1 })).rule_id).toBe(
+      rule_id,
+    );
+  });
+
+  test.each([
+    "",
+    "-a",
+    "a-",
+    "A",
+    "a_b",
+    "a/b",
+    "a".repeat(65),
+    "compact_git_diff",
+    "compact_git_status",
+    "compact_grep",
+  ])("rejects invalid or reserved custom rule ID %s", async (rule_id) => {
+    const { store } = fixture();
+    expect(failed(await store.publishRewrite({ ...rewrite, rule_id, priority: 1 }))).toMatchObject({
+      status: 400,
+      fields: [{ field: "rule_id" }],
+    });
+  });
 });

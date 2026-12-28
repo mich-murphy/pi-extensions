@@ -3,6 +3,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
 import { modelCandidates } from "../candidates.ts";
+import { STAND_IN_MODEL } from "../contract.ts";
 
 function model(provider: string, id: string): Model<Api> {
   return {
@@ -27,6 +28,27 @@ function model(provider: string, id: string): Model<Api> {
 }
 
 describe("modelCandidates", () => {
+  test("hides router stand-ins even though they use a physical transport API", () => {
+    const models = [
+      {
+        ...model("router-rewrite", "auto/low/provider/model"),
+        api: "router-rewrite",
+        [STAND_IN_MODEL]: true,
+      },
+      model("router", "physical"),
+      model("provider", "model"),
+    ];
+    expect(modelCandidates(models).map(({ routeId }) => routeId)).toStrictEqual([
+      "router/physical",
+      "provider/model",
+    ]);
+  });
+  test("accepts a physical model that shares the virtual provider's ID", () => {
+    expect(
+      modelCandidates([model("router", "physical")]).map(({ routeId }) => routeId),
+    ).toStrictEqual(["router/physical"]);
+  });
+
   test("copies the documented fields and nothing else", () => {
     expect(modelCandidates([model("anthropic", "opus")])).toStrictEqual([
       {

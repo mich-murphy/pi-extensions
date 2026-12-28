@@ -97,6 +97,7 @@ function storedOf(saved: Saved) {
   return {
     id: saved.id,
     max_thinking_level: saved.level,
+    rewrite_rules: [],
     enabled: saved.enabled,
     routing_rule_kind: "custom",
     routing_rule_id: saved.rule,

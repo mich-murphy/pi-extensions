@@ -3,13 +3,21 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { Result } from "effect";
+import { afterEach, assert, describe, expect, onTestFinished, test, vi } from "vitest";
+import { applyBuiltinRewriteRules } from "../builtin-rewrite-rules.ts";
 import type { RuleCall, RuleInput } from "../contract";
+import { runRewriteRule } from "../rewrite.ts";
 import { runRule } from "../sandbox";
+import { bashExchange } from "./router-fixture.ts";
 
 const input: RuleInput = {
   version: 1,
-  profile: { id: "auto", routing: { componentId: "rule", config: { model: "example/strong" } } },
+  profile: {
+    id: "auto",
+    routing: { componentId: "rule", config: { model: "example/strong" } },
+    contextRewritingComponents: [],
+  },
   request: {
     model: "auto",
     estimatedInputTokens: 10,
@@ -35,6 +43,7 @@ const afterClassify: RuleCall = {
 };
 
 const anyNumber: unknown = expect.any(Number);
+const requiresRewrite: unknown = expect.stringContaining("rewrite method");
 
 const realExecPath = process.execPath;
 
@@ -495,5 +504,180 @@ setInterval(() => {}, 1e3);`),
       phase: "setup",
       message: "The sandbox didn't start within 5000 ms.",
     });
+  });
+});
+
+const rewrite = {
+  method: "rewrite",
+  input: {
+    request: {
+      model: "auto",
+      context: {
+        systemPrompt: "original",
+        messages: [{ role: "user", content: "original", timestamp: 0 }],
+      },
+      options: {},
+    },
+  },
+} satisfies RuleCall;
+
+describe("rewrite sandbox", () => {
+  test.each([
+    "rewrite(input) { return { systemPrompt: input.request.context.systemPrompt + ' changed' }; }",
+    "async rewrite(input) { return await { systemPrompt: input.request.context.systemPrompt + ' changed' }; }",
+  ])("C1: loads and runs %s", async (method) => {
+    await expect(runRule(`export default { ${method} };`, rewrite)).resolves.toMatchObject({
+      ok: true,
+      value: { systemPrompt: "original changed" },
+    });
+  });
+
+  test("C1: a route-only export fails to load as a rewrite rule", async () => {
+    await expect(runRule(ruleReturning("return 1"), rewrite)).resolves.toMatchObject({
+      ok: false,
+      phase: "load",
+      message: requiresRewrite,
+    });
+  });
+
+  test.each(["null", "undefined"])(
+    "C9: returning %s keeps mutations to messages and prompt",
+    async (value) => {
+      const source = `export default { rewrite(input) {
+      input.request.context.messages[0].content = 'mutated';
+      input.request.context.systemPrompt = 'changed';
+      return ${value};
+    } };`;
+      await expect(runRule(source, rewrite)).resolves.toMatchObject({
+        ok: true,
+        value: {
+          systemPrompt: "changed",
+          messages: [{ role: "user", content: "mutated", timestamp: 0 }],
+        },
+      });
+    },
+  );
+
+  test("C10: a prompt-only return discards directly mutated messages", async () => {
+    const source = `export default { rewrite(input) {
+      input.request.context.messages[0].content = 'mutated';
+      return { systemPrompt: 'changed' };
+    } };`;
+    const { context } = Result.getOrThrow(
+      await runRewriteRule({ rule: { kind: "inline", source }, input: rewrite.input, runRule }),
+    );
+    expect(context).toStrictEqual({
+      systemPrompt: "changed",
+      messages: rewrite.input.request.context.messages,
+    });
+  });
+
+  test.each([
+    { body: "while (true) {}", expected: "CPU time" },
+    { body: "return new Promise(() => {});", expected: "never settles" },
+    { body: "return fetch('https://example.invalid');", expected: "fetch" },
+    {
+      body: "return { messages: Object.assign([], { toJSON() { const end = Date.now() + 2000; while (Date.now() < end) {} return []; } }) };",
+      expected: "longer than 1000 ms",
+    },
+  ])("C15: rejects $body without leaving a child process", async ({ body, expected }) => {
+    const message: unknown = expect.stringContaining(expected);
+    await expect(
+      runRule(`export default { rewrite() { ${body} } };`, rewrite),
+    ).resolves.toMatchObject({
+      ok: false,
+      phase: "execute",
+      message,
+    });
+    expectNoLivingChildren();
+  });
+
+  test("C15: parses a 10 MB input outside the rule CPU budget", async () => {
+    const payload = `a"\\`.repeat(17);
+    const messages = Array.from({ length: 64_000 }, (_, index) => ({
+      role: "user" as const,
+      content: [{ type: "text" as const, text: payload }],
+      timestamp: index,
+    }));
+    const huge = {
+      ...rewrite,
+      input: { request: { ...rewrite.input.request, context: { messages } } },
+    } satisfies RuleCall;
+    const source = `export default { rewrite(input) { return { systemPrompt: String(input.request.context.messages.length) }; } };`;
+    await expect(runRule(source, huge)).resolves.toMatchObject({
+      ok: true,
+      value: { systemPrompt: "64000" },
+    });
+  });
+
+  test("C15: converts an almost 10 MB returned conversation outside the rule CPU budget", async () => {
+    const huge = {
+      ...rewrite,
+      input: {
+        request: {
+          ...rewrite.input.request,
+          context: { messages: [{ role: "user", content: "x".repeat(9_999_999), timestamp: 0 }] },
+        },
+      },
+    } satisfies RuleCall;
+    const source = `export default { rewrite(input) { return input.request.context.messages; } };`;
+    const outcome = await runRule(source, huge);
+    expect(outcome).toMatchObject({
+      ok: true,
+      value: { messages: huge.input.request.context.messages },
+    });
+  });
+
+  test("C16: module state never carries over to the next rule call", async () => {
+    const source =
+      "let count = 0; export default { rewrite() { return { systemPrompt: String(++count) }; } };";
+    await expect(runRule(source, rewrite)).resolves.toMatchObject({
+      ok: true,
+      value: { systemPrompt: "1" },
+    });
+    await expect(runRule(source, rewrite)).resolves.toMatchObject({
+      ok: true,
+      value: { systemPrompt: "1" },
+    });
+  });
+
+  test("C17/C18: imports all helpers and applies the built-in rules through the documented module", async () => {
+    const { assistant, result } = bashExchange(
+      "git status",
+      "On branch main\nUntracked files:\n\tfile",
+    );
+    const ruleInput = {
+      request: { ...rewrite.input.request, context: { messages: [assistant, result] } },
+    };
+    const source = `import { stripAnsi, truncateText, analyzeBashInvocation, rewriteBashToolResults, rewriteBashResultText } from '#radius/rewriter-helpers';
+      import { applyBuiltinRewriteRules } from '#radius/rewrite-rules/v1';
+      export default { rewrite(input) {
+        const command = 'git status';
+        const change = () => truncateText(stripAnsi('\u001b[31mon demand\u001b[0m'), 3);
+        const direct = rewriteBashResultText(input.request.context.messages[1], command, change);
+        const paired = rewriteBashToolResults(input, change).messages[1];
+        return {
+          ...applyBuiltinRewriteRules(input, { enabled: ['compact_git_diff', 'compact_git_status'] }),
+          systemPrompt: JSON.stringify([analyzeBashInvocation(command), direct.content[0].text, paired.content[0].text]),
+        };
+      } };`;
+    const { context } = Result.getOrThrow(
+      await runRewriteRule({ rule: { kind: "inline", source }, input: ruleInput, runRule }),
+    );
+    expect(context.messages).toStrictEqual(
+      applyBuiltinRewriteRules(ruleInput, { enabled: ["compact_git_diff", "compact_git_status"] })
+        .messages,
+    );
+    assert(context.systemPrompt !== undefined);
+    expect(JSON.parse(context.systemPrompt)).toStrictEqual([
+      { pipelines: [[["git", "status"]]], noProcess: false },
+      "on…",
+      "on…",
+    ]);
+  });
+
+  test("C17: imports outside the two documented modules fail to load", async () => {
+    const source = `import 'node:fs'; export default { rewrite() { return { systemPrompt: 'new' }; } };`;
+    await expect(runRule(source, rewrite)).resolves.toMatchObject({ ok: false, phase: "load" });
   });
 });

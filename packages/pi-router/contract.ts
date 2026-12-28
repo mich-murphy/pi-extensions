@@ -1,6 +1,9 @@
+import type { CacheRetention, Message, Tool } from "@earendil-works/pi-ai";
 import { Schema } from "effect";
 
 export const PROVIDER = "router";
+export const REWRITE_PROVIDER = "router-rewrite";
+export const STAND_IN_MODEL = Symbol.for("pi-router.stand-in-model");
 export const CONTENT_LIMIT = 64_000;
 export const ANSWER_ROOM_TOKENS = 8192;
 export const LARGEST_CONTEXT_WINDOW = 10_000_000;
@@ -77,11 +80,15 @@ const RuleConfig = Schema.Record(Schema.String, Schema.Json);
 
 export type RuleConfig = typeof RuleConfig.Type;
 
-export const RuleDraft = Schema.Struct({
+const ruleSourceFields = {
   rule_id: RuleId,
   name: text(120),
   description: text(2000),
   source: RuleSource,
+};
+
+export const RuleDraft = Schema.Struct({
+  ...ruleSourceFields,
   config_schema: ConfigSchema,
 });
 
@@ -95,9 +102,41 @@ export type RuleVersion = RuleDraft & {
   readonly active_at: string | null;
 };
 
+const RewriteRuleSelection = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("builtin"),
+    rule_id: Schema.Literals(["compact_git_diff", "compact_git_status", "compact_grep"]),
+  }),
+  Schema.Struct({ kind: Schema.Literal("custom"), rule_id: RuleId }),
+]);
+
+export type RewriteRuleSelection = typeof RewriteRuleSelection.Type;
+
+export const RewriteRuleSelections = Schema.Array(RewriteRuleSelection).check(
+  Schema.isMaxLength(8),
+  Schema.isUnique(),
+);
+
+export const RewriteRulePriority = Schema.Number.check(Schema.isInt32());
+
+export const RewriteRuleDraft = Schema.Struct({
+  ...ruleSourceFields,
+  priority: Schema.optionalKey(RewriteRulePriority),
+});
+
+export const RewriteRuleVersion = Schema.Struct({
+  ...ruleSourceFields,
+  id: Schema.String,
+  version: Schema.Int.check(Schema.isGreaterThan(0)),
+  source_sha256: Schema.String,
+  created_at: Schema.String,
+  active_at: Schema.NullOr(Schema.String),
+});
+
 const virtualModelBase = {
   id: RuleId,
   enabled: Schema.Boolean,
+  rewrite_rules: RewriteRuleSelections,
   max_thinking_level: Schema.NullOr(Schema.Literals(thinkingCaps)),
 };
 
@@ -203,6 +242,7 @@ export type RuleInput = {
   readonly profile: {
     readonly id: string;
     readonly routing: { readonly componentId: string; readonly config: RuleConfig };
+    readonly contextRewritingComponents?: ReadonlyArray<RewriteRuleSelection>;
   };
   readonly request: RuleRequest;
   readonly candidates: ReadonlyArray<Candidate>;
@@ -277,13 +317,36 @@ export const Classification = Schema.Union([
 
 export type Classification = typeof Classification.Type;
 
+export type RewriteInput = {
+  readonly request: {
+    readonly model: string;
+    readonly context: {
+      systemPrompt?: string;
+      messages: Array<Exclude<Message, { readonly role: "system" }>>;
+      readonly tools?: ReadonlyArray<Tool>;
+    };
+    readonly options: {
+      readonly reasoning?: true | (typeof thinkingCaps)[number];
+      readonly maxTokens?: number;
+      readonly sessionId?: string;
+      readonly cacheRetention?: CacheRetention;
+    };
+  };
+  readonly profile?: {
+    readonly id: string;
+    readonly maxThinkingLevel: VirtualModel["max_thinking_level"];
+    readonly contextRewritingComponents: ReadonlyArray<RewriteRuleSelection>;
+  };
+};
+
 export type RuleCall =
   | { readonly method: "route"; readonly input: RuleInput }
   | {
       readonly method: "afterClassify";
       readonly input: RuleInput;
       readonly classification: Classification;
-    };
+    }
+  | { readonly method: "rewrite"; readonly input: RewriteInput };
 
 export type RuleRun =
   | {

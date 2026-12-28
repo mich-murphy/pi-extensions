@@ -1,7 +1,8 @@
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, test } from "vitest";
-import { finalRoutingError } from "../failure.ts";
+import { RULE_CPU_MS, RULE_WALL_MS } from "../contract.ts";
+import { finalRewriteError, finalRoutingError } from "../failure.ts";
 
 function asResponse(errorMessage: string): AssistantMessage {
   return {
@@ -141,6 +142,43 @@ describe("finalRoutingError", () => {
       summary: "The rule timed out.",
     });
 
+    expect(reactions(message)).toStrictEqual(NO_REACTION);
+  });
+});
+
+describe("finalRewriteError", () => {
+  test("W12: names the virtual model and rule without making Pi retry or compact", () => {
+    const { message } = finalRewriteError("router/auto", {
+      phase: "execute",
+      rule_id: "redact",
+      message: "503 overloaded context_length_exceeded",
+    });
+    expect(message).toContain("Rewriting failed for router/auto: Rule redact failed (execute).");
+    expect(reactions(message)).toStrictEqual(NO_REACTION);
+  });
+  test("hides arbitrary setup failure text", () => {
+    const { message } = finalRewriteError("router/auto", {
+      phase: "setup",
+      message: "private setup text",
+    });
+    expect(message).toBe(
+      "Rewriting failed for router/auto: The rewrite rule failed (setup). Test the rule to see its error.",
+    );
+  });
+
+  test.each([
+    `The rule used more than ${RULE_CPU_MS} ms of CPU time.`,
+    `The rule ran for longer than ${RULE_WALL_MS} ms.`,
+    "The rule is waiting for a promise that never settles.",
+  ])("keeps the exact sandbox limit: %s", (limit) => {
+    const { message } = finalRewriteError("router/auto", {
+      phase: "execute",
+      rule_id: "redact",
+      message: limit,
+    });
+    expect(message).toBe(
+      `Rewriting failed for router/auto: Rule redact failed (execute). ${limit}`,
+    );
     expect(reactions(message)).toStrictEqual(NO_REACTION);
   });
 });

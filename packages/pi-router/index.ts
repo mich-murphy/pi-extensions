@@ -8,6 +8,7 @@ import { LARGEST_CONTEXT_WINDOW, PROVIDER, thinkingCaps } from "./contract.ts";
 import type { VirtualModel } from "./contract.ts";
 import { catalogOf, createRouter } from "./route.ts";
 import { runRule } from "./sandbox.ts";
+import { createStandIn, registerStandIn } from "./stand-in.ts";
 import { openRouterStore } from "./store.ts";
 import { registerTools } from "./tools.ts";
 import type { OperationHost } from "./tools.ts";
@@ -62,7 +63,9 @@ export default function router(
     catalog: () => ({ languageModels: new Set(), decisionModels: new Set() }),
   });
 
+  const standIn = createStandIn({ store: saved, runRule });
   const route = createRouter({
+    standIn,
     store: saved,
     runRule,
     now,
@@ -93,7 +96,9 @@ export default function router(
     return `Your default model ${PROVIDER}/${id} isn't available. Pi is using ${current}.`;
   }
 
-  function syncVirtualModels(): string | undefined {
+  let registry: ExtensionContext["modelRegistry"] | undefined;
+
+  function syncVirtualModels(replaceStandIn = false): string | undefined {
     const models = saved.listModels();
 
     if (Result.isFailure(models)) {
@@ -132,6 +137,10 @@ export default function router(
       }
     }
 
+    if (registry !== undefined && enabled.some(({ rewrite_rules }) => rewrite_rules.length > 0)) {
+      registerStandIn(registry, replaceStandIn);
+    }
+
     return undefined;
   }
 
@@ -145,7 +154,7 @@ export default function router(
         runRule,
       };
     },
-    modelsChanged: syncVirtualModels,
+    modelsChanged: () => syncVirtualModels(),
   };
 
   syncVirtualModels();
@@ -161,9 +170,10 @@ export default function router(
   }
 
   pi.on("session_start", (_event, ctx) => {
+    registry = ctx.modelRegistry;
     adoptModelsKeptByReload(ctx);
     hasWarnedAboutFallback = false;
-    const problems = [syncVirtualModels(), missingDefault(ctx)].filter(
+    const problems = [syncVirtualModels(true), missingDefault(ctx)].filter(
       (problem) => problem !== undefined,
     );
 

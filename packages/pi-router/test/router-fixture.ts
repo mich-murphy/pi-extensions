@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
@@ -10,6 +10,7 @@ import type {
   Model,
   ModelThinkingLevel,
   ProviderClassifier,
+  ProviderStreams,
 } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ModelRouteReason } from "@earendil-works/pi-coding-agent";
@@ -19,6 +20,7 @@ import { scriptedTurn } from "../../../test-support/scripted-turn.ts";
 import { catalogOf, createRouter } from "../route.ts";
 import type { RouterOptions } from "../route.ts";
 import { runRule } from "../sandbox.ts";
+import { createStandIn } from "../stand-in.ts";
 import { openRouterStore } from "../store.ts";
 import type { SessionMessages } from "../user-messages.ts";
 
@@ -28,6 +30,7 @@ export const MISSING_KEY = "$PI_ROUTER_TEST_KEY_THAT_IS_NEVER_SET";
 export const staticModel = {
   id: "auto",
   enabled: true,
+  rewrite_rules: [],
   routing_rule_kind: "builtin",
   routing_rule_id: "select_fixed_model",
   routing_rule_config: { modelId: "small/one" },
@@ -98,6 +101,7 @@ export function chose(choice: string): ClassifierResult {
 export async function fixture(
   options: {
     readonly sessionId?: string;
+    readonly modelsConfig?: object;
     readonly smallContextWindow?: number;
     readonly thinkingLevelMap?: NonNullable<Model<Api>["thinkingLevelMap"]>;
   } = {},
@@ -108,14 +112,21 @@ export async function fixture(
     rmSync(directory, { recursive: true, force: true });
   });
 
+  const modelsPath = options.modelsConfig === undefined ? null : join(directory, "models.json");
+  if (modelsPath !== null) {
+    writeFileSync(modelsPath, JSON.stringify(options.modelsConfig));
+  }
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
-    modelsPath: null,
+    modelsPath,
     refreshOnCreate: false,
   });
   const registry = new ModelRegistry(runtime);
   const classify = vi.fn<ProviderClassifier["classify"]>(async () => chose("large/one"));
 
+  const streamUpstream = vi.fn<ProviderStreams["streamSimple"]>((model, context) =>
+    scriptedTurn(model, [], "done", Math.ceil(JSON.stringify(context.messages).length / 4)),
+  );
   for (const [provider, contextWindow] of [
     ["small", smallContextWindow],
     ["large", 200_000],
@@ -123,9 +134,9 @@ export async function fixture(
     runtime.registerProvider(provider, {
       baseUrl: "scripted://offline",
       apiKey: "offline",
+      headers: { "x-target": "configured" },
       api: "offline-api",
-      streamSimple: (model, context) =>
-        scriptedTurn(model, [], "done", Math.ceil(JSON.stringify(context.messages).length / 4)),
+      streamSimple: streamUpstream,
       models: [
         {
           id: "one",
@@ -167,7 +178,14 @@ export async function fixture(
   });
   const run = vi.fn<typeof runRule>(runRule);
   const recordUsage = vi.fn<RouterOptions["recordUsage"]>();
-  const route = createRouter({ store, runRule: run, now: () => clock.now, recordUsage });
+  const standIn = createStandIn({ store, runRule: run });
+  const route = createRouter({
+    store,
+    standIn,
+    runRule: run,
+    now: () => clock.now,
+    recordUsage,
+  });
   const sessionId = options.sessionId ?? "session-1";
   const session: {
     tokens: number;
@@ -202,6 +220,20 @@ export async function fixture(
     assert(Result.isSuccess(await store.publishRule(draft(source, fields))));
   }
 
+  async function publishRewrite(source: string, rule_id = "redact"): Promise<void> {
+    assert(
+      Result.isSuccess(
+        await store.publishRewrite({
+          rule_id,
+          name: rule_id,
+          description: "A rewrite under test.",
+          priority: 1,
+          source,
+        }),
+      ),
+    );
+  }
+
   async function ask(
     messages: ReadonlyArray<Message>,
     request: {
@@ -222,6 +254,21 @@ export async function fixture(
     return { model: `${model.provider}/${model.id}`, thinkingLevel, state };
   }
 
+  async function send(
+    messages: Array<Message>,
+    request: { readonly state?: unknown; readonly reason?: ModelRouteReason } = {},
+  ) {
+    const virtual = registry.find("router", "auto");
+    assert(virtual !== undefined);
+    const routed = await runtime.resolveModel(virtual, messages, {
+      reason: "user",
+      thinkingLevel: "off",
+      ...request,
+    });
+    const answer = await registry.streamSimple(routed.model, { messages }, { sessionId }).result();
+    return { answer, state: routed.state };
+  }
+
   async function removeProvider(provider: string): Promise<void> {
     runtime.unregisterProvider(provider);
     await vi.waitFor(() => {
@@ -231,19 +278,40 @@ export async function fixture(
 
   return {
     ask,
+    send,
     classify,
     clock,
     directory,
     onDecisionFallback,
     path,
     publish,
+    publishRewrite,
     recordUsage,
     registry,
     removeProvider,
     run,
     runtime,
+    streamUpstream,
     save,
     session,
     store,
   };
+}
+
+export function bashExchange(command: string, output: string, toolCallId = "bash-1") {
+  const { errorMessage: _errorMessage, ...base } = failedMessage("");
+  const assistant: AssistantMessage = {
+    ...base,
+    content: [{ type: "toolCall", id: toolCallId, name: "bash", arguments: { command } }],
+    stopReason: "toolUse",
+  };
+  const result = {
+    role: "toolResult",
+    toolCallId,
+    toolName: "bash",
+    isError: false,
+    timestamp: 1,
+    content: [{ type: "text", text: output }],
+  } as const;
+  return { assistant, result: { ...result, content: [...result.content] } };
 }

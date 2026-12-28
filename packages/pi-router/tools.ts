@@ -7,16 +7,23 @@ import { Result } from "effect";
 import { Type } from "typebox";
 import type { Static, TSchema } from "typebox";
 import { thinkingCaps } from "./contract.ts";
-import { builtinRules, listModels } from "./operations.ts";
+import {
+  builtinRules,
+  configuredModel,
+  listModels,
+  listRewriteRules,
+  readRewriteRule,
+} from "./operations.ts";
 import type { OperationContext } from "./operations.ts";
+import { testRewriteRule } from "./rewrite-test.ts";
 import { testRule } from "./rule-test.ts";
 import type { Outcome } from "./store.ts";
 
 const NAMESPACE: ToolNamespace = {
   name: "router",
-  description: "Manage virtual models and the routing rules that pick a model for each message.",
+  description: "Manage virtual models, routing rules and conversation rewrite rules.",
   instructions:
-    "To add a custom rule: run routing_rules_test on a draft, publish it with routing_rules_publish, then select it with models_upsert. Model IDs are provider/model. A rule returns a candidate's id, not its routeId. Virtual models appear in /model as router/<id>.",
+    "To add a custom rule: run routing_rules_test on a draft, publish it with routing_rules_publish, then select it with models_upsert. Model IDs are provider/model. A rule returns a candidate's id, not its routeId. To add a rewrite rule, test it with rewrite_rules_test, publish it with rewrite_rules_publish, then select it with models_upsert. Virtual models appear in /model as router/<id>.",
 };
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false };
@@ -40,7 +47,25 @@ const source = Type.String({
     "JavaScript module: export default { route(input) { return { candidateId, reason? } } }. It may instead return { classify: { model, context: { state, questions } } } and define afterClassify(input, classification).",
 });
 
+const rewriteKind = Type.Union([Type.Literal("builtin"), Type.Literal("custom")]);
+const rewriteId = Type.String({ minLength: 1 });
+const rewritePriority = Type.Integer({ minimum: -2_147_483_648, maximum: 2_147_483_647 });
+const rewriteVersion = Type.Integer({ minimum: 1, maximum: 9_999_999_999 });
+const rewriteSource = Type.String({
+  minLength: 1,
+  description:
+    "JavaScript module: export default { rewrite(input) { return { messages, systemPrompt } } }.",
+});
+
 const modelSettings = {
+  rewrite_rules: Type.Optional(
+    Type.Array(Type.Object({ kind: rewriteKind, rule_id: rewriteId }, onlyDeclared), {
+      maxItems: 8,
+      uniqueItems: true,
+      description:
+        "Rules run in priority order. Omit to keep the current selection; [] turns rewriting off.",
+    }),
+  ),
   enabled: Type.Boolean(),
   max_thinking_level: Type.Optional(
     Type.Union([...thinkingCaps.map((level) => Type.Literal(level)), Type.Null()], {
@@ -188,6 +213,100 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
     run: async (params, { store }) => Result.map(await store.revokeRule(params.ruleId), done),
   }),
   operation({
+    name: "rewrite_rules_list",
+    description:
+      "List the built-in and active custom rewrite rules, with source and priority, and the priority catalog including inactive rules.",
+    parameters: nothing,
+    annotations: READ_ONLY,
+    run: (_params, { store }) =>
+      Result.map(listRewriteRules(store), (catalog) => ({ ...done(), ...catalog })),
+  }),
+  operation({
+    name: "rewrite_rules_read",
+    description:
+      "Read a built-in rewrite rule or an active custom rewrite rule, including its source.",
+    parameters: Type.Object({ ruleId: rewriteId }, onlyDeclared),
+    annotations: READ_ONLY,
+    run: ({ ruleId: id }, { store }) =>
+      Result.map(readRewriteRule(store, id), (rule) => ({ ...done(), rule })),
+  }),
+  operation({
+    name: "rewrite_rules_publish",
+    description:
+      "Publish a custom rewrite rule version. Test the source before publishing; publishing doesn't run it. The same rule_id creates a new version for every virtual model already using the rule. Supply priority on the first publish; omit it later to keep the current priority.",
+    parameters: Type.Object(
+      {
+        rule_id: ruleId,
+        name: Type.String({ minLength: 1, maxLength: 120 }),
+        description: Type.String({ minLength: 1, maxLength: 2000 }),
+        source: rewriteSource,
+        priority: Type.Optional(rewritePriority),
+      },
+      onlyDeclared,
+    ),
+    annotations: REPLACES,
+    run: async (params, { store }) =>
+      Result.map(await store.publishRewrite(params), (rule) => ({ ...done(), rule })),
+  }),
+  operation({
+    name: "rewrite_rules_update_priority",
+    description:
+      "Change a rewrite rule's priority without publishing a new version. Lower priorities run first; rule IDs break ties. This changes the order for every virtual model using the rule.",
+    parameters: Type.Object(
+      { kind: rewriteKind, ruleId: rewriteId, priority: rewritePriority },
+      onlyDeclared,
+    ),
+    annotations: REPLACES,
+    run: async ({ kind, ruleId: id, priority }, { store }) =>
+      Result.map(await store.updateRewritePriority(kind, id, priority), done),
+  }),
+  operation({
+    name: "rewrite_rules_revoke",
+    description:
+      "Delete an active custom rewrite rule that no enabled virtual model uses. Confirm with the user unless they explicitly requested removal.",
+    parameters: Type.Object({ ruleId }, onlyDeclared),
+    annotations: DELETES,
+    run: async ({ ruleId: id }, { store }) => Result.map(await store.revokeRewrite(id), done),
+  }),
+  operation({
+    name: "rewrite_rules_versions_list",
+    description:
+      "List non-revoked versions of an active custom rewrite rule, newest first and without their source. Built-in rules have no revisions.",
+    parameters: Type.Object({ ruleId }, onlyDeclared),
+    annotations: READ_ONLY,
+    run: ({ ruleId: id }, { store }) =>
+      Result.map(store.listRewriteVersions(id), (versions) => ({ ...done(), versions })),
+  }),
+  operation({
+    name: "rewrite_rules_versions_read",
+    description:
+      "Read a non-revoked version of an active custom rewrite rule, including its source. Reading does not activate it.",
+    parameters: Type.Object({ ruleId, version: rewriteVersion }, onlyDeclared),
+    annotations: READ_ONLY,
+    run: ({ ruleId: id, version }, { store }) =>
+      Result.map(store.readRewriteVersion(id, version), (rule) => ({ ...done(), rule })),
+  }),
+  operation({
+    name: "rewrite_rules_test",
+    description:
+      "Test one rewrite rule without publishing or calling a model. Send either inline source or rule_id for a built-in or active custom rule. No profile is supplied and no other rules are applied.",
+    parameters: Type.Object(
+      {
+        source: Type.Optional(rewriteSource),
+        kind: Type.Optional(rewriteKind),
+        rule_id: Type.Optional(rewriteId),
+        request: Type.Optional(
+          anyObject(
+            "{ model?, context?: { systemPrompt?, messages?, tools? }, options?: { reasoning?, maxTokens?, sessionId?, cacheRetention?: 'none' | 'short' | 'long' } }",
+          ),
+        ),
+      },
+      onlyDeclared,
+    ),
+    annotations: READ_ONLY,
+    run: testRewriteRule,
+  }),
+  operation({
     name: "models_list",
     description: "List virtual, language and decision models, and whether each is available now.",
     parameters: nothing,
@@ -200,7 +319,9 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
     parameters: Type.Object({ id: Type.String(), ...modelSettings }),
     annotations: ADDS,
     run: async (params, { store }) =>
-      Result.map(await store.createModel(params), (profile) => ({ profile })),
+      Result.map(await store.createModel(params), (profile) => ({
+        profile: configuredModel(profile),
+      })),
   }),
   operation({
     name: "models_upsert",
@@ -213,7 +334,9 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
     }),
     annotations: REPLACES,
     run: async ({ name: id, ...settings }, { store }) =>
-      Result.map(await store.upsertModel(id, settings), (profile) => ({ profile })),
+      Result.map(await store.upsertModel(id, settings), (profile) => ({
+        profile: configuredModel(profile),
+      })),
   }),
   operation({
     name: "models_delete",

@@ -9,8 +9,12 @@ import {
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { assert, describe, expect, onTestFinished, test, vi } from "vitest";
+import { scriptedTurn } from "../../../test-support/scripted-turn.ts";
+import { REWRITE_PROVIDER } from "../contract.ts";
 import router from "../index.ts";
-import { chose, decisionModel, fixture, staticModel } from "./router-fixture.ts";
+import { catalogOf } from "../route.ts";
+import { openRouterStore } from "../store.ts";
+import { bashExchange, chose, decisionModel, fixture, staticModel } from "./router-fixture.ts";
 
 const STATE_ENTRY = "pi.virtual-model-state";
 
@@ -20,6 +24,7 @@ async function startSession(
     readonly extensions?: ReadonlyArray<ExtensionFactory>;
     readonly parentSession?: string;
     readonly settings?: object;
+    readonly modelsConfig?: object;
     readonly smallContextWindow?: number;
   } = {},
 ) {
@@ -85,11 +90,11 @@ async function startSession(
     return `${answer.provider}/${answer.model}`;
   }
 
-  async function callTool(name: string, params: object): Promise<void> {
+  async function callTool(name: string, params: object) {
     session.setActiveToolsByName([name]);
     const tool = session.agent.state.tools.find((active) => active.name === name);
     assert(tool !== undefined);
-    await tool.execute("call", params);
+    return tool.execute("call", params);
   }
 
   function lastUserEntry() {
@@ -325,6 +330,279 @@ describe("warnings", () => {
 });
 
 describe("the extension in a Pi session", () => {
+  test.each(["one", "another"])(
+    "keeps an existing provider under the stand-in ID usable: %s",
+    async (id) => {
+      const physical: ExtensionFactory = (pi) => {
+        pi.registerProvider(REWRITE_PROVIDER, {
+          baseUrl: "scripted://offline",
+          apiKey: "offline",
+          api: "offline-api",
+          streamSimple: (model) => scriptedTurn(model, [], "done", 1),
+          models: [
+            {
+              id,
+              name: "Router",
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 200_000,
+              maxTokens: 8192,
+            },
+          ],
+        });
+      };
+      const rewrite = { kind: "builtin", rule_id: "compact_git_diff" };
+      const { ask, callTool, registry, select } = await startSession(
+        [{ ...staticModel, id: "rewritten", rewrite_rules: [rewrite] }, staticModel],
+        { extensions: [physical] },
+      );
+      const original = registry.getProvider(REWRITE_PROVIDER);
+      assert(original !== undefined);
+      await select("rewritten");
+      await expect(ask("private input")).resolves.toBe("router/rewritten");
+      expect(registry.getProvider(REWRITE_PROVIDER)).toBe(original);
+      await callTool("router__models_upsert", {
+        ...staticModel,
+        name: "auto",
+        routing_rule_config: { modelId: `${REWRITE_PROVIDER}/${id}` },
+      });
+      await select("auto");
+      await expect(ask("ordinary input")).resolves.toBe(`${REWRITE_PROVIDER}/${id}`);
+    },
+  );
+
+  test.each([
+    { headers: { "x-test": "configured" } },
+    { modelOverrides: { one: { contextWindow: 90_000 } } },
+  ])("refuses a conflicting models.json overlay: %j", async (overlay) => {
+    const { ask, select, session, registry, streamUpstream } = await startSession(
+      [
+        { ...staticModel, rewrite_rules: [{ kind: "builtin", rule_id: "compact_git_diff" }] },
+        { ...staticModel, id: "plain" },
+      ],
+      { modelsConfig: { providers: { [REWRITE_PROVIDER]: overlay } } },
+    );
+    const existing = registry.getProvider(REWRITE_PROVIDER);
+    assert(existing !== undefined);
+    expect(registry.getRegisteredNativeProvider(REWRITE_PROVIDER)).toBeUndefined();
+    await select("auto");
+    await expect(ask("private input")).resolves.toBe("router/auto");
+    expect(session.messages.at(-1)).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringContaining('provider ID "router-rewrite"') as unknown,
+    });
+    expect(registry.getProvider(REWRITE_PROVIDER)).toBe(existing);
+    expect(streamUpstream).not.toHaveBeenCalled();
+    await select("plain");
+    await expect(ask("ordinary input")).resolves.toBe("small/one");
+  });
+
+  test("registers after the first selection and keeps a pending request after the last selection is removed", async () => {
+    const { callTool, registry, runtime, streamUpstream } = await startSession([staticModel]);
+    expect(registry.getProvider(REWRITE_PROVIDER)).toBeUndefined();
+    await callTool("router__models_upsert", {
+      ...staticModel,
+      name: "auto",
+      rewrite_rules: [{ kind: "builtin", rule_id: "compact_git_diff" }],
+    });
+    const provider = registry.getProvider(REWRITE_PROVIDER);
+    assert(provider !== undefined);
+    const virtual = registry.find("router", "auto");
+    assert(virtual !== undefined);
+    const messages = [{ role: "user" as const, content: "pending", timestamp: 1 }];
+    const { model } = await runtime.resolveModel(virtual, messages, {
+      reason: "user",
+      thinkingLevel: "off",
+    });
+    expect(model.provider).toBe(REWRITE_PROVIDER);
+    await callTool("router__models_upsert", { ...staticModel, name: "auto", rewrite_rules: [] });
+    expect(registry.getProvider(REWRITE_PROVIDER)).toBe(provider);
+    const answered = await registry.streamSimple(model, { messages }).result();
+    expect(answered).toMatchObject({ stopReason: "stop", provider: "small", model: "one" });
+    expect(streamUpstream.mock.calls[0]?.[1].messages.at(-1)).toStrictEqual(messages[0]);
+  });
+
+  test("registers before the first request after an independent store adds a selection", async () => {
+    const { ask, path, registry, select, session } = await startSession([staticModel]);
+    const other = openRouterStore({ path, now: () => 1, catalog: () => catalogOf(registry) });
+    expect(registry.getProvider(REWRITE_PROVIDER)).toBeUndefined();
+    assert(
+      Result.isSuccess(
+        await other.upsertModel("auto", {
+          ...staticModel,
+          rewrite_rules: [{ kind: "builtin", rule_id: "compact_git_diff" }],
+        }),
+      ),
+    );
+    expect(registry.getProvider(REWRITE_PROVIDER)).toBeUndefined();
+    await select("auto");
+    await expect(ask("first request after file change")).resolves.toBe("small/one");
+    expect(session.messages.at(-1)).toMatchObject({
+      diagnostics: [{ type: "pi_messages_rewrite" }],
+    });
+    expect(registry.getProvider(REWRITE_PROVIDER)).toBeDefined();
+  });
+
+  test("a reload serves an earlier pending request and subsequent requests with the new provider", async () => {
+    const { ask, registry, runtime, select, session } = await startSession([
+      { ...staticModel, rewrite_rules: [{ kind: "builtin", rule_id: "compact_git_diff" }] },
+    ]);
+    await select("auto");
+    const original = registry.getProvider(REWRITE_PROVIDER);
+    assert(original !== undefined);
+    const stream = vi.spyOn(original, "streamSimple");
+    const virtual = registry.find("router", "auto");
+    assert(virtual !== undefined);
+    const messages = [{ role: "user" as const, content: "pending", timestamp: 1 }];
+    const { model } = await runtime.resolveModel(virtual, messages, {
+      reason: "user",
+      thinkingLevel: "off",
+    });
+    await session.reload();
+    expect(registry.getProvider(REWRITE_PROVIDER)).not.toBe(original);
+    await expect(registry.streamSimple(model, { messages }).result()).resolves.toMatchObject({
+      stopReason: "stop",
+      provider: "small",
+      model: "one",
+      diagnostics: [{ type: "pi_messages_rewrite" }],
+    });
+    await expect(ask("first request after reload")).resolves.toBe("small/one");
+    expect(session.messages.at(-1)).toMatchObject({
+      diagnostics: [{ type: "pi_messages_rewrite" }],
+    });
+    expect(stream).not.toHaveBeenCalled();
+  });
+
+  test("W13: publishing, priority and selection changes take effect on the next request", async () => {
+    const { ask, callTool, select, streamUpstream } = await startSession([staticModel]);
+    const draft = {
+      rule_id: "append-a",
+      name: "A",
+      description: "Appends instructions",
+      priority: 1,
+      source:
+        "export default { rewrite(input) { return { systemPrompt: (input.request.context.systemPrompt ?? '') + ' MARK-A' }; } };",
+    };
+    await callTool("router__rewrite_rules_publish", draft);
+    await callTool("router__rewrite_rules_publish", {
+      ...draft,
+      rule_id: "append-b",
+      name: "B",
+      priority: 2,
+      source: draft.source.replace("MARK-A", "MARK-B"),
+    });
+    const rules = [
+      { kind: "custom", rule_id: "append-a" },
+      { kind: "custom", rule_id: "append-b" },
+    ];
+    await callTool("router__models_upsert", { ...staticModel, name: "auto", rewrite_rules: rules });
+    await select("auto");
+    await expect(ask("one")).resolves.toBe("small/one");
+    const firstPrompt = streamUpstream.mock.calls.at(-1)?.[1].messages[0];
+    assert(firstPrompt?.role === "system");
+    expect(firstPrompt.content).toContain("MARK-A MARK-B");
+
+    await callTool("router__rewrite_rules_publish", {
+      ...draft,
+      source: draft.source.replace("MARK-A", "MARK-NEW"),
+    });
+    await expect(ask("two")).resolves.toBe("small/one");
+    const secondPrompt = streamUpstream.mock.calls.at(-1)?.[1].messages[0];
+    assert(secondPrompt?.role === "system");
+    expect(secondPrompt.content).toContain("MARK-NEW MARK-B");
+
+    await callTool("router__rewrite_rules_update_priority", {
+      kind: "custom",
+      ruleId: "append-b",
+      priority: 0,
+    });
+    await expect(ask("three")).resolves.toBe("small/one");
+    const thirdPrompt = streamUpstream.mock.calls.at(-1)?.[1].messages[0];
+    assert(thirdPrompt?.role === "system");
+    expect(thirdPrompt.content).toContain("MARK-B MARK-NEW");
+
+    await callTool("router__models_upsert", { ...staticModel, name: "auto", rewrite_rules: [] });
+    await expect(ask("four")).resolves.toBe("small/one");
+    expect(JSON.stringify(streamUpstream.mock.calls.at(-1)?.[1].messages)).not.toContain("MARK-");
+  });
+
+  test("T8: the rewrite tool and a provider request share real sandbox imports and output checks", async () => {
+    const { callTool, registry, streamUpstream } = await startSession([staticModel]);
+    const source = `import { truncateText } from '#radius/rewriter-helpers';
+      export default { rewrite(input) { return { systemPrompt: truncateText('longer', 3), messages: input.request.context.messages.slice(-1) }; } };`;
+    const draft = {
+      rule_id: "same-rule",
+      name: "Same rule",
+      description: "Changes prompt and keeps the last message",
+      priority: 1,
+      source,
+    };
+    await callTool("router__rewrite_rules_publish", draft);
+    await callTool("router__models_upsert", {
+      ...staticModel,
+      name: "auto",
+      rewrite_rules: [{ kind: "custom", rule_id: draft.rule_id }],
+    });
+    const model = registry.find("router", "auto");
+    assert(model !== undefined);
+
+    const valid = [{ role: "user" as const, timestamp: 1, content: "valid" }];
+    const tested = await callTool("router__rewrite_rules_test", {
+      rule_id: draft.rule_id,
+      request: { context: { messages: valid } },
+    });
+    const reply = tested.content[0];
+    assert(reply?.type === "text");
+    expect(JSON.parse(reply.text)).toMatchObject({
+      ok: true,
+      rewritten: { context: { systemPrompt: "lo…", messages: valid } },
+    });
+    const answer = await registry.streamSimple(model, { messages: valid }).result();
+    expect(answer).toMatchObject({ provider: "small", model: "one", stopReason: "stop" });
+    expect(streamUpstream.mock.calls[0]?.[1].messages).toMatchObject([
+      { role: "system", content: "lo…" },
+      ...valid,
+    ]);
+
+    const { assistant, result } = bashExchange("echo marker", "marker");
+    const invalid = [assistant, result];
+    const rejected = await callTool("router__rewrite_rules_test", {
+      rule_id: draft.rule_id,
+      request: { context: { messages: invalid } },
+    });
+    const problem = rejected.content[0];
+    assert(problem?.type === "text");
+    expect(JSON.parse(problem.text)).toMatchObject({
+      ok: false,
+      phase: "invalid_output",
+      message: "Every tool result must follow its tool call.",
+    });
+    const failed = await registry.streamSimple(model, { messages: invalid }).result();
+    const orphanError: unknown = expect.stringContaining(
+      "Every tool result must follow its tool call.",
+    );
+    expect(failed).toMatchObject({
+      provider: "router",
+      model: "auto",
+      stopReason: "error",
+      errorMessage: orphanError,
+    });
+    expect(streamUpstream).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not register the hidden provider at session start without rewrite selections", async () => {
+    const { registry } = await startSession([staticModel]);
+    expect(registry.getRegisteredNativeProvider("router")).toBeUndefined();
+    expect(registry.getProvider("router-rewrite")).toBeUndefined();
+    expect(
+      registry
+        .getAvailable()
+        .filter(({ provider }) => provider === "router")
+        .map(({ id }) => id),
+    ).toStrictEqual(["auto"]);
+  });
+
   test("offers enabled virtual models and routes them", async () => {
     const { ask, registry, select } = await startSession([
       { ...decisionModel, id: "decides" },

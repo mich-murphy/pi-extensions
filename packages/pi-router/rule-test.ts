@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { Message } from "@earendil-works/pi-ai";
 import { Result, Schema } from "effect";
 import { modelCandidates } from "./candidates.ts";
 import { Classification, RuleSource } from "./contract.ts";
@@ -17,6 +16,7 @@ import type { CustomRuleOutcome } from "./custom-rule.ts";
 import { buildRuleRequest } from "./request-input.ts";
 import { catalogOf } from "./route.ts";
 import type { RouterRegistry } from "./route.ts";
+import { SampleRequest, sampleContext } from "./sample-request.ts";
 import {
   checkConfigSchema,
   problemsIn,
@@ -25,85 +25,6 @@ import {
   withinConfigSchema,
 } from "./settings.ts";
 import type { RouterStore, StoreFailure } from "./store.ts";
-
-const SAMPLE_TEXT = "This is a sample message for testing a routing rule.";
-
-const Text = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String });
-
-const Image = Schema.Struct({
-  type: Schema.Literal("image"),
-  data: Schema.String,
-  mimeType: Schema.String,
-});
-
-const Thinking = Schema.Struct({
-  type: Schema.Literal("thinking"),
-  thinking: Schema.String,
-  redacted: Schema.optionalKey(Schema.Boolean),
-});
-
-const ToolCall = Schema.Struct({
-  type: Schema.Literal("toolCall"),
-  id: Schema.String,
-  name: Schema.String,
-  arguments: Schema.Record(Schema.String, Schema.Json),
-});
-
-const TextOrImages = Schema.mutable(Schema.Array(Schema.Union([Text, Image])));
-
-const SampleMessage = Schema.Union([
-  Schema.Struct({
-    role: Schema.Literal("user"),
-    content: Schema.Union([Schema.String, TextOrImages]),
-    timestamp: Schema.optionalKey(Schema.Number),
-  }),
-  Schema.Struct({
-    role: Schema.Literal("assistant"),
-    content: Schema.mutable(Schema.Array(Schema.Union([Text, Thinking, ToolCall]))),
-    provider: Schema.optionalKey(Schema.String),
-    model: Schema.optionalKey(Schema.String),
-    timestamp: Schema.optionalKey(Schema.Number),
-  }),
-  Schema.Struct({
-    role: Schema.Literal("toolResult"),
-    content: TextOrImages,
-    toolCallId: Schema.String,
-    toolName: Schema.String,
-    isError: Schema.optionalKey(Schema.Boolean),
-    timestamp: Schema.optionalKey(Schema.Number),
-  }),
-]);
-
-type SampleMessage = typeof SampleMessage.Type;
-
-const SampleRequest = Schema.Struct({
-  model: Schema.optionalKey(Schema.NonEmptyString),
-  context: Schema.optionalKey(
-    Schema.Struct({
-      systemPrompt: Schema.optionalKey(Schema.String),
-      messages: Schema.optionalKey(Schema.Array(SampleMessage)),
-      tools: Schema.optionalKey(
-        Schema.Array(
-          Schema.Struct({
-            name: Schema.NonEmptyString,
-            description: Schema.optionalKey(Schema.String),
-          }),
-        ),
-      ),
-    }),
-  ),
-  options: Schema.optionalKey(
-    Schema.Struct({
-      reasoning: Schema.optionalKey(
-        Schema.Literals([true, "minimal", "low", "medium", "high", "xhigh", "max"]),
-      ),
-      maxTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-      sessionId: Schema.optionalKey(Schema.String),
-    }),
-  ),
-});
-
-type SampleRequest = typeof SampleRequest.Type;
 
 const [Answered, Unanswered] = Classification.members;
 
@@ -150,7 +71,7 @@ export type ShownInput = Omit<RuleInput, "profile"> & {
   readonly profile: {
     readonly id: string;
     readonly routing: { readonly ruleId: string; readonly config: RuleConfig };
-    readonly rewriteRules: ReadonlyArray<never>;
+    readonly rewriteRules: NonNullable<RuleInput["profile"]["contextRewritingComponents"]>;
   };
 };
 
@@ -278,54 +199,8 @@ function resolveRule(
   });
 }
 
-function piMessage(message: SampleMessage): Message {
-  const timestamp = message.timestamp ?? 0;
-
-  if (message.role === "user") {
-    return { ...message, timestamp };
-  }
-
-  if (message.role === "toolResult") {
-    return { ...message, isError: message.isError ?? false, timestamp };
-  }
-
-  return {
-    ...message,
-    api: "sample",
-    provider: message.provider ?? "sample",
-    model: message.model ?? "sample",
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
-    stopReason: "stop",
-    timestamp,
-  };
-}
-
-function sampleConversation(context: SampleRequest["context"]): ReadonlyArray<Message> {
-  const tools = (context?.tools ?? []).map(({ name, description = "" }) => ({
-    name,
-    description,
-    parameters: { type: "object", properties: {} },
-  }));
-
-  const conversation = context?.messages?.map((message) => piMessage(message)) ?? [
-    { role: "user" as const, content: SAMPLE_TEXT, timestamp: 0 },
-  ];
-
-  return [
-    { role: "system", content: context?.systemPrompt ?? "", toolsAdded: tools, timestamp: 0 },
-    ...conversation,
-  ];
-}
-
 function shownInput(input: RuleInput, rule: TestedRule): ShownInput {
-  const { id, routing } = input.profile;
+  const { id, routing, contextRewritingComponents } = input.profile;
 
   return {
     ...input,
@@ -334,7 +209,7 @@ function shownInput(input: RuleInput, rule: TestedRule): ShownInput {
     profile: {
       id,
       routing: { ruleId: routing.componentId, config: routing.config },
-      rewriteRules: [],
+      rewriteRules: contextRewritingComponents ?? [],
     },
   };
 }
@@ -390,9 +265,18 @@ function sampleRuleRequest(
   model: string,
   { context, options }: SampleRequest = {},
 ): RuleInput["request"] {
+  const {
+    systemPrompt = "",
+    tools = [],
+    messages,
+  } = sampleContext(context, "This is a sample message for testing a routing rule.");
+
   return buildRuleRequest({
     virtualModelId: model,
-    messages: sampleConversation(context),
+    messages: [
+      { role: "system", content: systemPrompt, toolsAdded: [...tools], timestamp: 0 },
+      ...messages,
+    ],
     reasoningRequested: options?.reasoning !== undefined,
     ...(options?.maxTokens === undefined ? null : { maxOutputTokens: options.maxTokens }),
     hasSessionId: options?.sessionId !== undefined && options.sessionId !== "",
@@ -426,10 +310,12 @@ function sampleInput(
     return Result.fail(`There is no model with the ID ${model}.`);
   }
 
+  const rewriteRules = virtualModel?.rewrite_rules ?? [];
   return Result.succeed({
     version: 1,
     profile: {
       id: virtualModel?.id ?? model,
+      ...(rewriteRules.length === 0 ? null : { contextRewritingComponents: rewriteRules }),
       routing: { componentId: rule.mode === "active" ? rule.ruleId : "inline", config },
     },
     request: sampleRuleRequest(model, request),

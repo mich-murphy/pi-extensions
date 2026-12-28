@@ -2,12 +2,16 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { Result } from "effect";
 import { assert, describe, expect, test, vi } from "vitest";
+import { REWRITE_PROVIDER } from "../contract.ts";
+import routerExtension from "../index.ts";
 import {
   MISSING_KEY,
   choosing,
   customModel,
   decisionModel,
   draft,
+  failedMessage,
+  user,
   staticModel,
 } from "./router-fixture.ts";
 import { back, commandSession, confirm, find, pick, press, write } from "./router-ui.ts";
@@ -746,5 +750,116 @@ describe("other modes", () => {
     );
     expect(session.screens).toStrictEqual([]);
     expect(readFileSync(session.path, "utf8")).toBe(before);
+  });
+});
+
+describe("the /router rewrite rules page", () => {
+  test("shows a rule's source, users, priority and earlier versions", async () => {
+    const session = await commandSession();
+    const draftRule = {
+      rule_id: "redact",
+      name: "Redact",
+      description: "Redacts text.",
+      source: "old source",
+      priority: 10,
+    };
+    assert(Result.isSuccess(await session.store.publishRewrite(draftRule)));
+    assert(
+      Result.isSuccess(await session.store.publishRewrite({ ...draftRule, source: "new source" })),
+    );
+    assert(
+      Result.isSuccess(
+        await session.store.createModel({
+          ...staticModel,
+          rewrite_rules: [{ kind: "custom", rule_id: draftRule.rule_id }],
+        }),
+      ),
+    );
+    await session.play(
+      pick("Rewrite rules"),
+      pick("Redact"),
+      pick("View source"),
+      back,
+      pick("Earlier versions"),
+      pick("Version 1"),
+      back,
+      back,
+      pick("Change priority"),
+      write("-5"),
+    );
+
+    expect(session.screens.join("\n")).toContain(`Used by: ${staticModel.id}`);
+    expect(session.screens.join("\n")).toContain("Priority -5");
+    expect(session.screens.join("\n")).toContain("Priority 10");
+    expect(session.screens.join("\n")).toContain("new source");
+    expect(session.screens.join("\n")).toContain("old source");
+    expect(session.store.readRewrite(draftRule.rule_id)).toMatchObject({
+      success: { priority: -5, version: 2 },
+    });
+  });
+
+  test("shows the last rewrite effect recorded on the session branch", async () => {
+    const router = await commandSession();
+    const { sessionManager } = router.session;
+    sessionManager.appendMessage(user("original"));
+    sessionManager.appendMessage({
+      ...failedMessage("failed"),
+      diagnostics: [
+        {
+          type: "pi_messages_rewrite",
+          timestamp: 0,
+          details: { tokenCountChange: -12, messageCountChange: 1 },
+        },
+      ],
+    });
+    sessionManager.appendMessage(failedMessage("unrelated"));
+    await router.play();
+
+    expect(router.screens.join("\n")).toContain(
+      "Last rewrite in this session: -12 estimated input tokens, 1 messages (change).",
+    );
+  });
+
+  test("a rewrite selected through /router works on the first request", async () => {
+    const { play, session, registry, streamUpstream } = await commandSession({
+      extensionFactories: [routerExtension],
+    });
+    expect(registry.getProvider(REWRITE_PROVIDER)).toBeUndefined();
+    await play(
+      ...CREATE_STATIC,
+      pick("Rewrite rules"),
+      pick("Add a rule"),
+      find("Compact large grep results"),
+      pick("Done"),
+      pick("Save"),
+    );
+    expect(registry.getProvider(REWRITE_PROVIDER)).toBeDefined();
+    const virtual = registry.find("router", "quick");
+    assert(virtual !== undefined);
+    await session.setModel(virtual);
+    await session.prompt("First request");
+    expect(streamUpstream).toHaveBeenCalledTimes(1);
+    expect(session.messages.at(-1)).toMatchObject({
+      stopReason: "stop",
+      provider: "small",
+      model: "one",
+      diagnostics: [{ type: "pi_messages_rewrite" }],
+    });
+  });
+
+  test("saves a rewrite selection from the model form", async () => {
+    const session = await commandSession();
+    await session.play(
+      ...CREATE_STATIC,
+      pick("Rewrite rules"),
+      pick("Add a rule"),
+      find("Compact large grep results"),
+      pick("Done"),
+      pick("Save"),
+    );
+
+    expect(savedModels(session)).toMatchObject([
+      { id: "quick", rewrite_rules: [{ kind: "builtin", rule_id: "compact_grep" }] },
+    ]);
   });
 });

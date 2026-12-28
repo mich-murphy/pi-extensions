@@ -78,6 +78,66 @@ describe("an inline draft", () => {
     });
   });
 
+  test.each([
+    { condition: '!("contextRewritingComponents" in input.profile)', model: { profile: "auto" } },
+    { condition: "Object.keys(input.profile).length === 2", model: { request: { model: "auto" } } },
+  ])(
+    "uses the live profile shape without rewrite rules: $condition",
+    async ({ condition, model }) => {
+      const router = await setup();
+      const source = `export default { route(input) {
+      return { candidateId: input.defaultCandidateId, reason: (${condition}) ? "live shape" : "wrong shape" };
+    } };`;
+      await router.publish(source);
+      await router.save(customModel);
+      const sent = await router.ask([user("hello")]);
+      expect(sent.state).toMatchObject({ decision: { reason: "live shape" } });
+      await expect(router.check(inline(source, model))).resolves.toMatchObject({
+        ok: true,
+        decision: { reason: "live shape" },
+        input: { profile: { rewriteRules: [] } },
+      });
+    },
+  );
+
+  test("reports the model's rewrite selection without rewriting the routing test conversation", async () => {
+    const { check, store, run } = await setup();
+    const rewrite = { rule_id: "shorten", kind: "custom" } as const;
+    assert(
+      Result.isSuccess(
+        await store.publishRewrite({
+          rule_id: rewrite.rule_id,
+          name: "Shorten",
+          description: "Changes text",
+          priority: 1,
+          source: "export default { rewrite() { throw Error('should not run'); } };",
+        }),
+      ),
+    );
+    assert(Result.isSuccess(await store.createModel({ ...staticModel, rewrite_rules: [rewrite] })));
+    const result = await check(
+      inline(DEFAULT_RULE, {
+        profile: staticModel.id,
+        request: { context: { messages: [user("Original text")] } },
+      }),
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      input: { profile: { rewriteRules: [rewrite] }, request: { lastUserText: "Original text" } },
+    });
+    expect(run).toHaveBeenCalledExactlyOnceWith(
+      DEFAULT_RULE,
+      expect.objectContaining({
+        method: "route",
+        input: expect.objectContaining({
+          profile: expect.objectContaining({ contextRewritingComponents: [rewrite] }) as unknown,
+        }) as unknown,
+      }),
+      undefined,
+    );
+  });
+
   test("changes no saved data and calls no model", async () => {
     const { check, classify, path, save } = await setup();
     await save(staticModel);
@@ -131,7 +191,9 @@ describe("a published rule", () => {
       ok: true,
       rule: { mode: "active", ruleId: "my-rule", version: 2 },
       decision: { routeId: "large/one" },
-      input: { profile: { id: "auto", routing: { ruleId: "my-rule", config: {} } } },
+      input: {
+        profile: { id: "auto", routing: { ruleId: "my-rule", config: {} }, rewriteRules: [] },
+      },
     });
   });
 

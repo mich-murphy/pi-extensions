@@ -10,6 +10,7 @@ import { assert, describe, expect, onTestFinished, test, vi } from "vitest";
 import { listModels } from "../operations.ts";
 import { registerTools } from "../tools.ts";
 import {
+  bashExchange,
   choosing,
   customModel,
   decisionModel,
@@ -294,6 +295,21 @@ describe("tool hints", () => {
   const replaces = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
   const deletes = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
+  test("validates and runs the rewrite test tool with Pi metadata", async () => {
+    const { call } = await setup();
+    const { result } = bashExchange("echo test", "kept output");
+    const messages = [{ ...result, details: { path: null } }];
+    await expect(
+      call("rewrite_rules_test", {
+        source: "export default { rewrite() { return { systemPrompt: 'ok' }; } };",
+        request: { context: { messages } },
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      rewritten: { context: { messages, systemPrompt: "ok" } },
+    });
+  });
+
   test("say which tools replace live behaviour or choose an outside provider", async () => {
     const { session } = await setup();
     const hints = session
@@ -310,6 +326,14 @@ describe("tool hints", () => {
       router__routing_rules_test: readOnly,
       router__routing_rules_publish: replaces,
       router__routing_rules_revoke: deletes,
+      router__rewrite_rules_list: readOnly,
+      router__rewrite_rules_read: readOnly,
+      router__rewrite_rules_publish: replaces,
+      router__rewrite_rules_update_priority: replaces,
+      router__rewrite_rules_revoke: deletes,
+      router__rewrite_rules_versions_list: readOnly,
+      router__rewrite_rules_versions_read: readOnly,
+      router__rewrite_rules_test: readOnly,
       router__models_list: readOnly,
       router__models_create: adds,
       router__models_upsert: replaces,
@@ -321,6 +345,8 @@ describe("tool hints", () => {
     ["routing_rules_publish", "read the active source before replacing it"],
     ["routing_rules_publish", "Confirm the intended effect with the user first"],
     ["routing_rules_revoke", "Confirm with the user unless they explicitly asked"],
+    ["rewrite_rules_revoke", "Confirm with the user unless they explicitly requested removal"],
+    ["rewrite_rules_publish", "Test the source before publishing; publishing doesn't run it"],
     ["models_upsert", "Read the current models with models_list before changing one"],
     ["models_delete", "Confirm with the user unless they explicitly asked"],
   ])("%s tells the agent to %s", async (name, guidance) => {
@@ -328,5 +354,199 @@ describe("tool hints", () => {
     const tool = session.getAllTools().find((listed) => listed.name === `router__${name}`);
 
     expect(tool?.description).toContain(guidance);
+  });
+});
+
+const rewriteDraft = {
+  rule_id: "shorten",
+  name: "Shorten",
+  description: "Makes the request shorter.",
+  source: "export default { rewrite() { throw Error('not run'); } };",
+};
+const rewriteSelection = { kind: "custom", rule_id: rewriteDraft.rule_id } as const;
+const builtinSelection = { kind: "builtin", rule_id: "compact_grep" } as const;
+
+describe("rewrite rule operations", () => {
+  test("publishes a new version and resolves it for every saved selection without running source", async () => {
+    const { call, run, store } = await setup();
+    await call("rewrite_rules_publish", { ...rewriteDraft, priority: 4 });
+    await call("models_create", { ...staticModel, rewrite_rules: [rewriteSelection] });
+    await call("models_create", { ...staticModel, id: "other", rewrite_rules: [rewriteSelection] });
+    const source = `${rewriteDraft.source} `;
+    await expect(call("rewrite_rules_publish", { ...rewriteDraft, source })).resolves.toMatchObject(
+      { rule: { version: 2, priority: 4, source } },
+    );
+    const models = store.listModels();
+    assert(Result.isSuccess(models));
+    expect(
+      models.success.map(({ rewrite_rules }) => store.resolveRewriteRules(rewrite_rules)),
+    ).toStrictEqual(
+      Array.from({ length: 2 }, () =>
+        Result.succeed([{ ...rewriteSelection, priority: 4, version: 2, source }]),
+      ),
+    );
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  test("requires priority for the first publish", async () => {
+    const { refuse } = await setup();
+    await expect(refuse("rewrite_rules_publish", rewriteDraft)).resolves.toStrictEqual({
+      status: 400,
+      error: "priority_required",
+    });
+  });
+
+  test("lists three built-ins, active custom rules, and their priorities in order", async () => {
+    const { call } = await setup();
+    await call("rewrite_rules_publish", { ...rewriteDraft, priority: 2 });
+    await expect(call("rewrite_rules_list")).resolves.toMatchObject({
+      ok: true,
+      rules: [
+        {
+          kind: "builtin",
+          rule_id: "compact_git_diff",
+          priority: 1,
+          source: expect.any(String) as unknown,
+        },
+        {
+          kind: "builtin",
+          rule_id: "compact_git_status",
+          priority: 2,
+          source: expect.any(String) as unknown,
+        },
+        { kind: "custom", rule_id: "shorten", priority: 2, source: rewriteDraft.source },
+        {
+          kind: "builtin",
+          rule_id: "compact_grep",
+          priority: 3,
+          source: expect.any(String) as unknown,
+        },
+      ],
+      priorities: [
+        { kind: "builtin", rule_id: "compact_git_diff", priority: 1 },
+        { kind: "builtin", rule_id: "compact_git_status", priority: 2 },
+        { kind: "custom", rule_id: "shorten", priority: 2 },
+        { kind: "builtin", rule_id: "compact_grep", priority: 3 },
+      ],
+    });
+  });
+
+  test("reads source and metadata for a built-in and an active custom rule", async () => {
+    const { call } = await setup();
+    await call("rewrite_rules_publish", { ...rewriteDraft, priority: 4 });
+    await expect(call("rewrite_rules_read", { ruleId: "compact_grep" })).resolves.toMatchObject({
+      rule: {
+        ...builtinSelection,
+        version: 1,
+        priority: 3,
+        source: expect.stringContaining("compact_grep") as unknown,
+        source_sha256: expect.stringMatching(/^[0-9a-f]{64}$/u) as unknown,
+      },
+    });
+    await expect(call("rewrite_rules_read", { ruleId: "shorten" })).resolves.toMatchObject({
+      rule: { kind: "custom", ...rewriteDraft, version: 1, priority: 4 },
+    });
+  });
+
+  test("changes both kinds of priority without creating a new version", async () => {
+    const { call, refuse } = await setup();
+    await call("rewrite_rules_publish", { ...rewriteDraft, priority: 4 });
+    await call("rewrite_rules_update_priority", {
+      kind: "builtin",
+      ruleId: "compact_grep",
+      priority: -5,
+    });
+    await call("rewrite_rules_update_priority", {
+      kind: "custom",
+      ruleId: "shorten",
+      priority: -6,
+    });
+    await expect(call("rewrite_rules_read", { ruleId: "compact_grep" })).resolves.toMatchObject({
+      rule: { priority: -5, version: 1 },
+    });
+    await expect(call("rewrite_rules_read", { ruleId: "shorten" })).resolves.toMatchObject({
+      rule: { priority: -6, version: 1, source: rewriteDraft.source },
+    });
+    await expect(
+      refuse("rewrite_rules_update_priority", { kind: "custom", ruleId: "unknown", priority: -1 }),
+    ).resolves.toMatchObject({ status: 404 });
+  });
+
+  test("lists versions newest first, without source and with exactly one active", async () => {
+    const { call } = await setup();
+    await call("rewrite_rules_publish", { ...rewriteDraft, priority: 4 });
+    await call("rewrite_rules_publish", { ...rewriteDraft, source: "new" });
+    const listed = await call("rewrite_rules_versions_list", { ruleId: "shorten" });
+    expect(listed).toMatchObject({
+      versions: [
+        { active: true, version: 2 },
+        { active: false, version: 1 },
+      ],
+    });
+    expect(JSON.stringify(listed)).not.toMatch(/"source":/u);
+  });
+
+  test("reading a historical version returns null active_at and does not switch the active version", async () => {
+    const { call } = await setup();
+    await call("rewrite_rules_publish", { ...rewriteDraft, priority: 4 });
+    await call("rewrite_rules_publish", { ...rewriteDraft, source: "new" });
+    await expect(
+      call("rewrite_rules_versions_read", { ruleId: "shorten", version: 1 }),
+    ).resolves.toMatchObject({
+      rule: { version: 1, source: rewriteDraft.source, active_at: null },
+    });
+    await expect(call("rewrite_rules_read", { ruleId: "shorten" })).resolves.toMatchObject({
+      rule: { version: 2, source: "new", active_at: expect.any(String) as unknown },
+    });
+  });
+
+  test("blocks revoking an enabled model's rule, then keeps the inactive priority after revocation", async () => {
+    const { call, refuse } = await setup();
+    await call("rewrite_rules_publish", { ...rewriteDraft, priority: 4 });
+    await call("models_create", { ...staticModel, rewrite_rules: [rewriteSelection] });
+    await expect(refuse("rewrite_rules_revoke", { ruleId: "shorten" })).resolves.toStrictEqual({
+      status: 409,
+      error: "rewrite_rule_in_use",
+      referencing_profiles: [staticModel.id],
+    });
+    await call("models_upsert", { ...staticModel, name: staticModel.id, enabled: false });
+    await expect(call("rewrite_rules_revoke", { ruleId: "shorten" })).resolves.toStrictEqual({
+      ok: true,
+    });
+    const listed = await call("rewrite_rules_list");
+    expect(listed.priorities).toContainEqual({ ...rewriteSelection, priority: 4 });
+    expect(listed.rules).not.toContainEqual(expect.objectContaining(rewriteSelection));
+    await expect(refuse("rewrite_rules_revoke", { ruleId: "shorten" })).resolves.toMatchObject({
+      status: 404,
+    });
+  });
+
+  test("lists classifiers without rewrite configuration", async () => {
+    const { call } = await setup();
+    const { profiles } = await call("models_list");
+    const classifier = Schema.decodeUnknownSync(Schema.Array(Schema.JsonObject))(profiles).find(
+      ({ id }) => id === "judge/jev",
+    );
+    expect(classifier).toMatchObject({ type: "classifier", enabled: true, available: true });
+    expect(classifier).not.toHaveProperty("configured_rewrite_rules");
+  });
+
+  test("reports configured rewrite rules on model create, upsert and list", async () => {
+    const { call } = await setup();
+    await expect(
+      call("models_create", { ...staticModel, rewrite_rules: [builtinSelection] }),
+    ).resolves.toMatchObject({ profile: { configured_rewrite_rules: [builtinSelection] } });
+    const { rewrite_rules: _selection, ...settings } = staticModel;
+    await expect(
+      call("models_upsert", { ...settings, name: staticModel.id }),
+    ).resolves.toMatchObject({ profile: { configured_rewrite_rules: [builtinSelection] } });
+    await expect(call("models_list")).resolves.toMatchObject({
+      profiles: expect.arrayContaining([
+        expect.objectContaining({
+          id: staticModel.id,
+          configured_rewrite_rules: [builtinSelection],
+        }),
+      ]) as unknown,
+    });
   });
 });

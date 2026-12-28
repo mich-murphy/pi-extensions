@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { Result } from "effect";
 import { modelCandidates } from "./candidates.ts";
-import type { ConfigSchema, RunRule, VirtualModel } from "./contract.ts";
+import type { ConfigSchema, RewriteRuleSelection, RunRule, VirtualModel } from "./contract.ts";
+import { rewriteOrder } from "./rewrite.ts";
 import { catalogOf } from "./route.ts";
 import type { RouterRegistry } from "./route.ts";
+import { sourceHash } from "./settings.ts";
 import { BUILTIN_SETTINGS } from "./store.ts";
 import type { Outcome, RouterStore } from "./store.ts";
 
@@ -21,15 +23,21 @@ export type ListedModel =
       readonly type: "chat";
       readonly built_in: false;
       readonly available: boolean;
+      readonly configured_rewrite_rules: ReadonlyArray<RewriteRuleSelection>;
     })
-  | {
+  | ({
       readonly id: string;
       readonly name: string;
-      readonly type: "chat" | "classifier";
       readonly built_in: true;
       readonly enabled: true;
       readonly available: boolean;
-    };
+    } & (
+      | {
+          readonly type: "chat";
+          readonly configured_rewrite_rules: ReadonlyArray<RewriteRuleSelection>;
+        }
+      | { readonly type: "classifier" }
+    ));
 
 export type OperationContext = {
   readonly store: RouterStore;
@@ -84,7 +92,7 @@ export function listModels({
 
   return Result.map(store.listModels(), (virtualModels) => [
     ...virtualModels.map((model) => ({
-      ...model,
+      ...configuredModel(model),
       name: model.id,
       type: "chat" as const,
       built_in: false as const,
@@ -102,6 +110,7 @@ export function listModels({
               built_in: true as const,
               enabled: true as const,
               available: available.has(id),
+              configured_rewrite_rules: [],
             },
           ]
         : [];
@@ -119,4 +128,55 @@ export function listModels({
       };
     }),
   ]);
+}
+
+export function configuredModel(model: VirtualModel) {
+  return { ...model, configured_rewrite_rules: model.rewrite_rules };
+}
+
+const builtinRewrites = {
+  compact_git_diff: ["Compact long Git diffs", "Limits changed lines in long git diff output."],
+  compact_git_status: [
+    "Compact verbose Git status",
+    "Shortens git status output and limits files per section.",
+  ],
+  compact_grep: ["Compact large grep results", "Limits grep matches and shortens long lines."],
+} as const;
+
+export function listRewriteRules(store: RouterStore) {
+  return Result.map(store.listRewrites(), ({ rules, priorities }) => {
+    const source = sourceOf("builtin-rewrite-rules.ts");
+    const source_sha256 = sourceHash(source);
+    const builtins = priorities.flatMap((entry) => {
+      if (entry.kind !== "builtin") {
+        return [];
+      }
+      const [name, description] = builtinRewrites[entry.rule_id];
+      return [{ ...entry, name, description, source, version: 1, source_sha256 }];
+    });
+
+    return {
+      rules: [...builtins, ...rules].toSorted(rewriteOrder),
+      priorities: priorities.toSorted(rewriteOrder),
+    };
+  });
+}
+
+export function readRewriteRule(store: RouterStore, id: string) {
+  if (!Object.hasOwn(builtinRewrites, id)) {
+    return store.readRewrite(id);
+  }
+
+  return Result.flatMap(listRewriteRules(store), ({ rules }) => {
+    const rule = rules.find(({ rule_id }) => rule_id === id);
+
+    return rule === undefined
+      ? Result.fail({
+          status: 404 as const,
+          error: "not_found" as const,
+          resource: "rule" as const,
+          id,
+        })
+      : Result.succeed(rule);
+  });
 }

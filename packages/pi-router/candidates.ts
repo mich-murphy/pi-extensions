@@ -1,4 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { STAND_IN_MODEL } from "./contract.ts";
 import type { Candidate } from "./contract.ts";
 
 const VIRTUAL_MODEL_API = "pi-virtual";
@@ -46,7 +47,7 @@ export function modelCandidates(available: ReadonlyArray<Model<Api>>): ReadonlyA
   const candidates = new Map<string, Candidate>();
 
   for (const model of available) {
-    if (model.api !== VIRTUAL_MODEL_API) {
+    if (model.api !== VIRTUAL_MODEL_API && !(STAND_IN_MODEL in model)) {
       const candidate = candidateFor(model);
 
       if (!candidates.has(candidate.id)) {

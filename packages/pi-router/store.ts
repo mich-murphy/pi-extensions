@@ -14,8 +14,18 @@ import { isDeepStrictEqual } from "node:util";
 import { Result, Schema } from "effect";
 import { lock } from "proper-lockfile";
 import { errnoCode } from "../shared/errno.ts";
-import { RuleDraft, RuleId, VirtualModel, thinkingCaps } from "./contract.ts";
-import type { ConfigSchema, RuleVersion } from "./contract.ts";
+import {
+  RewriteRuleDraft,
+  RewriteRulePriority,
+  RewriteRuleSelections,
+  RewriteRuleVersion,
+  RuleDraft,
+  RuleId,
+  VirtualModel,
+  thinkingCaps,
+} from "./contract.ts";
+import type { ConfigSchema, RewriteRuleSelection, RuleVersion } from "./contract.ts";
+import type { SelectedRewriteRule } from "./rewrite.ts";
 import {
   checkConfig,
   checkConfigSchema,
@@ -27,7 +37,7 @@ import {
 } from "./settings.ts";
 import type { Catalog, Problems } from "./settings.ts";
 
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 
 const LOCK_OPTIONS = {
   realpath: false,
@@ -36,6 +46,7 @@ const LOCK_OPTIONS = {
 };
 
 export type StoreFailure =
+  | { readonly status: 400; readonly error: "priority_required" }
   | { readonly status: 400; readonly error: "invalid_request"; readonly fields: Problems }
   | {
       readonly status: 400;
@@ -60,7 +71,7 @@ export type StoreFailure =
     }
   | {
       readonly status: 409;
-      readonly error: "routing_rule_in_use";
+      readonly error: "routing_rule_in_use" | "rewrite_rule_in_use";
       readonly referencing_profiles: ReadonlyArray<string>;
     }
   | {
@@ -76,7 +87,34 @@ export type RuleVersionSummary = Omit<RuleVersion, "source" | "active_at"> & {
   readonly active: boolean;
 };
 
+type RewriteVersion = typeof RewriteRuleVersion.Type;
+type RewriteSummary = Omit<RewriteVersion, "source" | "active_at"> & { readonly active: boolean };
+type Priority = RewriteRuleSelection & { readonly priority: number };
+type CustomRewrite = RewriteVersion & Extract<Priority, { kind: "custom" }>;
+const BUILTIN_PRIORITIES = { compact_git_diff: 1, compact_git_status: 2, compact_grep: 3 } as const;
+type BuiltinId = keyof typeof BUILTIN_PRIORITIES;
 export type RouterStore = {
+  readonly listRewrites: () => Outcome<ReturnType<typeof rewriteCatalog>>;
+  readonly readRewrite: (id: string) => Outcome<NonNullable<ReturnType<typeof customRewrite>>>;
+  readonly listRewriteVersions: (
+    id: string,
+  ) => Outcome<ReadonlyArray<ReturnType<typeof rewriteSummary>>>;
+  readonly readRewriteVersion: (
+    id: string,
+    version: number,
+  ) => Outcome<typeof RewriteRuleVersion.Type>;
+  readonly publishRewrite: (
+    draft: unknown,
+  ) => Promise<Outcome<NonNullable<ReturnType<typeof customRewrite>>>>;
+  readonly updateRewritePriority: (
+    kind: RewriteRuleSelection["kind"],
+    id: string,
+    priority: unknown,
+  ) => Promise<Outcome<void>>;
+  readonly revokeRewrite: (id: string) => Promise<Outcome<void>>;
+  readonly resolveRewriteRules: (
+    selections: ReadonlyArray<RewriteRuleSelection>,
+  ) => Outcome<ReadonlyArray<SelectedRewriteRule>>;
   readonly listRules: () => Outcome<ReadonlyArray<RuleVersion>>;
   readonly readRule: (ruleId: string) => Outcome<RuleVersion>;
   readonly listVersions: (ruleId: string) => Outcome<ReadonlyArray<RuleVersionSummary>>;
@@ -92,47 +130,82 @@ export type RouterStore = {
   ) => Promise<Outcome<VirtualModel>>;
   readonly deleteModel: (id: string) => Promise<Outcome<void>>;
 };
-
 const { rule_id: _ruleId, ...draftFields } = RuleDraft.fields;
-
 const StoredVersion = Schema.Struct({ ...draftFields, created_at: Schema.NonEmptyString });
-
 type StoredVersion = typeof StoredVersion.Type;
-
 const ERASED = null;
-
 const StoredRule = Schema.Struct({
   rule_id: RuleId,
   versions: Schema.Array(Schema.NullOr(StoredVersion)),
 });
-
 type StoredRule = typeof StoredRule.Type;
-
-const State = Schema.Struct({
-  version: Schema.Literal(FORMAT_VERSION),
+function modelWithoutRewrites<Model extends { readonly rewrite_rules: unknown }>({
+  rewrite_rules: _rewrites,
+  ...model
+}: Model): Omit<Model, "rewrite_rules"> {
+  return model;
+}
+const StoredModel = VirtualModel.mapMembers(([fixed, decision, custom]) => [
+  fixed.mapFields(modelWithoutRewrites),
+  decision.mapFields(modelWithoutRewrites),
+  custom.mapFields(modelWithoutRewrites),
+]);
+const LegacyState = Schema.Struct({
+  version: Schema.Literal(1),
   rules: Schema.Array(StoredRule),
-  virtual_models: Schema.Array(VirtualModel),
+  virtual_models: Schema.Array(StoredModel),
 });
-
-type State = typeof State.Type;
-
+const StoredRewrite = Schema.Struct({
+  rule_id: RuleId,
+  priority: RewriteRulePriority,
+  versions: Schema.Array(
+    Schema.NullOr(
+      Schema.Struct({
+        name: RewriteRuleVersion.fields.name,
+        description: RewriteRuleVersion.fields.description,
+        source: RewriteRuleVersion.fields.source,
+        created_at: StoredVersion.fields.created_at,
+      }),
+    ),
+  ),
+});
+type StoredRewrite = typeof StoredRewrite.Type;
+const BuiltinPriorities = Schema.Struct({
+  compact_git_diff: RewriteRulePriority,
+  compact_git_status: RewriteRulePriority,
+  compact_grep: RewriteRulePriority,
+});
+const StoredState = Schema.Struct({
+  version: Schema.Literal(FORMAT_VERSION),
+  rules: LegacyState.fields.rules,
+  virtual_models: Schema.Array(VirtualModel),
+  rewrite_rules: Schema.Array(StoredRewrite),
+  builtin_priorities: BuiltinPriorities,
+});
+type State = typeof StoredState.Type;
 type Change<A> = { readonly state: State; readonly value: A };
-
-const EMPTY: State = { version: FORMAT_VERSION, rules: [], virtual_models: [] };
-
-const decodeState = Schema.decodeUnknownResult(State, strict);
+const EMPTY: State = {
+  version: FORMAT_VERSION,
+  rules: [],
+  virtual_models: [],
+  rewrite_rules: [],
+  builtin_priorities: BUILTIN_PRIORITIES,
+};
+const decodeState = Schema.decodeUnknownResult(StoredState, strict);
+const decodeLegacy = Schema.decodeUnknownResult(LegacyState, strict);
+const decodeRewrite = Schema.decodeUnknownResult(RewriteRuleDraft, strict);
+const decodePriority = Schema.decodeUnknownResult(RewriteRulePriority);
 const decodeModel = Schema.decodeUnknownResult(VirtualModel, strict);
 const isVersioned = Schema.is(Schema.Struct({ version: Schema.Number }));
-
 const decodeDraft = Schema.decodeUnknownResult(
   Schema.Struct({ ...RuleDraft.fields, config_schema: Schema.Unknown }),
   { errors: "all" },
 );
-
 const decodeModelRequest = Schema.decodeUnknownResult(
   Schema.Struct({
     id: RuleId,
     enabled: Schema.Boolean,
+    rewrite_rules: RewriteRuleSelections,
     max_thinking_level: Schema.NullOr(Schema.Literals(thinkingCaps)),
     routing_rule_kind: Schema.Literals(["builtin", "custom"]),
     routing_rule_id: Schema.NonEmptyString,
@@ -140,9 +213,7 @@ const decodeModelRequest = Schema.decodeUnknownResult(
   }),
   { errors: "all" },
 );
-
 type ModelRequest = Result.Result.Success<ReturnType<typeof decodeModelRequest>>;
-
 export const BUILTIN_SETTINGS = new Map<string, ConfigSchema>([
   [
     "select_fixed_model",
@@ -184,19 +255,60 @@ export function openRouterStore(options: {
     return Result.isFailure(state) ? Result.fail(state.failure) : select(state.success);
   };
 
-  const inRule = <A>(ruleId: string, select: (rule: StoredRule) => Outcome<A>): Outcome<A> =>
+  const inRule = <T, A>(
+    id: string,
+    findRule: (state: State, id: string) => T | undefined,
+    select: (rule: T) => Outcome<A>,
+  ): Outcome<A> =>
     query((state) => {
-      const rule = activeRule(state, ruleId);
+      const rule = findRule(state, id);
 
-      return rule === undefined ? notFound("rule", ruleId) : select(rule);
+      return rule === undefined ? notFound("rule", id) : select(rule);
     });
 
   return {
+    listRewrites: () => query((state) => Result.succeed(rewriteCatalog(state))),
+    readRewrite: (id) =>
+      inRule(id, activeRewrite, (rule) => found(customRewrite(rule), "rule", id)),
+    listRewriteVersions: (id) =>
+      inRule(id, activeRewrite, (rule) =>
+        Result.succeed(
+          rule.versions
+            .flatMap((entry, index) =>
+              entry === null ? [] : [rewriteSummary(rewriteView(rule, entry, index + 1))],
+            )
+            .toReversed(),
+        ),
+      ),
+    readRewriteVersion: (id, version) =>
+      inRule(id, activeRewrite, (rule) => {
+        const entry = rule.versions[version - 1];
+
+        const view = entry ? rewriteView(rule, entry, version) : undefined;
+        return found(view, "version", `${id}@${version}`);
+      }),
+    publishRewrite: async (draft) => {
+      const checked = decodeRewrite(draft);
+
+      return Result.isFailure(checked)
+        ? invalidRequest(problemsIn(checked.failure.issue, "body"))
+        : update(path, (state) => publishRewrite(state, checked.success, timestamp()));
+    },
+    updateRewritePriority: async (kind, id, priority) => {
+      const checked = decodePriority(priority);
+
+      return Result.isFailure(checked)
+        ? invalidRequest(problemsIn(checked.failure.issue, "priority"))
+        : update(path, (state) => changePriority(state, kind, id, checked.success));
+    },
+    revokeRewrite: async (id) => update(path, (state) => revokeRewrite(state, id)),
+    resolveRewriteRules: (selections) => query((state) => resolveRewrites(state, selections)),
     listRules: () =>
       query((state) => Result.succeed(state.rules.flatMap((rule) => activeVersion(rule) ?? []))),
-    readRule: (ruleId) => inRule(ruleId, (rule) => found(activeVersion(rule), "rule", ruleId)),
+    readRule: (ruleId) =>
+      inRule(ruleId, activeRule, (rule) => found(activeVersion(rule), "rule", ruleId)),
     listVersions: (ruleId) =>
-      inRule(ruleId, (rule) =>
+      inRule(ruleId, activeRule, (rule) =>
         Result.succeed(
           keptVersions(rule)
             .map((version) => summary(version))
@@ -204,7 +316,7 @@ export function openRouterStore(options: {
         ),
       ),
     readVersion: (ruleId, version) =>
-      inRule(ruleId, (rule) =>
+      inRule(ruleId, activeRule, (rule) =>
         found(
           keptVersions(rule).find((entry) => entry.version === version),
           "version",
@@ -242,6 +354,159 @@ export function openRouterStore(options: {
           : notFound("model", id),
       ),
   };
+}
+
+function isBuiltin(id: string): id is BuiltinId {
+  return Object.hasOwn(BUILTIN_PRIORITIES, id);
+}
+
+function activeRewrite(state: State, id: string): StoredRewrite | undefined {
+  return state.rewrite_rules.find((rule) => rule.rule_id === id && Boolean(rule.versions.at(-1)));
+}
+
+function rewriteView(
+  rule: StoredRewrite,
+  entry: NonNullable<StoredRewrite["versions"][number]>,
+  version: number,
+): RewriteVersion {
+  return {
+    ...entry,
+    id: `${rule.rule_id}@${version}`,
+    rule_id: rule.rule_id,
+    version,
+    source_sha256: sourceHash(entry.source),
+    active_at: version === rule.versions.length ? entry.created_at : null,
+  };
+}
+
+function rewriteSummary({
+  source: _source,
+  active_at,
+  ...version
+}: RewriteVersion): RewriteSummary {
+  return { ...version, active: active_at !== null };
+}
+
+function customRewrite(rule: StoredRewrite): CustomRewrite | undefined {
+  const active = rule.versions.at(-1);
+  return active
+    ? {
+        ...rewriteView(rule, active, rule.versions.length),
+        kind: "custom",
+        priority: rule.priority,
+      }
+    : undefined;
+}
+
+function rewriteCatalog(state: State) {
+  const priorities: Array<Priority> = Object.keys(BUILTIN_PRIORITIES)
+    .filter((id) => isBuiltin(id))
+    .map((rule_id) => ({ kind: "builtin", rule_id, priority: state.builtin_priorities[rule_id] }));
+  priorities.push(
+    ...state.rewrite_rules.map(({ rule_id, priority }) => ({
+      kind: "custom" as const,
+      rule_id,
+      priority,
+    })),
+  );
+  return { rules: state.rewrite_rules.flatMap((rule) => customRewrite(rule) ?? []), priorities };
+}
+
+function resolveRewrites(
+  state: State,
+  selections: ReadonlyArray<RewriteRuleSelection>,
+): Outcome<ReadonlyArray<SelectedRewriteRule>> {
+  return Result.all(
+    selections.map((selection): Outcome<SelectedRewriteRule> => {
+      if (selection.kind === "builtin") {
+        return Result.succeed({
+          ...selection,
+          version: 1,
+          priority: state.builtin_priorities[selection.rule_id],
+        });
+      }
+      const rule = activeRewrite(state, selection.rule_id);
+      const active = rule?.versions.at(-1);
+      return rule && active
+        ? Result.succeed({
+            ...selection,
+            version: rule.versions.length,
+            priority: rule.priority,
+            source: active.source,
+          })
+        : notFound("rule", selection.rule_id);
+    }),
+  );
+}
+
+function changePriority(
+  state: State,
+  kind: Priority["kind"],
+  id: string,
+  priority: number,
+): Outcome<Change<void>> {
+  if (kind === "builtin") {
+    return isBuiltin(id)
+      ? changed(
+          { ...state, builtin_priorities: { ...state.builtin_priorities, [id]: priority } },
+          undefined,
+        )
+      : notFound("rule", id);
+  }
+  const rule = state.rewrite_rules.find(({ rule_id }) => rule_id === id);
+  return rule === undefined
+    ? notFound("rule", id)
+    : changed(replaceRewrite(state, { ...rule, priority }), undefined);
+}
+
+function replaceRewrite(state: State, rule: StoredRewrite): State {
+  const index = state.rewrite_rules.findIndex(({ rule_id }) => rule_id === rule.rule_id);
+  const rewrite_rules =
+    index === -1 ? [...state.rewrite_rules, rule] : state.rewrite_rules.with(index, rule);
+  return { ...state, rewrite_rules };
+}
+
+function publishRewrite(
+  state: State,
+  draft: typeof RewriteRuleDraft.Type,
+  created_at: string,
+): Outcome<Change<CustomRewrite>> {
+  const { rule_id, priority: requested, ...body } = draft;
+  const previous = state.rewrite_rules.find((rule) => rule.rule_id === rule_id);
+  const priority = requested ?? previous?.priority;
+  if (priority === undefined) {
+    return Result.fail({ status: 400, error: "priority_required" });
+  }
+  const entry = { ...body, created_at };
+  const rule = { rule_id, priority, versions: [...(previous?.versions ?? []), entry] };
+  return changed(replaceRewrite(state, rule), {
+    ...rewriteView(rule, entry, rule.versions.length),
+    kind: "custom",
+    priority,
+  });
+}
+
+function revokeRewrite(state: State, id: string): Outcome<Change<void>> {
+  const rule = activeRewrite(state, id);
+  if (rule === undefined) {
+    return notFound("rule", id);
+  }
+  const users = state.virtual_models.filter(
+    (model) =>
+      model.enabled &&
+      model.rewrite_rules.some(({ kind, rule_id }) => kind === "custom" && rule_id === id),
+  );
+  if (users.length > 0) {
+    return Result.fail({
+      status: 409,
+      error: "rewrite_rule_in_use",
+      referencing_profiles: users.map(({ id: profileId }) => profileId),
+    });
+  }
+  return changed(
+    replaceRewrite(state, { ...rule, versions: [...rule.versions.slice(0, -1), ERASED] }),
+    undefined,
+  );
 }
 
 function checkDraft(draft: unknown): Outcome<RuleDraft> {
@@ -357,14 +622,15 @@ function upsert(
 
 function modelRequest(
   settings: unknown,
-  saved: { readonly id?: string; readonly max_thinking_level?: VirtualModel["max_thinking_level"] },
+  saved: Partial<Pick<VirtualModel, "id" | "max_thinking_level" | "rewrite_rules">>,
 ): Outcome<ModelRequest> {
-  const { id, max_thinking_level = null } = saved;
+  const { id, max_thinking_level = null, rewrite_rules = [] } = saved;
 
   const decoded = decodeModelRequest(
     isRecord(settings)
       ? {
           ...settings,
+          ...(settings.rewrite_rules === undefined ? { rewrite_rules } : null),
           ...(settings.id === undefined && id !== undefined ? { id } : null),
           ...(settings.max_thinking_level === undefined ? { max_thinking_level } : null),
         }
@@ -382,6 +648,22 @@ function saveModel(
   request: ModelRequest,
   catalog: Catalog,
 ): Outcome<Change<VirtualModel>> {
+  const missing = request.rewrite_rules.filter(
+    ({ kind, rule_id }) => kind === "custom" && activeRewrite(state, rule_id) === undefined,
+  );
+
+  if (
+    missing.length > 0 &&
+    (request.enabled || !isDeepStrictEqual(existing?.rewrite_rules, request.rewrite_rules))
+  ) {
+    return invalidRequest(
+      missing.map(({ rule_id }) => ({
+        field: "rewrite_rules",
+        message: `There is no active rewrite rule with the ID ${rule_id}.`,
+      })),
+    );
+  }
+
   const checked = checkModel(
     state,
     request,
@@ -633,19 +915,30 @@ function parseState(path: string, content: string): Outcome<State> {
     return corrupt(path, "it isn't valid JSON");
   }
 
-  if (isVersioned(document) && document.version > FORMAT_VERSION) {
+  const version = isVersioned(document) ? document.version : 0;
+  if (version > FORMAT_VERSION) {
     return unavailable(
       "newer_format",
-      `The router data at ${path} was saved by a newer pi-router (format ${document.version}; this one reads format ${FORMAT_VERSION}). Update pi-router.`,
+      `The router data at ${path} was saved by a newer pi-router (format ${version}; this one reads format ${FORMAT_VERSION}). Update pi-router.`,
     );
   }
 
-  const state = decodeState(document);
+  const state =
+    version === 1
+      ? Result.map(decodeLegacy(document), ({ rules, virtual_models }) => ({
+          ...EMPTY,
+          rules,
+          virtual_models: virtual_models.map((model) => ({ ...model, rewrite_rules: [] })),
+        }))
+      : decodeState(document);
 
   if (Result.isFailure(state)) {
-    const [problem] = problemsIn(state.failure.issue, "body");
+    const [{ field, message } = { field: "body", message: "unexpected value" }] = problemsIn(
+      state.failure.issue,
+      "body",
+    );
 
-    return corrupt(path, `${problem?.field ?? "body"}: ${problem?.message ?? "unexpected value"}`);
+    return corrupt(path, `${field}: ${message}`);
   }
 
   return hasUniqueIds(state.success)
@@ -655,6 +948,7 @@ function parseState(path: string, content: string): Outcome<State> {
 
 function hasUniqueIds(state: State): boolean {
   return (
+    allUnique(state.rewrite_rules.map((rule) => rule.rule_id)) &&
     allUnique(state.rules.map((rule) => rule.rule_id)) &&
     allUnique(state.virtual_models.map((model) => model.id))
   );

@@ -3,9 +3,9 @@ import type { ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { Effect, Option, Schema, Semaphore } from "effect";
-import { nodeEvenWhenPiIsBunCompiled } from "../shared/node-runtime";
-import { RULE_CPU_MS, RULE_WALL_MS } from "./contract";
-import type { RuleCall, RuleRun, RunRule } from "./contract";
+import { nodeEvenWhenPiIsBunCompiled } from "../shared/node-runtime.ts";
+import { RULE_CPU_MS, RULE_WALL_MS } from "./contract.ts";
+import type { RuleCall, RuleRun, RunRule } from "./contract.ts";
 
 const MAX_RUNNING_CHILDREN = 4;
 const STDERR_LIMIT = 500;
@@ -19,7 +19,11 @@ const trustedDirectoryBecauseBunRunsPreloadsFromCwd = fileURLToPath(new URL(".",
 const ChildReply = Schema.Union([
   Schema.Struct({ step: Schema.Literals(["started", "ready"]) }),
   Schema.Struct({ step: Schema.Literal("loaded"), loadMs: Schema.Number }),
-  Schema.Struct({ step: Schema.Literal("returned"), json: Schema.String, runMs: Schema.Number }),
+  Schema.Struct({
+    step: Schema.Literal("returned"),
+    json: Schema.String,
+    runMs: Schema.Number,
+  }),
   Schema.Struct({ step: Schema.Literal("failed"), message: Schema.String }),
 ]);
 
@@ -35,7 +39,7 @@ export type RuleJob = {
 const aborted: RuleRun = { ok: false, phase: "aborted", message: "The request was cancelled." };
 
 function describeJob(source: string, call: RuleCall): RuleJob {
-  const args = call.method === "route" ? [call.input] : [call.input, call.classification];
+  const args = call.method === "afterClassify" ? [call.input, call.classification] : [call.input];
 
   return { source, method: call.method, argsJson: JSON.stringify(args), cpuMs: RULE_CPU_MS };
 }

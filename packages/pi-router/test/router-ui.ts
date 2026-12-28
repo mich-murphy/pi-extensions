@@ -6,7 +6,11 @@ import {
   createAgentSession,
   initTheme,
 } from "@earendil-works/pi-coding-agent";
-import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionCommandContext,
+  ExtensionFactory,
+  ExtensionUIContext,
+} from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { assert, onTestFinished, vi } from "vitest";
 import { testKeybindings, testTheme, testTui } from "../../../test-support/pi-tui.ts";
@@ -61,6 +65,7 @@ function moveTo(component: Component, label: string, width: number): void {
 export async function commandSession(
   options: {
     readonly mode?: ExtensionCommandContext["mode"];
+    readonly extensionFactories?: ReadonlyArray<ExtensionFactory>;
     readonly rows?: number;
     readonly width?: number;
   } = {},
@@ -70,18 +75,24 @@ export async function commandSession(
   const { directory, registry, runtime, store, run } = setup;
   const modelsChanged = vi.fn<() => void>();
   const settingsManager = SettingsManager.inMemory();
+  vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
 
   const resourceLoader = new DefaultResourceLoader({
     cwd: directory,
     agentDir: directory,
     settingsManager,
     extensionFactories: [
-      (pi) => {
-        registerRouterCommand(pi, {
-          contextFor: ({ modelRegistry }) => ({ store, registry: modelRegistry, runRule: run }),
-          modelsChanged,
-        });
-      },
+      ...(options.extensionFactories ?? [
+        (pi) => {
+          registerRouterCommand(pi, {
+            contextFor: ({ modelRegistry }) => ({ store, registry: modelRegistry, runRule: run }),
+            modelsChanged,
+          });
+        },
+      ]),
     ],
   });
   await resourceLoader.reload();

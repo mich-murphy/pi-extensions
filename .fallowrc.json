@@ -19,6 +19,16 @@
       "enablers": ["@antithesishq/bombadil"],
       "entryPoints": ["packages/*/test/bombadil/*.ts", "scripts/bombadil-pi.ts"],
       "entryPointRole": "test"
+    },
+    {
+      "name": "pi-router-custom-rule-helpers",
+      "enablers": ["quickjs-wasi"],
+      "usedExports": [
+        {
+          "pattern": "packages/pi-router/rewriter-helpers.ts",
+          "exports": ["analyzeBashInvocation", "rewriteBashResultText", "stripAnsi"]
+        }
+      ]
     }
   ],
   "rules": {

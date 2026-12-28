@@ -416,18 +416,29 @@ async function pickModel(
   });
 }
 
-async function editModels(
+export async function editChoices(
   screens: Screens,
-  field: FieldOf<"models">,
-  models: ReadonlyArray<Choice>,
+  field: {
+    readonly title: string;
+    readonly note: Lines;
+    readonly noun: string;
+    readonly max?: number;
+  },
+  choices: ReadonlyArray<Choice>,
   value: ReadonlyArray<string>,
 ): Promise<ReadonlyArray<string>> {
+  const { title, note, noun, max = Infinity } = field;
+  const unused = choices.filter(({ id }) => !value.includes(id));
   const choice = await screens.choose({
-    title: field.label,
-    note: [...help(field), "Choose a model to remove it."],
+    title,
+    note: [...note, `Choose a ${noun} to remove it.`],
     choices: [
-      ...value.map((id) => ({ id, label: id, value: "Remove" })),
-      { id: "add", label: "Add a model" },
+      ...value.map((id) => ({
+        id: `remove:${id}`,
+        label: choices.find((entry) => entry.id === id)?.label ?? id,
+        value: "Remove",
+      })),
+      ...(value.length < max && unused.length > 0 ? [{ id: "add", label: `Add a ${noun}` }] : []),
       { id: "done", label: "Done" },
     ],
     selected: "add",
@@ -438,18 +449,17 @@ async function editModels(
   }
 
   if (choice !== "add") {
-    return editModels(
+    return editChoices(
       screens,
       field,
-      models,
-      value.filter((id) => id !== choice),
+      choices,
+      value.filter((id) => `remove:${id}` !== choice),
     );
   }
 
-  const unused = models.filter(({ id }) => !value.includes(id));
-  const added = await pickModel(screens, field, unused);
+  const added = await screens.choose({ title, note, choices: unused, search: true });
 
-  return editModels(screens, field, models, added === undefined ? value : [...value, added]);
+  return editChoices(screens, field, choices, added === undefined ? value : [...value, added]);
 }
 
 function itemLimits({ minItems = 0, maxItems }: FieldOf<"list">): Lines {
@@ -545,9 +555,9 @@ async function editValue(
       return pickModel(screens, field, models.decision, question.text);
     }
     case "models": {
-      return editModels(
+      return editChoices(
         screens,
-        field,
+        { title: field.label, note: help(field), noun: "model" },
         models.language,
         listOf(value).map((id) => plainText(id)),
       );

@@ -1,12 +1,20 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { Result } from "effect";
-import { thinkingCaps } from "./contract.ts";
-import type { ConfigSchema, Decision, RuleConfig, RuleVersion, VirtualModel } from "./contract.ts";
-import { builtinRules, listModels } from "./operations.ts";
+import { Result, Schema } from "effect";
+import { RewriteRulePriority, thinkingCaps } from "./contract.ts";
+import type {
+  ConfigSchema,
+  Decision,
+  RewriteRuleSelection,
+  RuleConfig,
+  RuleVersion,
+  VirtualModel,
+} from "./contract.ts";
+import { builtinRules, listModels, listRewriteRules } from "./operations.ts";
 import type { BuiltinRule, ListedModel, OperationContext } from "./operations.ts";
 import {
   clean,
   describeProblem,
+  editChoices,
   fieldRows,
   runForm,
   screensFor,
@@ -37,7 +45,10 @@ type Rule = {
   readonly version?: number;
 };
 
+type Rewrite = Result.Result.Success<ReturnType<typeof listRewriteRules>>["rules"][number];
+
 type Snapshot = {
+  readonly rewrites: ReadonlyArray<Rewrite>;
   readonly virtualModels: ReadonlyArray<VirtualProfile>;
   readonly models: ModelChoices;
   readonly rules: ReadonlyArray<Rule>;
@@ -47,6 +58,7 @@ type Draft = {
   readonly id: string;
   readonly ruleId: string | undefined;
   readonly configs: Readonly<Record<string, RuleConfig>>;
+  readonly rewrites: ReadonlyArray<RewriteRuleSelection>;
   readonly cap: VirtualModel["max_thinking_level"];
 };
 
@@ -55,6 +67,7 @@ type Session = {
   readonly ui: ExtensionCommandContext["ui"];
   readonly context: OperationContext;
   readonly modelsChanged: () => void;
+  readonly lastRewrite: Lines;
   readonly lastDecision: (virtualModelId: string) => Decision | undefined;
 };
 
@@ -83,6 +96,7 @@ async function changeModel(
     type: _type,
     built_in: _builtIn,
     available: _available,
+    configured_rewrite_rules: _configuredRewrites,
     ...expected
   } = shown;
 
@@ -127,8 +141,13 @@ function ruleOf(rule: RuleVersion | BuiltinRule): Rule {
 }
 
 function load(context: OperationContext): Outcome<Snapshot> {
-  return Result.all([listModels(context), context.store.listRules()]).pipe(
-    Result.map(([listed, customRules]) => ({
+  return Result.all([
+    listModels(context),
+    context.store.listRules(),
+    listRewriteRules(context.store),
+  ]).pipe(
+    Result.map(([listed, customRules, { rules: rewrites }]) => ({
+      rewrites,
       virtualModels: listed.flatMap((profile) => (profile.built_in ? [] : [profile])),
       models: modelChoices(listed),
       rules: [...builtinRules(), ...customRules].map((rule) => ruleOf(rule)),
@@ -159,6 +178,10 @@ function explain(failure: StoreFailure, fields: Fields = []): Lines {
         `${failure.id} was changed or deleted in another Pi session. Open it again to see the change.`,
       ];
     }
+    case "priority_required": {
+      return ["The first version of a rewrite rule needs a priority."];
+    }
+    case "rewrite_rule_in_use":
     case "routing_rule_in_use": {
       return [
         `This rule can't be deleted yet. Enabled virtual models use it: ${failure.referencing_profiles.join(", ")}.`,
@@ -341,7 +364,43 @@ function draftRows(
     },
   };
 
-  return [...(isNew ? [idRow] : []), ruleRow, ...settings, capRow];
+  const rewriteRow: FormRow<Draft> = {
+    id: "rewrites",
+    label: "Rewrite rules",
+    value: rewriteSelection(draft.rewrites),
+    description: "Run before routing, in priority order.",
+    edit: async (state) => {
+      const selected = state.rewrites.map(({ rule_id }) => rule_id);
+      const ids = await editChoices(
+        screens,
+        {
+          title: "Rewrite rules",
+          note: ["Select up to 8 rules. Lower priorities run first."],
+          noun: "rule",
+          max: 8,
+        },
+        snapshot.rewrites.map(rewriteChoice),
+        selected,
+      );
+      const rewrites = ids.flatMap((id): ReadonlyArray<RewriteRuleSelection> => {
+        const entry =
+          snapshot.rewrites.find(({ rule_id }) => rule_id === id) ??
+          state.rewrites.find(({ rule_id }) => rule_id === id);
+
+        if (entry === undefined) {
+          return [];
+        }
+
+        return entry.kind === "builtin"
+          ? [{ kind: "builtin", rule_id: entry.rule_id }]
+          : [{ kind: "custom", rule_id: entry.rule_id }];
+      });
+
+      return { ...state, rewrites };
+    },
+  };
+
+  return [...(isNew ? [idRow] : []), ruleRow, ...settings, capRow, rewriteRow];
 }
 
 async function askId(screens: Screens, title: string, text: string): Promise<string | undefined> {
@@ -370,6 +429,7 @@ async function editVirtualModel(
           ? {}
           : { [savedRule.id]: startingValues(savedRule.fields, existing.routing_rule_config) },
       cap: existing?.max_thinking_level ?? null,
+      rewrites: existing?.rewrite_rules ?? [],
     },
     rows: (draft) => draftRows(session, snapshot, draft, existing === undefined),
     submitLabel: "Save",
@@ -387,6 +447,7 @@ async function editVirtualModel(
       const settings = {
         enabled: existing?.enabled ?? true,
         max_thinking_level: draft.cap,
+        rewrite_rules: draft.rewrites,
         routing_rule_kind: rule.kind,
         routing_rule_id: rule.id,
         routing_rule_config: draft.configs[rule.id] ?? {},
@@ -464,6 +525,7 @@ async function virtualModelPage(
     title: id,
     note: [
       `Rule: ${ruleName(snapshot, model)}`,
+      `Rewrite rules: ${rewriteSelection(model.rewrite_rules)}`,
       status(model),
       ...lastChoiceLines(session.lastDecision(id)),
       ...problems,
@@ -537,9 +599,14 @@ function settingLines(fields: Fields, indent = "  "): Lines {
   ]);
 }
 
-async function versionsPage(session: Session, rule: Rule, selected?: string): Promise<void> {
+async function versionsPage(
+  session: Session,
+  rule: Pick<Rule, "id" | "name">,
+  rewrite = false,
+  selected?: string,
+): Promise<void> {
   const { store } = session.context;
-  const listed = store.listVersions(rule.id);
+  const listed = rewrite ? store.listRewriteVersions(rule.id) : store.listVersions(rule.id);
 
   if (Result.isFailure(listed)) {
     session.ui.notify(explain(listed.failure).join("\n"), "error");
@@ -570,7 +637,9 @@ async function versionsPage(session: Session, rule: Rule, selected?: string): Pr
     return;
   }
 
-  const found = store.readVersion(rule.id, Number(choice));
+  const found = rewrite
+    ? store.readRewriteVersion(rule.id, Number(choice))
+    : store.readVersion(rule.id, Number(choice));
 
   if (Result.isFailure(found)) {
     session.ui.notify(explain(found.failure).join("\n"), "error");
@@ -578,7 +647,7 @@ async function versionsPage(session: Session, rule: Rule, selected?: string): Pr
     await session.screens.showText(`${rule.name}, version ${choice}`, found.success.source);
   }
 
-  return versionsPage(session, rule, choice);
+  return versionsPage(session, rule, rewrite, choice);
 }
 
 async function rulePage(
@@ -664,6 +733,179 @@ async function rulesPage(session: Session, selected?: string): Promise<void> {
   return rulesPage(session, rule.id);
 }
 
+function rewriteSelection(selected: ReadonlyArray<RewriteRuleSelection>): string {
+  return selected.length === 0 ? "None" : selected.map(({ rule_id }) => rule_id).join(", ");
+}
+
+function rewriteChoice(rule: Rewrite): Choice {
+  return {
+    id: rule.rule_id,
+    label: clean(rule.name),
+    value: `Priority ${rule.priority}`,
+    description: rule.description,
+  };
+}
+
+const isPriority = Schema.is(RewriteRulePriority);
+
+function readPriority(text: string): Result.Result<number, string> {
+  const priority = Number(text);
+
+  return /^[+-]?\d+$/u.test(text) && isPriority(priority)
+    ? Result.succeed(priority)
+    : Result.fail("Enter a whole number from -2147483648 to 2147483647.");
+}
+
+async function editRewritePriority(
+  session: Session,
+  rule: Rewrite,
+): Promise<StoreFailure | undefined> {
+  const priority = await session.screens.ask({
+    title: "Priority",
+    note: ["Lower numbers run first. Rule IDs break ties."],
+    text: String(rule.priority),
+    read: readPriority,
+  });
+
+  return priority === undefined
+    ? undefined
+    : write(
+        session,
+        session.context.store.updateRewritePriority(rule.kind, rule.rule_id, priority),
+      );
+}
+
+async function deleteRewriteRule(
+  session: Session,
+  rule: Rewrite,
+): Promise<StoreFailure | "deleted" | undefined> {
+  if (!(await session.ui.confirm(`Delete ${clean(rule.name)}?`, "This can't be undone."))) {
+    return undefined;
+  }
+  const failure = await write(session, session.context.store.revokeRewrite(rule.rule_id));
+  if (failure !== undefined) {
+    return failure;
+  }
+  session.ui.notify(`Deleted ${clean(rule.name)}.`, "info");
+
+  return "deleted";
+}
+
+async function rewritePage(
+  session: Session,
+  id: string,
+  selected?: string,
+  problems: Lines = [],
+): Promise<void> {
+  const snapshot = loadOrNotify(session);
+  const rule = snapshot?.rewrites.find(({ rule_id }) => rule_id === id);
+  if (!snapshot || !rule) {
+    return;
+  }
+  const users = snapshot.virtualModels.filter(({ rewrite_rules }) =>
+    rewrite_rules.some((selection) => selection.rule_id === id),
+  );
+  const action = await session.screens.choose({
+    title: clean(rule.name),
+    note: [
+      rule.description,
+      `ID: ${id}`,
+      `Priority ${rule.priority}`,
+      `Used by: ${users.map((model) => model.id).join(", ") || "None"}`,
+      ...problems,
+    ],
+    selected,
+    choices: rewriteActions(rule),
+  });
+  if (action === undefined) {
+    return;
+  }
+  const failure = await rewriteAction(session, rule, action);
+  if (failure === "deleted") {
+    return;
+  }
+
+  return rewritePage(session, id, action, failure === undefined ? [] : explain(failure));
+}
+
+function rewriteActions(rule: Rewrite): ReadonlyArray<Choice> {
+  return [
+    { id: "source", label: "View source" },
+    { id: "priority", label: "Change priority" },
+    ...(rule.kind === "custom"
+      ? [
+          ...(rule.version > 1 ? [{ id: "versions", label: "Earlier versions" }] : []),
+          { id: "delete", label: "Delete" },
+        ]
+      : []),
+  ];
+}
+
+async function rewriteAction(
+  session: Session,
+  rule: Rewrite,
+  action: string,
+): Promise<StoreFailure | "deleted" | undefined> {
+  switch (action) {
+    case "source": {
+      await session.screens.showText(clean(rule.name), rule.source);
+      return undefined;
+    }
+    case "versions": {
+      await versionsPage(session, { id: rule.rule_id, name: clean(rule.name) }, true);
+      return undefined;
+    }
+    case "priority": {
+      return editRewritePriority(session, rule);
+    }
+    case "delete": {
+      return deleteRewriteRule(session, rule);
+    }
+    default: {
+      return undefined;
+    }
+  }
+}
+
+async function rewritesPage(session: Session, selected?: string): Promise<void> {
+  const snapshot = loadOrNotify(session);
+  if (snapshot === undefined) {
+    return;
+  }
+  const id = await session.screens.choose({
+    title: "Rewrite rules",
+    note: ["Rules run in priority order. To publish a custom rule, ask Pi."],
+    selected,
+    choices: snapshot.rewrites.map(rewriteChoice),
+  });
+  if (id === undefined) {
+    return;
+  }
+  await rewritePage(session, id);
+
+  return rewritesPage(session, id);
+}
+
+function lastRewriteLines(
+  branch: ReturnType<ExtensionCommandContext["sessionManager"]["getBranch"]>,
+): Lines {
+  const recent = branch
+    .flatMap((entry) =>
+      entry.type === "message" && entry.message.role === "assistant"
+        ? (entry.message.diagnostics ?? [])
+        : [],
+    )
+    .findLast(({ type }) => type === "pi_messages_rewrite");
+  const tokens = recent?.details?.tokenCountChange;
+  const messages = recent?.details?.messageCountChange;
+
+  return typeof tokens === "number" && typeof messages === "number"
+    ? [
+        `Last rewrite in this session: ${tokens} estimated input tokens, ${messages} messages (change).`,
+      ]
+    : [];
+}
+
 async function mainPage(session: Session, selected?: string): Promise<void> {
   const snapshot = loadOrNotify(session);
 
@@ -673,7 +915,10 @@ async function mainPage(session: Session, selected?: string): Promise<void> {
 
   const choice = await session.screens.choose({
     title: "Router",
-    note: ["A virtual model picks a model for each message. Select one with /model."],
+    note: [
+      "A virtual model picks a model for each message. Select one with /model.",
+      ...session.lastRewrite,
+    ],
     selected,
     choices: [
       ...snapshot.virtualModels.map((model) => ({
@@ -683,6 +928,7 @@ async function mainPage(session: Session, selected?: string): Promise<void> {
       })),
       { id: "new", label: "New virtual model" },
       { id: "rules", label: "Routing rules" },
+      { id: "rewrites", label: "Rewrite rules" },
     ],
   });
 
@@ -696,9 +942,13 @@ async function mainPage(session: Session, selected?: string): Promise<void> {
     return mainPage(session, id === undefined ? choice : `model:${id}`);
   }
 
-  await (choice === "rules"
-    ? rulesPage(session)
-    : virtualModelPage(session, choice.slice("model:".length)));
+  if (choice === "rewrites") {
+    await rewritesPage(session);
+  } else if (choice === "rules") {
+    await rulesPage(session);
+  } else {
+    await virtualModelPage(session, choice.slice("model:".length));
+  }
 
   return mainPage(session, choice);
 }
@@ -708,7 +958,7 @@ export function registerRouterCommand(
   host: OperationHost,
 ): void {
   pi.registerCommand("router", {
-    description: "Manage virtual models and routing rules",
+    description: "Manage virtual models, routing rules and rewrite rules",
     handler: async (args, ctx) => {
       const context = host.contextFor(ctx);
 
@@ -722,6 +972,7 @@ export function registerRouterCommand(
           ui: ctx.ui,
           context,
           modelsChanged: host.modelsChanged,
+          lastRewrite: lastRewriteLines(ctx.sessionManager.getBranch()),
           lastDecision: (id) => lastDecision(ctx.sessionManager.getBranch(), id),
         });
       } else {

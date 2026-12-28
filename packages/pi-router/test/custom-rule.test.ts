@@ -26,7 +26,11 @@ function candidate(id: string): Candidate {
 
 const input: RuleInput = {
   version: 1,
-  profile: { id: "auto", routing: { componentId: "my-rule", config: {} } },
+  profile: {
+    id: "auto",
+    routing: { componentId: "my-rule", config: {} },
+    contextRewritingComponents: [],
+  },
   request: {
     model: "auto",
     estimatedInputTokens: 10,
