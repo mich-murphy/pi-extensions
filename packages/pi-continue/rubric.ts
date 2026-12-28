@@ -1,4 +1,4 @@
-export const RULES = `# Labelling rubric, version 4: should an automated check send this agent back to work?
+export const RUBRIC = `# Labelling rubric, version 4: should an automated check send this agent back to work?
 
 A coding agent ended its turn and is now idle. An automated check could send it back to work without the user saying anything.
 Judge the record as it stood at that moment. You don't know what the user said next, so don't guess it.

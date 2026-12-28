@@ -1,11 +1,11 @@
 import type { ClassifierContext, ClassifierResult } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { clip } from "./packet";
-import type { Packet } from "./packet";
-import { RULES } from "./rules";
+import { clip } from "./classifier-input";
+import type { ClassifierInput } from "./classifier-input";
+import { RUBRIC } from "./rubric";
 
 const TIMEOUT_MS = 2000;
-const PACKET_LIMIT = 56_000;
+const TRANSCRIPT_LIMIT = 56_000;
 
 const UNFINISHED = {
   announced_not_started: "It announced an ordered step and stopped without starting it",
@@ -66,11 +66,14 @@ type Answers = {
   readonly reason: string;
 };
 
-type Scores = { readonly unfinished: number; readonly free: number; readonly step: number };
+type Scores = { readonly unfinished: number; readonly notHeld: number; readonly step: number };
 
-const GATES = new Map([
-  ["claude-opus-5-6", { cut: 0.638, score: (s: Scores) => (s.unfinished + s.free + s.step) / 3 }],
-  ["gpt-6.3-astra", { cut: 0.675, score: (s: Scores) => (s.unfinished + s.free) / 2 }],
+const MODEL_SCORING = new Map([
+  [
+    "claude-opus-5-6",
+    { cut: 0.638, score: (s: Scores) => (s.unfinished + s.notHeld + s.step) / 3 },
+  ],
+  ["gpt-6.3-astra", { cut: 0.675, score: (s: Scores) => (s.unfinished + s.notHeld) / 2 }],
 ]);
 
 export type Verdict = {
@@ -80,14 +83,21 @@ export type Verdict = {
   readonly reason: string;
 };
 
-export function hasGate(modelId: string): boolean {
-  return GATES.has(modelId);
+export function supportsModel(modelId: string): boolean {
+  return MODEL_SCORING.has(modelId);
 }
 
-function requests({ packet, conversation, final }: Packet): ReadonlyArray<ClassifierContext> {
+function requests({
+  transcript,
+  conversation,
+  final,
+}: ClassifierInput): readonly [ClassifierContext, ClassifierContext] {
   return [
     {
-      state: { rules: RULES, packet: clip(packet, PACKET_LIMIT * 0.4, PACKET_LIMIT * 0.6) },
+      state: {
+        rules: RUBRIC,
+        packet: clip(transcript, TRANSCRIPT_LIMIT * 0.4, TRANSCRIPT_LIMIT * 0.6),
+      },
       questions: {
         push: {
           type: "bool",
@@ -138,7 +148,7 @@ function read({ answers, stopReason, errorMessage }: ClassifierResult): Answers 
     throw new Error("Jev gave no reason");
   }
 
-  const yes = (name: string): number => {
+  const probabilityOf = (name: string): number => {
     const answer = answers[name];
 
     if (answer?.type !== "bool") {
@@ -152,46 +162,41 @@ function read({ answers, stopReason, errorMessage }: ClassifierResult): Answers 
 
   return {
     unfinished: total(UNFINISHED),
-    held: (total(HELD) + yes("blocked")) / 2,
-    step: yes("step"),
-    push: "push" in answers ? yes("push") : yes("step"),
+    held: (total(HELD) + probabilityOf("blocked")) / 2,
+    step: probabilityOf("step"),
+    push: "push" in answers ? probabilityOf("push") : probabilityOf("step"),
     reason: reason.choice,
   };
 }
 
-export async function judge(
-  packet: Packet,
+export async function classifyContinuation(
+  input: ClassifierInput,
   modelId: string,
   registry: Pick<ExtensionContext["modelRegistry"], "classify" | "findOfType">,
 ): Promise<Verdict> {
-  const gate = GATES.get(modelId);
+  const scoring = MODEL_SCORING.get(modelId);
   const jev = registry.findOfType("classifier", "radius", "jev");
 
-  if (gate === undefined || jev === undefined) {
+  if (scoring === undefined || jev === undefined) {
     throw new Error("Jev isn't available for this model");
   }
 
   const signal = AbortSignal.timeout(TIMEOUT_MS);
-  const [full, short] = await Promise.all(
-    requests(packet).map(async (context) =>
-      read(await registry.classify(jev, context, { signal, maxRetries: 0 })),
-    ),
-  );
+  const ask = async (context: ClassifierContext) =>
+    read(await registry.classify(jev, context, { signal, maxRetries: 0 }));
+  const [fullRequest, shortRequest] = requests(input);
+  const [full, short] = await Promise.all([ask(fullRequest), ask(shortRequest)]);
 
-  if (full === undefined || short === undefined) {
-    throw new Error("Jev gave no answer");
-  }
-
-  const score = gate.score({
+  const score = scoring.score({
     unfinished: (full.push + full.unfinished + short.push + short.unfinished) / 4,
-    free: 1 - (full.held + short.held) / 2,
+    notHeld: 1 - (full.held + short.held) / 2,
     step: (full.step + short.step) / 2,
   });
 
   return {
-    push: score >= gate.cut && !NEVER_PUSH.has(full.reason),
+    push: score >= scoring.cut && !NEVER_PUSH.has(full.reason),
     score,
-    cut: gate.cut,
+    cut: scoring.cut,
     reason: full.reason,
   };
 }

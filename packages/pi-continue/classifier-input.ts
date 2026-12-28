@@ -12,9 +12,9 @@ const DEVICE_CODE = /(?<![A-Za-z0-9-])(?=[0-9-]*[A-Z])[A-Z0-9]{4}-[A-Z0-9]{4}(?!
 const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/gu;
 
 const CONVERSATION_LIMIT = 28_000;
-const RECENT_TURNS = 8;
+const RECENT_MESSAGES = 8;
 
-type Turn = { readonly who: "user" | "agent"; readonly text: string };
+type ConversationMessage = { readonly who: "user" | "agent"; readonly text: string };
 
 type Call = {
   readonly index: number;
@@ -24,8 +24,8 @@ type Call = {
   readonly isError: boolean;
 };
 
-export type Packet = {
-  readonly packet: string;
+export type ClassifierInput = {
+  readonly transcript: string;
   readonly conversation: string;
   readonly final: string;
 };
@@ -65,11 +65,11 @@ function isStop(entry: SessionEntry): boolean {
   );
 }
 
-function conversation(turns: ReadonlyArray<Turn>): string {
+function conversation(messages: ReadonlyArray<ConversationMessage>): string {
   let users = 0;
 
-  const shown = turns.map(({ who, text }, index) => {
-    const recent = index >= turns.length - RECENT_TURNS;
+  const shown = messages.map(({ who, text }, index) => {
+    const recent = index >= messages.length - RECENT_MESSAGES;
 
     if (who === "agent") {
       const body = recent ? clip(text, 700, 1500) : clip(text, 150, 450);
@@ -85,8 +85,8 @@ function conversation(turns: ReadonlyArray<Turn>): string {
 
   const left = { user: 0, agent: 0 };
 
-  while (shown.reduce((size, turn) => size + turn.text.length, 0) > CONVERSATION_LIMIT) {
-    const agent = shown.slice(0, -RECENT_TURNS).findIndex(({ who }) => who === "agent");
+  while (shown.reduce((size, { text }) => size + text.length, 0) > CONVERSATION_LIMIT) {
+    const agent = shown.slice(0, -RECENT_MESSAGES).findIndex(({ who }) => who === "agent");
     const index = agent === -1 ? 1 : agent;
 
     if (index >= shown.length - 3) {
@@ -194,7 +194,9 @@ function openSubagents(entries: ReadonlyArray<SessionEntry>): number {
   return launched.size;
 }
 
-export function buildPacket(branch: ReadonlyArray<SessionEntry>): Packet | undefined {
+export function buildClassifierInput(
+  branch: ReadonlyArray<SessionEntry>,
+): ClassifierInput | undefined {
   const end = branch.findLastIndex((entry) => isStop(entry));
   const stop = branch[end];
   const edited = new Set(
@@ -213,7 +215,7 @@ export function buildPacket(branch: ReadonlyArray<SessionEntry>): Packet | undef
     return undefined;
   }
 
-  const turns = entries.flatMap((entry): Array<Turn> => {
+  const messages = entries.flatMap((entry): Array<ConversationMessage> => {
     if (entry.type !== "message" || !(isUser(entry) || isStop(entry))) {
       return [];
     }
@@ -249,10 +251,10 @@ export function buildPacket(branch: ReadonlyArray<SessionEntry>): Packet | undef
   };
 
   const compaction = entries.findLast((entry) => entry.type === "compaction");
-  const talk = conversation(turns);
+  const talk = conversation(messages);
   const ending = `## FINAL MESSAGE (the turn ended here)\n${clip(final, 3500, 5500)}`;
 
-  const packet = [
+  const transcript = [
     ...(compaction === undefined
       ? []
       : [
@@ -264,5 +266,5 @@ export function buildPacket(branch: ReadonlyArray<SessionEntry>): Packet | undef
     ending,
   ].join("\n\n");
 
-  return { packet, conversation: talk, final: ending };
+  return { transcript, conversation: talk, final: ending };
 }

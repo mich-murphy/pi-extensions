@@ -682,14 +682,15 @@ X-Api-Key:9f8e7d6c5b4a
     expect(requests).toHaveLength(1);
   });
 
-  test("does not continue a run that no user prompt started", async () => {
-    const { session, requests } = await start([UNFINISHED]);
+  test("does not check a session with no user prompt", async () => {
+    const { session, requests, sentToJev } = await start([UNFINISHED]);
     await session.sendCustomMessage(
       { customType: "wake", content: "Wake up", display: true },
       { triggerTurn: true },
     );
 
     expect(requests).toHaveLength(1);
+    expect(sentToJev).toHaveLength(0);
   });
 
   test("lets a message queued by another extension at the end of the turn go first", async () => {
