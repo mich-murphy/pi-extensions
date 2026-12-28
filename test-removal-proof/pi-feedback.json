@@ -1,0 +1,250 @@
+{
+  "removedTests": [
+    {
+      "file": "packages/pi-feedback/test/batch.test.ts",
+      "title": "ignores an error that doesn't report a missing path",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/batch.ts:62 (block-statement mutant; all 4 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/batch-properties.test.ts::batch properties > pairs missing paths with different potential writers through nested arguments"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/batch.test.ts",
+      "title": "is %s: %s",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/batch.ts:67 (unary-operator mutant; all 84 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/batch-properties.test.ts::batch properties > pairs missing paths with different potential writers through nested arguments"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/batch.test.ts",
+      "title": "treats %s as read-only: %s",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/batch.ts:19 (relational-operator mutant; all 21 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/batch-properties.test.ts::batch properties > pairs missing paths with different potential writers through nested arguments"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/codemode-names-properties.test.ts",
+      "title": "records each failed nested call once under its real tool name and suppresses repeated script errors",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/feedback.ts:221 (call-expression mutant; all 211 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/codemode.test.ts::harness feedback under codemode > marks a nested read that overlapped a nested writer and records the script once"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/commands.test.ts",
+      "title": "rejects triage and its former subcommands like any unknown command",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      }
+    },
+    {
+      "file": "packages/pi-feedback/test/fingerprint-properties.test.ts",
+      "title": "matches legacy fingerprints for text without astral characters",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/fingerprint.ts:31 (call-expression mutant; all 6 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/fingerprint-properties.test.ts::semantic fingerprints > folds volatile fragments before applying the signal fingerprint window"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/queue-properties.test.ts",
+      "title": "does not count a copied event twice",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/queue.ts:153 (negate-condition mutant; all 84 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/links-properties.test.ts::linked report properties > linked model and user reports never add to any group's records or sessions, reopen it unless written before it was resolved, and are listed in every group they link to until it is resolved, including a report that links two groups"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/queue-properties.test.ts",
+      "title": "does not depend on the order ledgers are read in",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/queue.ts:153 (negate-condition mutant; all 93 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/links-properties.test.ts::linked report properties > linked model and user reports never add to any group's records or sessions, reopen it unless written before it was resolved, and are listed in every group they link to until it is resolved, including a report that links two groups"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/queue-properties.test.ts",
+      "title": "keeps the historical control ID and partitions distinct owner/fingerprint pairs",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/queue.ts:324 (return-value mutant; all 161 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/queue-properties.test.ts::queue compatibility and ranking > replays counting epochs under copied controls, repeated controls and recurrences"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/queue-properties.test.ts",
+      "title": "makes an open group with an outside owner and two sessions ready",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/queue.ts:324 (return-value mutant; all 109 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/queue-properties.test.ts::queue compatibility and ranking > computes readiness and exact rank from counted sessions, records and impact"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/queue-properties.test.ts",
+      "title": "names each group after its owner and fingerprint",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/queue.ts:153 (negate-condition mutant; all 124 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/links-properties.test.ts::linked report properties > linking moves reports into their failure's group without changing signal occurrences"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/queue-properties.test.ts",
+      "title": "only makes our extensions' open groups with two sessions ready",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/queue.ts:153 (negate-condition mutant; all 109 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/links-properties.test.ts::linked report properties > linked model and user reports never add to any group's records or sessions, reopen it unless written before it was resolved, and are listed in every group they link to until it is resolved, including a report that links two groups"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/redact-properties.test.ts",
+      "title": "a token after a literal \\n, \\r or \\t, or after a real newline or tab, is redacted",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/redact.ts:5 (block-statement mutant; all 21 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/redact-properties.test.ts::composed credential redaction > redacts only sensitive spans in a mixed credential block"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/redact-properties.test.ts",
+      "title": "a token prefix after an escape with a body under the token's minimum length is unchanged",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/redact.ts:6 (string-literal mutant; all 6 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/codemode.test.ts::harness feedback under codemode > gives scripts every status as structured content and keeps the text"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/redact-properties.test.ts",
+      "title": "prose without an assignment or a known token is unchanged",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/redact.ts:6 (string-literal mutant; all 6 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/codemode.test.ts::harness feedback under codemode > gives scripts every status as structured content and keeps the text"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/redact-properties.test.ts",
+      "title": "redaction is idempotent and never throws",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/redact.ts:47 (regex-literal mutant; all 9 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/redact-properties.test.ts::composed credential redaction > redacts only sensitive spans in a mixed credential block"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/report-group-properties.test.ts",
+      "title": "links returned and noted IDs to the saved group when only the summary can change",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/feedback.ts:206 (object-literal mutant; all 274 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/report-group-properties.test.ts::saved report links > links the result and note to the resolvable group after fingerprint redaction"
+        }
+      ]
+    },
+    {
+      "file": "packages/pi-feedback/test/reports-properties.test.ts",
+      "title": "preserves saved fields of distinct reports and orders tied copies after resolution",
+      "mutationCompare": {
+        "command": "npx fallow mutation packages/pi-feedback -c config/fallow-mutation.jsonc --allow-side-effects --kill-matrix --format json --quiet --compare reports/pi-feedback-baseline-merged.json (sharded across Actions runs 52209659971, 52242734670, 52251849677 + targeted fallow 4.1.0 verification of ledger.ts:611 and verdict.ts:18)",
+        "lostMutants": 0
+      },
+      "plantedFaults": [
+        {
+          "fault": "packages/pi-feedback/queue.ts:407 (call-expression mutant; all 55 baseline kills covered by kept tests)",
+          "caughtBy": "packages/pi-feedback/test/commands.test.ts::pi-feedback commands > lists each linked group once and uses the lowest group ID in either ledger order"
+        }
+      ]
+    }
+  ]
+}

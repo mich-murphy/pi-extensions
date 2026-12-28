@@ -502,22 +502,6 @@ describe("pi-feedback commands", () => {
     expect(readFileSync(io.ledger)).toStrictEqual(other);
   });
 
-  test("rejects triage and its former subcommands like any unknown command", () => {
-    const file = ledgerPath(root);
-    write(file, [signal({ n: 1, session: "local" })]);
-    const original = readFileSync(file);
-    const help = child(root, root, "--help");
-    expect(help).toMatchObject({ status: 0, stderr: "" });
-    expect(help.stdout).not.toMatch(/triag/iu);
-    const unknown = child(root, root, "not-a-command");
-    expect(unknown).toStrictEqual({ status: 2, stdout: "", stderr: help.stdout });
-
-    for (const args of [[], ["sync"], ["log"]]) {
-      expect(child(root, root, "triage", ...args)).toStrictEqual(unknown);
-    }
-    expect(readFileSync(file)).toStrictEqual(original);
-  });
-
   test("exits with 0 for help, 1 for an unknown group and 2 for an invalid commit without writing", () => {
     const file = ledgerPath(root);
     write(file, [signal({ n: 1, session: "local" })]);
