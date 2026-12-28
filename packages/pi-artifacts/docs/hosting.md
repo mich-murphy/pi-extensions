@@ -39,17 +39,18 @@ Cleanup logs an event that starts with `cleanup finished:`. Set an alarm for whe
 
 ## Content address
 
-Published pages run their own scripts, so `contentUrl` decides how far apart they are kept. The following table compares the two forms:
+Published pages run their own scripts, so `contentUrl` decides how far apart they are kept. The following table compares the choices:
 
 | `contentUrl` | Needs | Effect |
 | --- | --- | --- |
-| `https://*.acme-view.example` | A domain used for nothing else | Each artifact has its own address, so browsers keep its storage and files apart from other artifacts |
+| `https://*.artifacts.acme.example` | A subdomain of a domain you already have | Each artifact has its own address, so browsers keep its storage and files apart from other artifacts |
+| `https://*.acme-view.example` | A domain used for nothing else | The same, and pages can't read or set cookies for your main domain |
 | `https://API_ID.execute-api.REGION.amazonaws.com/live` | Nothing extra | All artifacts share one address, so a page can read what another artifact stored in the same browser |
 
 To use a wildcard address:
 
-1. Register a separate domain. Don't use a subdomain of the domain in `appOrigin`, because browsers treat the two as the same site.
-2. Request a wildcard certificate for it in AWS Certificate Manager, in the API's Region.
+1. Choose a subdomain or a separate domain. On a subdomain, a published page can read cookies that your other sites set for the whole domain, unless they are `HttpOnly`. It can also set cookies for the whole domain, and enough of them stop your sites from loading in that browser until they are cleared. The service's own sign-in cookie can't be read or replaced.
+2. Request a wildcard certificate for that exact level, such as `*.artifacts.acme.example`, in AWS Certificate Manager, in the API's Region. A certificate for `*.acme.example` doesn't cover it.
 3. Create a [wildcard custom domain name](https://docs.aws.amazon.com/apigateway/latest/developerguide/how-to-custom-domains.html) for the content API, and map it to the stage with no base path.
 4. Point the wildcard DNS record at the API's Regional hostname.
 5. Turn off the content API's default AWS hostname.
