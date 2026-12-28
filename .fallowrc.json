@@ -22,6 +22,7 @@
     }
   ],
   "rules": {
+    "unused-file": "error",
     "unused-dev-dependency": "error",
     "unused-optional-dependency": "error",
     "type-only-dependency": "error",
