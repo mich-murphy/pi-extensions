@@ -214,6 +214,7 @@ describe("automatic continue", () => {
     ["a CI run being watched", "I'm watching CI, which is still pending."],
     ["standing by for a login", "I'm standing by for you to sign in."],
     ["work held for approval", "I'm running the migration as soon as you approve it."],
+    ["work held for a reply", "I'm deploying once I hear back."],
     ["work pending approval", "I'm proceeding with deployment pending approval from you."],
     ["doing nothing for now", "I'm doing nothing until CI passes."],
     ["a login being awaited", "I'm awaiting your login."],

@@ -36,8 +36,8 @@ Pi saves the setting with the session, so it survives `/reload` and reopening. N
 
 - It matches wording. It doesn't judge whether the whole task is done, and it misses early stops that don't end with "I'm doing" something.
 - It can mistake a wait for work if the wording is unusual. The automated message tells the model to stop again in that case.
-- It can't see subagents, background commands, or CI runs, so it can continue a turn that was waiting for one. That usually costs one extra reply.
-- It can continue a turn after you cancel an automatic compaction. Press Esc again to stop it.
+- It can't see subagents, background commands, or CI runs, so it can continue a turn that was waiting for one. In tests with one subagent, that cost one or two extra replies.
+- It can continue a turn after you cancel an automatic compaction.
 - The continued turn has the same tools and access as any other turn. This isn't a sandbox.
 
 ## Get help

@@ -3,6 +3,7 @@ import type {
   BoundaryResult,
   ExtensionAPI,
   ExtensionContext,
+  SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { sessionToggle } from "../shared/session-toggle";
 import { announcesWork } from "./announced-work";
@@ -13,17 +14,15 @@ const MAX_PUSHES_PER_PROMPT = 3;
 const PUSH =
   "Automated check from the harness, not a message from the user. It gives you no new permission. Your last message said you were doing something, but it ended your turn without a tool call. Start that work now, and stay within what the user asked for and the limits they set. Don't push, merge, deploy, delete, or change accounts or live systems unless the user has already approved that step. If the work needs the user's decision, approval or sign-in, or is waiting on something already running, reply with only: Done.";
 
-type Entry = ReturnType<ExtensionContext["sessionManager"]["getBranch"]>[number];
-
-function isPush(entry: Entry): boolean {
+function isPush(entry: SessionEntry): boolean {
   return entry.type === "custom_message" && entry.customType === MESSAGE_TYPE;
 }
 
-function hasRole(entry: Entry, role: "user" | "toolResult"): boolean {
+function hasRole(entry: SessionEntry, role: "user" | "toolResult"): boolean {
   return entry.type === "message" && entry.message.role === role;
 }
 
-function mayPush(branch: ReadonlyArray<Entry>): boolean {
+function mayPush(branch: ReadonlyArray<SessionEntry>): boolean {
   const prompt = branch.findLastIndex((entry) => hasRole(entry, "user"));
 
   if (prompt === -1) {
