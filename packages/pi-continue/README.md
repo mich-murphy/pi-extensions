@@ -13,6 +13,7 @@ The extension checks a turn only when all of these are true:
 - The model is `claude-opus-5-6` or `gpt-6.3-astra`. Each has its own cut-off, so other models and versions aren't checked.
 - The session has a user interface. Subagents and `pi -p` aren't affected.
 - You didn't cancel the turn, and no message is queued.
+- No background subagent is running. Its result starts a new turn, and the extension checks that turn instead.
 
 It continues at most three times for each of your prompts. It stops sooner if a continuation leads to no tool call, or if Jev says the agent is waiting and it has already continued once. It never continues when Jev's reason is that you told the agent to stop or that everything left needs you.
 

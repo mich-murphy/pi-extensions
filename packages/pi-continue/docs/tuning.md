@@ -12,6 +12,7 @@ The following table lists the values that affect a decision:
 | Rubric, questions, and reasons | `rubric.ts`, `decision.ts` | Wording that the cut-offs depend on |
 | Text limits and run facts | `classifier-input.ts`, `decision.ts` | Input that the cut-offs depend on |
 | Reasons that never continue | `NEVER_PUSH` in `decision.ts` | Safeguard, added after seeing replay results |
+| No check while a background subagent runs | `index.ts` | Safeguard, added after the test on new turns |
 | Three continuations per prompt, two-second limit, no retries | `index.ts`, `decision.ts` | Safeguards, not optimized |
 
 ## What was measured
@@ -30,6 +31,19 @@ These turns were also used for tuning, so expect lower results on new sessions. 
 
 - **Opus:** on tuning turns from two computers, it caught 59% of early stops and wrongly continued 6.9% of blocked turns.
 - **Astra:** on turns kept out of tuning, it caught 64 of 68 early stops, all from one session, but wrongly continued 1 of 7 blocked turns.
+
+## Test on new turns
+
+The code was then tested once on 106 Opus turns made after the cut-offs were fixed, with the targets, labels, and scoring rules set first. There were no new Astra turns. **It failed.** On the 68 turns first counted as having no subagent running, it caught 25 of 31 early stops (81%), but precision was 64% and it wrongly continued 42% of the turns that were blocked, waiting, or told to stop.
+
+All the wrong continuations came while a background subagent was running. The tuning turns had none, and the count behind the 68 had missed resumed subagents. The following table regroups all 106 turns by the extension's own count, as the mean of three runs:
+
+| | Early stops caught | Wrong continuations |
+| --- | --- | --- |
+| No subagent running (48 turns) | 24 of 30 | 0 |
+| Subagent running (58 turns) | 10.3 of 13 | 35.3 |
+
+The extension now makes no check while a background subagent runs. That rule was chosen after seeing this result, so it still needs a test on turns that nobody has looked at. Only 4 of the 106 turns came from sessions that weren't used for tuning.
 
 The labelled turns contain private conversations, so they aren't in this repository.
 

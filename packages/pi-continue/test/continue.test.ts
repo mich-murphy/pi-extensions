@@ -636,8 +636,13 @@ X-Api-Key:9f8e7d6c5b4a
     expect(JSON.stringify(sentToJev.slice(2))).not.toContain("removed output");
   });
 
-  test("counts a background subagent as open only until its result is recorded", async () => {
-    const { session, sentToJev } = await start([FINISHED, FINISHED]);
+  test("makes no check while a background subagent runs, then checks the turn its result starts", async () => {
+    const { session, requests, sentToJev, decisions } = await start([
+      UNFINISHED,
+      UNFINISHED,
+      PROBE,
+      FINISHED,
+    ]);
     const { sessionManager } = session;
     const launch = (agentId: string, status: string) =>
       sessionManager.appendMessage({
@@ -649,20 +654,26 @@ X-Api-Key:9f8e7d6c5b4a
         isError: false,
         timestamp: Date.now(),
       });
-    const openCounts = () =>
-      fullPackets(sentToJev).map(
-        (packet) => /"subagents_without_result":(?<open>\d+)/u.exec(packet)?.groups?.open,
-      );
+    const recordResult = (id: string) =>
+      sessionManager.appendCustomEntry("subagents:record", { id });
 
-    sessionManager.appendCustomEntry("subagents:record", { id: "foreground" });
+    recordResult("foreground");
     launch("foreground", "completed");
-    launch("background", "background");
-    await session.prompt("Review the parser");
-    expect(openCounts()).toStrictEqual(["1"]);
+    launch("resumed", "background");
+    recordResult("resumed");
+    launch("resumed", "background");
+    await session.prompt("Review the parser and test it");
+    expect(requests).toHaveLength(1);
+    expect(sentToJev).toHaveLength(0);
+    expect(decisions()).toHaveLength(0);
 
-    sessionManager.appendCustomEntry("subagents:record", { id: "background" });
-    await session.prompt("Thanks");
-    expect(openCounts()).toStrictEqual(["1", "0"]);
+    recordResult("resumed");
+    await session.sendCustomMessage(
+      { customType: "subagent-notification", content: "Review done", display: true },
+      { triggerTurn: true },
+    );
+    expect(requests).toHaveLength(4);
+    expect(requests[2]).toContain(PUSH);
   });
 
   test("keeps the first and latest requests when a long session is cut to size", async () => {

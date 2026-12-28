@@ -6,7 +6,7 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { sessionToggle } from "../shared/session-toggle";
-import { buildClassifierInput } from "./classifier-input";
+import { buildClassifierInput, openSubagents } from "./classifier-input";
 import type { ClassifierInput } from "./classifier-input";
 import { classifyContinuation, supportsModel } from "./decision";
 import type { Verdict } from "./decision";
@@ -43,7 +43,7 @@ function priorContinuationsIfEligible(branch: ReadonlyArray<SessionEntry>): numb
 
   const sincePrompt = branch.slice(prompt + 1);
 
-  if (sincePrompt.some((entry) => isCancellation(entry))) {
+  if (sincePrompt.some((entry) => isCancellation(entry)) || openSubagents(branch) > 0) {
     return undefined;
   }
 

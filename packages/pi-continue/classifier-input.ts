@@ -174,7 +174,7 @@ function recordId(data: unknown): string | undefined {
     : undefined;
 }
 
-function openSubagents(entries: ReadonlyArray<SessionEntry>): number {
+export function openSubagents(entries: ReadonlyArray<SessionEntry>): number {
   const launched = new Set<string | undefined>();
 
   for (const entry of entries) {
