@@ -10,17 +10,28 @@ const Target = Schema.Struct({
 const TestRow = Schema.Struct({
   test_id: Schema.String,
   kills: strings,
+  unique_kills: strings,
   target_only_kills: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
+});
+const Mutant = Schema.Struct({
+  file: Schema.String,
+  line: Schema.Number,
+  status: Schema.String,
+  static_mutant: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  failure_kind: Schema.optional(Schema.NullOr(Schema.String)),
+  kill_matrix_complete: Schema.Boolean,
+  killing_tests: strings,
+  covering_tests: Schema.optional(Schema.NullOr(strings)),
 });
 const decodeReport = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
       completion: Schema.Struct({ status: Schema.String, reasons: strings }),
+      mutants: Schema.Array(Mutant),
       kill_matrix: Schema.Struct({
         status: Schema.String,
         reasons: strings,
         candidates: strings,
-        coverage_without_kills: strings,
         targets: Schema.Array(Target),
         tests: Schema.Array(TestRow),
       }),
@@ -28,7 +39,86 @@ const decodeReport = Schema.decodeUnknownSync(
   ),
 );
 
-type Matrix = ReturnType<typeof decodeReport>["kill_matrix"];
+type Report = ReturnType<typeof decodeReport>;
+type Matrix = Report["kill_matrix"];
+type Mutants = Report["mutants"];
+
+const settledStatuses = new Set([
+  "compile_error",
+  "equivalent",
+  "no_coverage",
+  "not_killed_by_target",
+  "pruned",
+  "survived",
+]);
+
+const breaksEveryTest = Schema.is(
+  Schema.Struct({
+    status: Schema.Literal("killed"),
+    static_mutant: Schema.Literal(true),
+    failure_kind: Schema.Literal("error"),
+    killing_tests: Schema.Tuple([]),
+    covering_tests: strings.check(Schema.isMinLength(2)),
+  }),
+);
+
+function isSettled(mutant: Mutants[number]): boolean {
+  return (
+    settledStatuses.has(mutant.status) ||
+    (mutant.status === "killed" && mutant.kill_matrix_complete) ||
+    breaksEveryTest(mutant)
+  );
+}
+
+function possibleSoleDetectors(mutant: Mutants[number]): ReadonlyArray<string> {
+  const covering = mutant.covering_tests ?? [];
+  return mutant.status === "killed"
+    ? covering.filter((test) => mutant.killing_tests.every((killer) => killer === test))
+    : covering;
+}
+
+function possibleUniqueKills(mutants: Mutants): Map<string, Set<string>> {
+  const possible = new Map<string, Set<string>>();
+
+  for (const mutant of mutants.filter((candidate) => !isSettled(candidate))) {
+    for (const test of possibleSoleDetectors(mutant)) {
+      const places = possible.get(test) ?? new Set<string>();
+      possible.set(test, places.add(`${mutant.file}:${mutant.line}`));
+    }
+  }
+
+  return possible;
+}
+
+const PLACES_SHOWN = 10;
+
+function unprovenLine(row: Matrix["tests"][number]): string {
+  return row.kills.length === 0
+    ? `- No observed kills: ${row.test_id}`
+    : `- Check with planted faults: ${row.test_id} (${row.kills.length} kills, none unique)`;
+}
+
+function unprovenLines(matrix: Matrix, mutants: Mutants): Array<string> {
+  const possible = possibleUniqueKills(mutants);
+  const candidates = new Set(matrix.candidates);
+  const unproven = matrix.tests.filter(
+    (row) => row.unique_kills.length === 0 && !candidates.has(row.test_id),
+  );
+  const undecided = unproven.filter((row) => possible.has(row.test_id));
+  const lines = unproven
+    .filter((row) => !possible.has(row.test_id))
+    .map((row) => unprovenLine(row));
+
+  if (undecided.length > 0) {
+    const places = [...new Set(undecided.flatMap((row) => [...(possible.get(row.test_id) ?? [])]))];
+    const more = places.length > PLACES_SHOWN ? ` and ${places.length - PLACES_SHOWN} more` : "";
+    lines.push(
+      `- Undecided: ${undecided.length} tests with no unique kill, because of changes at ${places.slice(0, PLACES_SHOWN).join(", ")}${more}`,
+    );
+  }
+
+  return lines;
+}
 
 function candidateLines(matrix: Matrix): Array<string> {
   const tests = new Map(matrix.tests.map((row) => [row.test_id, row]));
@@ -43,7 +133,7 @@ function candidateLines(matrix: Matrix): Array<string> {
 }
 
 function summary(path: string): string {
-  const { completion, kill_matrix: matrix } = decodeReport(readFileSync(path, "utf8"));
+  const { completion, kill_matrix: matrix, mutants } = decodeReport(readFileSync(path, "utf8"));
   const lines = [
     `#### ${path}`,
     "",
@@ -62,11 +152,7 @@ function summary(path: string): string {
     }
   }
 
-  return [
-    ...lines,
-    ...candidateLines(matrix),
-    ...matrix.coverage_without_kills.map((id) => `- No observed kills: ${id}`),
-  ].join("\n");
+  return [...lines, ...candidateLines(matrix), ...unprovenLines(matrix, mutants)].join("\n");
 }
 
 const reports = process.argv.slice(2).map((path) => summary(path));

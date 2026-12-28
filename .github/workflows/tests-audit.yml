@@ -53,7 +53,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.packages != '[]' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -80,13 +80,13 @@ jobs:
         run: nix develop -c bash -c 'cd packages/pi-peers/gateway && cargo build --locked'
       - name: Run the kill matrix of each changed test file
         id: mutation
-        timeout-minutes: 40
+        timeout-minutes: 210
         run: |
           mkdir -p "$RUNNER_TEMP/reports"
           targets=()
           for file in $FILES; do targets+=(--kill-matrix-for "$file"); done
           nix develop -c npx fallow mutation "packages/${PACKAGE}" -c config/fallow-mutation.jsonc \
-            "${targets[@]}" --allow-side-effects --concurrency 2 --time-budget 20m \
+            "${targets[@]}" --allow-side-effects --concurrency 2 --time-budget 180m \
             --format json --quiet --output-file "$RUNNER_TEMP/reports/${PACKAGE}.json"
       - name: Write the job summary
         if: ${{ !cancelled() && steps.mutation.outcome != 'skipped' }}
