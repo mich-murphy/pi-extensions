@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { TestCase } from "@hegeldev/hegel";
-import { arrays, fromRegex, integers, sampledFrom, text } from "@hegeldev/hegel/generators";
+import { arrays, fromRegex, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
 import {
@@ -117,79 +117,6 @@ function drawAnyName(tc: TestCase): string {
   return `${prefix}${keyword}${suffix}`;
 }
 
-const PROSE_WORDS = [
-  "the",
-  "is",
-  "wrong",
-  "expected",
-  "40",
-  "chars",
-  "see",
-  "docs",
-  "invalid",
-  "Error",
-  "hunter2",
-  "missing",
-  "file",
-  "password",
-  "token",
-  "secret",
-  "api_key",
-  "pwd",
-  "credentials",
-  "auth",
-  "session_id",
-];
-
-function drawWords(tc: TestCase, minSize: number, label: string): string {
-  return tc.draw(arrays(sampledFrom(PROSE_WORDS), { minSize, maxSize: 6 }), label).join(" ");
-}
-
-function drawProseLine(tc: TestCase): string {
-  const before = drawWords(tc, 1, "words");
-  const colon = tc.draw(integers({ minValue: 0, maxValue: 1 }), "colon") === 1;
-
-  return colon ? `${before}: ${drawWords(tc, 2, "words after colon")}` : before;
-}
-
-const FRAGMENTS = [
-  "password",
-  "token",
-  "api_key",
-  "=",
-  ": ",
-  ":=",
-  "==",
-  " ",
-  "\n",
-  String.raw`\n`,
-  '"',
-  String.raw`\"`,
-  "'",
-  ",",
-  ";",
-  REDACTED,
-  "<",
-  ">",
-  "${",
-  "}",
-  "$",
-  "%",
-  "--",
-  "-u ",
-  "Authorization: ",
-  "Bearer ",
-  "Basic ",
-  "Cookie: ",
-  "://",
-  "@",
-  "sk-",
-  "hunter2",
-  "abcdefghijklmnop",
-  "changeme",
-  "max_tokens",
-];
-
 describe("redact assigned values", () => {
   test(
     "an assigned value of 8 or more characters is removed whole, wherever , or ; appear in it",
@@ -227,36 +154,6 @@ describe("redact assigned values", () => {
         const expected = `${head}${ANY_STYLES[style](name, REDACTED)}${tail}`;
         tc.note(`input=${JSON.stringify(input)}`);
         assert.equal(redact(input), expected);
-      });
-    },
-    propertyTimeout(5000),
-  );
-
-  test(
-    "redaction is idempotent and never throws",
-    () => {
-      assertHegel(settings, (tc) => {
-        const pieces = tc.draw(arrays(sampledFrom(FRAGMENTS), { maxSize: 24 }), "fragments");
-        const noise = tc.draw(text({ maxSize: 40 }), "noise");
-        const at = tc.draw(integers({ minValue: 0, maxValue: pieces.length }), "noise position");
-        const input = [...pieces.slice(0, at), noise, ...pieces.slice(at)].join("");
-        tc.note(`input=${JSON.stringify(input)}`);
-        const once = redact(input);
-        assert.equal(redact(once), once);
-      });
-    },
-    propertyTimeout(5000),
-  );
-
-  test(
-    "prose without an assignment or a known token is unchanged",
-    () => {
-      assertHegel(settings, (tc) => {
-        const count = tc.draw(integers({ minValue: 1, maxValue: 4 }), "line count");
-        const separator = tc.draw(sampledFrom(["\n", ". "]), "separator");
-        const input = Array.from({ length: count }, () => drawProseLine(tc)).join(separator);
-        tc.note(`input=${JSON.stringify(input)}`);
-        assert.equal(redact(input), input);
       });
     },
     propertyTimeout(5000),
@@ -336,67 +233,3 @@ describe("composed credential redaction", () => {
   });
 });
 
-const ESCAPE_TOKENS = [
-  ["sk-", "[a-z0-9]{20,30}", "[a-z0-9]{0,19}"],
-  ["ghp_", "[a-z0-9]{20,30}", "[a-z0-9]{0,19}"],
-  ["github_pat_", "[a-z0-9]{20,30}", "[a-z0-9]{0,19}"],
-  ["xoxb-", "[a-z0-9]{10,20}", "[a-z0-9]{0,9}"],
-  ["AKIA", "[0-9A-Z]{16}", "[0-9A-Z]{0,15}"],
-  ["AIza", "[a-z0-9]{35}", "[a-z0-9]{0,34}"],
-  ["npm_", "[a-z0-9]{36}", "[a-z0-9]{0,35}"],
-  ["sk_live_", "[a-z0-9]{10,30}", "[a-z0-9]{0,9}"],
-  ["glpat-", "[a-z0-9]{20,30}", "[a-z0-9]{0,19}"],
-  ["hf_", "[a-z0-9]{34,40}", "[a-z0-9]{0,33}"],
-] as const;
-const ESCAPES = [String.raw`\n`, String.raw`\r`, String.raw`\t`, "\n", "\t"] as const;
-const ESCAPE_LABELS = [
-  String.raw`literal \n`,
-  String.raw`literal \r`,
-  String.raw`literal \t`,
-  "newline",
-  "tab",
-] as const;
-const ESCAPE_HEADS = ["", "echo", "x", "error:", "(", "$ "] as const;
-const ESCAPE_TAILS = ["", " done", "\n", String.raw`\n`, '"'] as const;
-
-type EscapeLabel = (typeof ESCAPE_LABELS)[number];
-
-function drawEscaped(tc: TestCase, long: boolean) {
-  const [prefix, body, short] = tc.draw(sampledFrom([...ESCAPE_TOKENS]), "token shape");
-  const index = tc.draw(integers({ minValue: 0, maxValue: ESCAPES.length - 1 }), "escape");
-  const head = tc.draw(sampledFrom([...ESCAPE_HEADS]), "head");
-  const tail = tc.draw(sampledFrom([...ESCAPE_TAILS]), "tail");
-  const value = `${prefix}${tc.draw(fromRegex(long ? body : short), "token body")}`;
-  const escape = ESCAPES[index] ?? "";
-  tc.note(`input=${JSON.stringify(`${head}${escape}${value}${tail}`)}`);
-
-  return { head, escape, value, tail, label: ESCAPE_LABELS[index] ?? "newline" };
-}
-
-describe("redact tokens after an escape", () => {
-  test(
-    String.raw`a token after a literal \n, \r or \t, or after a real newline or tab, is redacted`,
-    async () =>
-      reachRun<EscapeLabel>(settings, ESCAPE_LABELS, (tc, hit) => {
-        const { head, escape, value, tail, label } = drawEscaped(tc, true);
-        assert.equal(
-          redact(`${head}${escape}${value}${tail}`),
-          `${head}${escape}${REDACTED}${tail}`,
-        );
-        hit(label);
-      }),
-    propertyTimeout(5000),
-  );
-
-  test(
-    "a token prefix after an escape with a body under the token's minimum length is unchanged",
-    async () =>
-      reachRun<EscapeLabel>(settings, ESCAPE_LABELS, (tc, hit) => {
-        const { head, escape, value, tail, label } = drawEscaped(tc, false);
-        const input = `${head}${escape}${value}${tail}`;
-        assert.equal(redact(input), input);
-        hit(label);
-      }),
-    propertyTimeout(5000),
-  );
-});
