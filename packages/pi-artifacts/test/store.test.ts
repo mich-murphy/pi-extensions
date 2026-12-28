@@ -280,6 +280,43 @@ describe("the artifact store", () => {
     );
   });
 
+  test("lets an admin extend and delete a member's private artifact", async () => {
+    const { store } = openAll();
+    const files = { "index.md": "x" };
+    const { artifactId } = await publish(store, ana, creating(files), files);
+    await store.change(admin, artifactId, { lifetimeDays: 365 });
+
+    await expect(store.read(ana, artifactId)).resolves.toMatchObject({
+      owner: "ana",
+      expiresAt: START + 365 * DAY_MS,
+    });
+    await store.remove(admin, artifactId);
+    await expect(store.read(ana, artifactId)).rejects.toThrow("does not exist");
+  });
+
+  test("lists the most recently published first", async () => {
+    const { store } = openAll();
+    const files = { "index.md": "x" };
+    const first = await publish(store, ana, creating(files), files);
+    time += HOUR_MS;
+    const second = await publish(store, ana, creating(files), files);
+    const idsInOrder = async () => {
+      const { artifacts } = await store.list(ana, {});
+
+      return artifacts.map(({ id }) => id);
+    };
+
+    await vi.waitFor(async () => {
+      await expect(idsInOrder()).resolves.toStrictEqual([second.artifactId, first.artifactId]);
+    });
+    time += HOUR_MS;
+    const next = { "index.md": "y" };
+    await publish(store, ana, updating(first.artifactId, next), next);
+    await vi.waitFor(async () => {
+      await expect(idsInOrder()).resolves.toStrictEqual([first.artifactId, second.artifactId]);
+    });
+  });
+
   test("lets members add versions to a shared artifact but not manage it", async () => {
     const { store } = openAll();
     const files = { "index.md": "x" };
