@@ -28,7 +28,7 @@ export type Snapshot = {
 
 type Walk = { readonly found: Array<string>; readonly skipped: Array<string> };
 
-function isPrivateName(name: string): boolean {
+export function isPrivateName(name: string): boolean {
   return name.startsWith(".") || name === "node_modules";
 }
 

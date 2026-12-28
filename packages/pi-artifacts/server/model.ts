@@ -8,9 +8,9 @@ const Id = Schema.String.check(Schema.isPattern(/^[\w-]{22}$/u));
 const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const Path = Schema.String.check(
   Schema.isMaxLength(400),
-  Schema.isPattern(/^(?!.*(?:^|\/)(?:\.{0,2})(?:\/|$))[^\\\p{Cc}]+$/u),
+  Schema.isPattern(/^(?!.*(?:^|\/)(?:[./]|$))[^\\\p{Cc}]+$/su),
 );
-const Title = Schema.String.check(Schema.isPattern(/^(?=.*\S)[^\p{Cc}]{1,200}$/u));
+const Title = Schema.String.check(Schema.isPattern(/^(?=.*\S)[^\p{Cc}\p{Bidi_Control}]{1,200}$/su));
 const Lifetime = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 }));
 const Visibility = Schema.Literals(["private", "organization"]);
 const Hosts = Schema.Array(
@@ -34,7 +34,11 @@ const settingsFields = { title: Title, visibility: Visibility, lifetimeDays: Lif
 const PublishRequest = Schema.Struct({
   ...versionFields,
   target: Schema.Union([
-    Schema.Struct({ artifactId: Id, keepOtherFiles: Schema.Boolean }),
+    Schema.Struct({
+      artifactId: Id,
+      keepOtherFiles: Schema.Boolean,
+      baseVersion: Schema.optionalKey(Count),
+    }),
     Schema.Struct(settingsFields),
   ]),
   files: Schema.Array(Schema.Struct(fileFields)).check(
@@ -42,6 +46,8 @@ const PublishRequest = Schema.Struct({
     Schema.isMaxLength(MAX_FILES),
   ),
 });
+
+const Scope = Schema.Literals(["all", "mine", "private"]);
 
 const Defaults = Schema.Struct({ visibility: Visibility, lifetimeDays: Lifetime });
 
@@ -93,6 +99,7 @@ const Upload = Schema.Struct({
 export type Principal = { readonly id: string; readonly role: "admin" | "member" };
 export type PublishRequest = typeof PublishRequest.Type;
 export type Changes = typeof Changes.Type;
+export type Scope = typeof Scope.Type;
 export type Defaults = typeof Defaults.Type;
 export type StoredFile = typeof StoredFile.Type;
 export type Artifact = typeof Artifact.Type;
@@ -101,6 +108,7 @@ export type Upload = typeof Upload.Type;
 
 export const decodePublishRequest = Schema.decodeUnknownSync(PublishRequest);
 export const decodeChanges = Schema.decodeUnknownSync(Changes);
+export const decodeScope = Schema.decodeUnknownSync(Scope);
 export const decodeDefaults = Schema.decodeUnknownSync(Defaults);
 export const decodeArtifact = Schema.decodeUnknownSync(Artifact);
 export const decodeVersion = Schema.decodeUnknownSync(Version);

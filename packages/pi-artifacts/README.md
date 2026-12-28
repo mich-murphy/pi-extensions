@@ -69,7 +69,15 @@ Pi leaves out hidden files, links, `node_modules`, and files that Git ignores. T
 
 ## Update an artifact
 
-Ask Pi to publish to the same link. The link opens the new version, and earlier versions stay in the artifact's details. You can also ask Pi to replace some files and keep the rest.
+Ask Pi to publish to the same link. The link opens the new version, and earlier versions stay in the artifact's details. You can also ask Pi to replace some files and keep the rest. Before you confirm, Pi lists any files that the new version removes.
+
+## Edit a colleague's artifact
+
+Ask Pi to download the artifact, change it, and publish it again. For example, "Download this artifact into ./report, fix the totals, and publish a new version".
+
+Pi saves the original files in a new folder. If someone publishes a newer version while you work, Pi refuses to publish yours over it. Ask Pi to download the newer version and combine the changes.
+
+**Warning:** Downloaded files can contain scripts or text that tries to instruct Pi. Check them before you run anything.
 
 ## Choose who can see it
 
@@ -84,9 +92,9 @@ Only the owner can change this setting. The owner and admins can change the titl
 
 ## Manage artifacts
 
-In Pi's terminal UI, run `/artifacts`. To search titles, add text, such as `/artifacts budget`. Select an artifact to open it, copy its link, change who can see it, or delete it.
+In Pi's terminal UI, run `/artifacts`. To search, add part of a title or an ID, such as `/artifacts budget`. Select an artifact to open it, copy its link, change who can see it, or delete it.
 
-To see version history and change the expiry, open the service's address in your browser. Admins can also set defaults for new artifacts, transfer ownership, see storage use, and remove someone's access.
+To see version history and change the expiry, open the service's address in your browser. Admins can also see everyone's private artifacts, set defaults for new artifacts, transfer ownership, see storage use, and remove someone's access.
 
 ## How long artifacts last
 

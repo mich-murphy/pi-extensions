@@ -45,6 +45,10 @@ async function unlessMissing<T>(attempt: Promise<T>): Promise<T | undefined> {
   }
 }
 
+export function resolvePath(path: string, cwd: string, home: string): string {
+  return path.startsWith("~/") ? join(home, path.slice(2)) : resolve(cwd, path);
+}
+
 export async function readDestinations(file: string): Promise<ReadonlyArray<Destination>> {
   const text = await unlessMissing(readFile(file, "utf8"));
 

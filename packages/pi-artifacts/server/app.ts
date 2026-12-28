@@ -11,7 +11,7 @@ import { decodeAccess } from "./accounts.ts";
 import type { Accounts, Person } from "./accounts.ts";
 import { createManagement } from "./manage.ts";
 import type { AppEnv } from "./manage.ts";
-import { ArtifactError, decodeChanges, decodePublishRequest, parse } from "./model.ts";
+import { ArtifactError, decodeChanges, decodePublishRequest, decodeScope, parse } from "./model.ts";
 import type { Artifact, Problem } from "./model.ts";
 import { connectPage, messagePage, viewerPage } from "./pages.ts";
 import type { Provider } from "./provider.ts";
@@ -417,11 +417,11 @@ export function createApp(options: AppOptions) {
   );
 
   app.get("/api/artifacts", async (c) => {
-    const { artifacts, cursor } = await store.list(
-      c.get("person"),
-      c.req.query("search") ?? "",
-      c.req.query("cursor"),
-    );
+    const { artifacts, cursor } = await store.list(c.get("person"), {
+      search: c.req.query("search") ?? "",
+      scope: parse(decodeScope, c.req.query("scope") ?? "all"),
+      cursor: c.req.query("cursor"),
+    });
 
     return c.json({ cursor, artifacts: artifacts.map((artifact) => describe(artifact)) });
   });
@@ -433,6 +433,21 @@ export function createApp(options: AppOptions) {
   app.get(`${ARTIFACT}/versions`, async (c) =>
     c.json({ versions: await store.readVersions(c.get("person"), c.req.param("id")) }),
   );
+
+  app.get(`${ARTIFACT}/files`, async (c) => {
+    const version = parseVersion(c.req.query("version"));
+    const files = await store.readManifest(c.get("person"), c.req.param("id"), version);
+
+    return c.json({ paths: files.map(({ path }) => path) });
+  });
+
+  app.get(`${ARTIFACT}/downloads`, async (c) => {
+    const version = parseVersion(c.req.query("version"));
+
+    return c.json({
+      files: await store.openDownloads(c.get("person"), c.req.param("id"), version),
+    });
+  });
 
   app.patch(ARTIFACT, async (c) => {
     const changes = await readBody(c, decodeChanges);

@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { Effect, Option, Schedule, Schema } from "effect";
 
-const UPLOADS_AT_ONCE = 6;
+const TRANSFERS_AT_ONCE = 6;
 const REQUEST_TIMEOUT_MS = 60_000;
-const UPLOAD_TIMEOUT_MS = 300_000;
+const TRANSFER_TIMEOUT_MS = 300_000;
 const RETRIES = 3;
 const ALREADY_STORED = 412;
 
@@ -52,6 +52,14 @@ const decodeStarted = Schema.decodeUnknownSync(
     ),
   }),
 );
+const Download = Schema.Struct({
+  path: Schema.String,
+  bytes: Schema.Int,
+  sha256: Schema.String,
+  url: Schema.String,
+});
+const decodePaths = Schema.decodeUnknownSync(Schema.Struct({ paths: Schema.Array(Schema.String) }));
+const decodeDownloads = Schema.decodeUnknownSync(Schema.Struct({ files: Schema.Array(Download) }));
 const decodePerson = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
 const decodeProblem = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
@@ -68,10 +76,21 @@ export type PublishFile = {
 };
 
 export type Publication = {
-  readonly target: Settings | { readonly artifactId: string; readonly keepOtherFiles: boolean };
+  readonly target:
+    | Settings
+    | {
+        readonly artifactId: string;
+        readonly keepOtherFiles: boolean;
+        readonly baseVersion?: number;
+      };
   readonly entry: string;
   readonly notes: string;
   readonly files: ReadonlyArray<PublishFile>;
+};
+
+export type ListOptions = {
+  readonly search?: string;
+  readonly scope?: "all" | "mine" | "private";
 };
 
 type Send = {
@@ -135,6 +154,49 @@ async function retrying<T>(
   );
 }
 
+async function inParallel<Item, Result>(
+  items: ReadonlyArray<Item>,
+  run: (item: Item, stop: AbortSignal) => Promise<Result>,
+  signal: AbortSignal | undefined,
+): Promise<ReadonlyArray<Result>> {
+  return Effect.runPromise(
+    Effect.forEach(
+      items,
+      (item) =>
+        Effect.tryPromise({ try: async (stop) => run(item, stop), catch: (error) => error }),
+      { concurrency: TRANSFERS_AT_ONCE },
+    ),
+    signal === undefined ? {} : { signal },
+  );
+}
+
+function storageFailure(status: number): Error {
+  return status >= 500
+    ? new TemporaryFailure(`Storage answered ${status}.`)
+    : new Error(`Storage refused a file with status ${status}.`);
+}
+
+async function fetchFile({ bytes, path, sha256, url }: typeof Download.Type, signal: AbortSignal) {
+  const response = await fetch(url, {
+    redirect: "error",
+    signal: withTimeout(signal, TRANSFER_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw storageFailure(response.status);
+  }
+
+  const content = new Uint8Array(await response.arrayBuffer());
+  const digest = createHash("sha256").update(content).digest("base64");
+
+  if (content.byteLength !== bytes || digest !== sha256) {
+    throw new Error(`${JSON.stringify(path)} didn't arrive intact. Try again.`);
+  }
+
+  return { path, bytes: content };
+}
+
 async function sendFile(
   url: string,
   headers: Readonly<Record<string, string>>,
@@ -146,7 +208,7 @@ async function sendFile(
     headers,
     body: bytes,
     redirect: "error",
-    signal: withTimeout(signal, UPLOAD_TIMEOUT_MS),
+    signal: withTimeout(signal, TRANSFER_TIMEOUT_MS),
   });
   await response.body?.cancel();
 
@@ -154,9 +216,7 @@ async function sendFile(
     return;
   }
 
-  throw response.status >= 500
-    ? new TemporaryFailure(`Storage answered ${response.status}.`)
-    : new Error(`Storage refused a file with status ${response.status}.`);
+  throw storageFailure(response.status);
 }
 
 export function openService(url: string, token: string) {
@@ -195,9 +255,9 @@ export function openService(url: string, token: string) {
       }
     },
 
-    list: async (search: string, signal?: AbortSignal) =>
+    list: async ({ scope = "all", search = "" }: ListOptions, signal?: AbortSignal) =>
       send(
-        `artifacts?${new URLSearchParams({ search }).toString()}`,
+        `artifacts?${new URLSearchParams({ search, scope }).toString()}`,
         { method: "GET", signal },
         decodePage,
       ),
@@ -216,6 +276,34 @@ export function openService(url: string, token: string) {
       );
 
       return versions;
+    },
+
+    readPaths: async (
+      id: string,
+      version: number,
+      signal?: AbortSignal,
+    ): Promise<ReadonlyArray<string>> => {
+      const { paths } = await send(
+        `artifacts/${id}/files?version=${version}`,
+        { method: "GET", signal },
+        decodePaths,
+      );
+
+      return paths;
+    },
+
+    download: async (id: string, version: number, signal?: AbortSignal) => {
+      const { files } = await send(
+        `artifacts/${id}/downloads?version=${version}`,
+        { method: "GET", signal },
+        decodeDownloads,
+      );
+
+      return inParallel(
+        files,
+        async (file, stop) => retrying(async (attempt) => fetchFile(file, attempt), stop),
+        signal,
+      );
     },
 
     change: async (
@@ -248,28 +336,18 @@ export function openService(url: string, token: string) {
         },
         decodeStarted,
       );
-      await Effect.runPromise(
-        Effect.forEach(
-          uploads,
-          ({ headers, path, url: target }) =>
-            Effect.tryPromise({
-              try: async (stop) => {
-                const file = files.get(path);
+      await inParallel(
+        uploads,
+        async ({ headers, path, url: target }, stop) => {
+          const file = files.get(path);
 
-                if (file === undefined) {
-                  throw new Error("The artifacts service asked for a file that isn't included.");
-                }
+          if (file === undefined) {
+            throw new Error("The artifacts service asked for a file that isn't included.");
+          }
 
-                await retrying(
-                  async (attempt) => sendFile(target, headers, file.bytes, attempt),
-                  stop,
-                );
-              },
-              catch: (error) => error,
-            }),
-          { concurrency: UPLOADS_AT_ONCE, discard: true },
-        ),
-        signal === undefined ? {} : { signal },
+          await retrying(async (attempt) => sendFile(target, headers, file.bytes, attempt), stop);
+        },
+        signal,
       );
 
       return retrying(

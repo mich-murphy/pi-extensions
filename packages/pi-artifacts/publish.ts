@@ -1,13 +1,13 @@
 import { realpath } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { errnoCode } from "../shared/errno.ts";
 import { bundle } from "./bundle.ts";
 import type { Bundle } from "./bundle.ts";
-import { place } from "./destinations.ts";
+import { place, resolvePath } from "./destinations.ts";
 import type { Destination, Placement } from "./destinations.ts";
 import { findSecrets } from "./scan.ts";
-import type { Publication, Service, Settings } from "./service.ts";
+import type { Artifact, Publication, Service, Settings } from "./service.ts";
 import { sessionExporter } from "./session.ts";
 import type { SignIn } from "./sign-in.ts";
 import { takeSnapshot } from "./snapshot.ts";
@@ -21,6 +21,7 @@ export type PublishOptions = Partial<Settings> & {
   readonly id?: string;
   readonly notes?: string;
   readonly keepOtherFiles?: boolean;
+  readonly baseVersion?: number;
 };
 
 export type PublishContext = {
@@ -48,6 +49,7 @@ type Plan = Settings & {
   readonly target: Publication["target"];
   readonly entry: string;
   readonly heading: string;
+  readonly removed: ReadonlyArray<string>;
 };
 
 export function plain(text: string): string {
@@ -133,8 +135,8 @@ async function planNew(
   service: Service,
   signal: AbortSignal | undefined,
 ): Promise<Plan> {
-  if (options.keepOtherFiles === true) {
-    throw new Error("keepOtherFiles needs the id of the artifact to update.");
+  if (options.keepOtherFiles === true || options.baseVersion !== undefined) {
+    throw new Error("That option needs the id of the artifact to update.");
   }
 
   if (content.entry === undefined) {
@@ -153,7 +155,20 @@ async function planNew(
     target: settings,
     entry: content.entry,
     heading: `New artifact: ${settings.title}`,
+    removed: [],
   };
+}
+
+async function findRemoved(
+  { id, version }: Artifact,
+  { files }: Bundle,
+  service: Service,
+  signal: AbortSignal | undefined,
+): Promise<ReadonlyArray<string>> {
+  const kept = new Set(files.map(({ path }) => path));
+  const paths = await service.readPaths(id, version, signal);
+
+  return paths.filter((path) => !kept.has(path));
 }
 
 async function planVersion(
@@ -168,7 +183,16 @@ async function planVersion(
   }
 
   const keepOtherFiles = options.keepOtherFiles ?? false;
-  const { lifetimeDays, title, version, visibility } = await service.read(id, signal);
+  const artifact = await service.read(id, signal);
+  const { lifetimeDays, title, version, visibility } = artifact;
+  const { baseVersion = version } = options;
+
+  if (baseVersion !== version) {
+    throw new Error(
+      `These files came from version ${baseVersion}, but the latest is version ${version}. Get that one with artifacts_download and combine the changes. Then publish with baseVersion ${version}.`,
+    );
+  }
+
   const versions = keepOtherFiles ? await service.readVersions(id, signal) : [];
   const current = versions.find(({ number }) => number === version)?.entry;
   const entry = current ?? content.entry;
@@ -181,9 +205,10 @@ async function planVersion(
     title,
     visibility,
     lifetimeDays,
-    target: { artifactId: id, keepOtherFiles },
+    target: { artifactId: id, keepOtherFiles, baseVersion },
     entry,
     heading: `Version ${version + 1} of ${plain(title)}${keepOtherFiles ? ", keeping its other files" : ""}`,
+    removed: keepOtherFiles ? [] : await findRemoved(artifact, content, service, signal),
   };
 }
 
@@ -202,6 +227,7 @@ function describePlan(
     `Expires in: ${plan.lifetimeDays} days`,
     `From: ${plain(path)}`,
     `Files (${files.length}, ${formatSize(files)}): ${shorten(files.map((file) => file.path))}`,
+    plan.removed.length === 0 ? "" : `Removes from the current version: ${shorten(plan.removed)}`,
     skipped.length === 0 ? "" : `Left out: ${shorten(skipped)}`,
     ignoredByGit ? "Warning: Git ignores this file or folder." : "",
     hasSession ? "Warning: a Pi session includes tool output, which may hold private data." : "",
@@ -218,9 +244,7 @@ export async function publish(
   context: PublishContext,
 ): Promise<Published> {
   const { cwd, exec, home, signIn, signal, ui } = context;
-  const named = options.path.startsWith("~/")
-    ? join(home, options.path.slice(2))
-    : resolve(cwd, options.path);
+  const named = resolvePath(options.path, cwd, home);
   const placement = await locate(named, context);
   const { destination } = placement;
   const snapshot = await takeSnapshot(named, placement, exec);

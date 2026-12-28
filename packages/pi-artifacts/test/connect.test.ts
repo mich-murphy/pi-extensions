@@ -66,7 +66,7 @@ describe("connecting Pi to an artifacts service", () => {
     await expect(other.read(artifactId)).rejects.toThrow("does not exist, or it has expired");
     await client.remove(artifactId);
     await expect(client.read(artifactId)).rejects.toThrow("does not exist");
-    await expect(client.list("budget")).resolves.toMatchObject({ artifacts: [] });
+    await expect(client.list({ search: "budget" })).resolves.toMatchObject({ artifacts: [] });
   });
 
   test("repeats a commit that failed without adding a version", async () => {
@@ -85,7 +85,7 @@ describe("connecting Pi to an artifacts service", () => {
   test("says when the sign-in has ended", async () => {
     const client = openService(service.url, "x".repeat(43));
 
-    await expect(client.list("")).rejects.toThrow("sign-in has ended");
+    await expect(client.list({})).rejects.toThrow("sign-in has ended");
   });
 
   test("ignores callbacks that Pi did not ask for", async () => {

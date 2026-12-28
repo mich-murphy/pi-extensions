@@ -4,7 +4,7 @@ import type { SecureHeadersVariables } from "hono/secure-headers";
 import type { Accounts, Person } from "./accounts.ts";
 import { decodeAccess } from "./accounts.ts";
 import { artifactPage, listPage, peoplePage } from "./manage-pages.ts";
-import { ArtifactError, decodeChanges, decodeDefaults, parse } from "./model.ts";
+import { ArtifactError, decodeChanges, decodeDefaults, decodeScope, parse } from "./model.ts";
 import type { Store } from "./store.ts";
 
 const MANAGE = "/manage/:id{[A-Za-z0-9_-]{22}}";
@@ -54,7 +54,12 @@ export function createManagement({ accounts, store }: ManagementOptions) {
   app.get("/", async (c) => {
     const person = c.get("person");
     const search = c.req.query("search") ?? "";
-    const { artifacts, cursor } = await store.list(person, search, c.req.query("cursor"));
+    const scope = parse(decodeScope, c.req.query("scope") ?? "all");
+    const { artifacts, cursor } = await store.list(person, {
+      search,
+      scope,
+      cursor: c.req.query("cursor"),
+    });
     const names = await readNames(artifacts.map(({ owner }) => owner));
 
     return c.html(
@@ -62,6 +67,7 @@ export function createManagement({ accounts, store }: ManagementOptions) {
         nonce: c.get("secureHeadersNonce") ?? "",
         person,
         search,
+        scope,
         artifacts,
         cursor,
         names,

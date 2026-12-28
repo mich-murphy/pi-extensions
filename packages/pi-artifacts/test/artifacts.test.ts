@@ -341,6 +341,33 @@ describe("the artifacts extension", () => {
     ).rejects.toThrow("Use artifacts_update");
   });
 
+  test("downloads the original files, and protects a colleague's newer version", async () => {
+    write({ "acme/site/index.html": "<title>Site</title>", "acme/site/css/a.css": "a{}" });
+    const pi = await load();
+    const id = idIn(await pi.call("artifacts_publish", { path: "site" }));
+    const saved = await pi.call("artifacts_download", { id, folder: "copy" }, fakeUi(), false);
+
+    expect(saved).toContain(`Saved version 1 in ${join(root, "acme/copy")} (2 files)`);
+    expect(readFileSync(join(root, "acme/copy/css/a.css"), "utf8")).toBe("a{}");
+
+    write({ "acme/copy/index.html": "<title>Edited</title>" });
+    await pi.call("artifacts_publish", { path: "site", id });
+    await expect(
+      pi.call("artifacts_publish", { path: "copy", id, baseVersion: 1 }),
+    ).rejects.toThrow("came from version 1, but the latest is version 2");
+
+    rmSync(join(root, "acme/copy/css"), { recursive: true });
+    const screen = fakeUi();
+    await expect(
+      pi.call("artifacts_publish", { path: "copy", id, baseVersion: 2 }, screen),
+    ).resolves.toContain("version 3");
+    expect(screen.questions[0]).toContain("Removes from the current version: css/a.css");
+
+    await pi.call("artifacts_download", { id, version: 1, folder: "first" });
+    expect(readFileSync(join(root, "acme/first/index.html"), "utf8")).toBe("<title>Site</title>");
+    await expect(pi.call("artifacts_list", { scope: "private" })).rejects.toThrow("Only an admin");
+  });
+
   test("changes the title, audience and lifetime after showing them", async () => {
     const pi = await load();
     const id = idIn(await pi.call("artifacts_publish", { path: "plan.md" }));

@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import piArtifacts from "../index.ts";
 import { runCommand } from "./run-command.ts";
 
-const TOOLS = ["artifacts_publish", "artifacts_list", "artifacts_update", "artifacts_delete"];
+const TOOLS = [
+  "artifacts_publish",
+  "artifacts_list",
+  "artifacts_download",
+  "artifacts_update",
+  "artifacts_delete",
+];
 
 async function load() {
   const tools: Array<string> = [];

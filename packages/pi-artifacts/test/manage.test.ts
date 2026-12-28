@@ -84,6 +84,18 @@ describe("managing artifacts in the browser", () => {
     await expect(read(anaBrowser, "/?search=nothing")).resolves.toContain("No artifacts found.");
   });
 
+  test("gives admins a separate view of everyone's private artifacts", async () => {
+    const { id } = await publish("Quiet");
+    const page = await waitForText(adaBrowser, "/?scope=private&search=quiet", id);
+
+    expect(page).toContain(`value="private" selected`);
+    await expect(read(adaBrowser, "/?search=quiet")).resolves.not.toContain(id);
+    await expect(read(anaBrowser, "/?scope=mine&search=quiet")).resolves.toContain(id);
+    await expect(read(anaBrowser, "/")).resolves.not.toContain(`value="private"`);
+    await expect(statusOf(anaBrowser.get("/?scope=private"))).resolves.toBe(403);
+    await expect(statusOf(anaBrowser.get("/?scope=other"))).resolves.toBe(400);
+  });
+
   test("sends someone who isn't signed in to sign in, and refuses Pi's token", async () => {
     const { path } = await publish("Closed");
 

@@ -21,7 +21,7 @@ The following table lists the functions, which use the `nodejs26.x` runtime:
 
 | Handler | Runs on | Needs |
 | --- | --- | --- |
-| `app.handler` | A REST API with your own hostname | The table, write and list access to the bucket, and the sign-in secret |
+| `app.handler` | A REST API with your own hostname | The table, read, write, and list access to the bucket, and the sign-in secret |
 | `content.handler` | A second REST API, on its AWS hostname, with the response transfer mode set to `STREAM` | The table, and read access to the bucket |
 | `cleanup.handler` | A daily schedule | The table, and list and delete access to the bucket |
 
@@ -33,7 +33,7 @@ The DynamoDB table needs these settings:
 - An index named `byKind`, with the string key `kind`, the number key `updatedAt`, and the `KEYS_ONLY` projection.
 - Time to live on `deleteAfter`.
 
-The S3 bucket must be private. Pi uploads to it through short-lived signed addresses, and browsers never read from it directly.
+The S3 bucket must be private. Pi uploads and downloads through short-lived signed addresses, and browsers never read from it directly.
 
 Cleanup logs an event that starts with `cleanup finished:`. Set an alarm for when that event is missing.
 

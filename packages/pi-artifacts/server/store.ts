@@ -28,6 +28,7 @@ import type {
   Defaults,
   Principal,
   PublishRequest,
+  Scope,
   StoredFile,
   Upload,
   Version,
@@ -57,6 +58,12 @@ export type StartedUpload = {
 
 export type Receipt = { readonly artifactId: string; readonly version: number };
 
+export type ListRequest = {
+  readonly search?: string;
+  readonly scope?: Scope;
+  readonly cursor?: string | undefined;
+};
+
 export type ArtifactPage = {
   readonly artifacts: ReadonlyArray<Artifact>;
   readonly cursor: string | undefined;
@@ -81,6 +88,16 @@ function canView(principal: Principal, artifact: Artifact): boolean {
     principal.role === "admin" ||
     artifact.owner === principal.id ||
     artifact.visibility === "organization"
+  );
+}
+
+function isInScope(principal: Principal, artifact: Artifact, scope: Scope): boolean {
+  if (scope === "private") {
+    return artifact.visibility === "private";
+  }
+
+  return (
+    artifact.owner === principal.id || (scope === "all" && artifact.visibility === "organization")
   );
 }
 
@@ -160,9 +177,30 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
     return artifact;
   };
 
+  const readTarget = async (
+    principal: Principal,
+    target: PublishRequest["target"],
+  ): Promise<Artifact | undefined> => {
+    if (!("artifactId" in target)) {
+      return undefined;
+    }
+
+    const artifact = await read(principal, target.artifactId);
+    const { baseVersion = artifact.version } = target;
+
+    if (baseVersion !== artifact.version) {
+      throw new ArtifactError(
+        "conflict",
+        `These files came from version ${baseVersion}, but the latest is version ${artifact.version}.`,
+      );
+    }
+
+    return artifact;
+  };
+
   const start = async (principal: Principal, request: PublishRequest): Promise<StartedUpload> => {
     const { entry, notes, target } = request;
-    const current = "artifactId" in target ? await read(principal, target.artifactId) : undefined;
+    const current = await readTarget(principal, target);
     const base = current === undefined ? [] : await readFiles(current.id, current.version);
     const artifactId = current?.id ?? newId();
     const uploadId = newId();
@@ -291,23 +329,33 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
     return receipt;
   };
 
-  const list = async (
-    principal: Principal,
-    search: string,
-    cursor?: string,
-  ): Promise<ArtifactPage> => {
+  const list = async (principal: Principal, request: ListRequest): Promise<ArtifactPage> => {
+    const { cursor, scope = "all", search = "" } = request;
+
+    if (scope === "private") {
+      requireAdmin(principal);
+    }
+
     const page = await table.readPage("artifact", PAGE, cursor);
     const wanted = search.toLowerCase();
     const artifacts = page.items
       .map((item) => decodeArtifact(item))
       .filter(
         (artifact) =>
-          isVisible(principal, artifact) && artifact.title.toLowerCase().includes(wanted),
+          isVisible(principal, artifact) &&
+          isInScope(principal, artifact, scope) &&
+          (artifact.id === search || artifact.title.toLowerCase().includes(wanted)),
       );
 
     return artifacts.length === 0 && page.cursor !== undefined
-      ? list(principal, search, page.cursor)
+      ? list(principal, { ...request, cursor: page.cursor })
       : { artifacts, cursor: page.cursor };
+  };
+
+  const readManifest = async (principal: Principal, id: string, version?: number) => {
+    const artifact = await read(principal, id);
+
+    return readFiles(id, version ?? artifact.version);
   };
 
   const changeLive = async (artifact: Artifact, set: Values) => {
@@ -350,10 +398,19 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
       return { artifact, version };
     },
 
-    readManifest: async (principal: Principal, id: string, version?: number) => {
-      const artifact = await read(principal, id);
+    readManifest,
 
-      return readFiles(id, version ?? artifact.version);
+    openDownloads: async (principal: Principal, id: string, version?: number) => {
+      const files = await readManifest(principal, id, version);
+
+      return Promise.all(
+        files.map(async ({ bytes, key, path, sha256 }) => ({
+          path,
+          bytes,
+          sha256,
+          url: await blobs.signDownload(key),
+        })),
+      );
     },
 
     change: async (principal: Principal, id: string, changes: Changes): Promise<Artifact> => {

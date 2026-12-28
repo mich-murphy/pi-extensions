@@ -1,6 +1,6 @@
 import { html, raw } from "hono/html";
 import type { Access, Person } from "./accounts.ts";
-import type { Artifact, Defaults, Version } from "./model.ts";
+import type { Artifact, Defaults, Scope, Version } from "./model.ts";
 import type { Page } from "./pages.ts";
 
 const STYLE = `
@@ -23,6 +23,7 @@ export type Member = Pick<Person, "id" | "name" | "role"> & { readonly access: A
 
 export type ListView = Shared & {
   readonly search: string;
+  readonly scope: Scope;
   readonly artifacts: ReadonlyArray<Artifact>;
   readonly cursor: string | undefined;
   readonly names: Names;
@@ -79,9 +80,13 @@ function layout({ nonce, person }: Shared, title: string, body: Page): Page {
     </html>`;
 }
 
+function scopeOption(value: Scope, label: string, current: Scope): Page {
+  return html`<option value="${value}" ${value === current ? "selected" : ""}>${label}</option>`;
+}
+
 export function listPage(view: ListView): Page {
-  const { artifacts, cursor, names, search } = view;
-  const more = new URLSearchParams({ search, cursor: cursor ?? "" }).toString();
+  const { artifacts, cursor, names, person, scope, search } = view;
+  const more = new URLSearchParams({ search, scope, cursor: cursor ?? "" }).toString();
   const rows = artifacts.map(
     (artifact): Page =>
       html`<tr>
@@ -98,7 +103,15 @@ export function listPage(view: ListView): Page {
     view,
     "Artifacts",
     html`<form method="get" action="/">
-        <label>Search titles <input type="search" name="search" value="${search}" /></label>
+        <label>Title or ID <input type="search" name="search" value="${search}" /></label>
+        <label
+          >Show
+          <select name="scope">
+            ${scopeOption("all", "Mine and shared", scope)} ${scopeOption("mine", "Mine", scope)}
+            ${person.role === "admin" ? scopeOption("private", "Everyone's private artifacts", scope) : ""}
+          </select>
+        </label>
+        <button>Search</button>
       </form>
       ${
         rows.length === 0

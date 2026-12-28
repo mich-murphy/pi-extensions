@@ -9,6 +9,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { StoredFile } from "./model.ts";
 
 const UPLOAD_SECONDS = 900;
+const DOWNLOAD_SECONDS = 300;
 const SIGNED_HEADERS = ["content-length", "content-type", "if-none-match", "x-amz-checksum-sha256"];
 
 export type SignedUpload = {
@@ -57,6 +58,19 @@ export function openBlobs(client: S3Client, bucket: string) {
         headers: { "content-type": type, "if-none-match": "*", "x-amz-checksum-sha256": sha256 },
       };
     },
+
+    signDownload: async (key: string): Promise<string> =>
+      getSignedUrl(
+        client,
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          ResponseCacheControl: "no-store",
+          ResponseContentDisposition: "attachment",
+          ResponseContentType: "application/octet-stream",
+        }),
+        { expiresIn: DOWNLOAD_SECONDS },
+      ),
 
     read: async (key: string, range?: string) => {
       const { Body, ContentLength, ContentRange } = await client.send(

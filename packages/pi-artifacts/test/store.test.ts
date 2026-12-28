@@ -12,7 +12,7 @@ import { startDatabase, startStorage } from "./local-aws.ts";
 
 const HOUR_MS = 3_600_000;
 const SETUP_TIMEOUT_MS = 30_000;
-const TABLES = Array.from({ length: 14 }, (_unused, index) => `artifacts-${index}`);
+const TABLES = Array.from({ length: 17 }, (_unused, index) => `artifacts-${index}`);
 const START = Date.UTC(2027, 0, 1);
 const ana: Principal = { id: "ana", role: "member" };
 const ben: Principal = { id: "ben", role: "member" };
@@ -284,15 +284,15 @@ describe("the artifact store", () => {
     await Promise.all([sendAll(late.uploads, next), sendAll(deleted.uploads, next)]);
 
     await vi.waitFor(async () => {
-      const { artifacts } = await store.list(ben, "");
+      const { artifacts } = await store.list(ben, {});
       expect(artifacts).toMatchObject([{ id: artifactId }]);
     });
     await store.change(ana, artifactId, { visibility: "private" });
-    await expect(store.list(ben, "")).resolves.toMatchObject({ artifacts: [] });
+    await expect(store.list(ben, {})).resolves.toMatchObject({ artifacts: [] });
     await expect(store.commit(ben, late.uploadId)).rejects.toThrow("does not exist");
     await store.remove(ana, artifactId);
     await expect(store.commit(ana, deleted.uploadId)).rejects.toThrow("does not exist");
-    await expect(store.list(ana, "")).resolves.toMatchObject({ artifacts: [] });
+    await expect(store.list(ana, {})).resolves.toMatchObject({ artifacts: [] });
   });
 
   test("changes the title and lifetime, and searches by title", async () => {
@@ -303,11 +303,11 @@ describe("the artifact store", () => {
     await store.change(ana, artifactId, decodeChanges({ title: "Budget", lifetimeDays: 365 }));
 
     await vi.waitFor(async () => {
-      const { artifacts } = await store.list(ana, "budg");
+      const { artifacts } = await store.list(ana, { search: "budg" });
       expect(artifacts).toMatchObject([{ id: artifactId, expiresAt: START + 366 * DAY_MS }]);
     });
-    await expect(store.list(ana, "plan")).resolves.toMatchObject({ artifacts: [] });
-    await expect(store.list(ben, "")).resolves.toMatchObject({ artifacts: [] });
+    await expect(store.list(ana, { search: "plan" })).resolves.toMatchObject({ artifacts: [] });
+    await expect(store.list(ben, {})).resolves.toMatchObject({ artifacts: [] });
     await expect(store.change(ana, artifactId, {})).rejects.toThrow("nothing to change");
   });
 
@@ -350,6 +350,77 @@ describe("the artifact store", () => {
     });
   });
 
+  test("refuses files made from a version that is no longer the latest", async () => {
+    const { store } = openAll();
+    const files = { "index.md": "1" };
+    const { artifactId } = await publish(store, ana, creating(files, "organization"), files);
+    const next = { "index.md": "2" };
+    await publish(store, ben, updating(artifactId, next), next);
+    const startFrom = async (baseVersion: number) =>
+      store.start(
+        ana,
+        decodePublishRequest({
+          ...updating(artifactId, { "index.md": "3" }),
+          target: { artifactId, keepOtherFiles: false, baseVersion },
+        }),
+      );
+
+    await expect(startFrom(1)).rejects.toThrow("came from version 1, but the latest is version 2");
+    await expect(startFrom(2)).resolves.toMatchObject({ artifactId });
+  });
+
+  test("gives the original files through short-lived links, to people with access", async () => {
+    const { store } = openAll();
+    const files = { "index.md": "# One", "a/b.txt": "b" };
+    const { artifactId } = await publish(store, ana, creating(files), files);
+    const downloads = await store.openDownloads(ana, artifactId);
+    const received = await Promise.all(
+      downloads.map(async ({ path, url }) => {
+        const response = await fetch(url);
+
+        return [path, await response.text()];
+      }),
+    );
+    const limits = downloads.map(({ url }) => {
+      const { searchParams } = new URL(url);
+
+      return ["X-Amz-Expires", "response-content-disposition"].map((it) => searchParams.get(it));
+    });
+
+    expect(Object.fromEntries(received)).toStrictEqual(files);
+    expect(limits).toStrictEqual(downloads.map(() => ["300", "attachment"]));
+    await expect(store.openDownloads(ben, artifactId)).rejects.toThrow("does not exist");
+    time += 30 * DAY_MS;
+    await expect(store.openDownloads(ana, artifactId)).rejects.toThrow("has expired");
+  });
+
+  test("lists other people's private artifacts only when an admin asks for them", async () => {
+    const { store } = openAll();
+    const files = { "index.md": "x" };
+    const own = await publish(store, ana, creating(files), files);
+    const shared = await publish(store, ana, creating(files, "organization"), files);
+    const other = await publish(store, ben, creating(files), files);
+    const idsFor = async (...request: Parameters<typeof store.list>) => {
+      const { artifacts } = await store.list(...request);
+
+      return artifacts.map(({ id }) => id).toSorted();
+    };
+
+    await vi.waitFor(async () => {
+      await expect(idsFor(admin, { scope: "private" })).resolves.toStrictEqual(
+        [own.artifactId, other.artifactId].toSorted(),
+      );
+      await expect(idsFor(admin, {})).resolves.toStrictEqual([shared.artifactId]);
+    });
+    await expect(idsFor(ben, {})).resolves.toStrictEqual(
+      [shared.artifactId, other.artifactId].toSorted(),
+    );
+    await expect(idsFor(ben, { scope: "mine" })).resolves.toStrictEqual([other.artifactId]);
+    await expect(idsFor(ana, { search: own.artifactId })).resolves.toStrictEqual([own.artifactId]);
+    await expect(idsFor(ben, { search: own.artifactId })).resolves.toStrictEqual([]);
+    await expect(idsFor(ben, { scope: "private" })).rejects.toThrow("Only an admin");
+  });
+
   test("retries when DynamoDB reports a transaction conflict", async () => {
     const { store } = openAll();
     const conflicts = failTransactions(2);
@@ -365,7 +436,7 @@ describe("the artifact store", () => {
     const batches = shortenBatches(2);
 
     await vi.waitFor(async () => {
-      const { artifacts } = await store.list(ana, "");
+      const { artifacts } = await store.list(ana, {});
       expect(artifacts).toMatchObject([{ id: artifactId }]);
     });
     expect(batches.left()).toBe(0);
@@ -382,6 +453,9 @@ describe("the artifact store", () => {
 describe("artifact requests", () => {
   test.each([
     ["a parent folder", { path: "../x" }],
+    ["a parent folder after a line separator", { path: "a\u2028/../x" }],
+    ["a hidden file", { path: "a/.env" }],
+    ["a hidden folder", { path: ".git/config" }],
     ["an absolute path", { path: "/x" }],
     ["an empty segment", { path: "a//x" }],
     ["a control character", { path: "a\u0000" }],
@@ -399,6 +473,11 @@ describe("artifact requests", () => {
         files: [{ ...file, ...change }],
       }),
     ).toThrow(`["files"][0]["${Object.keys(change).join()}"]`);
+  });
+
+  test("refuses a title that can disguise itself", () => {
+    expect(() => decodeChanges({ title: "a\u202Egnp.exe" })).toThrow('["title"]');
+    expect(decodeChanges({ title: "Año 計画 👩‍💻" })).toStrictEqual({ title: "Año 計画 👩‍💻" });
   });
 
   test("has no public visibility and no lifetime over a year", () => {
