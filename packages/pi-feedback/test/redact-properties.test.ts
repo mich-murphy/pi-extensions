@@ -232,4 +232,3 @@ describe("composed credential redaction", () => {
     assert.equal(redact('password="FAKE Z"'), 'password="<secret>"');
   });
 });
-
