@@ -1,6 +1,7 @@
 import type {
   AgentBeforeSettleEvent,
   BoundaryResult,
+  ContextEvent,
   ExtensionAPI,
   ExtensionContext,
   SessionEntry,
@@ -40,6 +41,16 @@ function pushesIfAnotherIsAllowed(branch: ReadonlyArray<SessionEntry>): number |
     sincePrompt.slice(latestPush).some((entry) => hasRole(entry, "toolResult"));
 
   return pushes < MAX_PUSHES_PER_PROMPT && ledToWork ? pushes : undefined;
+}
+
+function isUnansweredPush(messages: ContextEvent["messages"], index: number): boolean {
+  const message = messages[index];
+
+  return (
+    message?.role === "custom" &&
+    message.customType === MESSAGE_TYPE &&
+    messages.slice(index + 1).find(({ role }) => role !== "custom")?.role === "user"
+  );
 }
 
 function endedBy({ context, outcome }: AgentBeforeSettleEvent): string | undefined {
@@ -124,6 +135,12 @@ export function registerFinish(
 
       return { entries: decided({ push: false, error: reason }) };
     }
+  });
+
+  pi.on("context", ({ messages }) => {
+    const kept = messages.filter((_message, index) => !isUnansweredPush(messages, index));
+
+    return kept.length === messages.length ? undefined : { messages: kept };
   });
 
   pi.registerCommand("finish", toggle.command);

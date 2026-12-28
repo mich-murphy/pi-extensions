@@ -14,7 +14,7 @@ The extension checks a turn only when all of these are true:
 - The session has a user interface. Subagents and `pi -p` aren't affected.
 - You didn't cancel the turn, and no message is queued.
 
-It continues at most three times for each of your prompts, or once if the agent is waiting for something. It stops sooner if a continuation leads to no tool call. If Jev fails or takes longer than two seconds, the turn ends as normal. Pi shows a warning, and the footer says `Automatic continue: last check failed` until a check works again.
+It continues at most three times for each of your prompts, or once if the agent is waiting for something. It stops sooner if a continuation leads to no tool call. If you press Escape during the check, the turn stays ended. The automated message can still appear in the session, but the model doesn't see it. If Jev fails or takes longer than two seconds, the turn ends as normal. Pi shows a warning, and the footer says `Automatic continue: last check failed` until a check works again.
 
 ## What it sends to TypeSafe
 

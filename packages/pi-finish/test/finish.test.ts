@@ -387,9 +387,17 @@ describe("automatic continue", () => {
     expect(decisions()).toStrictEqual([{ push: false, error: "Jev took longer than two seconds" }]);
   });
 
+  test("keeps an answered push in the model's context", async () => {
+    const { session, requests } = await start([UNFINISHED, PROBE, FINISHED, FINISHED]);
+    await session.prompt("Fix the parser and test it");
+    await session.prompt("Thanks");
+
+    expect(requests[3]).toContain(PUSH);
+  });
+
   test("does not continue when the user cancels during the check", async () => {
     const active: { session?: AgentSession } = {};
-    const { session, requests } = await start([UNFINISHED], {
+    const { session, requests } = await start([UNFINISHED, FINISHED], {
       classify: async (context) => {
         void active.session?.abort();
 
@@ -398,8 +406,11 @@ describe("automatic continue", () => {
     });
     active.session = session;
     await session.prompt("Fix the parser");
-
     expect(requests).toHaveLength(1);
+
+    await session.prompt("Stop there");
+    expect(requests[1]).toContain("Stop there");
+    expect(requests[1]).not.toContain(PUSH);
   });
 
   test("sends nothing to Jev for a model it wasn't tuned on", async () => {
