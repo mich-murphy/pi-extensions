@@ -15,8 +15,8 @@ export function trackSubagents(pi: Pick<ExtensionAPI, "on" | "events">): () => b
     service = getSubagentsService();
   });
 
-  pi.on("input", (_event, ctx) => {
-    if (ctx.isIdle()) {
+  pi.on("input", (event, ctx) => {
+    if (event.source !== "extension" && ctx.isIdle()) {
       uncollected.clear();
     }
   });

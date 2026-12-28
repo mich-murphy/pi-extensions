@@ -69,8 +69,10 @@ export function registerFinish(
 
   let compactionCancelled = false;
 
-  pi.on("input", () => {
-    compactionCancelled = false;
+  pi.on("input", (_event, ctx) => {
+    if (ctx.isIdle()) {
+      compactionCancelled = false;
+    }
   });
 
   pi.on("agent_settled", () => {

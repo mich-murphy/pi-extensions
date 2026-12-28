@@ -365,6 +365,28 @@ describe("automatic continue", () => {
     expect(requests[2]).toContain(PUSH);
   });
 
+  test("keeps a cancelled compaction in mind when a message is refused during the turn", async () => {
+    const refused: Array<Promise<Array<PromiseSettledResult<unknown>>>> = [];
+    const { session, requests } = await start(["Noted.", ANNOUNCEMENT], {
+      compaction: { enabled: true, reserveTokens: 199_999, keepRecentTokens: 1 },
+      onRequest: [
+        () => undefined,
+        (active) => {
+          active.setAutoCompactionEnabled(false);
+          refused.push(Promise.allSettled([active.prompt("Stop")]));
+        },
+      ],
+      before: (pi) => {
+        pi.on("session_before_compact", () => ({ cancel: true }));
+      },
+    });
+    await session.prompt("Read the parser");
+    await session.prompt("Fix the parser");
+
+    await expect(refused[0]).resolves.toMatchObject([{ status: "rejected" }]);
+    expect(requests).toHaveLength(2);
+  });
+
   test("does not continue a run that no user prompt started", async () => {
     const { session, requests } = await start([ANNOUNCEMENT]);
     await session.sendCustomMessage(

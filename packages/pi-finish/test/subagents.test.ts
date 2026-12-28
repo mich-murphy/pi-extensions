@@ -421,4 +421,36 @@ describe("background subagents", () => {
 
     expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain(PUSH);
   });
+
+  test("still waits for a result when another extension sends the next prompt", async () => {
+    const { requests, session } = await start(
+      [
+        { reply: () => spawn },
+        {
+          reply: (transcript) => ({
+            type: "toolCall",
+            id: "collect",
+            name: "get_subagent_result",
+            arguments: { agent_id: agentId(transcript), wait: true },
+          }),
+        },
+        { reply: "Noted." },
+        { reply: ANNOUNCEMENT },
+      ],
+      { reply: "Reviewed." },
+      () => undefined,
+      () => undefined,
+    );
+    const service = getSubagentsService();
+    assert(service !== undefined);
+    await session.prompt(PROMPT);
+    await service.resume(
+      agentId(JSON.stringify(session.sessionManager.getEntries())),
+      "CHILD TASK again",
+      { claimOutcome: true },
+    );
+    await session.prompt("Carry on", { source: "extension" });
+
+    expect(requests).toHaveLength(4);
+  });
 });
