@@ -4,7 +4,6 @@ import { clip } from "./packet";
 import type { Packet } from "./packet";
 import { RULES } from "./rules";
 
-const JEV_VERSION = "jev-1.16.0";
 const TIMEOUT_MS = 2000;
 const PACKET_LIMIT = 56_000;
 
@@ -164,7 +163,7 @@ export async function judge(
   registry: Pick<ExtensionContext["modelRegistry"], "classify" | "findOfType">,
 ): Promise<Verdict> {
   const gate = GATES.get(modelId);
-  const jev = registry.findOfType("classifier", "typesafe", "jev-latest");
+  const jev = registry.findOfType("classifier", "radius", "jev");
 
   if (gate === undefined || jev === undefined) {
     throw new Error("Jev isn't available for this model");
@@ -173,7 +172,7 @@ export async function judge(
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   const [full, short] = await Promise.all(
     requests(packet).map(async (context) =>
-      read(await registry.classify({ ...jev, id: JEV_VERSION }, context, { signal })),
+      read(await registry.classify(jev, context, { signal })),
     ),
   );
 

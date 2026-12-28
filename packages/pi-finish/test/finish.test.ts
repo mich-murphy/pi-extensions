@@ -123,14 +123,14 @@ async function start(
     noContextFiles: true,
     extensionFactories: [
       (pi) => {
-        pi.registerProvider("typesafe", {
+        pi.registerProvider("radius", {
           name: "Offline Jev",
           baseUrl: "scripted://offline",
           apiKey: "scripted-offline",
           models: [
             {
               type: "classifier",
-              id: "jev-latest",
+              id: "jev",
               name: "Jev",
               api: "finish-jev",
               input: ["text"],
