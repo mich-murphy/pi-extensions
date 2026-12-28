@@ -13,7 +13,7 @@ import type { AgentSession, BoundaryResult, ExtensionAPI } from "@earendil-works
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
 import { scriptedTurn } from "../../../test-support/scripted-turn";
-import { registerFinish } from "../finish";
+import finish from "../index";
 
 const ANNOUNCEMENT = "The parser is fixed.\n\nI'm now adding the regression test.";
 const PUSH = "Automated check from the harness";
@@ -51,18 +51,10 @@ async function start(
   turns: ReadonlyArray<string | typeof PROBE | CutOff>,
   {
     hasUI = true,
-    awaitingSubagents = false,
     onRequest = [],
-    compaction = { enabled: false },
     before = () => undefined,
   }: {
     readonly hasUI?: boolean;
-    readonly awaitingSubagents?: boolean;
-    readonly compaction?: {
-      readonly enabled: boolean;
-      readonly reserveTokens?: number;
-      readonly keepRecentTokens?: number;
-    };
     readonly before?: (pi: ExtensionAPI) => void;
     readonly onRequest?: ReadonlyArray<(session: AgentSession) => void>;
   } = {},
@@ -73,7 +65,7 @@ async function start(
   const running: { session?: AgentSession } = {};
   const settingsManager = SettingsManager.inMemory({
     retry: { enabled: false },
-    compaction,
+    compaction: { enabled: false },
   });
 
   const resourceLoader = new DefaultResourceLoader({
@@ -125,7 +117,7 @@ async function start(
           },
         });
         before(pi);
-        registerFinish(pi, { awaitingSubagents: () => awaitingSubagents });
+        finish(pi);
       },
     ],
   });
@@ -214,6 +206,7 @@ describe("automatic continue", () => {
 
   test.each([
     ["a finished report", "I fixed the parser and all tests pass."],
+    ["an announcement followed by its result", "I'm running the tests now.\n\nAll tests pass."],
     ["a question", "Should I use the new parser?\n\nI'm leaning towards it, and drafting it now."],
     ["work that waits for the user", "I'm preparing the release once you approve it."],
     ["work that waits for a reviewer", "I'm merging it after the reviewers report."],
@@ -235,13 +228,6 @@ describe("automatic continue", () => {
 
   test("leaves a reply that was cut off at the output limit alone", async () => {
     const { session, requests } = await start([{ cutOff: ANNOUNCEMENT }]);
-    await session.prompt("Fix the parser");
-
-    expect(requests).toHaveLength(1);
-  });
-
-  test("does nothing while a subagent is running", async () => {
-    const { session, requests } = await start([ANNOUNCEMENT], { awaitingSubagents: true });
     await session.prompt("Fix the parser");
 
     expect(requests).toHaveLength(1);
@@ -283,108 +269,6 @@ describe("automatic continue", () => {
     await session.prompt("Fix the parser");
 
     expect(requests).toHaveLength(1);
-  });
-
-  test("does not continue after the user cancels automatic compaction", async () => {
-    const cancelled: Array<string> = [];
-    const { session, requests } = await start(["Noted.", ANNOUNCEMENT], {
-      compaction: { enabled: true, reserveTokens: 199_999, keepRecentTokens: 1 },
-      before: (pi) => {
-        pi.on("session_before_compact", (event) => {
-          cancelled.push(event.reason);
-
-          return { cancel: true };
-        });
-      },
-    });
-    await session.prompt("Read the parser");
-    await session.prompt("Fix the parser");
-
-    expect(cancelled.length).toBeGreaterThan(0);
-    expect(requests).toHaveLength(2);
-  });
-
-  test("does not continue after the user cancels compaction before the prompt starts", async () => {
-    const cancelled: Array<string> = [];
-    const { session, requests } = await start(["Noted.", ANNOUNCEMENT], {
-      compaction: { enabled: true, reserveTokens: 199_999, keepRecentTokens: 1 },
-      onRequest: [
-        () => undefined,
-        (active) => {
-          active.setAutoCompactionEnabled(false);
-        },
-      ],
-      before: (pi) => {
-        pi.on("session_before_compact", (event) => {
-          cancelled.push(event.reason);
-
-          return { cancel: true };
-        });
-      },
-    });
-    await session.prompt("Read the parser");
-    const beforePrompt = cancelled.length;
-    await session.prompt("Fix the parser");
-
-    expect(cancelled.length).toBeGreaterThan(beforePrompt);
-    expect(requests).toHaveLength(2);
-  });
-
-  test("continues again after a prompt that failed to start following a cancelled compaction", async () => {
-    const cancelled: Array<string> = [];
-    const { session, requests } = await start(["Noted.", ANNOUNCEMENT, "Done."], {
-      compaction: { enabled: true, reserveTokens: 199_999, keepRecentTokens: 1 },
-      before: (pi) => {
-        const breakSecondPrompt = vi
-          .fn<(options: object) => void>()
-          .mockImplementationOnce(() => undefined)
-          .mockImplementationOnce((options) => {
-            Reflect.deleteProperty(options, "selectedTools");
-          });
-        pi.on("session_before_compact", (event) => {
-          cancelled.push(event.reason);
-
-          return { cancel: true };
-        });
-        pi.on("before_agent_start", (event) => {
-          breakSecondPrompt(event.systemPromptOptions);
-        });
-      },
-    });
-    await session.prompt("Read the parser");
-    const beforePrompt = cancelled.length;
-    await expect(session.prompt("Fix the parser")).rejects.toThrow(
-      "Cannot read properties of undefined",
-    );
-    expect(cancelled.length).toBeGreaterThan(beforePrompt);
-
-    session.setAutoCompactionEnabled(false);
-    await session.prompt("Fix the parser");
-
-    expect(requests).toHaveLength(3);
-    expect(requests[2]).toContain(PUSH);
-  });
-
-  test("keeps a cancelled compaction in mind when a message is refused during the turn", async () => {
-    const refused: Array<Promise<Array<PromiseSettledResult<unknown>>>> = [];
-    const { session, requests } = await start(["Noted.", ANNOUNCEMENT], {
-      compaction: { enabled: true, reserveTokens: 199_999, keepRecentTokens: 1 },
-      onRequest: [
-        () => undefined,
-        (active) => {
-          active.setAutoCompactionEnabled(false);
-          refused.push(Promise.allSettled([active.prompt("Stop")]));
-        },
-      ],
-      before: (pi) => {
-        pi.on("session_before_compact", () => ({ cancel: true }));
-      },
-    });
-    await session.prompt("Read the parser");
-    await session.prompt("Fix the parser");
-
-    await expect(refused[0]).resolves.toMatchObject([{ status: "rejected" }]);
-    expect(requests).toHaveLength(2);
   });
 
   test("does not continue a run that no user prompt started", async () => {
@@ -436,20 +320,21 @@ describe("automatic continue", () => {
     expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain(PUSH);
   });
 
-  test("adds nothing when another extension asks to continue without a message", async () => {
-    const { requests, session } = await start([ANNOUNCEMENT], {
+  test("keeps entries that another extension adds at the end of the turn", async () => {
+    const { requests, session } = await start([ANNOUNCEMENT, "Done."], {
       before: (pi) => {
-        const continueOnce = vi.fn<() => BoundaryResult | undefined>().mockReturnValueOnce({
+        const noteOnce = vi.fn<() => BoundaryResult | undefined>().mockReturnValueOnce({
           entries: [{ type: "custom", customType: "note", data: {} }],
-          continue: true,
         });
-        pi.on("agent_before_settle", () => continueOnce());
+        pi.on("agent_before_settle", () => noteOnce());
       },
     });
     await session.prompt("Fix the parser");
 
-    expect(requests).toHaveLength(1);
-    expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain(PUSH);
+    expect(requests).toHaveLength(2);
+    expect(session.sessionManager.getEntries()).toContainEqual(
+      expect.objectContaining({ type: "custom", customType: "note" }),
+    );
   });
 
   test("stops when a push after earlier tool use leads to no tool call", async () => {

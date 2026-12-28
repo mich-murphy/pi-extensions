@@ -52,13 +52,8 @@ function endsOnAnnouncement({ context }: AgentBeforeSettleEvent): boolean {
   return announcesWork(text.join("\n\n"));
 }
 
-export type FinishDependencies = {
-  readonly awaitingSubagents: () => boolean;
-};
-
 export function registerFinish(
   pi: Pick<ExtensionAPI, "on" | "registerCommand" | "appendEntry">,
-  { awaitingSubagents }: FinishDependencies,
 ): void {
   const toggle = sessionToggle<ExtensionContext>(pi, {
     name: "finish",
@@ -67,30 +62,11 @@ export function registerFinish(
     changed: () => undefined,
   });
 
-  let compactionCancelled = false;
-
-  pi.on("input", (_event, ctx) => {
-    if (ctx.isIdle()) {
-      compactionCancelled = false;
-    }
-  });
-
-  pi.on("agent_settled", () => {
-    compactionCancelled = false;
-  });
-
-  pi.on("session_compact_failed", (event) => {
-    compactionCancelled ||= event.aborted && event.reason !== "manual";
-  });
-
   pi.on("agent_before_settle", (event, ctx): BoundaryResult | undefined => {
     if (
-      compactionCancelled ||
-      event.continue ||
       event.context.pendingMessages.length > 0 ||
       !ctx.hasUI ||
       !toggle.enabled(ctx.sessionManager) ||
-      awaitingSubagents() ||
       !endsOnAnnouncement(event) ||
       !mayPush(ctx.sessionManager.getBranch())
     ) {
