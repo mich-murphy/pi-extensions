@@ -377,6 +377,28 @@ describe("viewing an artifact", () => {
     await expect(library.text()).resolves.toBe("mermaid-13.0.0.min.js");
   });
 
+  test("points an index's links at the pages for a session and a drawing", async () => {
+    const files = {
+      "index.md": "[chat](chat.jsonl) [logo](logo.svg) [data](data.bin)",
+      "chat.jsonl": "{}",
+      "chat.jsonl.html": "session page",
+      "logo.svg": "<svg/>",
+      "data.bin": "x",
+    };
+    const id = await publish(files, "index.md");
+    const view = await openView(await signIn(ana), id);
+    const index = await view.get(view.entry);
+    const text = await index.text();
+    const chat = await view.get("chat.jsonl.html");
+    const logo = await view.get("logo.svg.html");
+
+    expect(text).toContain('href="chat.jsonl.html"');
+    expect(text).toContain('href="logo.svg.html"');
+    expect(text).toContain('href="data.bin"');
+    await expect(chat.text()).resolves.toBe("session page");
+    await expect(logo.text()).resolves.toContain('<img src="./logo.svg"');
+  });
+
   test("plays recordings with its own player, and serves no other assets", async () => {
     const view = await openView(await signIn(ana), await publish({ "a.cast": "{}" }, "a.cast"));
     const page = await view.get(view.entry);

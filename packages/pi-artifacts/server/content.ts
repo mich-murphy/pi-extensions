@@ -182,9 +182,8 @@ export function createContent(options: ContentOptions) {
 
     if (canRender(path) && bytes <= MAX_RENDER_BYTES) {
       const { body } = await blobs.read(key);
-      const paths = new Set(files.map((file) => file.path));
-      const rendered = [...paths].filter(
-        (candidate) => canRender(candidate) && !paths.has(renderedPath(candidate)),
+      const rendered = files.flatMap((file) =>
+        canRender(file.path) || servedType(file) === "image/svg+xml" ? [file.path] : [],
       );
       page = render({
         path,
