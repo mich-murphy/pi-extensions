@@ -24,9 +24,14 @@ const FAILING = "Automatic continue: last check failed";
 const PROBE = { calls: "probe" } as const;
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const cleanups: Array<() => Promise<void>> = [];
+const noAction = () => undefined;
 
 type CutOff = { readonly cutOff: string };
-type Classify = (context: ClassifierContext, signal?: AbortSignal) => Promise<Answered>;
+type Classify = (
+  context: ClassifierContext,
+  signal?: AbortSignal,
+  maxRetries?: number,
+) => Promise<Answered>;
 type Answered = Pick<ClassifierResult, "answers" | "stopReason" | "errorMessage">;
 
 async function fakeJev({ state, questions }: ClassifierContext): Promise<Answered> {
@@ -157,7 +162,7 @@ async function start(
                   provider: model.provider,
                   model: model.id,
                   timestamp: Date.now(),
-                  ...(await classify(context, options?.signal)),
+                  ...(await classify(context, options?.signal, options?.maxRetries)),
                 };
               },
             },
@@ -394,6 +399,31 @@ describe("automatic continue", () => {
 
     expect(requests).toHaveLength(1);
     expect(decisions()).toStrictEqual([{ push: false, error: "Jev took longer than two seconds" }]);
+  });
+
+  test("asks Jev without retries", async () => {
+    const retries: Array<number | undefined> = [];
+    const { session } = await start([FINISHED], {
+      classify: async (context, _signal, maxRetries) => {
+        retries.push(maxRetries);
+
+        return fakeJev(context);
+      },
+    });
+    await session.prompt("Fix the parser");
+
+    expect(retries).toStrictEqual([0, 0]);
+  });
+
+  test("keeps an answered push in the model's context after a later cancel", async () => {
+    const { session, requests } = await start([UNFINISHED, PROBE, FINISHED, FINISHED, FINISHED], {
+      onRequest: [noAction, noAction, noAction, (active) => void active.abort()],
+    });
+    await session.prompt("Fix the parser and test it");
+    await session.prompt("Thanks");
+    await session.prompt("Carry on");
+
+    expect(requests[4]).toContain(PUSH);
   });
 
   test("keeps an answered push in the model's context", async () => {

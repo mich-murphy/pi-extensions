@@ -15,6 +15,26 @@ describe("redact", () => {
   });
 
   test.each([
+    [
+      "password",
+      `https://user:${"p".repeat(3000)}@host.example`,
+      `https://user:${REDACTED}@host.example`,
+    ],
+    [
+      "user name",
+      `https://${"u".repeat(3000)}:hunter2@host.example`,
+      `https://${"u".repeat(3000)}:${REDACTED}@host.example`,
+    ],
+    [
+      "variable name",
+      `TOKEN_${"A".repeat(3000)}=hunter2value`,
+      `TOKEN_${"A".repeat(3000)}=${REDACTED}`,
+    ],
+  ])("removes a credential with a very long %s", (_name, input, expected) => {
+    expect(redact(input)).toBe(expected);
+  });
+
+  test.each([
     ["an Anthropic key", `key sk-ant-${"a".repeat(32)} end`, `key ${REDACTED} end`],
     ["a GitHub token", `ghp_${"b".repeat(36)}`, REDACTED],
     ["a fine-grained GitHub token", `github_pat_${"c".repeat(40)}`, REDACTED],
