@@ -316,4 +316,17 @@ describe("tool hints", () => {
       router__models_delete: deletes,
     });
   });
+
+  test.each([
+    ["routing_rules_publish", "read the active source before replacing it"],
+    ["routing_rules_publish", "confirm the intended effect with the user"],
+    ["routing_rules_revoke", "Confirm with the user unless they explicitly asked"],
+    ["models_upsert", "Read the current models with models_list before changing one"],
+    ["models_delete", "Confirm with the user unless they explicitly asked"],
+  ])("%s tells the agent to %s", async (name, guidance) => {
+    const { session } = await setup();
+    const tool = session.getAllTools().find((listed) => listed.name === `router__${name}`);
+
+    expect(tool?.description).toContain(guidance);
+  });
 });

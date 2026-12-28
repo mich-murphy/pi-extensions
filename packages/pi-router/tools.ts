@@ -167,7 +167,7 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
   operation({
     name: "routing_rules_publish",
     description:
-      "Publish a custom rule. The same rule_id creates a new version, which every virtual model using the rule switches to. The source isn't run, so test it first.",
+      "Publish a custom rule. The source isn't run, so test it first. The same rule_id creates a new version, which every virtual model using the rule switches to: read the active source before replacing it, and confirm the intended effect with the user.",
     parameters: Type.Object({
       rule_id: ruleId,
       name: Type.String(),
@@ -181,7 +181,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
   }),
   operation({
     name: "routing_rules_revoke",
-    description: "Delete a custom rule that no enabled virtual model uses.",
+    description:
+      "Delete a custom rule that no enabled virtual model uses. Confirm with the user unless they explicitly asked for its removal.",
     parameters: Type.Object({ ruleId }, onlyDeclared),
     annotations: DELETES,
     run: async (params, { store }) => Result.map(await store.revokeRule(params.ruleId), done),
@@ -204,7 +205,7 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
   operation({
     name: "models_upsert",
     description:
-      "Create or replace the virtual model called name. Send a different id to rename it.",
+      "Create or replace the virtual model called name. Send a different id to rename it. Read the current models with models_list before changing one.",
     parameters: Type.Object({
       name,
       id: Type.Optional(Type.String()),
@@ -216,7 +217,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
   }),
   operation({
     name: "models_delete",
-    description: "Delete a virtual model.",
+    description:
+      "Delete a virtual model. Confirm with the user unless they explicitly asked for its deletion.",
     parameters: Type.Object({ name }, onlyDeclared),
     annotations: DELETES,
     run: async (params, { store }) => Result.map(await store.deleteModel(params.name), done),
