@@ -40,6 +40,7 @@ The command prints the link. The following table lists the options:
 | Option | Effect |
 | --- | --- |
 | `--id ID` | Adds a version to an existing artifact. You can't combine it with the title, visibility, or lifetime. |
+| `--replace-all` | With `--id`, removes the artifact's files that aren't in this publish. Use it for a site whose file names change with each build. |
 | `--title TEXT` | Sets the title of a new artifact. |
 | `--visibility private` or `--visibility organization` | Sets who can see a new artifact. |
 | `--lifetime-days DAYS` | Sets how long a new artifact lasts, from 1 to 365 days. |
@@ -51,4 +52,4 @@ If Gitleaks finds a possible secret, the command publishes nothing.
 
 A workflow's access lasts 15 minutes, and only lets it publish. It owns the artifacts that it creates. It can add versions to those, and to artifacts that everyone in the company can see.
 
-An admin can remove a workflow's access on the service's **Admin** page.
+An admin can remove a workflow's access on the service's **Admin** page. Its artifacts then move to that admin.

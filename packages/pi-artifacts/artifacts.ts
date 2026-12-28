@@ -34,16 +34,23 @@ const PUBLISH_PARAMETERS = Type.Object({
     ...ID,
     description: "Existing artifact to add a new version to. Its link stays the same.",
   }),
-  keepOtherFiles: Type.Optional(
+  replaceAll: Type.Optional(
     Type.Boolean({
-      description: "With id: keep the files of the current version that aren't in path.",
+      description:
+        "With id: remove every file that isn't in path. By default, the artifact's other files stay.",
+    }),
+  ),
+  remove: Type.Optional(
+    Type.Array(Type.String(), {
+      maxItems: 500,
+      description: "With id: files to remove from the artifact, by their path inside it.",
     }),
   ),
   baseVersion: Type.Optional(
     Type.Integer({
       minimum: 1,
       description:
-        "With id: the version these files were made from, such as the one artifacts_download gave. Always set it when you edited an earlier version, so a colleague's newer one isn't lost.",
+        "With id: the version these files were made from, such as the one artifacts_download gave. Always set it for an edited copy. Pi then sends only the files you changed, so newer changes to other files stay.",
     }),
   ),
   notes: Type.Optional(
@@ -220,7 +227,7 @@ function registerTools(pi: ArtifactsRegistration, dependencies: ArtifactsDepende
     name: "artifacts_publish",
     label: "Publish artifact",
     description:
-      "Publish a file or folder to the company's artifacts service and get a link that needs a company sign-in. Markdown, Mermaid, CSV, JSON, JSON Lines, asciinema recordings and Pi sessions become readable pages. To share several documents, add an index.md that links to them. HTML can run its own scripts, but can't load anything from outside. The user confirms each publish. The company's default audience and lifetime apply unless you set them, and the confirmation shows both.",
+      "Publish a file or folder to the company's artifacts service and get a link that needs a company sign-in. Markdown, Mermaid, CSV, JSON, JSON Lines, asciinema recordings and Pi sessions become readable pages. A single document is stored as index with its own extension. To share several documents, add an index.md that links to them. HTML can run its own scripts, but can't load anything from outside. The user confirms each publish. The company's default audience and lifetime apply unless you set them, and the confirmation shows both.",
     promptGuidelines: [
       "Call artifacts_publish only when the user asks to publish or share something.",
     ],

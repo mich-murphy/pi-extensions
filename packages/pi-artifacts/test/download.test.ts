@@ -33,7 +33,13 @@ async function serve(files: Files, sent = files): Promise<string> {
         expiresAt: 1,
       }),
     ],
-    [`/api/artifacts/${ID}/files`, JSON.stringify({ paths: Object.keys(files) })],
+    [
+      `/api/artifacts/${ID}/files`,
+      JSON.stringify({
+        entry: "index.md",
+        files: Object.keys(files).map((path) => ({ path, sha256: "" })),
+      }),
+    ],
     [
       `/api/artifacts/${ID}/downloads`,
       JSON.stringify({

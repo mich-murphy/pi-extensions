@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { TransactionCanceledException } from "@aws-sdk/client-dynamodb";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { openAccounts } from "../server/accounts.ts";
 import { openBlobs } from "../server/blobs.ts";
 import type { SignedUpload } from "../server/blobs.ts";
 import { cleanUp } from "../server/cleanup.ts";
@@ -12,7 +13,7 @@ import { startDatabase, startStorage } from "./local-aws.ts";
 
 const HOUR_MS = 3_600_000;
 const SETUP_TIMEOUT_MS = 30_000;
-const TABLES = Array.from({ length: 17 }, (_unused, index) => `artifacts-${index}`);
+const TABLES = Array.from({ length: 19 }, (_unused, index) => `artifacts-${index}`);
 const START = Date.UTC(2027, 0, 1);
 const ana: Principal = { id: "ana", role: "member" };
 const ben: Principal = { id: "ben", role: "member" };
@@ -35,6 +36,7 @@ function openAll(storageLimit = 10_000) {
 
   return {
     store: openStore({ table, blobs, now, storageLimit }),
+    accounts: openAccounts({ table, now }),
     clean: async () => cleanUp({ table, blobs, now }),
   };
 }
@@ -57,9 +59,14 @@ function creating(files: Files, visibility = "private") {
   });
 }
 
-function updating(artifactId: string, files: Files, keepOtherFiles = false) {
+function updating(
+  artifactId: string,
+  files: Files,
+  replaceAll = false,
+  remove: ReadonlyArray<string> = [],
+) {
   return decodePublishRequest({
-    target: { artifactId, keepOtherFiles },
+    target: { artifactId, remove, replaceAll },
     entry: "index.md",
     notes: "second",
     files: describeFiles(files),
@@ -91,6 +98,20 @@ function failTransactions(times: number) {
   );
 
   return { left: () => left };
+}
+
+function beforeNextTransaction(act: () => Promise<void>): void {
+  const waiting = [act];
+  database.client.middlewareStack.add(
+    (next, context) => async (args) => {
+      if (context.commandName === "TransactWriteItemsCommand") {
+        await waiting.pop()?.();
+      }
+
+      return next(args);
+    },
+    { name: "conflicts", step: "initialize" },
+  );
 }
 
 function shortenBatches(times: number) {
@@ -197,24 +218,25 @@ describe("the artifact store", () => {
     await expect(store.commit(ben, uploadId)).rejects.toThrow("This upload does not exist");
   });
 
-  test("lets one of two simultaneous versions win", async () => {
+  test("lets only one of two commits at the same moment win", async () => {
     const { store } = openAll();
-    const { artifactId } = await publish(store, ana, creating({ "index.md": "1" }), {
-      "index.md": "1",
+    const files = { "index.md": "1" };
+    const { artifactId } = await publish(store, ana, creating(files, "organization"), files);
+    const prepareChange = async (principal: Principal, text: string) => {
+      const change = { "index.md": text };
+      const { uploadId, uploads } = await store.start(principal, updating(artifactId, change));
+      await sendAll(uploads, change);
+
+      return uploadId;
+    };
+    const [first, second] = [await prepareChange(ana, "2"), await prepareChange(ben, "3")];
+    beforeNextTransaction(async () => {
+      await store.commit(ben, second);
     });
-    const started = await Promise.all(
-      ["2", "3"].map(async (text) => {
-        const files = { "index.md": text };
-        const { uploadId, uploads } = await store.start(ana, updating(artifactId, files));
-        await sendAll(uploads, files);
 
-        return uploadId;
-      }),
-    );
-    const results = await Promise.allSettled(started.map(async (id) => store.commit(ana, id)));
-
-    expect(results.map(({ status }) => status).toSorted()).toStrictEqual(["fulfilled", "rejected"]);
+    await expect(store.commit(ana, first)).rejects.toThrow("changed while you published");
     await expect(store.read(ana, artifactId)).resolves.toMatchObject({ version: 2 });
+    await expect(store.commit(ana, first)).resolves.toMatchObject({ version: 3 });
   });
 
   test("uploads only what changed and can keep the other files", async () => {
@@ -223,8 +245,8 @@ describe("the artifact store", () => {
     const { artifactId } = await publish(store, ana, creating(files), files);
     time += DAY_MS;
     const changed = { "index.md": "# Two" };
-    const second = await publish(store, ana, updating(artifactId, changed, true), changed);
-    const third = await publish(store, ana, updating(artifactId, changed), changed);
+    const second = await publish(store, ana, updating(artifactId, changed), changed);
+    const third = await publish(store, ana, updating(artifactId, changed, true), changed);
     const [kept, dropped, first] = await Promise.all(
       [2, 3, 1].map(async (version) => store.readManifest(ana, artifactId, version)),
     );
@@ -350,23 +372,46 @@ describe("the artifact store", () => {
     });
   });
 
-  test("refuses files made from a version that is no longer the latest", async () => {
+  test("adds each change to the latest version, and the later one wins", async () => {
     const { store } = openAll();
-    const files = { "index.md": "1" };
+    const files = { "index.md": "1", "both.txt": "1", "old.txt": "1" };
     const { artifactId } = await publish(store, ana, creating(files, "organization"), files);
-    const next = { "index.md": "2" };
-    await publish(store, ben, updating(artifactId, next), next);
-    const startFrom = async (baseVersion: number) =>
-      store.start(
-        ana,
-        decodePublishRequest({
-          ...updating(artifactId, { "index.md": "3" }),
-          target: { artifactId, keepOtherFiles: false, baseVersion },
-        }),
-      );
+    const mine = { "both.txt": "ana", "ana.txt": "ana" };
+    const theirs = { "both.txt": "ben", "ben.txt": "ben" };
+    const [first, second] = await Promise.all([
+      store.start(ana, updating(artifactId, mine)),
+      store.start(ben, updating(artifactId, theirs, false, ["old.txt"])),
+    ]);
+    await Promise.all([sendAll(first.uploads, mine), sendAll(second.uploads, theirs)]);
+    await store.commit(ana, first.uploadId);
+    await expect(store.commit(ben, second.uploadId)).resolves.toMatchObject({ version: 3 });
+    const manifest = await store.readManifest(ana, artifactId);
+    const hashes = new Map(manifest.map(({ path, sha256 }) => [path, sha256]));
 
-    await expect(startFrom(1)).rejects.toThrow("came from version 1, but the latest is version 2");
-    await expect(startFrom(2)).resolves.toMatchObject({ artifactId });
+    expect([...hashes.keys()].toSorted()).toStrictEqual([
+      "ana.txt",
+      "ben.txt",
+      "both.txt",
+      "index.md",
+    ]);
+    expect(hashes.get("both.txt")).toBe(createHash("sha256").update("ben").digest("base64"));
+    await expect(store.start(ana, updating(artifactId, {}, false, ["index.md"]))).rejects.toThrow(
+      "needs a page to open first",
+    );
+  });
+
+  test("moves anything a removed person still owns to the admin who removed them", async () => {
+    const { accounts, clean, store } = openAll();
+    await accounts.admit({ ...admin, name: "Ada" });
+    await accounts.admit({ ...ben, name: "Ben" });
+    await accounts.setAccess(admin, "ben", "removed");
+    const files = { "index.md": "late" };
+    const { artifactId } = await publish(store, ben, creating(files), files);
+
+    await vi.waitFor(async () => {
+      await clean();
+      await expect(store.read(admin, artifactId)).resolves.toMatchObject({ owner: "ada" });
+    });
   });
 
   test("gives the original files through short-lived links, to people with access", async () => {

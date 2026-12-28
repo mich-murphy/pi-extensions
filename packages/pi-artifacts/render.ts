@@ -4,18 +4,6 @@ import GithubSlugger from "github-slugger";
 import { Marked } from "marked";
 
 export const MAX_RENDER_BYTES = 5 * 1024 * 1024;
-export const INDEX_FILES = [
-  "index.html",
-  "index.htm",
-  "index.md",
-  "index.mmd",
-  "index.mermaid",
-  "index.csv",
-  "index.json",
-  "index.jsonl",
-  "index.ndjson",
-  "index.cast",
-];
 export const ASSETS = {
   mermaid: "mermaid-13.0.0.min.js",
   player: "asciinema-player-3.19.0.min.js",

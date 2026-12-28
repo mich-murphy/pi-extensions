@@ -2,9 +2,9 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { lookup } from "mrmime";
+import { INDEX_FILES } from "../entry.ts";
 import {
   ASSETS,
-  INDEX_FILES,
   MAX_RENDER_BYTES,
   canRender,
   render,

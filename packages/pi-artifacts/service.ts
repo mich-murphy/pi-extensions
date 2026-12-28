@@ -58,7 +58,12 @@ const Download = Schema.Struct({
   sha256: Schema.String,
   url: Schema.String,
 });
-const decodePaths = Schema.decodeUnknownSync(Schema.Struct({ paths: Schema.Array(Schema.String) }));
+const decodeListing = Schema.decodeUnknownSync(
+  Schema.Struct({
+    entry: Schema.String,
+    files: Schema.Array(Schema.Struct({ path: Schema.String, sha256: Schema.String })),
+  }),
+);
 const decodeDownloads = Schema.decodeUnknownSync(Schema.Struct({ files: Schema.Array(Download) }));
 const decodePerson = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
 const decodeProblem = Schema.decodeUnknownOption(
@@ -80,8 +85,8 @@ export type Publication = {
     | Settings
     | {
         readonly artifactId: string;
-        readonly keepOtherFiles: boolean;
-        readonly baseVersion?: number;
+        readonly remove: ReadonlyArray<string>;
+        readonly replaceAll: boolean;
       };
   readonly entry: string;
   readonly notes: string;
@@ -154,6 +159,10 @@ async function retrying<T>(
   );
 }
 
+export function digest(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("base64");
+}
+
 async function inParallel<Item, Result>(
   items: ReadonlyArray<Item>,
   run: (item: Item, stop: AbortSignal) => Promise<Result>,
@@ -188,9 +197,8 @@ async function fetchFile({ bytes, path, sha256, url }: typeof Download.Type, sig
   }
 
   const content = new Uint8Array(await response.arrayBuffer());
-  const digest = createHash("sha256").update(content).digest("base64");
 
-  if (content.byteLength !== bytes || digest !== sha256) {
+  if (content.byteLength !== bytes || digest(content) !== sha256) {
     throw new Error(`${JSON.stringify(path)} didn't arrive intact. Try again.`);
   }
 
@@ -278,19 +286,8 @@ export function openService(url: string, token: string) {
       return versions;
     },
 
-    readPaths: async (
-      id: string,
-      version: number,
-      signal?: AbortSignal,
-    ): Promise<ReadonlyArray<string>> => {
-      const { paths } = await send(
-        `artifacts/${id}/files?version=${version}`,
-        { method: "GET", signal },
-        decodePaths,
-      );
-
-      return paths;
-    },
+    readFiles: async (id: string, version: number, signal?: AbortSignal) =>
+      send(`artifacts/${id}/files?version=${version}`, { method: "GET", signal }, decodeListing),
 
     download: async (id: string, version: number, signal?: AbortSignal) => {
       const { files } = await send(
@@ -330,7 +327,7 @@ export function openService(url: string, token: string) {
               path,
               type,
               bytes: bytes.byteLength,
-              sha256: createHash("sha256").update(bytes).digest("base64"),
+              sha256: digest(bytes),
             })),
           },
         },

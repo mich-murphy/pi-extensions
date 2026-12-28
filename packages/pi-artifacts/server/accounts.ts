@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Schema } from "effect";
+import { handOver } from "./handover.ts";
 import { personKey, secretKey } from "./keys.ts";
 import { ArtifactError, requireAdmin } from "./model.ts";
 import type { Principal } from "./model.ts";
+import { readAll } from "./table.ts";
 import type { Key, Table, Values, Write } from "./table.ts";
 
 const MINUTE_MS = 60_000;
@@ -43,6 +45,7 @@ const Person = Schema.Struct({
   role: Schema.Literals(["admin", "member"]),
   state: Access,
   validAfter: Schema.optionalKey(Schema.Int),
+  successor: Schema.optionalKey(Schema.String),
 });
 
 const Ticket = Schema.Struct({
@@ -94,6 +97,18 @@ function isUsable(session: typeof Session.Type, client: Client, time: number): b
 
 function isAllowed(person: Person, session: typeof Session.Type): boolean {
   return person.state === "active" && session.createdAt > (person.validAfter ?? 0);
+}
+
+export async function readSuccessors(table: Table): Promise<ReadonlyMap<string, string>> {
+  const items = await readAll(table, "person");
+
+  return new Map(
+    items.flatMap((item): ReadonlyArray<[string, string]> => {
+      const { id, state, successor } = decodePerson(item);
+
+      return state === "removed" && successor !== undefined ? [[id, successor]] : [];
+    }),
+  );
 }
 
 export function openAccounts({ now, table }: AccountsOptions) {
@@ -280,13 +295,21 @@ export function openAccounts({ now, table }: AccountsOptions) {
 
       const changed = await table.transact([
         table.change(personKey(id), {
-          set: { state: access, validAfter: now() },
+          set: {
+            state: access,
+            validAfter: now(),
+            ...(access === "removed" ? { successor: principal.id } : null),
+          },
           when: "attribute_exists(#pk)",
         }),
       ]);
 
       if (!changed) {
         throw new ArtifactError("not-found", "This person has never signed in.");
+      }
+
+      if (access === "removed") {
+        await handOver(table, new Map([[id, principal.id]]));
       }
     },
   };

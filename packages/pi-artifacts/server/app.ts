@@ -435,10 +435,15 @@ export function createApp(options: AppOptions) {
   );
 
   app.get(`${ARTIFACT}/files`, async (c) => {
-    const version = parseVersion(c.req.query("version"));
-    const files = await store.readManifest(c.get("person"), c.req.param("id"), version);
+    const [person, id] = [c.get("person"), c.req.param("id")];
+    const wanted = parseVersion(c.req.query("version"));
+    const { version } = await store.readVersion(person, id, wanted);
+    const files = await store.readManifest(person, id, version.number);
 
-    return c.json({ paths: files.map(({ path }) => path) });
+    return c.json({
+      entry: version.entry,
+      files: files.map(({ path, sha256 }) => ({ path, sha256 })),
+    });
   });
 
   app.get(`${ARTIFACT}/downloads`, async (c) => {

@@ -283,6 +283,7 @@ export function peoplePage(view: PeopleView): Page {
     html`<p>Using ${megabytes(storage.bytes)} of ${megabytes(storage.limit)}.</p>
       ${defaultsForm(defaults)}
       <h2>People</h2>
+      <p>When you remove someone's access, their artifacts move to you.</p>
       <div class="scroll">
         <table>
           <thead>

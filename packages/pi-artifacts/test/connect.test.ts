@@ -46,7 +46,7 @@ describe("connecting Pi to an artifacts service", () => {
     expect(version).toBe(1);
 
     await client.publish({
-      target: { artifactId, keepOtherFiles: true },
+      target: { artifactId, remove: [], replaceAll: false },
       entry: "index.md",
       notes: "second",
       files: [file("index.md", "# Two")],

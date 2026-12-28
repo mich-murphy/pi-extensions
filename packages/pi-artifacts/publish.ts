@@ -6,8 +6,11 @@ import { bundle } from "./bundle.ts";
 import type { Bundle } from "./bundle.ts";
 import { place, resolvePath } from "./destinations.ts";
 import type { Destination, Placement } from "./destinations.ts";
+import { INDEX_FILES } from "./entry.ts";
+import { renderedPath } from "./render.ts";
 import { findSecrets } from "./scan.ts";
-import type { Artifact, Publication, Service, Settings } from "./service.ts";
+import { digest } from "./service.ts";
+import type { Publication, Service, Settings } from "./service.ts";
 import { sessionExporter } from "./session.ts";
 import type { SignIn } from "./sign-in.ts";
 import { takeSnapshot } from "./snapshot.ts";
@@ -20,7 +23,8 @@ export type PublishOptions = Partial<Settings> & {
   readonly path: string;
   readonly id?: string;
   readonly notes?: string;
-  readonly keepOtherFiles?: boolean;
+  readonly replaceAll?: boolean;
+  readonly remove?: ReadonlyArray<string>;
   readonly baseVersion?: number;
 };
 
@@ -49,8 +53,11 @@ type Plan = Settings & {
   readonly target: Publication["target"];
   readonly entry: string;
   readonly heading: string;
-  readonly removed: ReadonlyArray<string>;
+  readonly files: Bundle["files"];
+  readonly effects: ReadonlyArray<string>;
 };
+
+type Hashes = ReadonlyMap<string, string>;
 
 export function plain(text: string): string {
   return text.replaceAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim();
@@ -135,7 +142,7 @@ async function planNew(
   service: Service,
   signal: AbortSignal | undefined,
 ): Promise<Plan> {
-  if (options.keepOtherFiles === true || options.baseVersion !== undefined) {
+  if ([options.baseVersion, options.remove, options.replaceAll].some((it) => it !== undefined)) {
     throw new Error("That option needs the id of the artifact to update.");
   }
 
@@ -155,20 +162,67 @@ async function planNew(
     target: settings,
     entry: content.entry,
     heading: `New artifact: ${settings.title}`,
-    removed: [],
+    files: content.files,
+    effects: [],
   };
 }
 
-async function findRemoved(
-  { id, version }: Artifact,
-  { files }: Bundle,
-  service: Service,
-  signal: AbortSignal | undefined,
-): Promise<ReadonlyArray<string>> {
-  const kept = new Set(files.map(({ path }) => path));
-  const paths = await service.readPaths(id, version, signal);
+function hashesOf(
+  files: ReadonlyArray<{ readonly path: string; readonly sha256: string }>,
+): Hashes {
+  return new Map(files.map(({ path, sha256 }) => [path, sha256]));
+}
 
-  return paths.filter((path) => !kept.has(path));
+function findRemoved(options: PublishOptions, own: Hashes, base: Hashes, latest: Hashes) {
+  const { remove = [], replaceAll = false } = options;
+  const unknown = remove.find((path) => !base.has(path) && !latest.has(path));
+
+  if (unknown !== undefined) {
+    throw new Error(`${JSON.stringify(unknown)} isn't in the artifact, so Pi can't remove it.`);
+  }
+
+  if (replaceAll) {
+    return [...latest.keys()].filter((path) => !own.has(path));
+  }
+
+  const oldSessionPages = [...own.keys()].flatMap((path) =>
+    path.endsWith(".jsonl") && !own.has(renderedPath(path)) ? [renderedPath(path)] : [],
+  );
+
+  return [...new Set([...remove, ...oldSessionPages])].filter((path) => latest.has(path));
+}
+
+function compare(options: PublishOptions, content: Bundle, base: Hashes, latest: Hashes) {
+  const own = hashesOf(content.files.map(({ bytes, path }) => ({ path, sha256: digest(bytes) })));
+  const removed = findRemoved(options, own, base, latest);
+  const sendAll = options.replaceAll === true || options.baseVersion === undefined;
+  const files = content.files.filter(
+    ({ path }) => !removed.includes(path) && (sendAll || own.get(path) !== base.get(path)),
+  );
+  const changed = new Set([...files.map(({ path }) => path), ...removed]);
+
+  return {
+    files,
+    removed,
+    kept: [...latest.keys()].filter((path) => !changed.has(path)),
+    overwritten: [...changed].filter(
+      (path) => latest.get(path) !== base.get(path) && latest.get(path) !== own.get(path),
+    ),
+  };
+}
+
+function describeEffects(
+  { files, kept, overwritten, removed }: ReturnType<typeof compare>,
+  entry: string,
+): ReadonlyArray<string> {
+  return [
+    kept.length === 0 ? "" : `Keeps from the current version: ${shorten(kept)}`,
+    removed.length === 0 ? "" : `Removes from the current version: ${shorten(removed)}`,
+    files.some(({ path }) => path === entry) ? "" : `Still opens first: ${plain(entry)}`,
+    overwritten.length === 0
+      ? ""
+      : `Warning: this replaces newer changes to ${shorten(overwritten)}.`,
+  ];
 }
 
 async function planVersion(
@@ -182,33 +236,31 @@ async function planVersion(
     throw new Error("Use artifacts_update to change the title, visibility or lifetime.");
   }
 
-  const keepOtherFiles = options.keepOtherFiles ?? false;
-  const artifact = await service.read(id, signal);
-  const { lifetimeDays, title, version, visibility } = artifact;
-  const { baseVersion = version } = options;
+  const { lifetimeDays, title, version, visibility } = await service.read(id, signal);
+  const { baseVersion = version, replaceAll = false } = options;
+  const [latest, base] = await Promise.all([
+    service.readFiles(id, version, signal),
+    service.readFiles(id, baseVersion, signal),
+  ]);
+  const comparison = compare(options, content, hashesOf(base.files), hashesOf(latest.files));
+  const { files, kept, removed } = comparison;
 
-  if (baseVersion !== version) {
-    throw new Error(
-      `These files came from version ${baseVersion}, but the latest is version ${version}. Get that one with artifacts_download and combine the changes. Then publish with baseVersion ${version}.`,
-    );
+  if (files.length + removed.length === 0) {
+    throw new Error(`Nothing has changed since version ${baseVersion}, so there's nothing to do.`);
   }
 
-  const versions = keepOtherFiles ? await service.readVersions(id, signal) : [];
-  const current = versions.find(({ number }) => number === version)?.entry;
-  const entry = current ?? content.entry;
-
-  if (entry === undefined) {
-    throw new Error("That folder has no index.html, index.md or other index file. Add one first.");
-  }
+  const paths = new Set([...kept, ...files.map(({ path }) => path)]);
+  const entry = INDEX_FILES.find((path) => paths.has(path)) ?? content.entry ?? latest.entry;
 
   return {
     title,
     visibility,
     lifetimeDays,
-    target: { artifactId: id, keepOtherFiles, baseVersion },
+    target: { artifactId: id, remove: removed, replaceAll },
     entry,
-    heading: `Version ${version + 1} of ${plain(title)}${keepOtherFiles ? ", keeping its other files" : ""}`,
-    removed: keepOtherFiles ? [] : await findRemoved(artifact, content, service, signal),
+    heading: `Version ${version + 1} of ${plain(title)}`,
+    files,
+    effects: describeEffects(comparison, entry),
   };
 }
 
@@ -218,7 +270,8 @@ function describePlan(
   snapshot: Snapshot,
   { destination, path }: Placement,
 ): string {
-  const { files, hasSession, outsideHosts } = content;
+  const { files } = plan;
+  const { hasSession, outsideHosts } = content;
   const { ignoredByGit, skipped } = snapshot;
 
   return [
@@ -227,7 +280,7 @@ function describePlan(
     `Expires in: ${plan.lifetimeDays} days`,
     `From: ${plain(path)}`,
     `Files (${files.length}, ${formatSize(files)}): ${shorten(files.map((file) => file.path))}`,
-    plan.removed.length === 0 ? "" : `Removes from the current version: ${shorten(plan.removed)}`,
+    ...plan.effects,
     skipped.length === 0 ? "" : `Left out: ${shorten(skipped)}`,
     ignoredByGit ? "Warning: Git ignores this file or folder." : "",
     hasSession ? "Warning: a Pi session includes tool output, which may hold private data." : "",
@@ -271,7 +324,7 @@ export async function publish(
     signal,
   );
   const { artifactId, version } = await service.publish(
-    { target: plan.target, entry: plan.entry, notes: options.notes ?? "", files: content.files },
+    { target: plan.target, entry: plan.entry, notes: options.notes ?? "", files: plan.files },
     signal,
   );
 

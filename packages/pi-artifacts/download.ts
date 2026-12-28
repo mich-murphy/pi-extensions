@@ -106,7 +106,8 @@ export async function download(options: DownloadOptions, context: DownloadContex
   const service = await signIn(destination, ui, signal);
   const { version: latest } = await service.read(options.id, signal);
   const version = options.version ?? latest;
-  checkPaths(await service.readPaths(options.id, version, signal));
+  const listing = await service.readFiles(options.id, version, signal);
+  checkPaths(listing.files.map(({ path }) => path));
   const files = await service.download(options.id, version, signal);
   const paths = files.map(({ path }) => path);
   checkPaths(paths);

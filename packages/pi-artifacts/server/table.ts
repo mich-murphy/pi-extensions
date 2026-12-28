@@ -16,6 +16,7 @@ import type { StoredFile, Upload } from "./model.ts";
 
 const INDEX = "byKind";
 const RETRIES = 6;
+const ALL_PAGE = 100;
 const TRANSACTION_ITEMS = 100;
 const UNFINISHED = "DynamoDB did not return every record.";
 const RETRYABLE = new Set(["TransactionConflict", "ThrottlingError"]);
@@ -29,6 +30,7 @@ export type Values = Readonly<
     string,
     | string
     | number
+    | boolean
     | ReadonlyArray<string>
     | ReadonlyArray<StoredFile>
     | NonNullable<Upload["settings"]>
@@ -52,6 +54,18 @@ const decodeKeys = Schema.decodeUnknownSync(
 );
 
 export type Table = ReturnType<typeof openTable>;
+
+export async function readAll(
+  table: Table,
+  kind: Kind,
+  cursor?: string,
+): Promise<ReadonlyArray<unknown>> {
+  const page = await table.readPage(kind, ALL_PAGE, cursor);
+
+  return page.cursor === undefined
+    ? page.items
+    : [...page.items, ...(await readAll(table, kind, page.cursor))];
+}
 
 function parseCursor(cursor: string): typeof Cursor.Type {
   try {

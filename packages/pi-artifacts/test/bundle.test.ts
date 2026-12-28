@@ -35,9 +35,9 @@ describe("preparing a snapshot to publish", () => {
       noSessions,
     );
 
-    expect(result).toMatchObject({ title: "Plan", entry: "plan.md", hasSession: false });
+    expect(result).toMatchObject({ title: "Plan", entry: "index.md", hasSession: false });
     expect(result.files.map(({ path, type }) => [path, type])).toStrictEqual([
-      ["plan.md", "text/markdown; charset=utf-8"],
+      ["index.md", "text/markdown; charset=utf-8"],
     ]);
   });
 
@@ -72,8 +72,8 @@ describe("preparing a snapshot to publish", () => {
       exportSession,
     );
 
-    expect(result).toMatchObject({ title: "Pi session", entry: "s.jsonl", hasSession: true });
-    expect(result.files.map(({ path }) => path)).toStrictEqual(["s.jsonl", "s.jsonl.html"]);
+    expect(result).toMatchObject({ title: "Pi session", entry: "index.jsonl", hasSession: true });
+    expect(result.files.map(({ path }) => path)).toStrictEqual(["index.jsonl", "index.jsonl.html"]);
     expect(new TextDecoder().decode(result.files[1]?.bytes)).toBe(`exported ${session.length}`);
   });
 

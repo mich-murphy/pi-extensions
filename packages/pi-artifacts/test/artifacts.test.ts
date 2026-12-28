@@ -206,7 +206,7 @@ describe("the artifacts extension", () => {
         "Who can see it: only the owner and admins",
         "Expires in: 30 days",
         `From: ${join(root, "acme/plan.md")}`,
-        "Files (1, 1 KB): plan.md",
+        "Files (1, 1 KB): index.md",
       ].join("\n"),
     ]);
 
@@ -321,50 +321,83 @@ describe("the artifacts extension", () => {
     );
   });
 
-  test("replaces some files of a folder and keeps the rest", async () => {
+  test("keeps an artifact's other files unless told to remove them", async () => {
     write({ "acme/site/index.html": "<title>Site</title>", "acme/site/a.css": "a{}" });
     write({ "acme/new/a.css": "b{}" });
     const pi = await load();
     const id = idIn(await pi.call("artifacts_publish", { path: "site" }));
     const screen = fakeUi();
+    await pi.call("artifacts_publish", { path: "new", id }, screen);
+    await pi.call("artifacts_publish", { path: "site", id, remove: ["a.css"] }, screen);
+    await pi.call("artifacts_publish", { path: "plan.md", id, replaceAll: true }, screen);
+    const [kept, removed, replaced] = screen.questions;
 
-    await expect(pi.call("artifacts_publish", { path: "new", id })).rejects.toThrow(
-      "no index.html",
+    expect(kept).toContain(
+      "Keeps from the current version: index.html\nStill opens first: index.html",
     );
-    await pi.call("artifacts_publish", { path: "new", id, keepOtherFiles: true }, screen);
-    expect(screen.questions[0]).toContain("Version 2 of Site, keeping its other files");
+    expect(removed).toContain(
+      "Files (1, 1 KB): index.html\nRemoves from the current version: a.css",
+    );
+    expect(replaced).toContain(
+      "Files (1, 1 KB): index.md\nRemoves from the current version: index.html",
+    );
     await expect(
-      pi.call("artifacts_publish", { path: "site", keepOtherFiles: true }),
-    ).rejects.toThrow("needs the id");
+      pi.call("artifacts_publish", { path: "new", id, replaceAll: true }),
+    ).rejects.toThrow("needs a page to open first");
+    await expect(
+      pi.call("artifacts_publish", { path: "site", id, remove: ["none.txt"] }),
+    ).rejects.toThrow("isn't in the artifact");
+    await expect(pi.call("artifacts_publish", { path: "site", replaceAll: true })).rejects.toThrow(
+      "needs the id",
+    );
     await expect(
       pi.call("artifacts_publish", { path: "site", id, visibility: "organization" }),
     ).rejects.toThrow("Use artifacts_update");
   });
 
-  test("downloads the original files, and protects a colleague's newer version", async () => {
-    write({ "acme/site/index.html": "<title>Site</title>", "acme/site/css/a.css": "a{}" });
+  test("drops a session's old page when other data replaces the session", async () => {
+    write({ "acme/data.jsonl": '{"total":1}\n', ".pi/now.jsonl": '{"type":"session"}\n' });
+    const sessionFile = join(root, ".pi/now.jsonl");
+    const pi = await load({ sessionFile });
+    const id = idIn(await pi.call("artifacts_publish", { path: sessionFile }));
+    const screen = fakeUi();
+    await pi.call("artifacts_publish", { path: "data.jsonl", id }, screen);
+
+    expect(screen.questions[0]).toContain("Removes from the current version: index.jsonl.html");
+  });
+
+  test("downloads the original files, and adds an edited copy to newer changes", async () => {
+    write({
+      "acme/site/index.html": "<title>Site</title>",
+      "acme/site/css/a.css": "a{}",
+      "acme/site/b.txt": "one",
+    });
     const pi = await load();
     const id = idIn(await pi.call("artifacts_publish", { path: "site" }));
     const saved = await pi.call("artifacts_download", { id, folder: "copy" }, fakeUi(), false);
-
-    expect(saved).toContain(`Saved version 1 in ${join(root, "acme/copy")} (2 files)`);
+    expect(saved).toContain(`Saved version 1 in ${join(root, "acme/copy")} (3 files)`);
     expect(readFileSync(join(root, "acme/copy/css/a.css"), "utf8")).toBe("a{}");
-
-    write({ "acme/copy/index.html": "<title>Edited</title>" });
-    await pi.call("artifacts_publish", { path: "site", id });
     await expect(
       pi.call("artifacts_publish", { path: "copy", id, baseVersion: 1 }),
-    ).rejects.toThrow("came from version 1, but the latest is version 2");
+    ).rejects.toThrow("Nothing has changed since version 1");
 
-    rmSync(join(root, "acme/copy/css"), { recursive: true });
+    write({ "acme/site/css/a.css": "newer{}", "acme/site/b.txt": "two" });
+    await pi.call("artifacts_publish", { path: "site", id });
+    write({ "acme/copy/index.html": "<title>Edited</title>", "acme/copy/b.txt": "three" });
     const screen = fakeUi();
     await expect(
-      pi.call("artifacts_publish", { path: "copy", id, baseVersion: 2 }, screen),
+      pi.call("artifacts_publish", { path: "copy", id, baseVersion: 1 }, screen),
     ).resolves.toContain("version 3");
-    expect(screen.questions[0]).toContain("Removes from the current version: css/a.css");
+    expect(screen.questions[0]).toContain("Files (2, 1 KB): b.txt, index.html\n");
+    expect(screen.questions[0]).toContain("Warning: this replaces newer changes to b.txt.");
 
+    await pi.call("artifacts_download", { id, folder: "merged" });
+    const merged = ["index.html", "css/a.css", "b.txt"].map((path) =>
+      readFileSync(join(root, "acme/merged", path), "utf8"),
+    );
+    expect(merged).toStrictEqual(["<title>Edited</title>", "newer{}", "three"]);
     await pi.call("artifacts_download", { id, version: 1, folder: "first" });
-    expect(readFileSync(join(root, "acme/first/index.html"), "utf8")).toBe("<title>Site</title>");
+    expect(readFileSync(join(root, "acme/first/b.txt"), "utf8")).toBe("one");
     await expect(pi.call("artifacts_list", { scope: "private" })).rejects.toThrow("Only an admin");
   });
 

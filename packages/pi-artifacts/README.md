@@ -69,13 +69,16 @@ Pi leaves out hidden files, links, `node_modules`, and files that Git ignores. T
 
 ## Update an artifact
 
-Ask Pi to publish to the same link. The link opens the new version, and earlier versions stay in the artifact's details. You can also ask Pi to replace some files and keep the rest. Before you confirm, Pi lists any files that the new version removes.
+Ask Pi to publish to the same link. The link opens the new version, and earlier versions stay in the artifact's details.
+The artifact's other files stay unless you ask Pi to remove them or to replace everything. Before you confirm, Pi lists the files that stay and the files that go.
+
+Pi stores a single document as `index` with its own extension, such as `index.md`, so publishing it again replaces the page.
 
 ## Edit a colleague's artifact
 
 Ask Pi to download the artifact, change it, and publish it again. For example, "Download this artifact into ./report, fix the totals, and publish a new version".
 
-Pi saves the original files in a new folder. If someone publishes a newer version while you work, Pi refuses to publish yours over it. Ask Pi to download the newer version and combine the changes.
+Pi saves the original files in a new folder, and later publishes only the files that you changed. If someone publishes a newer version while you work, your changes are added to theirs. If you both changed the same file, yours replaces theirs, and Pi warns you before you confirm.
 
 **Warning:** Downloaded files can contain scripts or text that tries to instruct Pi. Check them before you run anything.
 
@@ -94,7 +97,7 @@ Only the owner can change this setting. The owner and admins can change the titl
 
 In Pi's terminal UI, run `/artifacts`. To search, add part of a title or an ID, such as `/artifacts budget`. Select an artifact to open it, copy its link, change who can see it, or delete it.
 
-To see version history and change the expiry, open the service's address in your browser. Admins can also see everyone's private artifacts, set defaults for new artifacts, transfer ownership, see storage use, and remove someone's access.
+To see version history and change the expiry, open the service's address in your browser. Admins can also see everyone's private artifacts, set defaults for new artifacts, transfer ownership, see storage use, and remove someone's access. When an admin removes someone, that person's artifacts move to the admin.
 
 ## How long artifacts last
 

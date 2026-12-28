@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Schema } from "effect";
+import { INDEX_FILES } from "../entry.ts";
 import type { Blobs, SignedUpload } from "./blobs.ts";
 import {
   DEFAULTS_KEY,
@@ -33,7 +34,7 @@ import type {
   Upload,
   Version,
 } from "./model.ts";
-import type { Table, Values, Write } from "./table.ts";
+import type { Table, Values } from "./table.ts";
 
 const ID_BYTES = 16;
 const PAGE = 100;
@@ -105,15 +106,38 @@ function notFound(): ArtifactError {
   return new ArtifactError("not-found", "This artifact does not exist, or it has expired.");
 }
 
-function checkFiles(files: ReadonlyArray<StoredFile>, entry: string): void {
-  const paths = new Set(files.map(({ path }) => path));
-
-  if (paths.size < files.length) {
+function placeFiles(
+  files: PublishRequest["files"],
+  base: ReadonlyArray<StoredFile>,
+  prefix: string,
+): ReadonlyArray<StoredFile> {
+  if (new Set(files.map(({ path }) => path)).size < files.length) {
     throw new ArtifactError("invalid", "Two files have the same path.");
   }
 
-  if (!paths.has(entry)) {
-    throw new ArtifactError("invalid", "The page to open first is not one of the files.");
+  const stored = new Map(base.map((file) => [`${file.sha256}:${file.bytes}`, file.key]));
+
+  return files.map((file, index) => ({
+    ...file,
+    key: stored.get(`${file.sha256}:${file.bytes}`) ?? `${prefix}${index}`,
+  }));
+}
+
+function applyUpload(
+  upload: Pick<Upload, "entry" | "files" | "remove" | "replaceAll">,
+  current: ReadonlyArray<StoredFile>,
+) {
+  const gone = new Set([...upload.remove, ...upload.files.map(({ path }) => path)]);
+  const kept = upload.replaceAll ? [] : current.filter(({ path }) => !gone.has(path));
+  const files = [...kept, ...upload.files];
+  const paths = new Set(files.map(({ path }) => path));
+  const entry = [...INDEX_FILES, upload.entry].find((path) => paths.has(path));
+
+  if (entry === undefined) {
+    throw new ArtifactError(
+      "invalid",
+      "A version needs a page to open first, such as index.html or index.md.",
+    );
   }
 
   if (
@@ -123,22 +147,8 @@ function checkFiles(files: ReadonlyArray<StoredFile>, entry: string): void {
   ) {
     throw new ArtifactError("invalid", "The artifact has too many files, or they are too large.");
   }
-}
 
-function placeFiles(
-  request: PublishRequest,
-  base: ReadonlyArray<StoredFile>,
-  prefix: string,
-): ReadonlyArray<StoredFile> {
-  const stored = new Map(base.map((file) => [`${file.sha256}:${file.bytes}`, file.key]));
-  const files = request.files.map((file, index) => ({
-    ...file,
-    key: stored.get(`${file.sha256}:${file.bytes}`) ?? `${prefix}${index}`,
-  }));
-  const paths = new Set(files.map(({ path }) => path));
-  const keep = "artifactId" in request.target && request.target.keepOtherFiles;
-
-  return keep ? [...base.filter(({ path }) => !paths.has(path)), ...files] : files;
+  return { entry, files };
 }
 
 export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
@@ -177,36 +187,17 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
     return artifact;
   };
 
-  const readTarget = async (
-    principal: Principal,
-    target: PublishRequest["target"],
-  ): Promise<Artifact | undefined> => {
-    if (!("artifactId" in target)) {
-      return undefined;
-    }
-
-    const artifact = await read(principal, target.artifactId);
-    const { baseVersion = artifact.version } = target;
-
-    if (baseVersion !== artifact.version) {
-      throw new ArtifactError(
-        "conflict",
-        `These files came from version ${baseVersion}, but the latest is version ${artifact.version}.`,
-      );
-    }
-
-    return artifact;
-  };
-
   const start = async (principal: Principal, request: PublishRequest): Promise<StartedUpload> => {
     const { entry, notes, target } = request;
-    const current = await readTarget(principal, target);
+    const current = "artifactId" in target ? await read(principal, target.artifactId) : undefined;
     const base = current === undefined ? [] : await readFiles(current.id, current.version);
     const artifactId = current?.id ?? newId();
     const uploadId = newId();
     const prefix = uploadPrefix(artifactId, uploadId);
-    const files = placeFiles(request, base, prefix);
-    checkFiles(files, entry);
+    const files = placeFiles(request.files, base, prefix);
+    const { remove, replaceAll } =
+      "artifactId" in target ? target : { remove: [], replaceAll: true };
+    applyUpload({ entry, files, remove, replaceAll }, base);
     const added = files.filter(({ key }) => key.startsWith(prefix));
     const newBytes = totalBytes(added);
     const reserved = await table.transact([
@@ -221,12 +212,13 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
         artifactId,
         publisher: principal.id,
         state: "open",
-        baseVersion: current?.version ?? 0,
         newBytes,
         updatedAt: now(),
         entry,
         notes,
         files,
+        remove,
+        replaceAll,
         ...("artifactId" in target ? null : { settings: target }),
       }),
     ]);
@@ -254,37 +246,45 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
     }
   };
 
-  const writeArtifact = async (principal: Principal, upload: Upload): Promise<Write> => {
-    const { artifactId, baseVersion, newBytes, settings } = upload;
+  const prepare = async (principal: Principal, upload: Upload) => {
+    const { artifactId, newBytes, settings } = upload;
     const time = now();
 
     if (settings !== undefined) {
-      return table.create(artifactKey(artifactId), {
-        ...settings,
-        kind: "artifact",
-        id: artifactId,
-        owner: principal.id,
-        state: "live",
+      return {
+        ...applyUpload(upload, []),
         version: 1,
-        storedBytes: newBytes,
-        createdAt: time,
-        updatedAt: time,
-        expiresAt: time + settings.lifetimeDays * DAY_MS,
-      });
+        write: table.create(artifactKey(artifactId), {
+          ...settings,
+          kind: "artifact",
+          id: artifactId,
+          owner: principal.id,
+          state: "live",
+          version: 1,
+          storedBytes: newBytes,
+          createdAt: time,
+          updatedAt: time,
+          expiresAt: time + settings.lifetimeDays * DAY_MS,
+        }),
+      };
     }
 
-    const { lifetimeDays, owner, visibility } = await read(principal, artifactId);
+    const { lifetimeDays, owner, version, visibility } = await read(principal, artifactId);
 
-    return table.change(artifactKey(artifactId), {
-      set: {
-        version: baseVersion + 1,
-        updatedAt: time,
-        expiresAt: time + lifetimeDays * DAY_MS,
-      },
-      add: { storedBytes: newBytes },
-      when: "#state = :live AND #version = :base AND #expiresAt > :now AND #owner = :owner AND #visibility = :visibility AND #lifetimeDays = :lifetimeDays",
-      values: { live: "live", base: baseVersion, now: time, owner, visibility, lifetimeDays },
-    });
+    return {
+      ...applyUpload(upload, await readFiles(artifactId, version)),
+      version: version + 1,
+      write: table.change(artifactKey(artifactId), {
+        set: {
+          version: version + 1,
+          updatedAt: time,
+          expiresAt: time + lifetimeDays * DAY_MS,
+        },
+        add: { storedBytes: newBytes },
+        when: "#state = :live AND #version = :latest AND #expiresAt > :now AND #owner = :owner AND #visibility = :visibility AND #lifetimeDays = :lifetimeDays",
+        values: { live: "live", latest: version, now: time, owner, visibility, lifetimeDays },
+      }),
+    };
   };
 
   const commit = async (principal: Principal, uploadId: string): Promise<Receipt> => {
@@ -294,18 +294,18 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
       throw new ArtifactError("not-found", "This upload does not exist, or it has expired.");
     }
 
-    const { artifactId, baseVersion, entry, files, notes, state } = upload;
-    const receipt = { artifactId, version: baseVersion + 1 };
+    const { artifactId, notes } = upload;
 
-    if (state === "committed") {
-      return receipt;
+    if (upload.version !== undefined) {
+      return { artifactId, version: upload.version };
     }
 
     await checkUploaded(upload);
+    const { entry, files, version, write } = await prepare(principal, upload);
     const committed = await table.transact([
-      await writeArtifact(principal, upload),
-      table.create(versionKey(artifactId, receipt.version), {
-        number: receipt.version,
+      write,
+      table.create(versionKey(artifactId, version), {
+        number: version,
         publisher: principal.id,
         publishedAt: now(),
         entry,
@@ -313,20 +313,25 @@ export function openStore({ blobs, now, storageLimit, table }: StoreOptions) {
         files: files.length,
         bytes: totalBytes(files),
       }),
-      table.create(manifestKey(artifactId, receipt.version), { files }),
+      table.create(manifestKey(artifactId, version), { files }),
       table.change(uploadKey(uploadId), {
-        set: { state: "committed" },
+        set: { state: "committed", version },
         when: "#state = :open",
         values: { open: "open" },
       }),
     ]);
-    const latest = committed ? undefined : await readUpload(uploadId);
 
-    if (!committed && latest?.state !== "committed") {
+    if (committed) {
+      return { artifactId, version };
+    }
+
+    const latest = await readUpload(uploadId);
+
+    if (latest?.version === undefined) {
       throw new ArtifactError("conflict", "The artifact changed while you published. Try again.");
     }
 
-    return receipt;
+    return { artifactId, version: latest.version };
   };
 
   const list = async (principal: Principal, request: ListRequest): Promise<ArtifactPage> => {

@@ -1,5 +1,7 @@
+import { extname } from "node:path/posix";
 import { lookup } from "mrmime";
-import { INDEX_FILES, MAX_RENDER_BYTES, render, renderedPath } from "./render.ts";
+import { INDEX_FILES } from "./entry.ts";
+import { MAX_RENDER_BYTES, render, renderedPath } from "./render.ts";
 import type { PublishFile } from "./service.ts";
 import type { Snapshot, SnapshotFile } from "./snapshot.ts";
 
@@ -80,12 +82,20 @@ function findOutsideHosts(sources: ReadonlyArray<Source>): ReadonlyArray<string>
   return [...new Set(hosts)].toSorted((left, right) => left.localeCompare(right));
 }
 
+function publishedPath(path: string, folder: boolean): string {
+  const index = `index${extname(path).toLowerCase()}`;
+
+  return !folder && INDEX_FILES.includes(index) ? index : path;
+}
+
 export async function bundle(
   name: string,
   snapshot: Snapshot,
   exportSession: SessionExporter,
 ): Promise<Bundle> {
-  const sources = snapshot.files.map((file) => readSource(file));
+  const sources = snapshot.files.map(({ bytes, path }) =>
+    readSource({ bytes, path: publishedPath(path, snapshot.folder) }),
+  );
 
   if (sources.length === 0) {
     throw new Error("There is nothing to publish. Every file is hidden, linked or ignored by Git.");

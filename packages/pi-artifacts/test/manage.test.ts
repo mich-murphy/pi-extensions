@@ -116,7 +116,7 @@ describe("managing artifacts in the browser", () => {
   test("shows every version with its publisher and notes", async () => {
     const { client, files, id, path } = await publish("History");
     await client.publish({
-      target: { artifactId: id, keepOtherFiles: false },
+      target: { artifactId: id, remove: [], replaceAll: true },
       entry: "index.md",
       notes: "Second",
       files,
@@ -202,6 +202,29 @@ describe("managing artifacts in the browser", () => {
     await expect(statusOf(adaBrowser.post("/people", removal))).resolves.toBe(303);
     await expect(statusOf(cyBrowser.get("/"))).resolves.toBe(302);
     await expect(statusOf(adaBrowser.post(`${path}/owner`, { owner: "cy" }))).resolves.toBe(400);
+  });
+
+  test("moves someone's artifacts to the admin who removes them", async () => {
+    const dee = { id: "dee", name: "Dee", role: "member" } as const;
+    const client = openService(
+      service.url,
+      await connectPi(service.url, await service.approveAs(dee)),
+    );
+    const { artifactId } = await client.publish({
+      target: { title: "Left behind", visibility: "private", lifetimeDays: 30 },
+      entry: "index.md",
+      notes: "",
+      files: [{ path: "index.md", type: "text/markdown", bytes: new TextEncoder().encode("x") }],
+    });
+    await waitForText(adaBrowser, "/?scope=private&search=behind", artifactId);
+    await expect(
+      statusOf(adaBrowser.post("/people", { id: "dee", access: "removed" })),
+    ).resolves.toBe(303);
+    const page = await read(adaBrowser, `/manage/${artifactId}`);
+
+    expect(page).toContain("Owner: Ada.");
+    expect(page).toContain("Who can see it: Owner and admins.");
+    await expect(statusOf(anaBrowser.get(`/manage/${artifactId}`))).resolves.toBe(404);
   });
 
   test("lets only an admin set the defaults for new artifacts", async () => {

@@ -1,10 +1,12 @@
+import { readSuccessors } from "./accounts.ts";
 import type { Blobs } from "./blobs.ts";
+import { handOver } from "./handover.ts";
 import { STORAGE_KEY, artifactKey, artifactPrefix, uploadKey, uploadPrefix } from "./keys.ts";
 import { DAY_MS, decodeArtifact, decodeUpload } from "./model.ts";
 import type { Artifact, Upload } from "./model.ts";
-import type { Key, Kind, Table } from "./table.ts";
+import { readAll } from "./table.ts";
+import type { Key, Table } from "./table.ts";
 
-const PAGE = 100;
 const UPLOAD_GRACE_MS = 3_600_000;
 
 export type CleanupOptions = {
@@ -21,14 +23,6 @@ export type CleanupReport = {
 
 export async function cleanUp({ blobs, now, table }: CleanupOptions): Promise<CleanupReport> {
   const time = now();
-
-  const readAll = async (kind: Kind, cursor?: string): Promise<ReadonlyArray<unknown>> => {
-    const page = await table.readPage(kind, PAGE, cursor);
-
-    return page.cursor === undefined
-      ? page.items
-      : [...page.items, ...(await readAll(kind, page.cursor))];
-  };
 
   const release = async (key: Key, state: string, bytes: number): Promise<void> => {
     await table.transact([
@@ -79,7 +73,11 @@ export async function cleanUp({ blobs, now, table }: CleanupOptions): Promise<Cl
     }
   };
 
-  const [artifactItems, uploadItems] = await Promise.all([readAll("artifact"), readAll("upload")]);
+  await handOver(table, await readSuccessors(table));
+  const [artifactItems, uploadItems] = await Promise.all([
+    readAll(table, "artifact"),
+    readAll(table, "upload"),
+  ]);
   const artifacts = artifactItems.map((item) => decodeArtifact(item));
   const uploads = uploadItems
     .map((item) => decodeUpload(item))

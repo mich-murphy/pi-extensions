@@ -17,7 +17,7 @@ import type { Exec } from "./snapshot.ts";
 const TIMEOUT_MS = 30_000;
 const MAX_OUTPUT = 64 * 1024 * 1024;
 const USAGE =
-  "Usage: node ci.ts <service URL> <path> [--id ID | --title TEXT --visibility private|organization --lifetime-days DAYS] [--notes TEXT]";
+  "Usage: node ci.ts <service URL> <path> [--id ID [--replace-all] | --title TEXT --visibility private|organization --lifetime-days DAYS] [--notes TEXT]";
 
 const decodeCommand = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -28,6 +28,7 @@ const decodeCommand = Schema.decodeUnknownSync(
     id: Schema.optionalKey(Schema.String),
     title: Schema.optionalKey(Schema.String),
     notes: Schema.optionalKey(Schema.String),
+    "replace-all": Schema.optionalKey(Schema.Boolean),
     visibility: Schema.optionalKey(Schema.Literals(["private", "organization"])),
     "lifetime-days": Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[1-9]\d{0,2}$/u))),
   }),
@@ -59,6 +60,7 @@ function readCommand(): Command {
         notes: text,
         visibility: text,
         "lifetime-days": text,
+        "replace-all": { type: "boolean" },
       },
     });
     const [url, path, ...rest] = positionals;
@@ -125,7 +127,7 @@ async function chooseTarget(
     throw new Error(USAGE);
   }
 
-  return { artifactId: id, keepOtherFiles: false };
+  return { artifactId: id, remove: [], replaceAll: command["replace-all"] ?? false };
 }
 
 const command = readCommand();

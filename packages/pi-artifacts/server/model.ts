@@ -31,20 +31,18 @@ const versionFields = {
 };
 const settingsFields = { title: Title, visibility: Visibility, lifetimeDays: Lifetime };
 
+const overlayFields = {
+  remove: Schema.Array(Path).check(Schema.isMaxLength(MAX_FILES)),
+  replaceAll: Schema.Boolean,
+};
+
 const PublishRequest = Schema.Struct({
   ...versionFields,
   target: Schema.Union([
-    Schema.Struct({
-      artifactId: Id,
-      keepOtherFiles: Schema.Boolean,
-      baseVersion: Schema.optionalKey(Count),
-    }),
+    Schema.Struct({ artifactId: Id, ...overlayFields }),
     Schema.Struct(settingsFields),
   ]),
-  files: Schema.Array(Schema.Struct(fileFields)).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(MAX_FILES),
-  ),
+  files: Schema.Array(Schema.Struct(fileFields)).check(Schema.isMaxLength(MAX_FILES)),
 });
 
 const Scope = Schema.Literals(["all", "mine", "private"]);
@@ -89,7 +87,8 @@ const Upload = Schema.Struct({
   artifactId: Id,
   publisher: Schema.String,
   state: Schema.Literals(["open", "committed", "abandoned"]),
-  baseVersion: Count,
+  ...overlayFields,
+  version: Schema.optionalKey(Count),
   newBytes: Count,
   updatedAt: Count,
   settings: Schema.optionalKey(Schema.Struct(settingsFields)),
