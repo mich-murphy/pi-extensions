@@ -25,6 +25,8 @@ const HELD = {
   told_to_stop: "The user told it to stop, pause or report back first",
 };
 
+const NEVER_PUSH = new Set(["blocked_on_user", "told_to_stop"]);
+
 const REASONS = {
   ...UNFINISHED,
   ...HELD,
@@ -172,7 +174,7 @@ export async function judge(
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   const [full, short] = await Promise.all(
     requests(packet).map(async (context) =>
-      read(await registry.classify(jev, context, { signal })),
+      read(await registry.classify(jev, context, { signal, maxRetries: 0 })),
     ),
   );
 
@@ -186,5 +188,10 @@ export async function judge(
     step: (full.step + short.step) / 2,
   });
 
-  return { push: score >= gate.cut, score, cut: gate.cut, reason: full.reason };
+  return {
+    push: score >= gate.cut && !NEVER_PUSH.has(full.reason),
+    score,
+    cut: gate.cut,
+    reason: full.reason,
+  };
 }

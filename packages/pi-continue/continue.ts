@@ -1,17 +1,19 @@
 import type {
   AgentBeforeSettleEvent,
   BoundaryResult,
-  ContextEvent,
   ExtensionAPI,
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { sessionToggle } from "../shared/session-toggle";
 import { hasGate, judge } from "./gate";
+import type { Verdict } from "./gate";
 import { buildPacket } from "./packet";
+import type { Packet } from "./packet";
 
 const MESSAGE_TYPE = "pi-continue";
 const DECISION_TYPE = "pi-continue-decision";
+const CANCELLED_TYPE = "pi-continue-cancelled";
 const MAX_PUSHES_PER_PROMPT = 3;
 const FAILING = "Automatic continue: last check failed";
 
@@ -22,7 +24,11 @@ function isPush(entry: SessionEntry): boolean {
   return entry.type === "custom_message" && entry.customType === MESSAGE_TYPE;
 }
 
-function hasRole(entry: SessionEntry, role: "user" | "toolResult"): boolean {
+function isCancellation(entry: SessionEntry): boolean {
+  return entry.type === "custom" && entry.customType === CANCELLED_TYPE;
+}
+
+function hasRole(entry: SessionEntry, role: "user" | "assistant" | "toolResult"): boolean {
   return entry.type === "message" && entry.message.role === role;
 }
 
@@ -34,6 +40,11 @@ function pushesIfAnotherIsAllowed(branch: ReadonlyArray<SessionEntry>): number |
   }
 
   const sincePrompt = branch.slice(prompt + 1);
+
+  if (sincePrompt.some((entry) => isCancellation(entry))) {
+    return undefined;
+  }
+
   const pushes = sincePrompt.filter((entry) => isPush(entry)).length;
   const latestPush = sincePrompt.findLastIndex((entry) => isPush(entry));
   const ledToWork =
@@ -43,14 +54,21 @@ function pushesIfAnotherIsAllowed(branch: ReadonlyArray<SessionEntry>): number |
   return pushes < MAX_PUSHES_PER_PROMPT && ledToWork ? pushes : undefined;
 }
 
-function isUnansweredPush(messages: ContextEvent["messages"], index: number): boolean {
-  const message = messages[index];
+function cancelledPushTimes(branch: ReadonlyArray<SessionEntry>): ReadonlySet<number> {
+  const cancelled = new Set<number>();
+  let unanswered: number | undefined;
 
-  return (
-    message?.role === "custom" &&
-    message.customType === MESSAGE_TYPE &&
-    messages.slice(index + 1).find(({ role }) => role !== "custom")?.role === "user"
-  );
+  for (const entry of branch) {
+    if (isPush(entry)) {
+      unanswered = Date.parse(entry.timestamp);
+    } else if (hasRole(entry, "assistant")) {
+      unanswered = undefined;
+    } else if (isCancellation(entry) && unanswered !== undefined) {
+      cancelled.add(unanswered);
+    }
+  }
+
+  return cancelled;
 }
 
 function endedBy({ context, outcome }: AgentBeforeSettleEvent): string | undefined {
@@ -59,6 +77,41 @@ function endedBy({ context, outcome }: AgentBeforeSettleEvent): string | undefin
   return outcome === "completed" && reply?.role === "assistant" && reply.stopReason === "stop"
     ? reply.model
     : undefined;
+}
+
+type Decision = Verdict | { readonly push: false; readonly error: string };
+
+async function decide(
+  packet: Packet,
+  modelId: string,
+  pushes: number,
+  registry: ExtensionContext["modelRegistry"],
+): Promise<Decision> {
+  try {
+    const verdict = await judge(packet, modelId, registry);
+    const waitedAlready = pushes !== 0 && verdict.reason.startsWith("waiting");
+
+    return { ...verdict, push: verdict.push && !waitedAlready };
+  } catch (error) {
+    return { push: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function resultOf(decision: Decision, entries: BoundaryResult["entries"] = []): BoundaryResult {
+  const decided: BoundaryResult["entries"] = [
+    ...entries,
+    { type: "custom", customType: DECISION_TYPE, data: decision },
+  ];
+
+  return decision.push
+    ? {
+        entries: [
+          ...decided,
+          { type: "custom_message", customType: MESSAGE_TYPE, content: PUSH, display: true },
+        ],
+        continue: true,
+      }
+    : { entries: decided };
 }
 
 export function registerContinue(
@@ -82,6 +135,19 @@ export function registerContinue(
     },
   });
 
+  const applies = (modelId: string, ctx: ExtensionContext): boolean =>
+    toggle.enabled(ctx.sessionManager) && !ctx.hasPendingMessages() && ctx.model?.id === modelId;
+
+  const showOutcome = (decision: Decision, ctx: ExtensionContext): void => {
+    const failed = "error" in decision;
+
+    if (failed && !failing) {
+      ctx.ui.notify(`Automatic continue couldn't check this turn: ${decision.error}`, "warning");
+    }
+
+    showFailing(failed, ctx);
+  };
+
   pi.on("agent_before_settle", async (event, ctx): Promise<BoundaryResult | undefined> => {
     const modelId = endedBy(event);
 
@@ -90,57 +156,49 @@ export function registerContinue(
       !hasGate(modelId) ||
       event.context.pendingMessages.length > 0 ||
       !ctx.hasUI ||
-      !toggle.enabled(ctx.sessionManager)
+      !applies(modelId, ctx)
     ) {
       return undefined;
     }
 
     const branch = ctx.sessionManager.getBranch();
     const pushes = pushesIfAnotherIsAllowed(branch);
-    const packet = pushes === undefined ? undefined : buildPacket(branch);
+    const packet = buildPacket(branch);
 
-    if (packet === undefined) {
+    if (pushes === undefined || packet === undefined) {
       return undefined;
     }
 
-    const decided = (data: object): NonNullable<BoundaryResult["entries"]> => [
-      ...event.entries,
-      { type: "custom", customType: DECISION_TYPE, data },
-    ];
+    const decision = await decide(packet, modelId, pushes, ctx.modelRegistry);
 
-    try {
-      const verdict = await judge(packet, modelId, ctx.modelRegistry);
-      showFailing(false, ctx);
-      const waitedAlready = pushes !== 0 && verdict.reason.startsWith("waiting");
-      const push = verdict.push && !waitedAlready;
-      const entries = decided({ ...verdict, push });
+    if (!applies(modelId, ctx)) {
+      return undefined;
+    }
 
-      return push
-        ? {
-            entries: [
-              ...entries,
-              { type: "custom_message", customType: MESSAGE_TYPE, content: PUSH, display: true },
-            ],
-            continue: true,
-          }
-        : { entries };
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
+    showOutcome(decision, ctx);
 
-      if (!failing) {
-        ctx.ui.notify(`Automatic continue couldn't check this turn: ${reason}`, "warning");
-      }
+    return resultOf(decision, event.entries);
+  });
 
-      showFailing(true, ctx);
-
-      return { entries: decided({ push: false, error: reason }) };
+  pi.on("agent_settled", ({ aborted }, ctx) => {
+    if (aborted && ctx.hasUI) {
+      pi.appendEntry(CANCELLED_TYPE);
     }
   });
 
-  pi.on("context", ({ messages }) => {
-    const kept = messages.filter((_message, index) => !isUnansweredPush(messages, index));
+  pi.on("context", ({ messages }, ctx) => {
+    const cancelled = cancelledPushTimes(ctx.sessionManager.getBranch());
 
-    return kept.length === messages.length ? undefined : { messages: kept };
+    return cancelled.size === 0
+      ? undefined
+      : {
+          messages: messages.filter(
+            (message) =>
+              message.role !== "custom" ||
+              message.customType !== MESSAGE_TYPE ||
+              !cancelled.has(message.timestamp),
+          ),
+        };
   });
 
   pi.registerCommand("continue", toggle.command);

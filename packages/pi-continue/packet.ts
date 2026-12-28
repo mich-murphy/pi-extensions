@@ -4,6 +4,10 @@ import { redact } from "../shared/redact";
 const URL_SECRET =
   /(?<label>[?&](?:code|user_code|token|state|sig|signature|key|secret|session|X-Amz-[A-Za-z-]+)=)[^&\s"')\]]+/giu;
 
+const OAUTH_FIELD = /(?<label>\\?"(?:access|refresh)\\?"[ \t]*:[ \t]*\\?")[^"\\\s]{20,}/gu;
+
+const API_KEY_HEADER = /(?<label>\bX-Api-Key:)[^\s"'\\]+/giu;
+
 const DEVICE_CODE = /(?<![A-Za-z0-9-])(?=[0-9-]*[A-Z])[A-Z0-9]{4}-[A-Z0-9]{4}(?![A-Za-z0-9-])/gu;
 const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/gu;
 
@@ -29,6 +33,8 @@ export type Packet = {
 function clean(text: string): string {
   return redact(text)
     .replaceAll(URL_SECRET, "$<label><secret>")
+    .replaceAll(OAUTH_FIELD, "$<label><secret>")
+    .replaceAll(API_KEY_HEADER, "$<label><secret>")
     .replaceAll(DEVICE_CODE, "<device-code>")
     .replaceAll(EMAIL, "<email>");
 }
@@ -191,7 +197,10 @@ function openSubagents(entries: ReadonlyArray<SessionEntry>): number {
 export function buildPacket(branch: ReadonlyArray<SessionEntry>): Packet | undefined {
   const end = branch.findLastIndex((entry) => isStop(entry));
   const stop = branch[end];
-  const entries = branch.slice(0, Math.max(end, 0));
+  const edited = new Set(
+    branch.flatMap((entry) => (entry.type === "context_edit" ? [entry.targetId] : [])),
+  );
+  const entries = branch.slice(0, Math.max(end, 0)).filter(({ id }) => !edited.has(id));
   const request = entries.findLastIndex((entry) => isUser(entry));
 
   if (stop?.type !== "message" || stop.message.role !== "assistant" || request === -1) {

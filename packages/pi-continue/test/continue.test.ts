@@ -59,6 +59,15 @@ function fullPackets(sent: ReadonlyArray<ClassifierContext>): Array<string> {
   return sent.flatMap(({ state }) => (typeof state.packet === "string" ? [state.packet] : []));
 }
 
+function toolResultId({ sessionManager }: AgentSession): string {
+  const result = sessionManager
+    .getEntries()
+    .find((entry) => entry.type === "message" && entry.message.role === "toolResult");
+  assert(result !== undefined);
+
+  return result.id;
+}
+
 function cutOffTurn(model: Parameters<typeof scriptedTurn>[0], text: string) {
   const stream = createAssistantMessageEventStream();
 
@@ -413,6 +422,119 @@ describe("automatic continue", () => {
     expect(requests[1]).not.toContain(PUSH);
   });
 
+  test.each<[string, (session: AgentSession) => Promise<void>]>([
+    ["/continue off", async (session) => session.prompt("/continue off")],
+    [
+      "a queued message",
+      async (session) => {
+        await session.followUp("Stop there");
+      },
+    ],
+    [
+      "a model switch",
+      async (session) => {
+        assert(session.model !== undefined);
+        await session.setModel({ ...session.model, id: "gpt-6.2-sol" });
+      },
+    ],
+  ])("drops a decision overtaken by %s", async (_name, overtake) => {
+    const active: { session?: AgentSession } = {};
+    const overtakeOnce = vi
+      .fn<(session: AgentSession) => Promise<void>>()
+      .mockResolvedValue()
+      .mockImplementationOnce(overtake);
+    const { session } = await start([UNFINISHED, FINISHED], {
+      classify: async (context) => {
+        assert(active.session !== undefined);
+        await overtakeOnce(active.session);
+
+        return fakeJev(context);
+      },
+    });
+    active.session = session;
+    await session.prompt("Fix the parser");
+
+    expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain(PUSH);
+  });
+
+  test("shows no failure for a check that /continue off overtook", async () => {
+    const active: { session?: AgentSession } = {};
+    const { session, notices, statuses } = await start([UNFINISHED], {
+      classify: async (context) => {
+        await active.session?.prompt("/continue off");
+
+        return noSignIn(context);
+      },
+    });
+    active.session = session;
+    await session.prompt("Fix the parser");
+
+    expect(statuses).toStrictEqual([]);
+    expect(notices.join(" ")).not.toContain("couldn't check");
+  });
+
+  test.each(["told_to_stop", "blocked_on_user"])(
+    "never pushes when Jev's reason is %s, whatever the score",
+    async (choice) => {
+      const { session, requests, decisions } = await start([UNFINISHED], {
+        classify: async (context) => {
+          const { answers, ...rest } = await fakeJev(context);
+          const probabilities = { [choice]: 0.4, gave_up_early: 0.6 };
+
+          return {
+            ...rest,
+            answers: {
+              ...answers,
+              reason: { type: "choice", choice, probabilities, confidence: 0.4 },
+            },
+          };
+        },
+      });
+      await session.prompt("Fix the parser, then wait for me");
+
+      expect(requests).toHaveLength(1);
+      expect(decisions()).toStrictEqual([expect.objectContaining({ push: false, reason: choice })]);
+    },
+  );
+
+  test("keeps a cancelled push out of a turn that another extension starts", async () => {
+    const active: { session?: AgentSession } = {};
+    const { session, requests, sentToJev } = await start([UNFINISHED, PROBE, UNFINISHED], {
+      classify: async (context) => {
+        void active.session?.abort();
+
+        return fakeJev(context);
+      },
+    });
+    active.session = session;
+    await session.prompt("Fix the parser");
+    await session.sendCustomMessage(
+      { customType: "wake", content: "Wake up", display: true },
+      { triggerTurn: true },
+    );
+
+    expect(requests).toHaveLength(3);
+    expect(requests.join(" ")).not.toContain(PUSH);
+    expect(sentToJev).toHaveLength(2);
+  });
+
+  test("does not push after the user cancels until their next prompt", async () => {
+    const { session, requests, sentToJev } = await start(
+      [UNFINISHED, UNFINISHED, UNFINISHED, FINISHED],
+      { onRequest: [(active) => void active.abort()] },
+    );
+    await session.prompt("Fix the parser");
+    await session.sendCustomMessage(
+      { customType: "wake", content: "Wake up", display: true },
+      { triggerTurn: true },
+    );
+    expect(requests).toHaveLength(2);
+    expect(sentToJev).toHaveLength(0);
+
+    await session.prompt("Keep going");
+    expect(requests).toHaveLength(4);
+  });
+
   test("sends nothing to Jev for a model it wasn't tuned on", async () => {
     const { session, sentToJev, notices, decisions } = await start([UNFINISHED], {
       modelId: "gpt-6.2-sol",
@@ -447,7 +569,9 @@ describe("automatic continue", () => {
   test("removes secrets, email addresses and sign-in codes from what Jev sees", async () => {
     const secret = `ghp_${"a1B2".repeat(9)}`;
     const { session, sentToJev } = await start([PROBE, FINISHED], {
-      probeOutput: `token ${secret} for sam@example.com, https://example.com/login?user_code=kx7Qm2p9`,
+      probeOutput: `token ${secret} for sam@example.com, https://example.com/login?user_code=kx7Qm2p9
+X-Api-Key:9f8e7d6c5b4a
+{"access":"opaque-access-value-1234","refresh":"opaque-refresh-value-1234"}`,
     });
     await session.prompt(`Use ${secret} and code ABCD-1234, then tell sam@example.com`);
     const sent = JSON.stringify(sentToJev);
@@ -455,9 +579,31 @@ describe("automatic continue", () => {
     expect(sentToJev).toHaveLength(2);
     expect(sent).toContain("<secret>");
 
-    for (const hidden of [secret, "sam@example.com", "ABCD-1234", "kx7Qm2p9"]) {
+    for (const hidden of [
+      secret,
+      "sam@example.com",
+      "ABCD-1234",
+      "kx7Qm2p9",
+      "9f8e7d6c5b4a",
+      "opaque-access-value-1234",
+      "opaque-refresh-value-1234",
+    ]) {
       expect(sent).not.toContain(hidden);
     }
+  });
+
+  test("leaves out of Jev's input what another extension removed from the context", async () => {
+    const { session, sentToJev } = await start([PROBE, FINISHED, FINISHED], {
+      probeOutput: "removed output",
+    });
+    await session.prompt("Fix the parser");
+    expect(JSON.stringify(sentToJev)).toContain("removed output");
+
+    session.sessionManager.appendContextEdit(toolResultId(session), null);
+    await session.prompt("Thanks");
+
+    expect(sentToJev).toHaveLength(4);
+    expect(JSON.stringify(sentToJev.slice(2))).not.toContain("removed output");
   });
 
   test("counts a background subagent as open only until its result is recorded", async () => {
