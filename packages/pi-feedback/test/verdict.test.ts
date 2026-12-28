@@ -96,6 +96,11 @@ describe("isOutsideService", () => {
     ],
     ["websearch", "All search providers failed (exa: rejected (HTTP 401))", false],
     [
+      "websearch",
+      "All search providers failed (exa: timed out; brave: returned an invalid response) trailing",
+      true,
+    ],
+    [
       "webfetch",
       "Invalid URL. Check it for typos and pass a full http:// or https:// address.",
       false,

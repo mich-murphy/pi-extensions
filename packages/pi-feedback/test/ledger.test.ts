@@ -321,4 +321,18 @@ describe("ledger", () => {
       skipped: 2,
     });
   });
+
+  test("settles on the first read attempt when the ledger file stays in place", async () => {
+    const row = await appendEvent(file, draft, fakeClock());
+    const spy = vi.spyOn(fsPromises, "open");
+    syncBuiltinESMExports();
+
+    try {
+      await expect(readLedger(file)).resolves.toStrictEqual({ events: [row], skipped: 0 });
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
 });
