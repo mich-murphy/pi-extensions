@@ -66,6 +66,65 @@ const bombadilRestrictedImports = {
   ],
 } satisfies Rules;
 
+const realSeamsOverModuleMocks = {
+  mock: "Inject a fake through a real seam instead of mocking a module.",
+  doMock: "Inject a fake through a real seam instead of mocking a module.",
+};
+
+const realTimeMessage =
+  "Real time makes a test slow and flaky. Pass a manual clock or scheduler through the code's own seam, or use vi.useFakeTimers() and vi.setSystemTime().";
+
+const pollingMessage =
+  "Polling hides what the test waits for. Await the promise or event that the code settles, or advance a manual scheduler.";
+
+const realProcessMessage =
+  "Only a *.native.test.ts file can start a real process. Call the extension in this process instead, or move the test if it needs real Pi.";
+
+const realTimeRestrictedPaths = [
+  ...readlineRestrictedPaths,
+  ...["timers", "node:timers", "timers/promises", "node:timers/promises"].map((name) => ({
+    name,
+    message: realTimeMessage,
+  })),
+];
+
+const controlledTimeInTests = {
+  "eslint/no-restricted-globals": [
+    "error",
+    ...["setTimeout", "setInterval"].map((name) => ({ name, message: realTimeMessage })),
+  ],
+  "eslint/no-restricted-properties": [
+    "error",
+    { object: "Date", property: "now", message: realTimeMessage },
+    { object: "performance", property: "now", message: realTimeMessage },
+    { object: "expect", property: "poll", message: pollingMessage },
+  ],
+  "vitest/no-restricted-vi-methods": [
+    "error",
+    { ...realSeamsOverModuleMocks, waitFor: pollingMessage, waitUntil: pollingMessage },
+  ],
+} satisfies Rules;
+
+const noRealProcessesInTests = {
+  "eslint/no-restricted-imports": [
+    "error",
+    {
+      paths: [
+        ...realTimeRestrictedPaths,
+        ...["child_process", "node:child_process"].map((name) => ({
+          name,
+          message: realProcessMessage,
+        })),
+        {
+          name: "@earendil-works/pi-coding-agent",
+          importNames: ["RpcClient"],
+          message: realProcessMessage,
+        },
+      ],
+    },
+  ],
+} satisfies Rules;
+
 export default defineConfig({
   extends: [cloudflare],
   env: { ...cloudflare.env, builtin: true, node: true },
@@ -262,13 +321,7 @@ export default defineConfig({
       plugins: ["vitest"],
       rules: {
         "eslint/no-await-in-loop": "off",
-        "vitest/no-restricted-vi-methods": [
-          "error",
-          {
-            mock: "Inject a fake through a real seam instead of mocking a module.",
-            doMock: "Inject a fake through a real seam instead of mocking a module.",
-          },
-        ],
+        "vitest/no-restricted-vi-methods": ["error", realSeamsOverModuleMocks],
         "vitest/consistent-test-it": [
           "error",
           {
@@ -304,6 +357,17 @@ export default defineConfig({
             assertFunctionNames: ["expect", "expect*", "assert", "assert*"],
           },
         ],
+      },
+    },
+    {
+      files: ["packages/pi-search/test/**/*.ts"],
+      plugins: ["vitest"],
+      rules: { ...controlledTimeInTests, ...noRealProcessesInTests },
+    },
+    {
+      files: ["packages/pi-search/test/**/*.native*.ts"],
+      rules: {
+        "eslint/no-restricted-imports": ["error", { paths: realTimeRestrictedPaths }],
       },
     },
     {
