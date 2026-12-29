@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { Result, Schema } from "effect";
 import { lock } from "proper-lockfile";
 import { errnoCode } from "../shared/errno.ts";
@@ -105,13 +106,15 @@ export type RouterStore = {
   ) => Outcome<typeof RewriteRuleVersion.Type>;
   readonly publishRewrite: (
     draft: unknown,
+    signal?: AbortSignal,
   ) => Promise<Outcome<NonNullable<ReturnType<typeof customRewrite>>>>;
   readonly updateRewritePriority: (
     kind: RewriteRuleSelection["kind"],
     id: string,
     priority: unknown,
+    signal?: AbortSignal,
   ) => Promise<Outcome<void>>;
-  readonly revokeRewrite: (id: string) => Promise<Outcome<void>>;
+  readonly revokeRewrite: (id: string, signal?: AbortSignal) => Promise<Outcome<void>>;
   readonly resolveRewriteRules: (
     selections: ReadonlyArray<RewriteRuleSelection>,
   ) => Outcome<ReadonlyArray<SelectedRewriteRule>>;
@@ -119,16 +122,17 @@ export type RouterStore = {
   readonly readRule: (ruleId: string) => Outcome<RuleVersion>;
   readonly listVersions: (ruleId: string) => Outcome<ReadonlyArray<RuleVersionSummary>>;
   readonly readVersion: (ruleId: string, version: number) => Outcome<RuleVersion>;
-  readonly publishRule: (draft: unknown) => Promise<Outcome<RuleVersion>>;
-  readonly revokeRule: (ruleId: string) => Promise<Outcome<void>>;
+  readonly publishRule: (draft: unknown, signal?: AbortSignal) => Promise<Outcome<RuleVersion>>;
+  readonly revokeRule: (ruleId: string, signal?: AbortSignal) => Promise<Outcome<void>>;
   readonly listModels: () => Outcome<ReadonlyArray<VirtualModel>>;
-  readonly createModel: (settings: unknown) => Promise<Outcome<VirtualModel>>;
+  readonly createModel: (settings: unknown, signal?: AbortSignal) => Promise<Outcome<VirtualModel>>;
   readonly upsertModel: (
     id: string,
     settings: unknown,
     expected?: VirtualModel,
+    signal?: AbortSignal,
   ) => Promise<Outcome<VirtualModel>>;
-  readonly deleteModel: (id: string) => Promise<Outcome<void>>;
+  readonly deleteModel: (id: string, signal?: AbortSignal) => Promise<Outcome<void>>;
 };
 const { rule_id: _ruleId, ...draftFields } = RuleDraft.fields;
 const StoredVersion = Schema.Struct({ ...draftFields, created_at: Schema.NonEmptyString });
@@ -287,21 +291,21 @@ export function openRouterStore(options: {
         const view = entry ? rewriteView(rule, entry, version) : undefined;
         return found(view, "version", `${id}@${version}`);
       }),
-    publishRewrite: async (draft) => {
+    publishRewrite: async (draft, signal) => {
       const checked = decodeRewrite(draft);
 
       return Result.isFailure(checked)
         ? invalidRequest(problemsIn(checked.failure.issue, "body"))
-        : update(path, (state) => publishRewrite(state, checked.success, timestamp()));
+        : update(path, signal, (state) => publishRewrite(state, checked.success, timestamp()));
     },
-    updateRewritePriority: async (kind, id, priority) => {
+    updateRewritePriority: async (kind, id, priority, signal) => {
       const checked = decodePriority(priority);
 
       return Result.isFailure(checked)
         ? invalidRequest(problemsIn(checked.failure.issue, "priority"))
-        : update(path, (state) => changePriority(state, kind, id, checked.success));
+        : update(path, signal, (state) => changePriority(state, kind, id, checked.success));
     },
-    revokeRewrite: async (id) => update(path, (state) => revokeRewrite(state, id)),
+    revokeRewrite: async (id, signal) => update(path, signal, (state) => revokeRewrite(state, id)),
     resolveRewriteRules: (selections) => query((state) => resolveRewrites(state, selections)),
     listRules: () =>
       query((state) => Result.succeed(state.rules.flatMap((rule) => activeVersion(rule) ?? []))),
@@ -323,19 +327,21 @@ export function openRouterStore(options: {
           `${ruleId}@${version}`,
         ),
       ),
-    publishRule: async (draft) => {
+    publishRule: async (draft, signal) => {
       const checked = checkDraft(draft);
 
       return Result.isFailure(checked)
         ? Result.fail(checked.failure)
-        : update(path, (state) => publish(state, checked.success, timestamp(), options.catalog()));
+        : update(path, signal, (state) =>
+            publish(state, checked.success, timestamp(), options.catalog()),
+          );
     },
-    revokeRule: async (ruleId) => update(path, (state) => revoke(state, ruleId)),
+    revokeRule: async (ruleId, signal) => update(path, signal, (state) => revoke(state, ruleId)),
     listModels: () => query((state) => Result.succeed(state.virtual_models)),
-    createModel: async (settings) =>
-      update(path, (state) => create(state, settings, options.catalog())),
-    upsertModel: async (id, settings, expected) =>
-      update(path, (state) =>
+    createModel: async (settings, signal) =>
+      update(path, signal, (state) => create(state, settings, options.catalog())),
+    upsertModel: async (id, settings, expected, signal) =>
+      update(path, signal, (state) =>
         expected === undefined ||
         isDeepStrictEqual(
           state.virtual_models.find((model) => model.id === id),
@@ -344,8 +350,8 @@ export function openRouterStore(options: {
           ? upsert(state, id, settings, options.catalog())
           : Result.fail({ status: 409, error: "model_changed", id }),
       ),
-    deleteModel: async (id) =>
-      update(path, (state) =>
+    deleteModel: async (id, signal) =>
+      update(path, signal, (state) =>
         state.virtual_models.some((model) => model.id === id)
           ? changed(
               { ...state, virtual_models: state.virtual_models.filter((model) => model.id !== id) },
@@ -667,7 +673,9 @@ function saveModel(
   const checked = checkModel(
     state,
     request,
-    existing !== undefined && keepsRule(existing, request) ? undefined : catalog,
+    existing !== undefined && (!request.enabled || existing.enabled) && keepsRule(existing, request)
+      ? undefined
+      : catalog,
   );
 
   if (Result.isFailure(checked)) {
@@ -820,32 +828,30 @@ function changed<A>(state: State, value: A): Outcome<Change<A>> {
 
 async function update<A>(
   path: string,
+  signal: AbortSignal | undefined,
   change: (state: State) => Outcome<Change<A>>,
 ): Promise<Outcome<A>> {
-  let target: string;
-  let release: () => Promise<void>;
-
+  signal?.throwIfAborted();
   try {
     mkdirSync(dirname(path), { recursive: true });
-    target = followLinks(path);
-    release = await lock(target, LOCK_OPTIONS);
+    const target = followLinks(path);
+    return await withFileMutationQueue(target, async () => {
+      const release = await lock(target, LOCK_OPTIONS);
+      try {
+        signal?.throwIfAborted();
+        return changeLocked(target, change);
+      } finally {
+        await release().catch(ignoreSystemError);
+      }
+    });
   } catch (error) {
+    signal?.throwIfAborted();
     return ioFailure("save", path, error);
-  }
-
-  try {
-    return changeLocked(path, target, change);
-  } finally {
-    await release().catch(ignoreSystemError);
   }
 }
 
-function changeLocked<A>(
-  path: string,
-  target: string,
-  change: (state: State) => Outcome<Change<A>>,
-): Outcome<A> {
-  const state = load(path);
+function changeLocked<A>(target: string, change: (state: State) => Outcome<Change<A>>): Outcome<A> {
+  const state = load(target);
 
   if (Result.isFailure(state)) {
     return Result.fail(state.failure);
@@ -860,7 +866,7 @@ function changeLocked<A>(
   try {
     replaceFile(target, `${JSON.stringify(result.success.state, null, 2)}\n`);
   } catch (error) {
-    return ioFailure("save", path, error);
+    return ioFailure("save", target, error);
   }
 
   return Result.succeed(result.success.value);

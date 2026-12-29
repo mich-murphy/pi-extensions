@@ -1,12 +1,18 @@
+import { setImmediate as nextTick } from "node:timers/promises";
 import { validateToolArguments } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
+  DEFAULT_MAX_BYTES,
   DefaultResourceLoader,
   SessionManager,
   SettingsManager,
   createAgentSession,
+  createCodemodeExtension,
 } from "@earendil-works/pi-coding-agent";
 import { Result, Schema } from "effect";
+import { lock } from "proper-lockfile";
 import { assert, describe, expect, onTestFinished, test, vi } from "vitest";
+import { scriptedTurn } from "../../../test-support/scripted-turn.ts";
 import { listModels } from "../operations.ts";
 import { registerTools } from "../tools.ts";
 import {
@@ -26,6 +32,10 @@ const oneNumber = [{ key: "limit", label: "Limit", kind: "number" }];
 const toJson = Schema.decodeUnknownSync(Schema.JsonObject);
 const parseJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
 
+function textOf(content: ReadonlyArray<TextContent | ImageContent>): string {
+  return content.map((block) => (block.type === "text" ? block.text : "")).join("");
+}
+
 async function setup() {
   const router = await fixture();
   const { directory, registry, runtime } = router;
@@ -36,6 +46,7 @@ async function setup() {
     agentDir: directory,
     settingsManager,
     extensionFactories: [
+      createCodemodeExtension(),
       (pi) => {
         registerTools(pi, { contextFor: () => context, modelsChanged: () => undefined });
       },
@@ -57,7 +68,7 @@ async function setup() {
     session.dispose();
   });
 
-  async function invoke(name: string, params: object = {}) {
+  async function execute(name: string, params: object, signal?: AbortSignal) {
     const fullName = `router__${name}`;
     session.setActiveToolsByName([fullName]);
     const tool = session.agent.state.tools.find((active) => active.name === fullName);
@@ -70,13 +81,17 @@ async function setup() {
         arguments: parseJson(JSON.stringify(params)),
       }),
     );
-    const { content } = await tool.execute("1", checked);
-
-    return content.map((block) => (block.type === "text" ? block.text : "")).join("");
+    return tool.execute("1", checked, signal);
   }
 
-  async function call(name: string, params?: object) {
-    return parseJson(await invoke(name, params));
+  async function invoke(name: string, params: object = {}, signal?: AbortSignal) {
+    const { content } = await execute(name, params, signal);
+    return textOf(content);
+  }
+
+  async function call(name: string, params: object = {}) {
+    const { content, structuredContent } = await execute(name, params);
+    return structuredContent === undefined ? parseJson(textOf(content)) : toJson(structuredContent);
   }
 
   async function refuse(name: string, params?: object) {
@@ -100,6 +115,82 @@ async function setup() {
 }
 
 describe("routing rules", () => {
+  test.each([
+    {
+      action: "finishing",
+      stop: (_controller: AbortController) => undefined,
+      expected: "saved",
+      version: 2,
+    },
+    {
+      action: "cancelling",
+      stop: (controller: AbortController) => {
+        controller.abort();
+      },
+      expected: "AbortError: This operation was aborted",
+      version: 1,
+    },
+  ])("$action a publish while the file is locked", async ({ stop, expected, version }) => {
+    const { path, store, invoke } = await setup();
+    assert(Result.isSuccess(await store.publishRewrite({ ...rewriteDraft, priority: 4 })));
+    const controller = new AbortController();
+    const release = await lock(path, { realpath: false });
+    const outcome = invoke(
+      "rewrite_rules_publish",
+      { ...rewriteDraft, source: `${rewriteDraft.source} ` },
+      controller.signal,
+    ).then(() => "saved", String);
+    await nextTick();
+    stop(controller);
+    await release();
+
+    await expect(outcome).resolves.toBe(expected);
+    expect(store.readRewrite(rewriteDraft.rule_id)).toMatchObject({ success: { version } });
+  });
+
+  test("a real codemode script can use the rules array without a text parse", async () => {
+    const { call, session } = await setup();
+    await session.bindExtensions({});
+    await call("routing_rules_publish", draft(SMALL));
+    session.setActiveToolsByName(["codemode"]);
+    session.agent.streamFunction = vi
+      .fn<typeof session.agent.streamFunction>(async (model) => scriptedTurn(model, [], "done"))
+      .mockImplementationOnce(async (model) =>
+        scriptedTurn(
+          model,
+          [
+            {
+              type: "toolCall",
+              id: "script",
+              name: "codemode",
+              arguments: {
+                code: `const listed = await tools.router__routing_rules_list({}); return typeof listed + ":" + listed.rules?.[0]?.rule_id;`,
+              },
+            },
+          ],
+          "",
+        ),
+      );
+    await session.prompt("List the routing rules in a script");
+
+    const script = session.messages
+      .filter((message): message is ToolResultMessage => message.role === "toolResult")
+      .findLast(({ toolName }) => toolName === "codemode");
+    expect(script).toMatchObject({
+      isError: false,
+      content: expect.arrayContaining([{ type: "text", text: "object:my-rule" }]) as unknown,
+    });
+  });
+
+  test("direct activation truncates a large rewrite rules list exceeding Pi's text limit", async () => {
+    const { store, invoke } = await setup();
+    const source = `${rewriteDraft.source} /* ${"x".repeat(DEFAULT_MAX_BYTES)} */`;
+    assert(Result.isSuccess(await store.publishRewrite({ ...rewriteDraft, source, priority: 4 })));
+    const text = await invoke("rewrite_rules_list");
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
+    expect(text).toContain("truncated");
+  });
+
   test("publishing activates a new version and keeps the old one readable", async () => {
     const { call } = await setup();
     await call("routing_rules_publish", draft(SMALL));

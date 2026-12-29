@@ -72,7 +72,7 @@ Restart Pi, and then choose `typesafe/jev-1.16.0` as the decision model in `/rou
 
 Ask Pi for the rule that you want, such as "Add a routing rule that uses my large model when a message has an image." Pi can test a draft without publishing it or calling a model. When you publish a change, every virtual model that uses the rule switches to the new version.
 
-A rule runs in a separate process, without access to your files or the network. It can use 50 ms of processor time, and must finish within 1 second. Its source can be up to 256 KiB, and deeply nested function calls fail.
+A rule runs in a separate process, without access to your files or the network. Each time it runs, it can use 50 ms of processor time, and must finish within 1 second. A rule that asks a decision model runs twice, before and after the answer. Its source can be up to 256 KiB, and deeply nested function calls fail.
 
 **Warning:** A custom rule sees your system prompt and conversation. If it asks a decision model a question, it can send that text to the decision model's provider. Read a rule before you publish it.
 

@@ -293,7 +293,12 @@ function standInProvider(state: SharedState): Provider {
         signal?.throwIfAborted();
         const upstream = request.registry.streamSimple(
           target,
-          { messages: outgoingMessages(revised.context) },
+          {
+            messages: outgoingMessages(
+              revised.context,
+              revised.impact.changed ? undefined : context.messages,
+            ),
+          },
           sent,
         );
         return (async function* () {

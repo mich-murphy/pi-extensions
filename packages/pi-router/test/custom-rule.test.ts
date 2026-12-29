@@ -205,6 +205,25 @@ describe("a rule that calls a decision model", () => {
     expect(classify).toHaveBeenCalledOnce();
   });
 
+  test.each([
+    [{ only: "the only option" }, false, 0],
+    [{ small: "small", large: "large" }, true, 1],
+  ])(
+    "requires two choice labels before calling the classifier: %j",
+    async (criteria, ok, calls) => {
+      const classify = vi.fn<CustomRuleJob["classify"]>(async () => complex);
+      const outcome = await runCustomRule(
+        job(
+          `export default { route() { return { classify: { model: "typesafe/jev-latest", context: { state: {}, questions: { selected: { type: "choice", instructions: "Choose", criteria: ${JSON.stringify(criteria)} } } } } }; }, ${afterClassify} };`,
+          { classify },
+        ),
+      );
+
+      expect(classify).toHaveBeenCalledTimes(calls);
+      expect(outcome.ok).toBe(ok);
+    },
+  );
+
   test("fails without calling the model when the payload is invalid", async () => {
     const classify = vi.fn<CustomRuleJob["classify"]>(async () => complex);
     const outcome = await runCustomRule(

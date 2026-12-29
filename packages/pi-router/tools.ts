@@ -1,9 +1,14 @@
+import {
+  DEFAULT_MAX_BYTES,
+  DEFAULT_MAX_LINES,
+  truncateHead,
+} from "@earendil-works/pi-coding-agent";
 import type {
   ExtensionAPI,
   ExtensionContext,
   ToolNamespace,
 } from "@earendil-works/pi-coding-agent";
-import { Result } from "effect";
+import { Result, Schema } from "effect";
 import { Type } from "typebox";
 import type { Static, TSchema } from "typebox";
 import { thinkingCaps } from "./contract.ts";
@@ -88,6 +93,10 @@ export type OperationHost = {
 
 type RegisterTool = (pi: Pick<ExtensionAPI, "registerTool">, host: OperationHost) => void;
 
+const TRUNCATED = "\n[Output truncated. Call this tool through codemode for the full result.]";
+
+const parseOutput = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject));
+
 const done = () => ({ ok: true });
 
 function operation<Parameters extends TSchema>(tool: {
@@ -105,6 +114,8 @@ function operation<Parameters extends TSchema>(tool: {
   return (pi, { contextFor, modelsChanged }) => {
     pi.registerTool({
       ...definition,
+      description: `${definition.description} Direct output is limited to ${DEFAULT_MAX_BYTES / 1024} KiB and ${DEFAULT_MAX_LINES} lines; codemode returns the full data.`,
+      outputSchema: Type.Record(Type.String(), Type.Unknown()),
       name: `${NAMESPACE.name}__${tool.name}`,
       label: `Router: ${tool.name.replaceAll("_", " ")}`,
       namespace: NAMESPACE,
@@ -118,8 +129,14 @@ function operation<Parameters extends TSchema>(tool: {
 
         modelsChanged();
 
+        const json = JSON.stringify(result.success, null, 2);
+        const output = truncateHead(json, {
+          maxBytes: DEFAULT_MAX_BYTES - Buffer.byteLength(TRUNCATED),
+          maxLines: DEFAULT_MAX_LINES - 1,
+        });
         return {
-          content: [{ type: "text", text: JSON.stringify(result.success, null, 2) }],
+          content: [{ type: "text", text: output.content + (output.truncated ? TRUNCATED : "") }],
+          structuredContent: parseOutput(json),
           details: undefined,
         };
       },
@@ -201,8 +218,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
       config_schema: configSchema,
     }),
     annotations: REPLACES,
-    run: async (params, { store }) =>
-      Result.map(await store.publishRule(params), (rule) => ({ rule })),
+    run: async (params, { store, signal }) =>
+      Result.map(await store.publishRule(params, signal), (rule) => ({ rule })),
   }),
   operation({
     name: "routing_rules_revoke",
@@ -210,7 +227,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
       "Delete a custom rule that no enabled virtual model uses. Confirm with the user unless they explicitly asked for its removal.",
     parameters: Type.Object({ ruleId }, onlyDeclared),
     annotations: DELETES,
-    run: async (params, { store }) => Result.map(await store.revokeRule(params.ruleId), done),
+    run: async (params, { store, signal }) =>
+      Result.map(await store.revokeRule(params.ruleId, signal), done),
   }),
   operation({
     name: "rewrite_rules_list",
@@ -245,8 +263,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
       onlyDeclared,
     ),
     annotations: REPLACES,
-    run: async (params, { store }) =>
-      Result.map(await store.publishRewrite(params), (rule) => ({ ...done(), rule })),
+    run: async (params, { store, signal }) =>
+      Result.map(await store.publishRewrite(params, signal), (rule) => ({ ...done(), rule })),
   }),
   operation({
     name: "rewrite_rules_update_priority",
@@ -257,8 +275,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
       onlyDeclared,
     ),
     annotations: REPLACES,
-    run: async ({ kind, ruleId: id, priority }, { store }) =>
-      Result.map(await store.updateRewritePriority(kind, id, priority), done),
+    run: async ({ kind, ruleId: id, priority }, { store, signal }) =>
+      Result.map(await store.updateRewritePriority(kind, id, priority, signal), done),
   }),
   operation({
     name: "rewrite_rules_revoke",
@@ -266,7 +284,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
       "Delete an active custom rewrite rule that no enabled virtual model uses. Confirm with the user unless they explicitly requested removal.",
     parameters: Type.Object({ ruleId }, onlyDeclared),
     annotations: DELETES,
-    run: async ({ ruleId: id }, { store }) => Result.map(await store.revokeRewrite(id), done),
+    run: async ({ ruleId: id }, { store, signal }) =>
+      Result.map(await store.revokeRewrite(id, signal), done),
   }),
   operation({
     name: "rewrite_rules_versions_list",
@@ -318,8 +337,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
     description: "Create a virtual model. Fails if the ID is in use.",
     parameters: Type.Object({ id: Type.String(), ...modelSettings }),
     annotations: ADDS,
-    run: async (params, { store }) =>
-      Result.map(await store.createModel(params), (profile) => ({
+    run: async (params, { store, signal }) =>
+      Result.map(await store.createModel(params, signal), (profile) => ({
         profile: configuredModel(profile),
       })),
   }),
@@ -333,8 +352,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
       ...modelSettings,
     }),
     annotations: REPLACES,
-    run: async ({ name: id, ...settings }, { store }) =>
-      Result.map(await store.upsertModel(id, settings), (profile) => ({
+    run: async ({ name: id, ...settings }, { store, signal }) =>
+      Result.map(await store.upsertModel(id, settings, undefined, signal), (profile) => ({
         profile: configuredModel(profile),
       })),
   }),
@@ -344,7 +363,8 @@ const TOOLS: ReadonlyArray<RegisterTool> = [
       "Delete a virtual model. Confirm with the user unless they explicitly asked for its deletion.",
     parameters: Type.Object({ name }, onlyDeclared),
     annotations: DELETES,
-    run: async (params, { store }) => Result.map(await store.deleteModel(params.name), done),
+    run: async (params, { store, signal }) =>
+      Result.map(await store.deleteModel(params.name, signal), done),
   }),
 ];
 

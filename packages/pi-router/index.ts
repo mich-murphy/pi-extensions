@@ -73,7 +73,7 @@ export default function router(
       pi.appendUsage(record);
     },
   });
-  const registered = new Map<string, VirtualModel["max_thinking_level"] | undefined>();
+  const registered = new Map<string, VirtualModel["max_thinking_level"]>();
   let hasWarnedAboutFallback = false;
 
   function warnAboutFallback(ctx: ExtensionContext, problem: string): void {
@@ -161,17 +161,16 @@ export default function router(
   registerTools(pi, host);
   registerRouterCommand(pi, host);
 
-  function adoptModelsKeptByReload({ modelRegistry }: Pick<ExtensionContext, "modelRegistry">) {
-    for (const { provider, id } of modelRegistry.getAll()) {
-      if (provider === PROVIDER && !registered.has(id)) {
-        registered.set(id, undefined);
+  pi.on("session_shutdown", (event) => {
+    if (event.reason === "reload") {
+      for (const id of registered.keys()) {
+        pi.unregisterVirtualModel(PROVIDER, id);
       }
     }
-  }
+  });
 
   pi.on("session_start", (_event, ctx) => {
     registry = ctx.modelRegistry;
-    adoptModelsKeptByReload(ctx);
     hasWarnedAboutFallback = false;
     const problems = [syncVirtualModels(true), missingDefault(ctx)].filter(
       (problem) => problem !== undefined,

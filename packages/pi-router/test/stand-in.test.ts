@@ -486,7 +486,7 @@ describe("rewrite stand-in", () => {
     },
   );
 
-  test("sends exactly one leading system message even if rewriting changes nothing", async () => {
+  test("preserves incremental system messages when rewriting changes nothing", async () => {
     const setup = await rewriteFixture({ ...initialRule, source: unchanged });
     const tool = {
       name: "bash",
@@ -512,12 +512,17 @@ describe("rewrite stand-in", () => {
         },
       )
       .result();
-    const sent = setup.streamUpstream.mock.calls[0];
-    expect(sent?.[1].messages).toStrictEqual([
-      { role: "system", timestamp: 0, content: "one\n\ntwo", toolsAdded: [tool] },
-      user("original"),
-      user("next"),
-    ]);
+    await setup.save(staticModel);
+    const virtual = setup.registry.find("router", "auto");
+    assert(virtual !== undefined);
+    await expect(
+      setup.registry.streamSimple(virtual, { messages }).result(),
+    ).resolves.toMatchObject({ stopReason: "stop" });
+    const [sent, plain] = setup.streamUpstream.mock.calls;
+    const withoutRules = plain?.[1].messages;
+    const withRules = sent?.[1].messages;
+    expect(withoutRules).toStrictEqual(messages);
+    expect(withRules).toStrictEqual(withoutRules);
     expect(sent?.[2]).toMatchObject({
       apiKey: "offline",
       maxTokens: 12,

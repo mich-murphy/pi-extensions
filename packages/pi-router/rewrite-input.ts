@@ -221,6 +221,21 @@ function withoutLocalCopies(message: ConversationMessage): ConversationMessage {
   return message;
 }
 
-export function outgoingMessages(context: RewriteInput["request"]["context"]): Array<Message> {
-  return rebuildMessages({ ...context, messages: context.messages.map(withoutLocalCopies) });
+export function outgoingMessages(
+  context: RewriteInput["request"]["context"],
+  original?: ReadonlyArray<Message>,
+): Array<Message> {
+  if (original?.some(({ role }) => role === "system") !== true) {
+    return rebuildMessages({ ...context, messages: context.messages.map(withoutLocalCopies) });
+  }
+  return original.map((message) =>
+    message.role === "system"
+      ? {
+          ...message,
+          ...(message.toolsAdded === undefined
+            ? null
+            : { toolsAdded: message.toolsAdded.map((tool) => toToolDeclaration(tool)) }),
+        }
+      : withoutLocalCopies(message),
+  );
 }

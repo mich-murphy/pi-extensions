@@ -260,7 +260,7 @@ const Question = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("choice"),
     instructions: Schema.String,
-    criteria: Schema.Record(Schema.String, Schema.String),
+    criteria: Schema.Record(Schema.String, Schema.String).check(Schema.isMinProperties(2)),
   }),
   Schema.Struct({
     type: Schema.Literal("score"),

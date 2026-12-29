@@ -233,7 +233,7 @@ function matchAttribution(
 
 function usableCandidates(
   virtualModel: VirtualModel,
-  candidates: ReadonlyArray<Candidate>,
+  available: ReadonlyArray<Model<Api>>,
   request: ModelRouteRequest,
   ctx: RouteContext,
 ): ReadonlyArray<Candidate> {
@@ -241,13 +241,19 @@ function usableCandidates(
     virtualModel.routing_rule_kind !== "builtin" ||
     virtualModel.routing_rule_id !== "classify_route"
   ) {
-    return candidates;
+    return modelCandidates(available);
   }
 
   const measured = request.reason === "direct" ? undefined : ctx.getContextUsage()?.tokens;
 
   return candidatesWithRoom({
-    candidates,
+    candidates: modelCandidates(
+      available.filter(
+        (model) =>
+          thinkingLevelWithinCap(model, request.thinkingLevel, virtualModel.max_thinking_level) !==
+          undefined,
+      ),
+    ),
     routeIds: virtualModel.routing_rule_config.routes.map(({ modelId }) => modelId),
     tokensNeeded:
       (measured ?? estimateInputTokens(request.messages)) +
@@ -470,7 +476,7 @@ export function createRouter({ store, runRule, now, recordUsage, standIn }: Rout
       rewrite?: () => Promise<RewriteResult>,
     ) {
       const available = registry.getAvailable();
-      const candidates = usableCandidates(profile, modelCandidates(available), sent, ctx);
+      const candidates = usableCandidates(profile, available, sent, ctx);
       const notFromUser = messagesNotFromUser(
         sent.messages,
         ctx.sessionManager.buildSessionProjection(),
