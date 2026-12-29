@@ -69,11 +69,8 @@ type Answers = {
 type Scores = { readonly unfinished: number; readonly notHeld: number; readonly step: number };
 
 const MODEL_SCORING = new Map([
-  [
-    "claude-opus-5-6",
-    { cut: 0.638, score: (s: Scores) => (s.unfinished + s.notHeld + s.step) / 3 },
-  ],
-  ["gpt-6.3-astra", { cut: 0.675, score: (s: Scores) => (s.unfinished + s.notHeld) / 2 }],
+  ["claude-opus-5-6", { cut: 0.84, score: (s: Scores) => (s.unfinished + s.notHeld + s.step) / 3 }],
+  ["gpt-6.3-astra", { cut: 0.84, score: (s: Scores) => (s.unfinished + s.notHeld) / 2 }],
 ]);
 
 export type Verdict = {

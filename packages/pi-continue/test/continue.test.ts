@@ -311,20 +311,20 @@ describe("automatic continue", () => {
   );
 
   test.each([
-    ["claude-opus-5-6", true, 0.725, 0.638],
-    ["gpt-6.3-astra", false, 0.6375, 0.675],
+    ["claude-opus-5-6", true, 0.875, 0.84],
+    ["gpt-6.3-astra", false, 0.8225, 0.84],
   ])("scores the same mixed answers by the formula for %s", async (modelId, push, score, cut) => {
     const closeToScore: unknown = expect.closeTo(score, 6);
     const mixed: ClassifierResult["answers"] = {
-      push: { type: "bool", probability: 0.4 },
+      push: { type: "bool", probability: 0.6 },
       reason: {
         type: "choice",
         choice: "gave_up_early",
-        probabilities: { gave_up_early: 0.4, blocked_on_user: 0.2, finished: 0.4 },
-        confidence: 0.4,
+        probabilities: { gave_up_early: 0.7, blocked_on_user: 0.1, finished: 0.2 },
+        confidence: 0.7,
       },
-      step: { type: "bool", probability: 0.9 },
-      blocked: { type: "bool", probability: 0.3 },
+      step: { type: "bool", probability: 0.98 },
+      blocked: { type: "bool", probability: 0.1 },
     };
     const { session, decisions } = await start([UNFINISHED, FINISHED], {
       modelId,

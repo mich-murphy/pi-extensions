@@ -11,7 +11,7 @@ The message says that it isn't from you and gives no new permission. It tells th
 The extension checks a turn only when all of these are true:
 
 - Automatic continue is on for the session.
-- The model is `claude-opus-5-6` or `gpt-6.3-astra`. Each has its own cut-off, so other models and versions aren't checked.
+- The model is `claude-opus-5-6` or `gpt-6.3-astra`. Each has its own scoring, so other models and versions aren't checked.
 - The session has a user interface. Subagents and `pi -p` aren't affected.
 - You didn't cancel the turn, and no message is queued.
 - No other extension replaced the agent's final message.
