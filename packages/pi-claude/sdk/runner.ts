@@ -280,6 +280,13 @@ function failedResultEvent(
   );
 }
 
+function lostToolCall(
+  { assistantToolUses, modelRequests }: QueryProgress,
+  reportedInResult: boolean,
+): boolean {
+  return (reportedInResult || assistantToolUses > 0) && modelRequests <= 1;
+}
+
 function terminalEvent(
   progress: QueryProgress,
   { calls, batchStopped }: DeferredCallCapture,
@@ -312,6 +319,10 @@ function terminalEvent(
     const detail = "tool handoff terminal result captured no calls";
 
     return failed(new SdkProtocolError({ messageType: "result", detail }));
+  }
+
+  if (calls.length === 0 && lostToolCall(progress, result.reportedToolUse === true)) {
+    return failed(new SdkStreamInterruptedError({ evidence: "lost-tool-call" }));
   }
 
   if (!deferred && calls.length > 0) {

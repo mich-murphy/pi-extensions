@@ -29,7 +29,12 @@ export class SdkInternalContinuationError extends Schema.TaggedError<SdkInternal
   }
 }
 
-const StreamInterruptionEvidence = Schema.Literals(["api-retry", "new-attempt", "api-error"]);
+const StreamInterruptionEvidence = Schema.Literals([
+  "api-retry",
+  "new-attempt",
+  "api-error",
+  "lost-tool-call",
+]);
 
 export class SdkStreamInterruptedError extends Schema.TaggedError<SdkStreamInterruptedError>()(
   "SdkStreamInterruptedError",
