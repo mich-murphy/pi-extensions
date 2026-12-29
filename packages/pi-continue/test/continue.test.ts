@@ -578,16 +578,17 @@ describe("automatic continue", () => {
   test.each(["told_to_stop", "blocked_on_user"])(
     "never pushes when Jev's reason is %s, whatever the score",
     async (choice) => {
+      const aboveCut: unknown = expect.closeTo(0.867, 3);
       const { session, requests, decisions } = await start([UNFINISHED], {
         classify: async (context) => {
           const { answers, ...rest } = await fakeJev(context);
-          const probabilities = { [choice]: 0.4, gave_up_early: 0.6 };
+          const probabilities = { [choice]: 0.3, gave_up_early: 0.7 };
 
           return {
             ...rest,
             answers: {
               ...answers,
-              reason: { type: "choice", choice, probabilities, confidence: 0.4 },
+              reason: { type: "choice", choice, probabilities, confidence: 0.3 },
             },
           };
         },
@@ -595,7 +596,9 @@ describe("automatic continue", () => {
       await session.prompt("Fix the parser, then wait for me");
 
       expect(requests).toHaveLength(1);
-      expect(decisions()).toStrictEqual([expect.objectContaining({ push: false, reason: choice })]);
+      expect(decisions()).toStrictEqual([
+        expect.objectContaining({ push: false, reason: choice, score: aboveCut, cut: 0.84 }),
+      ]);
     },
   );
 
