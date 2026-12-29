@@ -48,7 +48,7 @@ The following table gives you one thing to try with each extension:
 | --- | --- |
 | [`pi-claude`](packages/pi-claude/README.md) | Sign in to Claude Code, and then run `/model`. |
 | [`pi-coffee`](packages/pi-coffee/README.md) | To stop Pi from keeping macOS awake, run `/coffee off`. |
-| [`pi-continue`](packages/pi-continue/README.md) | To stop Pi from continuing unfinished work, run `/continue off`. |
+| [`pi-continue`](packages/pi-continue/README.md) | To let Pi continue unfinished work, sign in with `/login radius`, and then run `/continue on`. |
 | [`pi-feedback`](packages/pi-feedback/README.md) | To report a problem, run `/feedback REASON`. Replace `REASON` with a short description, and leave out secrets. |
 | [`pi-herdr`](packages/pi-herdr/README.md) | Inside Herdr, ask Pi to use `codemode` to show the layout. |
 | [`pi-peers`](packages/pi-peers/README.md) | To start guided setup, run `/peers setup`. |

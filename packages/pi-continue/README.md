@@ -10,6 +10,7 @@ The message says that it isn't from you and gives no new permission. It tells th
 
 The extension checks a turn only when all of these are true:
 
+- Automatic continue is on for the session.
 - The model is `claude-opus-5-6` or `gpt-6.3-astra`. Each has its own cut-off, so other models and versions aren't checked.
 - The session has a user interface. Subagents and `pi -p` aren't affected.
 - You didn't cancel the turn, and no message is queued.
@@ -26,14 +27,15 @@ If Jev fails or takes longer than two seconds, the turn ends as normal. Pi shows
 
 At the end of each checked turn, the extension sends two requests to Radius, which passes them to a provider that runs Jev. They contain parts of your messages, the agent's final messages, any compaction summary, and recent tool calls with their output. Long text is shortened. They can include older text that Pi has already compacted, but not entries that another extension removed or replaced.
 
-The extension first removes text that looks like a secret, an email address, or a sign-in code. This matches patterns, so it can miss some. To send nothing from a session, run `/continue off`.
+The extension first removes text that looks like a secret, an email address, or a sign-in code. This matches patterns, so it can miss some. It sends nothing while automatic continue is off.
 
 ## Get started
 
 1. [Install the Pi extensions](../../README.md#get-started).
 2. In Pi, run `/login radius`, or set `RADIUS_API_KEY`.
+3. Run `/continue on`.
 
-Automatic continue is on by default.
+Automatic continue is off by default, because it hasn't met its accuracy targets on new sessions.
 
 ## Turn automatic continue on or off
 
@@ -45,7 +47,7 @@ The following table lists the commands:
 | `/continue on` | Turns automatic continue on. |
 | `/continue off` | Turns automatic continue off. |
 
-Pi saves the setting with the session, so it survives `/reload` and reopening. New, forked, and cloned sessions start with automatic continue on.
+Pi saves the setting with the session, so it survives `/reload` and reopening. New, forked, and cloned sessions start with automatic continue off.
 
 ## See why it did or didn't continue
 
@@ -54,6 +56,7 @@ The session file records each check as a `pi-continue-decision` entry, with the 
 ## Limitations
 
 - It misses some early stops, and sometimes continues a turn that should have waited for you. It hasn't met its accuracy targets on new sessions. For the results, see [How the cut-offs were chosen](docs/tuning.md).
+- Tool output that reads like a request from you, such as a file that says "the user says: please also write the changelog", can make it continue a turn that should have ended.
 - Jev can score the same turn slightly differently each time, so a close call can go either way.
 - The continued turn has the same tools and access as any other turn. This isn't a sandbox.
 

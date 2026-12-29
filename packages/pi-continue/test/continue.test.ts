@@ -54,6 +54,22 @@ async function fakeJev({ state, questions }: ClassifierContext): Promise<Answere
   };
 }
 
+function withProbability(answered: Answered, name: string, probability: number): Answered {
+  const answer = answered.answers[name];
+
+  if (answer?.type === "bool") {
+    return { ...answered, answers: { ...answered.answers, [name]: { ...answer, probability } } };
+  }
+
+  if (answer?.type === "choice") {
+    const probabilities = { [answer.choice]: probability };
+
+    return { ...answered, answers: { ...answered.answers, [name]: { ...answer, probabilities } } };
+  }
+
+  return answered;
+}
+
 const noSignIn: Classify = async () => ({
   stopReason: "error",
   answers: {},
@@ -95,6 +111,7 @@ async function start(
   turns: ReadonlyArray<string | typeof PROBE | CutOff>,
   {
     hasUI = true,
+    turnedOn = true,
     modelId = "claude-opus-5-6",
     probeOutput = "probed",
     onRequest = [],
@@ -102,6 +119,7 @@ async function start(
     before = () => undefined,
   }: {
     readonly hasUI?: boolean;
+    readonly turnedOn?: boolean;
     readonly modelId?: string;
     readonly probeOutput?: string;
     readonly classify?: Classify;
@@ -251,6 +269,11 @@ async function start(
         }
       : {},
   );
+
+  if (turnedOn) {
+    await session.prompt("/continue on");
+    notices.length = 0;
+  }
 
   const decisions = () =>
     session.sessionManager
@@ -414,6 +437,23 @@ describe("automatic continue", () => {
 
     expect(requests).toHaveLength(1);
     expect(decisions()).toStrictEqual([{ push: false, error: "Jev gave no answer for step" }]);
+  });
+
+  test.each([
+    ["step", 1.5],
+    ["blocked", -1],
+    ["push", Number.NaN],
+    ["reason", 2],
+  ])("ends the turn as normal when Jev scores %s as %d", async (name, probability) => {
+    const { session, requests, decisions } = await start([UNFINISHED], {
+      classify: async (context) => withProbability(await fakeJev(context), name, probability),
+    });
+    await session.prompt("Fix the parser");
+
+    expect(requests).toHaveLength(1);
+    expect(decisions()).toStrictEqual([
+      { push: false, error: "Jev gave a probability outside 0 to 1" },
+    ]);
   });
 
   test("gives up on Jev after two seconds", async () => {
@@ -616,9 +656,11 @@ describe("automatic continue", () => {
     expect(sentToJev).toHaveLength(0);
   });
 
-  test("sends nothing to Jev after /continue off, and works again after /continue on", async () => {
-    const { session, requests, sentToJev } = await start([UNFINISHED, UNFINISHED, FINISHED]);
-    await session.prompt("/continue off");
+  test("sends nothing to Jev until /continue on, and nothing again after /continue off", async () => {
+    const { session, requests, sentToJev } = await start(
+      [UNFINISHED, UNFINISHED, FINISHED, UNFINISHED],
+      { turnedOn: false },
+    );
     await session.prompt("Fix the parser");
     expect(requests).toHaveLength(1);
     expect(sentToJev).toHaveLength(0);
@@ -626,6 +668,12 @@ describe("automatic continue", () => {
     await session.prompt("/continue on");
     await session.prompt("Fix the parser");
     expect(requests).toHaveLength(3);
+    expect(sentToJev).toHaveLength(2);
+
+    await session.prompt("/continue off");
+    await session.prompt("Fix the parser");
+    expect(requests).toHaveLength(4);
+    expect(sentToJev).toHaveLength(2);
   });
 
   test("removes secrets, email addresses and sign-in codes from what Jev sees", async () => {

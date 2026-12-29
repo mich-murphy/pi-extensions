@@ -133,6 +133,14 @@ function requests({
   ];
 }
 
+function valid(probability: number): number {
+  if (probability >= 0 && probability <= 1) {
+    return probability;
+  }
+
+  throw new Error("Jev gave a probability outside 0 to 1");
+}
+
 function read({ answers, stopReason, errorMessage }: ClassifierResult): Answers {
   if (stopReason === "aborted") {
     throw new Error("Jev took longer than two seconds");
@@ -155,10 +163,10 @@ function read({ answers, stopReason, errorMessage }: ClassifierResult): Answers 
       throw new Error(`Jev gave no answer for ${name}`);
     }
 
-    return answer.probability;
+    return valid(answer.probability);
   };
   const total = (reasons: object) =>
-    Object.keys(reasons).reduce((sum, name) => sum + (reason.probabilities[name] ?? 0), 0);
+    Object.keys(reasons).reduce((sum, name) => sum + valid(reason.probabilities[name] ?? 0), 0);
 
   return {
     unfinished: total(UNFINISHED),

@@ -137,6 +137,7 @@ export default function registerContinue(
     name: "continue",
     label: "Automatic continue",
     description: "Turn automatic continue on or off for this session",
+    startsOn: false,
     changed: (_enabled, ctx) => {
       setCheckFailed(false, ctx);
     },
