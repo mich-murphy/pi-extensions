@@ -182,6 +182,15 @@ describe("routing rules", () => {
     });
   });
 
+  test("direct activation truncates a rule read exceeding Pi's text limit", async () => {
+    const { store, invoke } = await setup();
+    const source = `${SMALL} /* ${"x".repeat(DEFAULT_MAX_BYTES)} */`;
+    assert(Result.isSuccess(await store.publishRule(draft(source))));
+    const text = await invoke("routing_rules_read", { ruleId: "my-rule" });
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
+    expect(text).toContain("truncated");
+  });
+
   test("direct activation truncates a large rewrite rules list exceeding Pi's text limit", async () => {
     const { store, invoke } = await setup();
     const source = `${rewriteDraft.source} /* ${"x".repeat(DEFAULT_MAX_BYTES)} */`;
