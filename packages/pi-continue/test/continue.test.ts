@@ -686,6 +686,31 @@ X-Api-Key:9f8e7d6c5b4a
     expect(JSON.stringify(sentToJev)).not.toContain("removed output");
   });
 
+  test("makes no check when another extension replaces the final reply", async () => {
+    const { session, sentToJev } = await start([FINISHED], {
+      before: (pi) => {
+        pi.on("agent_before_settle", ({ entries, context }) => {
+          const reply = context.contextEntries.findLast(({ messages }) => messages.length > 0);
+          assert(reply !== undefined);
+
+          return {
+            entries: [
+              ...entries,
+              {
+                type: "context_edit",
+                targetId: reply.sourceEntry.id,
+                replacement: { content: "Replaced" },
+              },
+            ],
+          };
+        });
+      },
+    });
+    await session.prompt("Fix the parser");
+
+    expect(sentToJev).toHaveLength(0);
+  });
+
   test("makes no check while a background subagent runs, then checks the turn its result starts", async () => {
     const { session, requests, sentToJev, decisions } = await start([
       UNFINISHED,

@@ -204,7 +204,12 @@ export function buildClassifierInput(
   const entries = branch.slice(0, Math.max(end, 0)).filter(({ id }) => !edited.has(id));
   const request = entries.findLastIndex((entry) => isUser(entry));
 
-  if (stop?.type !== "message" || stop.message.role !== "assistant" || request === -1) {
+  if (
+    stop?.type !== "message" ||
+    stop.message.role !== "assistant" ||
+    request === -1 ||
+    edited.has(stop.id)
+  ) {
     return undefined;
   }
 
