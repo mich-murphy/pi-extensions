@@ -1,4 +1,4 @@
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { BoundaryResult, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { redact } from "../shared/redact";
 
 const URL_SECRET =
@@ -88,10 +88,6 @@ function conversation(messages: ReadonlyArray<ConversationMessage>): string {
   while (shown.reduce((size, { text }) => size + text.length, 0) > CONVERSATION_LIMIT) {
     const agent = shown.slice(0, -RECENT_MESSAGES).findIndex(({ who }) => who === "agent");
     const index = agent === -1 ? 1 : agent;
-
-    if (index >= shown.length - 3) {
-      break;
-    }
 
     for (const { who } of shown.splice(index, 1)) {
       left[who] += 1;
@@ -196,11 +192,14 @@ export function openSubagents(entries: ReadonlyArray<SessionEntry>): number {
 
 export function buildClassifierInput(
   branch: ReadonlyArray<SessionEntry>,
+  drafts: NonNullable<BoundaryResult["entries"]> = [],
 ): ClassifierInput | undefined {
   const end = branch.findLastIndex((entry) => isStop(entry));
   const stop = branch[end];
   const edited = new Set(
-    branch.flatMap((entry) => (entry.type === "context_edit" ? [entry.targetId] : [])),
+    [...branch, ...drafts].flatMap((entry) =>
+      entry.type === "context_edit" ? [entry.targetId] : [],
+    ),
   );
   const entries = branch.slice(0, Math.max(end, 0)).filter(({ id }) => !edited.has(id));
   const request = entries.findLastIndex((entry) => isUser(entry));

@@ -64,7 +64,11 @@ function fullPackets(sent: ReadonlyArray<ClassifierContext>): Array<string> {
   return sent.flatMap(({ state }) => (typeof state.packet === "string" ? [state.packet] : []));
 }
 
-function toolResultId({ sessionManager }: AgentSession): string {
+function toolResultId({
+  sessionManager,
+}: {
+  readonly sessionManager: Pick<SessionManager, "getEntries">;
+}): string {
   const result = sessionManager
     .getEntries()
     .find((entry) => entry.type === "message" && entry.message.role === "toolResult");
@@ -282,6 +286,34 @@ describe("automatic continue", () => {
       ]);
     },
   );
+
+  test.each([
+    ["claude-opus-5-6", true, 0.725, 0.638],
+    ["gpt-6.3-astra", false, 0.6375, 0.675],
+  ])("scores the same mixed answers by the formula for %s", async (modelId, push, score, cut) => {
+    const closeToScore: unknown = expect.closeTo(score, 6);
+    const mixed: ClassifierResult["answers"] = {
+      push: { type: "bool", probability: 0.4 },
+      reason: {
+        type: "choice",
+        choice: "gave_up_early",
+        probabilities: { gave_up_early: 0.4, blocked_on_user: 0.2, finished: 0.4 },
+        confidence: 0.4,
+      },
+      step: { type: "bool", probability: 0.9 },
+      blocked: { type: "bool", probability: 0.3 },
+    };
+    const { session, decisions } = await start([UNFINISHED, FINISHED], {
+      modelId,
+      classify: async ({ questions }) => ({
+        stopReason: "stop",
+        answers: Object.fromEntries(Object.entries(mixed).filter(([name]) => name in questions)),
+      }),
+    });
+    await session.prompt("Fix the parser and test it");
+
+    expect(decisions()[0]).toMatchObject({ push, cut, score: closeToScore });
+  });
 
   test("leaves a finished turn alone, and keeps its decision out of the model's context", async () => {
     const { session, requests, decisions } = await start([FINISHED, FINISHED]);
@@ -634,6 +666,24 @@ X-Api-Key:9f8e7d6c5b4a
 
     expect(sentToJev).toHaveLength(4);
     expect(JSON.stringify(sentToJev.slice(2))).not.toContain("removed output");
+  });
+
+  test("leaves out of Jev's input what another extension removes as the turn ends", async () => {
+    const { session, sentToJev } = await start([PROBE, FINISHED], {
+      probeOutput: "removed output",
+      before: (pi) => {
+        pi.on("agent_before_settle", ({ entries }, { sessionManager }) => ({
+          entries: [
+            ...entries,
+            { type: "context_edit", targetId: toolResultId({ sessionManager }), replacement: null },
+          ],
+        }));
+      },
+    });
+    await session.prompt("Fix the parser");
+
+    expect(sentToJev).toHaveLength(2);
+    expect(JSON.stringify(sentToJev)).not.toContain("removed output");
   });
 
   test("makes no check while a background subagent runs, then checks the turn its result starts", async () => {

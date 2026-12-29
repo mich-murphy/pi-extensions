@@ -170,9 +170,14 @@ export default function registerContinue(
 
     const branch = ctx.sessionManager.getBranch();
     const continuations = priorContinuationsIfEligible(branch);
-    const input = buildClassifierInput(branch);
 
-    if (continuations === undefined || input === undefined) {
+    if (continuations === undefined) {
+      return undefined;
+    }
+
+    const input = buildClassifierInput(branch, event.entries);
+
+    if (input === undefined) {
       return undefined;
     }
 
