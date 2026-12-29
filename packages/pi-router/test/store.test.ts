@@ -16,6 +16,7 @@ import fs, {
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createEditTool } from "@earendil-works/pi-coding-agent";
 import { Result } from "effect";
 import { lockSync } from "proper-lockfile";
 import { assert, describe, expect, onTestFinished, test, vi } from "vitest";
@@ -348,6 +349,25 @@ describe("routing rules", () => {
 });
 
 describe("Virtual models", () => {
+  test("validates a saved Decision again on activation, but permits deactivation", async () => {
+    const { path, store } = fixture();
+    const settings = decision([route, { modelId: "b/strong", criteria: "Other" }]);
+    ok(await store.createModel(settings));
+    const missing = openRouterStore({
+      path,
+      now: () => START,
+      catalog: () => ({ ...catalog, decisionModels: new Set<string>() }),
+    });
+    expect(ok(await missing.upsertModel("auto", { ...settings, enabled: false })).enabled).toBe(
+      false,
+    );
+    expect(failed(await missing.upsertModel("auto", settings))).toMatchObject({
+      error: "invalid_routing_rule_config",
+    });
+    expect(ok(missing.listModels())).toMatchObject([{ enabled: false }]);
+    expect(ok(await store.upsertModel("auto", settings)).enabled).toBe(true);
+  });
+
   test("creates enabled and disabled models with no thinking cap by default", async () => {
     const { store } = fixture();
     const created = ok(await store.createModel(fixed));
@@ -574,6 +594,68 @@ describe("router data file", () => {
     expect(readFileSync(target, "utf8")).toContain("prefer");
     expect(ok(store.readRule("prefer")).version).toBe(1);
     expect(readdirSync(dirname(path))).toStrictEqual(["pi-router.json"]);
+  });
+
+  test("keeps the original target when a settings link changes during the lock wait", async () => {
+    const { path, store } = fixture();
+    ok(await store.createModel(fixed));
+    const initial = join(dirname(path), "initial.json");
+    const replacement = join(dirname(path), "replacement.json");
+    fs.renameSync(path, initial);
+    symlinkSync(initial, path);
+    write(replacement, readFileSync(initial, "utf8").replace('"auto"', '"other"'));
+    const release = lockSync(initial, { realpath: false });
+    const publishing = store.publishRule(draft);
+    rmSync(path);
+    symlinkSync(replacement, path);
+    release();
+    ok(await publishing);
+
+    expect(ok(store.listModels())).toMatchObject([{ id: "other" }]);
+    expect(readFileSync(replacement, "utf8")).not.toContain('"prefer"');
+    expect(readFileSync(initial, "utf8")).toContain('"prefer"');
+    expect(readFileSync(initial, "utf8")).toContain('"auto"');
+  });
+
+  test("publishing and Pi edit preserve both changes when edit already read the file", async () => {
+    const { path, store } = fixture();
+    ok(await store.createModel(fixed));
+    const reading = Promise.withResolvers<undefined>();
+    const writing = Promise.withResolvers<undefined>();
+    const editTool = createEditTool(dirname(path), {
+      operations: {
+        access: async () => undefined,
+        readFile: async (file) => {
+          const snapshot = readFileSync(file);
+          reading.resolve(undefined);
+          await writing.promise;
+          return snapshot;
+        },
+        writeFile: async (file, text) => {
+          writeFileSync(file, text);
+        },
+      },
+    });
+    const editing = editTool.execute("edit", {
+      path,
+      edits: [{ oldText: '"id": "auto"', newText: '"id": "edited"' }],
+    });
+    await reading.promise;
+    const publishing = store.publishRule(draft);
+    const release = setTimeout(writing.resolve, 250, undefined);
+    try {
+      await publishing.then((result) => {
+        writing.resolve(undefined);
+        return result;
+      });
+      await editing;
+    } finally {
+      clearTimeout(release);
+    }
+    ok(await publishing);
+
+    expect(ok(store.listModels())).toMatchObject([{ id: "edited" }]);
+    expect(ok(store.listRules())).toMatchObject([{ rule_id: "prefer" }]);
   });
 
   test("reports a symlink that points to itself", async () => {

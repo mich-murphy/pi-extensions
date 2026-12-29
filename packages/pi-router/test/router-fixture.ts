@@ -100,6 +100,7 @@ export async function fixture(
     readonly sessionId?: string;
     readonly smallContextWindow?: number;
     readonly thinkingLevelMap?: NonNullable<Model<Api>["thinkingLevelMap"]>;
+    readonly smallThinkingLevelMap?: NonNullable<Model<Api>["thinkingLevelMap"]>;
   } = {},
 ) {
   const { thinkingLevelMap = {}, smallContextWindow = 200_000 } = options;
@@ -131,7 +132,10 @@ export async function fixture(
           id: "one",
           name: `${provider} one`,
           reasoning: true,
-          thinkingLevelMap,
+          thinkingLevelMap:
+            provider === "small"
+              ? (options.smallThinkingLevelMap ?? thinkingLevelMap)
+              : thinkingLevelMap,
           input: ["text"],
           cost: NO_COST,
           contextWindow,

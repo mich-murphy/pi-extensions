@@ -54,6 +54,22 @@ describe("Virtual model settings", () => {
     await expect(ask([user("hi")])).rejects.toThrow("The router settings can't be read.");
   });
 
+  test("Decision ignores a target that cannot honor the cap, including for fallback", async () => {
+    const { ask, save, classify } = await fixture({
+      smallThinkingLevelMap: { off: null, minimal: null, low: null, medium: null },
+    });
+    classify.mockImplementation(
+      async () => Promise.withResolvers<ReturnType<typeof chose>>().promise,
+    );
+    await save({ ...decisionModel, max_thinking_level: "medium" });
+
+    await expect(ask([user("Decision")], { thinkingLevel: "high" })).resolves.toMatchObject({
+      model: "large/one",
+      thinkingLevel: "medium",
+    });
+    expect(classify).not.toHaveBeenCalled();
+  });
+
   test("the thinking cap lowers higher requests and leaves lower ones alone", async () => {
     const { ask, save } = await fixture();
     await save({ ...staticModel, max_thinking_level: "medium" });

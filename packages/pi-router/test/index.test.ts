@@ -26,6 +26,7 @@ async function startSession(
   const { extensions = [], parentSession, settings = {}, ...fixtureOptions } = options;
   const setup = await fixture(fixtureOptions);
   const { directory, registry, runtime, store } = setup;
+  runtime.unregisterVirtualModel("router", "auto");
 
   for (const model of models) {
     assert(Result.isSuccess(await store.createModel(model)));
@@ -444,6 +445,29 @@ describe("the extension in a Pi session", () => {
     await session.prompt("/router");
 
     expect(registry.find("router", "theirs")).toBeDefined();
+  });
+
+  test("preserves another extension's router model on startup and reload", async () => {
+    const { registry, session } = await startSession([{ ...staticModel, id: "ours" }], {
+      extensions: [
+        (pi) => {
+          pi.registerVirtualModel({
+            provider: "router",
+            id: "other",
+            name: "Other extension's model",
+            route: () => {
+              throw new Error("This test does not route other models");
+            },
+          });
+        },
+      ],
+    });
+    const beforeReload = registry.find("router", "other");
+    await session.reload();
+
+    expect(registry.find("router", "ours")).toBeDefined();
+    expect(beforeReload).toBeDefined();
+    expect(registry.find("router", "other")).toBeDefined();
   });
 
   test("drops a model that another session deleted when Pi reloads", async () => {

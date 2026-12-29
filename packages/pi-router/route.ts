@@ -1,4 +1,4 @@
-import type { ClassifierApi, ClassifierModel, Message } from "@earendil-works/pi-ai";
+import type { Api, ClassifierApi, ClassifierModel, Message, Model } from "@earendil-works/pi-ai";
 import type {
   ExtensionAPI,
   ModelRegistry,
@@ -162,7 +162,7 @@ function conversationIndexes(
 
 function usableCandidates(
   virtualModel: VirtualModel,
-  candidates: ReadonlyArray<Candidate>,
+  available: ReadonlyArray<Model<Api>>,
   request: ModelRouteRequest,
   ctx: RouteContext,
 ): ReadonlyArray<Candidate> {
@@ -170,13 +170,19 @@ function usableCandidates(
     virtualModel.routing_rule_kind !== "builtin" ||
     virtualModel.routing_rule_id !== "classify_route"
   ) {
-    return candidates;
+    return modelCandidates(available);
   }
 
   const measured = request.reason === "direct" ? undefined : ctx.getContextUsage()?.tokens;
 
   return candidatesWithRoom({
-    candidates,
+    candidates: modelCandidates(
+      available.filter(
+        (model) =>
+          thinkingLevelWithinCap(model, request.thinkingLevel, virtualModel.max_thinking_level) !==
+          undefined,
+      ),
+    ),
     routeIds: virtualModel.routing_rule_config.routes.map(({ modelId }) => modelId),
     tokensNeeded:
       (measured ?? estimateInputTokens(request.messages)) +
@@ -316,7 +322,7 @@ export function createRouter({ store, runRule, now, recordUsage }: RouterOptions
     const registry = ctx.modelRegistry;
     const sessionId = ctx.sessionManager.getSessionId();
     const available = registry.getAvailable();
-    const candidates = usableCandidates(virtualModel, modelCandidates(available), request, ctx);
+    const candidates = usableCandidates(virtualModel, available, request, ctx);
     const notFromUser = messagesNotFromUser(
       request.messages,
       ctx.sessionManager.buildSessionProjection(),
