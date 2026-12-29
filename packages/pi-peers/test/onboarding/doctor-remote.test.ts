@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Hegel } from "@hegeldev/hegel";
 import { integers, sampledFrom } from "@hegeldev/hegel/generators";
@@ -195,6 +195,48 @@ describe("Remote", () => {
       before,
     );
   });
+
+  type PrivateConfig = Awaited<ReturnType<typeof privateGateway>>["gateway"];
+  test.each([
+    {
+      kind: "changed",
+      change: async (path: string, gateway: PrivateConfig) =>
+        writeFile(path, JSON.stringify({ ...gateway, remote: { endpoint: configured.endpoint } })),
+    },
+    {
+      kind: "retired",
+      change: async (path: string, gateway: PrivateConfig) =>
+        writeFile(path, JSON.stringify(gateway)),
+    },
+    { kind: "missing", change: unlink },
+  ])(
+    "Doctor and status do not diagnose or disclose a $kind unverified gateway.json",
+    async ({ change }) => {
+      const box = await sandbox();
+      const stub = await gatewayStub(box, {
+        diagnose: { stdout: JSON.stringify({ version: 1, remote: configured }) },
+      });
+      const { gatewayPath, gateway } = await privateGateway(box, stub, "retired", 7443);
+      await change(gatewayPath, gateway);
+
+      const report = await doctorReport(box.agentDir);
+      const status = await remoteStatus(box.agentDir);
+      expect(unexpectedCalls(stub, ["--version"])).toStrictEqual([]);
+      expect(status).toBe(`! Remote link: ${unavailable}`);
+      expect(report.rows.find(({ label }) => label === "Remote link")).toStrictEqual({
+        label: "Remote link",
+        level: "warn",
+        value: unavailable,
+      });
+      expect(report.rows.find(({ label }) => label === "Setup files")?.value).toContain(
+        gatewayPath,
+      );
+      expect(report.technical).toContain(
+        "Remote config snapshot unavailable: the setup files could not be read. The local connection is separate.",
+      );
+      expect(JSON.stringify(report)).not.toMatch(/100\.64\.0\.2|StableID|retired-certificates/u);
+    },
+  );
 
   const configuredCases = [
     {

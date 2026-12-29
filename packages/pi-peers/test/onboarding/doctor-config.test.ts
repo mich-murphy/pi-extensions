@@ -301,6 +301,43 @@ describe("Config", () => {
   );
 
   test.each([
+    ["an unknown key", { unexpected: true }],
+    ["a misspelt key", { machinId: "host" }],
+    ["an invalid machineId", { machineId: "HOST" }],
+    ["an invalid scopeId", { scopeId: "" }],
+  ])("Doctor and startup reject a retired-only policy with %s", async (_name, fields) => {
+    const { box, path } = await configBox();
+    const retired = { ...policy, permissions: ["read", "interest"] };
+    const raw = JSON.stringify({ ...base, policies: [{ ...retired, ...fields }] });
+    await writeFile(path, raw);
+    const report = await doctorReport(box.agentDir);
+    expect(report.rows[0]).toStrictEqual({
+      label: "Config file",
+      level: "error",
+      value: `${path} has invalid settings: policies. Fix them, or run /peers setup to write new ones.`,
+    });
+    await expect(loadConfiguration(box.agentDir)).rejects.toThrow("pi-peers.json is not valid");
+  });
+
+  test("Startup drops valid retired-only policies and keeps live permissions from mixed policies", async () => {
+    const { box, path } = await configBox();
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...base,
+        policies: [
+          { ...policy, permissions: ["read", "interest"] },
+          { ...policy, permissions: ["interest", "push", "read"] },
+        ],
+      }),
+    );
+    await expect(loadConfiguration(box.agentDir)).resolves.toStrictEqual({
+      ...base,
+      policies: [{ ...policy, permissions: ["push"] }],
+    });
+  });
+
+  test.each([
     [
       "required and unknown",
       {

@@ -1,5 +1,9 @@
+import { chmod, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { setupPaths } from "../../onboarding/backend.js";
+import { digest } from "../../onboarding/files.js";
+import { storedOutcome } from "../../onboarding/menu/progress.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import type { Restart } from "../../onboarding/route.js";
 import {
@@ -14,10 +18,121 @@ import {
   action,
   settingsBytes,
   expectAdmission,
+  edit,
 } from "./live-support.js";
+import type { Host, Seed } from "./live-support.js";
 import { gatewayStub, rpcMenu, sandbox, seedManaged, wirePeer } from "./support.js";
 
+const newSessionAdvice =
+  "Peers settings changed after this Pi connected. Start a new Pi session to use the saved settings.";
+const reconnectFailed = "Reconnect failed: settings saved · not yet confirmed by the gateway";
+const genericReconnectAdvice = "Run /peers doctor to check the gateway.";
+const genericToolAdvice =
+  "Peers could not connect in this session. Ask the user to run `/peers status`.";
+
+async function moveSavedSocket(seed: Seed, socketPath: string, gatewayPath: string) {
+  const adapter = JSON.stringify({ ...seed.plan.adapter, socketPath });
+  const gateway = JSON.stringify({ ...seed.plan.gateway, socketPath });
+  await Promise.all([
+    writeFile(seed.paths.adapter, adapter),
+    writeFile(seed.paths.gateway, gateway),
+    writeFile(
+      seed.paths.metadata,
+      JSON.stringify({
+        ...seed.setup,
+        socketPath,
+        gatewayPath,
+        adapterSha256: digest(adapter),
+        gatewaySha256: digest(gateway),
+      }),
+    ),
+  ]);
+}
+
+async function commandReconnect(host: Host) {
+  await host.command("reconnect");
+  return host.notifications.items.at(-1);
+}
+
+async function menuReconnect(host: Host, next: string) {
+  const work = edit(host, ["Reconnect"], "");
+  await work.choose;
+  await work.done;
+  expect(storedOutcome(host.reports.items.at(-1)?.data)?.next).toBe(next);
+  return host.notifications.items.at(-1);
+}
+
+async function movedSocketHost(invalid: boolean) {
+  const box = await sandbox();
+  const stub = await gatewayStub(box);
+  const seed = await seedManaged(box, stub.executable);
+  const wire = await wirePeer(box, seed.paths.socket);
+  const host = hostFor(box);
+  const old = await attach(host, wire, 0, seed);
+  await moveSavedSocket(
+    seed,
+    join(box.root, "moved"),
+    invalid ? `${seed.paths.gateway}.wrong` : seed.paths.gateway,
+  );
+  await old.connection.close();
+  await host.statuses.matching(({ text }) => text === "peers ! activation pending");
+  return { host, stub, wire };
+}
+
 describe("live gateway workflows", () => {
+  test.each([
+    ["/peers reconnect after a socket move", commandReconnect, false, newSessionAdvice],
+    ["menu Reconnect after a socket move", menuReconnect, false, newSessionAdvice],
+    ["/peers reconnect with an invalid record", commandReconnect, true, genericReconnectAdvice],
+  ] as const)(
+    "%s gives the next step without changing the failure status",
+    async (_name, reconnect, invalid, next) => {
+      const { host, stub, wire } = await movedSocketHost(invalid);
+      await expect(reconnect(host, next)).resolves.toStrictEqual({
+        level: "error",
+        message: `${reconnectFailed}. ${next}`,
+      });
+      expect(host.statuses.items.at(-1)).toStrictEqual({
+        key: "peers",
+        text: "peers ! activation pending",
+      });
+      expect(stub.calls().filter(([arg]) => arg === "--managed")).toStrictEqual([]);
+      expect(wire.frames).toHaveLength(1);
+    },
+  );
+
+  test.each([
+    ["after a socket move", false, `${newSessionAdvice} Ask the user to do this; do not retry.`],
+    ["with an invalid record", true, genericToolAdvice],
+  ] as const)("peers_list %s only shows actionable recovery text", async (_name, invalid, text) => {
+    const { host, stub, wire } = await movedSocketHost(invalid);
+    await expect(host.tools.run("peers_list", {})).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text }],
+      structuredContent: { ok: false, code: "unavailable" },
+    });
+    expect(stub.calls()).toStrictEqual([]);
+    expect(wire.frames).toHaveLength(1);
+  });
+
+  test("/peers reconnect shows the launcher's unsafe-folder repair advice", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const seed = await seedManaged(box, stub.executable);
+    const wire = await wirePeer(box, seed.paths.socket);
+    const host = hostFor(box);
+    const old = await attach(host, wire, 0, seed);
+    await chmod(seed.paths.directory, 0o755);
+    await unlink(seed.paths.socket);
+    await old.connection.close();
+    await host.statuses.matching(({ text }) => text === "peers ! activation pending");
+    await expect(commandReconnect(host)).resolves.toStrictEqual({
+      level: "error",
+      message: `${reconnectFailed}. ${seed.paths.directory} is readable by other users. Run chmod 700 ${seed.paths.directory}, then try again.`,
+    });
+    expect(stub.calls().filter(([arg]) => arg === "--managed")).toStrictEqual([]);
+  });
+
   test("Keep and reconnect reuses an owned runtime or loads saved settings into a fresh Pi", async () => {
     const box = await sandbox();
     const stub = await gatewayStub(box);

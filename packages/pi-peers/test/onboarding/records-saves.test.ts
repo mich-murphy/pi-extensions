@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, readdir, unlink } from "node:fs/promises";
+import { readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { loadConfiguration } from "../../adapter/config.js";
@@ -50,6 +50,12 @@ async function editProjection(
         : `${await readFile(target, "utf8")}\n`,
     );
   }
+}
+
+async function replaceExecutable(path: string) {
+  const replacement = `${path}.replacement`;
+  await writeFile(replacement, `${await readFile(path, "utf8")}\n`, { mode: 0o700 });
+  await rename(replacement, path);
 }
 
 const notAdapter = ([name]: [string, Tree]) => name !== "pi-peers.json";
@@ -137,6 +143,28 @@ describe("saved Peers setup records", () => {
         );
       });
       expect(old.calls()).toStrictEqual([lockCall(paths)]);
+    },
+  );
+
+  test.each([
+    ["changed", replaceExecutable],
+    ["missing", unlink],
+  ] as const)(
+    "owned save refuses a %s gateway executable before running it or writing settings",
+    async (_state, change) => {
+      const { box, old, setup, plan } = await setUp();
+      await change(old.executable);
+      const edited = { ...plan, adapter: { ...plan.adapter, label: "Reviewed label" } };
+      await unchanged(box.agentDir, async () => {
+        const result = await saveOwnedPlan(box.agentDir, setup, edited, true).then(
+          () => "saved",
+          String,
+        );
+        expect({ result, calls: old.calls() }).toStrictEqual({
+          result: expect.stringContaining("the saved settings changed") as unknown,
+          calls: [],
+        });
+      });
     },
   );
 

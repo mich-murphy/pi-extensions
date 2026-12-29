@@ -183,6 +183,21 @@ describe("Peers menu forms", () => {
     },
   );
 
+  test.each([
+    ["only spaces", "   "],
+    ["a lone surrogate", "bad\ud800label"],
+    ["a left-to-right mark", "bad\u200elabel"],
+    ["a right-to-left mark", "bad\u200flabel"],
+    ["an Arabic letter mark", "bad\u061clabel"],
+  ])("The label editor retains the previous value for %s", async (_name, value) => {
+    await expectFieldBoundaries({
+      field: "label",
+      good: ["Good label"],
+      bad: [value],
+      hint: "Use 1–128 bytes of visible text.",
+    });
+  });
+
   test("The plan rejects blank or ill-formed adapter labels before work can be approved", async () => {
     await sandbox();
     expect(() => localPlan({ ...initial, label: " " }, socket)).toThrow(/label/u);
