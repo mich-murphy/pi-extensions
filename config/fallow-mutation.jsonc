@@ -9,5 +9,4 @@
     },
   ],
   "ignorePatterns": ["packages/*/test/**/*.live.ts"],
-  "mutation": { "runnerConfig": "vitest.mutation.config.ts" },
 }

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, globSync } from "node:fs";
-import { configDefaults, defineConfig } from "vitest/config";
+import { defineConfig } from "vitest/config";
 import base from "./vitest.config.ts";
 
 const envOr = (name: string, fallback: () => string): string => {
@@ -29,7 +29,6 @@ export default defineConfig({
   test: {
     ...base.test,
     include: files,
-    exclude: configDefaults.exclude,
     testTimeout: 5000 * Math.max(1, Number(testCases) / 200),
     coverage: { enabled: false },
   },
