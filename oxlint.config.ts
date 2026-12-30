@@ -374,6 +374,8 @@ export default defineConfig({
         "packages/pi-herdr/test/support/*.ts",
         "packages/pi-vim/test/*.test.ts",
         "packages/pi-vim/test/support/*.ts",
+        "packages/pi-coffee/test/*.test.ts",
+        "packages/pi-coffee/test/support/*.ts",
       ],
       plugins: ["vitest"],
       rules: { ...controlledTimeInTests, ...noRealProcessesInTests },
@@ -393,6 +395,8 @@ export default defineConfig({
         "packages/pi-herdr/test/support/*.native*.ts",
         "packages/pi-vim/test/*.native*.ts",
         "packages/pi-vim/test/support/*.native*.ts",
+        "packages/pi-coffee/test/*.native*.ts",
+        "packages/pi-coffee/test/support/*.native*.ts",
       ],
       rules: {
         "eslint/no-restricted-imports": ["error", { paths: realTimeRestrictedPaths }],
