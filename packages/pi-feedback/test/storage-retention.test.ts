@@ -284,6 +284,20 @@ describe("compaction retention", () => {
     );
   });
 
+  test("shortens only the row's own error and keeps nested error fields", async () => {
+    const detail = { error: "nested", items: [{ error: "deeper \ud800" }] };
+    const { result, raw } = await runCompaction([{ ...signal(1, "a", { error: long }), detail }]);
+    expect(result).toStrictEqual({ status: "compacted", kept: 1, removed: 0, shortened: 1 });
+    expect(raw).toBe(
+      lines([
+        {
+          ...signal(1, "a", { error: short }),
+          detail: { error: "nested", items: [{ error: "deeper \ufffd" }] },
+        },
+      ]),
+    );
+  });
+
   test("shortens 601 units but not 599 or 600 and moves both cuts inward around pairs", async () => {
     const fits = [
       signal(1, "a", { error: "x".repeat(599) }),

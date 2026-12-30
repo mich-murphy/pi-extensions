@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 const SOURCES = [
@@ -34,33 +34,28 @@ export function add(counts: Counts, next: Counts): Counts {
   };
 }
 
-export async function searchBuild(entry: string): Promise<string | undefined> {
+export function searchBuild(entry: string): string | undefined {
   if (!isAbsolute(entry)) {
     return undefined;
   }
 
   try {
-    const canonical = await realpath(entry);
+    const canonical = realpathSync(entry);
     const dir = dirname(canonical);
 
     if (basename(canonical) !== "index.ts" || basename(dir) !== "pi-search") {
       return undefined;
     }
 
-    const hashes = await Promise.all(
-      SOURCES.map(async (source) => {
-        const file = resolve(dir, source);
-        const [canonicalFile, info] = await Promise.all([realpath(file), stat(file)]);
+    const hashes = SOURCES.map((source) => {
+      const file = resolve(dir, source);
 
-        if (canonicalFile !== file || !info.isFile()) {
-          throw new Error("Unexpected source layout");
-        }
+      if (realpathSync(file) !== file || !statSync(file).isFile()) {
+        throw new Error("Unexpected source layout");
+      }
 
-        return createHash("sha256")
-          .update(await readFile(file))
-          .digest("hex");
-      }),
-    );
+      return createHash("sha256").update(readFileSync(file)).digest("hex");
+    });
 
     return createHash("sha256")
       .update(JSON.stringify(["pi-search-v1", ...hashes]))
