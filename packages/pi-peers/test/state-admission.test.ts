@@ -543,6 +543,35 @@ describe("receiving request relations", () => {
     },
   );
 
+  test("returns independent copies of the original and replayed verified receipt", () => {
+    const { core, offers } = fixture();
+    const outgoing = { to: from, scopeId: "team", message: request.message };
+    expect(core.rememberOutgoing(outgoing)).toStrictEqual({
+      tag: "ok",
+      value: key({ ...outgoing, from: to }),
+    });
+    const input = update(2, { message: replyMessage("2".repeat(32)) });
+    const expected = {
+      tag: "admitted",
+      messageId: "2".repeat(32),
+      correlation: "verified",
+      durable: false,
+    };
+
+    const first = core.admit(input);
+    expect(first).toStrictEqual(expected);
+    expect(core.retire(key(input))).toBe(true);
+    Object.assign(first, { correlation: "unresolved" });
+
+    const retry = core.admit(input);
+    expect(retry).toStrictEqual(expected);
+    Object.assign(retry, { durable: true });
+
+    expect(core.admit(input)).toStrictEqual(expected);
+    expect(core.stats()).toStrictEqual({ ...zero, receipts: 1, relations: 1 });
+    expect(offers).toHaveLength(1);
+  });
+
   test("requires an authorized immutable request to remember an outgoing relation", () => {
     const { core, controls, offers } = fixture({ relations: 1 });
     const outgoing = { to: from, scopeId: "team", message: request.message };
@@ -637,6 +666,31 @@ describe("receiving request relations", () => {
       expect(offers.slice(-1)).toStrictEqual([expectedDelivery(next)]);
     },
   );
+
+  test.each([
+    { field: "machine", second: { machineId: "gamma" }, third: { machineId: "delta" } },
+    { field: "session", second: { sessionId: "alternate" }, third: { sessionId: "third" } },
+    {
+      field: "nonce",
+      second: { runtimeNonce: "c".repeat(32) },
+      third: { runtimeNonce: "d".repeat(32) },
+    },
+  ])("counts requesters differing only by $field as separate fanout slots", ({ second, third }) => {
+    const { core, offers } = fixture({ recipientsPerWork: 2 });
+    const initial = rootedRequest(1, from, "team");
+    const next = rootedRequest(2, { ...from, ...second }, "team");
+    const excess = rootedRequest(3, { ...from, ...third }, "team");
+    expect(core.admit(initial)).toStrictEqual(accepted(hexId(1)));
+    expect(core.admit(next)).toStrictEqual(accepted(hexId(2)));
+    expect(core.stats()).toStrictEqual({
+      inboxMessages: 2,
+      inboxBytes: charge(initial) + charge(next),
+      receipts: 2,
+      relations: 2,
+    });
+    expectAtomicRefusal(core, excess, overloaded(hexId(3), "relations"));
+    expect(offers).toStrictEqual([expectedDelivery(initial), expectedDelivery(next)]);
+  });
 
   test("readmits an expired receipt by reusing its still-live relation even when relations are full", () => {
     const { core, controls, offers } = fixture({ relations: 1 });

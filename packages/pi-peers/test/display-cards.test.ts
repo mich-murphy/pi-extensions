@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { Schema } from "effect";
 import { describe, expect, test } from "vitest";
@@ -5,7 +6,15 @@ import { toolPresentation } from "../adapter/presentation.js";
 import type { RenderPayload } from "../adapter/presentation.js";
 import { registerTools } from "../adapter/tools.js";
 import { testClock } from "./support/clock.js";
+import { hexId, remotePeer, result } from "./support/frames.js";
 import { toolRecorder } from "./support/host.js";
+import { toolSession } from "./support/tool-session.js";
+
+function isPeersCallRenderer(
+  renderer: unknown,
+): renderer is ReturnType<typeof toolPresentation>["renderCall"] {
+  return typeof renderer === "function";
+}
 
 function displayed(line: string): string {
   return line.replaceAll("\u001b[0m", "").trimEnd();
@@ -249,6 +258,28 @@ describe("Peers tool cards", () => {
         { expanded: true, isError: true },
       ),
     ).toStrictEqual(["Failed · tool execution error", "Result unavailable", "Connection failed"]);
+  });
+
+  test("escapes hostile fallback result text in both tool output and error tones", () => {
+    const content = [
+      { type: "text", text: "Failure \u001b]52;c;unsafe\u0007 \u009b31m A\u0000B \u202eRTL" },
+    ] as const;
+    const outputText = String.raw`Failure \u001b]52;c;unsafe\u0007 \u009b31m A\u0000B \u202eRTL`;
+    expect(card("peers_send", { content: [...content] }, { theme: styled })).toStrictEqual([
+      "[toolOutput:Result unavailable]",
+      `[toolOutput:${outputText}]`,
+    ]);
+    expect(
+      card(
+        "peers_send",
+        { details: {}, content: [...content] },
+        { theme: styled, expanded: true, isError: true },
+      ),
+    ).toStrictEqual([
+      "[error:Failed · tool execution error]",
+      "[error:Result unavailable]",
+      `[error:${outputText}]`,
+    ]);
   });
 
   test.each([
@@ -572,6 +603,39 @@ describe("Peers tool cards", () => {
     const payload = value({ to: "s-4f2a", toLabel: label, outcome });
     expect(card("peers_send", payload)).toStrictEqual([expected]);
     expect(card("peers_send", payload, { expanded: true })).toStrictEqual([expected, "to s-4f2a"]);
+  });
+
+  test("shows a discovered worktree label in the registered send call title", async () => {
+    const fixture = toolSession();
+    fixture.client.discover.mockResolvedValueOnce(
+      result("discover", hexId(1), {
+        tag: "ok",
+        value: {
+          peers: [{ peer: remotePeer(), label: "feat-model-routing", scopeIds: ["team"] }],
+          watching: false,
+        },
+      }),
+    );
+    const listing = await fixture.run("peers_list");
+    expect(listing.structuredContent).toStrictEqual({
+      ok: true,
+      peers: [
+        {
+          handle: "s-ed2e",
+          label: "feat-model-routing",
+          machine: "beta",
+          self: false,
+          restarted: false,
+        },
+      ],
+    });
+    const renderCall = fixture.tools.get("peers_send")?.renderCall;
+    assert(isPeersCallRenderer(renderCall));
+    const args = { to: "s-ed2e", kind: "request", content: "Review the change" };
+    const title = renderCall(args, plain, { args, keyHint, expanded: false, isError: false });
+    expect(title.render(100).map((line) => displayed(line))).toStrictEqual([
+      "peers_send → feat-model-routing (s-ed2e) · request",
+    ]);
   });
 
   test.each([

@@ -125,6 +125,41 @@ describe("independent decoded and serialized byte limits", () => {
     });
   });
 
+  test.each([
+    { position: "middle", index: 1 },
+    { position: "last", index: 2 },
+  ])("checks the raw bytes of the $position discovery descriptor", ({ index }) => {
+    const rawPeers = ["first", "second", "third"].map(
+      (sessionId) => `${tinyWire.replace(String.raw`\u00e9`, sessionId)}}`,
+    );
+    const rawReply = (length: number) => {
+      const peers = rawPeers.with(index, paddedDescriptor(length)).join(",");
+      return frameBytes(
+        `{"v":2,"op":"result","rid":"${rid}","forOp":"discover","outcome":{"tag":"ok","value":{"watching":false,"peers":[${peers}]}}}`,
+      );
+    };
+    const expected = {
+      v: 2,
+      op: "result",
+      rid,
+      forOp: "discover",
+      outcome: {
+        tag: "ok",
+        value: {
+          watching: false,
+          peers: ["first", "second", "third"].with(index, "é").map((sessionId) => ({
+            peer: { machineId: "beta", sessionId, runtimeNonce: "b".repeat(32) },
+            label: "l",
+            scopeIds: ["team"],
+          })),
+        },
+      },
+    };
+    expect(validateFrame(expected, role)).toStrictEqual(expected);
+    expect(decodeFrame(rawReply(512), role)).toStrictEqual(expected);
+    expect(() => decodeFrame(rawReply(513), role)).toThrow(ProtocolError);
+  });
+
   test.each([1, 3])("counts individual content in UTF-8 bytes for width %i", (width) => {
     expectAccepted(sendFrame({ message: message({ content: authored(24_576, width) }) }));
     expectRejected(sendFrame({ message: message({ content: authored(24_577, width) }) }));

@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { MessageAliases } from "../adapter/aliases.js";
 import { Handles, sessionHandle } from "../adapter/handles.js";
 import { LinkTable } from "../adapter/links.js";
-import { message, remotePeer } from "./support/frames.js";
+import { hexId, message, remotePeer } from "./support/frames.js";
 
 const one = remotePeer({ sessionId: "same", runtimeNonce: "1".repeat(32) });
 const two = remotePeer({ sessionId: "same", runtimeNonce: "2".repeat(32) });
@@ -170,6 +170,35 @@ describe("Routing addresses", () => {
     ]);
     expect(handles.labelOf("s-c54c")).toBeUndefined();
     expect(handles.labelFor(one)).toBe("updated");
+  });
+
+  test("keeps 512 labels by default and drops only the oldest at 513", () => {
+    const handles = new Handles();
+    const oldest = remotePeer({ runtimeNonce: "a".repeat(32) });
+    const next = remotePeer({ runtimeNonce: "b".repeat(32) });
+    const newestAtCapacity = remotePeer({ runtimeNonce: "c".repeat(32) });
+    const overflow = remotePeer({ runtimeNonce: "d".repeat(32) });
+    const middle = Array.from({ length: 509 }, (_, index) =>
+      remotePeer({ runtimeNonce: hexId(index) }),
+    );
+
+    handles.rememberLabel(oldest, "oldest");
+    handles.rememberLabel(next, "next oldest");
+    for (const runtime of middle) {
+      handles.rememberLabel(runtime, "middle worktree");
+    }
+    handles.rememberLabel(newestAtCapacity, "at capacity");
+
+    const labels = () =>
+      [oldest, next, ...middle, newestAtCapacity, overflow].map((peer) => handles.labelFor(peer));
+    const retained = [
+      "next oldest",
+      ...Array.from({ length: 509 }, () => "middle worktree"),
+      "at capacity",
+    ];
+    expect(labels()).toStrictEqual(["oldest", ...retained, undefined]);
+    handles.rememberLabel(overflow, "new arrival");
+    expect(labels()).toStrictEqual([undefined, ...retained, "new arrival"]);
   });
 
   test("links track state, timestamps and probe removal per machine and clear only once", () => {

@@ -424,6 +424,132 @@ describe("client operation queue", () => {
   });
 });
 
+async function oneShot(gateway: Gateway, index: number) {
+  const { frame, connection } = await gateway.frame(index);
+  expect(frame).toStrictEqual({
+    v: 2,
+    op: "discover",
+    rid: frame.rid,
+    scopeIds: ["team"],
+    watch: false,
+  });
+  return { rid: frame.rid, connection };
+}
+
+describe("client one-shot discovery", () => {
+  test("a one-shot discovery returns an in-scope roster without starting a watch", async () => {
+    const {
+      session: { client },
+      gateway,
+    } = await open(["team", "foreign"]);
+    const discovery = client.discover(["team"]);
+    const { rid, connection } = await oneShot(gateway, 1);
+    connection.send(
+      result("discover", rid, {
+        tag: "ok",
+        value: {
+          peers: [{ peer: remotePeer(), label: "Writer", scopeIds: ["team"] }],
+          watching: false,
+        },
+      }),
+    );
+    await expect(discovery).resolves.toStrictEqual({
+      v: 2,
+      op: "result",
+      forOp: "discover",
+      rid,
+      outcome: {
+        tag: "ok",
+        value: { peers: [{ peer: TARGET, label: "Writer", scopeIds: ["team"] }], watching: false },
+      },
+    });
+    expect(client.status()).toStrictEqual({
+      status: "connected",
+      connected: true,
+      scopes: ["team", "foreign"],
+      operations: 0,
+    });
+  });
+
+  test.each([
+    { mismatch: "an unrequested peer scope", scopeIds: ["team", "foreign"], watching: false },
+    { mismatch: "an unsolicited watch", scopeIds: ["team"], watching: true },
+  ])(
+    "a one-shot reply claiming $mismatch rejects without returning its roster",
+    async ({ scopeIds, watching }) => {
+      const {
+        session: { client },
+        gateway,
+      } = await open(["team", "foreign"]);
+      const discovery = client.discover(["team"]);
+      const { rid, connection } = await oneShot(gateway, 1);
+      connection.send(
+        result("discover", rid, {
+          tag: "ok",
+          value: { peers: [{ peer: remotePeer(), label: "Writer", scopeIds }], watching },
+        }),
+      );
+      await expect(discovery).rejects.toMatchObject({ code: "protocol_error", possible: true });
+      expect(client.status()).toStrictEqual({
+        status: "protocol_error",
+        connected: false,
+        scopes: [],
+        operations: 0,
+      });
+    },
+  );
+
+  test("aborting an unanswered discovery settles before its deadline and leaves the connection usable", async () => {
+    const {
+      session: { client },
+      gateway,
+      clock,
+      connection,
+    } = await open();
+    const caller = new AbortController();
+    const discovery = client.discover(["team"], caller.signal);
+    const settled = vi.fn<(outcome: unknown) => void>();
+    void discovery.then(settled, settled);
+    const written = await oneShot(gateway, 1);
+    expect(written.connection).toBe(connection);
+    expect(settled).not.toHaveBeenCalled();
+    expect(client.status()).toMatchObject({ connected: true, operations: 1 });
+    const now = clock.now();
+    caller.abort();
+    await clock.advance(0);
+    expect(clock.now()).toBe(now);
+    expect(settled).toHaveBeenCalledTimes(1);
+    await expect(discovery).rejects.toMatchObject({ code: "cancelled", possible: true });
+    expect(client.status()).toStrictEqual({
+      status: "connected",
+      connected: true,
+      scopes: ["team"],
+      operations: 0,
+    });
+
+    const later = client.discover(["team"]);
+    const followUp = await oneShot(gateway, 2);
+    expect(followUp.connection).toBe(connection);
+    expect(followUp.rid).not.toBe(written.rid);
+    followUp.connection.send(
+      result("discover", followUp.rid, {
+        tag: "ok",
+        value: { peers: [], watching: false },
+      }),
+    );
+    await expect(later).resolves.toStrictEqual({
+      v: 2,
+      op: "result",
+      forOp: "discover",
+      rid: followUp.rid,
+      outcome: { tag: "ok", value: { peers: [], watching: false } },
+    });
+    expect(client.status()).toMatchObject({ connected: true, operations: 0 });
+    expect(gateway.connections).toHaveLength(1);
+    expect(gateway.frames).toHaveLength(3);
+  });
+});
+
 describe("client send receipt recovery", () => {
   test.each([
     {

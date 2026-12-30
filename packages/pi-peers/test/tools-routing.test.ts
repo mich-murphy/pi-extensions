@@ -380,6 +380,66 @@ describe("Peers send routing and outcomes", () => {
     expect(fixture.requests.items).toHaveLength(before);
   });
 
+  test("reports the first gateway unavailable refusal as not delivered without retrying", async () => {
+    testClock();
+    const fixture = memoryAdapterSession();
+    await fixture.register(["team"]);
+    fixture.responder.request = async ({ rid }) =>
+      result("discover", rid, {
+        tag: "ok",
+        value: { peers: [{ peer: beta, label: "Builder", scopeIds: ["team"] }], watching: false },
+      });
+    const [row] = listed(await fixture.run("peers_list"));
+    assert(row);
+    const before = fixture.requests.items.length;
+    fixture.responder.request = async (request) => {
+      assert(request.op === "send");
+      return result("send", request.rid, {
+        tag: "not_admitted",
+        code: "unavailable",
+        messageId: request.message.id,
+      });
+    };
+
+    const output = await fixture.run("peers_send", {
+      to: row.handle,
+      kind: "update",
+      content: "gateway refusal",
+    });
+    const requests = fixture.requests.items.slice(before);
+    const [attempt] = requests;
+    assert(attempt?.op === "send");
+    const messageId = attempt.message.id;
+    expect(messageId).toMatch(/^[0-9a-f]{32}$/u);
+    expect(attempt.rid).toMatch(/^[0-9a-f]{32}$/u);
+    expect(requests).toStrictEqual([
+      {
+        v: 2,
+        op: "send",
+        rid: attempt.rid,
+        scopeId: "team",
+        budgetMs: 15_000,
+        to: { machineId: "beta", sessionId: "them", runtimeNonce: "b".repeat(32) },
+        message: { id: messageId, kind: "update", format: "markdown", content: "gateway refusal" },
+      },
+    ]);
+    const alias = `m-${messageId.slice(0, 4)}`;
+    expect(output).toStrictEqual({
+      isError: true,
+      content: [{ type: "text", text: `${NO_SCOPE}\nid ${alias}` }],
+      details: {
+        value: {
+          to: row.handle,
+          toLabel: "Builder",
+          id: alias,
+          messageId,
+          outcome: { tag: "not_admitted", code: "unavailable", messageId },
+          note: NO_SCOPE,
+        },
+      },
+    });
+  });
+
   test.each([
     [
       "new laptop request",

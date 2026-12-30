@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
-import fs, { chmod, lstat, mkdir, readdir, symlink, truncate, writeFile } from "node:fs/promises";
+import fs, {
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import type { Run } from "./native-release-fixture.js";
 import {
   expectCleanup,
   expectPrepareRefusal,
   expectRefusal,
+  fingerprint,
   foreignText,
   installArgs,
   inventory,
@@ -96,12 +107,20 @@ const cleanupCases = [
         }),
       ),
   },
-  {
-    name: "a mismatched inode",
+  ...(
+    [
+      ["dev", "device"],
+      ["ino", "inode"],
+    ] as const
+  ).map(([key, name]) => ({
+    name: `a record with only the wrong ${name}`,
     message: "Nix root identity, ownership or mode changed",
     arrange: async (run: Run) =>
-      writeFile(run.record, JSON.stringify({ ...run.recordData, ino: `${run.identity.ino}0` })),
-  },
+      writeFile(
+        run.record,
+        JSON.stringify({ ...run.recordData, [key]: String(BigInt(run.identity[key]) + 1n) }),
+      ),
+  })),
   {
     name: "a nonprivate root",
     message: "Nix root identity, ownership or mode changed",
@@ -158,6 +177,79 @@ const installCases = [
     arrange: async (run: Run) => ({ fixture: run.fixture, paths: [] }),
   },
 ];
+
+const storePath = `/nix/store/${"a".repeat(32)}-test-gateway/bin/pi-gateway`;
+const storeBytes = "pinned gateway bytes\n";
+const storeSha = "7e8e859fe6e3bf6219313748db8e4f64c0bc631def7f889af969039360d390e8";
+
+async function localStore(run: Run) {
+  const binary = join(run.runner, "local-store-gateway");
+  await writeFile(binary, storeBytes, { mode: 0o500 });
+  await writeFile(
+    run.record,
+    JSON.stringify({ ...run.recordData, executable: storePath, binarySha256: storeSha }),
+  );
+  return binary;
+}
+
+async function withLocalStore<T>(
+  binary: string,
+  command: () => Promise<T>,
+  atFirstRead?: () => Promise<void>,
+) {
+  const open = fs.open;
+  let beforeRead = atFirstRead;
+  const boundary = vi.spyOn(fs, "open").mockImplementation(async (path, flags, mode) => {
+    if (path !== storePath) {
+      return open(path, flags, mode);
+    }
+    const action = beforeRead;
+    beforeRead = undefined;
+    await action?.();
+    return open(binary, flags, mode);
+  });
+  try {
+    return await command();
+  } finally {
+    boundary.mockRestore();
+    syncBuiltinESMExports();
+  }
+}
+
+async function failPrivateHome(runner: string, record: string, absentPath: string, host: string) {
+  const makeDirectory = fs.mkdir;
+  const pending: Array<Promise<string | undefined>> = [];
+  let preparing: string | undefined;
+  const boundary = vi.spyOn(fs, "mkdir").mockImplementation(async (path, options) => {
+    if (
+      typeof path === "string" &&
+      dirname(dirname(path)) === runner &&
+      basename(path) === "home"
+    ) {
+      preparing = await readFile(record, "utf8");
+      return makeDirectory(absentPath, options);
+    }
+    const creating = makeDirectory(path, options);
+    pending.push(creating);
+    return creating;
+  });
+  try {
+    const result = await invoke(
+      "prepare",
+      "--runner-temp",
+      runner,
+      "--target",
+      host,
+      "--out",
+      record,
+    );
+    return { preparing, result };
+  } finally {
+    boundary.mockRestore();
+    syncBuiltinESMExports();
+    await Promise.allSettled(pending);
+  }
+}
 
 describe("Nix release command guards", { concurrent: false }, () => {
   test.each(cleanupCases)(
@@ -252,6 +344,100 @@ describe("Nix release command guards", { concurrent: false }, () => {
       mtimeNs: observedOversized.mtimeNs,
     });
     await expect(inventory(ownedPaths(run))).resolves.toStrictEqual(before);
+  });
+
+  test("prepare saves a redacted failed record after creating the owned root", async () => {
+    const box = await sandbox();
+    assert(target !== undefined);
+    const out = join(box.root, "run.json");
+    const absent = join(box.root, "ghp_releasefixture", "github_pat_releasefixture");
+    const diagnostic = `ENOENT: no such file or directory, mkdir '${box.root}/[redacted]/[redacted]'`;
+    const { preparing, result } = await failPrivateHome(box.root, out, absent, target);
+    assert(preparing !== undefined);
+    expect(JSON.parse(preparing)).toMatchObject({ status: "preparing", target });
+    expectRefusal(result, diagnostic);
+    const entries = await readdir(box.root);
+    const roots = entries.filter((name) => name.startsWith("gateway-nix-"));
+    expect(roots).toHaveLength(1);
+    const [name] = roots;
+    assert(name !== undefined);
+    const root = join(box.root, name);
+    const stat = await lstat(root, { bigint: true });
+    expect(stat.isDirectory()).toBe(true);
+    const marker = await readFile(join(root, "owner.json"), "utf8");
+    const failed = await readFile(out, "utf8");
+    expect(
+      failed.replaceAll(/ghp_releasefixture|github_pat_releasefixture/gu, "<token leaked>"),
+    ).not.toContain("<token leaked>");
+    expect(JSON.parse(failed)).toMatchObject({
+      root,
+      target,
+      dev: String(stat.dev),
+      ino: String(stat.ino),
+      uid: process.getuid?.(),
+      status: "failed",
+      retained: "root kept for runner teardown",
+      error: diagnostic,
+    });
+    expect(JSON.parse(marker)).toMatchObject({
+      root,
+      dev: String(stat.dev),
+      ino: String(stat.ino),
+      uid: process.getuid?.(),
+    });
+  });
+
+  test("install-fixture refuses a new inode planted after authentication and preserves the replacement", async () => {
+    const box = await sandbox();
+    const run = await owned(join(box.root, "runner"));
+    const binary = await localStore(run);
+    const replacement = join(run.consumer, "replacement");
+    await writeFile(replacement, "replacement fixture bytes\n", { mode: 0o600 });
+    const expected = await fingerprint(replacement);
+    const unchanged = [run.record, run.marker, run.extracted, binary];
+    const before = await inventory(unchanged);
+    const result = await withLocalStore(
+      binary,
+      async () => install(run),
+      async () => rename(replacement, run.fixture),
+    );
+    expectRefusal(result, "Fixture changed while being verified");
+    await expect(lstat(replacement)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fingerprint(run.fixture)).resolves.toStrictEqual(expected);
+    await expect(inventory(unchanged)).resolves.toStrictEqual(before);
+  });
+
+  test("verify-fixture accepts mode 0500 and refuses matching bytes in mode 0700", async () => {
+    const box = await sandbox();
+    const run = await owned(join(box.root, "runner"));
+    const binary = await localStore(run);
+    await chmod(run.fixture, 0o700);
+    await writeFile(run.fixture, storeBytes);
+    await chmod(run.fixture, 0o500);
+    const verify = async () =>
+      invoke(
+        "verify-fixture",
+        "--runner-temp",
+        run.runner,
+        "--record",
+        run.record,
+        "--fixture",
+        run.fixture,
+      );
+    const valid = await withLocalStore(binary, verify);
+    expect(valid).toStrictEqual({
+      code: 0,
+      stderr: "",
+      stdout: `${JSON.stringify({ fixtureSha256: storeSha, mode: "0500", storeExecutable: storePath }, null, 2)}\n`,
+    });
+    await chmod(run.fixture, 0o700);
+    const paths = [...ownedPaths(run), binary];
+    const before = await inventory(paths);
+    expectRefusal(
+      await withLocalStore(binary, verify),
+      "Fixture is not this run's Nix binary with mode 0500",
+    );
+    await expect(inventory(paths)).resolves.toStrictEqual(before);
   });
 
   test("restores process state when parsing throws before the command handler", async () => {
