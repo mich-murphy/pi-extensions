@@ -14,6 +14,7 @@ export type SessionToggleOptions<C extends ToggleContext> = Pick<
 > & {
   readonly changed: (enabled: boolean, ctx: C) => void;
   readonly note?: (enabled: boolean) => string;
+  readonly startsOn?: boolean;
 };
 
 export type SessionToggle<C extends ToggleContext> = {
@@ -25,12 +26,12 @@ export function sessionToggle<C extends ToggleContext>(
   pi: SettingHost,
   options: SessionToggleOptions<C>,
 ): SessionToggle<C> {
-  const { name, label, description, note, changed } = options;
+  const { name, label, description, note, changed, startsOn = true } = options;
   const customType = `pi-${name}-toggle`;
   let current: boolean | undefined;
 
   const enabled = (session: SettingSession): boolean => {
-    current ??= readSessionSetting(session, customType) ?? true;
+    current ??= readSessionSetting(session, customType) ?? startsOn;
 
     return current;
   };

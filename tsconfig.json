@@ -27,7 +27,6 @@
     "packages/**/*.ts",
     "vitest.config.ts",
     "vitest.live.config.ts",
-    "vitest.mutation.config.ts",
     "scripts/**/*.ts",
     "test-support/**/*.ts"
   ]

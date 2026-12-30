@@ -67,6 +67,14 @@ repos:
         pass_filenames: false
         priority: checks
         stages: [pre-commit]
+      - id: fallow-production
+        name: fallow class members only tests use
+        entry: "npm run fallow:production"
+        language: system
+        types_or: [javascript, jsx, ts, tsx, json]
+        pass_filenames: false
+        priority: checks
+        stages: [pre-commit]
       - id: fallow-architecture
         name: fallow architecture
         entry: "npm run fallow:architecture"
@@ -126,7 +134,7 @@ repos:
         stages: [pre-push]
       - id: test
         name: test
-        entry: "npm run test:coverage -- --no-file-parallelism --exclude 'packages/pi-claude/test/sdk-offline-*.test.ts'"
+        entry: "npm run test:coverage -- --no-file-parallelism --exclude 'packages/pi-claude/test/sdk/*.native.test.ts'"
         language: system
         pass_filenames: false
         always_run: true
