@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { z } from "zod";
 import { installFakeClaude } from "./fake-claude-cli";
 import { resultMessage, textDelta } from "./fixtures";
-import { isNetworkJailAvailable, sandboxedOutput } from "./offline-sdk-launcher";
+import { isNetworkJailAvailable, sandboxedOutput } from "./network-jail";
 
 const inherited = {
   ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
