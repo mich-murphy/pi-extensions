@@ -366,6 +366,8 @@ export default defineConfig({
         "packages/pi-claude/test/sdk/**/*.ts",
         "packages/pi-feedback/test/*.ts",
         "packages/pi-feedback/test/support/*.ts",
+        "packages/pi-continue/test/*.test.ts",
+        "packages/pi-continue/test/support/*.ts",
       ],
       plugins: ["vitest"],
       rules: { ...controlledTimeInTests, ...noRealProcessesInTests },
@@ -377,6 +379,8 @@ export default defineConfig({
         "packages/pi-claude/test/sdk/**/*.native*.ts",
         "packages/pi-feedback/test/*.native*.ts",
         "packages/pi-feedback/test/support/*.native*.ts",
+        "packages/pi-continue/test/*.native*.ts",
+        "packages/pi-continue/test/support/*.native*.ts",
       ],
       rules: {
         "eslint/no-restricted-imports": ["error", { paths: realTimeRestrictedPaths }],
