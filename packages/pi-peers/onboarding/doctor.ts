@@ -14,11 +14,12 @@ import type { Configuration, Permission } from "../adapter/config.js";
 import { stateLocations } from "../adapter/locations.js";
 import type { StateSet } from "../adapter/locations.js";
 import { changedSetupFiles, readManaged, setupPaths } from "./backend.js";
-import { regularBytes } from "./files.js";
+import { digest, regularBytes } from "./files.js";
 import { UNFINISHED } from "./installs.js";
 import { managedSnapshot } from "./managed.js";
 import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
 import { refusalText } from "./outcome.js";
+import { SETTINGS_CHANGED } from "./refusal.js";
 import { setupProblem } from "./repair.js";
 import { decodeGateway, decodeManaged, isRetiredRemote, parseJson } from "./schema.js";
 import { degradedText, tailnetNameMismatch } from "./tailscale.js";
@@ -526,7 +527,12 @@ async function remoteCheck(agentDir: string, options: DoctorOptions = {}): Promi
     }
 
     const gateway = await regularBytes(setup.gatewayPath);
-    const remote = gateway === undefined ? undefined : decodeGateway(parseJson(gateway)).remote;
+
+    if (gateway === undefined || digest(gateway) !== setup.gatewaySha256) {
+      throw SETTINGS_CHANGED();
+    }
+
+    const { remote } = decodeGateway(parseJson(gateway));
 
     const snapshot =
       remote === undefined || !isRetiredRemote(remote)

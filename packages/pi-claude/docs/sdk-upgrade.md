@@ -28,7 +28,7 @@ Before you begin, [set up the repository](../../../CONTRIBUTING.md#set-up). You 
 
 ## What CI checks offline
 
-CI checks the exact SDK version, the lock file, and the empty platform packages. It downloads the matching Claude Code build, and verifies its checksum against the SDK manifest. It then runs the SDK and Claude Code against a local stand-in for the Anthropic API. See the [offline checks](../test/offline-sdk-gate.ts) and the [CI workflow](../../../.github/workflows/ci.yml).
+CI checks the exact SDK version, the lock file, and the empty platform packages. It downloads the matching Claude Code build, and verifies its checksum against the SDK manifest. It then runs the SDK and Claude Code against a local stand-in for the Anthropic API. See the [offline checks](../test/sdk/offline-gate.native.ts) and the [CI workflow](../../../.github/workflows/ci.yml).
 
 ## Check with a live account
 

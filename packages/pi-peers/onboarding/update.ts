@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { decodeConfiguration } from "../adapter/config.js";
-import { setupPaths } from "./backend.js";
+import { executableDigest, setupPaths } from "./backend.js";
 import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.js";
 import type { ManagedSetup } from "./managed.js";
 import { replaceOwned } from "./owned-file.js";
@@ -15,6 +15,11 @@ export async function saveOwnedPlan(
   plan: LocalPlan,
   allowAdapterChange = false,
 ): Promise<ManagedSetup> {
+  const executableSha256 = await executableDigest(previous.executable).catch(() => undefined);
+  if (executableSha256 !== previous.executableSha256) {
+    throw SETTINGS_CHANGED();
+  }
+
   const paths = setupPaths(agentDir);
   return withSetupLock(paths.lock, previous.executable, async () => {
     const metadata = await regularBytes(paths.metadata);

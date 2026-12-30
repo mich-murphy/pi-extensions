@@ -1,5 +1,5 @@
 import { normalize } from "node:path";
-import { isSocketPath, SOCKET_PATH_MAX_BYTES, visibleText } from "../../adapter/config.js";
+import { isLabel, isSocketPath, SOCKET_PATH_MAX_BYTES, visibleText } from "../../adapter/config.js";
 import { localPlan, permissions } from "../plan.js";
 import type { LocalChoices, LocalPlan } from "../plan.js";
 import { BLOCKED_HELP, consentRow, detailsRow, gateText, textField, validated } from "./forms.js";
@@ -41,12 +41,7 @@ function validateField(field: Field, value: string): string | undefined {
       : "Use 1–64 letters, digits, dashes or underscores.";
   }
 
-  return value !== "" &&
-    Buffer.byteLength(value) <= 128 &&
-    visibleText(value) === value &&
-    !/\p{Cc}/u.test(value)
-    ? undefined
-    : "Use 1–128 bytes of visible text.";
+  return isLabel(value) ? undefined : "Use 1–128 bytes of visible text.";
 }
 
 function validateSocket(value: string): string | undefined {

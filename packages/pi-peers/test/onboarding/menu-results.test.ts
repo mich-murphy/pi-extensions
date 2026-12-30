@@ -1,0 +1,153 @@
+import { describe, expect, test, vi } from "vitest";
+import { MenuModel } from "../../onboarding/menu/model.js";
+import {
+  outcomeLevel,
+  outcomeLines,
+  outcomeText,
+  runWithProgress,
+  storedOutcome,
+} from "../../onboarding/menu/progress.js";
+import { failedWith, pendingOutcome } from "../../onboarding/outcome.js";
+import { sharedFolder } from "../../onboarding/refusal.js";
+import { sandbox } from "./support.js";
+
+describe("Peers menu results", () => {
+  test("Refusals show the action, folder and remedy without technical details", async () => {
+    await sandbox();
+    const fix = "Run chmod go-w /home/dev/scratch, then try again.";
+    const setup = failedWith("Setup failed", sharedFolder("/home/dev/scratch"), "unused");
+    const repair = failedWith("Repair failed", sharedFolder("/home/dev/scratch"), "unused");
+    expect(outcomeLines(setup)).toStrictEqual([
+      "✗ Setup failed: /home/dev/scratch is writable by other users",
+      `Next: ${fix}`,
+    ]);
+    expect(outcomeLines(repair)).toStrictEqual([
+      "✗ Repair failed: /home/dev/scratch is writable by other users",
+      `Next: ${fix}`,
+    ]);
+    const pending = pendingOutcome("Settings saved", "Choose Reconnect.");
+    const success = { ok: true, headline: "✓ Ready", facts: [] };
+    expect([setup, pending, success].map((outcome) => outcomeLevel(outcome))).toStrictEqual([
+      "error",
+      "warning",
+      "info",
+    ]);
+    expect([setup, pending, success].map((outcome) => outcomeText(outcome))).toStrictEqual([
+      `Setup failed: /home/dev/scratch is writable by other users. ${fix}`,
+      "Settings saved but not active yet. Choose Reconnect.",
+      "✓ Ready",
+    ]);
+  });
+
+  test.each([
+    { name: "plain Error", error: new Error("Key file missing"), detail: ["Key file missing"] },
+    {
+      name: "safe 240-character reason",
+      error: new Error("a".repeat(240)),
+      detail: ["a".repeat(240)],
+    },
+    { name: "241-character reason", error: new Error("a".repeat(241)), detail: [] },
+    {
+      name: "trailing period",
+      error: new Error("Saved settings changed; review again."),
+      detail: ["Saved settings changed; review again"],
+    },
+    { name: "syntax error", error: new SyntaxError("secret token"), detail: [] },
+    {
+      name: "permission errno",
+      error: Object.assign(new Error("/home/x"), { code: "EACCES" }),
+      detail: [],
+    },
+    {
+      name: "spawn errno",
+      error: Object.assign(new Error("spawn EAGAIN"), { code: "EAGAIN" }),
+      detail: [],
+    },
+    { name: "JSON-looking message", error: new Error('quote {"secret": 1}'), detail: [] },
+    { name: "catalog path", error: new Error("Invalid catalog /computer"), detail: [] },
+    {
+      name: "readable catalog rejection",
+      error: new Error(
+        "The gateway install plan does not match the trusted release for this computer",
+      ),
+      detail: ["The gateway install plan does not match the trusted release for this computer"],
+    },
+  ])("Failure technical details handle $name safely", async ({ error, detail }) => {
+    await sandbox();
+    expect(failedWith("Setup failed", error, "Try again.")).toStrictEqual({
+      ok: false,
+      headline: "✗ Setup failed: unexpected error",
+      facts: [],
+      next: "Try again.",
+      technical: detail,
+    });
+  });
+
+  test("Stored reports reject malformed values, bound raw rows and restore safe display order", async () => {
+    await expectStoredReport();
+  });
+
+  test("A secret thrown by approved work is redacted even when the report receiver has closed", async () => {
+    await sandbox();
+    const model = new MenuModel({ kind: "list", title: "Peers", rows: () => [] });
+    const deferred = Promise.withResolvers<never>();
+    const finished = vi.fn<() => never>(() => {
+      throw new Error("view gone");
+    });
+    const done = runWithProgress(model, "Applying", [], async () => deferred.promise, finished);
+    model.back();
+    expect(model.closed).toBe(true);
+    deferred.reject(new SyntaxError("secret token"));
+    await expect(done).resolves.toBeUndefined();
+    expect(finished).toHaveBeenCalledExactlyOnceWith(
+      { ok: false, headline: "✗ Failed: unexpected error", facts: [] },
+      true,
+    );
+  });
+});
+
+async function expectStoredReport() {
+  await sandbox();
+  expect(storedOutcome(null)).toBeUndefined();
+  expect(storedOutcome({ ok: "yes", headline: "x", facts: [] })).toBeUndefined();
+  const restored = storedOutcome({
+    ok: false,
+    headline: "✗ Bad\u001b[31m\nsecond line",
+    notice: "n".repeat(161),
+    next: "x".repeat(321),
+    grant: "grant\u202e",
+    facts: [
+      ["a".repeat(160), "b".repeat(161)],
+      ["invalid", 4],
+      ...Array.from({ length: 10 }, (_, i) => [`Fact ${i}`, "one  two"]),
+      ["hidden", "extra"],
+    ],
+    technical: [
+      "t".repeat(640),
+      "u".repeat(641),
+      5,
+      ...Array.from({ length: 21 }, (_, i) => `detail ${i}`),
+      "hidden detail",
+    ],
+  });
+  expect(restored).toBeDefined();
+  if (restored === undefined) {
+    throw new Error("A valid report was lost");
+  }
+  expect(restored.grant).toBe("grant\u202e");
+  expect(outcomeLines(restored)).toStrictEqual([
+    String.raw`✗ Bad\u001b[31m second line`,
+    `${"n".repeat(159)}…`,
+    `Next: ${"x".repeat(319)}…`,
+    String.raw`grant\u202e`,
+    `${"a".repeat(160)}: ${"b".repeat(159)}…`,
+    ...Array.from({ length: 10 }, (_, i) => `Fact ${i}: one two`),
+    "Technical details:",
+    `  ${"t".repeat(640)}`,
+    `  ${"u".repeat(639)}…`,
+    ...Array.from({ length: 21 }, (_, i) => `  detail ${i}`),
+  ]);
+  expect(
+    storedOutcome({ ok: true, headline: "h".repeat(161), facts: [], technical: ["a", 5] }),
+  ).toStrictEqual({ ok: true, headline: `${"h".repeat(159)}…`, facts: [], technical: ["a"] });
+}

@@ -761,8 +761,8 @@ export function reloadManagedLauncher(
   setup: ManagedSetup,
 ) {
   return managedLauncher(setup, async () => {
-    const current = await readManaged(agentDir, config);
     const nextConfig = await loadConfiguration(agentDir);
+    const current = await readManaged(agentDir, nextConfig ?? config);
 
     if (
       current === undefined ||
@@ -780,8 +780,9 @@ export function reloadManagedLauncher(
       ) ||
       current.socketPath !== setup.socketPath
     ) {
-      throw new Error(
-        "Peers settings changed after this Pi connected. Start a new Pi session to use the saved settings.",
+      throw new RefusalError(
+        "Peers settings changed after this Pi connected",
+        "Start a new Pi session to use the saved settings",
       );
     }
 

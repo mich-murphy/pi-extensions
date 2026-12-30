@@ -21,7 +21,7 @@ Install the hooks with `prek install`. If a fixer changes a file, stage the resu
 
 [`oxlint.config.ts`](oxlint.config.ts) extends [`@cloudflare/oxlint-config`](https://www.npmjs.com/package/@cloudflare/oxlint-config). When you update the preset, turn on its new rules and fix their findings in the same change.
 
-Fix findings instead of silencing them. Don't raise Fallow thresholds or exclude files. Test through the public API: don't export a helper, constant or wrapper only so a test can import it. Fallow's `test-only-export` rule fails the check, and [`fallow-dead-code-baseline.json`](config/fallow-dead-code-baseline.json) lists the findings not yet fixed; don't add to it. Test any `Schema.declare` guard that checks less than its type claims against the real producer, as in [`sdk-release-contract.test.ts`](packages/pi-claude/test/sdk-release-contract.test.ts).
+Fix findings instead of silencing them. Don't raise Fallow thresholds or exclude files. Test through the public API: don't export a helper, constant or wrapper only so a test can import it. Fallow's `test-only-export` rule fails the check, and [`fallow-dead-code-baseline.json`](config/fallow-dead-code-baseline.json) lists the findings not yet fixed; don't add to it, and remove an entry once you fix it. `npm run fallow:production` fails on a class member that only tests use. Test any `Schema.declare` guard that checks less than its type claims against the real producer, as in [`layout.test.ts`](packages/pi-scrollback/test/layout.test.ts).
 
 ## Remove a test that adds no detection
 
@@ -48,29 +48,6 @@ npm run test:coverage
 ```
 
 The `--compare` run must list no lost mutant, and coverage must not fall. Give every test a title that's unique in its file, because Fallow matches results to tests by title.
-
-When a pull request removes a test under `packages/`, CI requires a tracked proof file under `test-removal-proof/<name>.json` added or updated in the same pull request. A renamed test counts as a removal and needs a proof entry. Name every removed test by `file` and `title`, and record `mutationCompare` (`lostMutants: 0`) and/or `plantedFaults`:
-
-```json
-{
-  "removedTests": [
-    {
-      "file": "packages/pi-retry/test/index.test.ts",
-      "title": "requests one retry when the timer reaches the reset",
-      "mutationCompare": {
-        "command": "npm run mutation -- packages/pi-retry --kill-matrix --format json --quiet --compare /reports/pi-retry.json",
-        "lostMutants": 0
-      },
-      "plantedFaults": [
-        {
-          "fault": "skip scheduling retry when reset timer fires",
-          "caughtBy": "packages/pi-retry/test/retry.test.ts: schedules retry at reset"
-        }
-      ]
-    }
-  ]
-}
-```
 
 ## Property tests
 
