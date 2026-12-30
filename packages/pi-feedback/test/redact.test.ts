@@ -1,9 +1,39 @@
 import { describe, expect, test } from "vitest";
-import { redact } from "../redact.ts";
+import { redact } from "../../shared/redact.ts";
 
 const REDACTED = "<secret>";
 
 describe("redact", () => {
+  test("stays fast on long text without spaces", () => {
+    const started = performance.now();
+
+    for (const unit of ["a.", "A1-", "token", "http://a:"]) {
+      redact(unit.repeat(200_000 / unit.length));
+    }
+
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  test.each([
+    [
+      "password",
+      `https://user:${"p".repeat(3000)}@host.example`,
+      `https://user:${REDACTED}@host.example`,
+    ],
+    [
+      "user name",
+      `https://${"u".repeat(3000)}:hunter2@host.example`,
+      `https://${"u".repeat(3000)}:${REDACTED}@host.example`,
+    ],
+    [
+      "variable name",
+      `TOKEN_${"A".repeat(3000)}=hunter2value`,
+      `TOKEN_${"A".repeat(3000)}=${REDACTED}`,
+    ],
+  ])("removes a credential with a very long %s", (_name, input, expected) => {
+    expect(redact(input)).toBe(expected);
+  });
+
   test.each([
     ["an Anthropic key", `key sk-ant-${"a".repeat(32)} end`, `key ${REDACTED} end`],
     ["a GitHub token", `ghp_${"b".repeat(36)}`, REDACTED],

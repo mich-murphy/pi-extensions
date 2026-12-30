@@ -24,7 +24,7 @@ const TOKENS: ReadonlyArray<RegExp> = [
 
 const KEYWORD = String.raw`(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|passw(?:or)?d|pwd|token|credentials?|auth|session[_-]?id|sessid|cookie)`;
 
-const NAME = String.raw`(?<=^|[^A-Za-z0-9_.\\-]|\\[nrt])(?<name>[A-Za-z0-9_.-]*${KEYWORD}[A-Za-z0-9_.-]*)`;
+const NAME = String.raw`(?<=^|[^A-Za-z0-9_.\\-]|\\[nrt])(?<name>(?=[A-Za-z0-9_.-]*${KEYWORD})[A-Za-z0-9_.-]+)`;
 
 const QUOTE = String.raw`(?:\\?["'])`;
 
@@ -36,7 +36,8 @@ function valueRule(label: string, after = ""): RegExp {
   return new RegExp(`(?<label>${label})${VALUE}${after}`, "giu");
 }
 
-const URL_USERINFO = valueRule(String.raw`\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:/@"'\\]*:`, "(?=@)");
+const URL_USERINFO =
+  /(?<label>(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)(?<value>(?:(?!(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)[^\s"'\\])*[^\s"'\\,;])(?=@)/giu;
 
 const CURL_USER = valueRule(String.raw`(?<![\w-])(?:-u|--user)(?:[ \t]+|=)${QUOTE}?[^\s:"'\\]+:`);
 
@@ -68,7 +69,7 @@ const QUOTED_KEY = String.raw`${QUOTE}${NAME}${QUOTE}[ \t]*(?::|=(?!=))[ \t]*`;
 
 const COLON_KEY = String.raw`${NAME}:[ \t]+`;
 
-const FLAG = String.raw`(?<![A-Za-z0-9_.-])--(?<name>[A-Za-z0-9_.-]*${KEYWORD}[A-Za-z0-9_.-]*)[ \t]+`;
+const FLAG = String.raw`(?<![A-Za-z0-9_.-])--(?<name>(?=[A-Za-z0-9_.-]*${KEYWORD})[A-Za-z0-9_.-]+)[ \t]+`;
 
 const VALUE_RULES: ReadonlyArray<RegExp> = [
   URL_USERINFO,

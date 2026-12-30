@@ -8,7 +8,7 @@ import {
   propertySettings,
   propertyTimeout,
 } from "../../../test-support/hegel-settings";
-import { redact } from "../redact.ts";
+import { redact } from "../../shared/redact.ts";
 
 const REDACTED = "<secret>";
 

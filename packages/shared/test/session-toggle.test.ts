@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { sessionToggle } from "../session-toggle.ts";
 import type { ToggleContext } from "../session-toggle.ts";
 
-function load(sessionManager: SessionManager) {
+function load(sessionManager: SessionManager, startsOn?: boolean) {
   const calls: Array<ReadonlyArray<unknown>> = [];
   let failing = false;
 
@@ -23,6 +23,7 @@ function load(sessionManager: SessionManager) {
       name: "demo",
       label: "Demo",
       description: "Turn demo on or off",
+      ...(startsOn === undefined ? null : { startsOn }),
       changed: (enabled) => calls.push(["changed", enabled]),
       note: (enabled) => {
         calls.push(["note", enabled]);
@@ -68,6 +69,15 @@ describe("sessionToggle", () => {
 
     const reloaded = load(session);
     expect(reloaded.toggle.enabled(session)).toBe(false);
+  });
+
+  test("starts off when asked to, until the user turns it on", async () => {
+    const session = SessionManager.inMemory("/repo", { id: "session-a" });
+    const { toggle, run } = load(session, false);
+    expect(toggle.enabled(session)).toBe(false);
+    await run("");
+    expect(toggle.enabled(session)).toBe(true);
+    expect(load(session, false).toggle.enabled(session)).toBe(true);
   });
 
   test("a bare command starts from the saved setting", async () => {
