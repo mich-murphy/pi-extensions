@@ -87,6 +87,26 @@ describe("framing and strict JSON", () => {
     ).toThrow(ProtocolError);
   });
 
+  test.each([
+    ["a key", "high", String.raw`{"\ud800":1}`],
+    ["a key", "low", String.raw`{"\udc00":1}`],
+    ["a value", "high", String.raw`{"x":"\ud800"}`],
+    ["a value", "low", String.raw`{"x":"\udc00"}`],
+    ["a nested key", "high", String.raw`{"x":{"\ud800":1}}`],
+    ["a nested key", "low", String.raw`{"x":{"\udc00":1}}`],
+    ["a nested value", "high", String.raw`{"x":{"y":"\ud800"}}`],
+    ["a nested value", "low", String.raw`{"x":{"y":"\udc00"}}`],
+    ["an array element", "high", String.raw`{"x":["\ud800"]}`],
+    ["an array element", "low", String.raw`{"x":["\udc00"]}`],
+  ])("decoding %s with a lone %s surrogate throws a protocol error", (_place, _half, raw) => {
+    expect(() => decodeJson(Buffer.from(raw))).toThrow(ProtocolError);
+  });
+
+  test("decoding valid surrogate pairs preserves the key and array value", () => {
+    const raw = String.raw`{"\ud83d\ude00":["before \ud83d\ude00 after"]}`;
+    expect(decodeJson(Buffer.from(raw))).toStrictEqual({ "😀": ["before 😀 after"] });
+  });
+
   test("accepts empty arrays and counts array items and mixed containers independently", () => {
     const items = Array.from({ length: 64 }, () => 1);
     expect(decodeJson(Buffer.from('{"x":[]}'))).toStrictEqual({ x: [] });

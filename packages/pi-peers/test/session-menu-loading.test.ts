@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { stripVTControlCharacters } from "node:util";
@@ -13,7 +14,7 @@ import type { PeersContext } from "../index.js";
 import { setupPaths } from "../onboarding/backend.js";
 import { PeersMenu } from "../onboarding/menu/tui.js";
 import { extensionHost, rpcMenu, sandbox } from "./onboarding/support.js";
-import type { Sandbox } from "./onboarding/support.js";
+import type { HostOptions, Sandbox } from "./onboarding/support.js";
 import { journal } from "./support/journal.js";
 
 const escape = "\u001b";
@@ -55,7 +56,7 @@ function isMenu(view: Component): view is PeersMenu {
   return Object.getPrototypeOf(view) === PeersMenu.prototype;
 }
 
-function terminalHost(box: Sandbox) {
+function terminalHost(box: Sandbox, setup?: HostOptions["setup"]) {
   initTheme("dark");
   const terminal = new ProcessTerminal();
   const rows = vi.spyOn(terminal, "rows", "get").mockReturnValue(30);
@@ -74,7 +75,7 @@ function terminalHost(box: Sandbox) {
     }
     rows.mockRestore();
   });
-  const menu = rpcMenu();
+  const menu = rpcMenu(box.signal);
   const custom: NonNullable<PeersContext["ui"]["custom"]> = async (factory) => {
     const done = Promise.withResolvers<Parameters<Parameters<typeof factory>[3]>[0]>();
     const view = await factory(tui, theme, keybindings, done.resolve);
@@ -86,14 +87,7 @@ function terminalHost(box: Sandbox) {
   const host = extensionHost(box, {
     mode: "tui",
     menu: { ...menu, context: { ...menu.context, ui } },
-    setup: {
-      description: "Offline gateway",
-      backend: {
-        acquire: async () => {
-          throw new Error("A menu preview must not acquire a gateway");
-        },
-      },
-    },
+    ...(setup === undefined ? null : { setup }),
   });
   return { host, views, renders };
 }
@@ -119,7 +113,40 @@ async function menuBox(command: "setup" | "reset") {
   return { box, path: paths.adapter };
 }
 
+function denyExecutableProbes(box: Sandbox) {
+  const access = fs.access;
+  const probe = vi.spyOn(fs, "access").mockImplementation(async (path, mode) => {
+    if (mode === constants.X_OK) {
+      throw new Error("Executable probes are disabled in this test");
+    }
+    await access(path, mode);
+  });
+  syncBuiltinESMExports();
+  box.cleanup(async () => {
+    probe.mockRestore();
+    syncBuiltinESMExports();
+  });
+}
+
 describe("Peers command menu loading", () => {
+  test("the registered /peers command shows the terminal menu with the default backend", async () => {
+    const box = await sandbox();
+    denyExecutableProbes(box);
+    const { host, views, renders } = terminalHost(box);
+    await host.start();
+
+    const running = host.command("");
+    const loaded = await Promise.race([renders.at(0), running.then(() => undefined)]);
+    expect(host.notifications.items).toStrictEqual([]);
+    assert(loaded !== undefined, "The command closed before rendering a menu");
+    expect(menuTitle(loaded)).toBe("Peers");
+    expect(selectedRow(loaded)).toMatch(/^→ Status\s+Not set up$/u);
+    const view = await views.at(0);
+    view.handleInput(escape);
+    await running;
+    expect(host.notifications.items).toStrictEqual([]);
+  });
+
   test.each([
     {
       command: "setup",
@@ -157,7 +184,14 @@ describe("Peers command menu loading", () => {
     "loading /peers $command only auto-opens when the menu is untouched ($action)",
     async ({ command, input, title, selected, close }) => {
       const { box, path } = await menuBox(command);
-      const { host, views, renders } = terminalHost(box);
+      const { host, views, renders } = terminalHost(box, {
+        description: "Offline gateway",
+        backend: {
+          acquire: async () => {
+            throw new Error("A menu preview must not acquire a gateway");
+          },
+        },
+      });
       await host.start();
       const loading = holdDoctorStat(path);
       try {
