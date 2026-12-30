@@ -14,6 +14,7 @@ import type { AgentSession, BoundaryResult, ExtensionAPI } from "@earendil-works
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
 import { scriptedTurn } from "../../../test-support/scripted-turn";
+import { RUNNING_SUBAGENTS_CHANNEL } from "../../shared/running-subagents";
 import registerContinue from "../index";
 
 const UNFINISHED = "The parser is fixed. The regression test is next.";
@@ -796,6 +797,30 @@ X-Api-Key:9f8e7d6c5b4a
     recordResult("resumed");
     await session.sendCustomMessage(
       { customType: "subagent-notification", content: "Review done", display: true },
+      { triggerTurn: true },
+    );
+    expect(requests).toHaveLength(4);
+    expect(requests[2]).toContain(PUSH);
+  });
+
+  test("makes no check while a named subagent runs, then checks the turn its report starts", async () => {
+    const buses: Array<ExtensionAPI["events"]> = [];
+    const { session, requests, sentToJev } = await start(
+      [UNFINISHED, UNFINISHED, PROBE, FINISHED],
+      { before: ({ events }) => void buses.push(events) },
+    );
+    const [events] = buses;
+    assert(events !== undefined);
+
+    events.emit(RUNNING_SUBAGENTS_CHANNEL, { running: 1 });
+    events.emit(RUNNING_SUBAGENTS_CHANNEL, { running: "none" });
+    await session.prompt("Review the parser and test it");
+    expect(requests).toHaveLength(1);
+    expect(sentToJev).toHaveLength(0);
+
+    events.emit(RUNNING_SUBAGENTS_CHANNEL, { running: 0 });
+    await session.sendCustomMessage(
+      { customType: "pi-subagents-report", content: "Review done", display: true },
       { triggerTurn: true },
     );
     expect(requests).toHaveLength(4);

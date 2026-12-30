@@ -5,6 +5,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Component, KeybindingsManager } from "@earendil-works/pi-tui";
 import { Text, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
+import { RUNNING_SUBAGENTS_CHANNEL } from "../shared/running-subagents.ts";
+import type { RunningSubagentsNotice } from "../shared/running-subagents.ts";
 import type { SavedAgent } from "./contract.ts";
 import { agentState } from "./tools.ts";
 
@@ -27,11 +29,15 @@ export function registerReport(pi: ExtensionAPI) {
   });
 }
 
-export function status(ctx: ExtensionContext, agents: ReadonlyArray<SavedAgent>) {
+export function status(
+  { pi, ctx }: { pi: Pick<ExtensionAPI, "events">; ctx: ExtensionContext },
+  agents: ReadonlyArray<SavedAgent>,
+) {
   const active = agents.filter(({ archived }) => !archived);
   const running = active.filter((agent) => agentState(agent) === "working").length;
   const failed = active.filter((agent) => agentState(agent) === "failed").length;
   const inactive = active.length - running - failed;
+  pi.events.emit(RUNNING_SUBAGENTS_CHANNEL, { running } satisfies RunningSubagentsNotice);
   ctx.ui.setStatus(
     STATUS_KEY,
     active.length === 0

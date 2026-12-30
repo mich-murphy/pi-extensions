@@ -195,7 +195,7 @@ function openRuntime(
     changed: () => {
       later(0);
       if (host !== undefined) {
-        status(host.ctx, tools.list());
+        status(host, tools.list());
       }
     },
     error,
@@ -387,7 +387,7 @@ function openRuntime(
       for (const message of errors.splice(0)) {
         nextCtx.ui.notify(message, "error");
       }
-      status(nextCtx, tools.list());
+      status(host, tools.list());
       later(0);
     },
     detach() {

@@ -15,6 +15,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
 import { Type } from "typebox";
+import { RUNNING_SUBAGENTS_CHANNEL } from "../../../shared/running-subagents.ts";
 import type { RunOutcome } from "../../contract.ts";
 import { SUBAGENTS_NAMESPACE, TOOL_NAMES } from "../../contract.ts";
 import subagents from "../../index.ts";
@@ -114,6 +115,7 @@ export async function host(
   const reports: Array<{ message: Message; triggerTurn: boolean }> = [];
   const statuses: Array<string | undefined> = [];
   const notifications: Array<string> = [];
+  const running: Array<unknown> = [];
   const queued: Array<Message> = [];
   const prompts: Array<{ content: string; model: string }> = [];
   let active = ["codemode", "read", "subagent", "get_subagent_result", "steer_subagent"];
@@ -138,6 +140,9 @@ export async function host(
     noContextFiles: true,
     extensionFactories: [
       (pi) => {
+        pi.events.on(RUNNING_SUBAGENTS_CHANNEL, (notice) => {
+          running.push(notice);
+        });
         subagents(pi, children);
       },
     ],
@@ -233,6 +238,7 @@ export async function host(
     reports,
     prompts,
     statuses,
+    running,
     notifications,
     queued,
     persist,

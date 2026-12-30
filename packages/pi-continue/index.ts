@@ -5,12 +5,15 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { Schema } from "effect";
+import { RUNNING_SUBAGENTS_CHANNEL, RUNNING_SUBAGENTS_NOTICE } from "../shared/running-subagents";
 import { sessionToggle } from "../shared/session-toggle";
 import { buildClassifierInput, openSubagents } from "./classifier-input";
 import type { ClassifierInput } from "./classifier-input";
 import { classifyContinuation, supportsModel } from "./decision";
 import type { Verdict } from "./decision";
 
+const isRunningNotice = Schema.is(RUNNING_SUBAGENTS_NOTICE);
 const MESSAGE_TYPE = "pi-continue";
 const DECISION_TYPE = "pi-continue-decision";
 const CANCELLED_TYPE = "pi-continue-cancelled";
@@ -122,9 +125,16 @@ function resultOf(decision: Decision, entries: BoundaryResult["entries"] = []): 
 }
 
 export default function registerContinue(
-  pi: Pick<ExtensionAPI, "on" | "registerCommand" | "appendEntry">,
+  pi: Pick<ExtensionAPI, "on" | "registerCommand" | "appendEntry" | "events">,
 ): void {
   let checkFailed = false;
+  let runningSubagents = 0;
+
+  pi.events.on(RUNNING_SUBAGENTS_CHANNEL, (notice) => {
+    if (isRunningNotice(notice)) {
+      runningSubagents = notice.running;
+    }
+  });
 
   const setCheckFailed = (next: boolean, ctx: ExtensionContext): void => {
     if (next !== checkFailed) {
@@ -163,6 +173,7 @@ export default function registerContinue(
       modelId === undefined ||
       !supportsModel(modelId) ||
       event.context.pendingMessages.length > 0 ||
+      runningSubagents > 0 ||
       !ctx.hasUI ||
       !applies(modelId, ctx)
     ) {

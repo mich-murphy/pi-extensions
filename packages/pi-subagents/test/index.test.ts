@@ -697,6 +697,21 @@ describe("main session subagent wiring", () => {
     await p.emit("session_shutdown", { reason: "quit" });
   });
 
+  test("tells other extensions how many helpers are running, also after a reload", async () => {
+    const { p, s } = await child("running-notice");
+    await p.call("spawn", task);
+    expect(p.running.at(-1)).toStrictEqual({ running: 1 });
+    await p.emit("session_shutdown", { reason: "reload" });
+    const reloaded = await host(s, dependencies);
+    await reloaded.emit("session_start", { reason: "reload" });
+    expect(reloaded.running.at(-1)).toStrictEqual({ running: 1 });
+    runAt(0).ready();
+    runAt(0).finish(answered("done"));
+    await vi.waitFor(() => {
+      expect(reloaded.running.at(-1)).toStrictEqual({ running: 0 });
+    });
+  });
+
   test("does not resubmit an unread first task after reopening", async () => {
     const { p, s } = await child("crash-before-admission");
     await p.call("spawn", task);
