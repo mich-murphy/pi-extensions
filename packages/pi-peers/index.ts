@@ -40,7 +40,7 @@ import type { ActionKind, RootState } from "./onboarding/menu/root.js";
 import { runMenu } from "./onboarding/menu/run.js";
 import type { MenuContext } from "./onboarding/menu/run.js";
 import { NotActiveError, refusalText } from "./onboarding/outcome.js";
-import { SETTINGS_CHANGED } from "./onboarding/refusal.js";
+import { RefusalError, SETTINGS_CHANGED } from "./onboarding/refusal.js";
 import { NO_CHANGES, NOTHING_TO_RESET } from "./onboarding/route.js";
 import type {
   ActivatePlan,
@@ -80,6 +80,7 @@ const STATE_VALUES: Record<StatusState, string> = {
   failed: "Setup failed",
 };
 
+const NOT_ENABLED = "not enabled (no user-agent pi-peers.json)";
 const BUSY = "Peers is busy with another action. Try again when it finishes.";
 const STALE = "This session ended. Start a new Pi session to use the saved settings.";
 const START_TECHNICAL = "This Pi could not start its connection.";
@@ -108,7 +109,11 @@ function checkIdleReplacement(ctx: PeersContext, previous: Runtime | undefined):
   }
 }
 
-type Reconnected = { readonly connected: boolean; readonly technical: ReadonlyArray<string> };
+type Reconnected = {
+  readonly connected: boolean;
+  readonly technical: ReadonlyArray<string>;
+  readonly refusal?: RefusalError;
+};
 
 function doctorLines(report: DoctorReport): Array<string> {
   return [
@@ -205,7 +210,7 @@ export default function registerCommunication(
   }
   let current: PeersContext | undefined;
   let owned: Runtime | undefined;
-  let diagnostic = "not enabled (no user-agent pi-peers.json)";
+  let diagnostic = NOT_ENABLED;
   let generation = 0;
   let wakeHeldForRetry = false;
   const isOpen = (started: number): boolean =>
@@ -325,6 +330,7 @@ export default function registerCommunication(
   });
   pi.on("session_shutdown", async (event, ctx) => {
     generation += 1;
+    diagnostic = NOT_ENABLED;
     wakeHeldForRetry = false;
     const previous = owned;
     owned = undefined;
@@ -399,7 +405,9 @@ export default function registerCommunication(
     }
 
     await previous?.dispose();
-    diagnostic = "enabled";
+    if (isOpen(started)) {
+      diagnostic = "enabled";
+    }
   };
 
   const activatePlan = (ctx: PeersContext): ActivatePlan => {
@@ -465,8 +473,12 @@ export default function registerCommunication(
 
     try {
       await session.reconnect(fresh);
-    } catch {
-      return { connected: false, technical: [NOT_ACCEPTED] };
+    } catch (error) {
+      return {
+        connected: false,
+        technical: [NOT_ACCEPTED],
+        ...(error instanceof RefusalError ? { refusal: error } : null),
+      };
     }
 
     if (generation !== started) {
@@ -482,7 +494,7 @@ export default function registerCommunication(
   const liveLinks = () => owned?.session.linkStates() ?? [];
 
   const reconnectOutcome = async (ctx: PeersContext): Promise<Outcome> => {
-    const { connected, technical } = await reconnectCurrent(ctx);
+    const { connected, technical, refusal } = await reconnectCurrent(ctx);
     const after = summary();
 
     return {
@@ -491,15 +503,21 @@ export default function registerCommunication(
         ? `✓ Reconnected — ${after.headline}`
         : `✗ Reconnect failed: ${after.headline.charAt(0).toLowerCase()}${after.headline.slice(1)}`,
       facts: after.rows,
-      next: reconnectNext(connected, after),
+      next: refusalText(refusal, reconnectNext(connected, after)),
       technical: [...technical, ...after.technical],
     };
   };
 
-  const disable = async (): Promise<void> => {
+  const disable = async (started: number): Promise<void> => {
+    if (!isOpen(started)) {
+      return;
+    }
+
     await owned?.dispose();
-    owned = undefined;
-    diagnostic = "participation disabled";
+    if (isOpen(started)) {
+      owned = undefined;
+      diagnostic = "participation disabled";
+    }
   };
 
   const footer = (ctx: PeersContext, outcome: Outcome, kind: ActionKind, saved: boolean) => {
@@ -630,7 +648,7 @@ export default function registerCommunication(
     holder.model = peersMenu(
       {
         state: () => ({ ...state, busy: busy() }),
-        reset: async () => resetOutcome(getAgentDir(), disable),
+        reset: async () => resetOutcome(getAgentDir(), async () => disable(opened)),
         reconnect: async () => reconnectOutcome(ctx),
         started: (kind, done) => {
           if (kind === "setup" && isOpen(opened)) {

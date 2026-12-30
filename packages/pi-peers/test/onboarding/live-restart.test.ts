@@ -249,11 +249,13 @@ function loseLockAt(
     return bytes;
   });
   const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation(async (path, options) => {
-    const entry = await originalLstat(path, options);
-    if (selected("lstat", path)) {
-      await afterIO("lstat");
+    try {
+      return await originalLstat(path, options);
+    } finally {
+      if (selected("lstat", path)) {
+        await afterIO("lstat");
+      }
     }
-    return entry;
   });
   syncBuiltinESMExports();
   return {
@@ -271,39 +273,59 @@ function loseLockAt(
   };
 }
 
-const lockLossPoints = [
-  { boundary: "loading the saved adapter", file: "adapter", io: "readFile", visit: 1, total: 1 },
-  { boundary: "reading the reviewed record", file: "metadata", io: "close", visit: 1, total: 1 },
-  {
-    boundary: "reading the reviewed adapter digest",
-    file: "adapter",
-    io: "close",
-    visit: 1,
-    total: 1,
-  },
-  {
-    boundary: "verifying the reviewed program digest",
-    file: "executable",
-    io: "open",
-    visit: 2,
-    total: 2,
-  },
-  {
-    boundary: "reading the reviewed gateway config",
-    file: "gateway",
-    io: "close",
-    visit: 1,
-    total: 1,
-  },
-  { boundary: "checking the running socket", file: "socket", io: "lstat", visit: 1, total: 1 },
-  {
-    boundary: "rereading the gateway config before dispatch",
-    file: "gateway",
-    io: "close",
-    visit: 2,
-    total: 2,
-  },
-] as const;
+const lockLossPoints = (
+  [
+    { boundary: "loading the saved adapter", file: "adapter", io: "readFile", visit: 1, total: 1 },
+    { boundary: "reading the reviewed record", file: "metadata", io: "close", visit: 1, total: 1 },
+    {
+      boundary: "reading the reviewed adapter digest",
+      file: "adapter",
+      io: "close",
+      visit: 1,
+      total: 1,
+    },
+    {
+      boundary: "verifying the reviewed program digest",
+      file: "executable",
+      io: "open",
+      visit: 2,
+      total: 2,
+    },
+    {
+      boundary: "reading the reviewed gateway config",
+      file: "gateway",
+      io: "close",
+      visit: 1,
+      total: 1,
+    },
+    ...(
+      [
+        ["older", "older"],
+        ["absent", "older"],
+        ["unknown", "older"],
+        ["already-live", "exact"],
+      ] as const
+    ).map(
+      ([socketState, hash]) =>
+        ({
+          boundary: `checking the ${socketState} socket`,
+          file: "socket",
+          io: "lstat",
+          visit: 1,
+          total: 1,
+          socketState,
+          hash,
+        }) as const,
+    ),
+    {
+      boundary: "rereading the gateway config before dispatch",
+      file: "gateway",
+      io: "close",
+      visit: 2,
+      total: 2,
+    },
+  ] as const
+).map((point) => ({ socketState: "older", hash: "older", ...point }));
 
 describe("reviewed gateway control", () => {
   test.each(decisions)(
@@ -372,11 +394,11 @@ describe("reviewed gateway control", () => {
 
   test.each(lockLossPoints)(
     "Activate reports lock loss during $boundary without dispatching or connecting",
-    async ({ file, io, visit, total }) => {
+    async ({ file, io, visit, total, socketState, hash }) => {
       const box = await sandbox();
       const { executable, stub, fifo } = await heldSetupLock(box);
       const { setup, paths } = await seedManaged(box, executable);
-      const socket = await wirePeer(box, paths.socket);
+      const socket = await observedSocket(socketState, box, paths.socket);
       const restart = vi.fn<Restart>().mockResolvedValue("acknowledged");
       const reconnect = vi.fn<Reconnect>().mockResolvedValue(undefined);
       const complete = Promise.withResolvers<Outcome>();
@@ -387,7 +409,7 @@ describe("reviewed gateway control", () => {
           reconnect,
           control: {
             restart,
-            running: () => ({ machineId: "desk", gatewaySha256: "d".repeat(64) }),
+            running: witnessFor(socketState, hash, "open", setup),
           },
         },
         (_title, _steps, run) => {
@@ -408,7 +430,7 @@ describe("reviewed gateway control", () => {
         expect(outcome.headline).toContain("the setup lock was lost");
         expect(outcome.next).toContain("Open /peers again to review the saved settings");
         expect(stub.calls()).toStrictEqual([]);
-        expect(socket.frames).toStrictEqual([]);
+        expect(frameCount(socket?.frames)).toBe(0);
       } finally {
         gate.restore();
         watcher.spy.mockRestore();

@@ -4,7 +4,7 @@ import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Option, Schema } from "effect";
 import { errnoCode } from "../shared/errno.ts";
-import { redact } from "./redact.ts";
+import { redact } from "../shared/redact.ts";
 
 const FIELD_LIMIT = 2000;
 const FIELD_TAIL_LIMIT = 320;

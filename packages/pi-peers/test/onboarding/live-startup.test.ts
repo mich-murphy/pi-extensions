@@ -14,6 +14,7 @@ import {
   validateExecutable,
 } from "../../onboarding/managed.js";
 import type { ManagedSetup } from "../../onboarding/managed.js";
+import { refusalText } from "../../onboarding/outcome.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import { gatewayStub, sandbox, seedManaged, wirePeer } from "./support.js";
 
@@ -665,14 +666,16 @@ describe("managed startup", () => {
   test.each([
     ["machine different-host", { machineId: "different-host" }, "", [], false],
     ["scope different", { scopeId: "different" }, "", [], false],
-    ["socket different.sock", {}, "different.sock", [], false],
+    ["socket moved", {}, "different.sock", [], false],
+    ["record has old socket", {}, "different.sock", [], false],
+    ["record has wrong gateway path", {}, "different.sock", [], false],
     ["push removed", { permissions: ["discover"] }, "", [], false],
     ["same settings", {}, "", [], true],
     ["label only", { label: "New label" }, "", [], true],
     ["push added", { permissions: ["discover", "push"] }, "", ["discover"], true],
   ] as const)(
     "a surviving launcher checks compatibility when %s is saved",
-    async (_name, change, moved, narrowed, compatible) => {
+    async (name, change, moved, narrowed, compatible) => {
       const box = await sandbox();
       const old = await gatewayStub(box);
       const next = await gatewayStub(box);
@@ -694,6 +697,7 @@ describe("managed startup", () => {
           JSON.stringify({
             ...setup,
             executable: next.executable,
+            ...launcherRecordPaths(name, paths, socket),
             adapterSha256: digest(adapter),
             gatewaySha256: digest(gateway),
           }),
@@ -702,11 +706,24 @@ describe("managed startup", () => {
       ]);
       const outcome = await checkCompatibility(compatible, ensure(Infinity, box.signal), next);
       expect(outcome).toStrictEqual(
-        compatibilityExpected(compatible, digest(gateway), paths.gateway),
+        compatibilityExpected(
+          compatible,
+          digest(gateway),
+          paths.gateway,
+          name.startsWith("record"),
+        ),
       );
     },
   );
 });
+
+function launcherRecordPaths(name: string, paths: ReturnType<typeof setupPaths>, socket: string) {
+  return {
+    socketPath: name === "record has old socket" ? paths.socket : socket,
+    gatewayPath:
+      name === "record has wrong gateway path" ? `${paths.gateway}.wrong` : paths.gateway,
+  };
+}
 
 function launcherSocket(root: string, moved: string, original: string) {
   return moved === "" ? original : join(root, moved);
@@ -721,14 +738,17 @@ async function checkCompatibility(
   starting: ReturnType<ReturnType<typeof managedLauncher>>,
   next: Awaited<ReturnType<typeof gatewayStub>>,
 ) {
-  const result = await starting.then((value) => value, String);
+  const result = await starting.then(
+    (value) => value,
+    (error: unknown) => refusalText(error instanceof Error ? error : undefined, String(error)),
+  );
   if (compatible && typeof result !== "string") {
     await next.called(1);
   }
   return { result, calls: next.calls() };
 }
 
-function compatibilityExpected(compatible: boolean, hash: string, path: string) {
+function compatibilityExpected(compatible: boolean, hash: string, path: string, invalid: boolean) {
   return compatible
     ? {
         result: { gatewaySha256: hash },
@@ -738,8 +758,9 @@ function compatibilityExpected(compatible: boolean, hash: string, path: string) 
         ],
       }
     : {
-        result:
-          "Error: Peers settings changed after this Pi connected. Start a new Pi session to use the saved settings.",
+        result: invalid
+          ? "Error: The saved setup record is invalid"
+          : "Peers settings changed after this Pi connected. Start a new Pi session to use the saved settings.",
         calls: [],
       };
 }

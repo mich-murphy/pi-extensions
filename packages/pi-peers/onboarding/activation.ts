@@ -63,7 +63,10 @@ async function restartIfKnown(
   lock: AbortSignal,
 ): Promise<RestartResult> {
   const { setup, control, activation } = reviewed;
-  if (await socketAbsent(setup.socketPath)) {
+  const absent = await socketAbsent(setup.socketPath);
+  lock.throwIfAborted();
+
+  if (absent) {
     return "not-running";
   }
 

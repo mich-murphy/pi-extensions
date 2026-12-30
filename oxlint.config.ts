@@ -360,7 +360,13 @@ export default defineConfig({
       },
     },
     {
-      files: ["packages/pi-search/test/**/*.ts", "packages/pi-peers/test/onboarding/**/*.ts"],
+      files: [
+        "packages/pi-search/test/**/*.ts",
+        "packages/pi-peers/test/onboarding/**/*.ts",
+        "packages/pi-claude/test/sdk/**/*.ts",
+        "packages/pi-feedback/test/*.ts",
+        "packages/pi-feedback/test/support/*.ts",
+      ],
       plugins: ["vitest"],
       rules: { ...controlledTimeInTests, ...noRealProcessesInTests },
     },
@@ -368,6 +374,9 @@ export default defineConfig({
       files: [
         "packages/pi-search/test/**/*.native*.ts",
         "packages/pi-peers/test/onboarding/**/*.native*.ts",
+        "packages/pi-claude/test/sdk/**/*.native*.ts",
+        "packages/pi-feedback/test/*.native*.ts",
+        "packages/pi-feedback/test/support/*.native*.ts",
       ],
       rules: {
         "eslint/no-restricted-imports": ["error", { paths: realTimeRestrictedPaths }],
