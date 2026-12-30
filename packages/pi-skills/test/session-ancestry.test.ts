@@ -1,0 +1,404 @@
+import { basename, dirname, join } from "node:path";
+import { describe, expect, test, vi } from "vitest";
+import { adviceHeader, expectReads, loadFailure, refusal } from "./session-expectations.ts";
+import { workspace, writeFile, writeInstruction, writeSkill } from "./support/files.ts";
+import { fakeHosts } from "./support/host.ts";
+import { assistantMessage, sessionManager, systemMessage } from "./support/inputs.ts";
+import { MemoryStore, overrides } from "./support/store.ts";
+
+const deployBlocked = refusal('skill "deploy"');
+
+function classifiedManager(cwd: string, parent: string | undefined, header: "missing" | "present") {
+  const parentSession = parent === "offline-parent" ? `${basename(dirname(cwd))}-offline` : parent;
+  const manager = sessionManager(cwd, parentSession === undefined ? {} : { parentSession });
+  const missing =
+    header === "missing" ? vi.spyOn(manager, "getHeader").mockReturnValue(null) : undefined;
+  return { manager, [Symbol.dispose]: () => missing?.mockRestore() };
+}
+
+const classifications = [
+  { label: "no header", parent: undefined, header: "missing", expected: undefined },
+  { label: "no parent", parent: undefined, header: "present", expected: undefined },
+  { label: "an empty parent", parent: "", header: "present", expected: undefined },
+  {
+    label: "an absolute parent file",
+    parent: "/sessions/previous",
+    header: "present",
+    expected: undefined,
+  },
+  {
+    label: "a relative parent JSONL file",
+    parent: "previous.jsonl",
+    header: "present",
+    expected: undefined,
+  },
+  {
+    label: "an unregistered parent ID",
+    parent: "offline-parent",
+    header: "present",
+    expected: deployBlocked,
+  },
+] as const;
+
+describe("Session-local skill access and ancestry", () => {
+  test.each(classifications)(
+    "classifies $label by manual skill access",
+    async ({ parent, header, expected }) => {
+      using w = workspace();
+      using hosts = fakeHosts();
+      const store = new MemoryStore();
+      const host = hosts.create(w.cwd, { store });
+      const deploy = writeSkill(join(w.cwd, "deploy", "SKILL.md"));
+      const reference = writeFile(
+        join(deploy.baseDir, "references", "steps.md"),
+        "Deploy steps.\n",
+      );
+      using identity = classifiedManager(w.cwd, parent, header);
+      host.start({ manager: identity.manager });
+      host.options.skills = [deploy];
+      expect(host.prompt().options.skills).toStrictEqual([]);
+      await expect(host.read(reference)).resolves.toStrictEqual(deployBlocked);
+
+      host.input("/skill:deploy ship it");
+
+      await expect(host.read(reference)).resolves.toStrictEqual(expected);
+      expect(host.prompt().options.skills).toStrictEqual([]);
+      expect(store.writes).toStrictEqual([]);
+    },
+  );
+
+  const manualCases = [
+    { source: "interactive", first: "alpha", other: "beta" },
+    { source: "rpc", first: "beta", other: "alpha" },
+  ] as const;
+
+  test.each(manualCases)(
+    "keeps a manual $first grant separate from saved choices across $source inputs and session starts",
+    async ({ source, first, other }) => {
+      using w = workspace();
+      using hosts = fakeHosts();
+      const store = new MemoryStore();
+      const host = hosts.create(w.cwd, { store });
+      const id = host.start({ id: `${basename(w.root)}-session` });
+      const next = `${basename(w.root)}-next`;
+      const invoked = writeSkill(join(w.cwd, first, "SKILL.md"));
+      const untouched = writeSkill(join(w.cwd, other, "SKILL.md"));
+      const paths = [invoked.filePath, untouched.filePath];
+      const bothBlocked = [refusal(`skill "${first}"`), refusal(`skill "${other}"`)];
+      host.options.skills = [invoked, untouched];
+      expect(host.prompt().options.skills).toStrictEqual([]);
+
+      host.input(`/skill:${first} inspect`, "extension");
+      host.input(`show me /skill:${other}`, source);
+      await expectReads(host, paths, bothBlocked);
+      host.input(` /skill:${first} inspect `, source);
+      host.input(`/skill:${other} inspect`, "extension");
+      await expectReads(host, paths, [undefined, bothBlocked[1]]);
+      expect(host.prompt().options.skills).toStrictEqual([]);
+
+      store.state = overrides([
+        [invoked.filePath, "enabled"],
+        [untouched.filePath, "enabled"],
+      ]);
+      await expectReads(host, paths, [undefined, undefined]);
+      expect(host.prompt().options.skills).toStrictEqual([invoked, untouched]);
+      store.state = overrides([
+        [invoked.filePath, "disabled"],
+        [untouched.filePath, "disabled"],
+      ]);
+      host.start({ id, reason: "reload" });
+      expect(host.prompt().options.skills).toStrictEqual([]);
+      await expectReads(host, paths, [undefined, bothBlocked[1]]);
+
+      const unrelated = hosts.create(w.cwd, { store });
+      unrelated.start({ parentSession: `${basename(w.root)}-unregistered` });
+      unrelated.options.skills = host.options.skills;
+      expect(unrelated.prompt().options.skills).toStrictEqual([]);
+      await expectReads(unrelated, paths, bothBlocked);
+
+      host.start({ id: next, reason: "new" });
+      await expectReads(host, paths, bothBlocked);
+      host.input(`/skill:${first}`, source);
+      await expectReads(host, paths, [undefined, bothBlocked[1]]);
+      host.shutdown();
+      const replacement = hosts.create(w.cwd, { store });
+      replacement.start({ id: next });
+      replacement.options.skills = host.options.skills;
+      expect(replacement.prompt().options.skills).toStrictEqual([]);
+      await expectReads(replacement, paths, bothBlocked);
+      expect(store.writes).toStrictEqual([]);
+    },
+  );
+
+  test("keeps both manually invoked skills readable and refuses the uninvoked skill", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const store = new MemoryStore();
+    const host = hosts.create(w.cwd, { store });
+    host.start();
+    const alpha = writeSkill(join(w.cwd, "alpha", "SKILL.md"), { disableModelInvocation: true });
+    const beta = writeSkill(join(w.cwd, "beta", "SKILL.md"), { disableModelInvocation: true });
+    const gamma = writeSkill(join(w.cwd, "gamma", "SKILL.md"), { disableModelInvocation: true });
+    const paths = [alpha.filePath, beta.filePath, gamma.filePath];
+    const betaBlocked = refusal('skill "beta"');
+    const gammaBlocked = refusal('skill "gamma"');
+    host.options.skills = [alpha, beta, gamma];
+    expect(host.prompt().options.skills).toStrictEqual([]);
+    await expectReads(host, paths, [refusal('skill "alpha"'), betaBlocked, gammaBlocked]);
+
+    host.input("/skill:alpha inspect");
+    await expectReads(host, paths, [undefined, betaBlocked, gammaBlocked]);
+    host.input("/skill:beta inspect");
+    await expectReads(host, paths, [undefined, undefined, gammaBlocked]);
+    expect(host.prompt().options.skills).toStrictEqual([]);
+    expect(store.writes).toStrictEqual([]);
+  });
+
+  test("lists and allows a child's mirrored skill after its parent invokes it", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const parentCwd = join(w.cwd, "parent");
+    const childCwd = join(w.cwd, "child");
+    const parentSkill = writeSkill(join(parentCwd, "deploy", "SKILL.md"));
+    const childSkill = writeSkill(join(childCwd, "deploy", "SKILL.md"));
+    const store = new MemoryStore();
+    const parent = hosts.create(parentCwd, { store });
+    const child = hosts.create(childCwd, { store });
+    const parentSession = parent.start();
+    child.start({ parentSession });
+    parent.options.skills = [parentSkill];
+    child.options.skills = [childSkill];
+    expect(parent.prompt().options.skills).toStrictEqual([]);
+    expect(child.prompt()).toMatchObject({ options: { skills: [] }, result: undefined });
+    await expect(child.read(childSkill.filePath)).resolves.toStrictEqual(deployBlocked);
+
+    parent.input("/skill:deploy ship it");
+
+    await expect(child.read(childSkill.filePath)).resolves.toBeUndefined();
+    expect(child.prompt()).toMatchObject({ options: { skills: [childSkill] }, result: undefined });
+    expect(parent.prompt().options.skills).toStrictEqual([]);
+    expect(store.writes).toStrictEqual([]);
+  });
+
+  test("uses an exact parent skill before a same-name skill but does not inherit across kinds", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const mirror = writeSkill(join(w.cwd, "alternate", "deploy", "SKILL.md"));
+    const exact = writeSkill(join(w.cwd, "deploy", "SKILL.md"));
+    const differentKind = writeSkill(join(w.cwd, "other", "SKILL.md"));
+    const store = new MemoryStore(overrides([[exact.filePath, "enabled"]]));
+    const parent = hosts.create(w.cwd, { store });
+    const child = hosts.create(w.cwd, { store: new MemoryStore() });
+    child.start({ parentSession: parent.start() });
+    parent.options.skills = [mirror, exact];
+    parent.options.contextFiles = [{ path: differentKind.filePath, content: "Other kind." }];
+    child.options.skills = [exact, differentKind];
+    expect(parent.prompt().options.skills).toStrictEqual([exact]);
+    expect(child.prompt().options.skills).toStrictEqual([exact]);
+    await expectReads(
+      child,
+      [exact.filePath, differentKind.filePath],
+      [undefined, refusal('skill "other"')],
+    );
+  });
+
+  test("names the parent's denial before the child's and still checks local policy when the parent allows", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const deploy = writeSkill(join(w.cwd, "deploy", "SKILL.md"));
+    const variant = writeSkill(join(deploy.baseDir, "variant", "SKILL.md"));
+    const parentStore = new MemoryStore();
+    const childStore = new MemoryStore();
+    const parent = hosts.create(w.cwd, { store: parentStore });
+    const child = hosts.create(w.cwd, { store: childStore });
+    child.start({ parentSession: parent.start() });
+    parent.options.skills = [deploy];
+    child.options.skills = [variant];
+    expect(parent.prompt().options.skills).toStrictEqual([]);
+    expect(child.prompt().options.skills).toStrictEqual([]);
+
+    const childBlocked = refusal('skill "variant"');
+    await expect(parent.read(variant.filePath)).resolves.toStrictEqual(deployBlocked);
+    await expect(child.read(variant.filePath)).resolves.toStrictEqual(deployBlocked);
+
+    parentStore.state = overrides([[deploy.filePath, "enabled"]]);
+    await expect(parent.read(variant.filePath)).resolves.toBeUndefined();
+    await expect(child.read(variant.filePath)).resolves.toStrictEqual(childBlocked);
+
+    childStore.state = overrides([[variant.filePath, "enabled"]]);
+    await expect(child.read(variant.filePath)).resolves.toBeUndefined();
+  });
+
+  test("uses live parent choices for exact instruction IDs instead of conflicting child choices", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const childCwd = join(w.cwd, "web");
+    const shared = writeInstruction(join(w.cwd, "AGENTS.md"));
+    const childOnly = writeInstruction(join(childCwd, "AGENTS.md"));
+    const parentStore = new MemoryStore(overrides([[shared.path, "disabled"]]));
+    const childStore = new MemoryStore(overrides([[shared.path, "enabled"]]));
+    const parent = hosts.create(w.cwd, { store: parentStore });
+    const child = hosts.create(childCwd, { store: childStore });
+    child.start({ parentSession: parent.start() });
+    parent.options.contextFiles = [shared];
+    child.options.contextFiles = [shared, childOnly];
+    expect(parent.prompt().options.contextFiles).toStrictEqual([]);
+    expect(child.prompt()).toMatchObject({
+      options: { contextFiles: [childOnly] },
+      result: undefined,
+    });
+    await expectReads(child, [shared.path, childOnly.path], [refusal(shared.path), undefined]);
+
+    parentStore.state = overrides([[shared.path, "enabled"]]);
+    childStore.state = overrides([
+      [shared.path, "disabled"],
+      [childOnly.path, "disabled"],
+    ]);
+    expect(child.prompt()).toMatchObject({
+      options: { contextFiles: [shared] },
+      result: undefined,
+    });
+    await expectReads(child, [shared.path, childOnly.path], [undefined, refusal(childOnly.path)]);
+  });
+
+  test("applies live parent changes to reads without rewriting a child's frozen catalog", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const research = writeSkill(join(w.agentDir, "skills", "research", "SKILL.md"), {
+      sourceInfo: { scope: "user" },
+    });
+    const store = new MemoryStore();
+    const parent = hosts.create(w.cwd, { store });
+    const child = hosts.create(w.cwd, { store: new MemoryStore() });
+    child.start({ parentSession: parent.start() });
+    parent.options.skills = [research];
+    child.options.skills = [research];
+    expect(parent.prompt().options.skills).toStrictEqual([research]);
+    child.record(systemMessage({ skills: `<location>${research.filePath}</location>` }));
+    child.record(assistantMessage());
+    expect(child.prompt()).toMatchObject({ options: { skills: [research] }, result: undefined });
+    await expect(child.read(research.filePath)).resolves.toBeUndefined();
+
+    store.state = overrides([[research.filePath, "disabled"]]);
+
+    await expect(child.read(research.filePath)).resolves.toStrictEqual(refusal('skill "research"'));
+    expect(child.prompt()).toMatchObject({
+      options: { skills: [research] },
+      result: {
+        message: {
+          customType: "skills",
+          display: false,
+          details: { version: 1, visible: [] },
+          content: `${adviceHeader}\nDisabled skills (do not load unless the user invokes /skill:<name>): research`,
+        },
+      },
+    });
+    store.loadError = loadFailure;
+    await expect(child.read(research.filePath)).resolves.toStrictEqual(refusal('skill "research"'));
+    expect(child.notices).toStrictEqual([]);
+    expect(child.prompt()).toMatchObject({ options: { skills: [research] }, result: undefined });
+  });
+
+  test("follows live ancestors, falls back after detach or failure, and never follows an old ID", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const rootCwd = join(w.cwd, "root");
+    const parentCwd = join(w.cwd, "parent");
+    const leafCwd = join(w.cwd, "leaf");
+    const rootSkill = writeSkill(join(rootCwd, "mirror", "SKILL.md"));
+    const parentSkill = writeSkill(join(parentCwd, "deploy", "SKILL.md"));
+    const rootDeploy = writeSkill(join(rootCwd, "deploy", "SKILL.md"));
+    const leafSkill = writeSkill(join(leafCwd, "deploy", "SKILL.md"));
+    const local = writeSkill(join(leafCwd, "local", "SKILL.md"));
+    const rootEnabled = overrides([
+      [rootDeploy.filePath, "enabled"],
+      [rootSkill.filePath, "enabled"],
+    ]);
+    const rootStore = new MemoryStore(rootEnabled);
+    const parentStore = new MemoryStore();
+    const leafStore = new MemoryStore(
+      overrides([
+        [local.filePath, "enabled"],
+        [leafSkill.filePath, "enabled"],
+      ]),
+    );
+    const root = hosts.create(rootCwd, { store: rootStore });
+    const parent = hosts.create(parentCwd, { store: parentStore });
+    const leaf = hosts.create(leafCwd, { store: leafStore });
+    const ancestor = `${basename(w.root)}-ancestor`;
+    const newAncestor = `${basename(w.root)}-new-ancestor`;
+    const parentId = parent.start({ parentSession: root.start({ id: ancestor }) });
+    leaf.start({ parentSession: parentId });
+    root.options.skills = [rootSkill, rootDeploy];
+    parent.options.skills = [parentSkill];
+    leaf.options.skills = [leafSkill, local];
+    root.prompt();
+    parent.prompt();
+    const check = async (
+      listed: ReadonlyArray<typeof local>,
+      deploy: typeof deployBlocked | undefined,
+    ) => {
+      expect(leaf.prompt().options.skills).toStrictEqual(listed);
+      await expectReads(leaf, [leafSkill.filePath, local.filePath], [deploy, undefined]);
+    };
+
+    await check([leafSkill, local], undefined);
+    rootStore.state = overrides();
+    await check([local], deployBlocked);
+    rootStore.state = rootEnabled;
+    await check([leafSkill, local], undefined);
+    root.shutdown();
+    await check([local], deployBlocked);
+
+    const returned = hosts.create(rootCwd, { store: rootStore });
+    returned.start({ id: ancestor });
+    returned.options.skills = root.options.skills;
+    returned.prompt();
+    await check([leafSkill, local], undefined);
+    await expect(leaf.read(rootSkill.filePath)).resolves.toBeUndefined();
+    rootStore.loadError = loadFailure;
+    await check([local], deployBlocked);
+    await expect(leaf.read(rootSkill.filePath)).resolves.toStrictEqual(refusal('skill "mirror"'));
+    expect(leaf.notices).toStrictEqual([]);
+    parentStore.loadError = loadFailure;
+    await check([leafSkill, local], undefined);
+    rootStore.loadError = undefined;
+    parentStore.loadError = undefined;
+    returned.start({ id: newAncestor, reason: "new" });
+    await check([local], deployBlocked);
+    parent.start({ id: parentId, parentSession: newAncestor, reason: "reload" });
+    await check([leafSkill, local], undefined);
+    rootStore.state = overrides();
+    await check([local], deployBlocked);
+    parent.shutdown();
+    await check([leafSkill, local], undefined);
+    leafStore.state = overrides();
+    expect(leaf.prompt().options.skills).toStrictEqual([]);
+    await expectReads(
+      leaf,
+      [leafSkill.filePath, local.filePath],
+      [deployBlocked, refusal('skill "local"')],
+    );
+  });
+
+  test("terminates a two-node parent cycle, failing closed on reads without losing healthy prompt choices", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const research = writeSkill(join(w.agentDir, "skills", "research", "SKILL.md"), {
+      sourceInfo: { scope: "user" },
+    });
+    const a = hosts.create(w.cwd, { store: new MemoryStore() });
+    const b = hosts.create(w.cwd, { store: new MemoryStore() });
+    const aId = `${basename(w.root)}-a`;
+    const bId = `${basename(w.root)}-b`;
+    a.start({ id: aId, parentSession: bId });
+    b.start({ id: bId, parentSession: aId });
+    a.options.skills = [research];
+    b.options.skills = [research];
+    expect(a.prompt()).toMatchObject({ options: { skills: [research] }, result: undefined });
+    expect(b.prompt()).toMatchObject({ options: { skills: [research] }, result: undefined });
+    await expect(a.read(research.filePath)).resolves.toStrictEqual(refusal(research.filePath));
+    await expect(b.read(research.filePath)).resolves.toStrictEqual(refusal(research.filePath));
+    expect(a.prompt()).toMatchObject({ options: { skills: [research] }, result: undefined });
+  });
+});
