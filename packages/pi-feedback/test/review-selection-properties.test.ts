@@ -1,197 +1,166 @@
-import assert from "node:assert/strict";
-import type { TestCase } from "@hegeldev/hegel";
-import { booleans, integers, sampledFrom } from "@hegeldev/hegel/generators";
-import { describe, test } from "vitest";
+import { arrays, booleans, integers, record, sampledFrom } from "@hegeldev/hegel/generators";
+import { describe, expect, test } from "vitest";
 import { reachRun } from "../../../test-support/hegel-reach.ts";
-import type { Hit } from "../../../test-support/hegel-reach.ts";
 import { propertySettings } from "../../../test-support/hegel-settings.ts";
-import { groupId } from "../fingerprint.ts";
-import type { LedgerEvent, Triage } from "../ledger.ts";
-import { deriveGroups } from "../queue.ts";
 import { selectCandidate } from "../triage-select.ts";
-import { signal, v7Session } from "./events.ts";
+import {
+  G,
+  calls,
+  excluded,
+  report,
+  rowAt,
+  sessionId,
+  signal,
+  triage,
+  user,
+} from "./support/index.ts";
 
-const SUPPRESSED_GROUP = groupId("pi-claude", "read: ENOENT");
-const SUPPRESSING: ReadonlySet<string> = new Set(["recorded", "pr-opened"]);
-const OUTCOMES = ["recorded", "pr-opened", "gates-failed", "invalid-verdict", "dry-run"] as const;
-const FIRST_ROWS = ["calls", "counted", "excluded", "other group"] as const;
-const LATER_ROWS = ["counted", "excluded", "other group"] as const;
-const suppressCases = [
+const emit = {
+  counted: signal,
+  excluded,
+  other: (id: number, session: string, { at }: { at: string }) =>
+    signal(id, session, { at, owner: "pi-skills" }),
+  calls,
+  report,
+  user,
+};
+type Kind = keyof typeof emit;
+const VERDICTS = ["recorded", "pr-opened", "dry-run", "gates-failed", "invalid-verdict"] as const;
+
+const session = record({
+  uuid: booleans(),
+  created: integers({ minValue: 0, maxValue: 30 }),
+  delay: integers({ minValue: 0, maxValue: 10 }),
+  first: sampledFrom(["counted", "excluded", "other", "calls", "report", "user"] as const),
+  next: arrays(
+    record({
+      kind: sampledFrom(["counted", "excluded", "other", "calls", "report", "user"] as const),
+      gap: integers({ minValue: 0, maxValue: 5 }),
+    }),
+    { maxSize: 3 },
+  ),
+});
+const verdict = record({
+  at: integers({ minValue: 0, maxValue: 40 }),
+  outcome: sampledFrom(VERDICTS),
+});
+const REACH = [
   "held",
-  "held despite a record after the verdict",
-  "held while a UUIDv7 session created before the verdict first records after it",
-  "lifted by a later session",
-  "lifted by a UUIDv7 session created after the verdict",
-  "not suppressing",
+  "held after a late write",
+  "held despite a late UUID write",
+  "lifted by later first write",
+  "lifted by later UUID",
+  "nonsuppressing only",
 ] as const;
 
-type Kind = (typeof FIRST_ROWS)[number];
-type Placed = { readonly session: string; readonly t: number; readonly kind: Kind };
-
-function atMs(t: number): string {
-  return new Date(Date.UTC(2026, 10, 25) + t).toISOString();
-}
-
-function placedRow({ session, t, kind }: Placed, n: number): LedgerEvent {
-  const at = atMs(t);
-
-  if (kind === "calls") {
-    const { id } = signal({ n, session });
-
-    return { type: "calls", id, at, session, tools: { read: { calls: 1, failures: 1 } } };
-  }
-
-  if (kind === "other group") {
-    return { ...signal({ n, session, owner: "pi-skills" }), at };
-  }
-
-  return kind === "excluded"
-    ? { ...signal({ n, session, cause: "parallel-batch" }), at }
-    : { ...signal({ n, session }), at };
-}
-
-type Drawn = {
-  readonly rows: Array<Placed>;
-  readonly starts: Map<string, number>;
-  readonly v7: ReadonlySet<string>;
+type Session = {
+  uuid: boolean;
+  created: number;
+  delay: number;
+  first: Kind;
+  next: ReadonlyArray<{ kind: Kind; gap: number }>;
 };
 
-function drawSession(
-  tc: TestCase,
-  index: number,
-): { session: string; start: number; first: number } {
-  const created = tc.draw(integers({ minValue: 0, maxValue: 30 }), "session created");
-  const delay = tc.draw(integers({ minValue: 0, maxValue: 10 }), "first row delay");
-
-  return tc.draw(booleans(), "UUIDv7 session ID")
-    ? {
-        session: v7Session(Date.UTC(2026, 10, 25) + created, index),
-        start: created,
-        first: created + delay,
-      }
-    : { session: `s${String(index)}`, start: created + delay, first: created + delay };
-}
-
-function drawPlaced(tc: TestCase): Drawn {
-  const rows: Array<Placed> = [];
-  const starts = new Map<string, number>();
-  const v7 = new Set<string>();
-  const sessions = tc.draw(integers({ minValue: 1, maxValue: 4 }), "sessions");
-
-  for (let index = 0; index < sessions; index += 1) {
-    const { session, start, first } = drawSession(tc, index);
-    starts.set(session, start);
-
-    if (!session.startsWith("s")) {
-      v7.add(session);
-    }
-
-    rows.push({ session, t: first, kind: tc.draw(sampledFrom([...FIRST_ROWS]), "first row") });
-    const more = tc.draw(integers({ minValue: 0, maxValue: 3 }), "later rows");
-
-    for (let row = 0; row < more; row += 1) {
-      rows.push({
-        session,
-        t: tc.draw(integers({ minValue: first, maxValue: 45 }), "row time"),
-        kind: tc.draw(sampledFrom([...LATER_ROWS]), "row kind"),
-      });
-    }
-  }
-
-  return { rows, starts, v7 };
-}
-
-function verdictRow(n: number, t: number, outcome: Triage["outcome"]): Triage {
+function unpack(input: Session, i: number) {
+  const firstAt = input.created + input.delay;
+  const id = input.uuid ? sessionId(i, Date.parse(rowAt(input.created))) : `session-${i}`;
+  const times = [
+    { kind: input.first, at: firstAt },
+    ...input.next.map(({ kind, gap }) => ({ kind, at: firstAt + gap })),
+  ];
   return {
-    type: "triage",
-    id: signal({ n, session: "v" }).id,
-    at: atMs(t),
-    group: SUPPRESSED_GROUP,
-    verdict: { decision: "cannot-reproduce", tried: "ran the tests", missing: "the restart" },
-    promptVersion: "0123456789abcdef",
-    ledgerDigest: "a".repeat(64),
-    model: "claude/claude-opus",
-    outcome,
-    extensions: [],
-    trace: "/trace",
+    ...input,
+    id,
+    times,
+    start: input.uuid ? input.created : firstAt,
+    counted: times.some(({ kind }) => kind === "counted"),
+    member: times.some(({ kind }) => kind === "counted" || kind === "excluded"),
+    writes: times.map(({ kind, at }, ordinal) =>
+      emit[kind](i * 4 + ordinal + 1, id, { at: rowAt(at) }),
+    ),
   };
 }
 
-type Suppression = {
-  readonly verdicts: ReadonlyArray<Triage>;
-  readonly verdictT: number | undefined;
-  readonly inGroup: ReadonlyArray<Placed>;
-  readonly drawn: Drawn;
-};
+type Decision = { at: number; outcome: (typeof VERDICTS)[number] };
 
-function liftedBy({ verdictT, inGroup, drawn }: Suppression): ReadonlyArray<Placed> {
-  return inGroup.filter(
-    (row) => verdictT !== undefined && (drawn.starts.get(row.session) ?? 0) > verdictT,
+function expectation(input: ReadonlyArray<Session>, decisions: ReadonlyArray<Decision>) {
+  const sessions = input.map((drawn, i) => unpack(drawn, i));
+  const members = sessions.filter(({ member }) => member);
+  const ready = sessions.filter(({ counted }) => counted).length >= 2;
+  const last = Math.max(
+    -1,
+    ...decisions.flatMap(({ at, outcome }) =>
+      outcome === "recorded" || outcome === "pr-opened" ? [at] : [],
+    ),
   );
+  const later = members.filter(({ start }) => start > last);
+  const eligible = ready && later.length > 0;
+  const coverage: Array<(typeof REACH)[number]> = [];
+  if (ready && !eligible) {
+    coverage.push("held");
+    const late = members.filter(({ times }) =>
+      times.some(({ at, kind }) => at > last && (kind === "counted" || kind === "excluded")),
+    );
+    if (late.length > 0) {
+      coverage.push("held after a late write");
+    }
+    if (late.some(({ uuid }) => uuid)) {
+      coverage.push("held despite a late UUID write");
+    }
+  }
+  if (eligible && last >= 0 && later.some(({ uuid }) => !uuid)) {
+    coverage.push("lifted by later first write");
+  }
+  if (eligible && last >= 0 && later.some(({ uuid }) => uuid)) {
+    coverage.push("lifted by later UUID");
+  }
+  if (eligible && last === -1 && decisions.length > 0) {
+    coverage.push("nonsuppressing only");
+  }
+  const rows = [
+    ...sessions.flatMap(({ writes }) => writes),
+    ...decisions.map(({ at, outcome }, i) => triage(20 + i, G, { at: rowAt(at), outcome })),
+  ];
+  return { coverage, rows, expected: eligible ? G : undefined };
 }
 
-function suppressionCase(suppression: Suppression): (typeof suppressCases)[number] {
-  const { verdicts, verdictT, inGroup, drawn } = suppression;
+const counted = (uuid: boolean, created: number, delay = 0): Session => ({
+  uuid,
+  created,
+  delay,
+  first: "counted",
+  next: [],
+});
 
-  if (verdictT === undefined) {
-    return verdicts.length > 0 ? "not suppressing" : "lifted by a later session";
-  }
-
-  const lifting = liftedBy(suppression);
-
-  if (lifting.length > 0) {
-    return lifting.some((row) => drawn.v7.has(row.session))
-      ? "lifted by a UUIDv7 session created after the verdict"
-      : "lifted by a later session";
-  }
-
-  if (inGroup.some((row) => drawn.v7.has(row.session) && row.t > verdictT)) {
-    return "held while a UUIDv7 session created before the verdict first records after it";
-  }
-
-  return inGroup.some((row) => row.t > verdictT)
-    ? "held despite a record after the verdict"
-    : "held";
-}
-
-function drawVerdicts(tc: TestCase): Array<Triage> {
-  return Array.from(
-    { length: tc.draw(integers({ minValue: 0, maxValue: 2 }), "verdicts") },
-    (_, index) =>
-      verdictRow(
-        100 + index,
-        tc.draw(integers({ minValue: 0, maxValue: 40 }), "verdict time"),
-        tc.draw(sampledFrom([...OUTCOMES]), "outcome"),
-      ),
-  );
-}
-
-function lastSuppressingT(verdicts: ReadonlyArray<Triage>): number | undefined {
-  const times = verdicts.flatMap((row) =>
-    SUPPRESSING.has(row.outcome) ? [Date.parse(row.at) - Date.UTC(2026, 10, 25)] : [],
-  );
-
-  return times.length === 0 ? undefined : Math.max(...times);
-}
-
-function checkSuppression(tc: TestCase, hit: Hit<(typeof suppressCases)[number]>): void {
-  const drawn = drawPlaced(tc);
-  const verdicts = drawVerdicts(tc);
-  const events = [...drawn.rows.map((row, index) => placedRow(row, index + 1)), ...verdicts];
-  const verdictT = lastSuppressingT(verdicts);
-  const ready = deriveGroups(events).find((group) => group.id === SUPPRESSED_GROUP)?.ready ?? false;
-  const inGroup = drawn.rows.filter((row) => row.kind === "counted" || row.kind === "excluded");
-  const suppression = { verdicts, verdictT, inGroup, drawn };
-  const lifted = verdictT === undefined || liftedBy(suppression).length > 0;
-
-  assert.equal(selectCandidate(events, SUPPRESSED_GROUP) !== undefined, ready && lifted);
-
-  if (ready) {
-    hit(suppressionCase(suppression));
-  }
+function witness(at: number, age: number, delay: number, uuid: boolean) {
+  const anchors = [counted(false, 0), counted(false, 1)];
+  const decisions = [
+    { at, outcome: "recorded" },
+    { at: at + 1, outcome: "dry-run" },
+  ] as const;
+  return [
+    expectation([...anchors, counted(true, at - age, age + delay)], decisions),
+    expectation([...anchors, counted(uuid, at + delay)], decisions),
+  ];
 }
 
 describe("review selection properties", () => {
-  test("a suppressing verdict holds until a record of the group comes from a session created after it: a UUIDv7 ID's time, or else the session's first ledger row", async () =>
-    reachRun(propertySettings(2000), suppressCases, checkSuppression));
+  test("suppresses ready groups according to the latest settling verdict and member session starts", async () => {
+    await reachRun(propertySettings(240), REACH, (tc, hit) => {
+      const sessions = tc.draw(arrays(session, { minSize: 1, maxSize: 4 }));
+      const verdicts = tc.draw(arrays(verdict, { maxSize: 2 }));
+      const at = tc.draw(integers({ minValue: 5, maxValue: 28 }));
+      const age = tc.draw(integers({ minValue: 0, maxValue: 5 }));
+      const delay = tc.draw(integers({ minValue: 1, maxValue: 5 }));
+      const uuid = tc.draw(booleans());
+      const cases = [expectation(sessions, verdicts), ...witness(at, age, delay, uuid)];
+      for (const { coverage, rows, expected } of cases) {
+        for (const label of coverage) {
+          hit(label);
+        }
+        expect(selectCandidate(rows, G)?.group.id).toBe(expected);
+        expect(selectCandidate(rows.toReversed(), G)?.group.id).toBe(expected);
+      }
+    });
+  });
 });
