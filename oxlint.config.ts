@@ -370,6 +370,8 @@ export default defineConfig({
         "packages/pi-continue/test/support/*.ts",
         "packages/pi-retry/test/*.test.ts",
         "packages/pi-retry/test/support/*.ts",
+        "packages/pi-herdr/test/*.test.ts",
+        "packages/pi-herdr/test/support/*.ts",
       ],
       plugins: ["vitest"],
       rules: { ...controlledTimeInTests, ...noRealProcessesInTests },
@@ -385,6 +387,8 @@ export default defineConfig({
         "packages/pi-continue/test/support/*.native*.ts",
         "packages/pi-retry/test/*.native*.ts",
         "packages/pi-retry/test/support/*.native*.ts",
+        "packages/pi-herdr/test/*.native*.ts",
+        "packages/pi-herdr/test/support/*.native*.ts",
       ],
       rules: {
         "eslint/no-restricted-imports": ["error", { paths: realTimeRestrictedPaths }],
