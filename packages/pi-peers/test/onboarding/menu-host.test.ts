@@ -1,9 +1,12 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import fs, { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import type { createAdapterRuntime } from "../../adapter/runtime.js";
 import { AdapterSession } from "../../adapter/session.js";
 import { setupPaths } from "../../onboarding/backend.js";
 import { storedOutcome } from "../../onboarding/menu/progress.js";
+import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import { wireDelivery } from "../inbox-session-fixture.js";
 import { extensionHost, gatewayStub, rpcMenu, sandbox, seedManaged, wirePeer } from "./support.js";
 
@@ -53,6 +56,63 @@ async function absent(path: string) {
   await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
 }
 
+async function removeSettingsAfterStart(
+  host: ReturnType<typeof extensionHost>,
+  adapter: string,
+  diagnostic: string,
+) {
+  if (diagnostic === "configuration or startup failed") {
+    await writeFile(adapter, "{");
+  }
+  await host.start();
+  if (diagnostic === "participation disabled") {
+    const reset = host.command("reset");
+    await answer(host.menu, 0, "Turn off peers");
+    await reset;
+  } else {
+    await unlink(adapter);
+  }
+}
+
+function holdOriginalDisposal(hold: () => Promise<void>): RuntimeFactory {
+  return async (...args) => {
+    const current = fakeRuntime(args);
+    if (args[5] === false) {
+      return current;
+    }
+    return {
+      ...current,
+      dispose: async () => {
+        await hold();
+        await current.dispose();
+      },
+    };
+  };
+}
+
+function holdResetCompletion(ledger: string) {
+  const archived = Promise.withResolvers<undefined>();
+  const release = Promise.withResolvers<undefined>();
+  const original = unlink;
+  const spy = vi.spyOn(fs, "unlink").mockImplementation(async (path) => {
+    await original(path);
+    if (path === ledger) {
+      archived.resolve(undefined);
+      await release.promise;
+    }
+  });
+  syncBuiltinESMExports();
+  return {
+    archived: archived.promise,
+    release: release.resolve,
+    restore: () => {
+      release.resolve(undefined);
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
 describe("Peers menu host", () => {
   test("The default extension registers peers and an absent configuration stays read-only", async () => {
     const box = await sandbox();
@@ -66,6 +126,119 @@ describe("Peers menu host", () => {
     expect(host.statuses.items).toStrictEqual([]);
     expect(host.menu.dialogs).toStrictEqual([]);
     await absent(box.agentDir);
+  });
+
+  test.each(["enabled", "participation disabled", "configuration or startup failed"] as const)(
+    "a new session without settings does not inherit the %s diagnostic",
+    async (diagnostic) => {
+      const box = await sandbox();
+      const stub = await gatewayStub(box);
+      const { paths } = await seedManaged(box, stub.executable);
+      const host = extensionHost(box, {
+        setup: { ...offline(), runtime: async (...args) => fakeRuntime(args) },
+      });
+      await removeSettingsAfterStart(host, paths.adapter, diagnostic);
+      await host.shutdown("new");
+      await host.start();
+      await host.command("status");
+      expect(host.notifications.items.at(-1)?.message).toContain(
+        "Diagnostic: not enabled (no user-agent pi-peers.json)",
+      );
+    },
+  );
+
+  test("original runtime disposal cannot set enabled after shutdown and a new session", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { paths } = await seedManaged(box, stub.executable);
+    const disposing = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const runtime = holdOriginalDisposal(async () => {
+      disposing.resolve(undefined);
+      await release.promise;
+    });
+    const host = extensionHost(box, { setup: { ...offline(), runtime } });
+    await host.start();
+    const command = host.command("setup");
+    await answer(host.menu, 0, "Label: desk");
+    await answer(host.menu, 1, "Renamed peer");
+    await answer(host.menu, 2, "Apply: Ready");
+    await disposing.promise;
+    await host.shutdown("new");
+    await unlink(paths.adapter);
+    await host.start();
+    release.resolve(undefined);
+    await answer(host.menu, 3, "Close");
+    await command;
+    await host.command("status");
+    expect(host.notifications.items.at(-1)?.message).toContain(
+      "Diagnostic: not enabled (no user-agent pi-peers.json)",
+    );
+  });
+
+  test("Reset disposal cannot set participation disabled after shutdown and a new session", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    await seedManaged(box, stub.executable);
+    const disposing = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const hold = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    hold.mockImplementationOnce(async () => {
+      disposing.resolve(undefined);
+      await release.promise;
+    });
+    const host = extensionHost(box, {
+      setup: { ...offline(), runtime: holdOriginalDisposal(hold) },
+    });
+    await host.start();
+    const reset = host.command("reset");
+    await answer(host.menu, 0, "Turn off peers");
+    await disposing.promise;
+    await host.shutdown("new");
+    await host.start();
+    release.resolve(undefined);
+    await answer(host.menu, 1, "Close");
+    await reset;
+    await host.command("status");
+    expect(host.notifications.items.at(-1)?.message).toContain(
+      "Diagnostic: not enabled (no user-agent pi-peers.json)",
+    );
+  });
+
+  test("Reset finishing after session shutdown leaves the new runtime open", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { paths } = await seedManaged(box, stub.executable);
+    const disposed: Array<string> = [];
+    const host = extensionHost(box, {
+      setup: {
+        ...offline(),
+        runtime: async (...args) =>
+          fakeRuntime(args, () => {
+            disposed.push(args[0].machineId);
+          }),
+      },
+    });
+    await host.start();
+    const pending = holdResetCompletion(join(paths.directory, "reset.json"));
+    try {
+      const reset = host.command("reset");
+      await answer(host.menu, 0, "Turn off peers");
+      await pending.archived;
+      await absent(paths.adapter);
+      await host.shutdown("new");
+      const next = localPlan(defaultChoices("new-desk"), paths.socket);
+      await writeFile(paths.adapter, JSON.stringify(next.adapter), { mode: 0o600 });
+      await host.start();
+      await host.command("status");
+      expect(host.notifications.items.at(-1)?.message).toContain("new-desk");
+      pending.release(undefined);
+      await answer(host.menu, 1, "Close");
+      await reset;
+      expect(disposed).toStrictEqual(["desk"]);
+    } finally {
+      pending.restore();
+    }
   });
 
   test.each(["print", "json"] as const)(

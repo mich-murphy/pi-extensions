@@ -251,7 +251,7 @@ describe("public adapter transport and notice accounting", () => {
     await host.event("session_start", { type: "session_start" });
     await host.command("status");
     expect(host.notifications).toHaveLength(before + 1);
-    expect(host.notifications.at(-1)).toContain("Peers is unavailable in this session");
+    expect(host.notifications.at(-1)).toContain("Peers is not set up");
     expect(host.notifications.at(-1)).not.toContain("Remote config snapshot");
     expect(host.notifications.at(-1)).not.toContain("Connected as");
   });

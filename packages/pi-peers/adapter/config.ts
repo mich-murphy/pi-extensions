@@ -27,8 +27,24 @@ export function isSocketPath(value: string): boolean {
   );
 }
 
+export function isLabel(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.isWellFormed() &&
+    Buffer.byteLength(value) <= 128 &&
+    !hasControls(value) &&
+    !/\p{Bidi_Control}/u.test(value) &&
+    plainText(value).length > 0
+  );
+}
+
 const scope = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/u));
 const machine = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/u));
+const policySchema = Schema.Struct({
+  machineId: machine,
+  scopeId: scope,
+  permissions: Schema.Array(Schema.Literals(["discover", "push"])),
+});
 
 const configuration = Schema.Struct({
   machineId: machine,
@@ -38,24 +54,10 @@ const configuration = Schema.Struct({
       (items) => items.length >= 1 && items.length <= 4 && new Set(items).size === items.length,
     ),
   ),
-  label: Schema.String.check(
-    Schema.makeFilter<string>(
-      (value) =>
-        value.length > 0 &&
-        value.isWellFormed() &&
-        Buffer.byteLength(value) <= 128 &&
-        !hasControls(value) &&
-        !/\p{Bidi_Control}/u.test(value) &&
-        plainText(value).length > 0,
-    ),
+  label: Schema.String.check(Schema.makeFilter(isLabel)),
+  policies: Schema.Array(policySchema).check(
+    Schema.makeFilter<ReadonlyArray<unknown>>((items) => items.length <= 256),
   ),
-  policies: Schema.Array(
-    Schema.Struct({
-      machineId: machine,
-      scopeId: scope,
-      permissions: Schema.Array(Schema.Literals(["discover", "push"])),
-    }),
-  ).check(Schema.makeFilter<ReadonlyArray<unknown>>((items) => items.length <= 256)),
   shareBranch: Schema.optionalKey(Schema.Boolean),
   maxWaitSeconds: Schema.optionalKey(
     Schema.Number.check(
@@ -74,7 +76,10 @@ const decodeJsonObject = Schema.decodeUnknownOption(Schema.JsonObject);
 const isJsonArray = Schema.is(Schema.Array(Schema.Json));
 const isRetiredPermission = Schema.is(Schema.Literals(["read", "interest"]));
 
-function withoutRetired(policy: Schema.Json): Array<Schema.Json> {
+function withoutRetired(
+  policy: Schema.Json,
+  checkDiscarded?: (policy: Schema.Json) => void,
+): Array<Schema.Json> {
   const fields = Option.getOrUndefined(decodeJsonObject(policy));
 
   if (fields === undefined) {
@@ -89,12 +94,20 @@ function withoutRetired(policy: Schema.Json): Array<Schema.Json> {
 
   const kept = listed.filter((item) => !isRetiredPermission(item));
 
-  return kept.length === 0 && listed.length > 0
-    ? []
-    : [Object.fromEntries([...Object.entries(fields), ["permissions", kept]])];
+  const normalized = Object.fromEntries([...Object.entries(fields), ["permissions", kept]]);
+
+  if (kept.length === 0 && listed.length > 0) {
+    checkDiscarded?.(normalized);
+    return [];
+  }
+
+  return [normalized];
 }
 
-export function dropRetiredPermissions(value: Schema.Json): Schema.Json {
+function stripRetiredPermissions(
+  value: Schema.Json,
+  checkDiscarded?: (policy: Schema.Json) => void,
+): Schema.Json {
   const fields = Option.getOrUndefined(decodeJsonObject(value));
   const policies = fields?.policies;
 
@@ -104,15 +117,20 @@ export function dropRetiredPermissions(value: Schema.Json): Schema.Json {
 
   return Object.fromEntries([
     ...Object.entries(fields),
-    ["policies", policies.flatMap((policy) => withoutRetired(policy))],
+    ["policies", policies.flatMap((policy) => withoutRetired(policy, checkDiscarded))],
   ]);
 }
 
+export function dropRetiredPermissions(value: Schema.Json): Schema.Json {
+  return stripRetiredPermissions(value);
+}
+
 const parseConfigurationJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+const decodePolicy = Schema.decodeUnknownSync(policySchema, { onExcessProperty: "error" });
 
 export function decodeConfiguration(value: Schema.Json): Configuration {
   return Schema.decodeUnknownSync(configuration, { onExcessProperty: "error" })(
-    dropRetiredPermissions(value),
+    stripRetiredPermissions(value, decodePolicy),
   );
 }
 
