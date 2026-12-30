@@ -112,7 +112,23 @@ async function startSession(
       );
   }
 
-  return { ...setup, ask, callTool, lastUserEntry, select, session, storedChoices };
+  async function summaryProviders(): Promise<ReadonlySet<string>> {
+    const sent = vi.spyOn(runtime, "streamSimple");
+    await session.compact();
+
+    return new Set(sent.mock.calls.map(([{ provider }]) => provider));
+  }
+
+  return {
+    ...setup,
+    ask,
+    callTool,
+    lastUserEntry,
+    select,
+    session,
+    storedChoices,
+    summaryProviders,
+  };
 }
 
 function watchStderr() {
@@ -164,7 +180,7 @@ describe("messages from other extensions", () => {
 });
 
 describe("long sessions", () => {
-  test("aren't compacted to fit a smaller route", async () => {
+  test("are compacted to fit the chosen route", async () => {
     const { ask, classify, select, session } = await startSession(
       [{ ...decisionModel, id: "decides" }],
       { smallContextWindow: 40_000 },
@@ -174,8 +190,8 @@ describe("long sessions", () => {
     await ask("x".repeat(80_000));
     await ask("x".repeat(80_000));
 
-    await expect(ask("quick question")).resolves.toBe("large/one");
-    expect(session.sessionManager.getBranch().map(({ type }) => type)).not.toContain("compaction");
+    await expect(ask("quick question")).resolves.toBe("small/one");
+    expect(session.sessionManager.getBranch().map(({ type }) => type)).toContain("compaction");
   });
 
   test("aren't compacted when routing fails", async () => {
@@ -228,15 +244,22 @@ describe("long sessions", () => {
     expect(events).not.toContain("compaction_start");
   });
 
-  test("count the reserve set for the virtual model", async () => {
-    const { ask, classify, select } = await startSession([{ ...decisionModel, id: "decides" }], {
-      smallContextWindow: 100_000,
-      settings: { compaction: { modelOverrides: { "router/decides": { reserveTokens: 99_999 } } } },
-    });
+  test("count the reserve set for the virtual model only when choosing who summarizes", async () => {
+    const { ask, classify, select, summaryProviders } = await startSession(
+      [{ ...decisionModel, id: "decides" }],
+      {
+        smallContextWindow: 100_000,
+        settings: {
+          compaction: { modelOverrides: { "router/decides": { reserveTokens: 99_999 } } },
+        },
+      },
+    );
     classify.mockResolvedValue(chose("small/one"));
     await select("decides");
+    await ask("x".repeat(80_000));
 
-    await expect(ask("quick question")).resolves.toBe("large/one");
+    await expect(ask("x".repeat(80_000))).resolves.toBe("small/one");
+    await expect(summaryProviders()).resolves.toStrictEqual(new Set(["large"]));
   });
 });
 
@@ -255,14 +278,19 @@ describe("a change of rule", () => {
 
 describe("sessions with automatic compaction turned off", () => {
   test("ignore the reserve", async () => {
-    const { ask, classify, select } = await startSession([{ ...decisionModel, id: "decides" }], {
-      smallContextWindow: 100_000,
-      settings: { compaction: { enabled: false, reserveTokens: 99_999 } },
-    });
+    const { ask, classify, select, summaryProviders } = await startSession(
+      [{ ...decisionModel, id: "decides" }],
+      {
+        smallContextWindow: 100_000,
+        settings: { compaction: { enabled: false, reserveTokens: 99_999 } },
+      },
+    );
     classify.mockResolvedValue(chose("small/one"));
     await select("decides");
+    await ask("x".repeat(80_000));
+    await ask("x".repeat(80_000));
 
-    await expect(ask("quick question")).resolves.toBe("small/one");
+    await expect(summaryProviders()).resolves.toStrictEqual(new Set(["small"]));
   });
 });
 

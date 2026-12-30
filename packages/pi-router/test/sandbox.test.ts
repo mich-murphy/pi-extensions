@@ -334,15 +334,27 @@ describe("runRule", () => {
   });
 
   test("shares one CPU allowance between loading and running", async () => {
-    const spin = "const end = Date.now() + 35; while (Date.now() < end) {}";
+    let rounds = 200_000;
+    const work = () => `for (let i = 0; i < ${rounds}; i += 1) {}`;
 
-    await expect(
-      runRule(`${spin} ${ruleReturning(`${spin} return 1`)}`, route),
-    ).resolves.toMatchObject({
-      phase: "execute",
-      message: "The rule used more than 50 ms of CPU time.",
+    await vi.waitFor(
+      async () => {
+        rounds = Math.ceil(rounds * 1.3);
+
+        await expect(
+          runRule(`${work()} ${ruleReturning(`${work()} return 1`)}`, route),
+        ).resolves.toMatchObject({
+          phase: "execute",
+          message: "The rule used more than 50 ms of CPU time.",
+        });
+      },
+      { timeout: 15_000, interval: 1 },
+    );
+
+    await expect(runRule(ruleReturning(`${work()} return 1`), route)).resolves.toMatchObject({
+      ok: true,
     });
-  });
+  }, 20_000);
 
   test("limits the length of a rule's error message", async () => {
     const run = await runRule(ruleReturning("throw new Error('a'.repeat(1e6))"), route);

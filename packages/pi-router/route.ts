@@ -56,7 +56,6 @@ export type RouteContext = {
     readonly getSessionId: () => string;
     readonly buildSessionProjection: () => SessionMessages;
   };
-  readonly getContextUsage: () => { readonly tokens: number | null } | undefined;
   readonly compactionReserve: (virtualModelId: string) => number;
   readonly onDecisionFallback: (problem: string) => void;
 };
@@ -244,19 +243,23 @@ function usableCandidates(
     return modelCandidates(available);
   }
 
-  const measured = request.reason === "direct" ? undefined : ctx.getContextUsage()?.tokens;
+  const candidates = modelCandidates(
+    available.filter(
+      (model) =>
+        thinkingLevelWithinCap(model, request.thinkingLevel, virtualModel.max_thinking_level) !==
+        undefined,
+    ),
+  );
+
+  if (request.reason !== "direct") {
+    return candidates;
+  }
 
   return candidatesWithRoom({
-    candidates: modelCandidates(
-      available.filter(
-        (model) =>
-          thinkingLevelWithinCap(model, request.thinkingLevel, virtualModel.max_thinking_level) !==
-          undefined,
-      ),
-    ),
+    candidates,
     routeIds: virtualModel.routing_rule_config.routes.map(({ modelId }) => modelId),
     tokensNeeded:
-      (measured ?? estimateInputTokens(request.messages)) +
+      estimateInputTokens(request.messages) +
       ANSWER_ROOM_TOKENS +
       ctx.compactionReserve(virtualModel.id),
   });
