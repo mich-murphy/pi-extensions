@@ -308,28 +308,70 @@ describe("client operation queue", () => {
     expect(gateway.frames).toHaveLength(10);
   });
 
-  test("a receipt that frees a slot at expiry cannot dispatch the waiting send before its timer fires", async () => {
+  test.each([15_000, 15_001])(
+    "a slot freed after %i ms goes to the live send, not the expired waiters",
+    async (elapsed) => {
+      const { session, gateway, clock } = await open();
+      const active = burst(session, 8, { deadline: clock.now() + 17_000 });
+      const waiting = observed(
+        session.send(remotePeer(), "team", message({ id: hexId(108), content: "expires waiting" })),
+      );
+      const oversized = observed(
+        session.send(
+          remotePeer(),
+          "team",
+          message({ id: hexId(109), content: "\\".repeat(20_000) }),
+        ),
+      );
+      const later = burst(session, 1, { start: 10, deadline: clock.now() + 17_000 });
+      const wires = await wave(gateway, 1, 0, 8);
+      clock.jumpMonotonic(elapsed);
+      expect(waiting).not.toHaveBeenCalled();
+      expect(oversized).not.toHaveBeenCalled();
+      expect(session.status()).toMatchObject(OCCUPIED);
+      expect(gateway.frames).toHaveLength(9);
+
+      wires[0]?.admit();
+      const next = await wave(gateway, 9, 10, 1, 17_000 - elapsed);
+      expect(waiting.mock.calls).toStrictEqual([
+        [{ tag: "not_admitted", messageId: "0000000000000000000000000000006c", code: "expired" }],
+      ]);
+      expect(oversized.mock.calls).toStrictEqual([
+        [{ tag: "not_admitted", messageId: "0000000000000000000000000000006d", code: "expired" }],
+      ]);
+      expect(session.status()).toMatchObject({ operations: 8, relations: 9 });
+      expect(gateway.frames).toHaveLength(10);
+      replyTo([...wires.slice(1), ...next]);
+      await expect(Promise.all(active)).resolves.toStrictEqual(ids(0, 8).map((id) => accepted(id)));
+      await expect(Promise.all(later)).resolves.toStrictEqual([
+        accepted("0000000000000000000000000000006e"),
+      ]);
+      expect(session.status()).toMatchObject({ operations: 0, relations: 9 });
+      expect(gateway.frames).toHaveLength(10);
+    },
+  );
+
+  test.each([
+    { code: "expired", remaining: -1, signal: undefined },
+    { code: "cancelled", remaining: 15_000, signal: AbortSignal.abort() },
+  ])("an already $code send does not acquire a free slot", async ({ code, remaining, signal }) => {
     const { session, gateway, clock } = await open();
-    const active = burst(session, 8);
-    const waiting = session.send(
+    expect(session.status()).toMatchObject({ connected: true, operations: 0, relations: 0 });
+    const sending = session.send(
       remotePeer(),
       "team",
-      message({ id: hexId(108), kind: "request", content: "expires waiting" }),
+      message({ id: UPDATE_ID }),
+      signal,
+      clock.now() + remaining,
     );
-    const pending = observed(waiting);
-    const wires = await wave(gateway, 1, 0, 8);
-    clock.jumpMonotonic(15_000);
-    expect(pending).not.toHaveBeenCalled();
-    expect(session.status()).toMatchObject(OCCUPIED);
-    replyTo(wires);
-    await expect(Promise.all(active)).resolves.toStrictEqual(ids(0, 8).map((id) => accepted(id)));
-    await expect(waiting).resolves.toStrictEqual({
+    expect(session.status()).toMatchObject({ operations: 0, relations: 0 });
+    await expect(sending).resolves.toStrictEqual({
       tag: "not_admitted",
-      messageId: "0000000000000000000000000000006c",
-      code: "expired",
+      messageId: UPDATE_ID,
+      code,
     });
-    expect(session.status()).toMatchObject({ operations: 0, relations: 8 });
-    expect(gateway.frames).toHaveLength(9);
+    expect(session.status()).toMatchObject({ operations: 0, relations: 0 });
+    expect(gateway.frames.map(({ frame }) => frame.op)).toStrictEqual(["register"]);
   });
 
   test("a reply to a dispatched queued request verifies before the send receipt, but the wrong runtime or scope cannot verify", async () => {
