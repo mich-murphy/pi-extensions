@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { RETRY_WAIT_CHANNEL } from "../../shared/retry-wait";
 import { USAGE_LIMIT_CHANNEL } from "../../shared/usage-limit";
 import piRetry from "../index";
 import { assistantEntry, fakePi } from "./fake-pi";
 
 const CHECK_INTERVAL_MS = 60_000;
+const waitNotice = (waiting: boolean) => ({ channel: RETRY_WAIT_CHANNEL, data: { waiting } });
 
 function localLabel(time: number): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -21,6 +23,45 @@ describe("extension factory", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  test("announces waits and their cancellation without announcing exhausted attempts", async () => {
+    vi.useFakeTimers({ now: 0 });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const pi = fakePi();
+    piRetry(pi.pi);
+    const schedule = () => {
+      pi.startRun();
+      pi.publish(USAGE_LIMIT_CHANNEL, { resetsAt: 2 * CHECK_INTERVAL_MS });
+      pi.settle("error", [assistantEntry("limit", "error")]);
+    };
+    const closed = [waitNotice(true), waitNotice(false)];
+
+    schedule();
+    expect(pi.emitted).toStrictEqual([waitNotice(true)]);
+    await pi.command("off");
+    expect(pi.emitted).toStrictEqual(closed);
+    await pi.command("on");
+    schedule();
+    pi.input("rpc");
+    expect(pi.emitted).toStrictEqual([...closed, ...closed]);
+    schedule();
+    pi.navigateTree();
+    expect(pi.emitted).toStrictEqual([...closed, ...closed, ...closed]);
+    schedule();
+    pi.shutdown();
+    const cancelled = [...closed, ...closed, ...closed, ...closed];
+    expect(pi.emitted).toStrictEqual(cancelled);
+
+    pi.setSettings({ piRetry: { transient: { maxAttempts: 1, delaysMinutes: [1] } } });
+    pi.startRun();
+    pi.settle("error", [assistantEntry("first", "error", "Connection error.")]);
+    expect(pi.emitted).toStrictEqual([...cancelled, waitNotice(true)]);
+    vi.advanceTimersByTime(CHECK_INTERVAL_MS);
+    expect(pi.sent).toHaveLength(1);
+    pi.startRun();
+    pi.settle("error", [assistantEntry("second", "error", "Connection error.")]);
+    expect(pi.emitted).toStrictEqual([...cancelled, ...closed]);
   });
 
   test("requests one retry when the timer reaches the reset", () => {

@@ -11,6 +11,7 @@ import type {
   SessionShutdownEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { SUBAGENT_BOOTSTRAP_ENV } from "../shared/subagent-process.js";
 import { loadConfiguration, visibleText } from "./adapter/config.js";
 import type { Configuration } from "./adapter/config.js";
 import { connectLabel } from "./adapter/label.js";
@@ -199,6 +200,9 @@ export default function registerCommunication(
     runtime?: typeof createAdapterRuntime;
   },
 ): void {
+  if (process.env[SUBAGENT_BOOTSTRAP_ENV] !== undefined) {
+    return;
+  }
   let current: PeersContext | undefined;
   let owned: Runtime | undefined;
   let diagnostic = "not enabled (no user-agent pi-peers.json)";

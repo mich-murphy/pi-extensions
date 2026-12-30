@@ -38,6 +38,8 @@ Of the extensions in this repository, only `pi-claude` reports reset times. The 
 | More than 24 hours away | The extension doesn't retry. Send a message after the reset. |
 | More than two minutes ago | The extension doesn't retry. |
 
+A subagent stays running while `pi-retry` waits; stopping the subagent or quitting Pi cancels the wait.
+
 A wait for a usage limit resets the attempt count and time window for temporary errors.
 
 A reset time names a provider, not a request. If you make parallel calls to one provider, the extension might match a reset time to the wrong failure.

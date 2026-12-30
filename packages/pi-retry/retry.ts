@@ -31,6 +31,8 @@ import {
   makeFilter,
 } from "effect/Schema";
 import type { OnOffCommand } from "../shared/on-off-command";
+import { RETRY_WAIT_CHANNEL } from "../shared/retry-wait";
+import type { RetryWaitNotice } from "../shared/retry-wait";
 import type { SettingSession } from "../shared/session-setting";
 import { sessionToggle } from "../shared/session-toggle";
 import { UNEXPLAINED_CLAUDE_FAILURES } from "../shared/unexplained-claude-failures";
@@ -111,7 +113,7 @@ export type RetryHandlers = {
 export type RetryRegistration = Pick<ExtensionAPI, "sendMessage" | "appendEntry"> & {
   readonly getSettings: () => RetrySettingsInput | ReturnType<ExtensionAPI["getSettings"]>;
   readonly registerMessageRenderer: (customType: string, renderer: MarkerRenderer) => void;
-  readonly events: Pick<ExtensionAPI["events"], "on">;
+  readonly events: Pick<ExtensionAPI["events"], "on" | "emit">;
   readonly registerCommand: (name: string, options: OnOffCommand<RetryContext>) => void;
   readonly on: {
     (name: "agent_start", handler: RetryHandlers["agent_start"]): void;
@@ -292,6 +294,10 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   let streak: Streak | undefined;
   let warnedAboutSettings = false;
 
+  const announce = (waiting: boolean): void => {
+    pi.events.emit(RETRY_WAIT_CHANNEL, { waiting } satisfies RetryWaitNotice);
+  };
+
   const cancel = (): void => {
     if (wait === undefined) {
       return;
@@ -301,6 +307,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
     wait = undefined;
     stop();
     ctx.ui.setWidget(RETRY_TYPE, undefined);
+    announce(false);
   };
 
   const toggle = sessionToggle<RetryContext>(pi, {
@@ -411,6 +418,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       timer: "every",
       settled: false,
     };
+    announce(true);
   };
 
   const report = (resetsAt: number, ctx: RetryContext): void => {

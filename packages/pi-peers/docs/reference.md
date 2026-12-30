@@ -19,6 +19,8 @@ While a peers action runs, setup, reset, and reconnect refuse to start with `Pee
 
 In print and JSON modes, the commands show nothing, and setup and reset don't run. A session with a saved setup still connects to the gateway, and can start it.
 
+A subagent process does not join peers or register the peers tools and command; a separate Pi launched from its shell can join as usual.
+
 ## Tools
 
 The following table lists the tools that a model can call:

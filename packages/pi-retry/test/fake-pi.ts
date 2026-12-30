@@ -122,6 +122,7 @@ export function fakePi(
   const sentTimes: Array<number> = [];
   const appended: Array<{ customType: string; data: unknown }> = [];
   const stderr: Array<string> = [];
+  const emitted: Array<{ channel: string; data: unknown }> = [];
   const widgets = new Map<string, WidgetFactory>();
   const timers = new Set<Timer>();
   let clock = 0;
@@ -165,6 +166,9 @@ export function fakePi(
         channels.set(channel, handler);
 
         return () => channels.delete(channel);
+      },
+      emit: (channel, data) => {
+        emitted.push({ channel, data });
       },
     },
     getSettings: () => currentSettings,
@@ -328,6 +332,7 @@ export function fakePi(
     sent,
     sentTimes,
     appended,
+    emitted,
     stderr,
   };
 }
