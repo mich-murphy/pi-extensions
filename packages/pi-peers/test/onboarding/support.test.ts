@@ -17,7 +17,7 @@ import {
   whoisName,
 } from "../../onboarding/tailscale.js";
 import { decodeFrame } from "../../protocol/wire.js";
-import { wireDelivery } from "../inbox-session-fixture.js";
+import { wireDelivery } from "../support/frames.js";
 import {
   extensionHost,
   gatewayStub,

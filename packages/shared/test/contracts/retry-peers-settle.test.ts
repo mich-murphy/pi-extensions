@@ -1,10 +1,9 @@
 import { setImmediate } from "node:timers/promises";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { AgentSession, ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { afterEach, assert, describe, expect, test } from "vitest";
+import { assert, describe, expect, test } from "vitest";
 import peers from "../../../pi-peers/index.js";
-import { runCleanups } from "../../../pi-peers/test/adapter-gateway-fixture.js";
-import { offlinePeersSession } from "../../../pi-peers/test/offline-peers-session.js";
+import { offlinePeersSession } from "../../../pi-peers/test/support/sdk-session.js";
 import { registerRetry } from "../../../pi-retry/retry";
 import { fakePi } from "../../../pi-retry/test/fake-pi";
 
@@ -62,8 +61,6 @@ const WAITING = { modelCalls: 1, waits: 1, notices: 0 };
 const READ_AFTER_RETRY = { modelCalls: 3, waits: 0, notices: 1 };
 
 describe("a peer message around a failed turn, with pi-retry and pi-peers in a real session", () => {
-  afterEach(runCleanups);
-
   test.each([{ order: "retry first" }, { order: "peers first" }] as const)(
     "a message during the failed turn waits for the retry, loaded $order",
     async ({ order }) => {
