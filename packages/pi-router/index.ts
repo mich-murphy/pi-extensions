@@ -121,7 +121,6 @@ export default function router(
             route(id, request, {
               modelRegistry: ctx.modelRegistry,
               sessionManager: ctx.sessionManager,
-              getContextUsage: () => ctx.getContextUsage(),
               compactionReserve: (virtualModelId) => compactionReserve(ctx, virtualModelId),
               onDecisionFallback: (problem) => {
                 warnAboutFallback(ctx, problem);

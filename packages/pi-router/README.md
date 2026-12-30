@@ -17,7 +17,7 @@ Each virtual model has one routing rule. The following table lists the kinds of 
 | Decision | Asks a small decision model which of your 2 to 16 routes fits the message. |
 | Custom | Runs JavaScript that you or Pi write. |
 
-Decision and custom rules choose once for each message, and then keep that model while Pi works on the reply, for up to an hour. Your next message gets a new choice. The rule also chooses again during a reply if Pi compacts the session, or if a Decision rule's model runs out of room and another route has more. After you send a message, output from `!` commands and messages that other extensions add don't cause a new choice.
+Decision and custom rules choose once for each message, and then keep that model while Pi works on the reply, for up to an hour. Your next message gets a new choice. The rule also chooses again during a reply if Pi compacts the session. After you send a message, output from `!` commands and messages that other extensions add don't cause a new choice.
 
 A rule only picks the model. It doesn't change your messages.
 
@@ -35,7 +35,7 @@ A Decision rule needs a decision model, such as `typesafe/jev-latest`, and a des
 
 Put your safest choice first. The rule uses the first available route if the decision model fails, gives an invalid answer, or takes longer than 2 seconds. Pi warns you the first time that this happens in a session. To see the last choice and its reason, run `/router`, and choose the virtual model.
 
-The rule skips a model if the conversation is too long for it and another route has room. It leaves 8,192 tokens for the answer, so a longer answer can still make Pi compact the session. If no route has room, the rule considers them all, and Pi compacts the session to fit the one that it picks.
+The rule keeps the model that it picks, even if the conversation is too long for that model. Pi then compacts the session to fit. For the summary itself, the rule considers only routes with room for it, if there are any.
 
 The decision model's provider receives shortened text from up to six recent messages. That includes tool results, which can hold file contents or secrets. It doesn't receive the system prompt, images, tool arguments, or the model's thinking.
 
@@ -85,7 +85,7 @@ To read a rule's source, settings, and earlier versions, run `/router`, and choo
 - If a model can't think within the virtual model's maximum thinking level, the request fails.
 - Custom rules don't run on Windows.
 - Pi tells the answering model that it's the virtual model, because Pi names the model that you selected.
-- Pi's settings for a single model, such as `compaction.modelOverrides`, apply to `router/ID`, not to the model that answers. Set `reserveTokens` for the smallest context window among your routes. If it's larger than a model's window, Pi can compact the session after each answer from that model.
+- Pi's settings for a single model, such as `compaction.modelOverrides`, apply to `router/ID`, not to the model that answers. Set `reserveTokens` for the smallest context window among your routes. If it's larger than a model's window, Pi can compact the session after each answer from that model. To compact earlier on one model only, set a smaller `contextWindow` for it under `modelOverrides` in Pi's `models.json`, and remove its `reserveTokens` override. Pi compacts at the window minus `reserveTokens`. See [Pi issue 12265](https://github.com/earendil-works/pi/issues/12265).
 - Pi shows a context window of `10M` for virtual models, in the footer until a model answers and in `pi --list-models`. It's a placeholder, not a size you can use: each request is checked against the window of the model that answers.
 - If a custom rule picks a model that's too small for the conversation, Pi compacts the session to fit. Later messages to a larger model get only the summary. To make this less likely, have your rule skip a candidate if `estimatedInputTokens` is more than its `contextWindow` minus Pi's `reserveTokens` (16,384 by default), minus room for the answer, such as 8,192. Rules can't read `reserveTokens`, so if you change it, change your rule too.
 - Changing models can cost more than staying with one, because the new model hasn't cached the conversation. Pi also doesn't keep the prompt cache warm for virtual models.

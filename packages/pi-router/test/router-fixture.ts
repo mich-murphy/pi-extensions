@@ -174,10 +174,9 @@ export async function fixture(
   const route = createRouter({ store, runRule: run, now: () => clock.now, recordUsage });
   const sessionId = options.sessionId ?? "session-1";
   const session: {
-    tokens: number;
     reserve: number;
     messages: SessionMessages["messages"];
-  } = { tokens: 0, reserve: 0, messages: [] };
+  } = { reserve: 0, messages: [] };
   const onDecisionFallback = vi.fn<(problem: string) => void>();
 
   runtime.registerVirtualModel({
@@ -192,7 +191,6 @@ export async function fixture(
           getSessionId: () => sessionId,
           buildSessionProjection: () => ({ messages: session.messages }),
         },
-        getContextUsage: () => ({ tokens: session.tokens }),
         compactionReserve: () => session.reserve,
         onDecisionFallback,
       }),

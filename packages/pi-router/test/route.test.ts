@@ -192,44 +192,16 @@ describe("Decision", () => {
   });
 });
 
-describe("Decision routes without room for the conversation", () => {
-  test("are not offered when another route has room", async () => {
-    const { ask, classify, save, session } = await fixture({ smallContextWindow: 100_000 });
+describe("a conversation too long for the chosen Decision route", () => {
+  test("keeps the route for a message", async () => {
+    const { ask, classify, save } = await fixture({ smallContextWindow: 100_000 });
     classify.mockResolvedValue(chose("small/one"));
     await save(decisionModel);
-    session.tokens = 71_808;
-    session.reserve = 20_000;
 
-    await expect(ask([user("one")])).resolves.toMatchObject({ model: "small/one" });
-
-    session.tokens = 71_809;
-
-    await expect(ask([user("one")])).resolves.toMatchObject({ model: "large/one" });
+    await expect(ask([user("x".repeat(600_000))])).resolves.toMatchObject({ model: "small/one" });
   });
 
-  test("lose a choice made earlier in the same reply", async () => {
-    const { ask, classify, save, session } = await fixture({ smallContextWindow: 100_000 });
-    classify.mockResolvedValue(chose("small/one"));
-    await save(decisionModel);
-    const first = await ask([user("one")]);
-    session.tokens = 150_000;
-
-    expect(first.model).toBe("small/one");
-    await expect(ask([user("one")], { state: first.state })).resolves.toMatchObject({
-      model: "large/one",
-    });
-  });
-
-  test("are still offered when no route has room", async () => {
-    const { ask, classify, save, session } = await fixture({ smallContextWindow: 100_000 });
-    classify.mockResolvedValue(chose("small/one"));
-    await save(decisionModel);
-    session.tokens = 500_000;
-
-    await expect(ask([user("one")])).resolves.toMatchObject({ model: "small/one" });
-  });
-
-  test("are measured by the request itself outside the agent loop", async () => {
+  test("sends a summary to a route with room", async () => {
     const { ask, classify, save } = await fixture({ smallContextWindow: 100_000 });
     classify.mockResolvedValue(chose("small/one"));
     await save(decisionModel);
@@ -240,13 +212,43 @@ describe("Decision routes without room for the conversation", () => {
     });
   });
 
-  test("leave custom rules free to pick any model", async () => {
-    const { ask, publish, save, session } = await fixture({ smallContextWindow: 100_000 });
+  test("leaves room for the compaction reserve in a summary", async () => {
+    const { ask, classify, save, session } = await fixture({ smallContextWindow: 100_000 });
+    classify.mockResolvedValue(chose("small/one"));
+    await save(decisionModel);
+    const summaryRequest = [user("x".repeat(200_000))];
+
+    await expect(ask(summaryRequest, { reason: "direct" })).resolves.toMatchObject({
+      model: "small/one",
+    });
+
+    session.reserve = 60_000;
+
+    await expect(ask(summaryRequest, { reason: "direct" })).resolves.toMatchObject({
+      model: "large/one",
+    });
+  });
+
+  test("still offers every route for a summary that fits none", async () => {
+    const { ask, classify, save } = await fixture({ smallContextWindow: 100_000 });
+    classify.mockResolvedValue(chose("small/one"));
+    await save(decisionModel);
+    const summaryRequest = [user("x".repeat(2_000_000))];
+
+    await expect(ask(summaryRequest, { reason: "direct" })).resolves.toMatchObject({
+      model: "small/one",
+    });
+  });
+
+  test("leaves custom rules free to pick any model for a summary", async () => {
+    const { ask, publish, save } = await fixture({ smallContextWindow: 100_000 });
     await publish(choosing("small/one"));
     await save(customModel);
-    session.tokens = 150_000;
+    const summaryRequest = [user("x".repeat(600_000))];
 
-    await expect(ask([user("one")])).resolves.toMatchObject({ model: "small/one" });
+    await expect(ask(summaryRequest, { reason: "direct" })).resolves.toMatchObject({
+      model: "small/one",
+    });
   });
 });
 
