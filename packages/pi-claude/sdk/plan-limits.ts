@@ -18,7 +18,7 @@ export type PlanLimitOptions = RunnerOptions &
 
 function isLimitStop(error: SdkRunError): boolean {
   return (
-    error._tag === "SdkOverageError" ||
+    (error._tag === "SdkOverageError" && error.direct !== true) ||
     (error._tag === "SdkResultError" &&
       effectiveResultCategory(error.category, error.apiError) === "usage-limit")
   );

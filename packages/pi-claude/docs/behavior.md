@@ -25,6 +25,8 @@ While Extra Usage is off, the extension checks the plan again before it sends th
 
 If another turn reaches a limit during a check, the extension checks again before it sends anything.
 
+If Claude Code reports Extra Usage before you reach a plan limit, the extension stops the turn, but doesn't check the plan or publish a reset. The guard still applies to the next request.
+
 ## Retry a request
 
 To let Claude Code retry a request, set Pi's `retry.provider.maxRetries`. By default, Claude Code doesn't retry. Pi's automatic retry is separate.

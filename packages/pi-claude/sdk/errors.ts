@@ -214,8 +214,13 @@ export class SdkToolContractError extends Schema.TaggedError<SdkToolContractErro
 
 export class SdkOverageError extends Schema.TaggedError<SdkOverageError>()("SdkOverageError", {
   resetsAt: Schema.UndefinedOr(Schema.Number),
+  direct: Schema.optional(Schema.Literal(true)),
 }) {
   override get message(): string {
+    if (this.direct === true) {
+      return "Claude reported Extra Usage although no plan limit was reached. Stopped to avoid more: switch models, or run /claude extra-usage on and send a message to continue.";
+    }
+
     const reset =
       this.resetsAt === undefined ? "" : `; resets ${formatLocalTime(ceilMinute(this.resetsAt))}`;
     return `Plan limit reached${reset}. Stopped to avoid Extra Usage: run /claude extra-usage on and send a message to continue now.`;
