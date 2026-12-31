@@ -536,7 +536,7 @@ describe("Signals, call totals and shutdown", () => {
     const ledger = await createLedger();
     const host = createHost(ledger);
     const notice =
-      "[Binary-like bash output quarantined by pi-claude and kept out of context (4096 bytes).]";
+      "[Binary-like bash output quarantined by pi-claude and kept out of context (4,096 characters).]";
     const text = `${notice}\n\nCommand exited with code 1`;
     for (const [id, output] of [
       ["sanitized", text],

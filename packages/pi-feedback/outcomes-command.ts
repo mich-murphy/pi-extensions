@@ -53,7 +53,7 @@ export async function outcomesCommand(args: ReadonlyArray<string>, io: CliIo): P
   const [first, path] = args;
 
   if (first === "--fingerprint" && path !== undefined && args.length === 2) {
-    const build = await searchBuild(path);
+    const build = searchBuild(path);
 
     if (build !== undefined) {
       io.out(`${build}\n`);

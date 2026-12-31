@@ -18,7 +18,8 @@ printf 'eof\n' >> "$0.events"`;
 function replyScript(reply: string | undefined): string {
   return reply === undefined
     ? String.raw`printf 'exited\n' >> "$0.events"`
-    : `printf '%s' '${reply.replaceAll("'", `'"'"'`)}'
+    : `printf '%s' '${reply.replaceAll("'", `'"'"'`)}' > "$0.reply"
+cat "$0.reply"
 ${holdForEof}`;
 }
 

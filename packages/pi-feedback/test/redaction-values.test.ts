@@ -102,6 +102,31 @@ describe("Credential values", () => {
     ["curl --user admin:hunter2 https://x", "curl --user admin:<secret> https://x"],
     ["curl --user 'admin:hunter2' https://x", "curl --user 'admin:<secret>' https://x"],
     ['curl --user "admin:hunter2" https://x', 'curl --user "admin:<secret>" https://x'],
+    [
+      String.raw`curl -u 'bob:FAKE\' --user 'alice:OTHER' https://x`,
+      "curl -u 'bob:<secret>' --user 'alice:<secret>' https://x",
+    ],
+    ["curl \\\n  -u 'admin:FAKE value' https://x", "curl \\\n  -u 'admin:<secret>' https://x"],
+    [
+      String.raw`curl -u "bob:FAKE\" --user "alice:OTHER" https://x`,
+      'curl -u "bob:<secret>"alice:<secret>" https://x',
+    ],
+    [
+      String.raw`curl -u "bob:FAKE\" --password "OTHER" https://x`,
+      'curl -u "bob:<secret>"<secret>" https://x',
+    ],
+    ["curl -u 'my name:FAKE' https://x", "curl -u 'my name:<secret>' https://x"],
+    [
+      String.raw`curl -u 'CORP\bob:FAKE value' https://x`,
+      String.raw`curl -u 'CORP\bob:<secret>' https://x`,
+    ],
+    ["curl --user 'admin:FAKE value' https://x", "curl --user 'admin:<secret>' https://x"],
+    ['curl -u "admin:FAKE two words" https://x', 'curl -u "admin:<secret>" https://x'],
+    [`curl --user="admin:FAKE it's one" https://x`, 'curl --user="admin:<secret>" https://x'],
+    [
+      String.raw`{"command":"curl -u \"admin:FAKE value\" https://x"}`,
+      String.raw`{"command":"curl -u \"admin:<secret>\" https://x"}`,
+    ],
     ["curl --user=admin:hunter2 https://x", "curl --user=admin:<secret> https://x"],
   ])("masks the credential but keeps the surrounding syntax in %j", (input, expected) => {
     expect(redact(input)).toBe(expected);
@@ -149,6 +174,7 @@ describe("Credential values", () => {
     "see https://example.com/a:b@c",
     "see https://example.com:5432/app",
     "curl --user admin https://x; curl -u root https://x",
+    "sed -u 's/status: active/status: inactive/' file",
     "Not-Authorization: Basic xyz\nMy-Cookie: a=b sample",
     'Authorization:\nCookie:\npassword=""',
   ])("leaves noncredential text unchanged in %j", (safe) => {
