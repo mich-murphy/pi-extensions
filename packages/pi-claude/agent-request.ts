@@ -298,7 +298,8 @@ function transcriptEntries(
   return entries;
 }
 
-const CALL_OPENER = /(?:^|\n)[ \t]*<call\s[^>\n]*\btool="mcp__pi__[^"\n]*"[^>\n]*>/gu;
+const CALL_OPENER = /(?:^|\n)[ \t]*<call\s(?:[^>\n]*\s)?tool="mcp__pi__[^"\n]*"[^>\n]*>/gu;
+const CALL_CLOSER = "</call>";
 const JSON_OPENER = /(?:^|\n)\{/gu;
 
 function insideFence(prefix: string): boolean {
@@ -336,13 +337,22 @@ function isPrintedJsonCall(root: typeof printedNode.Type): boolean {
   return false;
 }
 
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+function finalCloserBelongsToCall(body: string): boolean {
+  const earlier = body.lastIndexOf(CALL_CLOSER);
+
+  return earlier === -1 || /<call\s/u.test(body.slice(earlier)) || Option.isSome(decodeJson(body));
+}
+
 export function endsWithPrintedToolCall(text: string): boolean {
   const tail = text.trimEnd();
   const opener = [...tail.matchAll(CALL_OPENER)].at(-1);
 
   if (
     opener !== undefined &&
-    tail.endsWith("</call>") &&
+    tail.endsWith(CALL_CLOSER) &&
+    finalCloserBelongsToCall(tail.slice(opener.index + opener[0].length, -CALL_CLOSER.length)) &&
     !insideFence(tail.slice(0, opener.index))
   ) {
     return true;

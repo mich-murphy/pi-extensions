@@ -768,6 +768,23 @@ describe("Printed tool calls", () => {
     ["XML after a closed fence", `\`\`\`xml\n${xml}\n\`\`\`\n\t${xml}`, true],
     ["JSON after a closed fence", `\`\`\`json\n${json}\n\`\`\`\n${json}`, true],
     ["a reopened fence", `\`\`\`text\nexample\n\`\`\`\n\`\`\`json\n${json}`, false],
+    [
+      "an attribute whose name only ends in tool",
+      '<call id="x" data-tool="mcp__pi__read">{}</call>',
+      false,
+    ],
+    ["a tool attribute written first", '<call tool="mcp__pi__read" id="x">{}</call>', true],
+    [
+      "an example call followed by prose and a stray closing tag",
+      `${xml}\nThat is how a call looks.</call>`,
+      false,
+    ],
+    ["two XML calls on one line", `${xml}${xml}`, true],
+    [
+      "an XML call whose arguments contain a closing tag",
+      '<call id="x" tool="mcp__pi__write">{"content":"a</call>b"}</call>',
+      true,
+    ],
     ["an empty reply", "", false],
     ["incomplete fragments", '{\n<call id="broken"\n{{\n```', false],
   ] as const)(
