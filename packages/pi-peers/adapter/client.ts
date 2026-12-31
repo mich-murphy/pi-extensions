@@ -317,6 +317,10 @@ export class GatewayClient {
         throw new ConnectionFailureError("cancelled", false);
       }
 
+      if (!connection.isOpen()) {
+        throw new ConnectionFailureError("unavailable", false);
+      }
+
       return this.registered(connection, reply, expected);
     } catch (error) {
       connection.close();
