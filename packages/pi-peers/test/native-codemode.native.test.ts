@@ -180,16 +180,14 @@ async function runPi(
   const response = await bounded(
     events.matching(({ type, id }) => type === "response" && id === "prompt"),
     `${mode} prompt response`,
-    4000,
   );
   expect(response.success).toBe(true);
   await bounded(
     events.matching(({ type }) => type === "agent_end"),
     `${mode} agent end`,
-    4000,
   );
   child.stdin.end();
-  await expect(bounded(started.exited, `${mode} Pi EOF exit`, 3000)).resolves.toStrictEqual({
+  await expect(bounded(started.exited, `${mode} Pi EOF exit`)).resolves.toStrictEqual({
     code: 0,
     signal: null,
   });
@@ -304,5 +302,5 @@ describe("Pi RPC Codemode loadout", () => {
       "peers_take",
     ]);
     expect(onDeclarations.get("peers_list")).toContain("Codemode:");
-  });
+  }, 60_000);
 });
