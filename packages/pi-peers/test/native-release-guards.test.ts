@@ -407,38 +407,44 @@ describe("Nix release command guards", { concurrent: false }, () => {
     await expect(inventory(unchanged)).resolves.toStrictEqual(before);
   });
 
-  test("verify-fixture accepts mode 0500 and refuses matching bytes in mode 0700", async () => {
-    const box = await sandbox();
-    const run = await owned(join(box.root, "runner"));
-    const binary = await localStore(run);
-    await chmod(run.fixture, 0o700);
-    await writeFile(run.fixture, storeBytes);
-    await chmod(run.fixture, 0o500);
-    const verify = async () =>
-      invoke(
-        "verify-fixture",
-        "--runner-temp",
-        run.runner,
-        "--record",
-        run.record,
-        "--fixture",
-        run.fixture,
+  test.each(["0700", "4500", "2500", "1500"])(
+    "verify-fixture accepts mode 0500 and refuses matching bytes in mode %s",
+    async (mode) => {
+      const box = await sandbox();
+      const run = await owned(join(box.root, "runner"));
+      const binary = await localStore(run);
+      await chmod(run.fixture, 0o700);
+      await writeFile(run.fixture, storeBytes);
+      await chmod(run.fixture, 0o500);
+      const verify = async () =>
+        invoke(
+          "verify-fixture",
+          "--runner-temp",
+          run.runner,
+          "--record",
+          run.record,
+          "--fixture",
+          run.fixture,
+        );
+      const valid = await withLocalStore(binary, verify);
+      expect(valid).toStrictEqual({
+        code: 0,
+        stderr: "",
+        stdout: `${JSON.stringify({ fixtureSha256: storeSha, mode: "0500", storeExecutable: storePath }, null, 2)}\n`,
+      });
+      const refusedMode = Number.parseInt(mode, 8);
+      await chmod(run.fixture, refusedMode);
+      const { mode: currentMode } = await lstat(run.fixture);
+      expect(currentMode & 0o7777).toBe(refusedMode);
+      const paths = [...ownedPaths(run), binary];
+      const before = await inventory(paths);
+      expectRefusal(
+        await withLocalStore(binary, verify),
+        "Fixture is not this run's Nix binary with mode 0500",
       );
-    const valid = await withLocalStore(binary, verify);
-    expect(valid).toStrictEqual({
-      code: 0,
-      stderr: "",
-      stdout: `${JSON.stringify({ fixtureSha256: storeSha, mode: "0500", storeExecutable: storePath }, null, 2)}\n`,
-    });
-    await chmod(run.fixture, 0o700);
-    const paths = [...ownedPaths(run), binary];
-    const before = await inventory(paths);
-    expectRefusal(
-      await withLocalStore(binary, verify),
-      "Fixture is not this run's Nix binary with mode 0500",
-    );
-    await expect(inventory(paths)).resolves.toStrictEqual(before);
-  });
+      await expect(inventory(paths)).resolves.toStrictEqual(before);
+    },
+  );
 
   test("restores process state when parsing throws before the command handler", async () => {
     const before = {
