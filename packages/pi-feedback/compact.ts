@@ -61,18 +61,13 @@ export type CompactResult = {
 
 const earlier = (a: Stamp, b: Stamp): boolean => a.at < b.at || (a.at === b.at && a.id < b.id);
 
-function reviveWith(error: string | undefined) {
-  return (key: string, value: JsonValue): JsonValue => {
-    if (key === "error" && error !== undefined) {
-      return error;
-    }
-
-    return typeof value === "string" ? value.toWellFormed() : value;
-  };
-}
+const wellFormed = (_key: string, value: JsonValue): JsonValue =>
+  typeof value === "string" ? value.toWellFormed() : value;
 
 function rewrite(line: string, error?: string): string {
-  return JSON.stringify(JSON.parse(line, reviveWith(error)));
+  const row: unknown = JSON.parse(line, wellFormed);
+
+  return JSON.stringify(typeof row === "object" && error !== undefined ? { ...row, error } : row);
 }
 
 type Parsed = {
@@ -84,7 +79,7 @@ function parseRow(line: string): Parsed | undefined {
   let value: unknown;
 
   try {
-    value = JSON.parse(line, reviveWith(undefined));
+    value = JSON.parse(line, wellFormed);
   } catch {
     return undefined;
   }
