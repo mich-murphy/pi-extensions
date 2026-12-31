@@ -116,10 +116,10 @@ const isUsageMessage = Schema.is(
     provider: Schema.String,
     model: Schema.String,
     usage: Schema.Struct({
-      input: Schema.Number,
-      output: Schema.Number,
-      cacheRead: Schema.Number,
-      cacheWrite: Schema.Number,
+      input: Schema.Finite,
+      output: Schema.Finite,
+      cacheRead: Schema.Finite,
+      cacheWrite: Schema.Finite,
     }),
   }),
 );

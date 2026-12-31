@@ -178,6 +178,36 @@ function repositoryChoices(
 }
 
 describe("Session prompt visibility and state recovery", () => {
+  test("rejects a saved key with a NUL in a component removed by normalization", () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const research = writeSkill(join(w.agentDir, "skills", "research", "SKILL.md"), {
+      sourceInfo: { scope: "user" },
+    });
+    const state = join(w.agentDir, "pi-skills.json");
+    const host = hosts.create(w.cwd);
+    host.start();
+    host.options.skills = [research];
+    const save = (part: string) =>
+      writeFile(
+        state,
+        JSON.stringify({
+          version: 7,
+          files: { [`${w.agentDir}/skills/${part}/../research/SKILL.md`]: "disabled" },
+          repositories: {},
+        }),
+      );
+
+    save("bad\0");
+    expect(host.prompt().options.skills).toStrictEqual([research]);
+    expect(host.notices).toStrictEqual([
+      [expect.stringContaining("has an invalid entry"), "error"],
+    ]);
+
+    save("valid");
+    expect(host.prompt().options.skills).toStrictEqual([]);
+  });
+
   test("filters a trusted contribution by saved choice without treating manual-only or foreign temporary skills as enabled choices", async () => {
     using w = workspace();
     using hosts = fakeHosts();

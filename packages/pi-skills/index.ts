@@ -167,7 +167,10 @@ function isSubagentSession(ctx: Pick<GuardContext, "sessionManager">): boolean {
 function parentSessionId(sessionManager: SessionIdentity): string | undefined {
   const parent = sessionManager.getHeader?.()?.parentSession;
 
-  return parent !== undefined && parent !== "" && !isAbsolute(parent) && !parent.endsWith(".jsonl")
+  return typeof parent === "string" &&
+    parent !== "" &&
+    !isAbsolute(parent) &&
+    !parent.endsWith(".jsonl")
     ? parent
     : undefined;
 }

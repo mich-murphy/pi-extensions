@@ -57,3 +57,5 @@ To turn on the log, set `PI_SKILLS_CACHE_DEBUG` before you start Pi. The followi
 | Any other value | Uses the value as a file path, and appends to that file. |
 
 If `PI_SKILLS_CACHE_DEBUG` isn't set, the extension uses the older `PI_SKILL_TOGGLE_CACHE_DEBUG`.
+
+The extension omits the usage record for a turn if the provider supplies a non-finite token count.
