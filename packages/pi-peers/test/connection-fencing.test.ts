@@ -5,6 +5,7 @@ import type { Request } from "../adapter/transport.js";
 import { adapterSession } from "./support/adapter-session.js";
 import { testClock } from "./support/clock.js";
 import {
+  admitted as sendAdmitted,
   config,
   frameBytes,
   message,
@@ -44,9 +45,9 @@ function observe<T extends Promise<unknown>>(work: T) {
   return { done: work };
 }
 
-async function fixture(ensureGateway: EnsureGateway) {
+async function fixture(ensureGateway: EnsureGateway, onFrame?: Parameters<typeof wirePeer>[2]) {
   const box = await sandbox();
-  const gateway = await wirePeer(box);
+  const gateway = await wirePeer(box, undefined, onFrame);
   const clock = testClock();
   const delays = journal<number>();
   const configuration = config({ socketPath: gateway.socketPath, scopeIds: ["team", "other"] });
@@ -107,6 +108,15 @@ function answerDiscovery(
     watch: false,
   });
   received.connection.send(result("discover", received.frame.rid, outcome));
+}
+
+function admitRetry(): NonNullable<Parameters<typeof wirePeer>[2]> {
+  let sends = 0;
+  return ({ frame, connection }) => {
+    if (frame.op === "send" && ++sends > 1) {
+      connection.send(result("send", frame.rid, sendAdmitted(frame.message.id)));
+    }
+  };
 }
 
 describe("connection fencing", () => {
@@ -179,6 +189,62 @@ describe("connection fencing", () => {
     ]);
     expectTrace(gateway, ["register", "result", "send", "register"], [A, B]);
   });
+
+  test.each([
+    {
+      kind: "passive",
+      reconnect: async (session: ReturnType<typeof adapterSession>["session"]) =>
+        session.reconnect(),
+      outcome: sendAdmitted(ID),
+      ops: ["register", "send", "register", "send"],
+      hashes: [A, A],
+    },
+    {
+      kind: "reviewed",
+      reconnect: async (session: ReturnType<typeof adapterSession>["session"]) =>
+        session.reconnect(true, B),
+      outcome: { tag: "unknown", messageId: ID, code: "cancelled" },
+      ops: ["register", "send", "register"],
+      hashes: [A, B],
+    },
+  ])(
+    "a send in retry backoff respects a $kind reconnect",
+    async ({ reconnect, outcome, ops, hashes }) => {
+      vi.setConfig({ fakeTimers: { fakeNodeBuiltins: true } });
+      onTestFinished(() => {
+        vi.resetConfig();
+      });
+      const held = Promise.withResolvers<{ gatewaySha256: string }>();
+      const ensure = vi
+        .fn<EnsureGateway>()
+        .mockResolvedValueOnce({ gatewaySha256: A })
+        .mockReturnValueOnce(held.promise)
+        .mockResolvedValue({ gatewaySha256: B });
+      const { session, gateway, clock } = await fixture(ensure, admitRetry());
+      const opening = observe(session.reconnect()).done;
+      const first = await gateway.registration(0);
+      first.reply(admission());
+      await opening;
+      const pending = session.send(remotePeer(), "team", message());
+      const written = await gateway.frame(1);
+      expect(written.frame).toMatchObject({ op: "send", message: { id: ID } });
+      await written.connection.close();
+      await clock.advance(0);
+      const reconnecting = observe(reconnect(session)).done;
+      held.resolve({ gatewaySha256: A });
+      const second = await gateway.registration(1);
+      second.reply(admission());
+      await reconnecting;
+      await clock.advance(151);
+      await expect(pending).resolves.toStrictEqual(outcome);
+      expectTrace(gateway, ops, hashes);
+      const messageIds = gateway.frames
+        .map(({ frame }) => frame)
+        .filter((frame) => frame.op === "send")
+        .map(({ message: authored }) => authored.id);
+      expect(new Set(messageIds)).toStrictEqual(new Set([ID]));
+    },
+  );
 
   test.each([
     {

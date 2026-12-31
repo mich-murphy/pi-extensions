@@ -146,4 +146,6 @@ The following table lists the limits:
 
 The 15 seconds for a send include any wait for a free operation or for the gateway to reconnect. A wait doesn't count as an attempt. `peers_take` doesn't wait for queued sends.
 
+Activating reviewed settings stops pending sends from retrying on the replacement connection. If an earlier attempt may have reached the inbox, the outcome is `unknown`; don't send it again.
+
 For remote links, see [Timers and limits](gateway-reference.md#timers-and-limits) of the gateway.
