@@ -632,6 +632,23 @@ describe("Vim rendering and Pi controls", () => {
     expectState(editor, ["", 0, 0, label]);
   });
 
+  test("the Pi interrupt handler clears a Bash draft and the next letter inserts", () => {
+    const editor = vimEditor();
+    const interrupt = vi.fn<() => void>(() => {
+      editor.setText("");
+    });
+    editor.onEscape = interrupt;
+    editor.setText("!echo draft");
+    editor.handleInput(esc);
+    expectState(editor, ["!echo draft", 0, 10]);
+    expect(interrupt).not.toHaveBeenCalled();
+    editor.handleInput(esc);
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith();
+    expectState(editor, ["", 0, 0, insert]);
+    editor.handleInput("z");
+    expectState(editor, ["z", 0, 1, insert]);
+  });
+
   test("idle Normal forwards Kitty Ctrl+[ and legacy Escape byte for byte exactly once", () => {
     const editor = normal("legacy", ["a👩‍💻", 0, 1]);
     const shortcut = vi.fn<(input: string) => boolean>(() => true);

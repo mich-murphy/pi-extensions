@@ -193,8 +193,8 @@ class VimEditor extends CustomEditor {
       this.handleSequence(this.vimState.pending + text);
     } else if (text !== undefined || this.vimState.pending !== "") {
       this.vimState = NORMAL;
-    } else {
-      this.passToPi(data);
+    } else if (!this.passToPi(data)) {
+      this.perform("clamp");
     }
   }
 
@@ -215,7 +215,7 @@ class VimEditor extends CustomEditor {
 
   private handleEscape(data: string): void {
     if (this.vimState.mode === "normal" && this.vimState.pending === "") {
-      super.handleInput(data);
+      this.passToPi(data);
 
       return;
     }
@@ -261,15 +261,16 @@ class VimEditor extends CustomEditor {
     this.perform("clamp");
   }
 
-  private passToPi(data: string): void {
+  private passToPi(data: string): boolean {
     const hadText = this.hasText();
     super.handleInput(data);
 
     if (hadText && !this.hasText()) {
       this.vimState = INSERT;
-    } else {
-      this.perform("clamp");
+      return true;
     }
+
+    return false;
   }
 
   private hasText(): boolean {
