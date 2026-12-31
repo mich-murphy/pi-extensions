@@ -160,12 +160,27 @@ describe("Peers send routing and outcomes", () => {
     ["unknown format", { format: "html" }, "invalid_input", INVALID],
     ["scope override", { scope: "team" }, "invalid_input", INVALID],
     ["manual replay", { retryOf: "m-1234" }, "invalid_input", INVALID],
+    [
+      "JSON-escaped frame overflow",
+      { content: "\\".repeat(20_000) },
+      "delivery_too_large",
+      TOO_LARGE,
+    ],
     ["authored UTF-8 overflow", { content: "é".repeat(12_289) }, "delivery_too_large", TOO_LARGE],
   ] as const)("refuses %s before sending", async (_case, args, code, note) => {
     const fixture = toolSession();
     const [to] = await list(fixture, beta);
     expectError(await fixture.run("peers_send", { to, ...update, ...args }), code, note);
     expect(fixture.session.send).not.toHaveBeenCalled();
+  });
+
+  test("sends backslashes when the escaped frame still fits", async () => {
+    const fixture = toolSession();
+    const [to] = await list(fixture, beta);
+    const content = "\\".repeat(15_000);
+    const output = await fixture.run("peers_send", { to, ...update, content });
+    expect(sent(output).outcome.tag).toBe("admitted");
+    expect(fixture.session.send.mock.calls[0]?.[2].content).toBe(content);
   });
 
   test.each([

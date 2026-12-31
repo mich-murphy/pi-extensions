@@ -13,7 +13,7 @@ import { RefusalError } from "../onboarding/refusal.js";
 import { samePeer } from "../protocol/identity.js";
 import { MAX_AUTHORED_BYTES } from "../protocol/schema.js";
 import type { Message, PeerRef } from "../protocol/schema.js";
-import { validateFrame } from "../protocol/wire.js";
+import { FrameTooLargeError, validateFrame } from "../protocol/wire.js";
 import type { Delivery } from "../state/types.js";
 import { permits, plainText, visibleText } from "./config.js";
 import type { Bound } from "./handles.js";
@@ -250,6 +250,10 @@ async function invoke<Value extends ToolSuccess>(
   try {
     return output(await run(session));
   } catch (error) {
+    if (error instanceof FrameTooLargeError) {
+      return output(problem("delivery_too_large"));
+    }
+
     return output(problem(error instanceof ConnectionFailureError ? error.code : "invalid_input"));
   }
 }

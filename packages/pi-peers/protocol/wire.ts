@@ -133,8 +133,14 @@ function checkedFrame(value: Schema.Json, role: BoundaryRole): Frame {
   }
 }
 
+export class FrameTooLargeError extends ProtocolError {}
+
 function encodedBody(frame: Frame): Buffer {
   const body = Buffer.from(JSON.stringify(frame), "utf8");
+  if (body.length > MAX_BODY_BYTES) {
+    throw new FrameTooLargeError();
+  }
+
   decodeJson(body);
 
   return body;

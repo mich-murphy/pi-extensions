@@ -33,8 +33,6 @@ async function configBox() {
   return { box, path: join(box.agentDir, "pi-peers.json") };
 }
 
-const badLabelByte = (badUtf8: boolean) => (badUtf8 ? 0xff : 0x51);
-
 function throws(run: () => void): boolean {
   try {
     run();
@@ -268,37 +266,59 @@ describe("Config", () => {
     await expect(readFile(target, "utf8")).resolves.toBe(raw);
   });
 
-  test.each([false, true])(
-    "Doctor and startup agree at the byte cap (invalid UTF-8: %s)",
-    async (badUtf8) => {
-      const { box, path } = await configBox();
-      const json = JSON.stringify({ ...base, socketPath: join(box.root, "s"), label: "Q" });
-      const exact = Buffer.from(json.padEnd(32_768));
-      exact[json.indexOf('"Q"') + 1] = badLabelByte(badUtf8);
-      const tooLarge = Buffer.concat([exact, Buffer.from(" ")]);
-      await writeFile(path, tooLarge);
-      await expect(loadConfiguration(box.agentDir)).rejects.toThrow(
-        "Peers configuration could not be loaded",
-      );
-      const report = await doctorReport(box.agentDir);
-      expect(report.rows[0]).toStrictEqual({
-        label: "Config file",
-        level: "error",
-        value: `${path} is larger than 32 KiB. Shrink it, then run /peers reconnect.`,
-      });
-      expect(report.technical).toContain(
-        "Configuration: exceeds 32 KiB. Shrink it, then run /peers reconnect. Nothing was changed.",
-      );
-      await expect(readFile(path)).resolves.toStrictEqual(tooLarge);
-      await writeFile(path, exact);
-      const startup = await loadConfiguration(box.agentDir).catch(() => undefined);
-      const reportAtCap = await doctorReport(box.agentDir);
-      const accepted = reportAtCap.rows[0]?.level === "ok";
-      expect(accepted).toBe(startup !== undefined);
-      expect(Number(accepted)).toBeGreaterThanOrEqual(Number(!badUtf8));
-      await expect(readFile(path)).resolves.toStrictEqual(exact);
-    },
-  );
+  test("Doctor and startup accept valid UTF-8 at the byte cap and reject one more byte", async () => {
+    const { box, path } = await configBox();
+    const json = JSON.stringify({ ...base, socketPath: join(box.root, "s"), label: "Q" });
+    const exact = Buffer.from(json.padEnd(32_768));
+    const tooLarge = Buffer.concat([exact, Buffer.from(" ")]);
+    await writeFile(path, tooLarge);
+    await expect(loadConfiguration(box.agentDir)).rejects.toThrow(
+      "Peers configuration could not be loaded",
+    );
+    const report = await doctorReport(box.agentDir);
+    expect(report.rows[0]).toStrictEqual({
+      label: "Config file",
+      level: "error",
+      value: `${path} is larger than 32 KiB. Shrink it, then run /peers reconnect.`,
+    });
+    expect(report.technical).toContain(
+      "Configuration: exceeds 32 KiB. Shrink it, then run /peers reconnect. Nothing was changed.",
+    );
+    await expect(readFile(path)).resolves.toStrictEqual(tooLarge);
+    await writeFile(path, exact);
+    const reportAtCap = await doctorReport(box.agentDir);
+    expect(reportAtCap.rows[0]).toStrictEqual({ label: "Config file", level: "ok", value: path });
+    await expect(loadConfiguration(box.agentDir)).resolves.toMatchObject({ label: "Q" });
+    await expect(readFile(path)).resolves.toStrictEqual(exact);
+  });
+
+  test("Doctor and startup reject invalid UTF-8 in a label at the byte cap", async () => {
+    const { box, path } = await configBox();
+    const json = JSON.stringify({ ...base, socketPath: join(box.root, "s"), label: "Q" });
+    const exact = Buffer.from(json.padEnd(32_768));
+    exact[json.indexOf('"Q"') + 1] = 0xff;
+    await writeFile(path, exact);
+    const report = await doctorReport(box.agentDir);
+    expect(report.rows[0]).toStrictEqual({
+      label: "Config file",
+      level: "error",
+      value: `${path} is not valid JSON. Fix the syntax, then run /peers reconnect.`,
+    });
+    await expect(loadConfiguration(box.agentDir)).rejects.toThrow("pi-peers.json is not valid");
+    await expect(readFile(path)).resolves.toStrictEqual(exact);
+  });
+
+  test("preserves a deliberately authored replacement character in valid UTF-8", async () => {
+    const { box, path } = await configBox();
+    const label = "Pi � 界";
+    await writeFile(path, JSON.stringify({ ...base, label, socketPath: join(box.root, "s") }));
+    await expect(loadConfiguration(box.agentDir)).resolves.toMatchObject({ label });
+    const report = await doctorReport(box.agentDir);
+    expect(report.rows[0]).toMatchObject({
+      label: "Config file",
+      level: "ok",
+    });
+  });
 
   test.each([
     ["an unknown key", { unexpected: true }],

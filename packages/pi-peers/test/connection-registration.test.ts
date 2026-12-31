@@ -81,6 +81,27 @@ describe("registration and retry policy", () => {
     expect(statuses.items).toStrictEqual(["peers ✓"]);
   });
 
+  test("never publishes a closed registration and reconnects after a coalesced bad frame", async () => {
+    const f = await fixture(async () => ({ gatewaySha256: A }));
+    const pending = observe(f.session.reconnect()).done;
+    const first = await f.gateway.registration(0);
+    first.connection.feed(
+      Buffer.concat([
+        frameBytes({ v: 2, op: "result", rid: first.frame.rid, forOp: "register", outcome: team }),
+        frameBytes('{"v":2,"op":"invalid"}'),
+      ]),
+    );
+    await first.connection.closed;
+    expect(f.statuses.items).not.toContain("peers ✓");
+    expect(f.session.status()).toMatchObject({ connected: false, scopes: [] });
+    await advanceRetry(f, 0, 100);
+    const next = await f.gateway.registration(1);
+    next.reply(team);
+    await pending;
+    expect(f.statuses.items.at(-1)).toBe("peers ✓");
+    expect(f.session.client.connectionWitness()?.()).toBe(true);
+  });
+
   test.each([
     ["undefined", undefined],
     ["null", null],

@@ -69,6 +69,7 @@ export class GatewayClient {
   private episode: ReconnectEpisode | undefined;
   private closed = false;
   private readonly lifetime = new AbortController();
+  private sendEpoch = new AbortController();
   private generation = 0;
   private active = 0;
   private recoveringSends = 0;
@@ -315,6 +316,10 @@ export class GatewayClient {
 
       if (!current()) {
         throw new ConnectionFailureError("cancelled", false);
+      }
+
+      if (!connection.isOpen()) {
+        throw new ConnectionFailureError("unavailable", false);
       }
 
       return this.registered(connection, reply, expected);
@@ -571,6 +576,9 @@ export class GatewayClient {
     return undefined;
   }
   private fenceTransport(): void {
+    const previousSends = this.sendEpoch;
+    this.sendEpoch = new AbortController();
+    previousSends.abort();
     this.generation += 1;
     this.initialization?.abort();
     this.initialization = undefined;
@@ -591,7 +599,7 @@ export class GatewayClient {
   ): Promise<SendOutcome> {
     const messageId = message.id;
     const deadline = options?.deadline ?? performance.now() + SEND_BUDGET_MS;
-    const combined = this.combinedSignal(signal);
+    const combined = AbortSignal.any([this.combinedSignal(signal), this.sendEpoch.signal]);
     const waitingFailure = await this.acquireSendSlot(deadline, combined);
 
     if (waitingFailure !== undefined) {

@@ -6,6 +6,7 @@ import {
   configurationKeys,
   decodeConfiguration,
   loadConfiguration,
+  parseConfigurationJson,
   permits,
   SOCKET_PATH_MAX_BYTES,
   visibleText,
@@ -114,7 +115,7 @@ async function inspectConfiguration(agentDir: string): Promise<Inspection> {
     let value: Schema.Json;
 
     try {
-      value = parseJson(bytes);
+      value = parseConfigurationJson(bytes);
     } catch {
       return { kind: "invalid-json", path };
     }

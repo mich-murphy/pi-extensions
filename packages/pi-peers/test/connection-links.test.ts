@@ -1,5 +1,8 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import type { LinkFrame } from "../adapter/transport.js";
+import { hostFor, offline, runtimeRecorder, status } from "./onboarding/live-support.js";
 import { adapterSession } from "./support/adapter-session.js";
 import { testClock } from "./support/clock.js";
 import { config, frameBytes, peer, result } from "./support/frames.js";
@@ -89,6 +92,49 @@ describe("live connection witnesses", () => {
 });
 
 describe("registration-bound link updates", () => {
+  test("status keeps the link and valid times when a wire timestamp is outside the Date range", async () => {
+    const box = await sandbox();
+    const gateway = await wirePeer(box);
+    const recorder = runtimeRecorder();
+    const host = hostFor(box, {
+      setup: {
+        backend: { acquire: offline },
+        description: "Offline gateway",
+        runtime: recorder.runtime,
+      },
+    });
+    await mkdir(box.agentDir, { recursive: true });
+    await writeFile(
+      join(box.agentDir, "pi-peers.json"),
+      JSON.stringify(config({ socketPath: gateway.socketPath })),
+    );
+    await host.start();
+    const { frame, connection } = await gateway.registration(0);
+    const identity = {
+      machineId: "alpha",
+      sessionId: frame.sessionId,
+      runtimeNonce: frame.runtimeNonce,
+    };
+    connection.feed(
+      Buffer.concat([
+        frameBytes(
+          result("register", frame.rid, {
+            tag: "ok",
+            value: { peer: identity, scopeIds: frame.scopeIds },
+          }),
+        ),
+        frameBytes({ ...link(frame.rid, "down"), since: 8_640_000_000_000_001, nextProbe }),
+        frameBytes({ ...link(frame.rid, "up"), machineId: "gamma", since: 8_640_000_000_000_000 }),
+      ]),
+    );
+    await host.statuses.matching(({ text }) => text?.includes("✓") === true);
+    const report = await status(host);
+    expect(report).toContain(
+      "Link to beta: Down — sends to it fail at once; the gateway keeps retrying (next try 22:13:50 UTC)",
+    );
+    expect(report).toContain("Link to gamma: Up (since 00:00:00 UTC)");
+  });
+
   test("only current link pushes change the footer and listed peers, and recovery clears stale links", async () => {
     const box = await sandbox();
     const gateway = await wirePeer(box);

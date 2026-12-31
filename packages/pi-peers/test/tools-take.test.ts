@@ -181,9 +181,19 @@ describe("Taking and waiting for Peers mail", () => {
     expect(fixture.inbox).toHaveLength(1);
   });
 
-  test("renders authored terminal and bidi controls visibly but preserves the taken body in details", async () => {
+  test.each([
+    [
+      "makes terminal and bidi reordering controls visible",
+      "peer data\n\u001b[2Jstart\u202eend\u009b",
+      "peer data\n\\u001b[2Jstart\\u202eend\\u009b",
+    ],
+    [
+      "shows ordinary direction marks as sent",
+      "שלום!\u200f ok a\u200eb م\u061c1",
+      "שלום!\u200f ok a\u200eb م\u061c1",
+    ],
+  ])("%s and preserves the taken body in details", async (_label, content, shown) => {
     const fixture = toolSession();
-    const content = "peer data\n\u001b[2Jstart\u202eend\u009b";
     fixture.inbox.push(delivery(1, content, local));
     const output = await fixture.run("peers_take");
     const from = messages(output)[0]?.from;
@@ -201,7 +211,7 @@ describe("Taking and waiting for Peers mail", () => {
           content,
         },
       ],
-      `from ${from} · update · id m-1111\npeer data\n\\u001b[2Jstart\\u202eend\\u009b`,
+      `from ${from} · update · id m-1111\n${shown}`,
     );
   });
 

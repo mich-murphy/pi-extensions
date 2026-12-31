@@ -136,6 +136,18 @@ describe("discovery while connecting", () => {
     expect(gateway.frames.map(({ frame }) => frame.op)).toStrictEqual(["register", "discover"]);
   });
 
+  test("managed setup cannot satisfy an expired caller before the timer runs", async () => {
+    const { session, gateway, clock } = await fixture();
+    const short = observe(session.client.recoverForTool({ deadline: clock.now() + 20 })).done;
+    const long = session.client.recoverForTool({ deadline: clock.now() + 21 });
+    const held = await gateway.registration(0);
+    clock.jumpMonotonic(20);
+    held.reply(ADMITTED);
+    await expect(long).resolves.toBeUndefined();
+    await expect(short).rejects.toMatchObject({ code: "unavailable", possible: false });
+    expect(session.status()).toMatchObject({ connected: true });
+  });
+
   test("managed preflight counts a shared recovery and frees places on abort and expiry", async () => {
     const { session, gateway, clock, ensure } = await fixture();
     const first = new AbortController();

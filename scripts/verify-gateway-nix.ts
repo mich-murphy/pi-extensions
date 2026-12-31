@@ -388,7 +388,7 @@ async function verifyFixture(record: NixRecord, fixture: string) {
   await storeBinary(record);
   const { bytes, stat } = await readRegular(fixture, MAX_BINARY, "owned");
 
-  if (sha256(bytes) !== record.binarySha256 || (stat.mode & 0o777n) !== 0o500n) {
+  if (sha256(bytes) !== record.binarySha256 || (stat.mode & 0o7777n) !== 0o500n) {
     throw new Error("Fixture is not this run's Nix binary with mode 0500");
   }
 

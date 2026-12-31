@@ -195,6 +195,8 @@ Use this section to write a client. A frame is a four-byte big-endian length, fo
 
 Set `"v":2` in every frame. Any other version closes the connection, except for a version 1 `gateway.restart` request from a local client. If the gateway accepts that request, it answers in version 1.
 
+A successful `close`, `gateway.restart`, `ping`, or `unwatch` reply has an empty JSON object in `outcome.value`.
+
 `send` and `deliver` need an integer `budgetMs` from 0 to 60,000. Their outcomes include `messageId`. An `admitted` outcome also includes `durable`, and `correlation`, which is `none`, `verified`, or `unresolved`.
 
 If the gateway knows the name of the remote computer, it sends a `link.state` frame after a session registers and after each change. The frame has the following fields:

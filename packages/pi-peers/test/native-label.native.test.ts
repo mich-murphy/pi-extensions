@@ -1,6 +1,7 @@
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
+import { isLabel } from "../adapter/config.js";
 import { connectLabel } from "../adapter/label.js";
 import { output, trackChildren } from "./onboarding/support.native.js";
 import { config } from "./support/frames.js";
@@ -22,6 +23,15 @@ function prependPath(box: Awaited<ReturnType<typeof sandbox>>, bin: string) {
 }
 
 describe("Labels at connect", () => {
+  test("a session name with direction marks creates a valid registration label", async () => {
+    const box = await sandbox();
+    const cwd = join(box.root, "repo");
+    await mkdir(cwd);
+    const registrationLabel = await label(cwd, "مرحبا\u061creview\u200e界\u200fready");
+    expect(registrationLabel).toBe("repo · مرحبا review 界 ready");
+    expect(isLabel(registrationLabel)).toBe(true);
+  });
+
   test("uses the actual Git worktree and shares a named branch only when opted in", async () => {
     const box = await sandbox();
     onTestFinished(async () => {
