@@ -433,6 +433,25 @@ describe("Session prompt visibility and state recovery", () => {
     expect(store.writes).toStrictEqual([]);
   });
 
+  test("reissues a matching note when the latest replayed content is text blocks", () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const host = hosts.create(w.cwd, { store: new MemoryStore() });
+    host.start();
+    host.options.skills = [writeSkill(join(w.cwd, "deploy", "SKILL.md"))];
+    host.record(systemMessage({ skills: null }));
+    const text =
+      "This note supersedes earlier /skills notes.\nThe system prompt's skills and project instructions apply as listed.";
+    const note = customMessage("skills", { version: 1, visible: [] }, text);
+    host.record(note);
+    expect(host.prompt().result).toBeUndefined();
+
+    host.record({ ...note, content: [{ type: "text", text }] });
+    const replayed = host.prompt();
+    expect(replayed.options.skills).toStrictEqual([]);
+    expectNote(replayed.result, [], text);
+  });
+
   test.each(refreshCases)(
     "refreshes only the eligible part of the frozen catalog for $label",
     async ({ model, selected, hidden, hint }) => {

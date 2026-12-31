@@ -484,6 +484,32 @@ describe("The /skills command", () => {
     await run.finished;
   });
 
+  test("pages harmlessly through no matches and can toggle again after clearing search", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const store = new MemoryStore();
+    const host = hosts.create(w.cwd, { store });
+    const deploy = skill(join(w.cwd, "deploy", "SKILL.md"));
+    const review = skill(join(w.cwd, "review", "SKILL.md"));
+    host.options.skills = [deploy, review];
+    const run = await host.command();
+    const menu = opened(run);
+    menu.press(down, down, down, enter, "z");
+    const empty = menu.lines();
+    expect(empty).toContain("  No matches");
+    for (const page of [pageUp, pageDown]) {
+      menu.press(page);
+      expect(menu.lines()).toStrictEqual(empty);
+    }
+    expect(store.writes).toStrictEqual([]);
+
+    menu.press(escape, enter);
+    expect(marks(menu)).toStrictEqual(["→ deploy On", "review Off"]);
+    expect(store.writes).toStrictEqual([[deploy.filePath, "enabled"]]);
+    menu.press(escape, escape);
+    await run.finished;
+  });
+
   test("shows one accurate Escape hint and clears search before backing out or closing", async () => {
     using w = workspace();
     using hosts = fakeHosts();

@@ -274,6 +274,7 @@ describe("Reading the saved choice formats", () => {
     "true",
     "[]",
     "{}",
+    JSON.stringify(oldDocument(4.5, { "/valid": { enabled: true } })),
     '{"version":6}',
   ])("reports malformed structure for %s", (raw) => {
     expectRejection(raw, (path) => ({

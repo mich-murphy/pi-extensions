@@ -130,6 +130,66 @@ describe("Session-local skill access and ancestry", () => {
     },
   );
 
+  test("filters prompts and guards reads without a session ID when cache debugging is off", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const host = hosts.create(w.cwd, { store: new MemoryStore() });
+    const deploy = writeSkill(join(w.cwd, "deploy", "SKILL.md"));
+    Object.defineProperty(host.manager, "getSessionId", { value: undefined });
+    host.options.skills = [deploy];
+
+    expect(host.prompt()).toMatchObject({ options: { skills: [] }, result: undefined });
+    await expect(host.read(deploy.filePath)).resolves.toStrictEqual(deployBlocked);
+  });
+
+  test("learns a changed session ID and parent from prompts without a session start", () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const deploy = writeSkill(join(w.cwd, "deploy", "SKILL.md"));
+    const root = hosts.create(w.cwd, {
+      store: new MemoryStore(overrides([[deploy.filePath, "enabled"]])),
+    });
+    const moving = hosts.create(w.cwd, { store: new MemoryStore() });
+    const leaf = hosts.create(w.cwd, { store: new MemoryStore() });
+    const oldId = moving.start();
+    const leafId = leaf.start({ parentSession: oldId });
+    for (const host of [root, moving, leaf]) {
+      host.options.skills = [deploy];
+    }
+    expect(root.prompt().options.skills).toStrictEqual([deploy]);
+    expect(moving.prompt().options.skills).toStrictEqual([]);
+    expect(leaf.prompt().options.skills).toStrictEqual([]);
+
+    moving.manager = sessionManager(w.cwd, { parentSession: root.manager.getSessionId() });
+    const newId = moving.manager.getSessionId();
+    expect(moving.prompt().options.skills).toStrictEqual([deploy]);
+    expect(leaf.prompt().options.skills).toStrictEqual([]);
+
+    leaf.manager = sessionManager(w.cwd, { id: leafId, parentSession: newId });
+    expect(leaf.prompt().options.skills).toStrictEqual([deploy]);
+
+    moving.manager = sessionManager(w.cwd, { id: newId });
+    expect(moving.prompt().options.skills).toStrictEqual([]);
+    expect(leaf.prompt().options.skills).toStrictEqual([]);
+  });
+
+  test("drops a manual grant when a read first sees a new session ID", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const host = hosts.create(w.cwd, { store: new MemoryStore() });
+    const deploy = writeSkill(join(w.cwd, "deploy", "SKILL.md"));
+    host.start();
+    host.options.skills = [deploy];
+    expect(host.prompt().options.skills).toStrictEqual([]);
+    await expect(host.read(deploy.filePath)).resolves.toStrictEqual(deployBlocked);
+
+    host.input("/skill:deploy inspect");
+    await expect(host.read(deploy.filePath)).resolves.toBeUndefined();
+
+    host.manager = sessionManager(w.cwd);
+    await expect(host.read(deploy.filePath)).resolves.toStrictEqual(deployBlocked);
+  });
+
   test("keeps both manually invoked skills readable and refuses the uninvoked skill", async () => {
     using w = workspace();
     using hosts = fakeHosts();
