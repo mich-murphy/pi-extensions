@@ -40,7 +40,7 @@ function project(w: Workspace) {
   return { hidden, save };
 }
 
-function sessionFile(w: Workspace, name: string, parentSession?: string): string {
+function sessionFile(w: Workspace, name: string, parentSession?: string | null): string {
   return writeFile(
     join(w.root, `${name}.jsonl`),
     `${JSON.stringify({
@@ -135,6 +135,25 @@ const maxRpcWaits = 14;
 const rpcTestOptions = { timeout: (maxRpcWaits + 1) * rpcWaitMs };
 
 describe("Pi codemode with saved skills choices", () => {
+  test("resumes a session whose saved parent is null", rpcTestOptions, async () => {
+    using w = workspace();
+    const { hidden } = project(w);
+    await using rpc = await scriptedRpc(w, {
+      timeout: rpcWaitMs,
+      sessionFile: sessionFile(w, "damaged", null),
+      script: [codemodeCalls(hidden.filePath, false)],
+    });
+    const events = await rpc.prompt("Check reads in the resumed session.");
+    expect(rpc.events.filter(({ type }) => type === "extension_error")).toStrictEqual([]);
+    expect(system(rpc.requests()[0])).toContain("<name>visible-skill</name>");
+    expect(system(rpc.requests()[0])).not.toContain("<name>hidden-skill</name>");
+    expectCalls(events, [
+      ["read", true, refusal],
+      ["read", true, refusal],
+      ["read", false, `${publicReadme}\n`],
+    ]);
+  });
+
   test(
     "only mode keeps the first listing frozen, guards main reads and leaves child Bash alone",
     rpcTestOptions,
