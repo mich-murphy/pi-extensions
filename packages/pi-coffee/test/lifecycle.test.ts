@@ -21,12 +21,6 @@ const settle = "agent_settled";
 const shutdown = "session_shutdown";
 const on = ["Coffee is on for this session.", "info"];
 const off = ["Coffee is off for this session.", "info"];
-function setSyncExit(child: { exitOnStop: boolean } | undefined) {
-  if (!child) {
-    throw new Error("no child");
-  }
-  child.exitOnStop = true;
-}
 const stale = new Error("session replaced");
 const exited = (code: number | null, signal: NodeJS.Signals | null = null) => ({
   _tag: "exited" as const,
@@ -273,7 +267,6 @@ describe("Coffee command and hold ownership", () => {
   test("a synchronous stop exit cannot restart and a cancelled tick cannot stop the successor", async () => {
     const r = setup();
     r.event(start);
-    setSyncExit(r.children[0]);
     await r.command("off");
     expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
     expect(r.activeWatches()).toStrictEqual([]);
@@ -425,19 +418,18 @@ describe("Coffee command and hold ownership", () => {
     { hasUI: true, idle: stale, notices: [] },
     { hasUI: false, idle: false, notices: [] },
   ])(
-    "a current stop error clears the watch without restart (UI $hasUI, idle $idle)",
+    "a stop error is not an exit and does not drop ownership (UI $hasUI, idle $idle)",
     ({ hasUI, idle, notices }) => {
       const r = setup({ hasUI });
       r.event(start);
       r.idle(idle);
       r.children[0]?.emit(failed("stop", "EPERM"));
-      expect(r.activeWatches()).toStrictEqual([]);
-      expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
+      expect(r.activeWatches()).toStrictEqual([r.watches[0]]);
       expect(r.notices).toStrictEqual(notices);
       r.idle(false);
       r.event(start);
-      expect(r.activeWatches()).toStrictEqual([r.watches[1]]);
-      expect(r.children.map((c) => c.stops)).toStrictEqual([0, 0]);
+      expect(r.activeWatches()).toStrictEqual([r.watches[0]]);
+      expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
     },
   );
 });

@@ -132,7 +132,7 @@ function childDouble(args: ReadonlyArray<string>) {
   const child = {
     args,
     stops: 0,
-    exitOnStop: false,
+    exitOnStop: true,
     onNotice: (listener: Parameters<Child["onNotice"]>[0]) => {
       deliver = listener;
     },

@@ -36,7 +36,7 @@ Pi saves the setting with the session, so it survives `/reload` and reopening. N
 
 To check that sleep prevention is active, run `pmset -g assertions` while Pi works, and look for `caffeinate`. Other apps can also run it, so check that the details under it name the process ID of Pi.
 
-If `caffeinate` stops unexpectedly while Pi works, the extension warns you and restarts it once. If it stops again or can't start, your Mac can sleep until the next turn or compaction. To try again sooner, run `/coffee on`.
+If `caffeinate` stops unexpectedly while Pi works, the extension warns you and restarts it once. If it stops again or can't start, your Mac can sleep until the next turn or compaction. To try again sooner, run `/coffee on`. If macOS refuses to stop a hold, the extension warns you and won’t start another until that process exits.
 
 ## Get help
 
