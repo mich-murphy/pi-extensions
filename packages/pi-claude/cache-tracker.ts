@@ -222,6 +222,11 @@ function usageDiagnostic(
   const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
   const minimumCacheableTokens = minimumCacheableTokensFor(metadata.observedModel ?? context.model);
   const cacheReadShare = promptTokens === 0 ? 0 : usage.cacheRead / promptTokens;
+  const scaledCacheRead = usage.cacheRead * 10_000;
+  const cacheReadBasisPoints =
+    promptTokens > 0 && Number.isFinite(scaledCacheRead)
+      ? scaledCacheRead / promptTokens
+      : cacheReadShare * 10_000;
 
   const cause =
     cacheReadShare < 0.5
@@ -233,7 +238,7 @@ function usageDiagnostic(
     turn,
     ...usage,
     promptTokens,
-    cacheReadPercent: Math.round(cacheReadShare * 10_000) / 100,
+    cacheReadPercent: Math.round(cacheReadBasisPoints) / 100,
     possibleCollapse: promptTokens >= 20_000 && cacheReadShare < 0.5,
     expectedReusableCharacters: context.expectedReusableCharacters,
   };
