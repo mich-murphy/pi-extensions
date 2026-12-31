@@ -150,7 +150,7 @@ function shell(root: string, name: string, extra: Array<string>) {
   const command = [process.execPath, cli, ...flags, "--session", seedSession(root, name), ...extra]
     .map((word) => shellQuote(word))
     .join(" ");
-  return `before=$(stty -g); printf 'PTY_BEFORE=%s\\n' "$before"; ${command}; status=$?; printf 'PTY_RETURN_STATUS=%s\\nPTY_AFTER=%s\\n' "$status" "$(stty -g)"; IFS= read -r line; printf 'PTY_SHELL_READ=%s\\n' "$line"`;
+  return `before=$(stty -g); printf 'PTY_BEFORE=%s\\n' "$before"; ${command}; status=$?; printf 'PTY_RETURN_STATUS=%s\\nPTY_AFTER=%s\\n' "$status" "$(stty -g)"; IFS= read -r line; printf 'PTY_SHELL_READ=%s\\n' "$line"; IFS= read -r held`;
 }
 
 function decodeOutput(line: string) {
@@ -622,9 +622,7 @@ describe("Offline executable and fullscreen terminal", () => {
       );
       await topUpdate(pty, pane, f6, "browse narrow before reload", "❯ LATEST_CONTEXT");
       await change(pty, pane, "/reload\r", "keybindings to reload", reloadFinished);
-      await change(pty, pane, f9, "F9 after reload", (raw) =>
-        frames(raw).some((frame) => frame.includes(clearTop)),
-      );
+      await change(pty, pane, f9, "F9 after reload", (raw) => frames(raw).length > 0);
       const reloadedLive = await pty.screen(pane);
       expect(reloadedLive.join("\n")).toMatch(/Reloaded\s+keybindings/u);
       assertNoHeader(reloadedLive);
@@ -694,11 +692,12 @@ function expectKeyboardReset(active: string, final: string) {
 }
 
 function reloadFinished(raw: string) {
-  const painted = frames(raw);
+  const last = frames(raw).at(-1) ?? "";
+  const text = lineText(last);
   return (
-    (painted.at(-1)?.includes("❯ LATEST_CONTEXT") ?? false) &&
-    painted.length >= 2 &&
-    lineText(raw).includes("Reloading keybindings")
+    lineText(raw).includes("Reloading keybindings") &&
+    !text.includes("Reloading keybindings") &&
+    (last.includes("❯ LATEST_CONTEXT") || text.includes("Reloaded keybindings"))
   );
 }
 

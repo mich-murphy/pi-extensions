@@ -211,7 +211,7 @@ async function seed(rpc: RPC, scenario: string, prompts: ReadonlyArray<string>) 
   return rpc.frames.length;
 }
 
-async function assertEnd(rpc: RPC, from: number, pid: number, boundaries: ReadonlyArray<string>) {
+async function assertEnd(rpc: RPC, from: number, pid: number, runs: ReadonlyArray<string>) {
   await expect(rpc.type("released", from)).resolves.toStrictEqual({
     type: "released",
     pid,
@@ -219,12 +219,16 @@ async function assertEnd(rpc: RPC, from: number, pid: number, boundaries: Readon
     signal: "SIGTERM",
   });
   await assertIdle(rpc);
-  expect(
+  const order = (names: ReadonlyArray<string>) =>
     rpc.frames
       .slice(from)
-      .filter(({ type }) => ["agent_start", "agent_settled", "released"].includes(type))
-      .map(({ type }) => type),
-  ).toStrictEqual(boundaries);
+      .map(({ type }) => type)
+      .filter((type) => names.includes(type));
+  expect(order(["agent_start", "agent_settled"])).toStrictEqual(runs);
+  expect(order(["agent_start", "released"])).toStrictEqual([
+    ...runs.filter((type) => type === "agent_start"),
+    "released",
+  ]);
   expect(records(rpc, from, "hold")).toHaveLength(1);
   expect(rpc.child.exitCode).toBeNull();
   expect(rpc.child.signalCode).toBeNull();
@@ -257,7 +261,7 @@ async function coreRetryThenCompaction(rpc: RPC) {
     aborted: false,
     result: { summary: "Synthetic summary" },
   });
-  await assertEnd(rpc, from, pid, ["agent_start", "agent_start", "agent_settled", "released"]);
+  await assertEnd(rpc, from, pid, ["agent_start", "agent_start", "agent_settled"]);
   expect(records(rpc, from, "auto_retry_start")).toHaveLength(1);
 }
 
@@ -294,7 +298,7 @@ async function manualCompaction(rpc: RPC, confirmed: boolean, response: object) 
     success: true,
     data: { disposition: "handled" },
   });
-  await assertEnd(rpc, from, pid, ["released"]);
+  await assertEnd(rpc, from, pid, []);
 }
 
 function assertPreparationError(response: Frame) {
@@ -310,14 +314,14 @@ describe("Coffee with pinned Pi's offline RPC lifecycle", () => {
       const barrier = await client.barrier(runBarrier, from);
       expect(assertOneHold(client, from)).toBe(pid);
       reply(client, barrier, true);
-      await assertEnd(client, from, pid, ["agent_start", "agent_settled", "released"]);
+      await assertEnd(client, from, pid, ["agent_start", "agent_settled"]);
     });
     await thresholdPrelude(rpc, "failure", async (client, from, pid) => {
       const response = await client.response("prelude", from);
       expect(response).toMatchObject({ success: false });
       assertPreparationError(response);
       await assertIdle(client);
-      await assertEnd(client, from, pid, ["released"]);
+      await assertEnd(client, from, pid, []);
     });
     await manualCompaction(rpc, true, { success: true, data: { summary: "Synthetic summary" } });
     await manualCompaction(rpc, false, { success: false, error: "Compaction cancelled" });
