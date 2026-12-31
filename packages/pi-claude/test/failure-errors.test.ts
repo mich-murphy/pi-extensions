@@ -34,6 +34,7 @@ import {
   resultMessage,
   sdkPromptFixture,
   sonnet,
+  streamEvent,
 } from "./fixtures";
 import { failureOf, queryWith, runTurn } from "./runner-fixture";
 import { withStderr } from "./support/diagnostics";
@@ -210,6 +211,44 @@ describe("Public Claude result errors", () => {
       );
     },
   );
+
+  test.each([
+    {
+      errors: ["unknown", "server_error"],
+      wording: "Lost the connection to Claude, or Claude had a server error.",
+    },
+    {
+      errors: ["server_error", "unknown"],
+      wording: "Lost the connection to Claude, or Claude had a server error.",
+    },
+    {
+      errors: ["unknown"],
+      wording: "The response stream was interrupted before Claude finished.",
+    },
+  ])("reports the most specific Pi error for $errors", async ({ errors, wording }) => {
+    const run = createClaudeAgentSdkRunner({
+      claudeExecutable: "/offline/claude",
+      sdkEnvironment: {},
+      runSdkQuery: queryWith(
+        [],
+        streamEvent({ type: "message_start", message: { usage: {} } }),
+        ...errors.map((error) => assistantError(error)),
+        resultMessage({ is_error: true, terminal_reason: "api_error" }),
+      ),
+    });
+    await withStderr(async () => {
+      const stream = createAgentSdkStream({
+        model: sonnet,
+        context: contextFixture({ messages: [{ role: "user", content: "offline" }] }),
+        options: {},
+        run,
+      });
+      await expect(stream.result()).resolves.toMatchObject({
+        stopReason: "error",
+        errorMessage: wording,
+      });
+    });
+  });
 
   test.each([
     [

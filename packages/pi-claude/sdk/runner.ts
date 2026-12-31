@@ -384,7 +384,8 @@ function advanceUsage(
   const usage = applyUsage(progress.usage, message.usage);
 
   const apiError =
-    effectiveResultCategory("provider", message.apiError) === "authentication"
+    effectiveResultCategory("provider", message.apiError) === "authentication" ||
+    (progress.apiError === "unknown" && message.apiError !== undefined)
       ? message.apiError
       : (progress.apiError ?? message.apiError);
 

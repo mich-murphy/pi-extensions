@@ -20,7 +20,7 @@ To keep standard error in the terminal, set `PI_CLAUDE_CACHE_DIAGNOSTICS_FILE` t
 
 The following list shows where to look for each question:
 
-- **How much came from the cache?** Match the `usage` and `request` records by `turn`.
+- **How much came from the cache?** Match the `usage` and `request` records by `turn`. The `cacheReadPercent` field rounds to two decimal places, with halfway values rounding up.
 - **Why did the cache miss?** If less than half the prompt came from the cache, check `likelyMissCause`. It's an estimate. `ttl-expired` means that the time between requests was longer than the cache lifetime. For `prefix-changed`, check `prefixChange` to see whether the model, reasoning, tools, or prompt changed.
 - **Which model answered?** Check `query.models` in a `usage` record, or in a `query` record from a failure without usage. Use `canonicalModel` if it's there, because a selector alone doesn't confirm the model.
 - **Why was a tool call rejected?** Find `pi-claude-rejected-tool` in the assistant diagnostics, and match `details.toolCallId` to the call. The record leaves out the inputs.

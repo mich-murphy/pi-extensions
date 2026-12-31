@@ -16,7 +16,9 @@ const BASE64_ALPHABET = /^[A-Za-z0-9+/]+={0,2}$/u;
 const OUTSIDE_BASE64_TEXT = /[^A-Za-z0-9+/=\s]/u;
 
 const BASH_STATUS_SUFFIX =
-  /(?:^|\n\n)(?<status>Command (?:exited with code \d+|timed out after [^\n]+|aborted|terminated without an exit code))$/u;
+  /(?:^|\n\n)(?<status>Command (?:exited with code \d{1,10}|timed out after [\d.]{1,20} seconds(?:\. The shell exited with code (?:\d{1,10}|null) after [\d.]{1,20} seconds, but background processes it started kept writing output until the timeout\.)?|aborted|terminated without an exit code))$/u;
+
+const BASH_TRUNCATION_NOTICE = /\n\n\[Showing (?:last|lines) [^\n]*\]\s*$/u;
 
 const REPLACEMENT_CHARACTER = 65_533;
 const BEL = 7;
@@ -274,7 +276,15 @@ export function sanitizeBashToolResult(
       : Option.getOrUndefined(decodeBashStructuredOutput(structuredContent));
 
   const combinedText = combineText(content);
-  const contentKind = suspiciousOutputKind(combinedText);
+  const displayStatus = trailingBashStatus(combinedText);
+
+  const commandOutput = combinedText
+    .slice(0, combinedText.length - (displayStatus?.length ?? 0))
+    .replace(BASH_TRUNCATION_NOTICE, "");
+
+  const contentKind =
+    suspiciousOutputKind(combinedText) ??
+    (commandOutput === combinedText ? undefined : suspiciousOutputKind(commandOutput));
 
   const structuredKind =
     contentKind === undefined && structured !== undefined
@@ -294,7 +304,7 @@ export function sanitizeBashToolResult(
 
   const status: QuarantineStatus =
     structured === undefined
-      ? { suffix: trailingBashStatus(combinedText) }
+      ? { suffix: displayStatus }
       : { exitCode: structured.exit_code, wallTimeSeconds: structured.wall_time_seconds };
 
   const notice = quarantineNotice(detected, characters, status);

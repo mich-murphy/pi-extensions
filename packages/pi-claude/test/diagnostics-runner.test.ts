@@ -256,6 +256,37 @@ describe("cache diagnostics from a Claude turn", () => {
     ]);
   });
 
+  test.each([
+    [3, 0.02],
+    [5004, 25.02],
+    [5005, 25.03],
+    [5006, 25.03],
+  ])(
+    "rounds the diagnostic cache percentage for %i of 20000 tokens",
+    async (cacheRead, percent) => {
+      const { track, rows } = diagnosticTracker();
+      const usage = { input: 20_000 - cacheRead, output: 0, cacheRead, cacheWrite: 0 };
+      const events = await runTurn(
+        queryWith(
+          [],
+          resultMessage({
+            usage: { input_tokens: usage.input, cache_read_input_tokens: cacheRead },
+          }),
+        ),
+        privateRequest,
+        { cacheDiagnostics: track, sdkEnvironment: {} },
+      );
+      expect(events).toStrictEqual([usageEvent(usage), { type: "done", reason: "stop" }]);
+      expect(rows.at(-1)).toMatchObject({
+        type: "usage",
+        ...usage,
+        promptTokens: 20_000,
+        cacheReadPercent: percent,
+        possibleCollapse: true,
+      });
+    },
+  );
+
   test("records the failed capture and only aggregate tool, model and error data", async () => {
     await withWorkspace(async ({ cwd }) => {
       const { track, rows } = diagnosticTracker();

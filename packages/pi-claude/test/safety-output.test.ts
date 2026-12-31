@@ -246,6 +246,27 @@ describe("Quarantining and replaying Bash output", () => {
       "4,452",
       "",
     ],
+    [
+      "timeout after the shell exited",
+      `${binary}\n\nCommand timed out after 5 seconds. The shell exited with code 0 after 0.1 seconds, but background processes it started kept writing output until the timeout.`,
+      undefined,
+      "4,583",
+      "\n\nCommand timed out after 5 seconds. The shell exited with code 0 after 0.1 seconds, but background processes it started kept writing output until the timeout.",
+    ],
+    [
+      "output on a line that starts like a timeout",
+      `${binary}\n\nCommand timed out after ${marker}`,
+      undefined,
+      "4,465",
+      "",
+    ],
+    [
+      "a number too long to be an exit code",
+      `${binary}\n\nCommand exited with code ${"7".repeat(40)}`,
+      undefined,
+      "4,491",
+      "",
+    ],
     ["malformed structured output", binary, invalid, "4,424", ""],
   ] as const)(
     "preserves only a true final display status when the result contains %s",
@@ -258,6 +279,57 @@ describe("Quarantining and replaying Bash output", () => {
       expect(JSON.stringify(result)).not.toContain(marker);
     },
   );
+
+  test("recognizes base64 output before a timeout message that contains punctuation", () => {
+    const status =
+      "Command timed out after 5 seconds. The shell exited with code 0 after 0.1 seconds, but background processes it started kept writing output until the timeout.";
+    expect(sanitizeBashToolResult([textBlock(`${encoded}\n\n${status}`)])).toStrictEqual({
+      content: [textBlock(`${base64Notice("8,559")}\n\n${status}`)],
+      detected: "base64",
+    });
+    const readable = [textBlock(`${prose}\n\n${status}`)];
+    expect(sanitizeBashToolResult(readable)).toStrictEqual({
+      content: readable,
+      detected: undefined,
+    });
+  });
+
+  test.each([
+    [
+      "part of one line",
+      "\n\n[Showing last 50.0KB of line 1 (line is 87.9KB). Full output: /tmp/pi-bash-x.log]",
+      "\n\nCommand timed out after 1 seconds",
+      "8,518",
+    ],
+    [
+      "the last lines",
+      "\n\n[Showing lines 41-2040 of 2040. Full output: /tmp/pi-bash-x.log]",
+      "\n\nCommand timed out after 1 seconds",
+      "8,501",
+    ],
+    [
+      "the size limit when the full output was not saved",
+      "\n\n[Showing lines 9-20 of 20 (50.0KB limit). Could not save the full output: disk full]",
+      "\n\nCommand timed out after 1 seconds",
+      "8,521",
+    ],
+    [
+      "one line without a status",
+      "\n\n[Showing last 50.0KB of line 1 (line is 87.9KB). Full output: /tmp/pi-bash-x.log]",
+      "",
+      "8,483",
+    ],
+  ])("recognizes base64 output that Pi truncated to %s", (_label, truncation, status, count) => {
+    expect(sanitizeBashToolResult([textBlock(encoded + truncation + status)])).toStrictEqual({
+      content: [textBlock(base64Notice(count) + status)],
+      detected: "base64",
+    });
+    const readable = [textBlock(prose + truncation + status)];
+    expect(sanitizeBashToolResult(readable)).toStrictEqual({
+      content: readable,
+      detected: undefined,
+    });
+  });
 
   const toolResult = {
     role: "toolResult",
