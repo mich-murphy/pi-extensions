@@ -32,7 +32,7 @@ export async function runTurn(
   );
 }
 
-export function toolUses(toolInputs: ReadonlyArray<unknown>): Array<ToolUse> {
+function toolUses(toolInputs: ReadonlyArray<unknown>): Array<ToolUse> {
   return toolInputs.map((input, index) => ({ id: `toolu_${index}`, input }));
 }
 
