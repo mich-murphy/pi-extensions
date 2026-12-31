@@ -39,7 +39,7 @@ function valueRule(label: string, after = ""): RegExp {
 }
 
 const URL_USERINFO =
-  /(?<label>(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)(?<value>(?:(?!(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)[^\s"'\\])*[^\s"'\\,;])(?=@)/giu;
+  /(?<label>(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:(?!\d{1,5}[/?#]))(?<value>(?:(?!(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)[^\s"'\\])*[^\s"'\\,;])(?=@)/giu;
 
 const CURL_FLAG = String.raw`${LABEL_START}(?:-u|--user)(?:[ \t]+|=)`;
 
