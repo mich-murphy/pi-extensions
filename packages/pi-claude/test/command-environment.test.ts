@@ -131,6 +131,17 @@ describe("Claude environment", () => {
         CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: "0",
       },
     ],
+    [
+      "credential names in mixed case",
+      {
+        Anthropic_Api_Key: "synthetic-key",
+        anthropic_auth_token: "synthetic-auth",
+        Anthropic_Base_Url: "https://fixture.invalid",
+        Claude_Code_Use_Bedrock: "1",
+        Fixture_Keep: "unrelated",
+      },
+      { ...defaults, ...defaultCache, Fixture_Keep: "unrelated" },
+    ],
   ] as const)("preserves the whole environment with %s", (_case, values, expected) => {
     const source = Object.freeze({ ...values });
     expect(subscriptionEnvironment(source)).toStrictEqual(expected);

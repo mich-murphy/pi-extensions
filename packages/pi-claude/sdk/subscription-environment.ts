@@ -93,9 +93,11 @@ export function subscriptionEnvironment(
   source: Readonly<Record<string, string | undefined>> = process.env,
 ): Record<string, string | undefined> {
   const environment = Object.fromEntries(
-    Object.entries(source).filter(
-      ([name]) => !NON_SUBSCRIPTION_AUTH_VARIABLES.has(name) && !STRIPPED_VARIABLES.has(name),
-    ),
+    Object.entries(source).filter(([name]) => {
+      const upper = name.toUpperCase();
+
+      return !NON_SUBSCRIPTION_AUTH_VARIABLES.has(upper) && !STRIPPED_VARIABLES.has(upper);
+    }),
   );
 
   Object.assign(environment, FORCED_VARIABLES);
