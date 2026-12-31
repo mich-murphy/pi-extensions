@@ -294,6 +294,43 @@ describe("Quarantining and replaying Bash output", () => {
     });
   });
 
+  test.each([
+    [
+      "part of one line",
+      "\n\n[Showing last 50.0KB of line 1 (line is 87.9KB). Full output: /tmp/pi-bash-x.log]",
+      "\n\nCommand timed out after 1 seconds",
+      "8,518",
+    ],
+    [
+      "the last lines",
+      "\n\n[Showing lines 41-2040 of 2040. Full output: /tmp/pi-bash-x.log]",
+      "\n\nCommand timed out after 1 seconds",
+      "8,501",
+    ],
+    [
+      "the size limit when the full output was not saved",
+      "\n\n[Showing lines 9-20 of 20 (50.0KB limit). Could not save the full output: disk full]",
+      "\n\nCommand timed out after 1 seconds",
+      "8,521",
+    ],
+    [
+      "one line without a status",
+      "\n\n[Showing last 50.0KB of line 1 (line is 87.9KB). Full output: /tmp/pi-bash-x.log]",
+      "",
+      "8,483",
+    ],
+  ])("recognizes base64 output that Pi truncated to %s", (_label, truncation, status, count) => {
+    expect(sanitizeBashToolResult([textBlock(encoded + truncation + status)])).toStrictEqual({
+      content: [textBlock(base64Notice(count) + status)],
+      detected: "base64",
+    });
+    const readable = [textBlock(prose + truncation + status)];
+    expect(sanitizeBashToolResult(readable)).toStrictEqual({
+      content: readable,
+      detected: undefined,
+    });
+  });
+
   const toolResult = {
     role: "toolResult",
     timestamp: 21,
