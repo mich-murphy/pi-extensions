@@ -63,11 +63,6 @@
       "groupName": "fallow"
     },
     {
-      "description": "Update Effect and its Vitest companion in one PR so the exact Effect pins satisfy the companion's peer dependency",
-      "matchPackageNames": ["effect", "@effect/vitest"],
-      "groupName": "effect"
-    },
-    {
       "description": "Automerge minor bumps for CI and quality-gate dev tools once the full gate passes; @cloudflare/oxlint-config is excluded below so preset updates still get manual rule review",
       "matchPackageNames": [
         "renovate",
