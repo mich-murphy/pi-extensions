@@ -27,13 +27,15 @@ export function isSocketPath(value: string): boolean {
   );
 }
 
+const bidiControl = /\p{Bidi_Control}/u;
+
 export function isLabel(value: string): boolean {
   return (
     value.length > 0 &&
     value.isWellFormed() &&
     Buffer.byteLength(value) <= 128 &&
     !hasControls(value) &&
-    !/\p{Bidi_Control}/u.test(value) &&
+    !bidiControl.test(value) &&
     plainText(value).length > 0
   );
 }
@@ -181,7 +183,7 @@ export function permits(
   );
 }
 
-const bidiControl = /[\u202a-\u202e\u2066-\u2069]/u;
+const bidiReordering = /[\u202a-\u202e\u2066-\u2069]/u;
 
 export function visibleText(value: string): string {
   return Array.from(value, (character) => {
@@ -190,7 +192,7 @@ export function visibleText(value: string): string {
     return code <= 8 ||
       (code >= 11 && code <= 31) ||
       (code >= 127 && code <= 159) ||
-      bidiControl.test(character)
+      bidiReordering.test(character)
       ? `\\u${code.toString(16).padStart(4, "0")}`
       : character;
   }).join("");
