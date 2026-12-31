@@ -20,7 +20,9 @@ export function resourcePathId(path: string, cwd: string): ResourcePath {
 }
 
 export function parseResourcePath(path: string): ResourcePath | undefined {
-  return isAbsolute(path) ? Option.getOrUndefined(decodeResourcePath(resolve(path))) : undefined;
+  return isAbsolute(path) && !path.includes("\0")
+    ? Option.getOrUndefined(decodeResourcePath(resolve(path)))
+    : undefined;
 }
 
 export function pathIsInsideOrEqual(path: string, parent: string): boolean {
