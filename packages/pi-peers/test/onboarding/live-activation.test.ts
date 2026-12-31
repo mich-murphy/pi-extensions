@@ -8,7 +8,7 @@ import type { ManagedSetup } from "../../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import type { Restart } from "../../onboarding/route.js";
 import { saveOwnedPlan } from "../../onboarding/update.js";
-import { wireDelivery } from "../inbox-session-fixture.js";
+import { wireDelivery } from "../support/frames.js";
 import {
   offline,
   runtimeRecorder,

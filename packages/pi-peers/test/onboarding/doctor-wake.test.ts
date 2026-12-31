@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { createAdapterRuntime } from "../../adapter/runtime.js";
-import { wireDelivery } from "../inbox-session-fixture.js";
+import { wireDelivery } from "../support/frames.js";
 import { extensionHost, sandbox, wirePeer } from "./support.js";
 
 describe("Wake", () => {
