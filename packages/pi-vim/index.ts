@@ -240,10 +240,9 @@ class VimEditor extends CustomEditor {
       return;
     }
 
+    this.vimState = NORMAL;
     const steps = command.steps(this.view());
     if (steps === undefined) {
-      this.vimState = NORMAL;
-
       return;
     }
 
@@ -257,7 +256,6 @@ class VimEditor extends CustomEditor {
       return;
     }
 
-    this.vimState = NORMAL;
     this.perform("clamp");
   }
 

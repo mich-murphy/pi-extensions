@@ -934,6 +934,23 @@ describe("Pi binding isolation", () => {
     }
   });
 
+  test.each(["d", "c"])(
+    "Repeating %s when a change handler throws leaves no pending command",
+    (operator) => {
+      const editor = normal("legacy", ["abc", 0, 2]);
+      const fault = new Error("onChange failed");
+      editor.onChange = vi.fn<(text: string) => void>().mockImplementationOnce(() => {
+        throw fault;
+      });
+      editor.handleInput(operator);
+      expect(handleAndCapture(editor, operator)).toBe(fault);
+      expectState(editor, ["", 0, 0]);
+      editor.handleInput("a");
+      editor.handleInput("z");
+      expectState(editor, ["z", 0, 1, insert]);
+    },
+  );
+
   test.each(remaps)(
     "$name bypasses Pi remaps and shortcuts when onChange $callback; real Ctrl+X cancels $prefix then dispatches",
     ({ command, action, prior, result, userResult, prefix, callback }) => {
