@@ -223,6 +223,24 @@ describe("continuation limits within a user prompt", () => {
     expect(h.decisions()).toHaveLength(0);
   });
 
+  test("a recorded tool failure after a nudge allows another check", async () => {
+    const h = await sessionWith({
+      steps: [UNFINISHED, { call: "unknown-tool" }, UNFINISHED, FINISHED],
+      answers: [...positive(), ...positive()],
+    });
+    await h.session.prompt("/continue on");
+    await h.session.prompt("Fix the parser");
+    expect(
+      h.manager
+        .getBranch()
+        .filter((entry) => entry.type === "message")
+        .map(({ message }) => message),
+    ).toContainEqual(expect.objectContaining({ role: "toolResult", isError: true }));
+    expect(h.asks).toHaveBeenCalledTimes(4);
+    expect(h.nudges()).toHaveLength(2);
+    expect(h.requests).toHaveLength(4);
+  });
+
   test("allows three pushes with tool work, then resets the cap on a new user prompt", async () => {
     const h = await sessionWith({
       steps: [
