@@ -40,6 +40,12 @@ export function createPlanLimitedRunner(options: PlanLimitOptions): AgentSdkRun 
     blocks.set(modelId, (blocks.get(modelId) ?? 0) + 1);
   };
 
+  const notifyUsageLimit = (resetsAt: number): void => {
+    Result.try(() => {
+      void Promise.resolve(usageLimitObserver({ resetsAt })).catch(() => undefined);
+    });
+  };
+
   const refuseWhileBlocked = async (
     modelId: string,
     signal: AbortSignal | undefined,
@@ -72,7 +78,7 @@ export function createPlanLimitedRunner(options: PlanLimitOptions): AgentSdkRun 
 
     if (Result.isSuccess(checked) && isCurrent(checked.success)) {
       recordBlock(modelId);
-      void usageLimitObserver({ resetsAt: checked.success });
+      notifyUsageLimit(checked.success);
       return new SdkResultError({ terminalReason: undefined, category: "usage-limit" });
     }
 
@@ -103,7 +109,7 @@ export function createPlanLimitedRunner(options: PlanLimitOptions): AgentSdkRun 
     }
 
     if (resetsAt !== undefined) {
-      void usageLimitObserver({ resetsAt });
+      notifyUsageLimit(resetsAt);
     }
 
     return stop._tag === "SdkOverageError" ? new SdkOverageError({ resetsAt }) : stop;

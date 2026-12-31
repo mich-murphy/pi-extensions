@@ -355,6 +355,49 @@ describe("Plan-limited turns", () => {
     expect(fixture.sdk.returns).toStrictEqual([{ query: 0, aborted: true }]);
   });
 
+  test.each([
+    {
+      behavior: "throws",
+      fail: () => {
+        throw new Error("synthetic observer failure");
+      },
+    },
+    {
+      behavior: "rejects",
+      fail: async () => {
+        throw new Error("synthetic observer failure");
+      },
+    },
+    { behavior: "returns", fail: () => undefined },
+  ])("keeps the Pi usage-limit failure when the reset observer $behavior", async ({ fail }) => {
+    const sdk = scriptedQuery(stop, success);
+    const notices: Array<{ resetsAt: number }> = [];
+    const run = createPlanLimitedRunner({
+      claudeExecutable: "/offline/claude",
+      sdkEnvironment: {},
+      runSdkQuery: sdk.runSdkQuery,
+      allowExtraUsage: () => false,
+      usageLookup: () => Effect.succeed(currentReset),
+      usageLimitObserver: (notice): void | Promise<void> => {
+        notices.push(notice);
+        return fail();
+      },
+    });
+    const stream = () => createAgentSdkStream({ model: sonnet, context: prompt, options: {}, run });
+    const results = await withStderr(async () => [
+      await stream().result(),
+      await stream().result(),
+    ]);
+    expect(results).toMatchObject(
+      Array.from({ length: 2 }, () => ({
+        stopReason: "error",
+        errorMessage: "Claude usage or billing limit reached; `/claude usage` shows your limits.",
+      })),
+    );
+    expect(notices).toStrictEqual([report(currentReset), report(currentReset)]);
+    expect(sdk.calls).toHaveLength(1);
+  });
+
   test("remembers separate model decisions across new stops and bypasses without clearing on Extra Usage", async () => {
     const fixture = plan(
       [stop, success, success, success, stop, success, success, success],
