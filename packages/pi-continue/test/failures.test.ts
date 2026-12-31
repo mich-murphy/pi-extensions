@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { negative, reply } from "./support/classifier";
+import { negative, positive, reply } from "./support/classifier";
 import { FINISHED, sessionWith, UNFINISHED } from "./support/session";
 
 const fail = reply({}, "error", "No sign-in");
@@ -52,6 +52,23 @@ describe("classifier failures and recovery", () => {
     expect(h.asks).toHaveBeenCalledTimes(2);
     expect(h.status.mock.calls).toStrictEqual([footer, ["continue", undefined]]);
     expect(h.decisions()).toStrictEqual([failure]);
+  });
+
+  test("a full classifier response missing push fails the check instead of nudging", async () => {
+    const [, short] = positive();
+    const h = await sessionWith({
+      steps: [UNFINISHED, FINISHED],
+      answers: [short, short, ...positive()],
+    });
+    await h.session.prompt("/continue on");
+    h.notices.mockClear();
+    await h.session.prompt("Fix the parser");
+    expect(h.decisions()).toStrictEqual([{ push: false, error: "Jev gave no answer for push" }]);
+    expect(h.notices.mock.calls).toStrictEqual([
+      ["Automatic continue couldn't check this turn: Jev gave no answer for push", "warning"],
+    ]);
+    expect(h.nudges()).toHaveLength(0);
+    expect(h.requests).toHaveLength(1);
   });
 
   test.each([

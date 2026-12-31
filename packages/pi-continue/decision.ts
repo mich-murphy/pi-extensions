@@ -138,7 +138,7 @@ function valid(probability: number): number {
   throw new Error("Jev gave a probability outside 0 to 1");
 }
 
-function read({ answers, stopReason, errorMessage }: ClassifierResult): Answers {
+function read({ answers, stopReason, errorMessage }: ClassifierResult, asksPush: boolean): Answers {
   if (stopReason === "aborted") {
     throw new Error("Jev took longer than two seconds");
   }
@@ -165,11 +165,13 @@ function read({ answers, stopReason, errorMessage }: ClassifierResult): Answers 
   const total = (reasons: object) =>
     Object.keys(reasons).reduce((sum, name) => sum + valid(reason.probabilities[name] ?? 0), 0);
 
+  const step = probabilityOf("step");
+
   return {
     unfinished: total(UNFINISHED),
     held: (total(HELD) + probabilityOf("blocked")) / 2,
-    step: probabilityOf("step"),
-    push: "push" in answers ? probabilityOf("push") : probabilityOf("step"),
+    step,
+    push: asksPush ? probabilityOf("push") : step,
     reason: reason.choice,
   };
 }
@@ -188,7 +190,10 @@ export async function classifyContinuation(
 
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   const ask = async (context: ClassifierContext) =>
-    read(await registry.classify(jev, context, { signal, maxRetries: 0 }));
+    read(
+      await registry.classify(jev, context, { signal, maxRetries: 0 }),
+      "push" in context.questions,
+    );
   const [fullRequest, shortRequest] = requests(input);
   const [full, short] = await Promise.all([ask(fullRequest), ask(shortRequest)]);
 
