@@ -52,6 +52,11 @@ export async function waitFor<A>(
         return;
       }
 
+      if (deadline <= performance.now()) {
+        finish(new ConnectionFailureError("unavailable", false));
+        return;
+      }
+
       if (!settled) {
         settled = true;
         cleanup();
