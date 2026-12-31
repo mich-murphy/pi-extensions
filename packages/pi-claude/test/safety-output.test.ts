@@ -280,6 +280,20 @@ describe("Quarantining and replaying Bash output", () => {
     },
   );
 
+  test("recognizes base64 output before a timeout message that contains punctuation", () => {
+    const status =
+      "Command timed out after 5 seconds. The shell exited with code 0 after 0.1 seconds, but background processes it started kept writing output until the timeout.";
+    expect(sanitizeBashToolResult([textBlock(`${encoded}\n\n${status}`)])).toStrictEqual({
+      content: [textBlock(`${base64Notice("8,559")}\n\n${status}`)],
+      detected: "base64",
+    });
+    const readable = [textBlock(`${prose}\n\n${status}`)];
+    expect(sanitizeBashToolResult(readable)).toStrictEqual({
+      content: readable,
+      detected: undefined,
+    });
+  });
+
   const toolResult = {
     role: "toolResult",
     timestamp: 21,

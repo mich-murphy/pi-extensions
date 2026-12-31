@@ -274,7 +274,13 @@ export function sanitizeBashToolResult(
       : Option.getOrUndefined(decodeBashStructuredOutput(structuredContent));
 
   const combinedText = combineText(content);
-  const contentKind = suspiciousOutputKind(combinedText);
+  const displayStatus = trailingBashStatus(combinedText);
+
+  const contentKind =
+    suspiciousOutputKind(combinedText) ??
+    (displayStatus === undefined
+      ? undefined
+      : suspiciousOutputKind(combinedText.slice(0, -displayStatus.length)));
 
   const structuredKind =
     contentKind === undefined && structured !== undefined
@@ -294,7 +300,7 @@ export function sanitizeBashToolResult(
 
   const status: QuarantineStatus =
     structured === undefined
-      ? { suffix: trailingBashStatus(combinedText) }
+      ? { suffix: displayStatus }
       : { exitCode: structured.exit_code, wallTimeSeconds: structured.wall_time_seconds };
 
   const notice = quarantineNotice(detected, characters, status);
