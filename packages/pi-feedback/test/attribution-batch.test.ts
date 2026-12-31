@@ -36,6 +36,23 @@ describe("parallel batch attribution", () => {
     ],
     ["sibling directory", "/tmp/project-123-old/item-123", missing, extensionRead, "peer", false],
     ["longer filename", `${file}-old`, missing, extensionRead, "peer", false],
+    ["same ending under another root", `/elsewhere${file}`, missing, extensionRead, "peer", false],
+    ["same ending under a dashed root", `/else-${file}`, missing, extensionRead, "peer", false],
+    ["same ending under home", `~${file}`, missing, extensionRead, "peer", false],
+    ["same ending under a variable", `$ROOT${file}`, missing, extensionRead, "peer", false],
+    ["directory under another root", `/elsewhere${dir}`, missing, extensionRead, "peer", false],
+    ["braced variable", `\${ROOT}${file}`, missing, extensionRead, "peer", false],
+    ["command substitution", `$(pwd)${file}`, missing, extensionRead, "peer", false],
+    ["redirect", `echo x >${file}`, missing, extensionRead, "peer", true],
+    ["long option value", `--out=${file}`, missing, extensionRead, "peer", true],
+    ["short option value", `-o${file}`, missing, extensionRead, "peer", true],
+    ["file URL", `file://${file}`, missing, extensionRead, "peer", true],
+    ["file URL with a host", `file://localhost${file}`, missing, extensionRead, "peer", true],
+    ["combined short options", `tar -cf${file} src`, missing, extensionRead, "peer", true],
+    ["escaped slash", `touch \\${file}`, missing, extensionRead, "peer", true],
+    ["piped command", `/bin/cat|${file}`, missing, extensionRead, "peer", true],
+    ["escaped newline", String.raw`/bin/cat\n${file}`, missing, extensionRead, "peer", true],
+    ["second mention is exact", `/elsewhere${file} ${file}`, missing, extensionRead, "peer", true],
     ["self only", file, missing, extensionRead, "target", false],
     ["builtin read", file, missing, builtin("read", false), "peer", false],
     ["annotated extension", file, missing, hint, "peer", false],
@@ -53,6 +70,17 @@ describe("parallel batch attribution", () => {
       ).toBe(expected);
     },
   );
+
+  test("matches a very long failed path", { timeout: 2000 }, () => {
+    const long = `${file}${".".repeat(100_000)}a`;
+    const calls = [failing(long), peer(long)];
+    expect(isParallelBatch(failing(long), missing, calls, () => false)).toBe(true);
+  });
+
+  test("checks long joined paths without rescanning them", { timeout: 2000 }, () => {
+    const calls = [failing(), peer(file.repeat(8000))];
+    expect(isParallelBatch(failing(), missing, calls, () => false)).toBe(false);
+  });
 
   test.each(["read", "ls", "grep", "find", "bash"])(
     "recognizes read-only builtin metadata for %s",

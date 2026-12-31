@@ -99,24 +99,19 @@ export function createSearchOutcomes(
   piVersion: string,
   clock?: Clock,
 ) {
-  type Deployment = { entry: string; build?: string };
+  type Deployment = { readonly entry: string; readonly build: string };
   let deployment: Deployment | undefined;
   let pending: Counts | undefined;
   let dropped = 0;
 
-  const start = async (enabled = true): Promise<void> => {
+  const start = (enabled = true): void => {
     deployment = undefined;
     pending = undefined;
     const entry = enabled ? searchEntry(pi.getAllTools()) : undefined;
-    if (entry === undefined) {
-      return;
-    }
+    const build = entry === undefined ? undefined : searchBuild(entry);
 
-    const current: Deployment = { entry };
-    deployment = current;
-    const build = await searchBuild(entry);
-    if (build !== undefined) {
-      current.build = build;
+    if (entry !== undefined && build !== undefined) {
+      deployment = { entry, build };
     }
   };
 
@@ -125,7 +120,7 @@ export function createSearchOutcomes(
     branch: () => ReadonlyArray<SessionEntry> | undefined,
   ): void => {
     if (
-      deployment?.build === undefined ||
+      deployment === undefined ||
       event.toolName !== SEARCH_HISTORY ||
       event.parentToolCallId !== undefined ||
       event.durationMs === undefined
@@ -145,21 +140,20 @@ export function createSearchOutcomes(
     const known = deployment;
     const batch = pending;
     pending = undefined;
-    if (known?.build === undefined || batch === undefined) {
+    if (known === undefined || batch === undefined) {
+      return;
+    }
+
+    await Promise.resolve();
+    if (deployment !== known) {
       return;
     }
 
     const count = batch.failures + batch.successes + batch.unknown;
     const entry = searchEntry(pi.getAllTools());
-    if (entry !== known.entry || (await searchBuild(entry)) !== known.build) {
-      if (deployment === known) {
-        deployment = undefined;
-        dropped += count;
-      }
-      return;
-    }
-
-    if (deployment !== known) {
+    if (entry !== known.entry || searchBuild(entry) !== known.build) {
+      deployment = undefined;
+      dropped += count;
       return;
     }
     try {

@@ -1,11 +1,11 @@
 import { dirname } from "node:path";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import type { ToolSource } from "./owner.ts";
+import { mentions } from "./path-start.ts";
 
 const READ_ONLY_BUILTINS: ReadonlySet<string> = new Set(["read", "ls", "grep", "find"]);
 const MISSING_PATH = /ENOENT|no such file|not found|does not exist|cannot find/iu;
 const ABSOLUTE_PATH = /(?<![\w/~.])\/[^\s'"`,;:()[\]{}<>]+/gu;
-const PATH_CHAR = /[^\s'"`,;:()[\]{}<>]/u;
 const MIN_DIRECTORY_DEPTH = 2;
 
 export type BatchCall = { readonly id: string; readonly name: string; readonly args: JsonObject };
@@ -33,20 +33,8 @@ function stringsIn(value: JsonValue): Array<string> {
 
 function pathsIn(texts: ReadonlyArray<string>): Array<string> {
   return texts.flatMap((text) =>
-    [...text.matchAll(ABSOLUTE_PATH)].map((match) => match[0].replace(/\.+$/u, "")),
+    [...text.matchAll(ABSOLUTE_PATH)].map((match) => match[0].replace(/(?<!\.)\.+$/u, "")),
   );
-}
-
-function mentions(text: string, path: string): boolean {
-  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
-    const next = text[at + path.length];
-
-    if (next === undefined || !PATH_CHAR.test(next)) {
-      return true;
-    }
-  }
-
-  return false;
 }
 
 function deepEnough(directory: string): boolean {

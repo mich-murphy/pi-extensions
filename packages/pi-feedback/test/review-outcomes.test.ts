@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import {
   appendFile,
   copyFile,
@@ -263,7 +264,7 @@ describe("search outcome recording", () => {
       "1.10.0",
       ledger.clock,
     );
-    await recorder.start();
+    recorder.start();
     recorder.observe(
       {
         type: "tool_execution_end",
@@ -277,6 +278,63 @@ describe("search outcome recording", () => {
     );
     await recorder.flush();
     await assertUnobserved(ledger);
+  });
+
+  test("records a search that completes before the installed build is known", async () => {
+    const ledger = await createLedger();
+    const { entry } = await samples(ledger);
+    const build = await fingerprint(ledger, entry);
+    const host = createHost(ledger);
+    const assistant = await host.assistant([{ id: "search", name: SEARCH }]);
+    const recorder = createSearchOutcomes(
+      { getAllTools: () => [tool(entry)] },
+      ledger.file,
+      "1.10.0",
+      ledger.clock,
+    );
+    recorder.start();
+    recorder.observe(
+      {
+        type: "tool_execution_end",
+        toolName: SEARCH,
+        toolCallId: "search",
+        result: self(assistant.id),
+        durationMs: 1,
+        isError: false,
+      },
+      () => host.session().getBranch(),
+    );
+    await recorder.flush();
+    await expect(outcomeRows(ledger)).resolves.toMatchObject([{ build, ...SELF }]);
+  });
+
+  test("never credits an early search to source edited after recording started", async () => {
+    const ledger = await createLedger();
+    const { entry, history } = await samples(ledger);
+    const host = createHost(ledger, { tools: [tool(entry)], hasUI: false });
+    await host.start();
+    await host.command("off");
+    const call = { name: SEARCH, id: "just-on", args: { query: "synthetic search" } };
+    const assistant = await host.assistant([call]);
+    const turnedOn = host.command("on");
+    appendFileSync(history, "// changed\n");
+    await turnedOn;
+    await host.call(call, { result: self(assistant.id), durationMs: 0, isError: false });
+    await host.endRun();
+    await assertUnobserved(ledger);
+  });
+
+  test("records a search made straight after feedback is turned back on", async () => {
+    const ledger = await createLedger();
+    const { entry } = await samples(ledger);
+    const host = createHost(ledger, { tools: [tool(entry)], hasUI: false });
+    await host.start();
+    await host.command("off");
+    await observe(host, self, "while-off");
+    await host.command("on");
+    await observe(host, original, "just-on");
+    await host.endRun();
+    await expect(outcomeRows(ledger)).resolves.toMatchObject([OTHER]);
   });
 
   test("sums mixed completions in a single batch and reports unknown exposure offline", async () => {
