@@ -152,6 +152,33 @@ describe("Registered cache diagnostics", () => {
     expect(readFileSync(log, "utf8")).toBe(bytes);
   });
 
+  test.each(["input", "output", "cacheRead", "cacheWrite"] as const)(
+    "omits usage with a non-finite %s counter without dropping the next turn",
+    (counter) => {
+      using fixture = workspace();
+      const log = join(fixture.root, "cache.jsonl");
+      env.PI_SKILLS_CACHE_DEBUG = log;
+      using hosts = fakeHosts();
+      const host = hosts.create(fixture.cwd);
+      host.start({ id: "usage-session" });
+      for (const value of [Number.NaN, Infinity, -Infinity]) {
+        host.record({ ...completed, usage: { ...completed.usage, [counter]: value } });
+      }
+      host.record(completed);
+      expect(debugRows(readFileSync(log, "utf8"))).toMatchObject([
+        {
+          type: "usage",
+          input: 1,
+          output: 5,
+          cacheRead: 2,
+          cacheWrite: 4,
+          promptTokens: 7,
+          cacheReadPercent: 28.6,
+        },
+      ]);
+    },
+  );
+
   test.each([
     [
       "two contributed skills",
