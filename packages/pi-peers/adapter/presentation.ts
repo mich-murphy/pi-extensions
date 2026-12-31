@@ -651,8 +651,11 @@ const LINK_WORDS: Record<LinkState["state"], string> = {
 };
 
 function clock(value: number | undefined): string {
-  return value !== undefined && Number.isSafeInteger(value) && value > 0
-    ? new Date(value).toISOString().slice(11, 19)
+  return value !== undefined &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= 8_640_000_000_000_000
+    ? new Date(value).toISOString().slice(-13, -5)
     : "";
 }
 
