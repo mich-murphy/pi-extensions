@@ -135,7 +135,7 @@ The following table lists the limits:
 | Item | Limit |
 | --- | --- |
 | Frame | 32 KiB, including the length prefix |
-| Message `content` | 24,576 bytes of UTF-8 |
+| Message `content` | 24,576 bytes of UTF-8, and the full frame must still fit after JSON escaping |
 | `refs` in a wire message | 8. `peers_send` doesn't set them. |
 | Inbox | 64 messages, up to 1 MiB |
 | Receipts | Up to 1,024 for each session, for at least 10 minutes while the session runs |
