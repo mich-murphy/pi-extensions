@@ -485,6 +485,13 @@ describe("reserved result normalization", () => {
   });
 });
 
+function styledBinary(controls: number) {
+  return (
+    "\u001b[31m\0\u001b[12;40H.".repeat(controls) +
+    "\u001b[31m.\u001b[12;40H.".repeat(500 - controls)
+  );
+}
+
 describe("Registered Bash safety hooks", () => {
   const tools = ["bash", "Bash", "read", "local-tool"];
   const discovery = 'cat "$(command -v __pi_fixture_42)"';
@@ -601,6 +608,30 @@ describe("Registered Bash safety hooks", () => {
       );
     },
   );
+
+  const styledBase64 = "\u001b[31mA\u001b[12;40HA".repeat(512);
+
+  test.each([
+    ["just below the base64 minimum", styledBase64 + "A".repeat(7167), undefined],
+    [
+      "at the base64 minimum",
+      styledBase64 + "A".repeat(7168),
+      { content: [textBlock(base64Notice("14,848"))] },
+    ],
+    ["just below the binary density cutoff", styledBinary(14), undefined],
+    [
+      "at the binary density cutoff",
+      styledBinary(15),
+      { content: [textBlock(binaryNotice("7,500"))] },
+    ],
+  ])("classifies parameterized CSI output %s", async (_label, output, expected) => {
+    await withWorkspace(async (ws) =>
+      withClaudeHost(ws, async (host) => {
+        const event = { toolName: "bash", content: [textBlock(output)] };
+        expect(host.fire("tool_result", event, { hasUI: false })).toStrictEqual(expected);
+      }),
+    );
+  });
 
   test("replaces images and binary structured output with the base64 display notice", async () => {
     await withWorkspace(async (ws) =>

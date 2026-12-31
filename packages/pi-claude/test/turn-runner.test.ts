@@ -619,6 +619,26 @@ describe("Claude SDK query options", () => {
   };
   const adaptive = modelFixture({ id: "claude-sonnet-5-6", reasoning: true });
   test.each([
+    ["Haiku", haiku, { thinking: { type: "enabled", budgetTokens: 1024 } }],
+    ["Sonnet", adaptive, { effort: "low" }],
+  ] as const)(
+    "omits reasoning settings when %s does not support reasoning",
+    async (_, model, expected) => {
+      const requested = { reasoning: "minimal" } as const;
+      const disabled = await capturedParameters(
+        requestFixture(),
+        { ...model, reasoning: false },
+        requested,
+      );
+      const enabled = await capturedParameters(requestFixture(), model, requested);
+      expect(disabled.options).toBeDefined();
+      expect(disabled.options).not.toHaveProperty("thinking");
+      expect(disabled.options).not.toHaveProperty("effort");
+      expect(enabled.options).toMatchObject(expected);
+    },
+  );
+
+  test.each([
     ["no level", {}, { type: "disabled" }],
     ["minimal default", { reasoning: "minimal" }, { type: "enabled", budgetTokens: 1024 }],
     ["low default", { reasoning: "low" }, { type: "enabled", budgetTokens: 2048 }],

@@ -1,4 +1,5 @@
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
+import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { Schema } from "effect";
 import { createDeferredPiTools } from "../sdk/deferred-tools";
 import type { CatalogTool } from "../sdk/tool-catalog";
@@ -25,13 +26,18 @@ export function contractOf(schema: Readonly<Record<string, Schema.Json>>) {
   return { type, properties, required, additionalProperties, definitions };
 }
 
-export async function advertisedTools(catalog: ReadonlyArray<CatalogTool>) {
-  const server = createSdkMcpServer({
-    name: "pi",
-    version: "0.1.0",
-    tools: createDeferredPiTools(catalog),
-    alwaysLoad: true,
-  });
+export async function advertisedTools(
+  source: ReadonlyArray<CatalogTool> | McpSdkServerConfigWithInstance,
+) {
+  const server =
+    "instance" in source
+      ? source
+      : createSdkMcpServer({
+          name: "pi",
+          version: "0.1.0",
+          tools: createDeferredPiTools(source),
+          alwaysLoad: true,
+        });
 
   const response = Promise.withResolvers<unknown>();
 

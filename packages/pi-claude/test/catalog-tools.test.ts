@@ -341,6 +341,25 @@ describe("Claude tool schemas", () => {
     expect(listed[2]?.inputSchema).toHaveProperty("definitions.__schema0.anyOf");
   });
 
+  test("advertises const values in a tool property and in its anyOf alternatives", async () => {
+    const properties = {
+      mode: { type: "string", const: "preview" },
+      choice: {
+        anyOf: [
+          { type: "boolean", const: false },
+          { type: "number", const: 7 },
+        ],
+      },
+    };
+    const tool = { ...read, parameters: { type: "object", properties } };
+    const { options } = await capturedParameters(requestFixture({ tools: [tool] }));
+    const server = options?.mcpServers?.pi;
+    assert(server?.type === "sdk");
+    const [listed] = await advertisedTools(server);
+    expect(listed?.name).toBe("read");
+    expect(listed?.inputSchema.properties).toStrictEqual(properties);
+  });
+
   test("advertises a type list containing integer as a union without changing the input schema", async () => {
     const parameters = {
       type: "object",

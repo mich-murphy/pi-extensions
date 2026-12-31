@@ -453,6 +453,21 @@ describe("Plan observations and Extra Usage", () => {
     },
   );
 
+  test("finishes a billed turn when the supplied SDK environment enables Extra Usage", async () => {
+    const sdk = scriptedQuery({
+      steps: [() => billedFlag, () => textDelta("after overage"), () => resultMessage()],
+    });
+    const run = createClaudeAgentSdkRunner({
+      ...installed,
+      sdkEnvironment: { PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" },
+      runSdkQuery: sdk.runSdkQuery,
+    });
+    await expect(drain(run(requestFixture(), sonnet))).resolves.toStrictEqual([
+      { type: "text_delta", text: "after overage" },
+      { type: "done", reason: "stop" },
+    ]);
+  });
+
   const wording =
     ". Stopped to avoid Extra Usage: run /claude extra-usage on and send a message to continue now.";
 
