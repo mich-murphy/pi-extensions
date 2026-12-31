@@ -295,6 +295,18 @@ describe("strict wire frame schemas", () => {
     expectInvalid(reply("register", { tag: "ok", value: {} }));
   });
 
+  test.each([
+    ["close", "local-client"],
+    ["gateway.restart", "local-client"],
+    ["ping", "remote-link"],
+    ["unwatch", "remote-link"],
+  ] as const)("accepts the canonical %s acknowledgement but not extra fields", (op, role) => {
+    expectValid(reply(op, { tag: "ok", value: {} }), role);
+    const extra = reply(op, { tag: "ok", value: { extra: true } });
+    expect(() => decodeFrame(frameBytes(JSON.stringify(extra)), role)).toThrow(ProtocolError);
+    expect(() => encodeFrame(extra, role)).toThrow(ProtocolError);
+  });
+
   test("binds restart acknowledgements and config mismatch replies to their allowed roles", () => {
     const ack = reply("gateway.restart", { tag: "ok", value: {} });
     expectValid(ack);

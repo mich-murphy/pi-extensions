@@ -269,6 +269,8 @@ const sendOutcome = Schema.Union([
   }),
 ]);
 
+const emptyAck = Schema.Record(Schema.String, Schema.Never);
+
 const results = [
   result("register", Schema.Struct({ peer: Peer, scopeIds: scopeIds(4) }), [
     ...baseCodes,
@@ -276,10 +278,10 @@ const results = [
     "already_registered",
     "descriptor_too_large",
   ]),
-  result("close", Schema.Struct({}), baseCodes),
-  result("gateway.restart", Schema.Struct({}), baseCodes),
-  result("ping", Schema.Struct({}), baseCodes),
-  result("unwatch", Schema.Struct({}), baseCodes),
+  result("close", emptyAck, baseCodes),
+  result("gateway.restart", emptyAck, baseCodes),
+  result("ping", emptyAck, baseCodes),
+  result("unwatch", emptyAck, baseCodes),
   result(
     "discover",
     Schema.Struct({ peers: boundedArray(descriptor, 60), watching: Schema.Boolean }),
