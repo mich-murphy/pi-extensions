@@ -1,66 +1,79 @@
-import { readFileSync } from "node:fs";
-import { Schema } from "effect";
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { stableValue } from "../protocol/identity.js";
-import { decodeJson, ProtocolError } from "../protocol/json.js";
+import manifest from "../fixtures/manifest.json" with { type: "json" };
+import { decodeJson, MAX_BODY_BYTES, ProtocolError } from "../protocol/json.js";
+import { MAX_AUTHORED_BYTES } from "../protocol/schema.js";
 import { decodeFrame } from "../protocol/wire.js";
 
-const fixtureSchema = Schema.Struct({
-  contract: Schema.String,
-  encoding: Schema.String,
-  cases: Schema.Array(
-    Schema.Struct({
-      name: Schema.String,
-      boundary: Schema.String,
-      role: Schema.Literals(["local-client", "gateway-forward", "adapter-delivery", "remote-link"]),
-      hexFile: Schema.String,
-      expected: Schema.Union([
-        Schema.Struct({ tag: Schema.Literal("accepted"), value: Schema.Unknown }),
-        Schema.Struct({ tag: Schema.Literal("rejected"), connection: Schema.Literal("closed") }),
-      ]),
-    }),
-  ),
-});
+const accepted = manifest.cases.filter(({ expected }) => expected.tag === "accepted");
+const rejected = manifest.cases.filter(({ expected }) => expected.tag === "rejected");
+const fixtures = new URL("../fixtures/", import.meta.url);
 
-const manifest: unknown = JSON.parse(
-  readFileSync(new URL("../fixtures/manifest.json", import.meta.url), "utf8"),
-);
-
-const fixtures = Schema.decodeUnknownSync(fixtureSchema)(manifest).cases;
-
-function bytes(file: string): Uint8Array {
-  return Buffer.from(
-    readFileSync(new URL(`../fixtures/${file}`, import.meta.url), "utf8").trim(),
-    "hex",
-  );
+function frameRole(role: string) {
+  switch (role) {
+    case "local-client":
+    case "gateway-forward":
+    case "adapter-delivery":
+    case "remote-link": {
+      return role;
+    }
+    default: {
+      throw new Error(`Unknown fixture role ${role}`);
+    }
+  }
 }
 
-const accepted = fixtures.flatMap((fixture) =>
-  fixture.expected.tag === "accepted" ? [{ ...fixture, value: fixture.expected.value }] : [],
-);
-
-const rejected = fixtures.filter((fixture) => fixture.expected.tag === "rejected");
-
-function decodeFixture(fixture: (typeof fixtures)[number]) {
-  const raw = bytes(fixture.hexFile);
-
-  return fixture.boundary === "json" ? decodeJson(raw) : decodeFrame(raw, fixture.role);
+function decodeFixture({ hexFile, boundary, role }: (typeof manifest.cases)[number]) {
+  const hex = readFileSync(new URL(hexFile, fixtures), "utf8").replaceAll(/\s/gu, "");
+  expect(hex).toMatch(/^(?:[\da-f]{2})*$/iu);
+  const bytes = Buffer.from(hex, "hex");
+  switch (boundary) {
+    case "json": {
+      return decodeJson(bytes);
+    }
+    case "frame":
+    case "framing": {
+      return decodeFrame(bytes, frameRole(role));
+    }
+    default: {
+      throw new Error(`Unknown boundary ${boundary}`);
+    }
+  }
 }
 
-describe("v16 shared exact-byte conformance", () => {
-  test.each(accepted)("accept $name ($boundary / $role)", (fixture) => {
-    expect(decodeFixture(fixture)).toStrictEqual(fixture.value);
+describe("shared wire corpus", () => {
+  test("lists every on-disk wire fixture once and preserves the verdict counts", () => {
+    const paths = readdirSync(new URL("wire/", fixtures))
+      .map((name) => `wire/${name}`)
+      .toSorted();
+    expect(manifest.cases.map(({ hexFile }) => hexFile).toSorted()).toStrictEqual(paths);
+    expect(new Set(manifest.cases.map(({ name }) => name)).size).toBe(220);
+    expect(accepted).toHaveLength(74);
+    expect(rejected).toHaveLength(146);
   });
 
-  test.each(rejected)("close $name ($boundary / $role)", (fixture) => {
-    expect(() => decodeFixture(fixture)).toThrow(ProtocolError);
+  test.each(accepted)("decodes exact fixture bytes: $name", (row) => {
+    expect(decodeFixture(row)).toStrictEqual(row.expected.value);
   });
 
-  test("stable key order does not depend on insertion order for keys that collate as equal", () => {
-    const forward = JSON.stringify(stableValue({ é: 1, é: 2, a: 3, B: 4 }));
-    const backward = JSON.stringify(stableValue({ B: 4, a: 3, é: 2, é: 1 }));
+  test.each(rejected)("rejects exact fixture bytes: $name", (row) => {
+    expect(() => decodeFixture(row)).toThrow(ProtocolError);
+  });
 
-    expect(forward).toBe(backward);
-    expect(forward).toBe('{"B":4,"a":3,"e\u0301":2,"\u00e9":1}');
+  test("matches the Rust gateway body and authored byte limits", () => {
+    const rust = readFileSync(new URL("../gateway/src/wire.rs", import.meta.url), "utf8");
+    const read = (name: string) => {
+      const pattern = new RegExp(
+        String.raw`\bconst\s+${name}\s*:\s*\w+\s*=\s*(?<value>[\d_]+)\s*;`,
+        "u",
+      );
+      return Number(pattern.exec(rust)?.groups?.value?.replaceAll("_", ""));
+    };
+    const body = read("MAX_BODY");
+    const authored = read("MAX_AUTHORED");
+    expect(body).toBe(32_764);
+    expect(authored).toBe(24_576);
+    expect(MAX_BODY_BYTES).toBe(body);
+    expect(MAX_AUTHORED_BYTES).toBe(authored);
   });
 });

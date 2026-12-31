@@ -4,7 +4,7 @@ set -euo pipefail
 report_dir=$1
 label=$2
 suites=(
-  packages/pi-peers/test/adapter-native.test.ts
+  packages/pi-peers/test/native-gateway.native.test.ts
   packages/pi-peers/test/onboarding/diagnosis.native.test.ts
   packages/pi-peers/test/onboarding/lifecycle.native.test.ts
   packages/pi-peers/test/onboarding/setup-lock.native.test.ts

@@ -28,6 +28,7 @@ export default defineConfig({
     include: ["packages/*/test/**/*.test.ts"],
     setupFiles: ["test-support/isolate-git.ts"],
     maxWorkers: 2,
+    isolate: false,
     coverage: {
       provider: "istanbul",
       reporter: ["text", "json", "json-summary"],

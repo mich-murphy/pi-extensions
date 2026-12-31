@@ -249,6 +249,41 @@ describe("owner attribution", () => {
       undefined,
       claude,
     ],
+    [
+      "fractional exit code",
+      "bash",
+      "[Base64-like bash output quarantined by pi-claude and kept out of context (8,192 characters; exit code 1.5 (0.2s)).]",
+      undefined,
+      claude,
+    ],
+    [
+      "extreme exit code and time",
+      "bash",
+      "[Base64-like bash output quarantined by pi-claude and kept out of context (8,192 characters; exit code 1e+21 (Infinitys)).]",
+      undefined,
+      claude,
+    ],
+    [
+      "punctuation instead of numbers",
+      "bash",
+      "[Binary-like bash output quarantined by pi-claude and kept out of context (, characters; exit code 1 (e+s)).]",
+      undefined,
+      unowned,
+    ],
+    [
+      "text instead of a character count",
+      "bash",
+      "[Binary-like bash output quarantined by pi-claude and kept out of context (not a count).]",
+      undefined,
+      unowned,
+    ],
+    [
+      "text instead of an exit code",
+      "bash",
+      "[Binary-like bash output quarantined by pi-claude and kept out of context (5,000 characters; exit code none).]",
+      undefined,
+      unowned,
+    ],
     ["echoed notice", "bash", output, { output: notice }, unowned],
     ["wrong structured type", "bash", notice, { output: 42 }, unowned],
     ["null structured result", "bash", notice, null, unowned],
@@ -320,6 +355,20 @@ describe("owner attribution", () => {
     ["Read failed '/fixture/agent/sessions-old/x'", []],
     ["Read failed '/home/u/.pi/agent/sessions-other/x'", []],
     ["/home/u/.pi/agent/sessions/../auth.json", []],
+    ["ENOENT: /elsewhere/home/u/.pi/agent/sessions/x.jsonl", []],
+    ["ENOENT: ~/home/u/.pi/agent/sessions/x.jsonl", []],
+    ["ENOENT: /elsewhere/~/.pi/agent/sessions/x.jsonl", []],
+    ["ENOENT: /backup/home/u/.pi/agent/sessions/--home-u-dev-x--/a.jsonl", []],
+    ["ENOENT: ~/backup/--home-u-dev-x--/a.jsonl", []],
+    ["ENOENT: sessions/--home-u-dev-x--/a.jsonl", ["/home/u/.pi/agent/sessions/--home-u-dev-x--"]],
+    ["--session=/home/u/.pi/agent/sessions/x.jsonl", ["/home/u/.pi/agent/sessions/x.jsonl"]],
+    ["file:///home/u/.pi/agent/sessions/x.jsonl", ["/home/u/.pi/agent/sessions/x.jsonl"]],
+    ["ls: cannot access ‘/home/u/.pi/agent/sessions/x ’", ["/home/u/.pi/agent/sessions/x"]],
+    ["file://localhost/home/u/.pi/agent/sessions/x", ["/home/u/.pi/agent/sessions/x"]],
+    [
+      "/home/u/.pi/agent/sessions/x:/home/u/.pi/agent/sessions/y",
+      ["/home/u/.pi/agent/sessions/x", "/home/u/.pi/agent/sessions/y"],
+    ],
     ["ENOENT: /home/u/.pi/agent/sessions/x.jsonl.", ["/home/u/.pi/agent/sessions/x.jsonl"]],
     [
       "ls: cannot access '~/.pi/agent/sessions/x': Permission denied",
@@ -341,6 +390,27 @@ describe("owner attribution", () => {
     ["make: *** [all] Error 2", []],
   ] as const)("extracts only bounded Pi session paths from %s", (text, paths) => {
     expect(owner.piPathsIn(text)).toStrictEqual(paths);
+  });
+
+  test.each(["/home/u/.pi/agent/sessions", "=/home/u/.pi/agent/sessions", "/--home-u-x--"])(
+    "extracts paths from a long run of %s without rescanning it",
+    { timeout: 2000 },
+    (unit) => {
+      expect(owner.piPathsIn(unit.repeat(8000)).length).toBeLessThan(2);
+    },
+  );
+
+  test("trims long trailing punctuation without rescanning it", { timeout: 2000 }, () => {
+    const path = `/home/u/.pi/agent/sessions/x${".".repeat(100_000)}a`;
+    expect(owner.piPathsIn(`ENOENT: ${path}`)).toStrictEqual([path]);
+  });
+
+  test("does not read a home path as an agent folder outside home", () => {
+    const outside = createAttribution(builtins, { ...settings, agentDir: "/srv/agent" });
+    expect(outside.piPathsIn("ENOENT: ~/srv/agent/sessions/x.jsonl")).toStrictEqual([]);
+    expect(outside.piPathsIn("ENOENT: /srv/agent/sessions/x.jsonl")).toStrictEqual([
+      "/srv/agent/sessions/x.jsonl",
+    ]);
   });
 
   test("handles external agents and literal encoded homes", () => {

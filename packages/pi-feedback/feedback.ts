@@ -594,7 +594,7 @@ export function registerFeedback(
       await next;
     },
     changed: (recording) => {
-      void outcomes.start(recording);
+      outcomes.start(recording);
       void footer.refresh(recording);
     },
     expose: (next) => {
@@ -634,9 +634,9 @@ export function registerFeedback(
     }
   };
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", (_event, ctx) => {
     refreshAreas();
-    await outcomes.start(toggle.enabled(ctx.sessionManager));
+    outcomes.start(toggle.enabled(ctx.sessionManager));
   });
 
   pi.on("session_start", (_event, ctx) => {

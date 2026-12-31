@@ -1,7 +1,6 @@
 import { TuiMainScreen } from "@earendil-works/pi-tui";
 import type { Terminal, TUI } from "@earendil-works/pi-tui";
 import { KeybindingsManager } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js";
-import { theme } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 
 export function testTui(rows = 40): TUI {
   const terminal: Terminal = {
@@ -28,8 +27,4 @@ export function testTui(rows = 40): TUI {
 
 export function testKeybindings(): KeybindingsManager {
   return new KeybindingsManager({ "app.interrupt": "escape" });
-}
-
-export function testTheme() {
-  return theme;
 }

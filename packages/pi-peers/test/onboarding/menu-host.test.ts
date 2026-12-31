@@ -7,7 +7,7 @@ import { AdapterSession } from "../../adapter/session.js";
 import { setupPaths } from "../../onboarding/backend.js";
 import { storedOutcome } from "../../onboarding/menu/progress.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
-import { wireDelivery } from "../inbox-session-fixture.js";
+import { wireDelivery } from "../support/frames.js";
 import { extensionHost, gatewayStub, rpcMenu, sandbox, seedManaged, wirePeer } from "./support.js";
 
 type RuntimeFactory = typeof createAdapterRuntime;

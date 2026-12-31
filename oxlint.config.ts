@@ -362,8 +362,14 @@ export default defineConfig({
     {
       files: [
         "packages/pi-search/test/**/*.ts",
+        "packages/pi-peers/test/*.ts",
+        "packages/pi-peers/test/support/*.ts",
         "packages/pi-peers/test/onboarding/**/*.ts",
         "packages/pi-claude/test/sdk/**/*.ts",
+        "packages/pi-skills/test/*.ts",
+        "packages/pi-skills/test/support/*.ts",
+        "packages/pi-claude/test/*.test.ts",
+        "packages/pi-claude/test/support/*.ts",
         "packages/pi-feedback/test/*.ts",
         "packages/pi-feedback/test/support/*.ts",
         "packages/pi-continue/test/*.test.ts",
@@ -387,8 +393,14 @@ export default defineConfig({
     {
       files: [
         "packages/pi-search/test/**/*.native*.ts",
+        "packages/pi-peers/test/*.native*.ts",
+        "packages/pi-peers/test/support/*.native*.ts",
         "packages/pi-peers/test/onboarding/**/*.native*.ts",
         "packages/pi-claude/test/sdk/**/*.native*.ts",
+        "packages/pi-skills/test/*.native*.ts",
+        "packages/pi-skills/test/support/*.native*.ts",
+        "packages/pi-claude/test/*.native*.ts",
+        "packages/pi-claude/test/support/*.native*.ts",
         "packages/pi-feedback/test/*.native*.ts",
         "packages/pi-feedback/test/support/*.native*.ts",
         "packages/pi-continue/test/*.native*.ts",

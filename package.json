@@ -58,7 +58,6 @@
     "@earendil-works/pi-ai": "1.12.0",
     "@earendil-works/pi-coding-agent": "1.12.0",
     "@earendil-works/pi-tui": "1.12.0",
-    "@effect/vitest": "4.2.2",
     "@hegeldev/hegel": "0.6.11",
     "@types/node": "26.6.12",
     "@types/proper-lockfile": "4.1.4",

@@ -1,6 +1,7 @@
 import { isAbsolute, join, relative, sep } from "node:path";
 import { Schema } from "effect";
 import { isOwnerName } from "./ledger.ts";
+import { ABSOLUTE_RUN, escapeRegExp, startsPath } from "./path-start.ts";
 
 export const UNATTRIBUTED = "unattributed";
 export const PI_CORE = "pi-core";
@@ -18,8 +19,12 @@ const CLAUDE_PATH_FAULT =
 const CLAUDE_QUARANTINE_REPORT =
   /\b(?:binary|base64)-like bash output quarantined\b|\bbash output (?:quarantine|safety)\b|\bquarantined by pi-claude\b/iu;
 
-const CLAUDE_QUARANTINE_NOTICE =
-  /^\[(?:Binary|Base64)-like bash output quarantined(?: by pi-claude)? and kept out of context \([^\]\r\n]+\)\.[^\]\r\n]*\](?:\n\nCommand (?:exited|timed out|aborted|terminated)\b[^\r\n]*)?$/u;
+const NUMBER = String.raw`(?:-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)|NaN)`;
+
+const CLAUDE_QUARANTINE_NOTICE = new RegExp(
+  String.raw`^\[(?:Binary|Base64)-like bash output quarantined(?: by pi-claude)? and kept out of context \(\d+(?:,\d{3})* characters(?:; exit code ${NUMBER}(?: \(${NUMBER}s\))?)?\)\.[^\]\r\n]*\](?:\n\nCommand (?:exited|timed out|aborted|terminated)\b[^\r\n]*)?$`,
+  "u",
+);
 
 const hasBashOutput = Schema.is(Schema.Struct({ output: Schema.String }));
 
@@ -31,8 +36,7 @@ function isQuarantineNotice(text: string, structuredContent: unknown): boolean {
   );
 }
 
-const PATH_END = /[\s'"`(),;]/u;
-const TRAILING_PUNCTUATION = /[.:]+$/u;
+const TRAILING_PUNCTUATION = /(?<![.:])[.:]+$/u;
 
 export type InstalledPackage = { readonly name: string; readonly dir: string };
 
@@ -61,10 +65,6 @@ export type Attribution = {
   readonly pathExisted?: boolean;
 };
 
-function escapeRegExp(text: string): string {
-  return text.replaceAll(/[$()*+.?[\\\]^{|}]/gu, String.raw`\$&`);
-}
-
 const NOTHING_INSTALLED = {
   toolPackage: (_tool: ToolSource): InstalledPackage | undefined => undefined,
   packageNamed: (_name: string): InstalledPackage | undefined => undefined,
@@ -88,9 +88,13 @@ export function createAttribution(
   const claudeProjectName = new RegExp(`(?<![\\w-])-${encodedHome}`, "u");
   const sessionsDir = join(settings.agentDir, "sessions");
 
-  const sessionsDirs = settings.agentDir.startsWith(`${settings.home}/`)
-    ? [sessionsDir, `~${sessionsDir.slice(settings.home.length)}`]
-    : [sessionsDir];
+  const homeSessions = settings.agentDir.startsWith(`${settings.home}/`)
+    ? [`~${sessionsDir.slice(settings.home.length)}`]
+    : [];
+
+  const sessionPaths = [sessionsDir, ...homeSessions].map((dir) =>
+    startsPath(dir, "(?<suffix>(?:(?![:=|&<>][/~])[^\\s'\"`(),;])*)"),
+  );
 
   const packageAt = (path: string): string | undefined => {
     if (!isAbsolute(path)) {
@@ -111,20 +115,19 @@ export function createAttribution(
       );
 
   const piPathsIn = (text: string): ReadonlyArray<string> => {
-    const underSessions = sessionsDirs.flatMap((dir) =>
-      text
-        .split(dir)
-        .slice(1)
-        .flatMap((rest) => {
-          const [named = ""] = rest.split(PATH_END);
-          const suffix = named.replace(TRAILING_PUNCTUATION, "");
+    const suffixes = sessionPaths.flatMap((pattern) =>
+      [...text.matchAll(pattern)].flatMap(({ groups }) => {
+        const suffix = (groups?.suffix ?? "").replace(TRAILING_PUNCTUATION, "");
 
-          return suffix === "" || suffix.startsWith(sep) ? [join(sessionsDir, suffix)] : [];
-        }),
+        return suffix === "" || suffix.startsWith(sep) ? [suffix] : [];
+      }),
     );
 
-    const sessionNames = [...text.matchAll(piSessionNames)].map(([name]) =>
-      join(sessionsDir, name),
+    const underSessions = suffixes.map((suffix) => join(sessionsDir, suffix));
+    const firstFolders = suffixes.map((suffix) => suffix.split(sep, 2)[1] ?? "");
+
+    const sessionNames = [...firstFolders, text.replaceAll(ABSOLUTE_RUN, " ")].flatMap((part) =>
+      [...part.matchAll(piSessionNames)].map(([name]) => join(sessionsDir, name)),
     );
 
     return [...new Set([...underSessions, ...sessionNames])].filter((path) => {

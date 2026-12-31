@@ -39,7 +39,18 @@ function valueRule(label: string, after = ""): RegExp {
 const URL_USERINFO =
   /(?<label>(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)(?<value>(?:(?!(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)[^\s"'\\])*[^\s"'\\,;])(?=@)/giu;
 
-const CURL_USER = valueRule(String.raw`(?<![\w-])(?:-u|--user)(?:[ \t]+|=)${QUOTE}?[^\s:"'\\]+:`);
+const CURL_FLAG = String.raw`(?<![\w-])(?:-u|--user)(?:[ \t]+|=)`;
+
+const CURL_NAME = String.raw`[^\s:"'\\]+:`;
+
+const AFTER_CURL = String.raw`(?<=\bcurl\b(?:[^\r\n]|\\\r?\n){0,1000})`;
+
+const QUOTED_CURL_NAME = String.raw`(?:(?!\k<quote>)[^:\r\n]){1,200}:${AFTER_CURL}`;
+
+const SINGLE_QUOTED_CURL = new RegExp(
+  String.raw`(?<label>${CURL_FLAG}'[^':\r\n]{1,200}:${AFTER_CURL})(?<value>[^'\r\n]+)(?=')`,
+  "giu",
+);
 
 const AUTHORIZATION = valueRule(
   String.raw`(?<![\w-])(?:Proxy-)?Authorization${QUOTE}?[ \t]*[:=][ \t]*${QUOTE}?(?:(?:Bearer|Basic|Token|Digest|Bot|Negotiate)[ \t]+)?`,
@@ -56,9 +67,9 @@ const QUOTED_CHAR = String.raw`(?!\k<quote>)(?:[^\\]|\\(?:\\{2}["']|(?!\\{2}["']
 
 const QUOTED_END = String.raw`(?=\k<quote>|(?<![,;])[,;]+\k<quote>)`;
 
-function quotedValueRule(label: string): RegExp {
+function quotedValueRule(label: string, lead = ""): RegExp {
   return new RegExp(
-    String.raw`(?<label>${label}(?<quote>\\?["']))(?<value>(?:${QUOTED_CHAR})+?)${QUOTED_END}`,
+    String.raw`(?<label>${label}(?<quote>\\?["'])${lead})(?<value>(?:${QUOTED_CHAR})+?)${QUOTED_END}`,
     "giu",
   );
 }
@@ -73,7 +84,7 @@ const FLAG = String.raw`(?<![A-Za-z0-9_.-])--(?<name>(?=[A-Za-z0-9_.-]*${KEYWORD
 
 const VALUE_RULES: ReadonlyArray<RegExp> = [
   URL_USERINFO,
-  CURL_USER,
+  valueRule(`${CURL_FLAG}${QUOTE}?${CURL_NAME}`),
   AUTHORIZATION,
   COOKIE,
   BEARER,
@@ -87,6 +98,8 @@ const VALUE_RULES: ReadonlyArray<RegExp> = [
   valueRule(COLON_KEY, LINE_END),
   quotedValueRule(FLAG),
   valueRule(`${FLAG}${QUOTE}?(?!-)`),
+  SINGLE_QUOTED_CURL,
+  quotedValueRule(CURL_FLAG, QUOTED_CURL_NAME),
 ];
 
 const SAFE_NAME =
