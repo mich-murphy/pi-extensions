@@ -2,6 +2,8 @@ const REDACTED = "<secret>";
 
 const TOKEN_START = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrt])`;
 
+const LABEL_START = String.raw`(?:(?<![\w-])|(?<=\\[nrt]))`;
+
 function token(body: string): RegExp {
   return new RegExp(`${TOKEN_START}${body}`, "gu");
 }
@@ -37,9 +39,9 @@ function valueRule(label: string, after = ""): RegExp {
 }
 
 const URL_USERINFO =
-  /(?<label>(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)(?<value>(?:(?!(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)[^\s"'\\])*[^\s"'\\,;])(?=@)/giu;
+  /(?<label>(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:(?!\d{1,5}[/?#]))(?<value>(?:(?!(?<=[a-z0-9+.-]):\/\/[^\s:/@"'\\]*:)[^\s"'\\])*[^\s"'\\,;])(?=@)/giu;
 
-const CURL_FLAG = String.raw`(?<![\w-])(?:-u|--user)(?:[ \t]+|=)`;
+const CURL_FLAG = String.raw`${LABEL_START}(?:-u|--user)(?:[ \t]+|=)`;
 
 const CURL_NAME = String.raw`[^\s:"'\\]+:`;
 
@@ -53,12 +55,15 @@ const SINGLE_QUOTED_CURL = new RegExp(
 );
 
 const AUTHORIZATION = valueRule(
-  String.raw`(?<![\w-])(?:Proxy-)?Authorization${QUOTE}?[ \t]*[:=][ \t]*${QUOTE}?(?:(?:Bearer|Basic|Token|Digest|Bot|Negotiate)[ \t]+)?`,
+  String.raw`${LABEL_START}(?:Proxy-)?Authorization${QUOTE}?[ \t]*[:=][ \t]*${QUOTE}?(?:(?:Bearer|Basic|Token|Digest|Bot|Negotiate)[ \t]+)?`,
 );
 
-const COOKIE = /(?<label>(?<![\w-])(?:Set-)?Cookie:[ \t]*)(?<value>[^\r\n"\\]*[^\s"\\])/giu;
+const COOKIE = new RegExp(
+  String.raw`(?<label>${LABEL_START}(?:Set-)?Cookie:[ \t]*)(?<value>[^\r\n"\\]*[^\s"\\])`,
+  "giu",
+);
 
-const BEARER = /\b(?<label>Bearer\s+)(?<value>[A-Za-z0-9._~+/=-]{12,})/giu;
+const BEARER = /(?:\b|(?<=\\[nrt]))(?<label>Bearer\s+)(?<value>[A-Za-z0-9._~+/=-]{12,})/giu;
 
 const STANDALONE_BEARER =
   /^(?<label>[ \t]*Bearer[ \t]+)(?<value>[A-Za-z0-9._~+/=-]+)(?=[!?;,]?[ \t]*$)/gimu;
@@ -80,7 +85,7 @@ const QUOTED_KEY = String.raw`${QUOTE}${NAME}${QUOTE}[ \t]*(?::|=(?!=))[ \t]*`;
 
 const COLON_KEY = String.raw`${NAME}:[ \t]+`;
 
-const FLAG = String.raw`(?<![A-Za-z0-9_.-])--(?<name>(?=[A-Za-z0-9_.-]*${KEYWORD})[A-Za-z0-9_.-]+)[ \t]+`;
+const FLAG = String.raw`(?:(?<![A-Za-z0-9_.-])|(?<=\\[nrt]))--(?<name>(?=[A-Za-z0-9_.-]*${KEYWORD})[A-Za-z0-9_.-]+)[ \t]+`;
 
 const VALUE_RULES: ReadonlyArray<RegExp> = [
   URL_USERINFO,
