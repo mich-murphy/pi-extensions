@@ -302,6 +302,38 @@ describe("Caffeinate adapter and final stop reporting", () => {
     expect(child.listenerCount("error")).toBe(1);
   });
 
+  test("denied TERM and KILL prevent an overlapping hold until the first child exits", () => {
+    const first = double();
+    const second = double();
+    first.deny = new Set(["SIGTERM", "SIGKILL"]);
+    const spawn = vi.fn<() => NodeChild>().mockReturnValueOnce(first).mockReturnValueOnce(second);
+    const r = registerWithAdapter(spawn, true);
+    r.event("agent_start");
+    r.idle(true);
+    r.event("agent_settled");
+    vi.advanceTimersByTime(1000);
+    expect(first.kill.mock.calls).toStrictEqual([["SIGTERM"], ["SIGKILL"]]);
+    expect(r.notices).toStrictEqual([finalStopError]);
+    expect(r.activeWatches()).toStrictEqual([]);
+
+    r.idle(false);
+    r.event("agent_start");
+    r.event("session_before_compact");
+    expect(spawn).toHaveBeenCalledTimes(1);
+    first.finish(0, null);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(r.activeWatches()).toStrictEqual([r.watches[1]]);
+    expect(r.notices).toStrictEqual([finalStopError]);
+
+    r.idle(true);
+    r.event("agent_settled");
+    expect(second.kill.mock.calls).toStrictEqual([["SIGTERM"]]);
+    second.finish(null, "SIGTERM");
+    vi.runAllTimers();
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(r.activeWatches()).toStrictEqual([]);
+  });
+
   test.each([
     { name: "TERM alone denied", deny: ["SIGTERM"], mode: "valid" as const, reports: [] },
     {
@@ -341,7 +373,6 @@ describe("Caffeinate adapter and final stop reporting", () => {
       },
       closed: () => {
         r.event("session_shutdown");
-        successor.finish(null, "SIGTERM");
       },
     };
     alter[mode]();
@@ -352,7 +383,7 @@ describe("Caffeinate adapter and final stop reporting", () => {
     vi.advanceTimersByTime(999);
     expect(r.notices).toStrictEqual(confirmation);
     expect(retired.kill.mock.calls).toStrictEqual([["SIGTERM"]]);
-    const expectedSuccessor = successorAfter(mode);
+    expect(spawn).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(1);
     expect(r.notices).toStrictEqual([...confirmation, ...reports]);
     expect(retired.kill.mock.calls).toStrictEqual([["SIGTERM"], ["SIGKILL"]]);
@@ -360,12 +391,10 @@ describe("Caffeinate adapter and final stop reporting", () => {
     retired.emit("error", systemError("ESRCH"));
     retired.finish(1, null);
     expect(r.notices).toStrictEqual([...confirmation, ...reports]);
-    expect(spawn).toHaveBeenCalledTimes(2);
-    expect(r.watches).toHaveLength(2);
-    expect(r.watches.map((watch) => watch.cancellations)).toStrictEqual(
-      expectedSuccessor.cancellations,
-    );
-    expect(successor.kill.mock.calls).toStrictEqual(expectedSuccessor.signals);
+    const cancellations = watchesAfterExit(mode);
+    expect(spawn).toHaveBeenCalledTimes(cancellations.length);
+    expect(r.watches.map((watch) => watch.cancellations)).toStrictEqual(cancellations);
+    expect(successor.kill).not.toHaveBeenCalled();
   });
 
   test.each(idleStopCases)(
@@ -394,8 +423,6 @@ describe("Caffeinate adapter and final stop reporting", () => {
   );
 });
 
-function successorAfter(mode: string) {
-  return mode === "closed"
-    ? { cancellations: [1, 1], signals: [["SIGTERM"]] }
-    : { cancellations: [1, 0], signals: [] };
+function watchesAfterExit(mode: string) {
+  return mode === "closed" || mode === "stale" ? [1] : [1, 0];
 }

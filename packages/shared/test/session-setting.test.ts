@@ -36,6 +36,14 @@ function getSessionId(): never {
   throw new Error("session closed");
 }
 
+const unreadableMessage = new Error("save failed");
+Object.defineProperty(unreadableMessage, "message", {
+  get() {
+    throw new Error("cannot read message");
+  },
+});
+const unprintable: unknown = Object.create(null);
+
 describe("session setting", () => {
   test("reads false with extra metadata, and reads the newest valid matching row", () => {
     const { session } = memory("current", [
@@ -105,6 +113,8 @@ describe("session setting", () => {
     ["append Error", new Error("disk full"), "disk full"],
     ["append string", "disk full", "disk full"],
     ["append number", 7, "7"],
+    ["append object without primitive conversion", unprintable, "Unknown error"],
+    ["append Error without a readable message", unreadableMessage, "Unknown error"],
   ])("returns the reason from a failed %s", (_name, thrown, expected) => {
     const { session } = memory("current");
     const appendEntry = vi.fn<SettingHost["appendEntry"]>(() => {

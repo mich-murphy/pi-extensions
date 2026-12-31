@@ -17,7 +17,7 @@ The extension checks a turn only when all of these are true:
 - No other extension replaced the agent's final message.
 - No background subagent is running. Its result starts a new turn, and the extension checks that turn instead.
 
-It continues at most three times for each of your prompts. It stops sooner if a continuation leads to no tool call, or if Jev says the agent is waiting and it has already continued once. It never continues when Jev's reason is that you told the agent to stop or that everything left needs you.
+It continues at most three times for each of your prompts. It stops sooner if Pi records no tool result after a continuation, or if Jev says the agent is waiting and it has already continued once. A failed tool result counts too. It never continues when Jev's reason is that you told the agent to stop or that everything left needs you.
 
 If you queue a message, switch models, or run `/continue off` during the check, the extension drops the decision. If you press Escape, the turn stays ended, and nothing continues until your next prompt. The automated message can still appear in the session, but later requests to the model leave it out. A summary made by `/compact` can still include it.
 

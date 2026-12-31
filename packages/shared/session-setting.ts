@@ -37,7 +37,11 @@ export function saveSessionSetting(
 
     return undefined;
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    try {
+      return String(error instanceof Error ? error.message : error);
+    } catch {
+      return "Unknown error";
+    }
   }
 }
 

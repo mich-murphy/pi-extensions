@@ -81,9 +81,15 @@ function notify(ctx: CoffeeContext, message: string, level: "warning" | "error")
   }
 }
 
+type Hold = {
+  readonly release: () => void;
+  stopping: boolean;
+  next: CoffeeContext | undefined;
+};
+
 export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDependencies): void {
   const supported = dependencies.platform === "darwin";
-  let releaseHold: (() => void) | undefined;
+  let current: Hold | undefined;
   let closed = false;
 
   const hold = (ctx: CoffeeContext, restartsLeft: number): void => {
@@ -93,41 +99,64 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       "-w",
       String(dependencies.processIdCaffeinateExitsWith),
     ]);
-    const { every } = dependencies;
-    const isCurrent = () => releaseHold === release;
-    const forget = (): void => {
-      releaseHold = undefined;
-      cancelCheck();
+    const reportStopFailure = (error: Readonly<CaffeinateProcessError>): void => {
+      if (!closed && readIdle(ctx) !== undefined) {
+        notify(ctx, `Coffee: ${error.message}`, "error");
+      }
     };
-    const release = (): void => {
-      forget();
-      child.stop((error) => {
-        if (!closed && readIdle(ctx) !== undefined) {
-          notify(ctx, `Coffee: ${error.message}`, "error");
+    const owned: Hold = {
+      stopping: false,
+      next: undefined,
+      release: () => {
+        owned.next = undefined;
+        if (!owned.stopping) {
+          owned.stopping = true;
+          cancelCheck();
+          child.stop(reportStopFailure);
         }
-      });
+      },
     };
+    const { every } = dependencies;
     const cancelCheck = every(IDLE_CHECK_INTERVAL_MS, () => {
-      if (isCurrent() && readIdle(ctx) !== false) {
-        release();
+      if (current === owned && !owned.stopping && readIdle(ctx) !== false) {
+        owned.release();
       }
     });
-    releaseHold = release;
+    current = owned;
 
     child.onNotice((notice) => {
-      if (!isCurrent()) {
+      if (current !== owned) {
         return;
       }
-      forget();
-      if (shouldRestart(ctx, notice, restartsLeft)) {
-        hold(ctx, restartsLeft - 1);
+      if (notice._tag === "failed" && notice.error.operation === "stop") {
+        if (!owned.stopping) {
+          reportStopFailure(notice.error);
+        }
+        return;
+      }
+      current = undefined;
+      if (owned.stopping) {
+        const { next } = owned;
+        if (!closed && next !== undefined && readIdle(next) === false) {
+          hold(next, UNEXPECTED_EXIT_RESTARTS);
+        }
+      } else {
+        cancelCheck();
+        if (shouldRestart(ctx, notice, restartsLeft)) {
+          hold(ctx, restartsLeft - 1);
+        }
       }
     });
   };
 
   const holdOnce = (ctx: CoffeeContext): void => {
-    if (!closed && releaseHold === undefined) {
+    if (closed) {
+      return;
+    }
+    if (current === undefined) {
       hold(ctx, UNEXPECTED_EXIT_RESTARTS);
+    } else if (current.stopping) {
+      current.next = ctx;
     }
   };
 
@@ -141,14 +170,14 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
         return;
       }
       if (!enabled) {
-        releaseHold?.();
+        current?.release();
         return;
       }
       const idle = readIdle(ctx);
       if (idle === false) {
         holdOnce(ctx);
       } else if (idle === undefined) {
-        releaseHold?.();
+        current?.release();
       }
     },
     note: () => (supported ? "" : " Sleep prevention is unavailable: it works on macOS only."),
@@ -169,12 +198,12 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
   pi.on("session_before_compact", start);
   pi.on("agent_settled", (_event, ctx) => {
     if (readIdle(ctx) !== false) {
-      releaseHold?.();
+      current?.release();
     }
   });
   pi.on("session_shutdown", () => {
     closed = true;
-    releaseHold?.();
+    current?.release();
   });
 }
 

@@ -183,6 +183,47 @@ const second = {
 const gaveUp = "Provider error persists after 0 automatic retries. Send a message to continue.";
 
 describe("transient backoff and elapsed deadlines", () => {
+  test("replacement turns do not spend attempts, but sent retries still reach the cap", () => {
+    const h = scenario("tui", {
+      piRetry: { transient: { maxAttempts: 2, delaysMinutes: [1, 2] } },
+    });
+    expect(fail(h)).toStrictEqual(edit);
+    h.tick(10_000);
+    h.input("extension");
+    expect(fail(h)).toStrictEqual(edit);
+    h.tick(70_000);
+    expect(h.sent).toStrictEqual([first]);
+
+    expect(fail(h)).toStrictEqual(edit);
+    h.tick(80_000);
+    h.input("extension");
+    expect(fail(h)).toStrictEqual(edit);
+    h.tick(199_999);
+    expect(h.sent).toStrictEqual([first]);
+    h.tick(200_000);
+    expect(h.sent.map(({ message }) => message.content)).toStrictEqual([
+      first.message.content,
+      "Retried after a transient provider error (attempt 2)",
+    ]);
+    expect(fail(h)).toBeUndefined();
+    expect(h.notifications.at(-1)?.message).toContain("after 2 automatic retries");
+    h.tick(1_000_000);
+    expect(h.sentTimes).toStrictEqual([70_000, 200_000]);
+  });
+
+  test("replacing an unsent retry does not move the original time limit", () => {
+    const h = scenario("rpc", {
+      piRetry: { transient: { maxAttempts: 2, delaysMinutes: [1], windowMinutes: 1.1 } },
+    });
+    expect(fail(h)).toStrictEqual(edit);
+    h.tick(10_000);
+    h.input("extension");
+    expect(fail(h)).toBeUndefined();
+    expect(h.notifications.at(-1)?.message).toContain("after 0 automatic retries");
+    h.tick(70_000);
+    expect(h.sent).toStrictEqual([]);
+  });
+
   test.each([
     ["omitted settings", {}, []],
     [

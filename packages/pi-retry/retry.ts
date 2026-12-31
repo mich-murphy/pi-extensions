@@ -149,7 +149,7 @@ type Wait = WaitPlan & {
   settled: boolean;
 };
 
-type Streak = { readonly attempts: number; readonly firstFailureAt: number };
+type Streak = { attempts: number; readonly firstFailureAt: number };
 
 export type RetrySettingsInput =
   | {
@@ -349,6 +349,9 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
         : `Retried after a transient provider error (attempt ${String(pending.attempt)})`;
 
     cancel();
+    if (pending.reason === "transient" && streak !== undefined) {
+      streak.attempts = pending.attempt;
+    }
     pi.sendMessage({ customType: RETRY_TYPE, content, display: true }, { triggerTurn: true });
   };
 
@@ -497,7 +500,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
       return undefined;
     }
 
-    streak = { attempts: plan.attempt, firstFailureAt };
+    streak ??= { attempts: 0, firstFailureAt };
     startWait(plan, ctx, announcedAt);
 
     return omit(failed.id);
