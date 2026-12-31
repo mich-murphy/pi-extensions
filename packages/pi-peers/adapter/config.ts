@@ -127,7 +127,11 @@ export function dropRetiredPermissions(value: Schema.Json): Schema.Json {
   return stripRetiredPermissions(value);
 }
 
-const parseConfigurationJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+
+export function parseConfigurationJson(bytes: Buffer): Schema.Json {
+  return decodeJson(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+}
 const decodePolicy = Schema.decodeUnknownSync(policySchema, { onExcessProperty: "error" });
 
 export function decodeConfiguration(value: Schema.Json): Configuration {
@@ -137,16 +141,14 @@ export function decodeConfiguration(value: Schema.Json): Configuration {
 }
 
 export async function loadConfiguration(agentDir: string): Promise<Configuration | undefined> {
-  let content: string;
+  let bytes: Buffer;
 
   try {
-    const bytes = await readFile(stateLocations(agentDir).active.config);
+    bytes = await readFile(stateLocations(agentDir).active.config);
 
     if (bytes.length > 32_768) {
       throw new Error("pi-peers.json is too large");
     }
-
-    content = bytes.toString("utf8");
   } catch (error) {
     if (errnoCode(error) === "ENOENT") {
       return undefined;
@@ -156,7 +158,7 @@ export async function loadConfiguration(agentDir: string): Promise<Configuration
   }
 
   try {
-    return decodeConfiguration(parseConfigurationJson(content));
+    return decodeConfiguration(parseConfigurationJson(bytes));
   } catch {
     throw new Error("pi-peers.json is not valid");
   }

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { decodeConfiguration } from "../adapter/config.js";
+import { decodeConfiguration, parseConfigurationJson } from "../adapter/config.js";
 import { executableDigest, setupPaths } from "./backend.js";
 import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.js";
 import type { ManagedSetup } from "./managed.js";
@@ -49,7 +49,7 @@ export async function saveOwnedPlan(
 
     if (
       !allowAdapterChange &&
-      !isDeepStrictEqual(decodeConfiguration(parseJson(adapter)), plan.adapter)
+      !isDeepStrictEqual(decodeConfiguration(parseConfigurationJson(adapter)), plan.adapter)
     ) {
       throw new Error(
         "This change would also change this Pi's peer permissions, so nothing was saved.",

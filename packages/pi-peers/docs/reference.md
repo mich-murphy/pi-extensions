@@ -112,7 +112,7 @@ The following example turns on discovery and messages in the `team` scope. Repla
 }
 ```
 
-The file can be up to 32 KiB. The extension rejects unknown fields. The following table lists the fields:
+The file must be valid UTF-8 and can be up to 32 KiB. The extension rejects unknown fields. The following table lists the fields:
 
 | Field | Required | Value |
 | --- | --- | --- |

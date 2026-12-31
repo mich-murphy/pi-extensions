@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
-import { decodeConfiguration, visibleText } from "../adapter/config.js";
+import { decodeConfiguration, parseConfigurationJson, visibleText } from "../adapter/config.js";
 import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
 import {
   changedSetupFiles,
@@ -141,7 +141,7 @@ function verifyProjections(
   record: ReturnType<typeof decodeManaged>,
   files: { adapter: Buffer; gateway: Buffer; pairing: Buffer | undefined },
 ): void {
-  const config = decodeConfiguration(parseJson(files.adapter));
+  const config = decodeConfiguration(parseConfigurationJson(files.adapter));
 
   if (
     record.gatewayPath !== paths.gateway ||
