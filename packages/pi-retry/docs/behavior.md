@@ -12,7 +12,7 @@ To change them, set `piRetry.transient` in `~/.pi/agent/settings.json`, or in `.
 | --- | --- | --- |
 | `enabled` | `true` | Retries temporary errors. |
 | `delaysMinutes` | `[1, 2, 5, 10, 15]` | Sets the wait before each retry, in minutes. The last value repeats. Each value must be more than zero. |
-| `maxAttempts` | `8` | Limits the number of retries. The value must be a whole number, and at least 1. |
+| `maxAttempts` | `8` | Limits the number of retries actually sent. A cancelled wait doesn’t count. The value must be a whole number, and at least 1. |
 | `windowMinutes` | `120` | Limits the time for retries, starting from the first failure. The value must be more than zero. |
 
 For example, the following settings turn off these retries but keep the waits for usage limits:
