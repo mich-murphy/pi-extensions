@@ -246,6 +246,27 @@ describe("Quarantining and replaying Bash output", () => {
       "4,452",
       "",
     ],
+    [
+      "timeout after the shell exited",
+      `${binary}\n\nCommand timed out after 5 seconds. The shell exited with code 0 after 0.1 seconds, but background processes it started kept writing output until the timeout.`,
+      undefined,
+      "4,583",
+      "\n\nCommand timed out after 5 seconds. The shell exited with code 0 after 0.1 seconds, but background processes it started kept writing output until the timeout.",
+    ],
+    [
+      "output on a line that starts like a timeout",
+      `${binary}\n\nCommand timed out after ${marker}`,
+      undefined,
+      "4,465",
+      "",
+    ],
+    [
+      "a number too long to be an exit code",
+      `${binary}\n\nCommand exited with code ${"7".repeat(40)}`,
+      undefined,
+      "4,491",
+      "",
+    ],
     ["malformed structured output", binary, invalid, "4,424", ""],
   ] as const)(
     "preserves only a true final display status when the result contains %s",
