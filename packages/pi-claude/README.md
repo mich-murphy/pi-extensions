@@ -22,7 +22,7 @@ The extension doesn't load your Claude Code settings, `CLAUDE.md`, hooks, or MCP
 
 ## Get started
 
-**Warning:** If you reach your plan's limit and your account allows Extra Usage, Claude can charge you for a request before the extension stops the turn.
+**Warning:** If your account allows Extra Usage, Claude can charge you for a request before the extension stops the turn. This can happen when you reach your plan's limit, or when you use a model that your plan doesn't include. For example, [some plans don't include Fable](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan). To prevent these charges, turn off usage credits in your Claude account.
 
 Before you begin, install Claude Code 2.1.317 or later. Put `claude` on your `PATH`, or [set its path](docs/configuration.md#set-environment-variables).
 
@@ -44,6 +44,8 @@ To see the remaining allowance and reset time for each usage window that Claude 
 **Warning:** Extra Usage is pay-as-you-go billing.
 
 By default, the extension stops a turn when Claude Code reports Extra Usage. To continue before your plan resets, run `/claude extra-usage on`, and then send a message. Your account must also allow Extra Usage.
+
+If Claude Code reports Extra Usage before you reach a plan limit, waiting for a reset doesn't help. Switch to a model that your plan includes, or allow Extra Usage. While it's blocked, each new attempt can still be charged for one request.
 
 To block it again, run `/claude extra-usage off`. To check the current setting, run `/claude extra-usage`. These commands don't change your account's billing settings.
 

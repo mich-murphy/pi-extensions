@@ -258,14 +258,39 @@ describe("SDK message decoding", () => {
       "active overage window",
       { status: "allowed", rateLimitType: "overage", resetsAt: 2 },
       false,
-      { overage: true },
+      { overage: "direct" },
     ],
     [
       "explicit overage usage",
       { status: "allowed", isUsingOverage: true },
       false,
-      { overage: true },
+      { overage: "limit-reached" },
     ],
+    [
+      "server-reported overage before any limit",
+      { status: "allowed", isUsingOverage: false, overageInUse: true },
+      false,
+      { overage: "direct" },
+    ],
+    [
+      "server-reported overage on a rejected plan",
+      { status: "rejected", isUsingOverage: false, overageInUse: true },
+      true,
+      { overage: "limit-reached" },
+    ],
+    [
+      "a limit reached with both overage flags",
+      { status: "rejected", isUsingOverage: true, overageInUse: true },
+      true,
+      { overage: "limit-reached" },
+    ],
+    [
+      "both overage flags false",
+      { status: "allowed", isUsingOverage: false, overageInUse: false },
+      false,
+      {},
+    ],
+    ["a malformed server overage flag", { status: "allowed", overageInUse: "true" }, false, {}],
   ])("distinguishes plan reset and usage evidence for %s", (_label, info, rejected, extra) => {
     expect(parse({ type: "rate_limit_event", rate_limit_info: info })).toStrictEqual({
       type: "usage_limit",

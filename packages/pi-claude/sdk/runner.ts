@@ -544,8 +544,10 @@ function stopBeforeAdvance(
   message: SdkMessage,
   extraUsage: () => boolean,
 ): SdkRunError | undefined {
-  if (message.type === "usage_limit" && message.overage && !extraUsage()) {
-    return new SdkOverageError({ resetsAt: message.resetsAt ?? progress.usageLimitResetsAt });
+  if (message.type === "usage_limit" && message.overage !== undefined && !extraUsage()) {
+    return message.overage === "direct"
+      ? new SdkOverageError({ resetsAt: undefined, direct: true })
+      : new SdkOverageError({ resetsAt: message.resetsAt ?? progress.usageLimitResetsAt });
   }
 
   return interruption(progress, message);

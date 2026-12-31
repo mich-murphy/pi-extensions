@@ -50,6 +50,24 @@ const typedOverageWithoutFlag = status({
   rateLimitType: "overage",
   isUsingOverage: false,
 });
+const fableOnCredits = status({
+  status: "allowed",
+  rateLimitType: "five_hour",
+  overageStatus: "allowed",
+  isUsingOverage: false,
+  overageInUse: true,
+});
+const usageBilledSeat = status({
+  status: "allowed_warning",
+  resetsAt: 1_793_491_200,
+  rateLimitType: "overage",
+  utilization: 0.84,
+  overageStatus: "allowed_warning",
+  overageResetsAt: 1_793_491_200,
+  isUsingOverage: false,
+  overageInUse: true,
+  surpassedThreshold: 0.75,
+});
 const rejectedOverage = status({
   status: "rejected",
   rateLimitType: "overage",
@@ -375,6 +393,7 @@ describe("Plan observations and Extra Usage", () => {
     ["the overage flag", billedType, billedFlag],
     ["an allowed-with-warning overage frame", billedType, warningOverage],
     ["an overage window with a false overage flag", billedFlag, typedOverageWithoutFlag],
+    ["the server's in-use flag alone", billedFlag, fableOnCredits],
   ] as const)(
     "reads the live flag on each billed frame and never releases the queued tool after denying %s",
     async (_name, accepted, denied) => {
@@ -466,6 +485,29 @@ describe("Plan observations and Extra Usage", () => {
       { type: "text_delta", text: "after overage" },
       { type: "done", reason: "stop" },
     ]);
+  });
+
+  test.each([
+    ["a model billed to credits from the start", fableOnCredits],
+    ["a seat billed by usage", usageBilledSeat],
+  ] as const)("suggests another model instead of a reset for %s", async (_name, frame) => {
+    await withStderr(async (writes) => {
+      const sdk = scriptedQuery({ steps: [() => frame, () => resultMessage()] });
+      const run = createClaudeAgentSdkRunner({ ...installed, runSdkQuery: sdk.runSdkQuery });
+      const events = await drain(
+        createAgentSdkStream({ model: sonnet, context: prompt, run, options: {} }),
+      );
+      const terminal = events.at(-1);
+      assert(terminal?.type === "error");
+      expect(terminal.error.errorMessage).toBe(
+        "Claude reported Extra Usage although no plan limit was reached. Stopped to avoid more: switch models, or run /claude extra-usage on and send a message to continue.",
+      );
+      expect(isRetryableAssistantError(terminal.error)).toBe(false);
+      expect(writes).toStrictEqual([
+        '[claude-error] {"schemaVersion":1,"kind":"usage-limit","errorTag":"SdkOverageError"}\n',
+      ]);
+      expect(sdk.returns).toStrictEqual([{ query: 0, aborted: true }]);
+    });
   });
 
   const wording =

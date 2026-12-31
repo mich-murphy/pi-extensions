@@ -215,6 +215,25 @@ describe("Plan-limited turns", () => {
     },
   );
 
+  test("stops directly billed turns without a plan check or a reset to wait for", async () => {
+    const direct = {
+      type: "rate_limit_event",
+      rate_limit_info: { status: "allowed", isUsingOverage: false, overageInUse: true },
+    };
+    const fixture = plan([
+      { steps: [() => rejected({ resetsAt: 1_900_000_000 }), () => direct] },
+      success,
+    ]);
+    await expect(fixture.turn()).resolves.toMatchObject([
+      { type: "failed", error: { _tag: "SdkOverageError", resetsAt: undefined, direct: true } },
+    ]);
+    await expect(fixture.turn()).resolves.toStrictEqual([done]);
+    expect(fixture.lookup).not.toHaveBeenCalled();
+    expect(fixture.publish).not.toHaveBeenCalled();
+    expect(fixture.sdk.calls).toHaveLength(2);
+    expect(fixture.sdk.returns[0]).toStrictEqual({ query: 0, aborted: true });
+  });
+
   test("marks a paid stop before abort, refuses an abort-listener sibling, and publishes before failure and close", async () => {
     const order: Array<unknown> = [];
     const siblingCheck = gate();

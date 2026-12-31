@@ -85,7 +85,7 @@ export type SdkMessage =
       readonly type: "usage_limit";
       readonly resetsAt: number | undefined;
       readonly rejected: boolean;
-      readonly overage?: true;
+      readonly overage?: "limit-reached" | "direct";
     }
   | {
       readonly type: "result";
@@ -220,6 +220,7 @@ const decodeRateLimit = Schema.decodeUnknownOption(
       resetsAt: lenientOptional(EpochSeconds),
       rateLimitType: lenientOptional(Schema.String),
       isUsingOverage: lenientOptional(Schema.Boolean),
+      overageInUse: lenientOptional(Schema.Boolean),
     }),
   }),
 );
@@ -236,11 +237,13 @@ function rateLimitMessage(input: unknown): Result.Result<SdkMessage, string> {
         : undefined,
   };
 
-  if (
-    info?.isUsingOverage === true ||
-    (info?.rateLimitType === "overage" && info.status !== "rejected")
+  if (info?.isUsingOverage === true || (info?.overageInUse === true && message.rejected)) {
+    message.overage = "limit-reached";
+  } else if (
+    info?.overageInUse === true ||
+    (info?.rateLimitType === "overage" && !message.rejected)
   ) {
-    message.overage = true;
+    message.overage = "direct";
   }
 
   return Result.succeed(message);
