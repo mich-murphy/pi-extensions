@@ -65,8 +65,6 @@ const TERMINAL_REASON_CATEGORIES: Readonly<Record<TerminalReason, FailureCategor
   turn_setup_failed: null,
 };
 
-const TERMINAL_REASONS: ReadonlySet<string> = new Set(Object.keys(TERMINAL_REASON_CATEGORIES));
-
 const TERMINAL_CATEGORIES: ReadonlyMap<string, FailureCategory | null> = new Map(
   Object.entries(TERMINAL_REASON_CATEGORIES),
 );
@@ -100,7 +98,9 @@ const SUBTYPE_CATEGORIES: ReadonlyMap<string, FailureCategory> = new Map([
 export function safeTerminalReason(reason: string): string;
 export function safeTerminalReason(reason: string | undefined): string | undefined;
 export function safeTerminalReason(reason: string | undefined): string | undefined {
-  return reason === undefined || TERMINAL_REASONS.has(reason) ? reason : "unrecognized";
+  return reason === undefined || Object.hasOwn(TERMINAL_REASON_CATEGORIES, reason)
+    ? reason
+    : "unrecognized";
 }
 
 export function safeApiError(error: string | undefined): string | undefined {

@@ -143,6 +143,7 @@ export default defineConfig({
   jsPlugins: [
     "./config/oxlint/exec-path.ts",
     "./config/oxlint/no-comments.ts",
+    "./config/oxlint/widened-has.ts",
     "./config/oxlint/notify-length.ts",
     "./config/oxlint/socket-temp-dir.ts",
     "./config/oxlint/widened-includes.ts",
@@ -283,6 +284,7 @@ export default defineConfig({
     "pi-extensions/no-comments": "error",
     "pi-notify/max-length": "error",
     "pi-runtime/no-process-exec-path": "error",
+    "pi-sets/no-widened-has": "error",
     "pi-socket/no-raw-tmpdir": "error",
     "pi-includes/no-widened-includes": "error",
   },

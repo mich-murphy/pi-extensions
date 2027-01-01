@@ -1,12 +1,13 @@
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { CacheRetention } from "@earendil-works/pi-ai";
+import { isOneOf } from "../../shared/is-one-of";
 import type { ImageAttachment, PromptBlock } from "../agent-request";
 
 const ANTHROPIC_IMAGE_MEDIA_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"] as const;
 
 type AnthropicImageMediaType = (typeof ANTHROPIC_IMAGE_MEDIA_TYPES)[number];
 
-const SUPPORTED_IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set(ANTHROPIC_IMAGE_MEDIA_TYPES);
+const SUPPORTED_IMAGE_MEDIA_TYPES = new Set(ANTHROPIC_IMAGE_MEDIA_TYPES);
 
 export type CacheTtl = "none" | "5m" | "1h";
 
@@ -24,7 +25,7 @@ export function cacheTtlFor(
 }
 
 function isSupportedImageMediaType(mediaType: string): mediaType is AnthropicImageMediaType {
-  return SUPPORTED_IMAGE_MEDIA_TYPES.has(mediaType);
+  return isOneOf(SUPPORTED_IMAGE_MEDIA_TYPES, mediaType);
 }
 
 function toAnthropicContentBlock(image: ImageAttachment) {
