@@ -43,7 +43,11 @@ function claudeHost() {
       if (handler === undefined) {
         throw new Error(`test setup: no registered ${name} hook`);
       }
-      const result = handler(event, { ...ctx, ...overrides });
+      const result = handler(event, {
+        sessionManager: { getBranch: () => [] },
+        ...ctx,
+        ...overrides,
+      });
       if (name === "before_agent_start" && "systemPromptOptions" in event) {
         promptSections.push({ ...event.systemPromptOptions.sections });
       }

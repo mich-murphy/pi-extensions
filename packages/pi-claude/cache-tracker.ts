@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Result } from "effect";
 import type { Types } from "effect";
 import { CACHE_LOOKBACK_BLOCKS } from "./agent-request";
 import type { AgentRequest, PromptBlock } from "./agent-request";
@@ -159,8 +159,12 @@ function classify(
   return divergence === -1 || divergence >= previousClosingBlock ? "appended" : "history-rewritten";
 }
 
-function reachesPreviousWrite(previous: RequestState, current: RequestState, common: number) {
-  return previous.breakpoints
+function isBeyondPreviousWrite(previous: RequestState, current: RequestState, common: number) {
+  if (previous.breakpoints.length === 0) {
+    return false;
+  }
+
+  return !previous.breakpoints
     .filter((written) => written < common)
     .some((written) =>
       current.breakpoints.some(
@@ -189,8 +193,8 @@ function likelyMissCause(
   }
 
   if (
+    promptTokens !== 0 &&
     minimumCacheableTokens !== undefined &&
-    promptTokens > 0 &&
     promptTokens < minimumCacheableTokens &&
     usage.cacheRead === 0 &&
     usage.cacheWrite === 0
@@ -222,11 +226,10 @@ function usageDiagnostic(
   const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
   const minimumCacheableTokens = minimumCacheableTokensFor(metadata.observedModel ?? context.model);
   const cacheReadShare = promptTokens === 0 ? 0 : usage.cacheRead / promptTokens;
-  const scaledCacheRead = usage.cacheRead * 10_000;
-  const cacheReadBasisPoints =
-    promptTokens > 0 && Number.isFinite(scaledCacheRead)
-      ? scaledCacheRead / promptTokens
-      : cacheReadShare * 10_000;
+  const scaledCacheRead = (usage.cacheRead * 10_000) / promptTokens;
+  const cacheReadBasisPoints = Number.isFinite(scaledCacheRead)
+    ? scaledCacheRead
+    : cacheReadShare * 10_000;
 
   const cause =
     cacheReadShare < 0.5
@@ -329,13 +332,9 @@ function trackWith(
   let previous: RequestState | undefined;
 
   const emit = (diagnostic: CacheDiagnostic): void => {
-    try {
+    Result.try(() => {
       sink(diagnostic);
-    } catch {
-      return undefined;
-    }
-
-    return undefined;
+    });
   };
 
   return (model, request, settings = {}) => {
@@ -385,9 +384,7 @@ function trackWith(
       ...comparison,
       ttlExpired: isTtlExpired(previous?.ttl ?? "none", msSincePreviousRequest),
       lookbackExceeded:
-        previous !== undefined &&
-        previous.breakpoints.length > 0 &&
-        !reachesPreviousWrite(previous, current, commonPrefix.length),
+        previous !== undefined && isBeyondPreviousWrite(previous, current, commonPrefix.length),
     };
 
     previous = current;

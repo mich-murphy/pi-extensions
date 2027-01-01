@@ -3,6 +3,7 @@ import {
   formatModelStatus,
   minimumCacheableTokensFor,
   modelFamilyOf,
+  models,
   providerModel,
   sdkModelSelectorFor,
   undatedModelId,
@@ -22,6 +23,11 @@ describe("Claude model routing and metadata", () => {
     ["claude-6-2-opus-99999999", "claude-6-2-opus-99999999", "opus"],
     ["claude-sonnet-3", "claude-sonnet-3", "sonnet"],
     ["claude-9-haiku", "claude-9-haiku", "haiku"],
+    ["claude-opus-12-34", "claude-opus-12-34", "opus"],
+    ["claude-12-34-opus", "claude-12-34-opus", "opus"],
+    ["claude-12.34-haiku", "haiku", undefined],
+    ["xclaude-opus-6-2", "xclaude-opus-6-2", undefined],
+    ["xclaude-5.5-haiku", "xclaude-5.5-haiku", undefined],
     ["claude-sonnet", "sonnet", undefined],
     ["claude-opus", "opus", undefined],
     ["claude-fable", "fable", undefined],
@@ -139,6 +145,7 @@ describe("Claude model routing and metadata", () => {
     "claude",
     "claudeclaude-fable-5-2",
     "claude//claude-fable-5-2",
+    "claude-haiku-claude/4-5",
     "openai/claude-fable-5-2",
     "Claude-SDK/claude-fable-5-2",
     " claude/claude-fable-5-2",
@@ -151,13 +158,16 @@ describe("Claude model routing and metadata", () => {
     ]).toStrictEqual([undefined, undefined, undefined]);
   });
 
+  test.each(models)("defines a cache minimum for the registered $name ID", ({ id }) => {
+    expect(minimumCacheableTokensFor(id)).toBeGreaterThan(0);
+  });
+
   test("projects Pi metadata without changing the SDK configuration", () => {
     const config = {
       id: "claude-opus-6-2",
       name: "Claude Opus 6.2",
       label: "Offline fixture",
       sdkModel: "opus",
-      minimumCacheableTokens: 2048,
       reasoning: true,
       thinkingLevelMap: { max: "max" },
       input: ["text"],

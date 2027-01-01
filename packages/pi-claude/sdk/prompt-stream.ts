@@ -10,18 +10,11 @@ const SUPPORTED_IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set(ANTHROPIC_IMAGE
 
 export type CacheTtl = "none" | "5m" | "1h";
 
-const RETENTION_VALUES: ReadonlySet<string> = new Set(["none", "short", "long"]);
-
-function isCacheRetention(value: string | undefined): value is CacheRetention {
-  return value !== undefined && RETENTION_VALUES.has(value);
-}
-
 export function cacheTtlFor(
   retention: CacheRetention | undefined,
   environmentRetention?: string,
 ): CacheTtl {
-  const resolved =
-    retention ?? (isCacheRetention(environmentRetention) ? environmentRetention : undefined);
+  const resolved = retention ?? environmentRetention;
 
   if (resolved === "none") {
     return "none";

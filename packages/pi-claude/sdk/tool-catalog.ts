@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Tool } from "@earendil-works/pi-ai";
-import { Schema } from "effect";
+import { Equal, Schema } from "effect";
 import { z } from "zod";
 import { writeRedirectedDiagnostic } from "../diagnostic-output";
 import { SdkToolContractError } from "./errors";
@@ -51,10 +51,7 @@ function schemaChildren(key: string, value: Schema.Json): ReadonlyArray<Schema.J
       return schemaEntries(schemaObject(value)).map(([, child]) => child);
     }
 
-    case "items": {
-      return [value];
-    }
-
+    case "items":
     case "additionalProperties": {
       return typeof value === "boolean" ? [] : [value];
     }
@@ -146,26 +143,6 @@ function normalizeSchema(record: Schema.JsonObject): Schema.JsonObject {
   return normalized;
 }
 
-function sortJson(input: Schema.Json): Schema.Json {
-  if (isJsonArray(input)) {
-    return input.map((child) => sortJson(child));
-  }
-
-  if (!Schema.is(Schema.ObjectKeyword)(input)) {
-    return input;
-  }
-
-  return Object.fromEntries(
-    Object.entries(input)
-      .toSorted(([left], [right]) => left.localeCompare(right))
-      .map(([key, child]) => [key, sortJson(child)]),
-  );
-}
-
-function canonical(value: Schema.JsonObject): string {
-  return JSON.stringify(sortJson(normalizeSchema(value)));
-}
-
 const reportedDegraded = new Set<string>();
 
 export type CatalogTool = {
@@ -205,14 +182,12 @@ export function compileToolCatalog(tools: ReadonlyArray<Tool>): ReadonlyArray<Ca
       const source = readSchemaObject(structuredClone(declaration.parameters));
       assertSupported(source);
 
-      const schema = z.fromJSONSchema(
-        z.record(z.string(), z.json()).parse(normalizeSchema(source)),
-      );
+      const normalized = normalizeSchema(source);
+      const schema = z.fromJSONSchema(z.record(z.string(), z.json()).parse(normalized));
 
       if (
         schema.def.type !== "object" ||
-        canonical(source) !==
-          canonical(readSchemaObject(z.toJSONSchema(schema, { target: "draft-7", io: "input" })))
+        !Equal.equals(normalized, normalizeSchema(readSchemaObject(z.toJSONSchema(schema))))
       ) {
         throw new SdkToolContractError({ reason: "schema" });
       }

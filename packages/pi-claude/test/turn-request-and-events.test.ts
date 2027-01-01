@@ -951,10 +951,12 @@ describe("Claude events delivered to Pi", () => {
   );
 
   test("a clean stop with printed call syntax stages only a validation error", async () => {
+    const pulledAfterStop = vi.fn<() => void>();
     const text = 'ok\n<call id="x" tool="mcp__pi__read">{}</call>';
     const stream = piTurn(async function* () {
       yield { type: "text_delta", text };
       yield { type: "done", reason: "stop" };
+      pulledAfterStop();
     });
     const id: unknown = expect.stringMatching(/^printed-call-[\da-f-]+$/u);
     const recovery = {
@@ -972,6 +974,7 @@ describe("Claude events delivered to Pi", () => {
       ["toolcall_end", 1, recovery],
       ["done", "toolUse"],
     ]);
+    expect(pulledAfterStop).not.toHaveBeenCalled();
     expect(message.content).toStrictEqual([{ type: "text", text }, recovery]);
     const tool = message.content[1];
     assert(tool?.type === "toolCall");

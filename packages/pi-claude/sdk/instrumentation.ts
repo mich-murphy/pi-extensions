@@ -41,7 +41,7 @@ async function waitForCallback<A>(work: () => Promise<A>, signal: AbortSignal): 
       reject(new SdkInstrumentationError({ operation: "cancelled" }));
     };
 
-    signal.addEventListener("abort", abort, { once: true });
+    signal.addEventListener("abort", abort);
 
     if (signal.aborted) {
       abort();

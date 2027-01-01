@@ -6,12 +6,8 @@ import { Context, Duration, Effect, Layer, Result, Schema } from "effect";
 import { resolveClaudeExecutable } from "./sdk/claude-executable";
 import { subscriptionEnvironment } from "./sdk/subscription-environment";
 
-const CALENDAR_DATE = String.raw`(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|1\d|2[0-8])))`;
-
-const OFFSET_DATE_TIME = new RegExp(
-  String.raw`^${CALENDAR_DATE}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$`,
-  "u",
-);
+const OFFSET_DATE_TIME =
+  /^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|1\d|2[0-8])))T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
 
 const usageWindowFields = {
   utilization: Schema.NullOr(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
@@ -122,8 +118,18 @@ function requireClaudeExecutable(): string {
   return executable;
 }
 
-function defaultStartClaudeUsageQuery(abortController: AbortController): ClaudeUsageQuery {
-  const sdkQuery = query({
+export type UsageSdk = (
+  input: Parameters<typeof query>[0],
+) => Pick<
+  ReturnType<typeof query>,
+  "usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET" | "return"
+>;
+
+function startClaudeUsageQuery(
+  abortController: AbortController,
+  startSdk: UsageSdk,
+): ClaudeUsageQuery {
+  const sdkQuery = startSdk({
     prompt: idlePrompt(abortController.signal),
     options: {
       abortController,
@@ -168,9 +174,13 @@ export class ClaudeUsageQueries extends Context.Service<
     );
   }
 
-  static readonly layer: Layer.Layer<ClaudeUsageQueries> = ClaudeUsageQueries.fromStart(
-    defaultStartClaudeUsageQuery,
-  );
+  static fromSdk(startSdk: UsageSdk): Layer.Layer<ClaudeUsageQueries> {
+    return ClaudeUsageQueries.fromStart((abortController) =>
+      startClaudeUsageQuery(abortController, startSdk),
+    );
+  }
+
+  static readonly layer: Layer.Layer<ClaudeUsageQueries> = ClaudeUsageQueries.fromSdk(query);
 }
 
 function parseUsageResponse(
@@ -267,9 +277,9 @@ export const blockedUntil = Effect.fn("blockedUntil")(function* (modelId: string
     .filter(({ name, usedPercent }) => {
       const families = name.toLowerCase().match(/fable|haiku|opus|sonnet/gu);
       const applies = families?.some((family) => modelId.includes(family)) ?? true;
-      return applies && (usedPercent ?? 0) >= 100;
+      return applies && usedPercent === 100;
     })
-    .map(({ resetsAt }) => Date.parse(resetsAt ?? ""));
+    .map(({ resetsAt }) => (resetsAt === null ? Number.NaN : Date.parse(resetsAt)));
 
   if (
     !status.rateLimitsAvailable ||

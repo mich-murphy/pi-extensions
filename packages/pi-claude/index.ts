@@ -71,7 +71,7 @@ export type ClaudeHandlers = {
   [K in keyof ClaudeEvents]: (
     event: ClaudeEvents[K],
     ctx: ClaudeContext & {
-      readonly sessionManager?: Pick<ExtensionContext["sessionManager"], "getBranch">;
+      readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch">;
     },
   ) => {
     readonly before_agent_start: undefined;
@@ -220,8 +220,8 @@ function registerSafetyHooks(pi: ClaudeRegistration): void {
     return normalizeValidationResult(
       message,
       ctx.sessionManager
-        ?.getBranch()
-        .flatMap((entry) => (entry.type === "message" ? [entry.message] : [])) ?? [],
+        .getBranch()
+        .flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
     );
   });
   pi.on("tool_call", (event) => {

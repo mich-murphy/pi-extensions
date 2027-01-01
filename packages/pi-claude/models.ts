@@ -26,7 +26,6 @@ export type ChatModelConfig = Extract<ProviderModelConfig, { readonly type?: "ch
 
 export type SdkModelConfig = {
   readonly sdkModel: ModelFamily;
-  readonly minimumCacheableTokens: number;
 } & ChatModelConfig;
 
 export const models: ReadonlyArray<SdkModelConfig> = [
@@ -35,7 +34,6 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     name: "Claude Sonnet 5.6",
     label: "Agent SDK",
     sdkModel: "sonnet",
-    minimumCacheableTokens: 512,
     reasoning: true,
     thinkingLevelMap: adaptiveEffortLevels,
     input: ["text", "image"],
@@ -48,7 +46,6 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     name: "Claude Opus 5.6",
     label: "Agent SDK",
     sdkModel: "opus",
-    minimumCacheableTokens: 512,
     reasoning: true,
     thinkingLevelMap: adaptiveEffortLevels,
     input: ["text", "image"],
@@ -61,7 +58,6 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     name: "Claude Fable 5.2",
     label: "Agent SDK",
     sdkModel: "fable",
-    minimumCacheableTokens: 512,
     reasoning: true,
     thinkingLevelMap: adaptiveEffortLevels,
     input: ["text", "image"],
@@ -74,7 +70,6 @@ export const models: ReadonlyArray<SdkModelConfig> = [
     name: "Claude Haiku 5.5",
     label: "Agent SDK",
     sdkModel: "haiku",
-    minimumCacheableTokens: 512,
     reasoning: true,
     thinkingLevelMap: adaptiveEffortLevels,
     input: ["text", "image"],
@@ -88,11 +83,7 @@ function isModelFamily(value: string | undefined): value is ModelFamily {
   return value === "sonnet" || value === "opus" || value === "fable" || value === "haiku";
 }
 
-export function providerModel({
-  sdkModel: _sdkModel,
-  minimumCacheableTokens: _minimumCacheableTokens,
-  ...model
-}: SdkModelConfig): ChatModelConfig {
+export function providerModel({ sdkModel: _sdkModel, ...model }: SdkModelConfig): ChatModelConfig {
   return model;
 }
 
@@ -118,10 +109,10 @@ const concreteCacheMinimums = new Map(
   Object.entries({
     "claude-sonnet-5-6": 512,
     "claude-opus-5-6": 512,
-    "claude-sonnet-5-5": 512,
-    "claude-opus-5-5": 512,
     "claude-fable-5-2": 512,
     "claude-haiku-5-5": 512,
+    "claude-sonnet-5-5": 512,
+    "claude-opus-5-5": 512,
     "claude-haiku-4-5": 4096,
     "claude-fable-5": 512,
     "claude-fable-5-1": 512,
@@ -148,11 +139,9 @@ export function minimumCacheableTokensFor(modelId: string): number | undefined {
   const id = undatedModelId(modelId.replace(/^claude(?:-sdk)?\//u, ""));
   const selector = sdkModelSelectorFor(id);
 
-  const registered = models.find(
-    (model) => model.id === id || model.sdkModel === id || model.sdkModel === selector,
-  );
+  const registered = models.find((model) => model.sdkModel === selector);
 
-  return registered?.minimumCacheableTokens ?? concreteCacheMinimums.get(id);
+  return concreteCacheMinimums.get(registered?.id ?? id);
 }
 
 export function formatModelStatus(observed: ReadonlyMap<string, string>): string {

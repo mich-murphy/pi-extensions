@@ -7,7 +7,7 @@ import type {
   Tool,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { Option, Schema } from "effect";
+import { Array as Arrays, Option, Schema } from "effect";
 import { lenientOptional } from "./sdk/lenient-schema";
 import { sdkToolName } from "./sdk/tool-catalog";
 import { VALIDATION_ERROR_TOOL, decodeValidationInput } from "./validation-recovery";
@@ -91,54 +91,41 @@ function normalizeHistory(messages: ReadonlyArray<Message>): Array<HistoryItem> 
     answered = new Set();
   };
 
+  const addAssistant = ({ content, stopReason }: AssistantMessage): void => {
+    closePending();
+    const calls = content.filter((block) => block.type === "toolCall");
+
+    if (stopReason === "error" || stopReason === "aborted") {
+      for (const call of calls) {
+        skippedCalls.add(call.id);
+      }
+
+      return;
+    }
+
+    pending = calls.map(({ id, name }) => ({ id, name }));
+    items.push({ kind: "assistant", content });
+  };
+
   for (const message of messages) {
-    switch (message.role) {
-      case "assistant": {
-        closePending();
-        const calls = message.content.filter((block) => block.type === "toolCall");
-
-        if (message.stopReason === "error" || message.stopReason === "aborted") {
-          for (const call of calls) {
-            skippedCalls.add(call.id);
-          }
-
-          break;
-        }
-
-        pending = calls.map(({ id, name }) => ({ id, name }));
-        items.push({ kind: "assistant", content: message.content });
-        break;
+    if (message.role === "assistant") {
+      addAssistant(message);
+    } else if (message.role === "toolResult") {
+      if (skippedCalls.has(message.toolCallId) || synthesised.has(message.toolCallId)) {
+        continue;
       }
 
-      case "toolResult": {
-        if (skippedCalls.has(message.toolCallId) || synthesised.has(message.toolCallId)) {
-          break;
-        }
-
-        answered.add(message.toolCallId);
-        items.push({
-          kind: "result",
-          id: message.toolCallId,
-          name: message.toolName,
-          isError: message.isError,
-          content: message.content,
-        });
-        break;
-      }
-
-      case "user": {
-        closePending();
-        items.push({ kind: "user", content: message.content });
-        break;
-      }
-
-      case "system": {
-        break;
-      }
-
-      default: {
-        break;
-      }
+      answered.add(message.toolCallId);
+      items.push({
+        kind: "result",
+        id: message.toolCallId,
+        name: message.toolName,
+        isError: message.isError,
+        content: message.content,
+      });
+    } else if (message.role === "user") {
+      closePending();
+      items.push({ kind: "user", content: message.content });
     }
   }
 
@@ -151,18 +138,10 @@ const STRUCTURAL_TAG =
   /<(?<gap>\s*\/?\s*)(?<name>user|assistant|call|results|result|past-call|past-result)(?=[\s>/]|$)/giu;
 
 function escapeText(text: string): string {
-  if (!text.includes("<")) {
-    return text;
-  }
-
   return text.replaceAll(STRUCTURAL_TAG, String.raw`<\$<gap>$<name>`);
 }
 
 function escapeJson(json: string): string {
-  if (!json.includes("<")) {
-    return json;
-  }
-
   return json.replaceAll(
     STRUCTURAL_TAG,
     (_match, gap: string, name: string) => `\\u003c${gap}${name}`,
@@ -284,7 +263,7 @@ function transcriptEntries(
     } else {
       const body = assistantBody(item.content, available);
 
-      if (body.length > 0) {
+      if (body !== "") {
         entries.push({
           role: "assistant",
           block: { text: `<assistant>\n${body}\n</assistant>`, images: [] },
@@ -323,8 +302,8 @@ function isPrintedJsonCall(root: typeof printedNode.Type): boolean {
       if (node.name !== undefined) {
         return true;
       }
-    } else {
-      for (const child of node.content ?? []) {
+    } else if (node.content !== undefined) {
+      for (const child of node.content) {
         const parsed = decodePrintedChild(child);
 
         if (Option.isSome(parsed)) {
@@ -361,13 +340,13 @@ export function endsWithPrintedToolCall(text: string): boolean {
   const candidates = [...tail.matchAll(JSON_OPENER)].slice(-4).toReversed();
 
   return candidates.some((candidate) => {
-    if (!tail.endsWith("}") || insideFence(tail.slice(0, candidate.index))) {
-      return false;
-    }
+    const parsed = decodePrintedCall(tail.slice(candidate.index));
 
-    const parsed = decodePrintedCall(tail.slice(candidate.index).trim());
-
-    return Option.isSome(parsed) && isPrintedJsonCall(parsed.value);
+    return (
+      Option.isSome(parsed) &&
+      !insideFence(tail.slice(0, candidate.index)) &&
+      isPrintedJsonCall(parsed.value)
+    );
   });
 }
 
@@ -379,26 +358,21 @@ function lookbackBreakpoint(
   wire: ReadonlyArray<number>,
   breakpoints: ReadonlyArray<number>,
 ): number | undefined {
-  for (let index = breakpoints.length - 1; index > 0; index -= 1) {
-    const lower = breakpoints[index - 1] ?? 0;
-    const upper = breakpoints[index] ?? 0;
+  const gaps = Arrays.zip(breakpoints, breakpoints.slice(1));
+
+  for (const [lower, upper] of gaps.toReversed()) {
     let distance = 0;
-    let candidate: number | undefined;
+    let candidate = upper;
 
-    for (let block = upper - 1; block > lower; block -= 1) {
-      distance += wire[block + 1] ?? 0;
-
+    for (const count of wire.slice(lower + 1, upper + 1).toReversed()) {
+      distance += count;
       if (distance > CACHE_LOOKBACK_BLOCKS) {
+        if (candidate !== upper) {
+          return candidate;
+        }
         break;
       }
-
-      candidate = block;
-    }
-
-    const gap = wire.slice(lower + 1, upper + 1).reduce((total, count) => total + count, 0);
-
-    if (gap > CACHE_LOOKBACK_BLOCKS && candidate !== undefined) {
-      return candidate;
+      candidate -= 1;
     }
   }
 
@@ -429,18 +403,20 @@ function placeCacheBreakpoints(
 
   const wire = transcript.map((block) => wireBlocks(block));
 
-  while (breakpoints.length < MAX_CACHE_BREAKPOINTS) {
+  while (true) {
+    if (breakpoints.length === MAX_CACHE_BREAKPOINTS) {
+      return breakpoints;
+    }
+
     const extra = lookbackBreakpoint(wire, breakpoints);
 
     if (extra === undefined) {
-      break;
+      return breakpoints;
     }
 
     breakpoints.push(extra);
     breakpoints.sort((left, right) => left - right);
   }
-
-  return breakpoints;
 }
 
 export function buildAgentRequest(context: TranscriptContext): AgentRequest {
