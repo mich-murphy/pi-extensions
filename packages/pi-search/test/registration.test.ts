@@ -151,6 +151,64 @@ describe("history tools registered with Pi", () => {
     expect(driver.changes).toStrictEqual([]);
   });
 
+  test("registered help tells the model how to search and when to read more", () => {
+    const driver = load(session().manager);
+    const search = defined(driver.tools.get("search_history")).definition;
+    const read = defined(driver.tools.get("read_history")).definition;
+    expect(search).toHaveProperty("parameters.required", ["query"]);
+    expect(read).toHaveProperty("parameters.required", ["id"]);
+    for (const [definition, path, pattern] of [
+      [search, "label", /search.*history/iu],
+      [
+        search,
+        "description",
+        /without searching.*alternative keywords.*boost a phrase.*require a match/su,
+      ],
+      [search, "parameters.properties.query.description", /keywords.*"phrases".*\/regex\/flags/iu],
+      [search, "parameters.properties.limit.description", /default 6/u],
+      [
+        search,
+        "parameters.properties.priorUserOnly.description",
+        /only user messages.*compaction/su,
+      ],
+      [read, "label", /read.*history/iu],
+      [read, "description", /only if the excerpt is insufficient.*truncated/su],
+      [read, "parameters.properties.id.description", /id from search_history/u],
+      [read, "parameters.properties.before.description", /before.*max 10/u],
+      [read, "parameters.properties.after.description", /after.*max 10/u],
+    ] as const) {
+      expect(definition).toHaveProperty(path, expect.stringMatching(pattern));
+    }
+    expect(driver.commandDescription()).toMatch(/history after compaction.*on or off/u);
+  });
+
+  test("turning search off discards a pending warming slice immediately", async () => {
+    const { manager } = session("before");
+    manager.appendCompaction("summary", null, 50);
+    const driver = load(manager);
+    driver.emit("session_start");
+    await driver.command("off");
+    const reads = driver.reads();
+    driver.step();
+    expect(driver.reads()).toBe(reads);
+    expect(driver.queue).toHaveLength(0);
+  });
+
+  test("turning search back on never revives a slice queued before turning it off", async () => {
+    const { manager } = session("before");
+    manager.appendCompaction("summary", null, 50);
+    const driver = load(manager);
+    driver.emit("session_start");
+    await driver.command("off");
+    await driver.command("on");
+    const reads = driver.reads();
+    driver.step();
+    expect(driver.reads()).toBe(reads);
+    expect(driver.queue).toHaveLength(1);
+    driver.step();
+    expect(driver.reads()).toBe(reads + 1);
+  });
+
   test("both tools return schema-valid outcomes with identical IDs, text, order and compaction flags", async () => {
     const { manager, ids } = session("needle first\nline", "needle second");
     const [first, second] = manager.getBranch();

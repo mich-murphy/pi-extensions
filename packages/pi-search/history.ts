@@ -1,3 +1,4 @@
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Static } from "typebox";
@@ -94,7 +95,9 @@ type Part = PartFields & {
   readonly lower: string;
 };
 
-type CallPair = { readonly call?: Part; readonly result?: Part };
+type CallPair =
+  | { readonly status: "pending"; readonly call: Part; readonly result?: Part }
+  | { readonly status: "finished"; readonly call?: Part; readonly result: Part };
 
 type Posting = {
   readonly word: string;
@@ -126,41 +129,26 @@ type Scored = { readonly part: Part; readonly score: number };
 
 type Mark = { readonly at: number; readonly key: string; readonly weight: number };
 
-type TextContent = string | ReadonlyArray<{ readonly type: string; readonly text?: string }>;
-
 const indexes = new WeakMap<SessionEntry, HistoryIndex>();
 
-function contentText(content: TextContent): string {
+function contentText(content: string | ReadonlyArray<TextContent | ImageContent>): string {
   if (typeof content === "string") {
     return content;
   }
 
   return content
     .filter((block) => block.type === "text")
-    .map((block) => block.text ?? "")
+    .map((block) => block.text)
     .join("\n");
 }
 
-function foldRuns(text: string): string {
-  let folded = "";
-  let run = "";
-
-  for (const char of text) {
-    if (char.toLowerCase().length === char.length) {
-      run += char;
-    } else {
-      folded += `${run.toLowerCase()}${char}`;
-      run = "";
-    }
-  }
-
-  return `${folded}${run.toLowerCase()}`;
-}
-
 function fold(text: string): string {
-  const lower = text.toLowerCase();
-
-  return lower.length === text.length ? lower : foldRuns(text);
+  return text.includes("İ")
+    ? text
+        .split("İ")
+        .map((run) => run.toLowerCase())
+        .join("İ")
+    : text.toLowerCase();
 }
 
 function plain(source: HistorySource, text: string): PartFields {
@@ -168,77 +156,61 @@ function plain(source: HistorySource, text: string): PartFields {
 }
 
 function messageParts(message: SessionMessageEntry["message"]): ReadonlyArray<PartFields> {
-  switch (message.role) {
-    case "user": {
-      return [plain("user", contentText(message.content))];
-    }
-    case "assistant": {
-      return message.content.flatMap((block): Array<PartFields> => {
-        if (block.type === "text") {
-          return [plain("assistant", block.text)];
-        }
+  if (message.role === "user") {
+    return [plain("user", contentText(message.content))];
+  }
 
-        return block.type === "toolCall"
-          ? [
-              {
-                source: "tool_call",
-                text: JSON.stringify(block.arguments),
-                tool: block.name,
-                callId: block.id,
-                isError: false,
-              },
-            ]
-          : [];
-      });
-    }
-    case "toolResult": {
-      return [
-        {
-          source: "tool_result",
-          text: contentText(message.content),
-          tool: message.toolName,
-          callId: message.toolCallId,
-          isError: message.isError,
-        },
-      ];
-    }
-    case "bashExecution": {
-      return (message.excludeFromContext ?? false)
-        ? []
-        : [plain("user_bash", `${message.command}\n${message.output}`)];
-    }
-    case "branchSummary":
-    case "compactionSummary":
-    case "custom":
-    case "system": {
-      break;
-    }
+  if (message.role === "assistant") {
+    return message.content.flatMap((block): Array<PartFields> => {
+      if (block.type === "text") {
+        return [plain("assistant", block.text)];
+      }
+
+      return block.type === "toolCall"
+        ? [
+            {
+              source: "tool_call",
+              text: JSON.stringify(block.arguments),
+              tool: block.name,
+              callId: block.id,
+              isError: false,
+            },
+          ]
+        : [];
+    });
+  }
+
+  if (message.role === "toolResult") {
+    return [
+      {
+        source: "tool_result",
+        text: contentText(message.content),
+        tool: message.toolName,
+        callId: message.toolCallId,
+        isError: message.isError,
+      },
+    ];
+  }
+
+  if (message.role === "bashExecution") {
+    const excluded = Boolean(message.excludeFromContext);
+    return excluded ? [] : [plain("user_bash", `${message.command}\n${message.output}`)];
   }
 
   return [];
 }
 
 function entryParts(entry: SessionEntry): ReadonlyArray<PartFields> {
-  switch (entry.type) {
-    case "message": {
-      return messageParts(entry.message);
-    }
-    case "custom_message": {
-      return [plain("custom", contentText(entry.content))];
-    }
-    case "compaction":
-    case "branch_summary": {
-      return [plain("summary", entry.summary)];
-    }
-    case "context_edit":
-    case "custom":
-    case "label":
-    case "model_change":
-    case "session_info":
-    case "thinking_level_change":
-    case "usage": {
-      break;
-    }
+  if (entry.type === "message") {
+    return messageParts(entry.message);
+  }
+
+  if (entry.type === "custom_message") {
+    return [plain("custom", contentText(entry.content))];
+  }
+
+  if (entry.type === "compaction" || entry.type === "branch_summary") {
+    return [plain("summary", entry.summary)];
   }
 
   return [];
@@ -253,7 +225,7 @@ function newIndex(): HistoryIndex {
     calls: new Map(),
     wordBlocks: [],
     vocabulary: new Map(),
-    lastCompaction: -1,
+    lastCompaction: 0,
     lowerTotal: 0,
   };
 }
@@ -288,10 +260,12 @@ function addPart(index: HistoryIndex, part: Part): void {
   indexWords(index, number, part.lower);
 
   if (part.callId !== undefined) {
-    const pair = index.calls.get(part.callId) ?? {};
+    const pair = index.calls.get(part.callId);
     index.calls.set(
       part.callId,
-      part.source === "tool_call" ? { ...pair, call: part } : { ...pair, result: part },
+      part.source === "tool_call"
+        ? { ...pair, status: "pending", call: part }
+        : { ...pair, status: "finished", result: part },
     );
   }
 }
@@ -446,7 +420,7 @@ function regexCount(regex: RegExp, text: string): number {
   const matches = text.matchAll(regex);
   let count = 0;
 
-  while (count < REGEX_MATCH_CAP && matches.next().done !== true) {
+  while (count !== REGEX_MATCH_CAP && matches.next().done !== true) {
     count += 1;
   }
 
@@ -458,7 +432,7 @@ function regexRanking(index: HistoryIndex, regex: RegExp): Array<Scored> {
     .flatMap((part) => {
       const count = regexCount(regex, part.text);
 
-      return count > 0 ? [{ part, score: 1 + Math.log(count) }] : [];
+      return count === 0 ? [] : [{ part, score: 1 + Math.log(count) }];
     })
     .toSorted(byScore);
 }
@@ -471,7 +445,7 @@ function textRanking(
 ): Array<Scored> {
   const { parts } = index;
   const total = parts.length;
-  const average = index.lowerTotal > 0 ? index.lowerTotal / total : 1;
+  const average = index.lowerTotal / total;
   const idf = (frequency: number): number =>
     Math.log(1 + (total - frequency + 0.5) / (frequency + 0.5));
   const score = new Float64Array(total);
@@ -502,14 +476,14 @@ function textRanking(
     .flatMap((part, i) => {
       const raw = score[i] ?? 0;
 
-      if (raw <= 0) {
+      if (raw === 0) {
         return [];
       }
 
       const distinct = matched[i] ?? 0;
       const coverage = terms.length > 0 ? 0.5 + (0.5 * distinct) / terms.length : 1;
 
-      return [{ part, score: byTermCount && distinct > 0 ? distinct : raw * coverage }];
+      return [{ part, score: byTermCount && distinct !== 0 ? distinct : raw * coverage }];
     })
     .toSorted(byScore);
 }
@@ -524,7 +498,7 @@ function parseQuery(query: string): Query {
   if (regex?.source !== undefined) {
     return {
       kind: "regex",
-      regex: new RegExp(regex.source, `${(regex.flags ?? "").replaceAll(/[gy]/gu, "")}g`),
+      regex: new RegExp(regex.source, `${String(regex.flags).replaceAll(/[gy]/gu, "")}g`),
     };
   }
 
@@ -535,7 +509,7 @@ function parseQuery(query: string): Query {
     return " ";
   });
 
-  for (const chunk of rest.split(/\s+/u)) {
+  for (const chunk of rest.split(WHITESPACE)) {
     if (NON_WORD.test(chunk) && chunk.length >= MIN_CHUNK_PHRASE) {
       phrases.push(fold(chunk));
     }
@@ -555,7 +529,7 @@ function positions(text: string, needle: string): Array<number> {
 
   for (
     let at = text.indexOf(needle);
-    at >= 0 && found.length < MARK_CAP;
+    at >= 0 && found.length !== MARK_CAP;
     at = text.indexOf(needle, at + needle.length)
   ) {
     found.push(at);
@@ -643,7 +617,7 @@ function excerpt(part: Part, query: Query, budget: number): string {
 
   const end = Math.min(part.text.length, bestStart + budget);
 
-  return `${bestStart > 0 ? "…" : ""}${flatten(sliceWithinCodePoints(part.text, bestStart, end))}${end < part.text.length ? "…" : ""}`;
+  return `${bestStart === 0 ? "" : "…"}${flatten(sliceWithinCodePoints(part.text, bestStart, end))}${end === part.text.length ? "" : "…"}`;
 }
 
 function keptFrom(index: HistoryIndex): number {
@@ -657,7 +631,7 @@ function keptFrom(index: HistoryIndex): number {
 }
 
 function header(part: Part, kept: number): string {
-  const when = part.time === "" ? "" : part.time.slice(0, 16).replace("T", " ");
+  const when = part.time.slice(0, 16).replace("T", " ");
 
   return `[${part.id}] ${part.source}${part.tool === undefined ? "" : `:${part.tool}`}${part.isError ? " (error)" : ""} ${when}${part.entry < kept ? " · before compaction" : ""}`;
 }
@@ -721,7 +695,7 @@ function renderHits(
       OUTPUT_BUDGET - used,
     );
 
-    if (rendered.length >= limit || budget < MIN_EXCERPT) {
+    if (rendered.length === limit || budget < MIN_EXCERPT) {
       break;
     }
 
@@ -743,7 +717,7 @@ function queryOrError(query: string): Query | string {
   try {
     return parseQuery(query);
   } catch (error) {
-    return `Invalid regex: ${error instanceof Error ? error.message : String(error)}`;
+    return `Invalid regex: ${String(error instanceof Error ? error.message : error)}`;
   }
 }
 
@@ -751,7 +725,7 @@ function executingPart(index: HistoryIndex, toolCallId: string | undefined): Par
   let id = toolCallId;
   while (id !== undefined) {
     const pair = index.calls.get(id);
-    if (pair?.call && pair.call.entry > (pair.result?.entry ?? -1)) {
+    if (pair?.status === "pending") {
       return pair.call;
     }
     const parent = id.replace(/\/\d+$/u, "");
@@ -791,15 +765,13 @@ export function searchHistoryOutput(
           priorUserOnly && /^[\p{L}\p{N}_\s]+$/u.test(params.query),
         );
 
-  let ranked = matches;
+  let ranked: Array<Scored>;
   if (priorUserOnly) {
     const kept = keptFrom(index);
     ranked = matches.filter(({ part }) => part.source === "user" && part.entry < kept);
   } else {
     const current = executingPart(index, currentCallId);
-    if (current) {
-      ranked = matches.filter(({ part }) => part !== current);
-    }
+    ranked = matches.filter(({ part }) => part !== current);
   }
 
   if (ranked.length === 0) {
@@ -847,12 +819,9 @@ export function readHistoryOutput(
   }
 
   const from = Math.max(0, at - neighbours(params.before, 0));
-  const to = Math.min(index.entries.length - 1, at + neighbours(params.after, DEFAULT_AFTER));
+  const to = at + neighbours(params.after, DEFAULT_AFTER);
   const kept = keptFrom(index);
-  const slice = index.parts.slice(
-    index.partStart[from] ?? index.parts.length,
-    index.partStart[to + 1] ?? index.parts.length,
-  );
+  const slice = index.parts.slice(index.partStart[from], index.partStart[to + 1]);
   const parts: Array<ReadPart> = [];
   const rendered: Array<string> = [];
 
@@ -862,9 +831,9 @@ export function readHistoryOutput(
     parts.push({
       ...partMeta(part, kept),
       text: body,
-      truncated: cut > 0,
+      truncated: cut !== 0,
     });
-    rendered.push(`${header(part, kept)}\n${cut > 0 ? `${body} …[${cut} chars cut]` : body}`);
+    rendered.push(`${header(part, kept)}\n${cut === 0 ? body : `${body} …[${cut} chars cut]`}`);
   }
 
   const joined = rendered.join("\n\n");

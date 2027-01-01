@@ -110,6 +110,7 @@ export function host(manager = session().manager, saveFails = false) {
       return tool.execute(args, callId);
     },
     reads: () => branchReads,
+    commandDescription: () => defined(command).description,
   };
 }
 

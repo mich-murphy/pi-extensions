@@ -188,7 +188,7 @@ function registerTools(pi: SearchRegistration): void {
 
 export function registerSearch(pi: SearchRegistration, scheduler: Scheduler): void {
   const warmer = backgroundWarmer(scheduler);
-  let declared = false;
+  let declared: boolean;
 
   const sync = (_event: unknown, ctx: SessionContext): void => {
     declared = toggle.enabled(ctx.sessionManager) && hasCompaction(ctx);

@@ -272,6 +272,35 @@ describe("history visible to the model", () => {
     });
   });
 
+  test("system entries and session settings do not contribute hits or read text", async () => {
+    const { manager, ids } = session("needle original");
+    const system = manager.appendMessage({
+      role: "system",
+      content: "needle system prompt",
+      timestamp: 0,
+    });
+    const info = manager.appendSessionInfo("needle session name");
+    const thinking = manager.appendThinkingLevelChange("high");
+    const usage = manager.appendUsage(
+      "needle usage",
+      "offline",
+      "test",
+      fauxAssistantMessage("").usage,
+    );
+    const last = user(manager, "needle latest");
+    const tools = historyTools(manager);
+    const output = await tools.search({ query: "/needle/" });
+    expect(labels(output.data.hits)).toStrictEqual([
+      [last, "user", "needle latest"],
+      [ids[0], "user", "needle original"],
+    ]);
+    for (const id of [system, info, thinking, usage.id]) {
+      const detail = await tools.read({ id, after: 0 });
+      expect(detail.data).toStrictEqual({ found: true, parts: [], truncated: false });
+      expect(detail.text).toBe("");
+    }
+  });
+
   test("substring search ignores case and folds Greek final sigma without shifting İstanbul", async () => {
     const { manager, ids } = session(
       "Billing LEDGER",
@@ -348,7 +377,8 @@ describe("history visible to the model", () => {
     }
     await expect(tools.search({ query: "zebra" })).resolves.toStrictEqual(noMatch("zebra"));
     const invalid = await tools.search({ query: "/[/" });
-    expect(invalid.text).toMatch(/^Invalid regex: .+/u);
+    expect(invalid.text).toMatch(/^Invalid regex: .*Unterminated character class/u);
+    expect(invalid.text).not.toContain("SyntaxError:");
     expect(invalid.data).toStrictEqual({ total: 0, hits: [], error: invalid.text });
   });
 
@@ -520,6 +550,7 @@ describe("history visible to the model", () => {
   test.each([
     ["abc", "abc/1"],
     ["abc", "abc/1/1"],
+    ["abc", "abc/12"],
     ["", "/1"],
   ])(
     "script %j is hidden but its finished sibling with nested ID %j is found",
@@ -555,6 +586,74 @@ describe("history visible to the model", () => {
       ]);
     },
   );
+
+  test("non-numeric child IDs do not suppress a script", async () => {
+    const { manager } = session();
+    const call = manager.appendMessage(
+      fauxAssistantMessage(fauxToolCall("codemode", { code: "needle" }, { id: "parentsuffix" }), {
+        timestamp: 0,
+      }),
+    );
+    const tools = historyTools(manager);
+    const output = await tools.search({ query: "/needle/" }, "parent/1suffix");
+    expect(labels(output.data.hits)).toStrictEqual([[call, "tool_call", '{"code":"needle"}']]);
+    const executing = await tools.search({ query: "/needle/" }, "parentsuffix");
+    expect(executing.data.hits).toStrictEqual([]);
+  });
+
+  test("a reused ID keeps its historical link while hiding only the new pending call", async () => {
+    const { manager } = session();
+    const old = manager.appendMessage(
+      fauxAssistantMessage(fauxToolCall("lookup", { query: "old" }, { id: "reuse" }), {
+        timestamp: 0,
+      }),
+    );
+    const reply = toolResult(manager, "reuse", "lookup", "old response");
+    const newest = manager.appendMessage(
+      fauxAssistantMessage(fauxToolCall("lookup", { query: "new" }, { id: "reuse" }), {
+        timestamp: 0,
+      }),
+    );
+    const tools = historyTools(manager);
+    const query = "/old|new/";
+    const finished = await tools.search({ query });
+    expect(finished.data.hits.map(({ id }) => id)).toStrictEqual([newest, reply, old]);
+    expect(finished.text).toContain('{"query":"new"}\n  → result: old response');
+    expect(finished.text).toContain('old response\n  ← call lookup: {"query":"new"}');
+    const pending = await tools.search({ query }, "reuse");
+    expect(pending.data.hits.map(({ id }) => id)).toStrictEqual([reply, old]);
+  });
+
+  test("a result without a recorded call remains searchable under its own ID", async () => {
+    const { manager } = session();
+    const reply = toolResult(manager, "orphan", "lookup", "orphan response");
+    const output = await historyTools(manager).search({ query: "/response/" }, "orphan");
+    expect(labels(output.data.hits)).toStrictEqual([[reply, "tool_result", "orphan response"]]);
+    expect(output.text).not.toContain("← call");
+  });
+
+  test("a call without a result never links to itself", async () => {
+    const { manager } = session();
+    manager.appendMessage(
+      fauxAssistantMessage(fauxToolCall("lookup", { value: "needle" }, { id: "unpaired" }), {
+        timestamp: 0,
+      }),
+    );
+    const output = await historyTools(manager).search({ query: "needle" });
+    expect(output.data.total).toBe(1);
+    expect(output.text).not.toMatch(/← call|→ result/u);
+  });
+
+  test("legacy results keep their call preview when the recorded tool name is missing", async () => {
+    const { manager } = session();
+    const call = fauxToolCall("lookup", { file: "notes.md" }, { id: "legacy" });
+    Object.defineProperty(call, "name", { value: undefined });
+    manager.appendMessage(fauxAssistantMessage(call, { timestamp: 0 }));
+    toolResult(manager, "legacy", "lookup", "legacy result marker");
+    const output = await historyTools(manager).search({ query: "/legacy result marker/" });
+    expect(output.text).toContain('← call : {"file":"notes.md"}');
+    expect(output.text).not.toContain("undefined");
+  });
 
   test("excerpts flatten short text and center the longest window on a deep match", async () => {
     const deep = `${"a".repeat(2000)}needle${"b".repeat(1200)}`;
@@ -786,6 +885,31 @@ describe("history visible to the model", () => {
     expect(output.data.parts.map(({ text, truncated }) => [text, truncated])).toStrictEqual(
       bodies.map((text) => [text, false]),
     );
+  });
+
+  test("reading a caller's branch with repeated IDs starts at the first recorded entry", () => {
+    const { manager } = session("first text", "later text");
+    const first = item(manager.getBranch(), 0);
+    const second = item(manager.getBranch(), 1);
+    const branch = [first, { ...second, id: first.id }];
+    const output = readHistoryOutput(branch, { id: first.id, after: 0 });
+    expect(output.data.parts.map(({ text }) => text)).toStrictEqual(["first text"]);
+  });
+
+  test("switching to a shorter branch does not walk the cached prefix before rebuilding", () => {
+    const { manager } = session("first", "second", "third");
+    const entries = manager.getBranch();
+    expect(warmIndex(entries, () => true)).toBe(true);
+    const branch = entries.slice(0, 2);
+    const probe = { reads: 0 };
+    Object.defineProperty(branch, 1, {
+      get: () => {
+        probe.reads++;
+        return item(entries, 1);
+      },
+    });
+    expect(warmIndex(branch, () => true)).toBe(true);
+    expect(probe.reads).toBe(1);
   });
 
   test("warming only touches indexed entries and at most the next array slot", () => {
