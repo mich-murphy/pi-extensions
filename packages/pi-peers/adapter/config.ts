@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { Option, Schema } from "effect";
-import { errnoCode } from "../../shared/errno.js";
-import { stateLocations } from "./locations.js";
+import { errnoCode } from "../../shared/errno.ts";
+import { stateLocations } from "./locations.ts";
 
 function hasControls(value: string): boolean {
   for (const character of value) {

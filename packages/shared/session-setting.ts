@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { CustomEntry, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   Boolean as SchemaBoolean,
   Literal,
@@ -53,13 +53,11 @@ export function readSessionSetting(
 
   return session
     .getEntries()
-    .flatMap((entry) =>
-      entry.type === "custom" &&
-      entry.customType === customType &&
-      isSaved(entry.data) &&
-      entry.data.sessionId === sessionId
-        ? [entry.data.enabled]
-        : [],
-    )
-    .at(-1);
+    .findLast(
+      (entry): entry is CustomEntry<SavedSetting> =>
+        entry.type === "custom" &&
+        entry.customType === customType &&
+        isSaved(entry.data) &&
+        entry.data.sessionId === sessionId,
+    )?.data?.enabled;
 }

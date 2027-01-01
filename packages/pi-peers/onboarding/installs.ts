@@ -1,8 +1,8 @@
 import { lstat, readdir, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { errnoCode } from "../../shared/errno.js";
-import { regularBytes } from "./files.js";
-import { decodeCached, decodeManaged, decodeRecord, parseJson } from "./schema.js";
+import { errnoCode } from "../../shared/errno.ts";
+import { regularBytes } from "./files.ts";
+import { decodeCached, decodeManaged, decodeRecord, parseJson } from "./schema.ts";
 
 const INSTALL = /^(?:repair-)?install-[0-9a-f]{24}$/u;
 

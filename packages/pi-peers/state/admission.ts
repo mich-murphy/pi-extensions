@@ -1,8 +1,8 @@
-import { messageFingerprint, samePeer, scopedMessageKey } from "../protocol/identity.js";
-import { MAX_BUDGET_MS } from "../protocol/schema.js";
-import type { Message, PeerRef, WorkRef } from "../protocol/schema.js";
-import { encodeFrame } from "../protocol/wire.js";
-import { allowed, hasRecipientCapacity, overload } from "./shared.js";
+import { messageFingerprint, samePeer, scopedMessageKey } from "../protocol/identity.ts";
+import { MAX_BUDGET_MS } from "../protocol/schema.ts";
+import type { Message, PeerRef, WorkRef } from "../protocol/schema.ts";
+import { encodeFrame } from "../protocol/wire.ts";
+import { allowed, hasRecipientCapacity, overload } from "./shared.ts";
 import type {
   AdmissionOutcome,
   AdmitInput,
@@ -12,7 +12,7 @@ import type {
   Relation,
   Result,
   Store,
-} from "./types.js";
+} from "./types.ts";
 
 function root(from: PeerRef, message: Message): WorkRef {
   return message.work ?? { kind: "request", origin: from, requestId: message.id };

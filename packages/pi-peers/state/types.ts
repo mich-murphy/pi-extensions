@@ -1,4 +1,4 @@
-import type { Frame, Message, PeerRef, WorkRef } from "../protocol/schema.js";
+import type { Frame, Message, PeerRef, WorkRef } from "../protocol/schema.ts";
 
 export type AdmissionOutcome = Extract<Frame, { op: "result"; forOp: "deliver" }>["outcome"];
 

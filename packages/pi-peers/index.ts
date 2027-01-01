@@ -11,45 +11,45 @@ import type {
   SessionShutdownEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { isOneOf } from "../shared/is-one-of.js";
-import { loadConfiguration, visibleText } from "./adapter/config.js";
-import type { Configuration } from "./adapter/config.js";
-import { connectLabel } from "./adapter/label.js";
-import { footerLine, footerStatus, statusSummary, statusText } from "./adapter/presentation.js";
-import type { FooterTheme, StatusState, StatusSummary } from "./adapter/presentation.js";
-import { createAdapterRuntime } from "./adapter/runtime.js";
-import type { AdapterSession } from "./adapter/session.js";
-import { registerTools } from "./adapter/tools.js";
-import type { ToolHost } from "./adapter/tools.js";
-import { freshId } from "./adapter/transport.js";
-import { hasResetTarget, readManaged, reloadManagedLauncher } from "./onboarding/backend.js";
-import type { SetupBackend } from "./onboarding/backend.js";
-import { doctor, doctorReport, doctorRowText, remoteStatus } from "./onboarding/doctor.js";
-import type { DoctorReport } from "./onboarding/doctor.js";
-import type { ManagedSetup } from "./onboarding/managed.js";
-import type { MenuModel } from "./onboarding/menu/model.js";
+import { isOneOf } from "../shared/is-one-of.ts";
+import { loadConfiguration, visibleText } from "./adapter/config.ts";
+import type { Configuration } from "./adapter/config.ts";
+import { connectLabel } from "./adapter/label.ts";
+import { footerLine, footerStatus, statusSummary, statusText } from "./adapter/presentation.ts";
+import type { FooterTheme, StatusState, StatusSummary } from "./adapter/presentation.ts";
+import { createAdapterRuntime } from "./adapter/runtime.ts";
+import type { AdapterSession } from "./adapter/session.ts";
+import { registerTools } from "./adapter/tools.ts";
+import type { ToolHost } from "./adapter/tools.ts";
+import { freshId } from "./adapter/transport.ts";
+import { hasResetTarget, readManaged, reloadManagedLauncher } from "./onboarding/backend.ts";
+import type { SetupBackend } from "./onboarding/backend.ts";
+import { doctor, doctorReport, doctorRowText, remoteStatus } from "./onboarding/doctor.ts";
+import type { DoctorReport } from "./onboarding/doctor.ts";
+import type { ManagedSetup } from "./onboarding/managed.ts";
+import type { MenuModel } from "./onboarding/menu/model.ts";
 import {
   outcomeLevel,
   outcomeLines,
   outcomeText,
   storedOutcome,
-} from "./onboarding/menu/progress.js";
-import type { Outcome } from "./onboarding/menu/progress.js";
-import { peersMenu } from "./onboarding/menu/root.js";
-import type { ActionKind, RootState } from "./onboarding/menu/root.js";
-import { runMenu } from "./onboarding/menu/run.js";
-import type { MenuContext } from "./onboarding/menu/run.js";
-import { NotActiveError, refusalText } from "./onboarding/outcome.js";
-import { RefusalError, SETTINGS_CHANGED } from "./onboarding/refusal.js";
-import { NO_CHANGES, NOTHING_TO_RESET } from "./onboarding/route.js";
+} from "./onboarding/menu/progress.ts";
+import type { Outcome } from "./onboarding/menu/progress.ts";
+import { peersMenu } from "./onboarding/menu/root.ts";
+import type { ActionKind, RootState } from "./onboarding/menu/root.ts";
+import { runMenu } from "./onboarding/menu/run.ts";
+import type { MenuContext } from "./onboarding/menu/run.ts";
+import { NotActiveError, refusalText } from "./onboarding/outcome.ts";
+import { RefusalError, SETTINGS_CHANGED } from "./onboarding/refusal.ts";
+import { NO_CHANGES, NOTHING_TO_RESET } from "./onboarding/route.ts";
 import type {
   ActivatePlan,
   Reconnect,
   Restart,
   RunningGateway,
   SetupRoute,
-} from "./onboarding/route.js";
-import { prepareSetup, resetOutcome } from "./onboarding/setup.js";
+} from "./onboarding/route.ts";
+import { prepareSetup, resetOutcome } from "./onboarding/setup.ts";
 
 async function requireReviewedRecord(setup: ManagedSetup): Promise<void> {
   const agentDir = getAgentDir();

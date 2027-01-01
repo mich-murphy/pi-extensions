@@ -4,16 +4,16 @@ import { lstat, open } from "node:fs/promises";
 import { hostname, homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { errnoCode } from "../../shared/errno.js";
-import { loadConfiguration, visibleText } from "../adapter/config.js";
-import type { Configuration } from "../adapter/config.js";
-import { stateLocations } from "../adapter/locations.js";
-import { MAX_BINARY } from "./artifact.js";
+import { errnoCode } from "../../shared/errno.ts";
+import { loadConfiguration, visibleText } from "../adapter/config.ts";
+import type { Configuration } from "../adapter/config.ts";
+import { stateLocations } from "../adapter/locations.ts";
+import { MAX_BINARY } from "./artifact.ts";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
   GATEWAY_LOCK_CAPABILITIES,
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
-} from "./catalog.js";
+} from "./catalog.ts";
 import {
   createPrivate,
   durableRename as rename,
@@ -22,13 +22,13 @@ import {
   privateDirectory,
   regularBytes,
   withSetupLock,
-} from "./files.js";
-import type { ManagedSetup } from "./managed.js";
-import { validateExecutable, managedLauncher } from "./managed.js";
-import { replaceOwned } from "./owned-file.js";
-import { defaultChoices } from "./plan.js";
-import type { LocalPlan } from "./plan.js";
-import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
+} from "./files.ts";
+import type { ManagedSetup } from "./managed.ts";
+import { validateExecutable, managedLauncher } from "./managed.ts";
+import { replaceOwned } from "./owned-file.ts";
+import { defaultChoices } from "./plan.ts";
+import type { LocalPlan } from "./plan.ts";
+import { RefusalError, SETTINGS_CHANGED } from "./refusal.ts";
 import {
   decodeManaged,
   decodeCached,
@@ -36,7 +36,7 @@ import {
   decodeOwnership,
   decodeReset,
   parseJson,
-} from "./schema.js";
+} from "./schema.ts";
 
 export type SetupBackend = {
   acquire: (directory: string, progress: (message: string) => void) => Promise<string>;

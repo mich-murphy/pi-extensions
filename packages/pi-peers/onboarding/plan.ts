@@ -1,7 +1,7 @@
-import { decodeConfiguration, SOCKET_PATH_MAX_BYTES, visibleText } from "../adapter/config.js";
-import type { Configuration, Permission } from "../adapter/config.js";
-import { decodeGateway, parseJson } from "./schema.js";
-import type { GatewayConfig } from "./schema.js";
+import { decodeConfiguration, SOCKET_PATH_MAX_BYTES, visibleText } from "../adapter/config.ts";
+import type { Configuration, Permission } from "../adapter/config.ts";
+import { decodeGateway, parseJson } from "./schema.ts";
+import type { GatewayConfig } from "./schema.ts";
 
 export const permissions: ReadonlyArray<Permission> = ["discover", "push"];
 

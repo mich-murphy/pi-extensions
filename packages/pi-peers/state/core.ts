@@ -1,7 +1,7 @@
-import type { Message, PeerRef } from "../protocol/schema.js";
-import { admit, rememberOutgoing, retire, take } from "./admission.js";
-import { defaults, sweep } from "./shared.js";
-import type { AdmitInput, Options, Store } from "./types.js";
+import type { Message, PeerRef } from "../protocol/schema.ts";
+import { admit, rememberOutgoing, retire, take } from "./admission.ts";
+import { defaults, sweep } from "./shared.ts";
+import type { AdmitInput, Options, Store } from "./types.ts";
 
 function createStore(options: Options): Store {
   const limits = { ...defaults, ...options.limits };

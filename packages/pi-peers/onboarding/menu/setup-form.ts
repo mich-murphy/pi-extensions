@@ -1,10 +1,10 @@
 import { normalize } from "node:path";
-import { isLabel, isSocketPath, SOCKET_PATH_MAX_BYTES, visibleText } from "../../adapter/config.js";
-import { localPlan, permissions } from "../plan.js";
-import type { LocalChoices, LocalPlan } from "../plan.js";
-import { BLOCKED_HELP, consentRow, detailsRow, gateText, textField, validated } from "./forms.js";
-import type { Gate } from "./forms.js";
-import type { Row, Screen } from "./model.js";
+import { isLabel, isSocketPath, SOCKET_PATH_MAX_BYTES, visibleText } from "../../adapter/config.ts";
+import { localPlan, permissions } from "../plan.ts";
+import type { LocalChoices, LocalPlan } from "../plan.ts";
+import { BLOCKED_HELP, consentRow, detailsRow, gateText, textField, validated } from "./forms.ts";
+import type { Gate } from "./forms.ts";
+import type { Row, Screen } from "./model.ts";
 
 export type SetupDraft = {
   choices: LocalChoices;

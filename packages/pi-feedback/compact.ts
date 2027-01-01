@@ -294,7 +294,7 @@ function decide(row: Row, kept: ReadonlySet<string>, now: number): Decision {
 function compactText(text: string, now: number): Compacted {
   const { rows, removed: unreadable } = readRows(text);
   const events = rows.flatMap((row) => row.event ?? []);
-  const records = groupRecords(events).flatMap(({ all }) => all);
+  const records = groupRecords(events, { includeRates: false }).flatMap(({ all }) => all);
   const facts = groupFacts(events, records);
   const kept = new Set([
     ...protectedIds(records, facts),

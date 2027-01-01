@@ -4,8 +4,8 @@ import {
   durableRename as rename,
   regularBytes,
   stagePrivate,
-} from "./files.js";
-import { SETTINGS_CHANGED } from "./refusal.js";
+} from "./files.ts";
+import { SETTINGS_CHANGED } from "./refusal.ts";
 
 export async function replaceOwned(path: string, expected: string, content: string): Promise<void> {
   const bytes = await regularBytes(path);

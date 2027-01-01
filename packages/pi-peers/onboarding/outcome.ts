@@ -1,6 +1,6 @@
-import { visibleText } from "../adapter/config.js";
-import type { Outcome } from "./menu/progress.js";
-import { RefusalError } from "./refusal.js";
+import { visibleText } from "../adapter/config.ts";
+import type { Outcome } from "./menu/progress.ts";
+import { RefusalError } from "./refusal.ts";
 
 const SAFE_REASON = /^[\p{L}\p{N} .,;:()'’—–-]{1,240}$/u;
 

@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { createConnection } from "node:net";
 import type { Socket } from "node:net";
-import type { Frame } from "../protocol/schema.js";
-import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.js";
+import { MAX_BODY_BYTES } from "../protocol/json.ts";
+import type { Frame } from "../protocol/schema.ts";
+import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.ts";
 
 export function freshId(): string {
   return randomBytes(16).toString("hex");
@@ -58,7 +59,9 @@ export async function connectTransport(
   openSocket: (path: string) => Socket = createConnection,
 ): Promise<Connection> {
   const pending = new Map<string, Pending>();
-  let buffer = Buffer.alloc(0);
+  const buffer = Buffer.alloc(MAX_BODY_BYTES + 4);
+  let used = 0;
+  let end = 4;
   let assemblyTimer: ReturnType<typeof setTimeout> | undefined;
   let writeTimer: ReturnType<typeof setTimeout> | undefined;
   const writes = new Set<QueuedWrite>();
@@ -79,7 +82,6 @@ export async function connectTransport(
     writes.clear();
     ordinaryBytes = 0;
     controlBytes = 0;
-    buffer = Buffer.alloc(0);
     socket.destroy();
 
     for (const operation of pending.values()) {
@@ -214,35 +216,36 @@ export async function connectTransport(
   });
   socket.on("data", (chunk: Buffer) => {
     try {
-      if (buffer.length + chunk.length > 262_144) {
+      if (used + chunk.length > 262_144) {
         throw new Error("Incoming data exceeds the buffer limit");
       }
 
-      if (buffer.length === 0) {
-        assemblyTimer = setTimeout(() => {
-          fail("unavailable");
-        }, 5000);
-      }
+      let offset = 0;
 
-      buffer = Buffer.concat([buffer, chunk]);
+      while (offset < chunk.length) {
+        const copied = chunk.copy(buffer, used, offset, offset + end - used);
+        offset += copied;
+        used += copied;
 
-      while (buffer.length >= 4) {
-        const total = frameBodyLength(buffer.subarray(0, 4)) + 4;
-
-        if (buffer.length < total) {
+        if (used < end) {
           break;
         }
 
-        const bytes = buffer.subarray(0, total);
-        receive(decodeFrame(bytes, "adapter-delivery"));
-        buffer = Buffer.from(buffer.subarray(total));
-        clearTimeout(assemblyTimer);
-        assemblyTimer =
-          buffer.length === 0
-            ? undefined
-            : setTimeout(() => {
-                fail("unavailable");
-              }, 5000);
+        if (end === 4) {
+          end += frameBodyLength(buffer.subarray(0, 4));
+        } else {
+          receive(decodeFrame(buffer.subarray(0, used), "adapter-delivery"));
+          clearTimeout(assemblyTimer);
+          assemblyTimer = undefined;
+          used = 0;
+          end = 4;
+        }
+      }
+
+      if (used > 0 && assemblyTimer === undefined) {
+        assemblyTimer = setTimeout(() => {
+          fail("unavailable");
+        }, 5000);
       }
     } catch (error) {
       fail(error instanceof ConnectionFailureError ? error.code : "protocol_error");
