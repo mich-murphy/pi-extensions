@@ -481,3 +481,242 @@ describe("Inspecting Bash command wrappers", () => {
     },
   );
 });
+
+describe("Inspects shell token boundaries without evaluating commands", () => {
+  test.each([
+    ["literal backslash in single quotes", String.raw`'\cat' $(which fixture)`, undefined],
+    ["variable reference followed by literal words", 'cat "$target which fixture"', undefined],
+    [
+      "dollar before the closing quote in a delimiter",
+      "cat <<'A$'EOF\nA$EOF\ncat $(which fixture)",
+      refusal,
+    ],
+    [
+      "literal substitution in a double-quoted delimiter",
+      'cat <<"$(which fixture)"\nplain\n$(which fixture)',
+      undefined,
+    ],
+    ["literal backtick in a single-quoted delimiter", "cat <<'`'\nplain\n`", undefined],
+    [
+      "blank space before quoted delimiter",
+      "cat << \t 'DOC'\n$(cat $(which fixture))\nDOC",
+      undefined,
+    ],
+    [
+      "a substitution inside an expandable body spanning lines",
+      "cat <<DOC\n$(echo\ncat $(which fixture))\nDOC",
+      refusal,
+    ],
+    [
+      "an alternate token in an unquoted delimiter",
+      "cat <<EO\\x\n$(cat $(which fixture))\nEOx",
+      undefined,
+    ],
+    [
+      "compound command with a parenthesized case pattern",
+      "case x in (x) cat $(which fixture);; esac",
+      refusal,
+    ],
+    [
+      "discovery after a brace-group boundary",
+      'cat "$( { true; } )"; cat $(which fixture)',
+      refusal,
+    ],
+    [
+      "command name containing a command substitution",
+      "ca$(printf extra)t $(which fixture)",
+      undefined,
+    ],
+    [
+      "command name containing process-substitution syntax",
+      "ca<(printf extra)t $(which fixture)",
+      undefined,
+    ],
+  ] as const)("distinguishes %s", (_description, command, expected) => {
+    expect(inspectBashCommand(command)).toBe(expected);
+  });
+
+  test.each([
+    ["literal backslash in double quotes", String.raw`"\cat" $(which fixture)`, undefined],
+    [
+      "escaped dollar in double quotes",
+      String.raw`cat $(printf "%s" "\$(which fixture)")`,
+      undefined,
+    ],
+    ["apostrophe in double quotes", `cat "' $(which fixture)"`, refusal],
+    ["process-substitution text in double quotes", 'cat "<( $(which fixture) )"', refusal],
+    ["comment to end of input", ":; #; cat $(which fixture)", undefined],
+    ["first command after comment", "# comment\ncat $(which fixture)", refusal],
+    ["line continuation before here-string", "cat <<< \\\n $(which fixture)", undefined],
+    ["expansion in an output-only redirect", 'cat "$(echo > $(which fixture))"', undefined],
+    ["elsewhere, a non-command -v flag", 'cat "$(env -v)"', undefined],
+    ["env option on another wrapper", "sudo --unset=fixture cat $(which fixture)", undefined],
+    ["option-like operand of a wrapper", "env - cat $(which fixture)", undefined],
+    ["unrecognized absolute wrapper", "/usr/bin/env-local cat $(which fixture)", undefined],
+    ["unrecognized relative wrapper", "./bin/env cat $(which fixture)", undefined],
+    ["not an assignment at the start of a word", ".invalid=1 cat $(which fixture)", undefined],
+    ["brace after an ordinary command", "env ! { cat $(which fixture); }", undefined],
+    ["non-reserved brace as an argument", "echo { } cat $(which fixture)", undefined],
+  ] as const)("distinguishes %s", (_description, command, expected) => {
+    expect(inspectBashCommand(command)).toBe(expected);
+  });
+
+  test.each([
+    "if :; then cat $(which fixture); fi",
+    "if false; then :; elif cat $(which fixture); then :; fi",
+    "if false; then :; else cat $(which fixture); fi",
+    "while cat $(which fixture); do :; done",
+    "until cat $(which fixture); do :; done",
+    "while :; do cat $(which fixture); done",
+    'echo "${ while false; do :; done }"; cat $(which fixture)',
+    'echo "${ case x in x) :;; esac }"; cat $(which fixture)',
+    "{ :; } >log; cat $(which fixture)",
+  ])("checks the executable after compound-command syntax: %j", (command) => {
+    expect(inspectBashCommand(command)).toBe(refusal);
+  });
+
+  test.each([
+    ['echo "$(( (7)))"; cat $(which fixture)', refusal],
+    ['echo "$(( (7) + $(cat $(which fixture)) ))"', refusal],
+    ['cat "$(( (7) + $(which fixture) ))"', refusal],
+    ['echo "$(( (7) + 1 ))"; printf "%s" "$(which fixture)"', undefined],
+    ['echo "$(( (7) + 1 ))"; cat notes.txt', undefined],
+    [String.raw`echo "$(( (7) + \) ))"; cat $(which fixture)`, refusal],
+    ['cat "$(( )$(which fixture) ))"', refusal],
+  ] as const)(
+    "keeps arithmetic expansion separate from the enclosing command: %j",
+    (command, expected) => {
+      expect(inspectBashCommand(command)).toBe(expected);
+    },
+  );
+
+  test.each([
+    [
+      "quoted delimiter keeps a continued-looking line",
+      "cat <<\\EOF\nEOF\\\nEOF\ncat $(which fixture)",
+      refusal,
+    ],
+    [
+      "unquoted delimiter can span physical lines",
+      "cat <<EOF\nEO\\\nF\ncat $(which fixture)",
+      refusal,
+    ],
+    [
+      "a backslash inside the body is not a continuation",
+      "cat <<EOF\nEO\\x\n$(cat $(which fixture))\nEOF",
+      refusal,
+    ],
+    [
+      "multiple leading tabs on delimiter are removed",
+      "cat <<-'EOF'\n\t\tEOF\ncat $(which fixture)",
+      refusal,
+    ],
+    [
+      "embedded tab in body is not indentation",
+      "cat <<-'EOF'\nE\tOF\ncat $(which fixture)\nEOF",
+      undefined,
+    ],
+    ["backtick in delimiter is not checked as body text", "cat << `which fixture`\nplain", refusal],
+    ["unterminated dollar-quoted delimiter is refused", "cat <<$'EOF", refusal],
+    [
+      "even backslashes do not escape the substitution",
+      "cat <<EOF\n\\\\$(cat $(which fixture))\nEOF",
+      refusal,
+    ],
+    [
+      "ordinary character after backslash leaves later substitution active",
+      "cat <<EOF\n\\x$(cat $(which fixture))\nEOF",
+      refusal,
+    ],
+    [
+      "backtick escaped in the body remains literal",
+      "cat <<EOF\n\\`cat $(printf fixture)\\`\nEOF",
+      undefined,
+    ],
+  ] as const)("checks here-document boundary: %s", (_description, command, expected) => {
+    expect(inspectBashCommand(command)).toBe(expected);
+  });
+});
+
+describe("Inspects closing shell tokens and end of input", () => {
+  test.each([
+    ["an ordinary here-document delimiter", "cat <<END\nnotes\nEND", undefined],
+    [
+      "a dollar at the end of a quoted delimiter fragment",
+      "cat <<'A$'END\nnotes\nA$END",
+      undefined,
+    ],
+    ["a dollar inside an unquoted delimiter", "cat <<DO$X\nnotes\nDO$X", undefined],
+    [
+      "nested command text inside a quoted delimiter",
+      'cat <<"A$(cat $(which fixture))"\nnotes\nA$(cat $(which fixture))',
+      undefined,
+    ],
+    [
+      "continued scan after an unfinished delimiter token",
+      "cat <<-<(which fixture)\n\ncat $(which fixture)",
+      refusal,
+    ],
+    [
+      "a final expanding here-document line without newline",
+      "cat <<END\n$(cat $(which fixture))",
+      refusal,
+    ],
+    [
+      "a pair of trailing backslashes before the delimiter",
+      "cat <<END\nnotes\\\\\nEND\ncat $(which fixture)",
+      refusal,
+    ],
+    [
+      "discovery used in a command name rather than an operand",
+      '"$(which fixture)/cat" notes.txt',
+      undefined,
+    ],
+    ["a newline immediately after an empty comment", "#\ncat $(which fixture)", refusal],
+    [
+      "a final body line independent of quoted text before the document",
+      "printf '%s' '$(cat $(which fixture))'; cat <<END\nnotes",
+      undefined,
+    ],
+    ["scoped shell syntax without any discovery", 'cat "$( :; )"', undefined],
+    [
+      "a subshell ending inside command substitution",
+      'echo "$( (true) )"; cat $(which fixture)',
+      refusal,
+    ],
+    [
+      "arithmetic ending before a separate command",
+      'echo "$(( 1))"; cat $(which fixture)',
+      refusal,
+    ],
+    [
+      "arithmetic attached to literal word text",
+      'printf "%s" $((1))cat $(which fixture)',
+      undefined,
+    ],
+    [
+      "a nested parenthesis before the arithmetic closes",
+      'echo "$(( (7) + ( ))"; cat $(which fixture)',
+      undefined,
+    ],
+    [
+      "a function substitution inside arithmetic",
+      'cat "$(( (7) + ${| which fixture; } ))"',
+      refusal,
+    ],
+    ["closing two brace groups", "{ !; } { cat $(which fixture); }; }", refusal],
+    ["a trailing escape in unfinished arithmetic", 'echo "$(( \\', undefined],
+    ["a trailing escape in an ordinary word", "echo \\", undefined],
+  ] as const)("distinguishes %s", (_description, command, expected) => {
+    expect(inspectBashCommand(command)).toBe(expected);
+  });
+
+  test.each([
+    ["process substitution", "<(printf '%s' ", ")"],
+    ["function substitution", "${ printf '%s' ", "; }"],
+  ])("shares the nesting limit with %s", (_description, open, close) => {
+    const nested = (depth: number) => `echo ${open.repeat(depth)}fixture${close.repeat(depth)}`;
+    expect(inspectBashCommand(nested(100))).toBeUndefined();
+    expect(inspectBashCommand(nested(101))).toBe(refusal);
+  });
+});
