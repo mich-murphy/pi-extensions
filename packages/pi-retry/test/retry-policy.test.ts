@@ -98,8 +98,7 @@ describe("selecting the failed attempt", () => {
   ] as const)("does not retry past this tail: %s", (_label, outcome, context) => {
     for (const mode of ["tui", "rpc"] as const) {
       const h = scenario(mode);
-      closeTurn(h);
-      h.publish("usage-limit", reset);
+      closeTurn(h, reset);
       expect(h.settle(outcome, [...context])).toBeUndefined();
       h.tick(600_000);
       expect(observation(h)).toStrictEqual(quiet);
@@ -230,6 +229,24 @@ describe("foreground usage notices", () => {
     expect(observation(h)).toStrictEqual(expected);
     expect(h.settle("error", tail)).toBeUndefined();
     expect(observation(h)).toStrictEqual(expected);
+  });
+
+  test("ignores a reset published before the first turn", () => {
+    const h = scenario("rpc");
+    h.publish("usage-limit", reset);
+    expect(h.settle("error", [assistantEntry("a1", "error", "Invalid API key")])).toBeUndefined();
+    expect(observation(h)).toStrictEqual(quiet);
+  });
+
+  test("a second failure in the same run replaces the first wait instead of adding one", () => {
+    const h = scenario("rpc");
+    closeTurn(h);
+    expect(h.settle("error", [error])).toStrictEqual(edit);
+    expect(h.settle("error", [error])).toStrictEqual(edit);
+    expect(h.timerCount()).toBe(1);
+    h.tick(600_000);
+    expect(h.sentTimes).toStrictEqual([60_000]);
+    expect(pending(h)).toStrictEqual([0, undefined]);
   });
 
   test.each(["not an epoch", "5400000"])(
@@ -799,6 +816,9 @@ describe("session commands and persistence", () => {
     const h = scenario();
     expect(fail(h, persistReset)).toStrictEqual(edit);
     const command = await h.command("later");
+    expect(command.description).toBe(
+      "Turn automatic retry after usage limits and transient provider errors on or off for this session",
+    );
     expect(command.getArgumentCompletions("")).toStrictEqual([
       { value: "on", label: "on" },
       { value: "off", label: "off" },
