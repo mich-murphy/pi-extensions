@@ -1,3 +1,4 @@
+import { isOneOf } from "../shared/is-one-of.ts";
 import { compactLedger } from "./compact.ts";
 import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
@@ -40,9 +41,7 @@ const HEADER = [
 type View = "queue" | "reports";
 
 function isLayer(value: string | undefined): value is Layer {
-  const layers: ReadonlyArray<string | undefined> = LAYERS;
-
-  return layers.includes(value);
+  return isOneOf(LAYERS, value);
 }
 
 async function readAll(files: ReadonlyArray<string>): Promise<LedgerRead> {
