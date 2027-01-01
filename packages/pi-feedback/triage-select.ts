@@ -69,9 +69,10 @@ export function suppressionCheck(events: ReadonlyArray<LedgerEvent>) {
 export function selectCandidate(
   events: ReadonlyArray<LedgerEvent>,
   only?: string,
+  options?: { readonly includeRates: boolean },
 ): Candidate | undefined {
   const isSuppressed = suppressionCheck(events);
-  const group = groupRecords(events).find(
+  const group = groupRecords(events, options).find(
     (known) =>
       known.group.ready && (only === undefined || known.group.id === only) && !isSuppressed(known),
   )?.group;
