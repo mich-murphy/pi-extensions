@@ -107,21 +107,13 @@ type PromptState = {
 };
 
 function firstDifference(previous: ReadonlyArray<string>, next: ReadonlyArray<string>): number {
-  const limit = Math.min(previous.length, next.length);
   let index = 0;
 
-  while (index < limit && previous[index] === next[index]) {
+  while (index !== previous.length && previous[index] === next[index]) {
     index++;
   }
 
   return index;
-}
-
-function sameLines(previous: ReadonlyArray<string>, next: ReadonlyArray<string>): boolean {
-  return (
-    previous === next ||
-    (previous.length === next.length && previous.every((line, index) => line === next[index]))
-  );
 }
 
 function promptSource(component: RenderComponent): string | undefined {
@@ -144,8 +136,7 @@ function keptUsers(
 
     if (
       next?.component !== record.component ||
-      !sameLines(record.block, next.block) ||
-      record.start < 0 ||
+      !isDeepStrictEqual(record.block, next.block) ||
       record.start + record.block.length > changed
     ) {
       break;
@@ -172,16 +163,15 @@ function placeUsers(
   let cursor = from;
 
   for (const { component, block } of blocks) {
-    while (cursor < raw.length && !block.every((line, offset) => raw[cursor + offset] === line)) {
+    while (cursor !== raw.length && !block.every((line, offset) => raw[cursor + offset] === line)) {
       cursor++;
     }
 
-    const source = promptSource(component);
-
-    if (cursor >= raw.length || block.length === 0) {
-      placed.push({ component, block, start: -1, source, text: "" });
-      continue;
+    if (cursor === raw.length) {
+      break;
     }
+
+    const source = promptSource(component);
 
     for (const [offset, line] of block.entries()) {
       lines[cursor + offset] = line;
@@ -211,17 +201,16 @@ function buildPrompts(
   const blocks = Array.from(userComponents(document), (component) => ({
     component,
     block: component.render(width),
-  }));
+  })).filter(({ block }) => block.length !== 0);
 
   const changed = usable === undefined ? 0 : firstDifference(usable.raw, raw);
   const kept = usable === undefined ? [] : keptUsers(usable.users, blocks, changed);
-  const stale = usable?.users.slice(kept.length).find((record) => record.start >= 0);
+  const stale = usable?.users[kept.length];
   const stable = Math.min(changed, stale?.start ?? changed);
-  const lines = usable?.lines ?? [];
-  lines.length = stable;
+  const lines = (usable?.lines ?? raw).slice(0, stable);
 
-  for (let index = stable; index < raw.length; index++) {
-    lines.push(stripTerminalSequences(raw[index] ?? ""));
+  for (const line of raw.slice(stable)) {
+    lines.push(stripTerminalSequences(line));
   }
 
   const last = kept.at(-1);
@@ -230,16 +219,12 @@ function buildPrompts(
   const reused = keptSpans(usable, stable);
   const scanFrom = (reused.at(-1)?.end ?? -1) + 1;
   const spans = [...reused, ...promptSpans(lines, scanFrom)];
-  const texts = users.flatMap((record) => (record.start >= 0 ? [record.text] : []));
+  const texts = users.map((record) => record.text);
 
   return { document, width, raw, lines, users, spans, index: labelPrompts(spans, texts) };
 }
 
-export function promptIndexCache(): (
-  document: Pick<Component, "render">,
-  lines: ReadonlyArray<string>,
-  width: number,
-) => PromptIndex {
+function promptIndexCache() {
   let state: PromptState | undefined;
 
   return (document: RenderComponent, lines: ReadonlyArray<string>, width: number) => {
@@ -285,7 +270,7 @@ function stickyEntry(
   isActive: () => boolean,
 ): StackEntry {
   let text: string | undefined;
-  let shown = false;
+  let shownAtWidth: number | undefined;
   let laidOutWidth: number | undefined;
   const promptsFor = promptIndexCache();
   let header: { text: string | undefined; component: Component } | undefined;
@@ -315,8 +300,8 @@ function stickyEntry(
         return false;
       }
 
-      const wasShown = shown;
-      shown = false;
+      const previouslyShownAtWidth = shownAtWidth;
+      shownAtWidth = undefined;
       text = undefined;
 
       const width = scroll.getContentWidth(viewport.width);
@@ -341,16 +326,19 @@ function stickyEntry(
         scroll.updateLayout(lines.length, height, () => undefined);
       }
 
-      const currentHeight = Math.max(1, height - (wasShown && !rewrapped ? 1 : 0));
+      const currentHeight = Math.max(1, height - (previouslyShownAtWidth === width ? 1 : 0));
 
       if (height < 2 || scroll.scrollTop >= Math.max(0, lines.length - currentHeight)) {
         return false;
       }
 
       text = selectPrompt(promptsFor(document, lines, width), scroll.scrollTop);
-      shown = text !== undefined;
+      if (text === undefined) {
+        return false;
+      }
+      shownAtWidth = width;
 
-      return isActive() && shown;
+      return isActive();
     },
   };
 }

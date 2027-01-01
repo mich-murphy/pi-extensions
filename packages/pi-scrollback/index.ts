@@ -75,8 +75,6 @@ export default function scrollback(pi: ScrollRegistration): void {
         return;
       }
 
-      dispose();
-
       if (enabled) {
         install(ctx);
       } else {
