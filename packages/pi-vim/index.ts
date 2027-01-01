@@ -207,10 +207,10 @@ class VimEditor extends CustomEditor {
       return lines;
     }
 
-    lines[lines.length - 1] =
-      truncateToWidth(lastLine, width - label.length, "") + this.borderColor(label);
-
-    return lines;
+    return [
+      ...lines.slice(0, -1),
+      truncateToWidth(lastLine, width - label.length, "") + this.borderColor(label),
+    ];
   }
 
   private handleEscape(data: string): void {
