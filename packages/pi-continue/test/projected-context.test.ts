@@ -132,10 +132,11 @@ describe("earlier extensions' boundary drafts", () => {
 function launch(
   manager: SessionManager,
   details: { agentId?: string | number; status?: string } | null,
+  toolName = "subagent",
 ) {
   manager.appendMessage({
     role: "toolResult",
-    toolName: "subagent",
+    toolName,
     toolCallId: "background-result",
     content: [{ type: "text", text: "Subagent update" }],
     details,
@@ -169,6 +170,8 @@ function withTwoOpen(cwd: string) {
   launch(s, { status: "background", agentId: "two" });
   launch(s, { status: "background", agentId: "one" });
   s.appendCustomEntry("subagents:record", { id: 42 });
+  launch(s, { status: "background", agentId: "unrelated-tool" }, "probe");
+  s.appendCustomEntry("note", { id: "two" });
   return s;
 }
 
