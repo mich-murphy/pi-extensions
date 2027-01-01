@@ -145,6 +145,7 @@ export default defineConfig({
     "./config/oxlint/no-comments.ts",
     "./config/oxlint/notify-length.ts",
     "./config/oxlint/socket-temp-dir.ts",
+    "./config/oxlint/widened-includes.ts",
   ],
   rules: {
     ...immutableValuesOverInPlaceSpreads,
@@ -283,6 +284,7 @@ export default defineConfig({
     "pi-notify/max-length": "error",
     "pi-runtime/no-process-exec-path": "error",
     "pi-socket/no-raw-tmpdir": "error",
+    "pi-includes/no-widened-includes": "error",
   },
   overrides: [
     {
