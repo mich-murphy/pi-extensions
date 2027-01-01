@@ -1,26 +1,6 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
-  "minimumVersion": "4.1.0",
-  "framework": [
-    {
-      "name": "gateway-nix-consumer-ci",
-      "enablers": ["jiti"],
-      "entryPoints": ["scripts/verify-gateway-nix.ts"],
-      "entryPointRole": "support"
-    },
-    {
-      "name": "gateway-public-native-consumer-ci",
-      "enablers": ["jiti"],
-      "entryPoints": ["scripts/verify-gateway-native.ts"],
-      "entryPointRole": "support"
-    },
-    {
-      "name": "bombadil-terminal-specifications",
-      "enablers": ["@antithesishq/bombadil"],
-      "entryPoints": ["packages/*/test/bombadil/*.ts", "scripts/bombadil-pi.ts"],
-      "entryPointRole": "test"
-    }
-  ],
+  "minimumVersion": "4.2.0",
   "rules": {
     "unused-file": "error",
     "unused-dev-dependency": "error",
@@ -48,6 +28,7 @@
     "unlisted-binary": "error",
     "misconfigured-dependency-override": "error",
     "constant-parameter": "error",
+    "low-signal-test": "error",
     "coverage-gaps": "error",
     "high-cyclomatic-complexity": "error",
     "high-cognitive-complexity": "error",
@@ -72,6 +53,7 @@
   ],
   "overrides": [{ "files": ["test-support/**"], "rules": { "test-only-export": "off" } }],
   "failOnParseError": true,
+  "lowSignalTests": { "categories": ["duplicate-table-case"] },
   "audit": { "failOnWeakening": ["threshold-lowered"] },
   "usedClassMembers": [{ "extends": "Error", "members": ["_tag"] }],
   "typeAware": {
