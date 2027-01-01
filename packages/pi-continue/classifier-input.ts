@@ -67,9 +67,10 @@ function isStop(entry: SessionEntry): boolean {
 
 function conversation(messages: ReadonlyArray<ConversationMessage>): string {
   let users = 0;
+  const recentStart = messages.length - RECENT_MESSAGES;
 
-  const shown = messages.map(({ who, text }, index) => {
-    const recent = index >= messages.length - RECENT_MESSAGES;
+  let shown = messages.map(({ who, text }, index) => {
+    const recent = index >= recentStart;
 
     if (who === "agent") {
       const body = recent ? clip(text, 700, 1500) : clip(text, 150, 450);
@@ -85,13 +86,23 @@ function conversation(messages: ReadonlyArray<ConversationMessage>): string {
 
   const left = { user: 0, agent: 0 };
 
-  while (shown.reduce((size, { text }) => size + text.length, 0) > CONVERSATION_LIMIT) {
-    const agent = shown.slice(0, -RECENT_MESSAGES).findIndex(({ who }) => who === "agent");
-    const index = agent === -1 ? 1 : agent;
+  let size = shown.reduce((total, { text }) => total + text.length, 0);
 
-    for (const { who } of shown.splice(index, 1)) {
-      left[who] += 1;
+  const keep = ({ who, text }: ConversationMessage, removable: boolean): boolean => {
+    if (!removable || size <= CONVERSATION_LIMIT) {
+      return true;
     }
+
+    size -= text.length;
+    left[who] += 1;
+    return false;
+  };
+
+  if (size > CONVERSATION_LIMIT) {
+    shown = shown.filter((row, index) => keep(row, index < recentStart && row.who === "agent"));
+  }
+  if (size > CONVERSATION_LIMIT) {
+    shown = shown.filter((row, index) => keep(row, index !== 0));
   }
 
   const note =
