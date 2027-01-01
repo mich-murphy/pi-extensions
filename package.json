@@ -48,7 +48,7 @@
     "test:tooling": "node --experimental-strip-types --test \"test-support/*.test.ts\""
   },
   "dependencies": {
-    "@gotgenes/pi-subagents": "27.0.0",
+    "@gotgenes/pi-subagents": "27.0.1",
     "effect": "4.2.2"
   },
   "devDependencies": {
