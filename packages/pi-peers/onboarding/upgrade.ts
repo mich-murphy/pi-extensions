@@ -1,18 +1,18 @@
 import type { Schema } from "effect";
-import { loadConfiguration, visibleText } from "../adapter/config.js";
-import type { Configuration } from "../adapter/config.js";
-import { stableValue } from "../protocol/identity.js";
-import { activationScreen, restartAndConnect } from "./activation.js";
-import { inspectSetup, readManaged, setupPaths } from "./backend.js";
-import { regularBytes } from "./files.js";
-import type { ManagedSetup } from "./managed.js";
-import { actionForm, gateText, opener, withTechnical } from "./menu/forms.js";
-import type { Progress } from "./menu/forms.js";
-import type { Row, Screen } from "./menu/model.js";
-import type { Outcome, Step } from "./menu/progress.js";
-import { remoteDraft, remoteGate, remoteRows } from "./menu/remote-form.js";
-import { manageForm } from "./menu/setup-form.js";
-import type { ManageFormOptions } from "./menu/setup-form.js";
+import { loadConfiguration, visibleText } from "../adapter/config.ts";
+import type { Configuration } from "../adapter/config.ts";
+import { stableValue } from "../protocol/identity.ts";
+import { activationScreen, restartAndConnect } from "./activation.ts";
+import { inspectSetup, readManaged, setupPaths } from "./backend.ts";
+import { regularBytes } from "./files.ts";
+import type { ManagedSetup } from "./managed.ts";
+import { actionForm, gateText, opener, withTechnical } from "./menu/forms.ts";
+import type { Progress } from "./menu/forms.ts";
+import type { Row, Screen } from "./menu/model.ts";
+import type { Outcome, Step } from "./menu/progress.ts";
+import { remoteDraft, remoteGate, remoteRows } from "./menu/remote-form.ts";
+import { manageForm } from "./menu/setup-form.ts";
+import type { ManageFormOptions } from "./menu/setup-form.ts";
 import {
   afterSave,
   attempt,
@@ -20,10 +20,10 @@ import {
   GATEWAY_CHANGED,
   INCOMPLETE_NEXT,
   REVIEW_AGAIN,
-} from "./outcome.js";
-import { currentPlan, localPlan, localReview, savedChoices } from "./plan.js";
-import type { LocalChoices, LocalPlan } from "./plan.js";
-import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
+} from "./outcome.ts";
+import { currentPlan, localPlan, localReview, savedChoices } from "./plan.ts";
+import type { LocalChoices, LocalPlan } from "./plan.ts";
+import { RefusalError, SETTINGS_CHANGED } from "./refusal.ts";
 import {
   endpointText,
   grantInto,
@@ -35,9 +35,9 @@ import {
   savedLink,
   savedTailscale,
   unlinkedPlan,
-} from "./remote.js";
-import type { Endpoint, RemoteIntent } from "./remote.js";
-import type { ActivatePlan, GatewayControl, Reconnect, UpdateOffer } from "./route.js";
+} from "./remote.ts";
+import type { Endpoint, RemoteIntent } from "./remote.ts";
+import type { ActivatePlan, GatewayControl, Reconnect, UpdateOffer } from "./route.ts";
 import {
   findTailscale,
   listenAddress,
@@ -46,11 +46,11 @@ import {
   tailnetNameMismatch,
   tailscaleSelf,
   whoisName,
-} from "./tailscale.js";
-import type { TailscaleSelf } from "./tailscale.js";
-import { saveOwnedPlan } from "./update.js";
+} from "./tailscale.ts";
+import type { TailscaleSelf } from "./tailscale.ts";
+import { saveOwnedPlan } from "./update.ts";
 
-export type { ActivatePlan } from "./route.js";
+export type { ActivatePlan } from "./route.ts";
 
 const RECONNECT_STEPS = ["Reconnecting this Pi"] as const;
 

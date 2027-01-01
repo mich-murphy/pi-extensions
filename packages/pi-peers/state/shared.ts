@@ -1,6 +1,6 @@
-import { samePeer } from "../protocol/identity.js";
-import type { PeerRef, WorkRef } from "../protocol/schema.js";
-import type { Failure, Limits, Store } from "./types.js";
+import { samePeer } from "../protocol/identity.ts";
+import type { PeerRef, WorkRef } from "../protocol/schema.ts";
+import type { Failure, Limits, Store } from "./types.ts";
 
 export const defaults: Limits = {
   inboxMessages: 64,

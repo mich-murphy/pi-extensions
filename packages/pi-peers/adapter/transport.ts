@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { createConnection } from "node:net";
 import type { Socket } from "node:net";
-import type { Frame } from "../protocol/schema.js";
-import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.js";
+import type { Frame } from "../protocol/schema.ts";
+import { decodeFrame, encodeFrame, frameBodyLength } from "../protocol/wire.ts";
 
 export function freshId(): string {
   return randomBytes(16).toString("hex");

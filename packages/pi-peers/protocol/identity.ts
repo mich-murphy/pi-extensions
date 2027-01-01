@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { Schema } from "effect";
-import type { Message, PeerRef } from "./schema.js";
+import type { Message, PeerRef } from "./schema.ts";
 
 export function samePeer(left: PeerRef, right: PeerRef): boolean {
   return (

@@ -1,7 +1,7 @@
 import { Schema } from "effect";
-import { decodeJson, MAX_BODY_BYTES, ProtocolError } from "./json.js";
-import type { ObjectBytesVisitor, ScannedJson } from "./json.js";
-import { Frame, MAX_AUTHORED_BYTES, retiredOps } from "./schema.js";
+import { decodeJson, MAX_BODY_BYTES, ProtocolError } from "./json.ts";
+import type { ObjectBytesVisitor, ScannedJson } from "./json.ts";
+import { Frame, MAX_AUTHORED_BYTES, retiredOps } from "./schema.ts";
 
 const MAX_DESCRIPTOR_BYTES = 512;
 

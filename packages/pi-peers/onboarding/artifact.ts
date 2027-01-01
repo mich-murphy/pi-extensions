@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { Schema } from "effect";
-import { isGatewayVersion, validatePin } from "./catalog.js";
-import type { GatewayReleasePin } from "./catalog.js";
-import { parseJson } from "./schema.js";
+import { isGatewayVersion, validatePin } from "./catalog.ts";
+import type { GatewayReleasePin } from "./catalog.ts";
+import { parseJson } from "./schema.ts";
 
 export const MAX_ARCHIVE = 64 * 1024 * 1024;
 export const MAX_BINARY = 128 * 1024 * 1024;

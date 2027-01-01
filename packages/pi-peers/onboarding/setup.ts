@@ -1,29 +1,29 @@
-import { SOCKET_PATH_MAX_BYTES, visibleText } from "../adapter/config.js";
-import type { AcquisitionPlan } from "./acquire.js";
-import { acquireGateway, discoverNixExecutable } from "./acquire.js";
-import { restartAndConnect } from "./activation.js";
+import { SOCKET_PATH_MAX_BYTES, visibleText } from "../adapter/config.ts";
+import type { AcquisitionPlan } from "./acquire.ts";
+import { acquireGateway, discoverNixExecutable } from "./acquire.ts";
+import { restartAndConnect } from "./activation.ts";
 import {
   applyLocal,
   inspectSetup,
   resetLocal,
   ResetFailureError,
   reusableExecutable,
-} from "./backend.js";
-import type { SetupBackend } from "./backend.js";
-import type { GatewayCatalog, GatewayNixPin, GatewayReleasePin } from "./catalog.js";
+} from "./backend.ts";
+import type { SetupBackend } from "./backend.ts";
+import type { GatewayCatalog, GatewayNixPin, GatewayReleasePin } from "./catalog.ts";
 import {
   discoverGateway,
   gatewayCatalog,
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
   pinnedGatewayVersion,
-} from "./catalog.js";
-import { requestManagedRestart } from "./managed.js";
-import { report, withTechnical } from "./menu/forms.js";
-import type { Progress } from "./menu/forms.js";
-import type { Outcome, Step } from "./menu/progress.js";
-import { setupForm } from "./menu/setup-form.js";
-import type { SetupChoice, SetupDraft, SetupFormOptions } from "./menu/setup-form.js";
+} from "./catalog.ts";
+import { requestManagedRestart } from "./managed.ts";
+import { report, withTechnical } from "./menu/forms.ts";
+import type { Progress } from "./menu/forms.ts";
+import type { Outcome, Step } from "./menu/progress.ts";
+import { setupForm } from "./menu/setup-form.ts";
+import type { SetupChoice, SetupDraft, SetupFormOptions } from "./menu/setup-form.ts";
 import {
   afterSave,
   failed,
@@ -32,11 +32,11 @@ import {
   INCOMPLETE_NEXT,
   REVIEW_AGAIN,
   safeReason,
-} from "./outcome.js";
-import { localReview } from "./plan.js";
-import type { LocalPlan } from "./plan.js";
-import { RefusalError, SetupUnfinishedError, UnsafeFolderError } from "./refusal.js";
-import { repairRoute, updateRoute } from "./repair.js";
+} from "./outcome.ts";
+import { localReview } from "./plan.ts";
+import type { LocalPlan } from "./plan.ts";
+import { RefusalError, SetupUnfinishedError, UnsafeFolderError } from "./refusal.ts";
+import { repairRoute, updateRoute } from "./repair.ts";
 import type {
   Acquisition,
   ActivatePlan,
@@ -46,9 +46,9 @@ import type {
   Restart,
   RunningGateway,
   SetupRoute,
-} from "./route.js";
-import { NO_CHANGES, SETUP_STEPS } from "./route.js";
-import { manageRoute } from "./upgrade.js";
+} from "./route.ts";
+import { NO_CHANGES, SETUP_STEPS } from "./route.ts";
+import { manageRoute } from "./upgrade.ts";
 
 export type SetupOptions = { catalog?: GatewayCatalog; running?: RunningGateway };
 

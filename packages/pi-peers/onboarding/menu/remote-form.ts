@@ -1,8 +1,8 @@
-import { DEFAULT_PORT, hostError, portError } from "../remote.js";
-import type { Endpoint, RemoteIntent } from "../remote.js";
-import { cycleField, textField, validated } from "./forms.js";
-import type { Gate } from "./forms.js";
-import type { Row } from "./model.js";
+import { DEFAULT_PORT, hostError, portError } from "../remote.ts";
+import type { Endpoint, RemoteIntent } from "../remote.ts";
+import { cycleField, textField, validated } from "./forms.ts";
+import type { Gate } from "./forms.ts";
+import type { Row } from "./model.ts";
 
 export type RemoteDraft = {
   mode: "connect" | "listen";

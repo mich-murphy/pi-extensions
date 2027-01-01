@@ -1,13 +1,13 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { decodeConfiguration, parseConfigurationJson } from "../adapter/config.js";
-import { executableDigest, setupPaths } from "./backend.js";
-import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.js";
-import type { ManagedSetup } from "./managed.js";
-import { replaceOwned } from "./owned-file.js";
-import type { LocalPlan } from "./plan.js";
-import { SETTINGS_CHANGED } from "./refusal.js";
-import { decodeManaged, parseJson } from "./schema.js";
+import { decodeConfiguration, parseConfigurationJson } from "../adapter/config.ts";
+import { executableDigest, setupPaths } from "./backend.ts";
+import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.ts";
+import type { ManagedSetup } from "./managed.ts";
+import { replaceOwned } from "./owned-file.ts";
+import type { LocalPlan } from "./plan.ts";
+import { SETTINGS_CHANGED } from "./refusal.ts";
+import { decodeManaged, parseJson } from "./schema.ts";
 
 export async function saveOwnedPlan(
   agentDir: string,

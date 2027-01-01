@@ -1,7 +1,7 @@
-import { visibleText } from "../../adapter/config.js";
-import { inputChoice, selectChoice } from "../dialog.js";
-import type { DialogContext } from "../dialog.js";
-import type { MenuModel, Row, Screen } from "./model.js";
+import { visibleText } from "../../adapter/config.ts";
+import { inputChoice, selectChoice } from "../dialog.ts";
+import type { DialogContext } from "../dialog.ts";
+import type { MenuModel, Row, Screen } from "./model.ts";
 
 const BACK = "Back";
 

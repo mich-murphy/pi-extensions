@@ -1,7 +1,7 @@
 import { lstat, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
-import { errnoCode } from "../../shared/errno.js";
+import { errnoCode } from "../../shared/errno.ts";
 import {
   configurationKeys,
   decodeConfiguration,
@@ -10,20 +10,20 @@ import {
   permits,
   SOCKET_PATH_MAX_BYTES,
   visibleText,
-} from "../adapter/config.js";
-import type { Configuration, Permission } from "../adapter/config.js";
-import { stateLocations } from "../adapter/locations.js";
-import type { StateSet } from "../adapter/locations.js";
-import { changedSetupFiles, readManaged, setupPaths } from "./backend.js";
-import { digest, regularBytes } from "./files.js";
-import { UNFINISHED } from "./installs.js";
-import { managedSnapshot } from "./managed.js";
-import type { ManagedSnapshot, RemoteGrant } from "./managed.js";
-import { refusalText } from "./outcome.js";
-import { SETTINGS_CHANGED } from "./refusal.js";
-import { setupProblem } from "./repair.js";
-import { decodeGateway, decodeManaged, isRetiredRemote, parseJson } from "./schema.js";
-import { degradedText, tailnetNameMismatch } from "./tailscale.js";
+} from "../adapter/config.ts";
+import type { Configuration, Permission } from "../adapter/config.ts";
+import { stateLocations } from "../adapter/locations.ts";
+import type { StateSet } from "../adapter/locations.ts";
+import { changedSetupFiles, readManaged, setupPaths } from "./backend.ts";
+import { digest, regularBytes } from "./files.ts";
+import { UNFINISHED } from "./installs.ts";
+import { managedSnapshot } from "./managed.ts";
+import type { ManagedSnapshot, RemoteGrant } from "./managed.ts";
+import { refusalText } from "./outcome.ts";
+import { SETTINGS_CHANGED } from "./refusal.ts";
+import { setupProblem } from "./repair.ts";
+import { decodeGateway, decodeManaged, isRetiredRemote, parseJson } from "./schema.ts";
+import { degradedText, tailnetNameMismatch } from "./tailscale.ts";
 
 type Inspection =
   | {

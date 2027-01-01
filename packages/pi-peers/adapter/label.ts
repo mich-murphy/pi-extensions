@@ -2,9 +2,9 @@ import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { plainText } from "./config.js";
-import type { Configuration } from "./config.js";
-import { sessionHandle } from "./handles.js";
+import { plainText } from "./config.ts";
+import type { Configuration } from "./config.ts";
+import { sessionHandle } from "./handles.ts";
 
 const LIMIT = 128;
 const run = promisify(execFile);

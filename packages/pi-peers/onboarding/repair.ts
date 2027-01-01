@@ -2,8 +2,8 @@ import { randomBytes } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
-import { decodeConfiguration, parseConfigurationJson, visibleText } from "../adapter/config.js";
-import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
+import { decodeConfiguration, parseConfigurationJson, visibleText } from "../adapter/config.ts";
+import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.ts";
 import {
   changedSetupFiles,
   executableDigest,
@@ -12,19 +12,19 @@ import {
   savedState,
   setupPaths,
   startOver,
-} from "./backend.js";
-import type { SetupBackend } from "./backend.js";
+} from "./backend.ts";
+import type { SetupBackend } from "./backend.ts";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
   olderGatewayVersion,
-} from "./catalog.js";
-import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.js";
-import { gatewayVersion, validateExecutable } from "./managed.js";
-import { actionForm, BLOCKED_HELP, withTechnical } from "./menu/forms.js";
-import type { Progress } from "./menu/forms.js";
-import type { Screen } from "./menu/model.js";
-import type { Outcome, Step } from "./menu/progress.js";
+} from "./catalog.ts";
+import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.ts";
+import { gatewayVersion, validateExecutable } from "./managed.ts";
+import { actionForm, BLOCKED_HELP, withTechnical } from "./menu/forms.ts";
+import type { Progress } from "./menu/forms.ts";
+import type { Screen } from "./menu/model.ts";
+import type { Outcome, Step } from "./menu/progress.ts";
 import {
   failedWith,
   INCOMPLETE_NEXT,
@@ -32,10 +32,10 @@ import {
   pendingOutcome,
   refusalText,
   SAVED_NEXT,
-} from "./outcome.js";
-import { replaceOwned } from "./owned-file.js";
-import { RefusalError, SETTINGS_CHANGED, SetupUnfinishedError } from "./refusal.js";
-import type { Acquisition, GatewayControl, Reconnect, UpdateOffer } from "./route.js";
+} from "./outcome.ts";
+import { replaceOwned } from "./owned-file.ts";
+import { RefusalError, SETTINGS_CHANGED, SetupUnfinishedError } from "./refusal.ts";
+import type { Acquisition, GatewayControl, Reconnect, UpdateOffer } from "./route.ts";
 import {
   cachedSchema,
   managedSchema,
@@ -44,7 +44,7 @@ import {
   decodeGateway,
   isRetiredRemote,
   parseJson,
-} from "./schema.js";
+} from "./schema.ts";
 
 const decodeRepair = Schema.decodeUnknownSync(
   Schema.Struct({

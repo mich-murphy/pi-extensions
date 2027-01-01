@@ -4,10 +4,10 @@ import { BlockList, isIP } from "node:net";
 import { dirname, isAbsolute } from "node:path";
 import { promisify } from "node:util";
 import { Schema } from "effect";
-import { visibleText } from "../adapter/config.js";
-import { gatewayEnvironment } from "./managed.js";
-import { RefusalError } from "./refusal.js";
-import { parseJson } from "./schema.js";
+import { visibleText } from "../adapter/config.ts";
+import { gatewayEnvironment } from "./managed.ts";
+import { RefusalError } from "./refusal.ts";
+import { parseJson } from "./schema.ts";
 
 const execute = promisify(execFile);
 

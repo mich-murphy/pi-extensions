@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { samePeer } from "../protocol/identity.js";
-import type { PeerRef } from "../protocol/schema.js";
-import { plainText } from "./config.js";
+import { samePeer } from "../protocol/identity.ts";
+import type { PeerRef } from "../protocol/schema.ts";
+import { plainText } from "./config.ts";
 
 function digest(machineId: string, sessionId: string): string {
   return createHash("sha256").update(`${machineId}\n${sessionId}`, "utf8").digest("hex");

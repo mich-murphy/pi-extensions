@@ -1,9 +1,9 @@
 import { isIP } from "node:net";
 import type { Schema } from "effect";
-import { visibleText } from "../adapter/config.js";
-import type { LocalPlan } from "./plan.js";
-import { isRetiredRemote } from "./schema.js";
-import type { GatewayConfig } from "./schema.js";
+import { visibleText } from "../adapter/config.ts";
+import type { LocalPlan } from "./plan.ts";
+import { isRetiredRemote } from "./schema.ts";
+import type { GatewayConfig } from "./schema.ts";
 
 export const DEFAULT_PORT = 7443;
 const CAPABILITY = "github.com/mich-murphy/cap/pi-peers";

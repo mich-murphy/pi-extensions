@@ -6,9 +6,9 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Schema } from "effect";
-import type { PeerRef } from "../protocol/schema.js";
-import { visibleText } from "./config.js";
-import type { LinkState } from "./links.js";
+import type { PeerRef } from "../protocol/schema.ts";
+import { visibleText } from "./config.ts";
+import type { LinkState } from "./links.ts";
 
 const UNCERTAIN =
   "UNKNOWN — Delivery uncertain; may already be in peer inbox. Do not resend as new.";

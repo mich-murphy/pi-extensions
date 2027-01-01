@@ -7,18 +7,18 @@ import { isAbsolute, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { Schema } from "effect";
 import type { Types } from "effect";
-import { errnoCode } from "../../shared/errno.js";
-import type { EnsureGateway } from "../adapter/client.js";
+import { errnoCode } from "../../shared/errno.ts";
+import type { EnsureGateway } from "../adapter/client.ts";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
   GATEWAY_WIRE_VERSION,
   isGatewayVersion,
-} from "./catalog.js";
-import { digest, regularBytes, privateDirectory } from "./files.js";
-import { pruneSupersededInstalls } from "./installs.js";
-import { RefusalError } from "./refusal.js";
-import type { Restart } from "./route.js";
-import { decodeRecord, parseJson } from "./schema.js";
+} from "./catalog.ts";
+import { digest, regularBytes, privateDirectory } from "./files.ts";
+import { pruneSupersededInstalls } from "./installs.ts";
+import { RefusalError } from "./refusal.ts";
+import type { Restart } from "./route.ts";
+import { decodeRecord, parseJson } from "./schema.ts";
 
 const execute = promisify(execFile);
 

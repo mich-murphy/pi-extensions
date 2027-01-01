@@ -1,8 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { Frame, Message, PeerRef } from "../protocol/schema.js";
-import { encodeFrame } from "../protocol/wire.js";
-import { ConnectionFailureError, freshId } from "./transport.js";
-import type { Reply } from "./transport.js";
+import type { Frame, Message, PeerRef } from "../protocol/schema.ts";
+import { encodeFrame } from "../protocol/wire.ts";
+import { ConnectionFailureError, freshId } from "./transport.ts";
+import type { Reply } from "./transport.ts";
 
 export type SendOutcome = Extract<Frame, { op: "result"; forOp: "send" }>["outcome"];
 export type SendRefusal = Extract<SendOutcome, { tag: "not_admitted" }>;

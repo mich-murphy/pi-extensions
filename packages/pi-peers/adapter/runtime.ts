@@ -1,10 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Context, Effect, Layer, ManagedRuntime, Queue } from "effect";
-import type { PeerRef } from "../protocol/schema.js";
-import type { EnsureGateway } from "./client.js";
-import type { Configuration } from "./config.js";
-import { AdapterSession } from "./session.js";
-import type { AdapterContext } from "./session.js";
+import type { PeerRef } from "../protocol/schema.ts";
+import type { EnsureGateway } from "./client.ts";
+import type { Configuration } from "./config.ts";
+import { AdapterSession } from "./session.ts";
+import type { AdapterContext } from "./session.ts";
 
 class AdapterService extends Context.Service<AdapterService, AdapterSession>()(
   "pi-peers/Adapter",

@@ -14,9 +14,9 @@ import type {
   SettingItem,
   TUI,
 } from "@earendil-works/pi-tui";
-import { visibleText } from "../../adapter/config.js";
-import { hint } from "./model.js";
-import type { MenuModel, Screen } from "./model.js";
+import { visibleText } from "../../adapter/config.ts";
+import { hint } from "./model.ts";
+import type { MenuModel, Screen } from "./model.ts";
 
 export type MenuHost = {
   readonly tui: TUI;
