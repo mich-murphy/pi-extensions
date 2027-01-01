@@ -1,5 +1,6 @@
 import { Match } from "effect";
 import type { Types } from "effect";
+import { isOneOf } from "../../shared/is-one-of";
 import { writeRedirectedDiagnostic } from "../diagnostic-output";
 import type {
   SdkQueryError,
@@ -77,17 +78,17 @@ type ResultKind =
   | "cancelled"
   | "tool-contract";
 
-const RESULT_KINDS: ReadonlySet<string> = new Set<ResultKind>([
+const RESULT_KINDS = new Set<ResultKind>([
   "authentication",
   "usage-limit",
   "rate-limit",
   "server-error",
   "cancelled",
   "tool-contract",
-]);
+] as const);
 
 function isResultKind(category: string): category is ResultKind {
-  return RESULT_KINDS.has(category);
+  return isOneOf(RESULT_KINDS, category);
 }
 
 function resultFailureKind(error: SdkResultError): SdkFailureKind {

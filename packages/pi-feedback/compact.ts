@@ -2,6 +2,7 @@ import { readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promi
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { Option, Schema } from "effect";
 import { errnoCode } from "../shared/errno.ts";
+import { isOneOf } from "../shared/is-one-of.ts";
 import { groupId } from "./fingerprint.ts";
 import {
   appendRows,
@@ -24,7 +25,7 @@ const SHORT_ERROR = 600;
 const SHORT_ERROR_TAIL = 200;
 const COMPACT_EVERY = DAY;
 const ORPHAN_AGE = 10 * 60_000;
-const RETIRED: ReadonlySet<string | undefined> = new Set(["verdict", "same_cause", "owner"]);
+const RETIRED = new Set(["verdict", "same_cause", "owner"] as const);
 
 type Signal = Extract<LedgerEvent, { readonly type: "signal" }>;
 
@@ -101,7 +102,7 @@ function readRows(text: string): ReadRows {
 
     const parsed = parseRow(line);
 
-    if (parsed === undefined || RETIRED.has(parsed.head.type)) {
+    if (parsed === undefined || isOneOf(RETIRED, parsed.head.type)) {
       removed += 1;
       continue;
     }

@@ -16,6 +16,7 @@ import type {
   ContextEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { Effect, Layer, Option } from "effect";
+import { isOneOf } from "../shared/is-one-of";
 import { USAGE_LIMIT_CHANNEL } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
 import { createAgentSdkStream } from "./bridge";
@@ -130,9 +131,7 @@ type ClaudeAction = (typeof CLAUDE_ACTIONS)[number];
 const CLAUDE_USAGE = "Usage: /claude [status|usage|extra-usage [on|off]]";
 
 function isClaudeAction(value: string): value is ClaudeAction {
-  const actions: ReadonlyArray<string> = CLAUDE_ACTIONS;
-
-  return actions.includes(value);
+  return isOneOf(CLAUDE_ACTIONS, value);
 }
 
 type ExtraUsageSwitch = { allowed: boolean };

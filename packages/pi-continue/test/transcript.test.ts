@@ -165,6 +165,30 @@ describe("transcript privacy", () => {
     );
   });
 
+  test("hides signed query values without removing public URL components", () => {
+    const packet = buildClassifierInput([
+      user(
+        "Open [the artifact](https://example.com/build?X-Amz-Signature=synthetic-value&state=opaque&view=full), then inspect /xcode=public.",
+      ),
+      stop(),
+    ]);
+    expect(packet?.conversation).toContain(
+      "[the artifact](https://example.com/build?X-Amz-Signature=<secret>&state=<secret>&view=full), then inspect /xcode=public.",
+    );
+  });
+
+  test("hides a multi-label contact address and device code without hiding identifiers", () => {
+    const packet = buildClassifierInput([
+      user(
+        "Contact qa+triage@team.example.co.uk with code 1234-5ABC, not 1234-5678, build-ABCD-1234, or ops@localhost.",
+      ),
+      stop(),
+    ]);
+    expect(packet?.conversation).toContain(
+      "Contact <email> with code <device-code>, not 1234-5678, build-ABCD-1234, or ops@localhost.",
+    );
+  });
+
   test.each(["access", "refresh"])(
     "redacts a 20-character OAuth %s value but leaves 19 characters alone",
     (field) => {
@@ -296,6 +320,27 @@ describe("conversation and final message trimming", () => {
       "### U40",
     ]);
     expect(packet?.conversation?.match(/### AGENT, earlier final message/gu)).toHaveLength(4);
+  });
+
+  test("reports both omitted roles even when their omission counts match", () => {
+    const packet = buildClassifierInput([
+      user(`Keep first ${"a".repeat(6000)}`, "first"),
+      stop("Older final", "older-final"),
+      user(`Drop old request ${"b".repeat(6000)}`, "drop"),
+      ...Array.from({ length: 3 }, (_value, i) =>
+        user(`Keep recent ${i} ${"c".repeat(6000)}`, `recent-${i}`),
+      ),
+      user(`Keep latest ${"d".repeat(3900)}`, "latest"),
+      ...Array.from({ length: 3 }, (_value, i) => user(`Short request ${i}`, `short-${i}`)),
+      stop(),
+    ]);
+    expect(packet?.conversation).toContain(
+      "[1 older user messages and 1 older agent messages left out for length]",
+    );
+    expect(packet?.conversation).toContain("Keep first");
+    expect(packet?.conversation).toContain("Keep latest");
+    expect(packet?.conversation).not.toContain("Older final");
+    expect(packet?.conversation).not.toContain("Drop old request");
   });
 
   test.each(sizes)(
@@ -434,6 +479,35 @@ describe("packet layout and tool evidence", () => {
     );
     expect(packet?.transcript).toContain("- probe -> ERROR\n  args: {}\n  result: output 14.");
     expect(packet?.transcript).not.toContain("output 0.");
+  });
+
+  test("distinguishes old unanswered calls, calls at the prior stop and calls after it", () => {
+    const packet = buildClassifierInput([
+      user("Previous request", "prior"),
+      call("old-unanswered"),
+      user("Latest request"),
+      call("new-unanswered"),
+      message(
+        "prior-stop",
+        assistant(
+          OPUS,
+          [
+            block("Prior stop with a tool result"),
+            { type: "toolCall", id: "at-stop", name: "probe", arguments: {} },
+          ],
+          "stop",
+        ),
+      ),
+      result("at-stop", "Result for the call at the prior stop"),
+      call("after-stop"),
+      result("after-stop", "Result for the call after the prior stop"),
+      stop("Ready? I ran the tests."),
+    ]);
+    expect(packet?.transcript).toContain(
+      '"calls_since_request":2,"calls_since_last_stop":1,"calls_not_executed":1',
+    );
+    expect(packet?.transcript).toContain('"ends_with_question":false');
+    expect(packet?.transcript).toContain("Result for the call at the prior stop");
   });
 
   test("retains conversation, facts and final when there are no tools or summary", () => {

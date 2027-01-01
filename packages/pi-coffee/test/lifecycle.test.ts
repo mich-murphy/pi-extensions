@@ -8,6 +8,7 @@ function assertNoWatches(closed: Array<ReturnType<typeof runtime>>) {
   expect(closed.flatMap((r) => r.activeWatches())).toStrictEqual([]);
 }
 
+const { ChildProcess } = process.getBuiltinModule("node:child_process");
 const registrations: Array<ReturnType<typeof runtime>> = [];
 function setup(options?: Parameters<typeof runtime>[0]) {
   const r = runtime(options);
@@ -109,10 +110,58 @@ describe("Coffee command and hold ownership", () => {
     },
   );
 
+  test("on macOS the entry point holds caffeinate for this process until a one-second idle check", () => {
+    const platform = process.platform;
+    const r = runtime();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+    const schedule = globalThis.setInterval;
+    const handles: Array<NodeJS.Timeout> = [];
+    vi.spyOn(globalThis, "setInterval").mockImplementation((callback, delay) => {
+      const handle = schedule(callback, delay);
+      handles.push(handle);
+      return handle;
+    });
+    const child = new ChildProcess();
+    const kill = vi.spyOn(child, "kill").mockReturnValue(true);
+    const spawn = vi
+      .spyOn(process.getBuiltinModule("node:child_process"), "spawn")
+      .mockReturnValue(child);
+    syncBuiltinESMExports();
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      coffee(r.pi);
+      r.event(start);
+      expect(spawn.mock.calls).toStrictEqual([
+        ["/usr/bin/caffeinate", ["-i", "-s", "-w", String(process.pid)], { stdio: "ignore" }],
+      ]);
+      expect(handles.map((handle) => handle.hasRef())).toStrictEqual([false]);
+      vi.advanceTimersByTime(1000);
+      r.idle(true);
+      vi.advanceTimersByTime(999);
+      expect(kill.mock.calls).toStrictEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(kill.mock.calls).toStrictEqual([["SIGTERM"]]);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(999);
+      expect(kill.mock.calls).toStrictEqual([["SIGTERM"]]);
+      vi.advanceTimersByTime(1);
+      expect(kill.mock.calls).toStrictEqual([["SIGTERM"], ["SIGKILL"]]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      syncBuiltinESMExports();
+    }
+  });
+
   test("the Mac command toggles blanks, accepts trimmed settings and completes valid prefixes", async () => {
     const r = setup();
     expect(Object.keys(r.handlers).toSorted()).toStrictEqual([settle, start, compact, shutdown]);
     const command = r.commands.get("coffee");
+    expect(command?.description).toBe(
+      "Turn sleep prevention while Pi works on or off for this session",
+    );
     expect(command?.getArgumentCompletions("")).toStrictEqual([
       { value: "on", label: "on" },
       { value: "off", label: "off" },
@@ -389,6 +438,38 @@ describe("Coffee command and hold ownership", () => {
     r.idle(idle);
     r.children[0]?.emit(exited(0));
     expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
+    expect(r.activeWatches()).toStrictEqual([]);
+    expect(r.notices).toStrictEqual([]);
+  });
+
+  test("a start queued behind a stopping child still gets its one restart", () => {
+    const r = setup();
+    r.event(start);
+    const [stopping] = r.children;
+    for (const child of r.children) {
+      child.exitOnStop = false;
+    }
+    r.idle(true);
+    r.event(settle);
+    r.idle(false);
+    r.event(start);
+    expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
+    stopping?.emit(exited(null, "SIGTERM"));
+    expect(r.children.map((c) => c.stops)).toStrictEqual([1, 0]);
+    r.children[1]?.emit(exited(0));
+    expect(r.children.map((c) => c.stops)).toStrictEqual([1, 0, 0]);
+    expect(r.activeWatches()).toStrictEqual([r.watches[2]]);
+    expect(r.notices).toStrictEqual([
+      ["Coffee: caffeinate stopped unexpectedly (exit code 0). Restarting it.", "warning"],
+    ]);
+  });
+
+  test("a start failure after the session is replaced is quiet", () => {
+    const r = setup();
+    r.event(start);
+    r.idle(stale);
+    r.children[0]?.emit(failed("start", "EAGAIN"));
+    expect(r.children).toHaveLength(1);
     expect(r.activeWatches()).toStrictEqual([]);
     expect(r.notices).toStrictEqual([]);
   });

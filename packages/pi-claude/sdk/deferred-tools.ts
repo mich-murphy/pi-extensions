@@ -3,6 +3,7 @@ import type { HookCallback, PreToolUseHookInput } from "@anthropic-ai/claude-age
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { Tool } from "@earendil-works/pi-ai";
 import { z } from "zod";
+import { isOneOf } from "../../shared/is-one-of";
 import type { DeferredCall, RejectedToolIdentity } from "../bridge";
 import { VALIDATION_ERROR_TOOL } from "../validation-recovery";
 import type { CatalogTool } from "./tool-catalog";
@@ -23,9 +24,7 @@ const cleanToolArguments = z.record(z.string(), z.json());
 type ToolInvocation = Pick<PreToolUseHookInput, "tool_use_id" | "tool_name" | "tool_input">;
 
 function isBuiltin(toolName: string): boolean {
-  const names: ReadonlyArray<string> = BUILTIN_TOOL_NAMES;
-
-  return names.includes(toolName);
+  return isOneOf(BUILTIN_TOOL_NAMES, toolName);
 }
 
 function piArguments(tool: CatalogTool, id: string, input: unknown) {

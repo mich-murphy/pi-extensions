@@ -1,3 +1,4 @@
+import { isOneOf } from "../shared/is-one-of.ts";
 import { groupId } from "./fingerprint.ts";
 import type { LedgerEvent, RecordEvent, Report, UserReport } from "./ledger.ts";
 import { linkedGroups, linkIndex } from "./links.ts";
@@ -7,7 +8,7 @@ import { callIndex, rateOf } from "./rates.ts";
 import type { Rate, Stamp } from "./rates.ts";
 import { isExcluded, isPiCore } from "./verdict.ts";
 
-const NOT_FIXED_HERE: ReadonlySet<string> = new Set([PI_CORE, UNATTRIBUTED]);
+const NOT_FIXED_HERE = new Set([PI_CORE, UNATTRIBUTED] as const);
 const MIN_SESSIONS = 2;
 const EXAMPLE_LIMIT = 80;
 
@@ -304,7 +305,7 @@ function rates(builder: Builder, calls: Indexes["calls"]) {
 }
 
 function fixedIn(owner: string): Group["fixedIn"] {
-  if (NOT_FIXED_HERE.has(owner)) {
+  if (isOneOf(NOT_FIXED_HERE, owner)) {
     return null;
   }
 
@@ -351,7 +352,7 @@ function finish(builder: Builder, calls: Indexes["calls"]): Group {
     blocked,
     lastAt: latest?.at ?? builder.closed?.at ?? "",
     example: latest === undefined ? "" : exampleOf(latest),
-    ready: open && !NOT_FIXED_HERE.has(builder.owner) && sessions >= MIN_SESSIONS,
+    ready: open && !isOneOf(NOT_FIXED_HERE, builder.owner) && sessions >= MIN_SESSIONS,
     rank: open ? sessions * live.length * (blocked ? 2 : 1) : 0,
     resolution: builder.resolution,
     dismissal: builder.dismissal,

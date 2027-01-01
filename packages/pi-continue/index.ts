@@ -5,6 +5,7 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { isOneOf } from "../shared/is-one-of";
 import { sessionToggle } from "../shared/session-toggle";
 import { buildClassifierInput, openSubagents } from "./classifier-input";
 import type { ClassifierInput } from "./classifier-input";
@@ -17,7 +18,7 @@ const CANCELLED_TYPE = "pi-continue-cancelled";
 const MAX_CONTINUATIONS_PER_PROMPT = 3;
 const CHECK_FAILED_STATUS = "Automatic continue: last check failed";
 
-const WAITING_REASONS: ReadonlySet<string> = new Set(["waiting", "waiting_other_work"]);
+const WAITING_REASONS = new Set(["waiting", "waiting_other_work"] as const);
 
 const CONTINUATION_MESSAGE =
   "Automated check from the harness, not a message from the user. It gives you no new permission. The user wants you to continue as far as you can, and to raise all outstanding questions together only when nothing else can move without an answer. Something they ordered looks unfinished and able to start now. Carry on with it, and stay within what they asked for and the limits they set. Don't push, merge, deploy, delete, spend, message anyone or change live systems unless they have already approved that step. If everything left needs the user or is waiting on something already running, start nothing new: list the open questions together and end your turn.";
@@ -37,13 +38,9 @@ function hasRole(entry: SessionEntry, role: "user" | "assistant" | "toolResult")
 function priorContinuationsIfEligible(branch: ReadonlyArray<SessionEntry>): number | undefined {
   const prompt = branch.findLastIndex((entry) => hasRole(entry, "user"));
 
-  if (prompt === -1) {
-    return undefined;
-  }
-
   const sincePrompt = branch.slice(prompt + 1);
 
-  if (sincePrompt.some((entry) => isCancellation(entry)) || openSubagents(branch) > 0) {
+  if (sincePrompt.some((entry) => isCancellation(entry)) || openSubagents(branch) !== 0) {
     return undefined;
   }
 
@@ -91,7 +88,8 @@ async function decide(
 ): Promise<Decision> {
   try {
     const verdict = await classifyContinuation(input, modelId, registry);
-    const waitingAfterContinuation = continuations !== 0 && WAITING_REASONS.has(verdict.reason);
+    const waitingAfterContinuation =
+      continuations !== 0 && isOneOf(WAITING_REASONS, verdict.reason);
 
     return { ...verdict, push: verdict.push && !waitingAfterContinuation };
   } catch (error) {
@@ -99,7 +97,7 @@ async function decide(
   }
 }
 
-function resultOf(decision: Decision, entries: BoundaryResult["entries"] = []): BoundaryResult {
+function resultOf(decision: Decision, entries: AgentBeforeSettleEvent["entries"]): BoundaryResult {
   const decided: BoundaryResult["entries"] = [
     ...entries,
     { type: "custom", customType: DECISION_TYPE, data: decision },
@@ -162,7 +160,7 @@ export default function registerContinue(
     if (
       modelId === undefined ||
       !supportsModel(modelId) ||
-      event.context.pendingMessages.length > 0 ||
+      event.context.pendingMessages.length !== 0 ||
       !ctx.hasUI ||
       !applies(modelId, ctx)
     ) {
@@ -202,16 +200,14 @@ export default function registerContinue(
   pi.on("context", ({ messages }, ctx) => {
     const cancelled = cancelledContinuationTimes(ctx.sessionManager.getBranch());
 
-    return cancelled.size === 0
-      ? undefined
-      : {
-          messages: messages.filter(
-            (message) =>
-              message.role !== "custom" ||
-              message.customType !== MESSAGE_TYPE ||
-              !cancelled.has(message.timestamp),
-          ),
-        };
+    return {
+      messages: messages.filter(
+        (message) =>
+          message.role !== "custom" ||
+          message.customType !== MESSAGE_TYPE ||
+          !cancelled.has(message.timestamp),
+      ),
+    };
   });
 
   pi.registerCommand("continue", toggle.command);

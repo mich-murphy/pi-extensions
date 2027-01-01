@@ -36,7 +36,6 @@
     "unused_store_members": [],
     "unused_namespace_members": [],
     "test_only_exports": [
-      "test-only-export:packages/pi-scrollback/host.ts:promptIndexCache",
       "test-only-export:packages/pi-skills/index.ts:registerPiSkills",
       "test-only-export:packages/pi-skills/state.ts:ToggleStateMalformed",
       "test-only-export:packages/pi-skills/state.ts:ToggleStateUnavailable"
