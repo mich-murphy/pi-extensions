@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {
+import fs, {
   lstat,
   mkdir,
   mkdtemp,
@@ -11,13 +11,14 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
 import { Hegel } from "@hegeldev/hegel";
 import { integers, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test, vi, onTestFinished } from "vitest";
 import { propertySettings } from "../../../../test-support/hegel-settings.js";
 import { pruneSupersededInstalls } from "../../onboarding/installs.js";
-import { managedLauncher, pruneStartupLogs } from "../../onboarding/managed.js";
+import { managedLauncher } from "../../onboarding/managed.js";
 import { gatewayStub, sandbox, seedManaged } from "./support.js";
 
 const epoch = 1_740_000_000_000;
@@ -222,6 +223,29 @@ async function fsSeedNative(root: string): Promise<void> {
   await stamp(root, epoch - 2 * hour);
 }
 
+async function launcher() {
+  const box = await sandbox();
+  vi.useFakeTimers({ toFake: ["Date"], now: epoch });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const stub = await gatewayStub(box);
+  const { paths, setup } = await seedManaged(box, stub.executable);
+  const dir = paths.directory;
+  return {
+    dir,
+    launch: async (now = epoch) => {
+      vi.setSystemTime(now);
+      const before = await readdir(dir);
+      await managedLauncher(setup)(Infinity, box.signal);
+      await expect(stub.called(1)).resolves.toStrictEqual(["--managed", "--config", paths.gateway]);
+      const after = await readdir(dir);
+      expect(after.filter((name) => !before.includes(name))).toHaveLength(1);
+      return before.filter((name) => name.startsWith("startup-") && after.includes(name));
+    },
+  };
+}
+
 describe("startup log retention", () => {
   test.each([
     [2, 2],
@@ -230,15 +254,14 @@ describe("startup log retention", () => {
     [21, 19],
     [35, 19],
   ])("keeps the newest %i-log batch within the 19 existing slots", async (count, kept) => {
-    const box = await sandbox();
+    const { dir, launch } = await launcher();
     const files = await Promise.all(
       Array.from({ length: count }, async (_, index) =>
-        startup(box.home, index, epoch - index * 60_000),
+        startup(dir, index, epoch - index * 60_000),
       ),
     );
     const newest = files.toSorted((a, b) => b.mtime - a.mtime);
-    await expect(pruneStartupLogs(box.home, epoch)).resolves.toBe(count - kept);
-    await expect(readdir(box.home)).resolves.toStrictEqual(
+    await expect(launch()).resolves.toStrictEqual(
       newest
         .slice(0, kept)
         .map(({ name }) => name)
@@ -251,52 +274,58 @@ describe("startup log retention", () => {
     [0, 0],
     [1, 1],
   ])("applies the 14-day cutoff at offset %i ms to non-newest logs", async (delta, removed) => {
-    const box = await sandbox();
-    const [old, latest] = await Promise.all([
-      startup(box.home, 0, epoch),
-      startup(box.home, 1, epoch + day),
-    ]);
-    await expect(pruneStartupLogs(box.home, old.mtime + ageLimit + delta)).resolves.toBe(removed);
-    const kept = await readdir(box.home);
+    const { dir, launch } = await launcher();
+    const [old, latest] = await Promise.all([startup(dir, 0, epoch), startup(dir, 1, epoch + day)]);
+    const kept = await launch(old.mtime + ageLimit + delta);
     expect(kept).toHaveLength(2 - removed);
     expect(kept).toContain(latest.name);
   });
 
   test("combines age and count without discarding the newest log", async () => {
-    const box = await sandbox();
+    const { dir, launch } = await launcher();
     const fresh = await Promise.all(
-      Array.from({ length: 21 }, async (_, index) =>
-        startup(box.home, index, epoch - index * 60_000),
-      ),
+      Array.from({ length: 21 }, async (_, index) => startup(dir, index, epoch - index * 60_000)),
     );
-    const stale = await startup(box.home, 21, epoch - 15 * day);
-    await expect(pruneStartupLogs(box.home, epoch)).resolves.toBe(3);
-    await expect(readdir(box.home)).resolves.toStrictEqual(
+    const stale = await startup(dir, 21, epoch - 15 * day);
+    await expect(launch()).resolves.toStrictEqual(
       fresh
         .slice(0, 19)
         .map(({ name }) => name)
         .toSorted(),
     );
-    await expect(lstat(join(box.home, stale.name))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(join(dir, stale.name))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("keeps the newest log when even it is ancient and ignores other entry kinds", async () => {
-    const box = await sandbox();
+    const { dir, launch } = await launcher();
     const [newest] = await Promise.all([
-      startup(box.home, 1, epoch - 42 * day),
-      startup(box.home, 2, epoch - 56 * day),
+      startup(dir, 1, epoch - 42 * day),
+      startup(dir, 2, epoch - 56 * day),
     ]);
-    const other = ["startup-x.log", `${log(5)}.previous`, "gateway.json"];
-    await Promise.all(other.map(async (name) => writeFile(join(box.home, name), "keep")));
-    await mkdir(join(box.home, log(3)));
-    await symlink("gateway.json", join(box.home, log(4)));
-    await expect(pruneStartupLogs(box.home, epoch)).resolves.toBe(1);
-    await expect(readdir(box.home)).resolves.toStrictEqual(
+    const other = ["startup-x.log", `${log(5)}.previous`];
+    await Promise.all(other.map(async (name) => writeFile(join(dir, name), "keep")));
+    await mkdir(join(dir, log(3)));
+    await symlink("gateway.json", join(dir, log(4)));
+    const gateway = await readFile(join(dir, "gateway.json"), "utf8");
+    await expect(launch()).resolves.toStrictEqual(
       [...other, newest.name, log(3), log(4)].toSorted(),
     );
-    await expect(readlink(join(box.home, log(4)))).resolves.toBe("gateway.json");
-    await expect(readFile(join(box.home, "gateway.json"), "utf8")).resolves.toBe("keep");
-    await expect(pruneStartupLogs(join(box.home, "absent"), epoch)).resolves.toBe(0);
+    await expect(readlink(join(dir, log(4)))).resolves.toBe("gateway.json");
+    await expect(readFile(join(dir, "gateway.json"), "utf8")).resolves.toBe(gateway);
+  });
+
+  test("starts the gateway even when an old log cannot be removed", async () => {
+    const { dir, launch } = await launcher();
+    const logs = await Promise.all([startup(dir, 1, epoch), startup(dir, 2, epoch - 15 * day)]);
+    const remove = vi.spyOn(fs, "rm").mockRejectedValue(new Error("busy"));
+    syncBuiltinESMExports();
+    try {
+      await expect(launch()).resolves.toStrictEqual(logs.map(({ name }) => name));
+      expect(remove).toHaveBeenCalledTimes(1);
+    } finally {
+      remove.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   test("launch reserves a slot before opening one new private log", async () => {

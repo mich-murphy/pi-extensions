@@ -53,7 +53,7 @@ const keys = Object.keys(baseline);
 const optionalKeys = configurationKeys.filter((key) => !keys.includes(key));
 const isJsonObject = Schema.is(Schema.JsonObject);
 
-export function invalidFields(value: Schema.Json): Array<string> {
+function invalidFields(value: Schema.Json): Array<string> {
   if (!isJsonObject(value)) {
     return ["root (expected an object)"];
   }

@@ -1,11 +1,5 @@
 import { describe, expect, test } from "vitest";
-import {
-  groupId,
-  normalizeErrorText,
-  reportFingerprint,
-  signalFingerprint,
-  userFingerprint,
-} from "../fingerprint.ts";
+import { groupId, reportFingerprint, signalFingerprint, userFingerprint } from "../fingerprint.ts";
 import { deriveGroups } from "../queue.ts";
 import { signal } from "./support/index.ts";
 
@@ -30,10 +24,11 @@ describe("feedback fingerprints", () => {
 
   test("normalizes relative paths and numbers only in their applicable forms", () => {
     expect(
-      normalizeErrorText(
+      signalFingerprint(
+        "read",
         "open './file' then ../other or key/path: 0000001 ab12de deadbeef ABCDE12 17.4.3",
       ),
-    ).toBe("open '<path>' then <path> or key/path: <id> ab<n>de deadbeef <id> <n>");
+    ).toBe("read: open '<path>' then <path> or key/path: <id> ab<n>de deadbeef <id> <n>");
     expect(signalFingerprint("read", `${"a".repeat(95)} tail`)).toBe(`read: ${"a".repeat(95)}`);
   });
 

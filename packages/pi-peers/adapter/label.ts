@@ -9,7 +9,7 @@ import { sessionHandle } from "./handles.js";
 const LIMIT = 128;
 const run = promisify(execFile);
 
-export type LabelFacts = {
+type LabelFacts = {
   readonly configured: string;
   readonly machineId: string;
   readonly cwd: string;
@@ -74,7 +74,7 @@ function labelParts(facts: LabelFacts): Array<string> {
   ]);
 }
 
-export function composeLabel(facts: LabelFacts): string {
+function composeLabel(facts: LabelFacts): string {
   const parts = labelParts(facts);
 
   for (let count = parts.length; count > 0; count -= 1) {
