@@ -1,16 +1,17 @@
+import { isOneOf } from "../shared/is-one-of.ts";
 import type { RecordEvent } from "./ledger.ts";
 import { UNATTRIBUTED } from "./owner.ts";
 
 const PI_CORE_MIN_SESSIONS = 2;
 
-const NETWORK_TOOLS: ReadonlySet<string> = new Set([
+const NETWORK_TOOLS = new Set([
   "webfetch",
   "websearch",
   "mcp__exa__web_search_exa",
   "mcp__exa__web_fetch_exa",
   "mcp__parallel__web_search",
   "mcp__parallel__web_fetch",
-]);
+] as const);
 
 const OUTSIDE_FAILURE =
   /Request failed \(\d{3}\b|Connection (?:refused|reset) by|Could not resolve host|TLS certificate error for|timed out|rate.?limit|too many requests|HTTP 5\d{2}\b|\b429\b|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|\bCRAWL_NOT_FOUND\b|\binsufficient credit\b/iu;
@@ -37,7 +38,9 @@ function isOutsideText(text: string): boolean {
 }
 
 function isOutsideService(record: RecordEvent): boolean {
-  return record.type === "signal" && NETWORK_TOOLS.has(record.tool) && isOutsideText(record.error);
+  return (
+    record.type === "signal" && isOneOf(NETWORK_TOOLS, record.tool) && isOutsideText(record.error)
+  );
 }
 
 function isCommandExit(record: RecordEvent): boolean {

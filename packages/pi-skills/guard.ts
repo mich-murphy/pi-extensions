@@ -3,19 +3,20 @@ import { lstat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createReadTool } from "@earendil-works/pi-coding-agent";
 import { Option } from "effect";
+import { isOneOf } from "../shared/is-one-of";
 import { RepositoryLocator } from "./repository";
 import { resourcePathId } from "./resource-path";
 import type { ResourcePath } from "./resource-path";
 import { emptyOverrides, ResourcePolicy } from "./resources";
 import type { ToggleOverrides, ToggleResource } from "./resources";
 
-export const INSTRUCTION_FILE_NAMES: ReadonlySet<string> = new Set([
+export const INSTRUCTION_FILE_NAMES = new Set([
   "AGENTS.md",
   "AGENTS.MD",
   "AGENTS.override.md",
   "CLAUDE.md",
   "CLAUDE.MD",
-]);
+] as const);
 
 export type ResourceMatcher = {
   readonly match: (path: string) => string | undefined;
@@ -88,7 +89,7 @@ export function disabledResourceMatcher(
     if (
       instruction
         ? disabled(instruction)
-        : INSTRUCTION_FILE_NAMES.has(basename(id)) && policy.override(id) === "disabled"
+        : isOneOf(INSTRUCTION_FILE_NAMES, basename(id)) && policy.override(id) === "disabled"
     ) {
       return instructionLabel(instruction?.id ?? id);
     }

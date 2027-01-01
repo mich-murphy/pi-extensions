@@ -1,5 +1,6 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { isOneOf } from "../../../shared/is-one-of.ts";
 import { ledgerPath, readLedger } from "../../ledger.ts";
 import { selectCandidate } from "../../triage-select.ts";
 import { writeSeed } from "./feedback-ledger.ts";
@@ -10,7 +11,7 @@ const TOGGLE_TYPE = "pi-feedback-toggle";
 const FEEDBACK_NOTE_TYPE = "feedback-report";
 const POLL_MS = 25;
 const QUIET_MS = 1000;
-const TRIGGER_TYPES: ReadonlySet<string> = new Set([TOGGLE_TYPE, FEEDBACK_NOTE_TYPE]);
+const TRIGGER_TYPES = new Set([TOGGLE_TYPE, FEEDBACK_NOTE_TYPE] as const);
 
 type Oracle = {
   selected: boolean;
@@ -23,7 +24,7 @@ type Oracle = {
 type Entries = ExtensionContext["sessionManager"];
 
 function isTrigger(entry: SessionEntry): boolean {
-  return entry.type === "custom" && TRIGGER_TYPES.has(entry.customType);
+  return entry.type === "custom" && isOneOf(TRIGGER_TYPES, entry.customType);
 }
 
 function triggerCount(manager: Entries): number {
@@ -55,9 +56,7 @@ function noRepaint(): void {
 }
 
 function isSeed(value: string): value is Seed {
-  const seeds: ReadonlyArray<string> = SEEDS;
-
-  return seeds.includes(value);
+  return isOneOf(SEEDS, value);
 }
 
 function oracleLine(oracle: Oracle, recording: boolean): string {

@@ -1,15 +1,16 @@
 import process from "node:process";
+import { isOneOf } from "../../shared/is-one-of";
 import { claudeVariable } from "../environment-variables";
 
 const EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11";
 
-const NON_SUBSCRIPTION_AUTH_VARIABLES: ReadonlySet<string> = new Set([
+const NON_SUBSCRIPTION_AUTH_VARIABLES = new Set([
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "CLAUDE_CODE_USE_BEDROCK",
   "CLAUDE_CODE_USE_VERTEX",
   "CLAUDE_CODE_USE_FOUNDRY",
-]);
+] as const);
 
 const STRIPPED_VARIABLE_GROUPS = {
   simpleModeNeverReadsSubscriptionOAuth: ["CLAUDE_CODE_SIMPLE"],
@@ -30,9 +31,7 @@ const STRIPPED_VARIABLE_GROUPS = {
   ],
 } as const satisfies Readonly<Record<string, ReadonlyArray<string>>>;
 
-const STRIPPED_VARIABLES: ReadonlySet<string> = new Set(
-  Object.values(STRIPPED_VARIABLE_GROUPS).flat(),
-);
+const STRIPPED_VARIABLES = new Set(Object.values(STRIPPED_VARIABLE_GROUPS).flat());
 
 const PI_OWNED_FEATURE_SWITCHES = {
   piLoadsProjectInstructions: { CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" },
@@ -57,7 +56,7 @@ const FORCED_VARIABLES: Readonly<Record<string, string>> = Object.fromEntries(
 const DEFAULT_ENTRYPOINT = "pi-claude";
 const ENTRYPOINT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
-const IMPERSONATED_ENTRYPOINTS: ReadonlySet<string> = new Set([
+const IMPERSONATED_ENTRYPOINTS = new Set([
   "cli",
   "mcp",
   "sdk-cli",
@@ -67,13 +66,13 @@ const IMPERSONATED_ENTRYPOINTS: ReadonlySet<string> = new Set([
   "claude-desktop",
   "claude-desktop-3p",
   "local-agent",
-]);
+] as const);
 
 function entrypointLabel(override: string | undefined): string {
   if (
     override === undefined ||
     !ENTRYPOINT_PATTERN.test(override) ||
-    IMPERSONATED_ENTRYPOINTS.has(override) ||
+    isOneOf(IMPERSONATED_ENTRYPOINTS, override) ||
     override.startsWith("claude-") ||
     override.startsWith("remote_")
   ) {
@@ -96,7 +95,9 @@ export function subscriptionEnvironment(
     Object.entries(source).filter(([name]) => {
       const upper = name.toUpperCase();
 
-      return !NON_SUBSCRIPTION_AUTH_VARIABLES.has(upper) && !STRIPPED_VARIABLES.has(upper);
+      return (
+        !isOneOf(NON_SUBSCRIPTION_AUTH_VARIABLES, upper) && !isOneOf(STRIPPED_VARIABLES, upper)
+      );
     }),
   );
 

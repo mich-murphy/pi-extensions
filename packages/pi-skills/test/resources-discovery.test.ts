@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, Skill } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test, vi } from "vitest";
+import { isOneOf } from "../../shared/is-one-of.ts";
 import { discoverProjectSkillPaths } from "../project-skill-paths.ts";
 import { linkedWorktree, mainCheckout, workspace, writeFile, writeSkill } from "./support/files.ts";
 import { fakeHosts } from "./support/host.ts";
@@ -578,8 +579,7 @@ describe("Discovery trust", () => {
       host.start();
       host.options.skills = items;
       const paths = winners.map((i) => join(dirs[i], `.codex/skills/depth-${i}/SKILL.md`));
-      const managed: ReadonlyArray<number> = winners;
-      const unmanaged = items.filter((_item, i) => !managed.includes(i));
+      const unmanaged = items.filter((_item, i) => !isOneOf(winners, i));
       const expectations = {
         true: { discovery: { skillPaths: paths }, visible: unmanaged },
         false: { discovery: undefined, visible: items },

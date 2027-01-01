@@ -10,6 +10,7 @@ import type {
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Result, Schema } from "effect";
+import { isOneOf } from "../shared/is-one-of";
 import { cacheDebugSink, runRecord, usageRecord } from "./cache-debug";
 import type { DebugSink } from "./cache-debug";
 import { diagnosticText } from "./diagnostic-text";
@@ -554,7 +555,7 @@ class PiSkills {
       ...new Set(
         stdout
           .split("\0")
-          .filter((path) => INSTRUCTION_FILE_NAMES.has(basename(path)))
+          .filter((path) => isOneOf(INSTRUCTION_FILE_NAMES, basename(path)))
           .map((path) => resourcePathId(path, root)),
       ),
     ];

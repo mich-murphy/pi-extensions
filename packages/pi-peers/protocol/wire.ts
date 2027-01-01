@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { isOneOf } from "../../shared/is-one-of.js";
 import { decodeJson, MAX_BODY_BYTES, ProtocolError } from "./json.js";
 import type { ObjectBytesVisitor, ScannedJson } from "./json.js";
 import { Frame, MAX_AUTHORED_BYTES, retiredOps } from "./schema.js";
@@ -7,7 +8,7 @@ const MAX_DESCRIPTOR_BYTES = 512;
 
 export type BoundaryRole = "local-client" | "gateway-forward" | "adapter-delivery" | "remote-link";
 
-const routed = new Set(["send", ...retiredOps]);
+const routed = new Set(["send", ...retiredOps] as const);
 
 type Descriptor = Extract<Frame, { op: "roster.event" }>["event"] & { tag: "upsert" };
 
@@ -27,7 +28,7 @@ export function frameBodyLength(prefix: Uint8Array): number {
   return length;
 }
 
-const roleOperations: Record<BoundaryRole, ReadonlySet<string>> = {
+const roleOperations = {
   "local-client": new Set([
     "register",
     "close",
@@ -35,11 +36,11 @@ const roleOperations: Record<BoundaryRole, ReadonlySet<string>> = {
     "discover",
     "unwatch",
     ...routed,
-  ]),
+  ] as const),
   "gateway-forward": routed,
-  "adapter-delivery": new Set(["deliver", ...retiredOps]),
-  "remote-link": new Set(["ping", "discover", "unwatch", ...routed]),
-};
+  "adapter-delivery": new Set(["deliver", ...retiredOps] as const),
+  "remote-link": new Set(["ping", "discover", "unwatch", ...routed] as const),
+} satisfies Record<BoundaryRole, ReadonlySet<Frame["op"]>>;
 
 function allowsResult(frame: Extract<Frame, { op: "result" }>, role: BoundaryRole): boolean {
   if (frame.forOp === "gateway.restart" && role !== "local-client") {
@@ -67,11 +68,11 @@ function checkRole(frame: Frame, role: BoundaryRole): void {
     return;
   }
 
-  if (!roleOperations[role].has(frame.op)) {
+  if (!isOneOf(roleOperations[role], frame.op)) {
     throw new ProtocolError();
   }
 
-  if (routed.has(frame.op)) {
+  if (isOneOf(routed, frame.op)) {
     const from = "from" in frame ? frame.from : undefined;
 
     if ((role === "local-client") !== (from === undefined)) {
