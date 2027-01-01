@@ -1,6 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:best-practices", "customManagers:githubActionsVersions", ":rebaseStalePrs"],
+  "ignorePresets": ["security:minimumReleaseAgeNpm"],
   "semanticCommits": "enabled",
   "branchPrefix": "actions-renovate/",
   "prHourlyLimit": 5,
@@ -29,10 +30,9 @@
       "automerge": true
     },
     {
-      "description": "Pi's own packages define the provider and extension contracts. They are pinned to one exact version, so raise them as a single PR. Skip the release-age wait and automerge once the required checks pass, including major bumps",
+      "description": "Pi's own packages define the provider and extension contracts. They are pinned to one exact version, so raise them as a single PR. Automerge once the required checks pass, including major bumps",
       "matchPackageNames": ["@earendil-works/**"],
       "groupName": "pi harness",
-      "minimumReleaseAge": "0 days",
       "automerge": true,
       "automergeType": "pr",
       "major": {
@@ -40,9 +40,8 @@
       }
     },
     {
-      "description": "Skip the release-age wait and automerge once the required checks pass. CI runs the real SDK and the Claude Code build it ships with against a local fake Anthropic API inside a network-less jail, so the PR automerges when the required checks pass",
+      "description": "Automerge every update, including major bumps. CI runs the real SDK and the Claude Code build it ships with against a local fake Anthropic API inside a network-less jail, so the PR automerges when the required checks pass",
       "matchPackageNames": ["@anthropic-ai/claude-agent-sdk"],
-      "minimumReleaseAge": "0 days",
       "automerge": true,
       "automergeType": "pr",
       "major": {
