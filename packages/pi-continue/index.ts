@@ -5,6 +5,7 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { isOneOf } from "../shared/is-one-of";
 import { sessionToggle } from "../shared/session-toggle";
 import { buildClassifierInput, openSubagents } from "./classifier-input";
 import type { ClassifierInput } from "./classifier-input";
@@ -17,7 +18,7 @@ const CANCELLED_TYPE = "pi-continue-cancelled";
 const MAX_CONTINUATIONS_PER_PROMPT = 3;
 const CHECK_FAILED_STATUS = "Automatic continue: last check failed";
 
-const WAITING_REASONS: ReadonlySet<string> = new Set(["waiting", "waiting_other_work"]);
+const WAITING_REASONS = new Set(["waiting", "waiting_other_work"] as const);
 
 const CONTINUATION_MESSAGE =
   "Automated check from the harness, not a message from the user. It gives you no new permission. The user wants you to continue as far as you can, and to raise all outstanding questions together only when nothing else can move without an answer. Something they ordered looks unfinished and able to start now. Carry on with it, and stay within what they asked for and the limits they set. Don't push, merge, deploy, delete, spend, message anyone or change live systems unless they have already approved that step. If everything left needs the user or is waiting on something already running, start nothing new: list the open questions together and end your turn.";
@@ -91,7 +92,8 @@ async function decide(
 ): Promise<Decision> {
   try {
     const verdict = await classifyContinuation(input, modelId, registry);
-    const waitingAfterContinuation = continuations !== 0 && WAITING_REASONS.has(verdict.reason);
+    const waitingAfterContinuation =
+      continuations !== 0 && isOneOf(WAITING_REASONS, verdict.reason);
 
     return { ...verdict, push: verdict.push && !waitingAfterContinuation };
   } catch (error) {
