@@ -5,7 +5,7 @@ import { linkedGroups, linkIndex } from "./links.ts";
 import { PI_CORE, UNATTRIBUTED } from "./owner.ts";
 import { ownPackages } from "./packages.ts";
 import { callIndex, rateOf } from "./rates.ts";
-import type { Rate, Stamp } from "./rates.ts";
+import type { CallIndex, Rate, Stamp } from "./rates.ts";
 import { isExcluded, isPiCore } from "./verdict.ts";
 
 const NOT_FIXED_HERE = new Set([PI_CORE, UNATTRIBUTED] as const);
@@ -77,11 +77,6 @@ type Builder = {
   closed: Stamp | undefined;
   priorClosed: Stamp | undefined;
   reopenedAt: string | undefined;
-};
-
-type Indexes = {
-  readonly links: ReturnType<typeof linkIndex>;
-  readonly calls: ReturnType<typeof callIndex>;
 };
 
 const order = (a: string, b: string): number => Number(a > b) - Number(a < b);
@@ -194,9 +189,9 @@ function addRecord(builders: Map<string, Builder>, event: RecordEvent): void {
 function addReport(
   builders: Map<string, Builder>,
   report: Report | UserReport,
-  indexes: Indexes,
+  links: ReturnType<typeof linkIndex>,
 ): void {
-  const linked = linkedGroups(report, indexes.links);
+  const linked = linkedGroups(report, links);
 
   if (linked.length === 0) {
     addRecord(builders, report);
@@ -236,9 +231,13 @@ function closeGroup(builder: Builder, event: ClosingEvent): void {
   builder.users = [];
 }
 
-function apply(builders: Map<string, Builder>, event: LedgerEvent, indexes: Indexes): void {
+function apply(
+  builders: Map<string, Builder>,
+  event: LedgerEvent,
+  links: ReturnType<typeof linkIndex>,
+): void {
   if (event.type === "report" || event.type === "user") {
-    addReport(builders, event, indexes);
+    addReport(builders, event, links);
 
     return;
   }
@@ -287,11 +286,11 @@ export function exampleOf(event: RecordEvent): string {
   return `${text.slice(0, end - Number(splitsPair))}…`;
 }
 
-function rates(builder: Builder, calls: Indexes["calls"]) {
+function rates(builder: Builder, calls: CallIndex | undefined) {
   const { tool, closed } = builder;
 
-  if (tool === undefined) {
-    return { tool: null, rate: null, rateBeforeResolve: null };
+  if (tool === undefined || calls === undefined) {
+    return { tool: tool ?? null, rate: null, rateBeforeResolve: null };
   }
 
   return {
@@ -320,7 +319,7 @@ function ownerDirOf(live: ReadonlyArray<RecordEvent>): string | null {
   return dirs.at(-1) ?? null;
 }
 
-function finish(builder: Builder, calls: Indexes["calls"]): Group {
+function finish(builder: Builder, calls: CallIndex | undefined): Group {
   const { status } = builder;
   const live = builder.live.filter((event) => !isExcluded(event));
   const excluded = builder.live.filter((event) => isExcluded(event));
@@ -373,22 +372,25 @@ function byPriority(a: Group, b: Group): number {
   );
 }
 
-export function groupRecords(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<GroupRecords> {
+export function groupRecords(
+  events: ReadonlyArray<LedgerEvent>,
+  { includeRates = true }: { readonly includeRates?: boolean } = {},
+): ReadonlyArray<GroupRecords> {
   const builders = new Map<string, Builder>();
   const { effective, links, first } = replayable(events);
-  const indexes: Indexes = { links, calls: callIndex(effective) };
+  const calls = includeRates ? callIndex(effective) : undefined;
 
   for (const [id, { owner, fingerprint }] of first) {
     builderFor(builders, { id, owner, fingerprint });
   }
 
   for (const event of effective) {
-    apply(builders, event, indexes);
+    apply(builders, event, links);
   }
 
   return [...builders.values()]
     .map((builder) => ({
-      group: finish(builder, indexes.calls),
+      group: finish(builder, calls),
       live: builder.live,
       all: builder.all,
       linked: builder.linked,
