@@ -30,7 +30,7 @@ struct Key {
 
 #[derive(Debug)]
 struct Entry {
-    first_sent: Instant,
+    expires: Instant,
     updates: u8,
     pending_updates: Vec<String>,
     reply: Reply,
@@ -142,8 +142,7 @@ impl Replies {
 
     /// Drops entries whose window has ended, including answered ones.
     pub(crate) fn prune(&mut self, now: Instant) {
-        self.entries
-            .retain(|_, entry| now < entry.first_sent + self.window);
+        self.entries.retain(|_, entry| now < entry.expires);
     }
 
     /// Records that local `sender` sent `message_id` to remote `recipient` in `scope`.
@@ -165,7 +164,7 @@ impl Replies {
             return Err(Full);
         };
         if let Some(entry) = self.entries.get(&key)
-            && now < entry.first_sent + self.window
+            && now < entry.expires
         {
             return Ok(false);
         }
@@ -178,7 +177,7 @@ impl Replies {
         self.entries.insert(
             key,
             Entry {
-                first_sent: now,
+                expires: now + self.window,
                 updates: 0,
                 pending_updates: Vec::new(),
                 reply: Reply::Open,
@@ -210,7 +209,7 @@ impl Replies {
     ) -> Result<(), Denied> {
         let key = answer_key(request, scope).ok_or(Denied::Mismatch)?;
         let entry = self.entries.get(&key).ok_or(Denied::Unknown)?;
-        if now >= entry.first_sent + self.window {
+        if now >= entry.expires {
             self.entries.remove(&key);
             return Err(Denied::Expired);
         }
