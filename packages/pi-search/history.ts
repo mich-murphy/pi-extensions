@@ -94,21 +94,13 @@ type Part = PartFields & {
   readonly lower: string;
 };
 
-type Block = {
-  readonly first: number;
-  readonly pieces: Array<string>;
-  readonly starts: Array<number>;
-  size: number;
-  joined: string | undefined;
-};
+type CallPair = { readonly call?: Part; readonly result?: Part };
 
 type Posting = {
   readonly word: string;
-  readonly parts: Array<number>;
-  readonly counts: Array<number>;
+  readonly end: number;
+  readonly counts: Map<number, number>;
 };
-
-type CallPair = { readonly call?: Part; readonly result?: Part };
 
 type HistoryIndex = {
   readonly entries: Array<SessionEntry>;
@@ -116,10 +108,8 @@ type HistoryIndex = {
   readonly partStart: Array<number>;
   readonly positions: Map<string, number>;
   readonly calls: Map<string, CallPair>;
-  readonly blocks: Array<Block>;
-  readonly vocabulary: Map<string, number>;
-  readonly postings: Array<Posting>;
-  readonly wordBlocks: Array<Block>;
+  readonly wordBlocks: Array<{ text: string; postings: Array<Posting> }>;
+  readonly vocabulary: Map<string, Posting>;
   lastCompaction: number;
   lowerTotal: number;
 };
@@ -261,48 +251,33 @@ function newIndex(): HistoryIndex {
     partStart: [],
     positions: new Map(),
     calls: new Map(),
-    blocks: [],
-    vocabulary: new Map(),
-    postings: [],
     wordBlocks: [],
+    vocabulary: new Map(),
     lastCompaction: -1,
     lowerTotal: 0,
   };
 }
 
-function addToBlocks(blocks: Array<Block>, number: number, piece: string): void {
-  let block = blocks.at(-1);
-
-  if (block === undefined || block.size >= BLOCK_CHARS) {
-    block = { first: number, pieces: [], starts: [], size: 0, joined: undefined };
-    blocks.push(block);
-  }
-
-  block.starts.push(block.size);
-  block.pieces.push(piece);
-  block.size += piece.length + 1;
-  block.joined = undefined;
-}
-
 function indexWords(index: HistoryIndex, part: number, lower: string): void {
-  const counts = new Map<string, number>();
-
   for (const word of lower.match(WORD) ?? []) {
-    counts.set(word, (counts.get(word) ?? 0) + 1);
-  }
+    let posting = index.vocabulary.get(word);
 
-  for (const [word, count] of counts) {
-    let id = index.vocabulary.get(word);
+    if (posting === undefined) {
+      let block = index.wordBlocks.at(-1);
 
-    if (id === undefined) {
-      id = index.postings.length;
-      index.vocabulary.set(word, id);
-      index.postings.push({ word, parts: [], counts: [] });
-      addToBlocks(index.wordBlocks, id, word);
+      if (block === undefined || block.text.length >= BLOCK_CHARS) {
+        block = { text: "", postings: [] };
+        index.wordBlocks.push(block);
+      }
+
+      block.text += word + SEPARATOR;
+      posting = { word, end: block.text.length, counts: new Map() };
+      block.postings.push(posting);
+      index.vocabulary.set(word, posting);
     }
 
-    index.postings[id]?.parts.push(part);
-    index.postings[id]?.counts.push(count);
+    const { counts } = posting;
+    counts.set(part, (counts.get(part) ?? 0) + 1);
   }
 }
 
@@ -311,7 +286,6 @@ function addPart(index: HistoryIndex, part: Part): void {
   index.parts.push(part);
   index.lowerTotal += part.lower.length;
   indexWords(index, number, part.lower);
-  addToBlocks(index.blocks, number, part.lower);
 
   if (part.callId !== undefined) {
     const pair = index.calls.get(part.callId) ?? {};
@@ -392,43 +366,21 @@ function indexFor(branch: ReadonlyArray<SessionEntry>, keepGoing?: () => boolean
   return index;
 }
 
-function blockText(block: Block): string {
-  block.joined ??= block.pieces.join(SEPARATOR);
+function matchingWords(index: HistoryIndex, term: string): Array<Posting> {
+  const found: Array<Posting> = [];
 
-  return block.joined;
-}
+  for (const { text, postings } of index.wordBlocks) {
+    let at = text.indexOf(term);
 
-function pieceAt(block: Block, from: number, at: number): number {
-  let piece = from;
-
-  while (piece < block.starts.length - 1 && (block.starts[piece + 1] ?? Infinity) <= at) {
-    piece += 1;
-  }
-
-  return piece;
-}
-
-function pieceEnd(block: Block, piece: number): number {
-  return (block.starts[piece] ?? 0) + (block.pieces[piece]?.length ?? 0);
-}
-
-function piecesContaining(blocks: ReadonlyArray<Block>, needle: string): Array<number> {
-  const found: Array<number> = [];
-
-  for (const block of blocks) {
-    const text = blockText(block);
-    let piece = 0;
-    let at = text.indexOf(needle);
-
-    while (at >= 0) {
-      piece = pieceAt(block, piece, at);
-      const end = pieceEnd(block, piece);
-
-      if (at < end) {
-        found.push(block.first + piece);
+    for (const posting of postings) {
+      if (at === -1) {
+        break;
       }
 
-      at = text.indexOf(needle, Math.max(end, at + 1));
+      if (at < posting.end) {
+        found.push(posting);
+        at = text.indexOf(term, posting.end);
+      }
     }
   }
 
@@ -448,14 +400,11 @@ function countIn(text: string, needle: string): number {
 function termHits(index: HistoryIndex, term: string): ReadonlyMap<number, number> {
   const totals = new Map<number, number>();
 
-  for (const id of piecesContaining(index.wordBlocks, term)) {
-    const posting = index.postings[id];
+  for (const { word, counts } of matchingWords(index, term)) {
+    const matches = countIn(word, term);
 
-    if (posting !== undefined) {
-      const inWord = countIn(posting.word, term);
-      for (const [k, part] of posting.parts.entries()) {
-        totals.set(part, (totals.get(part) ?? 0) + inWord * (posting.counts[k] ?? 0));
-      }
+    for (const [part, count] of counts) {
+      totals.set(part, (totals.get(part) ?? 0) + matches * count);
     }
   }
 
@@ -466,9 +415,7 @@ function phraseParts(index: HistoryIndex, phrase: string): Array<number> {
   const runs = phrase.match(WORD);
 
   if (runs === null) {
-    return piecesContaining(index.blocks, phrase).filter(
-      (part) => index.parts[part]?.lower.includes(phrase) === true,
-    );
+    return index.parts.flatMap((part, i) => (part.lower.includes(phrase) ? [i] : []));
   }
 
   let anchor = "";
@@ -480,8 +427,8 @@ function phraseParts(index: HistoryIndex, phrase: string): Array<number> {
   }
   const candidates = new Set<number>();
 
-  for (const id of piecesContaining(index.wordBlocks, anchor)) {
-    for (const part of index.postings[id]?.parts ?? []) {
+  for (const { counts } of matchingWords(index, anchor)) {
+    for (const part of counts.keys()) {
       candidates.add(part);
     }
   }
