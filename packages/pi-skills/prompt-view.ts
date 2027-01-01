@@ -25,7 +25,7 @@ export function canRefreshSkills(
     model.compat !== undefined &&
     "supportsMidConvoSystemMessages" in model.compat &&
     model.compat.supportsMidConvoSystemMessages === true &&
-    selectedReaders(options.selectedTools).length > 0
+    READERS.some((tool) => (options.selectedTools ?? READERS).includes(tool))
   );
 }
 
@@ -61,9 +61,12 @@ export function promptResources(
   options: BuildSystemPromptOptions,
   resources: ReadonlyArray<Pick<ToggleResource, "id" | "editability">>,
 ): ReadonlyArray<PromptResource> {
-  const editable = new Set(
-    resources.flatMap(({ editability, id }) => (editability === "editable" ? [id] : [])),
-  );
+  const editable = new Set<ResourcePath>();
+  for (const { id, editability } of resources) {
+    if (editability === "editable") {
+      editable.add(id);
+    }
+  }
 
   const entries: ReadonlyArray<PromptResource> = [
     ...(options.contextFiles ?? []).map<PromptResource>((file) => ({
@@ -105,5 +108,6 @@ export function isInPrompt(
   sections: Readonly<Record<string, string | null>>,
   resource: Pick<PromptResource, "kind" | "path">,
 ): boolean {
-  return sectionRenders(sections[RESOURCE_SECTIONS[resource.kind]] ?? "", resource);
+  const content = sections[RESOURCE_SECTIONS[resource.kind]];
+  return typeof content === "string" && sectionRenders(content, resource);
 }

@@ -1,6 +1,6 @@
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
-import { Schema } from "effect";
+import { Order, Schema } from "effect";
 import type { PromptResource, SkillReader } from "./prompt-view";
 import type { ResourcePath } from "./resource-path";
 
@@ -155,10 +155,4 @@ function sortResources(resources: ReadonlyArray<PromptResource>): ReadonlyArray<
   );
 }
 
-export function compareText(left: string, right: string): number {
-  if (left === right) {
-    return 0;
-  }
-
-  return left < right ? -1 : 1;
-}
+export const compareText = Order.String;

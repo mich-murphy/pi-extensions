@@ -1,5 +1,9 @@
 import { basename, dirname, join } from "node:path";
+import { loadSkills } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test, vi } from "vitest";
+import { normalizeBuildSystemPromptOptions } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
+import { registerSession, unregisterSession } from "../session-registry.ts";
+import type { SessionPolicy } from "../session-registry.ts";
 import { adviceHeader, expectReads, loadFailure, refusal } from "./session-expectations.ts";
 import { workspace, writeFile, writeInstruction, writeSkill } from "./support/files.ts";
 import { fakeHosts } from "./support/host.ts";
@@ -190,6 +194,56 @@ describe("Session-local skill access and ancestry", () => {
     await expect(host.read(deploy.filePath)).resolves.toStrictEqual(deployBlocked);
   });
 
+  test("leaves Pi's instructions and skills unchanged when there is nothing to hide", () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const host = hosts.create(w.cwd, { store: new MemoryStore() });
+    host.start();
+    const contextFiles = [writeInstruction(join(w.cwd, "AGENTS.md"))];
+    const skills = [
+      writeSkill(join(w.agentDir, "skills/research/SKILL.md"), { sourceInfo: { scope: "user" } }),
+    ];
+    const options = normalizeBuildSystemPromptOptions({ cwd: w.cwd, contextFiles, skills });
+    const original = { ...options };
+    const result = host.prompt("Continue.", options);
+    expect(result.options.contextFiles).toStrictEqual(original.contextFiles);
+    expect(result.options.skills).toStrictEqual(original.skills);
+    expect(result.result).toBeUndefined();
+  });
+
+  test("drops the old manual grant when an input arrives before the session-start hook", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const host = hosts.create(w.cwd, { store: new MemoryStore() });
+    const deploy = writeSkill(join(w.cwd, "deploy/SKILL.md"));
+    const review = writeSkill(join(w.cwd, "review/SKILL.md"));
+    host.start();
+    host.options.skills = [deploy, review];
+    host.prompt();
+    host.input("/skill:deploy");
+    await expect(host.read(deploy.filePath)).resolves.toBeUndefined();
+    host.manager = sessionManager(w.cwd);
+    host.input("/skill:review");
+    await expectReads(host, [deploy.filePath, review.filePath], [deployBlocked, undefined]);
+  });
+
+  test("keeps learned ancestry when the next prompt context omits the header method", () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const deploy = writeSkill(join(w.cwd, "deploy/SKILL.md"));
+    const parent = hosts.create(w.cwd, {
+      store: new MemoryStore(overrides([[deploy.filePath, "enabled"]])),
+    });
+    const child = hosts.create(w.cwd, { store: new MemoryStore() });
+    const parentSession = parent.start();
+    child.start({ parentSession });
+    parent.options.skills = [deploy];
+    child.options.skills = [deploy];
+    expect(parent.prompt().options.skills).toStrictEqual([deploy]);
+    Object.defineProperty(child.manager, "getHeader", { value: undefined });
+    expect(child.prompt().options.skills).toStrictEqual([deploy]);
+  });
+
   test("keeps both manually invoked skills readable and refuses the uninvoked skill", async () => {
     using w = workspace();
     using hosts = fakeHosts();
@@ -247,7 +301,7 @@ describe("Session-local skill access and ancestry", () => {
     const exact = writeSkill(join(w.cwd, "deploy", "SKILL.md"));
     const differentKind = writeSkill(join(w.cwd, "other", "SKILL.md"));
     const store = new MemoryStore(overrides([[exact.filePath, "enabled"]]));
-    const parent = hosts.create(w.cwd, { store });
+    const parent = hosts.create(dirname(differentKind.filePath), { store });
     const child = hosts.create(w.cwd, { store: new MemoryStore() });
     child.start({ parentSession: parent.start() });
     parent.options.skills = [mirror, exact];
@@ -287,6 +341,133 @@ describe("Session-local skill access and ancestry", () => {
 
     childStore.state = overrides([[variant.filePath, "enabled"]]);
     await expect(child.read(variant.filePath)).resolves.toBeUndefined();
+  });
+
+  test("does not apply a main session's remembered grant after it becomes a child", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const deploy = writeSkill(join(w.cwd, "deploy/SKILL.md"));
+    const mirrored = writeSkill(join(w.cwd, "worker/deploy/SKILL.md"));
+    const host = hosts.create(w.cwd, { store: new MemoryStore() });
+    const grandchild = hosts.create(w.cwd, { store: new MemoryStore() });
+    const id = host.start();
+    host.options.skills = [deploy];
+    host.prompt();
+    host.input("/skill:deploy");
+    await expect(host.read(deploy.filePath)).resolves.toBeUndefined();
+
+    host.manager = sessionManager(w.cwd, { id, parentSession: `${id}-offline` });
+    await expect(host.read(deploy.filePath)).resolves.toStrictEqual(deployBlocked);
+    grandchild.start({ parentSession: id });
+    grandchild.options.skills = [mirrored];
+    expect(grandchild.prompt().options.skills).toStrictEqual([]);
+    await expect(grandchild.read(mirrored.filePath)).resolves.toStrictEqual(deployBlocked);
+  });
+
+  test("does not treat its own session ID as an ancestor", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const store = new MemoryStore();
+    const host = hosts.create(w.cwd, { store });
+    const deploy = writeSkill(join(w.cwd, "deploy/SKILL.md"));
+    const id = host.manager.getSessionId();
+    host.start({ id, parentSession: id });
+    host.options.skills = [deploy];
+    expect(host.prompt().options.skills).toStrictEqual([]);
+    await expect(host.read(deploy.filePath)).resolves.toStrictEqual(deployBlocked);
+    expect(store.reads).toBe(2);
+  });
+
+  test("keeps a manual skill grant from granting an instruction with the same label", () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const instruction = writeInstruction(join(w.cwd, "shared"));
+    const shared = writeSkill(join(w.cwd, "shared-skill/SKILL.md"), { name: "shared" });
+    const parent = hosts.create(w.cwd, {
+      store: new MemoryStore(overrides([[instruction.path, "disabled"]])),
+    });
+    const child = hosts.create(w.cwd, { store: new MemoryStore() });
+    child.start({ parentSession: parent.start() });
+    parent.options.contextFiles = [instruction];
+    parent.options.skills = [shared];
+    expect(parent.prompt().options.contextFiles).toStrictEqual([]);
+    parent.input("/skill:shared");
+    child.options.contextFiles = [instruction];
+    child.options.skills = [shared];
+    expect(child.prompt().options).toMatchObject({ contextFiles: [], skills: [shared] });
+  });
+
+  test("identifies an instruction by its full path to a registered parent policy", () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const host = hosts.create(w.cwd, { store: new MemoryStore() });
+    const instruction = writeInstruction(join(w.cwd, "AGENTS.md"));
+    const parent = `${host.manager.getSessionId()}-external`;
+    const decide = vi.fn<SessionPolicy["desiredVisible"]>().mockReturnValue(false);
+    const policy = { version: 1, match: () => undefined, desiredVisible: decide } as const;
+    expect(registerSession(parent, policy)).toBe(true);
+    try {
+      host.start({ parentSession: parent });
+      host.options.contextFiles = [instruction];
+      expect(host.prompt().options.contextFiles).toStrictEqual([]);
+      expect(decide).toHaveBeenCalledExactlyOnceWith({
+        id: instruction.path,
+        kind: "instruction",
+        name: instruction.path,
+      });
+    } finally {
+      expect(unregisterSession(parent, policy)).toBe(true);
+    }
+  });
+
+  test("does not inherit an instruction's enabled state by skill name alone", () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const parent = hosts.create(w.cwd, { store: new MemoryStore() });
+    const child = hosts.create(w.cwd, { store: new MemoryStore() });
+    const shared = writeInstruction(join(w.cwd, "shared"));
+    const childSkill = writeSkill(join(w.cwd, "child/shared/SKILL.md"));
+    child.start({ parentSession: parent.start() });
+    parent.options.contextFiles = [shared];
+    child.options.skills = [childSkill];
+    expect(parent.prompt().options.contextFiles).toStrictEqual([shared]);
+    expect(child.prompt().options.skills).toStrictEqual([]);
+  });
+
+  test("does not inherit skill state for an unrelated instruction, even with a path-shaped skill name", () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const parent = hosts.create(w.cwd, { store: new MemoryStore() });
+    const child = hosts.create(w.cwd, { store: new MemoryStore() });
+    const childInstruction = writeInstruction(join(w.cwd, "AGENTS.md"));
+    const odd = writeSkill(join(w.cwd, ".pi/skills/odd/SKILL.md"), { name: childInstruction.path });
+    const { skills } = loadSkills({
+      cwd: w.cwd,
+      agentDir: w.agentDir,
+      skillPaths: [odd.filePath],
+      includeDefaults: false,
+    });
+    expect(skills.map(({ name }) => name)).toStrictEqual([childInstruction.path]);
+    child.start({ parentSession: parent.start() });
+    parent.options.skills = skills;
+    child.options.contextFiles = [childInstruction];
+    expect(parent.prompt().options.skills).toStrictEqual([]);
+    expect(child.prompt().options.contextFiles).toStrictEqual([childInstruction]);
+  });
+
+  test("a skill command sent to a child does not become a manual grant after detach", async () => {
+    using w = workspace();
+    using hosts = fakeHosts();
+    const deploy = writeSkill(join(w.cwd, "deploy/SKILL.md"));
+    const store = new MemoryStore();
+    const host = hosts.create(w.cwd, { store });
+    const id = host.start({ parentSession: `${host.manager.getSessionId()}-offline` });
+    host.options.skills = [deploy];
+    host.prompt();
+    host.input("/skill:deploy");
+    await expect(host.read(deploy.filePath)).resolves.toStrictEqual(deployBlocked);
+    host.manager = sessionManager(w.cwd, { id });
+    await expect(host.read(deploy.filePath)).resolves.toStrictEqual(deployBlocked);
   });
 
   test("uses live parent choices for exact instruction IDs instead of conflicting child choices", async () => {
@@ -447,8 +628,10 @@ describe("Session-local skill access and ancestry", () => {
     const research = writeSkill(join(w.agentDir, "skills", "research", "SKILL.md"), {
       sourceInfo: { scope: "user" },
     });
-    const a = hosts.create(w.cwd, { store: new MemoryStore() });
-    const b = hosts.create(w.cwd, { store: new MemoryStore() });
+    const aStore = new MemoryStore();
+    const bStore = new MemoryStore();
+    const a = hosts.create(w.cwd, { store: aStore });
+    const b = hosts.create(w.cwd, { store: bStore });
     const aId = `${basename(w.root)}-a`;
     const bId = `${basename(w.root)}-b`;
     a.start({ id: aId, parentSession: bId });
@@ -457,8 +640,10 @@ describe("Session-local skill access and ancestry", () => {
     b.options.skills = [research];
     expect(a.prompt()).toMatchObject({ options: { skills: [research] }, result: undefined });
     expect(b.prompt()).toMatchObject({ options: { skills: [research] }, result: undefined });
+    const reads = aStore.reads + bStore.reads;
     await expect(a.read(research.filePath)).resolves.toStrictEqual(refusal(research.filePath));
     await expect(b.read(research.filePath)).resolves.toStrictEqual(refusal(research.filePath));
+    expect(aStore.reads + bStore.reads - reads).toBe(6);
     expect(a.prompt()).toMatchObject({ options: { skills: [research] }, result: undefined });
   });
 });

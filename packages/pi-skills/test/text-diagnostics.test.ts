@@ -1,8 +1,21 @@
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { diagnosticText } from "../diagnostic-text.ts";
-import { ToggleStateFile, ToggleStateMalformed, ToggleStateUnavailable } from "../state.ts";
+import { ToggleStateFile } from "../state.ts";
 import { workspace, writeFile } from "./support/files.ts";
+import { readStateFixture, stateFailure, unavailableState } from "./support/state-errors.ts";
+
+function malformedState(path: string, entry: string | undefined) {
+  const bytes =
+    entry === undefined
+      ? "{}"
+      : JSON.stringify({ version: 7, files: { [entry]: "invalid choice" }, repositories: {} });
+  const failure = readStateFixture(path, bytes);
+  if (failure._tag !== "ToggleStateMalformed") {
+    throw new Error("Expected malformed state");
+  }
+  return failure;
+}
 
 describe("Untrusted diagnostic text", () => {
   test.each([
@@ -41,14 +54,15 @@ describe("Untrusted diagnostic text", () => {
 
 describe("Safe and actionable state errors", () => {
   test("reports the malformed entry safely without changing its raw classifier fields", () => {
-    const path = "/tmp/\u001b-state";
+    using w = workspace();
+    const path = join(w.root, "\u001b-state");
     const entry = "https://user:password@example.com/";
-    const error = new ToggleStateMalformed(path, entry);
+    const error = malformedState(path, entry);
     expect(error._tag).toBe("ToggleStateMalformed");
     expect(error.path).toBe(path);
     expect(error.entry).toBe(entry);
     expect(error.message).toBe(
-      String.raw`pi-skills state at /tmp/\u001b-state has an invalid entry for [URL omitted]. Fix or remove that entry, or remove the file to reset all toggles.`,
+      String.raw`pi-skills state at ${w.root}/\u001b-state has an invalid entry for [URL omitted]. Fix or remove that entry, or remove the file to reset all toggles.`,
     );
   });
 
@@ -64,9 +78,10 @@ describe("Safe and actionable state errors", () => {
       "pi-skills state at /tmp/state has an invalid entry for . Fix or remove that entry, or remove the file to reset all toggles.",
     ],
   ])("distinguishes an %s", (_case, entry, message) => {
-    const error = new ToggleStateMalformed("/tmp/state", entry);
+    using w = workspace();
+    const error = malformedState(join(w.root, "state"), entry);
     expect(error.entry).toBe(entry);
-    expect(error.message).toBe(message);
+    expect(error.message).toBe(message.replace("/tmp/state", join(w.root, "state")));
   });
 
   test.each([
@@ -80,7 +95,7 @@ describe("Safe and actionable state errors", () => {
     ["ENOTDIR", "part of the path is a file, not a folder. Check the agent directory path."],
   ])("gives specific advice for %s without including the underlying cause", (code, advice) => {
     const cause = new Error("private cause");
-    const error = new ToggleStateUnavailable("load", "/tmp/state", code, cause);
+    const error = unavailableState("load", "/tmp/state", code, cause);
     expect(error._tag).toBe("ToggleStateUnavailable");
     expect(error.code).toBe(code);
     expect(error.operation).toBe("load");
@@ -115,7 +130,7 @@ describe("Safe and actionable state errors", () => {
       const rawPath = `state-${payload}${"界".repeat(pathTail)}`;
       const rawEntry = `resource-${payload}${"界".repeat(entryTail)}`;
       const rawCode = `err-${payload}${"界".repeat(codeTail)}`;
-      const malformed = new ToggleStateMalformed(rawPath, rawEntry);
+      const malformed = malformedState(rawPath, rawEntry);
       expect(malformed.path).toBe(rawPath);
       expect(malformed.entry).toBe(rawEntry);
       expect(malformed.message).toBe(
@@ -123,7 +138,7 @@ describe("Safe and actionable state errors", () => {
       );
 
       const cause = new Error("private cause");
-      const unavailable = new ToggleStateUnavailable("update", rawPath, rawCode, cause);
+      const unavailable = unavailableState("update", rawPath, rawCode, cause);
       expect(unavailable.path).toBe(rawPath);
       expect(unavailable.code).toBe(rawCode);
       expect(unavailable.cause).toBe(cause);
@@ -134,7 +149,7 @@ describe("Safe and actionable state errors", () => {
   );
 
   test("sanitizes mixed-case URLs and alternate controls in state paths and unknown codes", () => {
-    const error = new ToggleStateUnavailable(
+    const error = unavailableState(
       "update",
       "state-\u009b\u2067 hTTpS://example.invalid/private-token é",
       "err-\r\u061c HTTPS://example.invalid/private-token e\u0301",
@@ -143,6 +158,14 @@ describe("Safe and actionable state errors", () => {
     expect(error.message).toBe(
       "Could not update pi-skills state at state-\\u009b\\u2067 [URL omitted] é: the file system reported err-\\u000d\\u061c [URL omitted] e\u0301. Check the file, its folder permissions and free disk space.",
     );
+  });
+
+  test("preserves the original syntax error as the error cause", () => {
+    using w = workspace();
+    const path = writeFile(join(w.agentDir, "broken.json"), "{");
+    const error = stateFailure(new ToggleStateFile(path).load());
+    expect(error.cause).toBeInstanceOf(SyntaxError);
+    expect(Object.getOwnPropertyDescriptor(error, "cause")?.enumerable).toBe(true);
   });
 
   test.each([

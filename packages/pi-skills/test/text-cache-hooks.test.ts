@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import fs, { existsSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { env } from "node:process";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { workspace, writeFile, writeInstruction, writeSkill } from "./support/files.ts";
 import { fakeHosts } from "./support/host.ts";
 import type { FakeHost } from "./support/host.ts";
@@ -22,6 +23,16 @@ const completed = assistantMessage({
   },
 });
 
+function observeAppends(scope: DisposableStack) {
+  const append = vi.spyOn(fs, "appendFileSync").mockImplementation(() => undefined);
+  scope.defer(() => {
+    append.mockRestore();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+  return append;
+}
+
 function finishUnusableUsage(host: FakeHost): void {
   const message = { role: "assistant", provider: "p", model: "m", usage: {} };
   host.handlers.message_end?.({ message }, { sessionManager: host.manager });
@@ -31,10 +42,6 @@ function debugRows(bytes: string): ReadonlyArray<unknown> {
   const lines = bytes.split("\n");
   expect(lines.pop()).toBe("");
   return lines.map((line) => JSON.parse(line) as unknown);
-}
-
-function nonnegativeDuration(value: unknown): boolean {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 function fingerprintOf(bytes: string): string {
@@ -77,8 +84,10 @@ describe("Registered cache diagnostics", () => {
     host.start({ id: "fingerprint-session" });
     host.options.skills = [hiddenSkill, keptSkill];
     host.options.contextFiles = [keptRules, hiddenRules];
+    using clock = vi.spyOn(performance, "now").mockReturnValue(1000);
 
     const { options, result } = host.prompt();
+    expect(clock).toHaveBeenCalled();
     expect(options.skills).toStrictEqual([keptSkill]);
     expect(options.contextFiles).toStrictEqual([keptRules]);
     expect(result).toBeUndefined();
@@ -89,6 +98,7 @@ describe("Registered cache diagnostics", () => {
         type: "run",
         sessionId: "fingerprint-session",
         epoch: "initial",
+        durationMs: 0,
         skillsFingerprint: fingerprintOf(`${keptSkillPath}\nKept skill description`),
         contextFingerprint: fingerprintOf(`${keptRules.path}\n# Kept rules\nKeep this body.\n`),
       },
@@ -195,14 +205,18 @@ describe("Registered cache diagnostics", () => {
     }
     using hosts = fakeHosts();
     const host = hosts.create(fixture.cwd);
-    await host.boot({ id: "discovery-session" });
+    {
+      using clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+      await host.boot({ id: "discovery-session" });
+      expect(clock).toHaveBeenCalled();
+    }
     expect(debugRows(readFileSync(log, "utf8"))).toStrictEqual([
       {
         ts: expect.stringMatching(timestamp) as unknown,
         type: "discover",
         cwd: fixture.cwd,
         contributed,
-        durationMs: expect.toSatisfy(nonnegativeDuration) as unknown,
+        durationMs: 0,
       },
     ]);
   });
@@ -248,7 +262,10 @@ describe("Registered cache diagnostics", () => {
       { type: "usage", sessionId: "comparison-session", promptTokens: 7 },
     ]);
 
+    using scope = new DisposableStack();
+    const append = observeAppends(scope);
     const disabled = await exercise("0");
+    expect(append).not.toHaveBeenCalled();
     expect(disabled).toStrictEqual(enabled);
     expect(readFileSync(enabledLog, "utf8")).toBe(bytes);
     expect(existsSync(legacyLog)).toBe(false);

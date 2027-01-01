@@ -9,7 +9,6 @@ import type {
   SessionStartEvent,
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Result, Schema } from "effect";
 import { cacheDebugSink, runRecord, usageRecord } from "./cache-debug";
 import type { DebugSink } from "./cache-debug";
@@ -74,7 +73,7 @@ export type PromptContext = UiContext & {
 
 export type PromptFilterResult = { message: ToggleNote } | undefined;
 
-export type GuardedToolCall = Readonly<Pick<ToolCallEvent, "toolName" | "input">>;
+export type GuardedToolCall = Readonly<Pick<ToolCallEvent, "toolName" | "input" | "toolCallId">>;
 
 const isReadInput = Schema.is(Schema.Struct({ path: Schema.String }));
 
@@ -123,15 +122,8 @@ export type ToggleRegistration = Pick<ExtensionAPI, "getCommands" | "exec"> & {
 };
 
 export default function piSkills(pi: ToggleRegistration): void {
-  registerPiSkills(pi, new ToggleStateFile());
-}
-
-export function registerPiSkills(
-  pi: ToggleRegistration,
-  store: ToggleStateStore,
-  debug: DebugSink | undefined = cacheDebugSink(),
-): void {
-  const extension = new PiSkills(store, pi, debug);
+  const debug = cacheDebugSink();
+  const extension = new PiSkills(new ToggleStateFile(), pi, debug);
   pi.registerCommand("skills", {
     description: "Enable or disable user-managed instructions and skills",
     handler: async (args, ctx) => extension.openMenu(args, ctx),
@@ -158,10 +150,6 @@ export function registerPiSkills(
       }
     });
   }
-}
-
-function isSubagentSession(ctx: Pick<GuardContext, "sessionManager">): boolean {
-  return parentSessionId(ctx.sessionManager) !== undefined;
 }
 
 function parentSessionId(sessionManager: SessionIdentity): string | undefined {
@@ -195,6 +183,8 @@ function createFailureReporter(): (ctx: UiContext, failure: string | undefined) 
   };
 }
 
+type Guard = Pick<SessionPolicy, "match"> & { readonly stateUnavailable: boolean };
+
 class PiSkills {
   private contributedSkills: ReadonlySet<ResourcePath> = new Set();
   private resources: ReadonlyArray<ToggleResource> = [];
@@ -203,10 +193,9 @@ class PiSkills {
   private sessionId: string | undefined;
   private parentId: string | undefined;
   private answering = false;
-  private stateUnavailable = false;
   private readonly policy: SessionPolicy = {
     version: 1,
-    match: (path) => this.answer(path, () => this.guardMatch()(path)),
+    match: (path) => this.answer(path, () => this.guardMatch().match(path)),
     desiredVisible: (resource) =>
       this.answer(
         undefined,
@@ -248,7 +237,6 @@ class PiSkills {
       this.pi.getCommands().flatMap((command) => {
         if (
           command.source !== "skill" ||
-          !command.name.startsWith("skill:") ||
           this.contributedSkills.has(resourcePathId(command.sourceInfo.path, ctx.cwd))
         ) {
           return [];
@@ -259,7 +247,7 @@ class PiSkills {
     );
 
     const skillPaths = [
-      ...(await discoverProjectSkillPaths(ctx.cwd, getAgentDir(), loadedNativeNames)),
+      ...(await discoverProjectSkillPaths(ctx.cwd, undefined, loadedNativeNames)),
     ];
 
     this.contributedSkills = new Set(skillPaths.map((path) => resourcePathId(path, ctx.cwd)));
@@ -313,9 +301,7 @@ class PiSkills {
       options,
     });
 
-    if (plan.hidden.size > 0) {
-      hideResources(options, (path) => plan.hidden.has(resourcePathId(path, options.cwd)));
-    }
+    hideResources(options, (path) => plan.hidden.has(resourcePathId(path, options.cwd)));
 
     this.debug?.(
       runRecord({
@@ -343,20 +329,21 @@ class PiSkills {
       return undefined;
     }
 
-    const path = await pathOpenedByRead(event.input.path, ctx.cwd);
+    const path = await pathOpenedByRead(event.input.path, ctx.cwd, event.toolCallId);
 
     if (path === undefined) {
       return undefined;
     }
 
-    const blocked = this.guardMatch(ctx)(path);
+    const guard = this.guardMatch(ctx);
+    const blocked = guard.match(path);
 
     if (blocked === undefined) {
       return undefined;
     }
 
     const name = diagnosticText(blocked);
-    const failure = this.stateUnavailable ? "pi-skills could not read its settings. " : "";
+    const failure = guard.stateUnavailable ? "pi-skills could not read its settings. " : "";
 
     return {
       block: true,
@@ -370,7 +357,7 @@ class PiSkills {
   ): void {
     this.learnSession(ctx.sessionManager);
 
-    if (event.source === "extension" || isSubagentSession(ctx)) {
+    if (event.source === "extension" || this.parentId !== undefined) {
       return;
     }
 
@@ -396,10 +383,10 @@ class PiSkills {
 
     const loadedResources = toggleResources(ctx.getSystemPromptOptions(), this.contributedSkills);
 
-    const resources = withNestedInstructions(
-      loadedResources,
-      await this.nestedInstructions(ctx.cwd, loadedResources),
-    );
+    const resources = [
+      ...loadedResources,
+      ...(await this.nestedInstructions(ctx.cwd, loadedResources)),
+    ];
 
     if (resources.length === 0) {
       ctx.ui.notify("No instructions or skills that can be toggled are loaded.", "info");
@@ -458,13 +445,9 @@ class PiSkills {
     }
   }
 
-  private ownMatch(
-    ctx: UiContext | undefined,
-    parent: SessionPolicy | undefined,
-  ): (path: string) => string | undefined {
+  private ownMatch(ctx: UiContext | undefined, parent: SessionPolicy | undefined): Guard {
     const result = this.store.load();
     const loaded = ctx === undefined ? okValue(result) : this.overridesFrom("load", result, ctx);
-    this.stateUnavailable = Result.isFailure(result);
 
     const matcher = disabledResourceMatcher(
       this.resources,
@@ -479,14 +462,16 @@ class PiSkills {
           },
     );
 
-    return (path) => matcher.match(path);
+    return { match: matcher.match, stateUnavailable: Result.isFailure(result) };
   }
 
-  private guardMatch(ctx?: UiContext): (path: string) => string | undefined {
+  private guardMatch(ctx?: UiContext): Guard {
     const parent = this.parentPolicy();
     const own = this.ownMatch(ctx, parent);
 
-    return parent === undefined ? own : (path) => parent.match(path) ?? own(path);
+    return parent === undefined
+      ? own
+      : { ...own, match: (path) => parent.match(path) ?? own.match(path) };
   }
 
   private ownDesiredVisible(resource: SessionResource): boolean | undefined {
@@ -630,17 +615,4 @@ function disabledIds(
   return new Set(
     resources.flatMap((resource) => (policy.value(resource) === "disabled" ? [resource.id] : [])),
   );
-}
-
-function withNestedInstructions(
-  loaded: ReadonlyArray<ToggleResource>,
-  nested: ReadonlyArray<ToggleResource>,
-): ReadonlyArray<ToggleResource> {
-  const index = loaded.findIndex(
-    (resource) => resource.origin === "project" && resource.kind === "skill",
-  );
-
-  return index === -1
-    ? [...loaded, ...nested]
-    : [...loaded.slice(0, index), ...nested, ...loaded.slice(index)];
 }

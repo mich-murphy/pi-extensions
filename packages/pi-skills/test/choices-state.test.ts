@@ -16,18 +16,22 @@ import { Result } from "effect";
 import { checkSync, lockSync, unlockSync } from "proper-lockfile";
 import { describe, expect, test, vi } from "vitest";
 import { resourcePathId } from "../resource-path.ts";
-import { ToggleStateFile, ToggleStateUnavailable } from "../state.ts";
+import { ToggleStateFile } from "../state.ts";
 import type { ToggleStateResult } from "../state.ts";
 import { mainCheckout, workspace, writeFile } from "./support/files.ts";
 import type { Workspace } from "./support/files.ts";
+import { unavailableState } from "./support/state-errors.ts";
 
 const empty = { files: new Map(), repositories: new Map() };
 const emptyV7 = '{\n  "version": 7,\n  "files": {},\n  "repositories": {}\n}\n';
 
 function failure(result: ToggleStateResult, fields: object) {
   const error = Result.isFailure(result) ? result.failure : undefined;
+  if (error === undefined) {
+    throw new Error("Expected a state error");
+  }
   expect(error).toBeInstanceOf(Error);
-  expect(error?.name).toBe(error?._tag);
+  expect(error.name).toBe(error._tag);
   expect(error).toMatchObject(fields);
   return error;
 }
@@ -89,6 +93,32 @@ function denyStateRead(scope: DisposableStack, target: string, error: Error) {
   });
   syncFsSpy(scope, spy);
   return spy;
+}
+
+function moveDirectoryAfterRead(scope: DisposableStack, statePath: string, to: string) {
+  const read = fs.readFileSync;
+  const spy = vi.spyOn(fs, "readFileSync").mockImplementation((...args) => {
+    const bytes = read(...args);
+    if (args[0] === statePath) {
+      fs.renameSync(dirname(statePath), to);
+    }
+    return bytes;
+  });
+  syncFsSpy(scope, spy);
+  return spy;
+}
+
+function failResourceStat(scope: DisposableStack, resourcePath: string, error: Error) {
+  const stat = fs.statSync;
+  syncFsSpy(
+    scope,
+    vi.spyOn(fs, "statSync").mockImplementation((path, options) => {
+      if (path === resourcePath) {
+        throw error;
+      }
+      return stat(path, options);
+    }),
+  );
 }
 
 function onReplacement(
@@ -191,7 +221,7 @@ function replacementFixture(w: Workspace) {
     ]),
     repositories: new Map(),
   };
-  return { path, target, store, before, after, committed };
+  return { path, target, side, store, before, after, committed };
 }
 
 describe("Saving choices on disk", () => {
@@ -245,8 +275,9 @@ describe("Saving choices on disk", () => {
           path: current,
           message: `Could not ${operation} pi-skills state at ${current}: permission denied. Check the file and folder permissions.`,
         });
-        expect(error).toBeInstanceOf(ToggleStateUnavailable);
+        expect(error?.constructor.name).toBe("ToggleStateUnavailable");
         expect(error?.cause).toBe(injected);
+        expect(Object.getOwnPropertyDescriptor(error, "cause")?.enumerable).toBe(true);
       }
       expect(reads.mock.calls.map(([path]) => path)).not.toContain(legacy);
     }
@@ -468,7 +499,7 @@ describe("Saving choices on disk", () => {
         code: "EIO",
         path,
       });
-      expect(error).toBeInstanceOf(ToggleStateUnavailable);
+      expect(error?.constructor.name).toBe("ToggleStateUnavailable");
       expect(error?.cause).toBe(injected);
       expect(attempts).toStrictEqual([after]);
       expect(readFileSync(path, "utf8")).toBe(before);
@@ -477,6 +508,64 @@ describe("Saving choices on disk", () => {
     expect(Result.getOrThrow(store.set(target, "disabled"))).toStrictEqual(committed);
     expect(readFileSync(path, "utf8")).toBe(after);
     expect(readdirSync(w.agentDir)).toStrictEqual(directory);
+  });
+
+  test("recreates the state parent if it moves after the stored choices were read", () => {
+    using w = workspace();
+    const { path, target, store, before, after, committed } = replacementFixture(w);
+    const parked = join(w.root, "moved-agent");
+    {
+      using scope = new DisposableStack();
+      const read = moveDirectoryAfterRead(scope, path, parked);
+      expect(Result.getOrThrow(store.set(target, "disabled"))).toStrictEqual(committed);
+      expect(read).toHaveBeenCalledWith(path, "utf8");
+    }
+    expect(readFileSync(path, "utf8")).toBe(after);
+    expect(readFileSync(join(parked, "state.json"), "utf8")).toBe(before);
+    expect(readdirSync(w.agentDir)).toStrictEqual(["state.json"]);
+  });
+
+  test.each([
+    Object.assign(new Error("unexpected stat failure"), { syscall: "stat" }),
+    Object.assign(new Error("unexpected stat failure"), { code: "ENOENT" }),
+    new TypeError("unexpected stat failure"),
+  ])("does not discard a saved choice when a programmer fault interrupts its stat: %j", (error) => {
+    using w = workspace();
+    const { path, target, side, store, before } = replacementFixture(w);
+    using scope = new DisposableStack();
+    failResourceStat(scope, side, error);
+    expect(() => store.set(target, "disabled")).toThrow(error);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(readdirSync(w.agentDir)).toStrictEqual(["state.json"]);
+  });
+
+  test("propagates an unexpected parser error instead of describing it as invalid state JSON", () => {
+    using w = workspace();
+    const { store, before, path } = replacementFixture(w);
+    const error = new RangeError("unexpected parser failure");
+    using parser = vi.spyOn(JSON, "parse").mockImplementationOnce(() => {
+      throw error;
+    });
+    expect(() => store.load()).toThrow(error);
+    expect(parser).toHaveBeenCalledWith(before);
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
+  test("reports the original replacement error if the candidate is already gone", () => {
+    using w = workspace();
+    const { path, target, store, before } = replacementFixture(w);
+    using scope = new DisposableStack();
+    const injected = Object.assign(new Error("failed replacement"), {
+      code: "EIO",
+      syscall: "rename",
+    });
+    onReplacement(scope, path, (candidate) => {
+      rmSync(candidate);
+      throw injected;
+    });
+    failure(store.set(target, "disabled"), { code: "EIO", cause: injected });
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(readdirSync(w.agentDir)).toStrictEqual(["state.json"]);
   });
 
   test("does not try to remove the gone temporary file after a successful replacement", () => {
@@ -681,7 +770,7 @@ describe("Saving choices on disk", () => {
     ],
   ])("provides actionable advice for %s without including the cause text", (code, advice) => {
     const cause = new Error("raw OS reason https://example.invalid/private\u001b");
-    const error = new ToggleStateUnavailable("update", "/state.json", code, cause);
+    const error = unavailableState("update", "/state.json", code, cause);
     expect(error.message).toBe(`Could not update pi-skills state at /state.json: ${advice}`);
     expect(error.cause).toBe(cause);
   });
@@ -689,7 +778,7 @@ describe("Saving choices on disk", () => {
   test("escapes controls and omits URLs from both parts of an unknown filesystem diagnostic", () => {
     const path = "/state/\u202e https://example.invalid/private";
     const code = "E\u001b HTTPS://example.invalid/private";
-    const error = new ToggleStateUnavailable("update", path, code, undefined);
+    const error = unavailableState("update", path, code, undefined);
     expect(error.message).toBe(
       String.raw`Could not update pi-skills state at /state/\u202e [URL omitted]: the file system reported E\u001b [URL omitted]. Check the file, its folder permissions and free disk space.`,
     );
@@ -699,7 +788,7 @@ describe("Saving choices on disk", () => {
   test("sanitizes and independently truncates the system path and error code", () => {
     const path = `/state/\u001b\u202e ${"😀".repeat(251)}c HTTPS://example.invalid/private`;
     const code = `E\u009f ${"k".repeat(504)} https://example.invalid/private`;
-    const error = new ToggleStateUnavailable("load", path, code, undefined);
+    const error = unavailableState("load", path, code, undefined);
     expect(error.message).toBe(
       `Could not load pi-skills state at /state/\\u001b\\u202e ${"😀".repeat(244)}\ud83d...: the file system reported E\\u009f ${"k".repeat(501)}.... Check the file, its folder permissions and free disk space.`,
     );

@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { Option } from "effect";
 
 export type RepositoryLocation = {
   readonly repository: string;
@@ -53,51 +54,47 @@ function gitWorktreeAt(directory: string): Worktree | undefined {
     return undefined;
   }
 
-  const gitDirectory = /^gitdir:\s*(?<path>.+)$/mu.exec(readText(entry) ?? "")?.groups?.path;
+  const gitDirectory = readText(entry)?.match(/^gitdir: (?<path>.+)[\r\n]*$/u)?.groups?.path;
 
   if (gitDirectory === undefined) {
     return undefined;
   }
 
-  const worktreeGitDirectory = resolve(directory, gitDirectory.trim());
+  const worktreeGitDirectory = resolve(directory, gitDirectory);
 
   if (entryKind(worktreeGitDirectory) !== "directory") {
     return undefined;
   }
 
-  const commonDirectory = readText(join(worktreeGitDirectory, "commondir"))?.trim();
+  const commonMarker = join(worktreeGitDirectory, "commondir");
+  const commonDirectory =
+    entryKind(commonMarker) === "file" ? readText(commonMarker)?.trim() : undefined;
+  const main = commonDirectory === undefined || commonDirectory === "";
 
   return {
     root: directory,
-    main: commonDirectory === undefined || commonDirectory === "",
+    main,
     repository: canonical(
-      commonDirectory === undefined || commonDirectory === ""
-        ? worktreeGitDirectory
-        : resolve(worktreeGitDirectory, commonDirectory),
+      main ? worktreeGitDirectory : resolve(worktreeGitDirectory, commonDirectory),
     ),
   };
 }
 
+const tryStat = Option.liftThrowable((path: string) => statSync(path));
+const tryReadText = Option.liftThrowable((path: string) => readFileSync(path, "utf8"));
+
 function entryKind(path: string): "directory" | "file" | undefined {
-  try {
-    const stats = statSync(path, { throwIfNoEntry: false });
+  const stats = Option.getOrUndefined(tryStat(path));
 
-    if (stats?.isDirectory() === true) {
-      return "directory";
-    }
-
-    return stats?.isFile() === true ? "file" : undefined;
-  } catch {
-    return undefined;
+  if (stats?.isDirectory() === true) {
+    return "directory";
   }
+
+  return stats?.isFile() === true ? "file" : undefined;
 }
 
 function readText(path: string): string | undefined {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
+  return Option.getOrUndefined(tryReadText(path));
 }
 
 function canonical(path: string): string {

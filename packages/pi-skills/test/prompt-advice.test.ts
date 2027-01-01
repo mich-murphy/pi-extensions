@@ -532,6 +532,35 @@ describe("Exact native preview acknowledgement", () => {
     ).toBe(true);
   });
 
+  test.each(["skill", "instruction"] as const)(
+    "does not change the empty %s preview when Pi omits its option array",
+    (kind) => {
+      const omitted = sectionPreview(promptOptions(cwd), ids(), kind, null, undefined);
+      const explicit = sectionPreview(
+        promptOptions(cwd, { skills: [], contextFiles: [] }),
+        ids(),
+        kind,
+        null,
+        undefined,
+      );
+      expect(omitted).toStrictEqual(explicit);
+      expect(omitted.changed).toBe(false);
+    },
+  );
+
+  test("recognizes the stored preview ID for an empty section after a prompt refresh", () => {
+    const emptyPreviewId = "3bb0807ada97b54f318cd31de0c96e54f203fa643a55d0868fde70e3ac01986f";
+    const result = sectionPreview(
+      promptOptions(cwd),
+      ids(),
+      "instruction",
+      nativeRules,
+      emptyPreviewId,
+    );
+    expect(result.id).toBe(emptyPreviewId);
+    expect(result.changed).toBe(false);
+  });
+
   test("fingerprints a selected hidden bash reader even when the rendered read catalog is unchanged", () => {
     const read = promptOptions(cwd, { skills: [alphaSkill], selectedTools: ["read"] });
     const hiddenBash = { ...read, selectedTools: ["read", "bash"], hiddenTools: ["bash"] };

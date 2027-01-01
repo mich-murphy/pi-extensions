@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createReadTool } from "@earendil-works/pi-coding-agent";
+import { Option } from "effect";
 import { RepositoryLocator } from "./repository";
 import { resourcePathId } from "./resource-path";
 import type { ResourcePath } from "./resource-path";
@@ -47,10 +48,10 @@ export function disabledResourceMatcher(
   const loadedIndex = lazy(() => cachedResourceIndex(resources, policy));
 
   const loadedAt = (path: string, kind: ToggleResource["kind"]): ToggleResource | undefined => {
-    const { byId, byLocation } = loadedIndex();
+    const indexByPath = loadedIndex();
     const location = policy.locationKey(path);
-    const exact = byId.get(onDiskKey(kind, path));
-    const located = location === undefined ? undefined : byLocation.get(onDiskKey(kind, location));
+    const exact = indexByPath.get(onDiskKey(kind, path));
+    const located = location === undefined ? undefined : indexByPath.get(onDiskKey(kind, location));
     const index = Math.min(exact ?? Infinity, located ?? Infinity);
 
     return resources[index] ?? loadedOnDisk().get(onDiskKey(kind, canonical(path)));
@@ -64,7 +65,7 @@ export function disabledResourceMatcher(
     }
 
     for (let directory = dirname(id); ; directory = dirname(directory)) {
-      const skillFile = resourcePathId(join(directory, "SKILL.md"), "/");
+      const skillFile = resourcePathId(join(directory, "SKILL.md"));
       const loaded = loadedAt(skillFile, "skill");
 
       if (loaded !== undefined) {
@@ -110,7 +111,10 @@ export function disabledResourceMatcher(
   };
 
   const linkedCandidates = lazy(() =>
-    hardLinkIndex([...resources.map((resource) => resource.id), ...persistedPaths(overrides)]),
+    hardLinkIndex([
+      ...resources.map((resource) => resource.id),
+      ...persistedPaths(policy.overrides),
+    ]),
   );
 
   const hardLinkMatch = (path: string): string | undefined => {
@@ -131,37 +135,32 @@ export function disabledResourceMatcher(
 
   return {
     match: (path) => {
-      const id = resourcePathId(path, "/");
-      const onDisk = resourcePathId(canonical(id), "/");
+      const id = resourcePathId(path);
+      const onDisk = resourcePathId(canonical(id));
 
       return matchId(id) ?? (onDisk === id ? undefined : matchId(onDisk)) ?? hardLinkMatch(onDisk);
     },
   };
 }
 
-type ResourceIndex = {
-  readonly byId: ReadonlyMap<string, number>;
-  readonly byLocation: ReadonlyMap<string, number>;
-};
+type ResourceIndex = ReadonlyMap<string, number>;
 
 function resourceIndex(
   resources: ReadonlyArray<ToggleResource>,
   policy: ResourcePolicy,
 ): ResourceIndex {
-  const byId = new Map<string, number>();
-  const byLocation = new Map<string, number>();
+  const byPath = new Map<string, number>();
 
   for (const [index, resource] of resources.entries()) {
     const location = policy.locationKey(resource.id);
-    const target = location === undefined ? byId : byLocation;
     const key = onDiskKey(resource.kind, location ?? resource.id);
 
-    if (!target.has(key)) {
-      target.set(key, index);
+    if (!byPath.has(key)) {
+      byPath.set(key, index);
     }
   }
 
-  return { byId, byLocation };
+  return byPath;
 }
 
 const RESOURCE_INDEXES = new WeakMap<ReadonlyArray<ToggleResource>, ResourceIndex>();
@@ -182,23 +181,22 @@ function cachedResourceIndex(
   return index;
 }
 
-function persistedPaths(overrides: ToggleOverrides | undefined): ReadonlyArray<string> {
+function persistedPaths(overrides: ToggleOverrides): ReadonlyArray<string> {
   return [
-    ...(overrides?.files.keys() ?? []),
-    ...[...(overrides?.repositories ?? [])].flatMap(([repository, choices]) =>
+    ...overrides.files.keys(),
+    ...[...overrides.repositories].flatMap(([repository, choices]) =>
       [...choices.keys()].map((path) => join(dirname(repository), path)),
     ),
   ];
 }
 
-function fileIdentity(path: string): string | undefined {
-  try {
-    const stats = statSync(path, { bigint: true });
+const tryFileStat = Option.liftThrowable((path: string) => statSync(path, { bigint: true }));
 
-    return stats.nlink > 1n && stats.isFile() ? `${stats.dev}:${stats.ino}` : undefined;
-  } catch {
-    return undefined;
-  }
+function fileIdentity(path: string): string | undefined {
+  const stats = Option.getOrUndefined(tryFileStat(path));
+  return stats !== undefined && stats.nlink > 1n && stats.isFile()
+    ? `${stats.dev}:${stats.ino}`
+    : undefined;
 }
 
 function hardLinkIndex(paths: Iterable<string>): ReadonlyMap<string, ReadonlyArray<ResourcePath>> {
@@ -208,7 +206,7 @@ function hardLinkIndex(paths: Iterable<string>): ReadonlyMap<string, ReadonlyArr
     const identity = fileIdentity(path);
 
     if (identity !== undefined) {
-      index.set(identity, [...(index.get(identity) ?? []), resourcePathId(path, "/")]);
+      index.set(identity, [...(index.get(identity) ?? []), resourcePathId(path)]);
     }
   }
 
@@ -240,7 +238,8 @@ function canonicalizer(): (path: string) => string {
     const parent = dirname(path);
 
     const result =
-      realPath(path) ?? (parent === path ? path : join(canonical(parent), basename(path)));
+      Option.getOrUndefined(tryRealPath(path)) ??
+      (parent === path ? path : join(canonical(parent), basename(path)));
 
     cache.set(path, result);
 
@@ -250,15 +249,13 @@ function canonicalizer(): (path: string) => string {
   return canonical;
 }
 
-function realPath(path: string): string | undefined {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return undefined;
-  }
-}
+const tryRealPath = Option.liftThrowable((path: string) => realpathSync.native(path));
 
-export async function pathOpenedByRead(path: string, cwd: string): Promise<string | undefined> {
+export async function pathOpenedByRead(
+  path: string,
+  cwd: string,
+  toolCallId: string,
+): Promise<string | undefined> {
   const tried: Array<string> = [];
   const opened: Array<string> = [];
 
@@ -273,7 +270,7 @@ export async function pathOpenedByRead(path: string, cwd: string): Promise<strin
     },
   });
 
-  await read.execute("pi-skills-guard", { path }).catch(() => undefined);
+  await read.execute(toolCallId, { path }).catch(() => undefined);
 
   return opened[0] ?? tried[0];
 }

@@ -193,23 +193,13 @@ function skillOrigin({
     return undefined;
   }
 
-  switch (sourceInfo.scope) {
-    case "user": {
-      return globalSkillRoots.some((root) => pathIsInsideOrEqual(id, root)) ? "global" : undefined;
-    }
-
-    case "project": {
-      return "project";
-    }
-
-    case "temporary": {
-      return contributedSkills.has(id) ? "project" : undefined;
-    }
-
-    default: {
-      sourceInfo.scope satisfies never;
-
-      return undefined;
-    }
+  if (sourceInfo.scope === "user") {
+    return globalSkillRoots.some((root) => pathIsInsideOrEqual(id, root)) ? "global" : undefined;
   }
+
+  if (sourceInfo.scope === "project") {
+    return "project";
+  }
+
+  return contributedSkills.has(id) ? "project" : undefined;
 }

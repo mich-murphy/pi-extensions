@@ -1,4 +1,6 @@
-import { readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import fs, { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { Result } from "effect";
 import { describe, expect, test, vi } from "vitest";
@@ -49,6 +51,22 @@ function legacyBytes(version: number, rows: ReadonlyArray<readonly [string, Togg
           ),
         },
   );
+}
+
+function observeMarkerReads(scope: DisposableStack, marker: string, failure?: Error) {
+  const read = fs.readFileSync;
+  const spy = vi.spyOn(fs, "readFileSync").mockImplementation((...args) => {
+    if (args[0] === marker && failure !== undefined) {
+      throw failure;
+    }
+    return read(...args);
+  });
+  scope.defer(() => {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+  return spy;
 }
 
 describe("Repository identity and saved choices", () => {
@@ -164,6 +182,101 @@ describe("Repository identity and saved choices", () => {
       path: "AGENTS.md",
       main: false,
     });
+  });
+
+  test.each([
+    ["relative pointer", "gitdir: ../répo data\n"],
+    ["relative pointer and Windows line endings", "gitdir: ../répo data\r\n\r\n"],
+    ["relative pointer and no line ending", "gitdir: ../répo data"],
+  ])("resolves a Git marker with a %s", (_case, marker) => {
+    using w = workspace();
+    const repository = join(w.root, "répo data");
+    mkdirSync(repository);
+    writeFile(join(w.cwd, ".git"), marker);
+    expect(new RepositoryLocator().locate(join(w.cwd, "AGENTS.md"))).toStrictEqual({
+      repository,
+      path: "AGENTS.md",
+      main: true,
+    });
+  });
+
+  test.each([
+    "gitdir: \n",
+    "gitdir:   \n",
+    "gitdir:../private\n",
+    "gitdir:\t../private\n",
+    "gitdir: ../private \n",
+    "gitdir: ../private\nignored\n",
+    "gitdir:\n../private\n",
+    "not-gitdir: ../private\n",
+    "ignored text\ngitdir: ../private\n",
+    "gitdir: ../private\0ignored\n",
+  ])("does not adopt the repository from a malformed marker %j", (marker) => {
+    using w = workspace();
+    mkdirSync(join(w.root, "private"));
+    writeFile(join(w.cwd, ".git"), marker);
+    expect(new RepositoryLocator().worktreeRoot(w.cwd)).toBeUndefined();
+  });
+
+  test("does not attempt to read a socket as a Git pointer", async () => {
+    using w = workspace();
+    const marker = join(w.cwd, ".git");
+    await using server = createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(marker, resolve);
+    });
+    using scope = new DisposableStack();
+    const reads = observeMarkerReads(scope, marker);
+    expect(new RepositoryLocator().worktreeRoot(w.cwd)).toBeUndefined();
+    expect(reads).not.toHaveBeenCalledWith(marker, "utf8");
+  });
+
+  test("does not open a non-regular common-directory marker", async () => {
+    using w = workspace();
+    const gitDir = separateGitDir(w.cwd, join(w.root, "private"));
+    const marker = join(gitDir, "commondir");
+    await using server = createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(marker, resolve);
+    });
+    using scope = new DisposableStack();
+    const reads = observeMarkerReads(scope, marker);
+    expect(new RepositoryLocator().locate(join(w.cwd, "AGENTS.md"))).toStrictEqual({
+      repository: gitDir,
+      path: "AGENTS.md",
+      main: true,
+    });
+    expect(reads).not.toHaveBeenCalledWith(marker, "utf8");
+  });
+
+  test("falls back to an enclosing repository when a regular marker becomes unreadable", () => {
+    using w = workspace();
+    mainCheckout(w.cwd);
+    const nested = join(w.cwd, "nested");
+    const marker = writeFile(join(nested, ".git"), "gitdir: ../.git\n");
+    using scope = new DisposableStack();
+    const reads = observeMarkerReads(
+      scope,
+      marker,
+      Object.assign(new Error("read denied"), { code: "EACCES" }),
+    );
+    expect(new RepositoryLocator().worktreeRoot(nested)).toBe(w.cwd);
+    expect(reads).toHaveBeenCalledWith(marker, "utf8");
+  });
+
+  test("skips dangling and cyclic Git marker symlinks without losing the nearest real root", () => {
+    using w = workspace();
+    mainCheckout(w.cwd);
+    const dangling = join(w.cwd, "dangling");
+    const loop = join(w.cwd, "loop");
+    mkdirSync(dangling);
+    mkdirSync(loop);
+    symlinkSync("absent", join(dangling, ".git"));
+    symlinkSync(".git", join(loop, ".git"));
+    expect(new RepositoryLocator().worktreeRoot(dangling)).toBe(w.cwd);
+    expect(new RepositoryLocator().worktreeRoot(loop)).toBe(w.cwd);
   });
 
   test.each([

@@ -6,11 +6,11 @@ import { describe, expect, test, vi } from "vitest";
 import { RepositoryLocator } from "../../repository.ts";
 import { resourcePathId } from "../../resource-path.ts";
 import { sessionPolicy } from "../../session-registry.ts";
-import { ToggleStateUnavailable } from "../../state.ts";
 import { linkedWorktree, mainCheckout, separateGitDir, workspace, writeSkill } from "./files.ts";
 import { fakeHosts } from "./host.ts";
 import { assistantMessage, projection, systemMessage, userMessage } from "./inputs.ts";
 import { scriptedSdk } from "./sdk.ts";
+import { unavailableState } from "./state-errors.ts";
 import { MemoryStore } from "./store.ts";
 
 function inWorkspace<T>(run: (fixture: ReturnType<typeof workspace>) => T): T {
@@ -103,7 +103,7 @@ describe("Shared pi-skills fixtures", () => {
       menu?.press("\u001b[B", "\u001b[B", "\u001b[B", "\r");
       menu?.resize({ rows: 18, columns: 60 });
       expect(menu?.lines().some((line) => /deploy\s+Off/u.test(line))).toBe(true);
-      store.updateError = new ToggleStateUnavailable("update", "/state.json", "EACCES", undefined);
+      store.updateError = unavailableState("update", "/state.json", "EACCES", undefined);
       menu?.press("\r");
       expect(store.state.files.size).toBe(0);
       expect(host.notices).toStrictEqual([
