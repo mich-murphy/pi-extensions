@@ -1,8 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { DialogContext } from "../dialog.js";
-import type { MenuModel } from "./model.js";
-import { driveRpc } from "./rpc.js";
-import { PeersMenu } from "./tui.js";
+import type { DialogContext } from "../dialog.ts";
+import type { MenuModel } from "./model.ts";
+import { driveRpc } from "./rpc.ts";
+import { PeersMenu } from "./tui.ts";
 
 export type MenuContext = DialogContext & {
   readonly ui: DialogContext["ui"] & Partial<Pick<ExtensionContext["ui"], "custom">>;

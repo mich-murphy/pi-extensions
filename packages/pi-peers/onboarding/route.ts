@@ -1,9 +1,9 @@
-import type { Configuration } from "../adapter/config.js";
-import type { SetupBackend } from "./backend.js";
-import type { ManagedSetup } from "./managed.js";
-import type { Progress } from "./menu/forms.js";
-import type { Screen } from "./menu/model.js";
-import type { LocalPlan } from "./plan.js";
+import type { Configuration } from "../adapter/config.ts";
+import type { SetupBackend } from "./backend.ts";
+import type { ManagedSetup } from "./managed.ts";
+import type { Progress } from "./menu/forms.ts";
+import type { Screen } from "./menu/model.ts";
+import type { LocalPlan } from "./plan.ts";
 
 export type ActivatePlan = (
   plan: LocalPlan,

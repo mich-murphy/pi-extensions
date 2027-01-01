@@ -1,5 +1,5 @@
-import type { PeerRef } from "../protocol/schema.js";
-import type { Delivery } from "../state/types.js";
+import type { PeerRef } from "../protocol/schema.ts";
+import type { Delivery } from "../state/types.ts";
 
 export type MessageReference =
   | { kind: "taken"; peer: PeerRef; scopeId: string; messageId: string }

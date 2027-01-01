@@ -1,6 +1,6 @@
-import { visibleText } from "../../adapter/config.js";
-import type { Row, Saved, Screen } from "./model.js";
-import type { Outcome, Step } from "./progress.js";
+import { visibleText } from "../../adapter/config.ts";
+import type { Row, Saved, Screen } from "./model.ts";
+import type { Outcome, Step } from "./progress.ts";
 
 export type Progress = (
   title: string,

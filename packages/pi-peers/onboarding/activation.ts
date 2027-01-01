@@ -1,20 +1,20 @@
-import type { Configuration } from "../adapter/config.js";
-import { withReviewedSetup } from "./backend.js";
-import { digest, regularBytes } from "./files.js";
-import { socketAbsent } from "./managed.js";
-import { actionForm, withTechnical } from "./menu/forms.js";
-import type { Progress } from "./menu/forms.js";
-import type { Screen } from "./menu/model.js";
-import type { Outcome, Step } from "./menu/progress.js";
+import type { Configuration } from "../adapter/config.ts";
+import { withReviewedSetup } from "./backend.ts";
+import { digest, regularBytes } from "./files.ts";
+import { socketAbsent } from "./managed.ts";
+import { actionForm, withTechnical } from "./menu/forms.ts";
+import type { Progress } from "./menu/forms.ts";
+import type { Screen } from "./menu/model.ts";
+import type { Outcome, Step } from "./menu/progress.ts";
 import {
   activationIds,
   attempt,
   NotActiveError,
   pendingOutcome,
   WAIT_FOR_GATEWAY,
-} from "./outcome.js";
-import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
-import type { ActivationOptions, LiveGateway, ReviewedRestart } from "./route.js";
+} from "./outcome.ts";
+import { RefusalError, SETTINGS_CHANGED } from "./refusal.ts";
+import type { ActivationOptions, LiveGateway, ReviewedRestart } from "./route.ts";
 
 const STEPS = [
   "Checking whether to restart the gateway",

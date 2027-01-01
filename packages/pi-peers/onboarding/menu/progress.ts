@@ -1,7 +1,7 @@
 import { flow, Option, Schema } from "effect";
 import type { Types } from "effect";
-import { visibleText } from "../../adapter/config.js";
-import type { MenuModel } from "./model.js";
+import { visibleText } from "../../adapter/config.ts";
+import type { MenuModel } from "./model.ts";
 
 const MAX_FACTS = 12;
 const MAX_TEXT = 160;

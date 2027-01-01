@@ -1,10 +1,10 @@
-import type { SetupRoute } from "../route.js";
-import { NOTHING_TO_RESET } from "../route.js";
-import type { Progress } from "./forms.js";
-import { MenuModel } from "./model.js";
-import type { ActGuard, Consent, Row, Screen } from "./model.js";
-import { runWithProgress } from "./progress.js";
-import type { Outcome, Step } from "./progress.js";
+import type { SetupRoute } from "../route.ts";
+import { NOTHING_TO_RESET } from "../route.ts";
+import type { Progress } from "./forms.ts";
+import { MenuModel } from "./model.ts";
+import type { ActGuard, Consent, Row, Screen } from "./model.ts";
+import { runWithProgress } from "./progress.ts";
+import type { Outcome, Step } from "./progress.ts";
 
 export type RootState = {
   readonly status: {

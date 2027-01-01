@@ -1,16 +1,16 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { Schema } from "effect";
 import type { Types } from "effect";
-import type { Message, PeerRef } from "../protocol/schema.js";
-import type { Configuration } from "./config.js";
-import { LinkTable } from "./links.js";
-import type { LinkState } from "./links.js";
-import { validateBoundReply } from "./replies.js";
-import { dispatchFailure, remainingBudget, SEND_BUDGET_MS, sendWithRetries } from "./send.js";
-import type { Delay, SendOutcome, SendRefusal } from "./send.js";
-import { connectTransport, ConnectionFailureError, freshId } from "./transport.js";
-import type { Connection, LinkFrame, Reply, Request } from "./transport.js";
-import { waitFor } from "./wait.js";
+import type { Message, PeerRef } from "../protocol/schema.ts";
+import type { Configuration } from "./config.ts";
+import { LinkTable } from "./links.ts";
+import type { LinkState } from "./links.ts";
+import { validateBoundReply } from "./replies.ts";
+import { dispatchFailure, remainingBudget, SEND_BUDGET_MS, sendWithRetries } from "./send.ts";
+import type { Delay, SendOutcome, SendRefusal } from "./send.ts";
+import { connectTransport, ConnectionFailureError, freshId } from "./transport.ts";
+import type { Connection, LinkFrame, Reply, Request } from "./transport.ts";
+import { waitFor } from "./wait.ts";
 
 const ACTIVE_OPERATIONS = 8;
 const WAITING_SENDS = ACTIVE_OPERATIONS * 2;
@@ -26,7 +26,7 @@ export type EnsureGateway = (
   signal: AbortSignal,
 ) => Promise<{ gatewaySha256?: string | number | undefined } | null | undefined>;
 
-export type { LinkState } from "./links.js";
+export type { LinkState } from "./links.ts";
 
 function outdated(error: ConnectionFailureError): boolean {
   return error.possible && (error.peerClosed || error.code === "protocol_error");

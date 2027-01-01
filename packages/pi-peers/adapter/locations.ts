@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { errnoCode } from "../../shared/errno.js";
+import { errnoCode } from "../../shared/errno.ts";
 
 const NAMES = {
   current: { config: "pi-peers.json", directory: "pi-peers", socketRoot: "pi-peers" },

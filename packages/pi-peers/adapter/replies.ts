@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { samePeer } from "../protocol/identity.js";
-import type { PeerRef } from "../protocol/schema.js";
-import type { Reply, Request } from "./transport.js";
+import { samePeer } from "../protocol/identity.ts";
+import type { PeerRef } from "../protocol/schema.ts";
+import type { Reply, Request } from "./transport.ts";
 
 function registration(
   request: Extract<Request, { op: "register" }>,
