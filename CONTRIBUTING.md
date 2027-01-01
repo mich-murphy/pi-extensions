@@ -43,11 +43,11 @@ To clear a test with planted faults, break each behaviour it guards, one at a ti
 ```sh
 npm run mutation -- packages/pi-retry --kill-matrix --format json --quiet > .fallow/reports/pi-retry.json
 # Remove the tests the rule allows. Then:
-npm run mutation -- packages/pi-retry --kill-matrix --format json --quiet --compare /reports/pi-retry.json
+npm run mutation -- packages/pi-retry --kill-matrix --format json --quiet --compare /reports/pi-retry.json --fail-on-regression
 npm run test:coverage
 ```
 
-The `--compare` run must list no lost mutant, and coverage must not fall. Give every test a title that's unique in its file, because Fallow matches results to tests by title.
+The `--compare` run must pass: it exits 1 if a mutant is no longer detected. Coverage must not fall. Give every test a title that's unique in its file, because Fallow matches results to tests by title.
 
 ## Property tests
 
