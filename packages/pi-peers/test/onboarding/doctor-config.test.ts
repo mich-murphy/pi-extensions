@@ -1,17 +1,14 @@
 import assert from "node:assert/strict";
 import { lstat, mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
 import { sampledFrom } from "@hegeldev/hegel/generators";
 import type { Schema } from "effect";
 import { describe, expect, test } from "vitest";
-import {
-  assertHegel,
-  propertySettings,
-  propertyTimeout,
-} from "../../../../test-support/hegel-settings.js";
+import { propertySettings, propertyTimeout } from "../../../../test-support/hegel-settings.js";
 import { decodeConfiguration, loadConfiguration } from "../../adapter/config.js";
-import { doctor, doctorReport, invalidFields } from "../../onboarding/doctor.js";
+import { doctor, doctorReport } from "../../onboarding/doctor.js";
 import type { Saved } from "../../onboarding/menu/model.js";
 import { setupForm } from "../../onboarding/menu/setup-form.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
@@ -43,12 +40,16 @@ function throws(run: () => void): boolean {
 }
 
 function socketConfigRow(path: string, valid: boolean) {
-  return valid
+  return configRow(path, valid ? [] : ["socketPath"]);
+}
+
+function configRow(path: string, invalid: ReadonlyArray<string>) {
+  return invalid.length === 0
     ? { label: "Config file", level: "ok", value: path }
     : {
         label: "Config file",
         level: "error",
-        value: `${path} has invalid settings: socketPath. Fix them, or run /peers setup to write new ones.`,
+        value: `${path} has invalid settings: ${invalid.join(", ")}. Fix them, or run /peers setup to write new ones.`,
       };
 }
 
@@ -415,14 +416,20 @@ describe("Config", () => {
     "compound settings diagnoses agree with independently classified field witnesses",
     { timeout: propertyTimeout(30_000) },
     async () => {
-      await sandbox();
-      assertHegel(propertySettings(), (tc) => {
+      const { box, path } = await configBox();
+      await new Hegel(async (tc) => {
         const { value, expected, accepted } = drawSettings(tc);
-        expect(invalidFields(value)).toStrictEqual(expected);
+        await writeFile(path, JSON.stringify(value));
+        const report = await doctorReport(box.agentDir);
+        expect(report.rows[0]).toStrictEqual(configRow(path, expected));
         expect(throws(() => decodeConfiguration(value))).toBe(expected.length > 0);
-        expect(invalidFields(accepted)).toStrictEqual([]);
+        await writeFile(path, JSON.stringify(accepted));
+        const clean = await doctorReport(box.agentDir);
+        expect(clean.rows[0]).toStrictEqual(configRow(path, []));
         expect(() => decodeConfiguration(accepted)).not.toThrow();
-      });
+      })
+        .settings(propertySettings())
+        .run();
     },
   );
 

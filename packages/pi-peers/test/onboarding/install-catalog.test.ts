@@ -9,7 +9,6 @@ import {
   pinnedGatewayVersion,
   validatePin,
 } from "../../onboarding/catalog.js";
-import { acquisitionDescription } from "../../onboarding/setup.js";
 import { sandbox } from "./support.js";
 
 const native = { version: "0.1.0", sourceRevision: "a".repeat(40), manifestSha256: "c".repeat(64) };
@@ -209,21 +208,5 @@ describe("gateway release catalog", () => {
       "0.5.0",
     );
     expect(pinnedGatewayVersion({ nix: null, native: null })).toBeUndefined();
-  });
-
-  test("review text names each authorized pin and explicitly discloses fallback", async () => {
-    await sandbox();
-    const privacy = ". Private dedicated install, no shell profile or OS service registration.";
-    const nativeText = `Acquire 0.1.0 from reviewed native source ${native.sourceRevision}, artifact manifest SHA256 ${native.manifestSha256}`;
-    const nixText = `Acquire 0.2.0 from reviewed nix source ${nix.sourceRevision}, source NAR hash ${nix.narHash}`;
-    expect(acquisitionDescription({ ...native, method: "native" }, native)).toBe(
-      nativeText + privacy,
-    );
-    expect(acquisitionDescription({ ...nix, method: "nix" }, null)).toBe(
-      `${nixText}; no published native fallback is available${privacy}`,
-    );
-    expect(acquisitionDescription({ ...nix, method: "nix" }, native)).toBe(
-      `${nixText}; if Nix is unusable/build fails, this Apply also authorizes verified native fallback 0.1.0 source ${native.sourceRevision} manifest SHA256 ${native.manifestSha256}${privacy}`,
-    );
   });
 });

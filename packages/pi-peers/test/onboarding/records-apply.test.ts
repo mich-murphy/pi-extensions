@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, readFile, readdir, symlink, unlink } from "node:fs/promises";
+import fs, { chmod, mkdir, readFile, readdir, symlink, unlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { loadConfiguration } from "../../adapter/config.js";
@@ -117,6 +118,25 @@ async function withTrustedFetch<T>(
     vi.unstubAllGlobals();
     Object.defineProperty(process, "arch", originalArch);
   }
+}
+
+async function installStubNix(box: Box) {
+  const stub = join(box.home, "nix");
+  await writeFile(stub, "#!/bin/sh\necho 'nix (Nix) 2.31.0'\n", { mode: 0o700 });
+  const { access, realpath } = fs;
+  const redirect = <Path>(path: Path) =>
+    typeof path === "string" && path.endsWith("/bin/nix") ? stub : path;
+  const spies = [
+    vi.spyOn(fs, "access").mockImplementation(async (path, mode) => access(redirect(path), mode)),
+    vi.spyOn(fs, "realpath").mockImplementation(async (path) => realpath(redirect(path))),
+  ];
+  syncBuiltinESMExports();
+  box.cleanup(async () => {
+    for (const spy of spies) {
+      spy.mockRestore();
+    }
+    syncBuiltinESMExports();
+  });
 }
 
 const unsupportedArch = () => (process.platform === "darwin" ? "x64" : "ia32");
@@ -443,6 +463,39 @@ describe("saved Peers setup records", () => {
         expect(readdir(join(paths.directory, folder))).resolves.toStrictEqual([]),
       ),
     );
+  });
+
+  test.each([
+    {
+      name: "no native fallback",
+      native: null,
+      clause: "; no published native fallback is available",
+    },
+    {
+      name: "the native fallback that Apply also authorizes",
+      native: reviewedCatalog.native,
+      clause: `; if Nix is unusable/build fails, this Apply also authorizes verified native fallback 0.1.0 source ${reviewedCatalog.native.sourceRevision} manifest SHA256 ${reviewedCatalog.native.manifestSha256}`,
+    },
+  ])("the Nix review names the pin and $name", async ({ native, clause }) => {
+    const box = await sandbox();
+    await installStubNix(box);
+    const nix = {
+      version: "0.2.0",
+      sourceRevision: "b".repeat(40),
+      narHash: `sha256-${Buffer.alloc(32).toString("base64")}`,
+    };
+    const activate = neverActivate();
+    await withTrustedFetch("arm64", async (module, fetcher) => {
+      const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
+        catalog: { nix, native },
+      });
+      assert(route.screen, "Setup did not open");
+      expect(reviewDetails(route.screen).lines().join("\n")).toContain(
+        `Acquire 0.2.0 from reviewed nix source ${nix.sourceRevision}, source NAR hash ${nix.narHash}${clause}. Private dedicated install, no shell profile or OS service registration.`,
+      );
+      expect(fetcher).not.toHaveBeenCalled();
+    });
+    expect(activate).not.toHaveBeenCalled();
   });
 
   test("unsupported architecture has no ready Apply, no fetch and no setup state", async () => {

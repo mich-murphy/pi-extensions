@@ -12,7 +12,7 @@ const NORMALIZERS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\s+/gu, " "],
 ];
 
-export function normalizeErrorText(text: string): string {
+function normalizeErrorText(text: string): string {
   let current = text;
 
   for (const [pattern, replacement] of NORMALIZERS) {

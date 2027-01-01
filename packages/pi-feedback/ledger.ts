@@ -524,7 +524,7 @@ function parseJson(line: string): Option.Option<unknown> {
   }
 }
 
-export function parseLedger(text: string): LedgerRead {
+function parseLedger(text: string): LedgerRead {
   const events: Array<LedgerEvent> = [];
   let skipped = 0;
 
