@@ -153,17 +153,11 @@ function permissionsRow(choices: () => LocalChoices, set: (next: LocalChoices) =
           })),
         toggle: (id) => {
           const current = choices().permissions;
-          const on = new Set(current.filter((item) => item !== id));
 
-          if (!current.some((item) => item === id)) {
-            const added = permissions.find((item) => item === id);
-
-            if (added !== undefined) {
-              on.add(added);
-            }
-          }
-
-          set({ ...choices(), permissions: permissions.filter((item) => on.has(item)) });
+          set({
+            ...choices(),
+            permissions: permissions.filter((item) => current.includes(item) !== (item === id)),
+          });
         },
       }),
     },

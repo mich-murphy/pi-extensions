@@ -23,7 +23,9 @@ const cleanToolArguments = z.record(z.string(), z.json());
 type ToolInvocation = Pick<PreToolUseHookInput, "tool_use_id" | "tool_name" | "tool_input">;
 
 function isBuiltin(toolName: string): boolean {
-  return BUILTIN_TOOL_NAMES.some((name) => name === toolName);
+  const names: ReadonlyArray<string> = BUILTIN_TOOL_NAMES;
+
+  return names.includes(toolName);
 }
 
 function piArguments(tool: CatalogTool, id: string, input: unknown) {

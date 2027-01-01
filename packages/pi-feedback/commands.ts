@@ -40,7 +40,9 @@ const HEADER = [
 type View = "queue" | "reports";
 
 function isLayer(value: string | undefined): value is Layer {
-  return LAYERS.some((layer) => layer === value);
+  const layers: ReadonlyArray<string | undefined> = LAYERS;
+
+  return layers.includes(value);
 }
 
 async function readAll(files: ReadonlyArray<string>): Promise<LedgerRead> {

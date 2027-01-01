@@ -55,7 +55,9 @@ function noRepaint(): void {
 }
 
 function isSeed(value: string): value is Seed {
-  return SEEDS.some((seed) => seed === value);
+  const seeds: ReadonlyArray<string> = SEEDS;
+
+  return seeds.includes(value);
 }
 
 function oracleLine(oracle: Oracle, recording: boolean): string {
