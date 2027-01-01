@@ -1,6 +1,7 @@
 import { readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import type { JsonValue } from "@earendil-works/pi-ai";
-import { Option, Schema } from "effect";
+import { getOrUndefined } from "effect/Option";
+import { String as SchemaString, Struct, decodeUnknownOption, optional } from "effect/Schema";
 import { errnoCode } from "../shared/errno.ts";
 import { isOneOf } from "../shared/is-one-of.ts";
 import { groupId } from "./fingerprint.ts";
@@ -31,12 +32,12 @@ const RETIRED = new Set(["verdict", "same_cause", "owner"] as const);
 
 type Signal = Extract<LedgerEvent, { readonly type: "signal" }>;
 
-const RowHead = Schema.Struct({
-  type: Schema.optional(Schema.String),
-  id: Schema.optional(Schema.String),
+const RowHead = Struct({
+  type: optional(SchemaString),
+  id: optional(SchemaString),
 });
 
-const decodeHead = Schema.decodeUnknownOption(RowHead);
+const decodeHead = decodeUnknownOption(RowHead);
 
 type Row = { readonly line: string; readonly event: LedgerEvent | undefined };
 
@@ -83,7 +84,7 @@ function parseRow(line: string): Parsed | undefined {
     return undefined;
   }
 
-  const head = Option.getOrUndefined(decodeHead(value));
+  const head = getOrUndefined(decodeHead(value));
 
   return head === undefined ? undefined : { head, event: decodeLedgerEvent(value) };
 }

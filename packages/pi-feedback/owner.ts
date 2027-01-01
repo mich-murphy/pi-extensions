@@ -1,5 +1,5 @@
 import { isAbsolute, join, relative, sep } from "node:path";
-import { Schema } from "effect";
+import { String as SchemaString, Struct, is } from "effect/Schema";
 import { isOwnerName } from "./ledger.ts";
 import { ABSOLUTE_RUN, escapeRegExp, startsPath } from "./path-start.ts";
 
@@ -26,7 +26,7 @@ const CLAUDE_QUARANTINE_NOTICE = new RegExp(
   "u",
 );
 
-const hasBashOutput = Schema.is(Schema.Struct({ output: Schema.String }));
+const hasBashOutput = is(Struct({ output: SchemaString }));
 
 function isQuarantineNotice(text: string, structuredContent: unknown): boolean {
   return (
