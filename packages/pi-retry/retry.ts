@@ -30,6 +30,7 @@ import {
   isGreaterThan,
   makeFilter,
 } from "effect/Schema";
+import { isOneOf } from "../shared/is-one-of";
 import type { OnOffCommand } from "../shared/on-off-command";
 import type { SettingSession } from "../shared/session-setting";
 import { sessionToggle } from "../shared/session-toggle";
@@ -41,9 +42,9 @@ const RETRY_TYPE = "retry";
 
 const LEGACY_RETRY_TYPE = "auto-resume";
 
-const MARKER_TYPES: ReadonlySet<string> = new Set([RETRY_TYPE, LEGACY_RETRY_TYPE]);
+const MARKER_TYPES = new Set([RETRY_TYPE, LEGACY_RETRY_TYPE] as const);
 
-const CLAUDE_PROVIDER_IDS: ReadonlySet<string> = new Set(["claude", "claude-sdk"]);
+const CLAUDE_PROVIDER_IDS = new Set(["claude", "claude-sdk"] as const);
 
 const MAX_WAIT_MS = 24 * 60 * 60 * 1000;
 
@@ -53,9 +54,7 @@ const CHECK_INTERVAL_MS = 60 * 1000;
 
 const MINUTE_MS = 60 * 1000;
 
-const TRANSIENT_ERROR_MESSAGES: ReadonlySet<string> = new Set(
-  Object.values(UNEXPLAINED_CLAUDE_FAILURES),
-);
+const TRANSIENT_ERROR_MESSAGES = new Set(Object.values(UNEXPLAINED_CLAUDE_FAILURES));
 
 export type TransientSettings = {
   readonly enabled: boolean;
@@ -222,12 +221,15 @@ function readTransientSettings(settings: unknown): TransientSettings | undefined
 function isTransientFailure(message: AssistantMessage, contextWindow?: number): boolean {
   return (
     (isRetryableAssistantError(message) && !isContextOverflow(message, contextWindow)) ||
-    TRANSIENT_ERROR_MESSAGES.has(message.errorMessage ?? "")
+    isOneOf(TRANSIENT_ERROR_MESSAGES, message.errorMessage ?? "")
   );
 }
 
 function sameProvider(notice: string, failed: string): boolean {
-  return notice === failed || (CLAUDE_PROVIDER_IDS.has(notice) && CLAUDE_PROVIDER_IDS.has(failed));
+  return (
+    notice === failed ||
+    (isOneOf(CLAUDE_PROVIDER_IDS, notice) && isOneOf(CLAUDE_PROVIDER_IDS, failed))
+  );
 }
 
 function reportOnly(ctx: RetryContext): boolean {
@@ -532,7 +534,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
   });
 
   pi.on("model_select", ({ model }) => {
-    if (!CLAUDE_PROVIDER_IDS.has(model.provider)) {
+    if (!isOneOf(CLAUDE_PROVIDER_IDS, model.provider)) {
       cancel();
       switchedAway = true;
     }
@@ -599,7 +601,7 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
 
   pi.on("context", (event) => {
     const messages = event.messages.filter(
-      (message) => message.role !== "custom" || !MARKER_TYPES.has(message.customType),
+      (message) => message.role !== "custom" || !isOneOf(MARKER_TYPES, message.customType),
     );
 
     return messages.length === event.messages.length ? undefined : { messages };

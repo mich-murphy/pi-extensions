@@ -11,7 +11,7 @@ const TOGGLE_TYPE = "pi-feedback-toggle";
 const FEEDBACK_NOTE_TYPE = "feedback-report";
 const POLL_MS = 25;
 const QUIET_MS = 1000;
-const TRIGGER_TYPES: ReadonlySet<string> = new Set([TOGGLE_TYPE, FEEDBACK_NOTE_TYPE]);
+const TRIGGER_TYPES = new Set([TOGGLE_TYPE, FEEDBACK_NOTE_TYPE] as const);
 
 type Oracle = {
   selected: boolean;
@@ -24,7 +24,7 @@ type Oracle = {
 type Entries = ExtensionContext["sessionManager"];
 
 function isTrigger(entry: SessionEntry): boolean {
-  return entry.type === "custom" && TRIGGER_TYPES.has(entry.customType);
+  return entry.type === "custom" && isOneOf(TRIGGER_TYPES, entry.customType);
 }
 
 function triggerCount(manager: Entries): number {
