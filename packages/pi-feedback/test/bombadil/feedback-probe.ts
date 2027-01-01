@@ -1,5 +1,6 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { isOneOf } from "../../../shared/is-one-of.ts";
 import { ledgerPath, readLedger } from "../../ledger.ts";
 import { selectCandidate } from "../../triage-select.ts";
 import { writeSeed } from "./feedback-ledger.ts";
@@ -55,9 +56,7 @@ function noRepaint(): void {
 }
 
 function isSeed(value: string): value is Seed {
-  const seeds: ReadonlyArray<string> = SEEDS;
-
-  return seeds.includes(value);
+  return isOneOf(SEEDS, value);
 }
 
 function oracleLine(oracle: Oracle, recording: boolean): string {
