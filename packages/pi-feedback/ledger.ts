@@ -514,15 +514,7 @@ export function decodeLedgerEvent(value: unknown): LedgerEvent | undefined {
   return Option.getOrUndefined(decodeEvent(value));
 }
 
-function parseJson(line: string): Option.Option<unknown> {
-  try {
-    const value: unknown = JSON.parse(line);
-
-    return Option.some(value);
-  } catch {
-    return Option.none();
-  }
-}
+const parseJson = Option.liftThrowable<[string], unknown>(JSON.parse);
 
 function parseLedger(text: string): LedgerRead {
   const events: Array<LedgerEvent> = [];
