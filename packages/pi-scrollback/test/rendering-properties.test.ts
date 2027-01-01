@@ -200,7 +200,7 @@ describe("Prompt ownership and paint", () => {
 
 function positions(
   ordered: ReturnType<typeof group>["children"],
-  prompts: Array<ReturnType<typeof user>>,
+  prompts: ReturnType<typeof group>["children"],
   width: number,
   labels: Array<string>,
 ) {
@@ -208,7 +208,7 @@ function positions(
   let start = 0;
   for (const leaf of ordered) {
     const paint = leaf.render(width);
-    if (prompts.some((prompt) => prompt === leaf)) {
+    if (prompts.includes(leaf)) {
       expected.push({
         start,
         end: start + paint.length - 1,

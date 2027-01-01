@@ -446,7 +446,8 @@ describe("Discovery trust", () => {
       host.start();
       host.options.skills = items;
       const paths = winners.map((i) => join(dirs[i], `.codex/skills/depth-${i}/SKILL.md`));
-      const unmanaged = items.filter((_item, i) => !winners.some((winner) => winner === i));
+      const managed: ReadonlyArray<number> = winners;
+      const unmanaged = items.filter((_item, i) => !managed.includes(i));
       const expectations = {
         true: { discovery: { skillPaths: paths }, visible: unmanaged },
         false: { discovery: undefined, visible: items },

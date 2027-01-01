@@ -130,7 +130,9 @@ type ClaudeAction = (typeof CLAUDE_ACTIONS)[number];
 const CLAUDE_USAGE = "Usage: /claude [status|usage|extra-usage [on|off]]";
 
 function isClaudeAction(value: string): value is ClaudeAction {
-  return CLAUDE_ACTIONS.some((action) => action === value);
+  const actions: ReadonlyArray<string> = CLAUDE_ACTIONS;
+
+  return actions.includes(value);
 }
 
 type ExtraUsageSwitch = { allowed: boolean };
