@@ -445,7 +445,7 @@ function countIn(text: string, needle: string): number {
   return count;
 }
 
-function termHits(index: HistoryIndex, term: string): Array<{ part: number; count: number }> {
+function termHits(index: HistoryIndex, term: string): ReadonlyMap<number, number> {
   const totals = new Map<number, number>();
 
   for (const id of piecesContaining(index.wordBlocks, term)) {
@@ -459,7 +459,7 @@ function termHits(index: HistoryIndex, term: string): Array<{ part: number; coun
     }
   }
 
-  return [...totals].map(([part, count]) => ({ part, count: Math.min(TERM_CAP, count) }));
+  return totals;
 }
 
 function phraseParts(index: HistoryIndex, phrase: string): Array<number> {
@@ -529,20 +529,14 @@ function textRanking(
     Math.log(1 + (total - frequency + 0.5) / (frequency + 0.5));
   const score = new Float64Array(total);
   const matched = new Int32Array(total);
-  const touched: Array<number> = [];
-  const touch = (part: number): void => {
-    if (score[part] === 0 && matched[part] === 0) {
-      touched.push(part);
-    }
-  };
 
   for (const term of terms) {
     const hits = termHits(index, term);
-    const weight = idf(hits.length);
+    const weight = idf(hits.size);
 
-    for (const { part, count } of hits) {
+    for (const [part, occurrences] of hits) {
+      const count = Math.min(TERM_CAP, occurrences);
       const norm = K1 * (1 - B + (B * (parts[part]?.lower.length ?? 0)) / average);
-      touch(part);
       matched[part] = (matched[part] ?? 0) + 1;
       score[part] = (score[part] ?? 0) + weight * ((count * (K1 + 1)) / (count + norm));
     }
@@ -553,29 +547,22 @@ function textRanking(
     const bonus = 2 * idf(found.length) + 1;
 
     for (const part of found) {
-      touch(part);
       score[part] = (score[part] ?? 0) + bonus;
     }
   }
 
-  return touched
-    .toSorted((a, b) => a - b)
-    .flatMap((number) => {
-      const part = parts[number];
-      const raw = score[number] ?? 0;
+  return parts
+    .flatMap((part, i) => {
+      const raw = score[i] ?? 0;
 
-      if (part === undefined || raw <= 0) {
+      if (raw <= 0) {
         return [];
       }
 
-      const distinct = matched[number] ?? 0;
-      if (byTermCount && distinct > 0) {
-        return [{ part, score: distinct }];
-      }
-
+      const distinct = matched[i] ?? 0;
       const coverage = terms.length > 0 ? 0.5 + (0.5 * distinct) / terms.length : 1;
 
-      return [{ part, score: raw * coverage }];
+      return [{ part, score: byTermCount && distinct > 0 ? distinct : raw * coverage }];
     })
     .toSorted(byScore);
 }
