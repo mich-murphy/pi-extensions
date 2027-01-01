@@ -200,6 +200,7 @@ class PiSkills {
   private contributedSkills: ReadonlySet<ResourcePath> = new Set();
   private resources: ReadonlyArray<ToggleResource> = [];
   private readonly manualSkills = new Set<string>();
+  private readonly promptStates = new WeakMap<object, ToggleStateResult>();
   private readonly reportStateFailure = createFailureReporter();
   private sessionId: string | undefined;
   private parentId: string | undefined;
@@ -506,7 +507,10 @@ class PiSkills {
       return true;
     }
 
-    const loaded = okValue(this.store.load());
+    const key = resource.promptToken ?? {};
+    const state = this.promptStates.get(key) ?? this.store.load();
+    this.promptStates.set(key, state);
+    const loaded = okValue(state);
 
     return loaded === undefined ? undefined : new ResourcePolicy(loaded).value(own) === "enabled";
   }
@@ -518,10 +522,12 @@ class PiSkills {
       return own;
     }
 
+    const promptToken = {};
+
     return new Set(
       this.resources
         .filter((resource) => {
-          const visible = parentVisible(parent, resource);
+          const visible = parentVisible(parent, resource, promptToken);
 
           return visible === undefined ? own.has(resource.id) : !visible;
         })
@@ -610,8 +616,13 @@ class PiSkills {
   }
 }
 
-function parentVisible(parent: SessionPolicy, resource: ToggleResource): boolean | undefined {
+function parentVisible(
+  parent: SessionPolicy,
+  resource: ToggleResource,
+  promptToken: object = {},
+): boolean | undefined {
   return parent.desiredVisible({
+    promptToken,
     id: resource.id,
     kind: resource.kind,
     name: resource.kind === "skill" ? resource.label : resource.id,

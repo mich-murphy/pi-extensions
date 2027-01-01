@@ -4,6 +4,7 @@ import type { ToggleResource } from "./resources";
 const REGISTRY = Symbol.for("pi-skills.sessions");
 
 export type SessionResource = {
+  readonly promptToken?: object;
   readonly id: string;
   readonly kind: ToggleResource["kind"];
   readonly name: string;
