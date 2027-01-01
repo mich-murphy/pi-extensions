@@ -54,7 +54,7 @@ If Pi can't save the setting, the command tells you. The setting then lasts unti
 ## Learn more
 
 - [Search tools and query syntax](docs/history-tools.md)
-- [Benefits and costs of search](docs/benchmark.md#results-behind-the-default)
+- [Benefits and costs of search (archived benchmark)](https://github.com/mich-murphy/pi-extensions/blob/73e5fa264aae097fe76fa741b6b0052b7e1c97e3/packages/pi-search/docs/benchmark.md#results-behind-the-default)
 
 ## Get help
 
