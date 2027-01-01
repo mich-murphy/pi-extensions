@@ -193,6 +193,7 @@ describe("Herdr wire protocol", () => {
       }),
     );
     expect(wire.socket.destroyed).toBe(true);
+    await expect(pending).rejects.toHaveProperty("_tag", "HerdrRpcError");
   });
 
   test("A bare close settles an unbounded request", async () => {
@@ -202,6 +203,7 @@ describe("Herdr wire protocol", () => {
     await expect(pending).rejects.toStrictEqual(
       new HerdrConnectionError({ endpoint: "in-memory", reason: "connection closed unexpectedly" }),
     );
+    await expect(pending).rejects.toHaveProperty("_tag", "HerdrConnectionError");
     expect(wire.socket.destroyed).toBe(true);
   });
 
@@ -234,6 +236,7 @@ describe("Herdr wire protocol", () => {
     ["The default deadline expires at thirty seconds", {}, 30_000],
     ["An explicit shorter deadline expires at its own limit", { timeoutMs: 17 }, 17],
     ["An explicit longer deadline outlasts the default", { timeoutMs: 30_001 }, 30_001],
+    ["A non-finite deadline falls back to the default", { timeoutMs: Infinity }, 30_000],
   ] as const)("%s", async (_title, options, deadline) => {
     vi.useFakeTimers();
     const wire = memoryWire();
@@ -251,6 +254,7 @@ describe("Herdr wire protocol", () => {
     );
     expect(settled).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
+        _tag: "HerdrTimeoutError",
         message: `Herdr request agent.list timed out after ${deadline}ms`,
       }),
     );
@@ -329,9 +333,10 @@ describe("Herdr wire protocol", () => {
     expect(getEventListeners(signal, "abort")).toStrictEqual([]);
   });
 
-  test("A timely valid reply clears the timer, listener and socket", async () => {
+  test("A timely valid reply clears the timer, listener and socket even if followed by close", async () => {
     vi.useFakeTimers();
     const wire = memoryWire();
+    const destroy = vi.spyOn(wire.socket, "destroy");
     const { signal } = new AbortController();
     const pending = wire.begin({}, { timeoutMs: 5000, signal });
     expect(vi.getTimerCount()).toBe(1);
@@ -339,6 +344,8 @@ describe("Herdr wire protocol", () => {
     wire.data('{"id":"pi-herdr:1","result":{"agents":[]}}\n');
     await expect(pending).resolves.toStrictEqual({ agents: [] });
     expect(wire.socket.destroyed).toBe(true);
+    wire.socket.emit("close", false);
+    expect(destroy).toHaveBeenCalledTimes(1);
     expect(getEventListeners(signal, "abort")).toStrictEqual([]);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -389,6 +396,10 @@ describe("Herdr wire protocol", () => {
       `${JSON.stringify({ id: "pi-herdr:1", result: { type: "session_snapshot", snapshot: { ...snapshot, protocol } } })}\n`,
     );
     await expect(pending).rejects.toBeInstanceOf(HerdrProtocolError);
+    await expect(pending).rejects.toMatchObject({
+      _tag: "HerdrProtocolError",
+      method: "session.snapshot",
+    });
     await expect(pending).rejects.toThrow(detail);
   });
 
@@ -968,6 +979,17 @@ describe("Herdr environment mapping", () => {
     expect(
       resolveHerdrEnvironment({ HERDR_ENV: "1", HERDR_SOCKET_PATH: endpoint }, "win32"),
     ).toStrictEqual({ active: true, endpoint, caller: noCaller });
+  });
+
+  test("A pipe prefix appearing inside a Windows path is not a root namespace", () => {
+    const path = String.raw`relative\\.\pipe\name`;
+    expect(
+      resolveHerdrEnvironment({ HERDR_ENV: "1", HERDR_SOCKET_PATH: path }, "win32"),
+    ).toStrictEqual({
+      active: true,
+      endpoint: String.raw`\\.\pipe\name`.replace("name", path),
+      caller: noCaller,
+    });
   });
 
   test("Windows leaves a blank endpoint inactive", () => {

@@ -1,9 +1,5 @@
 import type { JsonValue } from "@earendil-works/pi-ai";
-import {
-  DEFAULT_MAX_BYTES,
-  DEFAULT_MAX_LINES,
-  truncateTail,
-} from "@earendil-works/pi-coding-agent";
+import { truncateTail } from "@earendil-works/pi-coding-agent";
 import type { ToolAnnotations, ToolExposure, ToolNamespace } from "@earendil-works/pi-coding-agent";
 import { Cause, Effect, Predicate } from "effect";
 import type { Static, TSchema } from "typebox";
@@ -167,10 +163,7 @@ function structuredResult<T extends JsonValue>(text: string, data: T): HerdrTool
 }
 
 function formatTruncatedText(text: string): string {
-  const truncated = truncateTail(text, {
-    maxLines: DEFAULT_MAX_LINES,
-    maxBytes: DEFAULT_MAX_BYTES,
-  });
+  const truncated = truncateTail(text);
 
   if (!truncated.truncated) {
     return truncated.content;
@@ -215,7 +208,19 @@ function formatWaitSummary(
 
   const fallbackText = formatTruncatedText(read.text);
 
-  return fallbackText.length > 0 ? fallbackText : `Matched output in ${paneId}`;
+  return fallbackText || `Matched output in ${paneId}`;
+}
+
+function outputMatcher(match: string | undefined, regex: string | undefined) {
+  if (match !== undefined && regex === undefined) {
+    return { type: "substring", value: match } as const;
+  }
+
+  if (regex !== undefined && match === undefined) {
+    return { type: "regex", value: regex } as const;
+  }
+
+  throw new Error("Provide exactly one of match or regex");
 }
 
 function reconcileCaller(caller: CallerContext, snapshot: SessionSnapshot): CallerContext {
@@ -223,11 +228,10 @@ function reconcileCaller(caller: CallerContext, snapshot: SessionSnapshot): Call
     return { workspace_id: null, tab_id: null, pane_id: null };
   }
 
-  const tabValid =
-    caller.tab_id === null || snapshot.tabs.some((tab) => tab.tab_id === caller.tab_id);
-  const workspaceValid =
-    caller.workspace_id === null ||
-    snapshot.workspaces.some((workspace) => workspace.workspace_id === caller.workspace_id);
+  const tabValid = snapshot.tabs.some((tab) => tab.tab_id === caller.tab_id);
+  const workspaceValid = snapshot.workspaces.some(
+    (workspace) => workspace.workspace_id === caller.workspace_id,
+  );
 
   return {
     workspace_id: workspaceValid ? caller.workspace_id : null,
@@ -523,17 +527,7 @@ function registerTools(
     outputSchema: WAIT_OUTPUT_RESULT,
     annotations: READ_ONLY_ANNOTATIONS,
     execute: async (_id, params, signal) => {
-      const hasMatch = params.match !== undefined;
-      const hasRegex = params.regex !== undefined;
-
-      if (hasMatch === hasRegex) {
-        throw new Error("Provide exactly one of match or regex");
-      }
-
-      const matcher =
-        params.match === undefined
-          ? ({ type: "regex", value: params.regex ?? "" } as const)
-          : ({ type: "substring", value: params.match } as const);
+      const matcher = outputMatcher(params.match, params.regex);
 
       const matched = await runEffect(
         client.pane.waitOutput(
