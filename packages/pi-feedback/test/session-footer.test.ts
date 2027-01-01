@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import { themedUi } from "../../../test-support/themed-ui.ts";
 import { createFooter } from "../footer.ts";
 import type { LedgerRead } from "../ledger.ts";
 import { createHost, createLedger, ledgerFaults, resolve, signal } from "./support/index.ts";
@@ -46,6 +47,16 @@ describe("Feedback footer lifecycle", () => {
     await host.start();
     await expect(status).resolves.toStrictEqual({ key: "feedback", text });
     expect(host.statusCalls).toStrictEqual([{ key: "feedback", text }]);
+  });
+
+  test("an idle ready footer follows a theme change", async () => {
+    const themed = themedUi();
+    const footer = createFooter("synthetic-ledger", async () => ready);
+    footer.attach({ hasUI: true, ui: themed.ui });
+    await footer.refresh(true);
+    expect(themed.statuses.get("feedback")).toBe("<dark:dim>feedback <dark:accent>●");
+    themed.switchTheme("light");
+    expect(themed.statuses.get("feedback")).toBe("<light:dim>feedback <light:accent>●");
   });
 
   test("off clears a ready footer without reading, saved off reopens clear, and on evaluates again", async () => {

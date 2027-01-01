@@ -1,4 +1,6 @@
-import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { setThemedStatus } from "../shared/themed-status.ts";
+import type { ThemedStatusUi } from "../shared/themed-status.ts";
 import type { LedgerRead } from "./ledger.ts";
 import { awaitsReview } from "./review.ts";
 
@@ -6,7 +8,7 @@ const KEY = "feedback";
 
 export type FooterContext = {
   readonly hasUI: boolean;
-  readonly ui: Pick<ExtensionContext["ui"], "setStatus"> & {
+  readonly ui: ThemedStatusUi & {
     readonly theme: Pick<Theme, "fg">;
   };
 };
@@ -19,10 +21,13 @@ export function createFooter(ledger: string, read: LedgerReader) {
   let unread: string | undefined;
 
   const show = (visible: boolean): void => {
+    if (host === undefined) {
+      return;
+    }
+
     try {
-      host?.setStatus(
-        KEY,
-        visible ? `${host.theme.fg("dim", "feedback ")}${host.theme.fg("accent", "●")}` : undefined,
+      setThemedStatus(host, KEY, (theme) =>
+        visible ? `${theme.fg("dim", "feedback ")}${theme.fg("accent", "●")}` : undefined,
       );
     } catch {
       host = undefined;
