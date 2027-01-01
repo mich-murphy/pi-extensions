@@ -429,3 +429,90 @@ describe("Bash output with ANSI sequences", () => {
     },
   );
 });
+
+describe("Bash output boundaries", () => {
+  const encoded = "QkFC".repeat(2048);
+
+  test.each(["127", "null"])("keeps the background-writer timeout with shell status %s", (code) => {
+    const status = `Command timed out after 60.5 seconds. The shell exited with code ${code} after 0.25 seconds, but background processes it started kept writing output until the timeout.`;
+    const output = `${encoded}\n\n${status}`;
+    const count = output.length.toLocaleString("en-US");
+    expect(sanitizeBashToolResult([textBlock(output)])).toStrictEqual({
+      content: [textBlock(`${base64Notice(count)}\n\n${status}`)],
+      detected: "base64",
+    });
+  });
+
+  test("keeps a multi-digit exit status from the display", () => {
+    const status = "Command exited with code 127";
+    const output = `${encoded}\n\n${status}`;
+    const count = output.length.toLocaleString("en-US");
+    expect(sanitizeBashToolResult([textBlock(output)])).toStrictEqual({
+      content: [textBlock(`${base64Notice(count)}\n\n${status}`)],
+      detected: "base64",
+    });
+  });
+
+  test("keeps output after a truncation-like line that is not the footer", () => {
+    const output = `${encoded}\n\n[Showing last 50.0KB of line 1]\n${"BUILDLOG".repeat(16)}`;
+    expect(sanitizeBashToolResult([textBlock(output)])).toStrictEqual(allowed(output));
+  });
+
+  test("does not count ignored text or whitespace toward the compact minimum", () => {
+    const short = encoded.slice(0, -1);
+    const spaced = `${short} `;
+    const truncated = `${short}\n\n[Showing last 50.0KB of line 1]`;
+    expect(sanitizeBashToolResult([textBlock(spaced)])).toStrictEqual(allowed(spaced));
+    expect(sanitizeBashToolResult([textBlock(truncated)])).toStrictEqual(allowed(truncated));
+  });
+
+  test("uses structured payload size and status when the display is clean", () => {
+    const output = [textBlock("No display payload")];
+    const data = { output: encoded, truncated: true, exit_code: -1, wall_time_seconds: 0.75 };
+    const notice = base64Notice("8,192", "; exit code -1 (0.75s)");
+    expect(sanitizeBashToolResult(output, data)).toStrictEqual({
+      content: [textBlock(notice)],
+      detected: "base64",
+      structuredContent: { ...data, output: notice },
+    });
+  });
+
+  test.each(["0", "9", "A", "Z", "a", "z"])("recognizes charset target %s", (target) => {
+    const output = `${esc}(${target}${encoded}${esc}[~`;
+    expect(sanitizeBashToolResult([textBlock(output)])).toStrictEqual({
+      content: [textBlock(base64Notice("8,198"))],
+      detected: "base64",
+    });
+  });
+
+  test.each(["/", ":", "@", "[", "`", "{"])("rejects charset target %s", (target) => {
+    const output = `${esc}(${target}${encoded}`;
+    expect(sanitizeBashToolResult([textBlock(output)])).toStrictEqual(allowed(output));
+  });
+
+  test("keeps a non-designated ASCII escape as evidence of binary output", () => {
+    const output = `${esc}${"A".repeat(4489)}${"\0".repeat(8)}${esc}X`;
+    expect(sanitizeBashToolResult([textBlock(output)])).toStrictEqual({
+      content: [textBlock(binaryNotice("4,500"))],
+      detected: "binary",
+    });
+  });
+
+  test("does not rewind an unterminated OSC to an earlier backslash", () => {
+    const output = `\\${"readable.".repeat(470)}${`${esc}]unclosed`.repeat(12)}`;
+    const count = output.length.toLocaleString("en-US");
+    expect(sanitizeBashToolResult([textBlock(output)])).toStrictEqual({
+      content: [textBlock(binaryNotice(count))],
+      detected: "binary",
+    });
+  });
+
+  test("keeps the first quarantine decision when a truncation footer changes the output kind", () => {
+    const output = `${encoded}\n\n[Showing last 50.0KB; path: ${"\u0001".repeat(20)}]`;
+    const count = output.length.toLocaleString("en-US");
+    expect(sanitizeBashToolResult([textBlock(output)])).toStrictEqual({
+      content: [textBlock(binaryNotice(count))],
+      detected: "binary",
+    });
+  });
+});
