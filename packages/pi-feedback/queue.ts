@@ -4,7 +4,7 @@ import type { LedgerEvent, RecordEvent, Report, UserReport } from "./ledger.ts";
 import { linkedGroups, linkIndex } from "./links.ts";
 import { PI_CORE, UNATTRIBUTED } from "./owner.ts";
 import { ownPackages } from "./packages.ts";
-import { callIndex, rateOf } from "./rates.ts";
+import { appendCalls, rateOf } from "./rates.ts";
 import type { CallIndex, Rate, Stamp } from "./rates.ts";
 import { isExcluded, isPiCore } from "./verdict.ts";
 
@@ -378,14 +378,18 @@ export function groupRecords(
 ): ReadonlyArray<GroupRecords> {
   const builders = new Map<string, Builder>();
   const { effective, links, first } = replayable(events);
-  const calls = includeRates ? callIndex(effective) : undefined;
+  const calls: CallIndex | undefined = includeRates ? new Map() : undefined;
 
   for (const [id, { owner, fingerprint }] of first) {
     builderFor(builders, { id, owner, fingerprint });
   }
 
   for (const event of effective) {
-    apply(builders, event, links);
+    if (event.type === "calls" && calls !== undefined) {
+      appendCalls(calls, event);
+    } else {
+      apply(builders, event, links);
+    }
   }
 
   return [...builders.values()]

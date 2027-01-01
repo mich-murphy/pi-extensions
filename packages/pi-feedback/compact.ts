@@ -15,6 +15,8 @@ import {
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import { linkedSignals, linkIndex } from "./links.ts";
 import { exampleOf, groupRecords, isClosing, isRecord } from "./queue.ts";
+import { earlier } from "./rates.ts";
+import type { Stamp } from "./rates.ts";
 import { sessionCreatedAt, sessionStarts, settles } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
@@ -46,8 +48,6 @@ type Compacted = {
   readonly shortened: number;
 };
 
-type Stamp = Pick<LedgerEvent, "at" | "id">;
-
 type GroupFacts = {
   firstRecord?: Stamp;
   firstResolve?: Stamp;
@@ -59,8 +59,6 @@ export type CompactResult = {
   readonly removed: number;
   readonly shortened: number;
 };
-
-const earlier = (a: Stamp, b: Stamp): boolean => a.at < b.at || (a.at === b.at && a.id < b.id);
 
 const wellFormed = (_key: string, value: JsonValue): JsonValue =>
   typeof value === "string" ? value.toWellFormed() : value;
