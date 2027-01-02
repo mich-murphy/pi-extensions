@@ -2,7 +2,7 @@ import { chmod, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { describe, expect, test } from "vitest";
 import { groupId } from "../fingerprint.ts";
-import { appendEvent, canRecordSessionId, ledgerPath, stampEvent } from "../ledger.ts";
+import { appendEvent, canRecordSessionId, ledgerPath } from "../ledger.ts";
 import type { EventDraft, LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import {
@@ -405,26 +405,22 @@ describe("ledger format", () => {
     );
   });
 
-  test("keeps exact printable call IDs at stamping and drops unsafe IDs instead of rewriting them", () => {
+  test("keeps exact printable call IDs at stamping and drops unsafe IDs instead of rewriting them", async () => {
+    const ledger = await createLedger();
+    const append = async (draft: EventDraft) => appendEvent(ledger.file, draft, createClock());
     const bare = signal(1, "s");
     for (const toolCallId of invalidLinks) {
-      expect(stampEvent({ ...bare, toolCallId }, createClock())).toStrictEqual(bare);
+      await expect(append({ ...bare, toolCallId })).resolves.toStrictEqual(bare);
     }
     for (const toolCallId of ["!", "~", maxId]) {
-      expect(stampEvent({ ...bare, toolCallId }, createClock())).toStrictEqual({
-        ...bare,
-        toolCallId,
-      });
+      await expect(append({ ...bare, toolCallId })).resolves.toStrictEqual({ ...bare, toolCallId });
     }
-    expect(stampEvent({ ...user(1, "s"), toolCallIds: invalidLinks }, createClock())).toStrictEqual(
+    await expect(append({ ...user(1, "s"), toolCallIds: invalidLinks })).resolves.toStrictEqual(
       user(1, "s"),
     );
-    expect(
-      stampEvent(
-        { ...report(1, "s"), toolCallIds: ["good", maxId, "good", ...invalidLinks] },
-        createClock(),
-      ),
-    ).toStrictEqual({ ...report(1, "s"), toolCallIds: ["good", maxId] });
+    await expect(
+      append({ ...report(1, "s"), toolCallIds: ["good", maxId, "good", ...invalidLinks] }),
+    ).resolves.toStrictEqual({ ...report(1, "s"), toolCallIds: ["good", maxId] });
   });
 
   test("exports only the last 64 distinct safe report links and does not re-redact old rows", async () => {

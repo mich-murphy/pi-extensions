@@ -20,8 +20,8 @@ import type { Component, TUI } from "@earendil-works/pi-tui";
 import type { Types } from "effect";
 import { formatIsoOffset, makeZoned } from "effect/DateTime";
 import { isSome } from "effect/Option";
-import { readSessionSetting, saveSessionSetting } from "../shared/session-setting";
-import type { SettingSession } from "../shared/session-setting";
+import { readSessionSetting, saveSessionSetting } from "../shared/session-setting.ts";
+import type { SettingSession } from "../shared/session-setting.ts";
 import { ceilMinute, formatLocalTime } from "./usage-limit";
 
 const MARKER = "claude-resume";

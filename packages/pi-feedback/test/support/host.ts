@@ -112,7 +112,6 @@ export function createHost(ledger: TemporaryLedger, options: HostOptions = {}) {
   const notices: Array<Notice> = [];
   const statusCalls: Array<Status> = [];
   const statuses = new Map<string, string>();
-  const warnings: Array<string> = [];
   const listeners: { [K in EventType]: Array<Handler<K>> } = {
     session_start: [],
     tool_execution_start: [],
@@ -234,9 +233,6 @@ export function createHost(ledger: TemporaryLedger, options: HostOptions = {}) {
     setActiveTools,
   };
   (options.register ?? registerFeedback)(pi, {
-    writeWarning: (text) => {
-      warnings.push(text);
-    },
     ...dependencies,
   });
   if (options.loadout !== undefined) {
@@ -347,7 +343,6 @@ export function createHost(ledger: TemporaryLedger, options: HostOptions = {}) {
     notices,
     statuses,
     statusCalls,
-    warnings,
     hooks,
     session: () => session,
     setModel: (next: FeedbackContext["model"]) => {

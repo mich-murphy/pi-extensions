@@ -19,7 +19,7 @@ import type { FileHandle } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { errnoCode } from "../../../shared/errno.js";
+import { errnoCode } from "../../../shared/errno.ts";
 import { executableDigest } from "../../onboarding/backend.js";
 import {
   createPrivate,

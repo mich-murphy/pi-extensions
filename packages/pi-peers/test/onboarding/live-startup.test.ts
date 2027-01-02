@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { errnoCode } from "../../../shared/errno.js";
+import { errnoCode } from "../../../shared/errno.ts";
 import { reloadManagedLauncher, setupPaths } from "../../onboarding/backend.js";
 import { digest } from "../../onboarding/files.js";
 import {

@@ -19,7 +19,6 @@ import {
 } from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
 import piSkills from "../../index.ts";
 import type { ToggleCommandContext, ToggleHandlers, ToggleRegistration } from "../../index.ts";
-import type { ModelRef } from "../../prompt-epoch.ts";
 import type { ToggleStateStore } from "../../state.ts";
 import { sessionManager } from "./inputs.ts";
 import { driveMenu } from "./menu-driver.ts";
@@ -66,13 +65,12 @@ function replaceStateFile(store: ToggleStateStore) {
 }
 
 export class FakeHost implements Disposable {
-  readonly handlers: Partial<ToggleHandlers> = {};
+  readonly handlers: { -readonly [K in keyof ToggleHandlers]?: ToggleHandlers[K] } = {};
   readonly commands = new Map<string, HostCommand>();
   readonly notices: Array<Notice> = [];
   readonly execCalls: Array<ExecCall> = [];
   loadedCommands: Array<SlashCommandInfo> = [];
   trusted = true;
-  model: ModelRef | undefined;
   options: BuildSystemPromptOptions;
   manager: ReturnType<typeof sessionManager>;
   private closeDialog: (() => void) | undefined;
@@ -84,7 +82,14 @@ export class FakeHost implements Disposable {
     this.options = { cwd };
     this.manager = sessionManager(cwd);
     const capture: ToggleRegistration = {
-      on: (...[name, handler]: Registration) => Object.assign(this.handlers, { [name]: handler }),
+      on: (...[name, handler]: Registration) => {
+        Object.assign(this.handlers, { [name]: handler });
+        return () => {
+          if (name === "context_with_system" && this.handlers.context_with_system === handler) {
+            delete this.handlers.context_with_system;
+          }
+        };
+      },
       registerCommand: (name, command) => {
         this.commands.set(name, command);
       },
@@ -175,7 +180,6 @@ export class FakeHost implements Disposable {
     };
     const result = required(this.handlers.before_agent_start, "before_agent_start")(event, {
       sessionManager: this.manager,
-      model: this.model,
       ui: this.ui,
     });
     return { options: systemPromptOptions, result };

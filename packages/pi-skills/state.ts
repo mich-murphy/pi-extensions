@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, normalize } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Predicate, Result, Schema } from "effect";
 import { lockSync } from "proper-lockfile";
-import { errnoCode } from "../shared/errno";
+import { errnoCode } from "../shared/errno.ts";
 import { diagnosticText } from "./diagnostic-text";
 import { parseResourcePath } from "./resource-path";
 import type { ResourcePath } from "./resource-path";

@@ -49,7 +49,7 @@ function completion(text: string) {
 }
 
 describe("Feedback run boundaries", () => {
-  test("one linked model report marks the failure blocked without increasing its count or rate", async () => {
+  test("one linked model report marks the failure blocked without increasing its count", async () => {
     const ledger = await createLedger();
     const host = createHost(ledger, { model });
     await host.startRun();
@@ -86,7 +86,6 @@ describe("Feedback run boundaries", () => {
         impact: "blocked",
         toolCallIds: ["read-1"],
       },
-      { ...stamp, id: rowId(3), type: "calls", tools: { read: { calls: 2, failures: 1 } } },
     ]);
     expect(deriveGroups(events)).toMatchObject([
       {
@@ -98,8 +97,6 @@ describe("Feedback run boundaries", () => {
         blocked: true,
         linkedReports: [rowId(2)],
         tool: "read",
-        rate: { calls: 2, records: 1, rate: 0.5 },
-        rateBeforeResolve: null,
       },
     ]);
   });
@@ -274,7 +271,6 @@ describe("Feedback run boundaries", () => {
     expect(skipped).toBe(0);
     expect(events).toMatchObject([
       { type: "signal", toolCallId: "read-1" },
-      { type: "calls" },
       { type: "user", reason: "the read kept failing", toolCallIds: ["read-1"] },
     ]);
     expect(host.notices).toStrictEqual([

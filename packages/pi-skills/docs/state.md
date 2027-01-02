@@ -21,10 +21,9 @@ If Pi can't load or save your choices, it tells you why. The following table lis
 
 While the file doesn't load, `/skills` doesn't open, and the extension doesn't overwrite the file. The following also applies until the file loads:
 
-- If the session hasn't started its first turn, Pi can include instructions that you turned off, and list project skills that normally start off.
-- If the session is already running, its prompt keeps the same skills and instructions.
-- The extension blocks `read` calls for every skill and instruction file that Pi has loaded, except skills that you allowed with `/skill:SKILL_NAME`.
-- The extension can't block nested instructions that you turned off.
+- The extension omits managed skills and instructions from the current system prompt, including on the first turn.
+- The extension can block `read` calls for managed files. Existing `/skill:SKILL_NAME` grants still apply.
+- The extension can't enforce saved **Off** choices for nested instructions without the file.
 
 The extension tries the file again at the next prompt or `read` call, so you don't need to restart Pi.
 
@@ -34,9 +33,6 @@ Back up `pi-skills.json`, then remove it to restore the defaults.
 
 ## Change a choice during a session
 
-The extension doesn't rewrite earlier messages. It tells the model about a change in one or both of the following ways:
+Pi updates its skills and project-instruction sections on the next turn. It doesn't rewrite earlier messages. If your provider folds system updates into the leading prompt instead of sending them in conversation order, the updated prompt can miss the provider's cache.
 
-- For some OpenAI models, it refreshes the list of skills.
-- If the prompt still doesn't match your choices, it adds a note to the conversation.
-
-If Pi changes the available tools after the extension prepares a note, the note might not reflect that change until the next turn.
+When you resume an older session, the extension leaves earlier `/skills` override notes in the saved transcript but omits them from normal turn requests. It doesn't remove resource content from earlier messages or summaries. Pi's separate requests to create compaction and branch summaries don't use this turn filter.

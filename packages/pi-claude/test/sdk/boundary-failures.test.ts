@@ -5,7 +5,6 @@ import process from "node:process";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { assert, describe, expect, test, vi } from "vitest";
-import { UNEXPLAINED_CLAUDE_FAILURES } from "../../../shared/unexplained-claude-failures";
 import { createAgentSdkStream } from "../../bridge";
 import { SdkResultError } from "../../sdk/errors";
 import { writeSdkFailureDiagnostic } from "../../sdk/failure-diagnostics";
@@ -241,7 +240,7 @@ describe("SDK failure routing", () => {
       marker,
       marker,
       "provider",
-      UNEXPLAINED_CLAUDE_FAILURES.result,
+      "Claude Code stopped with an error but did not say why.",
       false,
       false,
     ],
@@ -295,7 +294,12 @@ describe("SDK failure routing", () => {
       "Claude Code was stopped by signal SIGTERM.",
     ],
     ["iterate", { errorClass: "aborted" }, "cancelled", "The request was cancelled."],
-    ["start", { errorClass: marker, signal: marker }, "network", UNEXPLAINED_CLAUDE_FAILURES.start],
+    [
+      "start",
+      { errorClass: marker, signal: marker },
+      "network",
+      "Claude Code failed to start with an unexpected error.",
+    ],
     [
       "iterate",
       { errorClass: marker, signal: marker },

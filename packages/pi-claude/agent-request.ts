@@ -132,18 +132,15 @@ function normalizeHistory(messages: ReadonlyArray<Message>): Array<HistoryItem> 
   return items;
 }
 
-const STRUCTURAL_TAG =
-  /<(?<gap>\s*\/?\s*)(?<name>user|assistant|call|results|result|past-call|past-result)(?=[\s>/]|$)/giu;
+const STRUCTURAL_TAG_OPENER =
+  /<(?=\s*(?:\/\s*)?(?:user|assistant|call|results|result|past-call|past-result)(?:[\s>/]|$))/giu;
 
 function escapeText(text: string): string {
-  return text.replaceAll(STRUCTURAL_TAG, String.raw`<\$<gap>$<name>`);
+  return text.replaceAll(STRUCTURAL_TAG_OPENER, "<\\");
 }
 
 function escapeJson(json: string): string {
-  return json.replaceAll(
-    STRUCTURAL_TAG,
-    (_match, gap: string, name: string) => `\\u003c${gap}${name}`,
-  );
+  return json.replaceAll(STRUCTURAL_TAG_OPENER, String.raw`\u003c`);
 }
 
 function attribute(value: string): string {

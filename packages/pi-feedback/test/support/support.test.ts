@@ -1,7 +1,7 @@
 import { appendFile, rename } from "node:fs/promises";
 import { describe, expect, test } from "vitest";
 import { compactLedger } from "../../compact.ts";
-import { appendEvent, writeEvent } from "../../ledger.ts";
+import { appendEvent } from "../../ledger.ts";
 import {
   BASE_TIME,
   COMPACT_TIME,
@@ -174,16 +174,10 @@ describe("shared feedback fixtures", () => {
         id: "00000000-0000-4000-8000-000000000001",
       },
       {
-        type: "calls",
-        session: "session-a",
-        tools: { codemode: { calls: 1, failures: 0 }, read: { calls: 2, failures: 1 } },
-        id: "00000000-0000-4000-8000-000000000002",
-      },
-      {
         type: "report",
         session: "session-b",
         owner: "pi-claude",
-        id: "00000000-0000-4000-8000-000000000003",
+        id: "00000000-0000-4000-8000-000000000002",
       },
     ]);
     expect(other.session().getEntries()).toMatchObject([
@@ -284,9 +278,11 @@ describe("shared feedback fixtures", () => {
       await ledger.writeRows([signal(1, "anchor")]);
       const fault = ledgerFaults(ledger.file, [rule]);
       const unrelated = await createLedger();
-      await writeEvent(unrelated.file, signal(3, "other ledger"));
+      await appendEvent(unrelated.file, signal(3, "other ledger"), createClock(3));
       expect(fault.count("write")).toBe(0);
-      await expect(writeEvent(ledger.file, signal(2, "target"))).rejects.toThrow(message);
+      await expect(appendEvent(ledger.file, signal(2, "target"), createClock(2))).rejects.toThrow(
+        message,
+      );
       fault.restore();
       expect(fault.count("write")).toBe(1);
       const raw = await ledger.readRaw();
@@ -377,7 +373,7 @@ describe("shared feedback fixtures", () => {
       { operation: "write", before: async () => rename(ledger.file, moved) },
       { operation: "write", nth: 3 },
     ]);
-    await writeEvent(ledger.file, signal(2, "target"));
+    await appendEvent(ledger.file, signal(2, "target"), createClock(2));
     expect(() => {
       fault.restore();
     }).toThrow("Ledger faults not reached: write #3 (0/1).");

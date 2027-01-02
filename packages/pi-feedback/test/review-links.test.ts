@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 import { deriveGroups, groupRecords, listReports } from "../queue.ts";
-import { callIndex, rateOf } from "../rates.ts";
 import {
   G,
   calls,
@@ -15,13 +14,12 @@ import {
 } from "./support/index.ts";
 
 const RIVAL = "131aff05b96e";
-const UNKNOWN = { calls: 0, records: 0, rate: null };
 
 function listingTargets(item: ReturnType<typeof listReports>[number]): ReadonlyArray<string> {
   return "linkedGroups" in item ? item.linkedGroups : [];
 }
 
-describe("saved report links and call rates", () => {
+describe("saved report links", () => {
   test.each([
     {
       mode: "future signal",
@@ -62,7 +60,6 @@ describe("saved report links and call rates", () => {
         records: 1,
         sessions: 1,
         linkedReports: links,
-        rate: UNKNOWN,
       });
       expect(groups.find(({ tool }) => tool === null)?.records).toBe(standaloneRecords);
       expect(listReports(rows).map((item) => listingTargets(item))).toStrictEqual(listingLinks);
@@ -103,7 +100,6 @@ describe("saved report links and call rates", () => {
             blocked: true,
             linkedReports: [rowId(6)],
             userReports: [rowId(7)],
-            rate: UNKNOWN,
           },
           live: [other],
           all: [other],
@@ -118,7 +114,6 @@ describe("saved report links and call rates", () => {
             blocked: true,
             linkedReports: [rowId(6)],
             userReports: [rowId(7)],
-            rate: UNKNOWN,
           },
           all: [initial, outside],
         },
@@ -159,7 +154,7 @@ describe("saved report links and call rates", () => {
     });
   });
 
-  test("counts repeated links as separate reports but never as occurrences or tool failures", () => {
+  test("counts repeated links as separate reports but never as occurrences", () => {
     const first = signal(1, "a", { toolCallId: "reused" });
     const second = signal(2, "a", { toolCallId: "reused" });
     const model = report(3, "a", { toolCallIds: ["reused"], impact: "blocked" });
@@ -167,13 +162,11 @@ describe("saved report links and call rates", () => {
     const again = report(5, "a", { toolCallIds: ["reused"] });
     const count = calls(6, "a", { tools: { read: { calls: 4, failures: 4 } } });
     const miss = report(7, "b", { toolCallIds: ["reused"] });
-    const projectedRate = { calls: 4, records: 2, rate: 0.5 };
     expect(deriveGroups([again, first, second, model, human, count, miss])).toMatchObject([
       {
         id: G,
         records: 2,
         sessions: 1,
-        rate: projectedRate,
         linkedReports: [rowId(3), rowId(5)],
         userReports: [rowId(4)],
       },
@@ -190,18 +183,15 @@ describe("saved report links and call rates", () => {
         miss,
       ]),
     ).toMatchObject([
-      { id: "c100b8e4222f", records: 3, sessions: 2, rate: null },
-      { id: G, records: 2, sessions: 1, rate: projectedRate },
-      { id: "b9d817c5f6a3", records: 1, sessions: 1, rate: null },
+      { id: "c100b8e4222f", records: 3, sessions: 2 },
+      { id: G, records: 2, sessions: 1 },
+      { id: "b9d817c5f6a3", records: 1, sessions: 1 },
     ]);
   });
 
-  test.each([
-    { failures: 0, expected: { calls: 14, records: 0, rate: 0 } },
-    { failures: 1, expected: { calls: 14, records: 1, rate: 1 / 14 } },
-  ])(
-    "saturates rate coverage per session with $failures reported failures",
-    ({ failures, expected }) => {
+  test.each([0, 1])(
+    "does not change included or excluded records for a call batch with %i failures",
+    (failures) => {
       const rows = [
         signal(1, "a"),
         signal(2, "a"),
@@ -211,13 +201,11 @@ describe("saved report links and call rates", () => {
         }),
         calls(5, "b", { tools: { read: { calls: 10, failures: 1 } } }),
       ];
-      expect(deriveGroups(rows)).toMatchObject([
-        { records: 2, excluded: 1, rate: expected, rateBeforeResolve: null },
-      ]);
+      expect(deriveGroups(rows)).toMatchObject([{ records: 2, excluded: 1 }]);
     },
   );
 
-  test("uses distinct batches within each epoch and keeps only the immediately preceding rate", () => {
+  test("keeps group replay independent of duplicate call batches across decisions", () => {
     const first = [
       signal(1, "a"),
       signal(2, "a"),
@@ -235,13 +223,9 @@ describe("saved report links and call rates", () => {
       calls(9, "b", { tools: { read: { calls: 5, failures: 2 } } }),
       calls(10, "c", { tools: { read: { calls: 10, failures: 0 } } }),
     ];
-    const prior = { calls: 4, records: 2, rate: 0.5 };
-    const current = { calls: 27, records: 3, rate: 3 / 27 };
-    expect(deriveGroups([...second, ...first])).toMatchObject([
-      { status: "reopened", rateBeforeResolve: prior, rate: current },
-    ]);
+    expect(deriveGroups([...second, ...first])).toMatchObject([{ status: "reopened", records: 3 }]);
     expect(deriveGroups([batch, ...second, ...first])).toMatchObject([
-      { status: "reopened", rateBeforeResolve: prior, rate: current },
+      { status: "reopened", records: 3 },
     ]);
     expect(
       deriveGroups([
@@ -250,48 +234,29 @@ describe("saved report links and call rates", () => {
         dismiss(11, G, { at: rowAt(10) }),
         calls(12, "d", { at: rowAt(10) }),
       ]),
-    ).toMatchObject([
-      { status: "dismissed", rateBeforeResolve: current, rate: { calls: 1, records: 0, rate: 0 } },
-    ]);
+    ).toMatchObject([{ status: "dismissed", records: 0 }]);
   });
 
-  test("excludes a batch exactly at the lower stamp but includes one at the upper stamp", () => {
-    const lower = calls(1, "a", { tools: { read: { calls: 2, failures: 0 } } });
-    const upper = calls(2, "a", { tools: { read: { calls: 3, failures: 1 } } });
-    const index = callIndex([lower, upper]);
-    expect(rateOf(index, "read", { after: lower, until: upper }, [signal(3, "a")])).toStrictEqual({
-      calls: 3,
-      records: 1,
-      rate: 1 / 3,
-    });
-  });
-
-  test("includes earlier batches in the resolved rate even when their IDs sort later", () => {
+  test("keeps a resolved group closed when call batches sort around its decision", () => {
     const failure = signal(1, "a");
     const close = resolve(3, G);
     const before = calls(4, "a", { at: rowAt(2), tools: { read: { calls: 5, failures: 1 } } });
     const sameTime = calls(5, "a", { at: rowAt(3), tools: { read: { calls: 3, failures: 0 } } });
     expect(deriveGroups([sameTime, close, before, failure])).toMatchObject([
-      { status: "resolved", rateBeforeResolve: { calls: 5, records: 1, rate: 0.2 } },
+      { status: "resolved", records: 0 },
     ]);
   });
 
-  test("distinguishes report-only rates, missing counts, and mixed record groups", () => {
+  test("keeps signal tool identity in mixed groups but not report-only groups", () => {
     const failure = signal(1, "a");
     const model = report(2, "a", { fingerprint: "read: ENOENT" });
     const count = calls(3, "a", { tools: { read: { calls: 4, failures: 2 } } });
-    expect(deriveGroups([model, count])).toMatchObject([
-      { records: 1, tool: null, rate: null, rateBeforeResolve: null },
-    ]);
-    expect(deriveGroups([failure])).toMatchObject([
-      { records: 1, tool: "read", rate: UNKNOWN, rateBeforeResolve: null },
-    ]);
+    expect(deriveGroups([model, count])).toMatchObject([{ records: 1, tool: null }]);
+    expect(deriveGroups([failure])).toMatchObject([{ records: 1, tool: "read" }]);
     expect(deriveGroups([model, failure, count])).toMatchObject([
       {
         records: 2,
         tool: "read",
-        rate: { calls: 4, records: 1, rate: 0.25 },
-        rateBeforeResolve: null,
       },
     ]);
   });

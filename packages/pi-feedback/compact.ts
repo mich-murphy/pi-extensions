@@ -16,8 +16,8 @@ import {
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import { linkedSignals, linkIndex } from "./links.ts";
 import { exampleOf, groupRecordHistory, isClosing, isRecord } from "./queue.ts";
-import { isEarlier } from "./rates.ts";
-import type { Stamp } from "./rates.ts";
+import { isEarlier } from "./stamps.ts";
+import type { Stamp } from "./stamps.ts";
 import { sessionCreatedAt, sessionStarts, settles } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 

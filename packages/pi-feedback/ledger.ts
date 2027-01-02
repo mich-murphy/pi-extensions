@@ -28,7 +28,7 @@ import {
   optionalKey,
 } from "effect/Schema";
 import { errnoCode } from "../shared/errno.ts";
-import { redact } from "../shared/redact.ts";
+import { redact } from "./redact.ts";
 
 const FIELD_LIMIT = 2000;
 const FIELD_TAIL_LIMIT = 320;
@@ -291,8 +291,6 @@ export type UserReport = typeof UserEvent.Type;
 
 export type Signal = typeof SignalEvent.Type;
 
-export type Calls = typeof CallsEvent.Type;
-
 export type Triage = typeof TriageEvent.Type;
 
 export type RecordEvent = Report | UserReport | Signal;
@@ -374,10 +372,11 @@ function withRecordableLinks(draft: EventDraft): EventDraft {
   return draft;
 }
 
-export function stampEvent<Type extends EventDraft["type"]>(
+export async function appendEvent<Type extends EventDraft["type"]>(
+  file: string,
   draft: EventDraft & { readonly type: Type },
   clock: Clock = systemClock,
-): Extract<LedgerEvent, { type: Type }> {
+): Promise<Extract<LedgerEvent, { type: Type }>> {
   const stamped = { ...withRecordableLinks(draft), id: clock.id(), at: clock.now().toISOString() };
 
   const cleaned = Object.fromEntries(
@@ -390,21 +389,8 @@ export function stampEvent<Type extends EventDraft["type"]>(
     throw new TypeError(`Not a valid ${draft.type} event for the feedback ledger.`);
   }
 
-  return event;
-}
-
-export async function writeEvent(file: string, event: LedgerEvent): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await appendRows(file, [JSON.stringify(event)]);
-}
-
-export async function appendEvent<Type extends EventDraft["type"]>(
-  file: string,
-  draft: EventDraft & { readonly type: Type },
-  clock: Clock = systemClock,
-): Promise<Extract<LedgerEvent, { type: Type }>> {
-  const event = stampEvent<Type>(draft, clock);
-  await writeEvent(file, event);
 
   return event;
 }

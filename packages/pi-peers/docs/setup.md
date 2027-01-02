@@ -53,6 +53,8 @@ Setup can reuse a gateway that it has already verified. Otherwise, it installs t
 - If Nix isn't available or the build fails, setup can download the release archive and check it against the pinned manifest.
 - If the installation directory is unsafe, setup stops.
 
+Each native download uses a fresh private directory. Setup records the verified executable and its digest for later reuse; it doesn't reuse downloads that setup never recorded.
+
 On other platforms, including Intel macOS, **Apply** is blocked unless a verified gateway is already installed. To continue without one, [run the gateway by hand](#run-the-gateway-by-hand).
 
 The macOS binary is ad hoc signed and isn't notarized, so Gatekeeper or a device policy can block it. Setup doesn't clear the quarantine flag.

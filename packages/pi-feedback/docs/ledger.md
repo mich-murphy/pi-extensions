@@ -21,7 +21,7 @@ The following table lists the commands:
 | `reports` | Lists the written reports. |
 | `compact` | [Compacts the ledger](#compact-the-ledger). |
 
-In the output, an area names the part of Pi or the MCP server in the report, not the cause of the failure. A rate of `null` means that the rate is unavailable, not zero.
+In the output, an area names the part of Pi or the MCP server in the report, not the cause of the failure. `queue --json` no longer includes `rate` or `rateBeforeResolve`.
 
 ## Resolve or dismiss a group
 
@@ -70,7 +70,7 @@ A report links to one group of failures in the current run if its component matc
 
 ## Where the ledger is
 
-The ledger is `harness-feedback/ledger.jsonl` in your Pi agent directory, which is `~/.pi/agent` unless you set `PI_CODING_AGENT_DIR`. It contains tool failures, call counts, reports, and decisions. Older ledgers can also include search outcomes and triage outcomes. Make sure that only you can read the ledger and its backups. The extension shortens long text.
+The ledger is `harness-feedback/ledger.jsonl` in your Pi agent directory, which is `~/.pi/agent` unless you set `PI_CODING_AGENT_DIR`. It contains tool failures, reports, and decisions. Older ledgers can also include call counts, search outcomes, and triage outcomes. The extension no longer records call counts, but still reads them for legacy triage. Make sure that only you can read the ledger and its backups. The extension shortens long text.
 
 ## Compact the ledger
 
@@ -80,7 +80,7 @@ Pi compacts the ledger when a session starts, at most once a day. To compact it 
 
 Compaction keeps the following:
 
-- Counted records, reports, call counts, decisions, and legacy triage outcomes
+- Counted records, reports, decisions, and legacy call counts and triage outcomes
 - The first failure in each group
 - A failure that a report links to, if the report's group or a group that it links to has ever been resolved, dismissed, or given a legacy triage outcome of `recorded` or `pr-opened` in the same ledger
 

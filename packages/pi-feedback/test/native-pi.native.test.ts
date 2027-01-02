@@ -161,7 +161,6 @@ async function ledgerEvents(ledger: string) {
 const isAssistantEnd = (event: JsonAgentSessionEvent) =>
   event.type === "message_end" && event.message.role === "assistant";
 const actionable = ({ ready, piCore }: { ready: boolean; piCore: boolean }) => ready || piCore;
-const hasCalls = (event: LedgerEvent) => event.type === "calls";
 const inSession =
   (id: string) =>
   (event: LedgerEvent): event is Extract<LedgerEvent, { type: "report" }> =>
@@ -323,9 +322,7 @@ describe.skipIf(process.platform === "win32")("feedback in real Pi", () => {
         `Script error:\nError: ${text(end(scripts, "read"))}`,
       );
       const afterScripts = await ledgerEvents(ledger);
-      const scriptRows = afterScripts
-        .slice(priorToScripts.length)
-        .filter(({ type }) => type !== "calls");
+      const scriptRows = afterScripts.slice(priorToScripts.length);
       expect(scriptRows).toMatchObject([
         { type: "signal", tool: "read", toolCallId: caughtRead?.toolCallId },
         { type: "report", component: "pi-feedback", owner: "pi-feedback" },
@@ -367,10 +364,7 @@ describe.skipIf(process.platform === "win32")("feedback in real Pi", () => {
       await expect(customEntries(validation.file, note)).resolves.toStrictEqual([]);
       const afterRejections = await ledgerEvents(ledger);
       const rejectedRows = afterRejections.slice(priorToValidation.length);
-      expect(rejectedRows).toMatchObject([{ type: "calls", session: validation.id }]);
-      expect(
-        rejectedRows.filter((event) => hasCalls(event)).map(({ tools }) => tools),
-      ).toStrictEqual([{ codemode: { calls: 1, failures: 0 } }]);
+      expect(rejectedRows).toStrictEqual([]);
       const valid = report(maximum, "pi-feedback");
       const fault = join(pi.agentDir, "fail-next-append");
       await writeFile(fault, "");
@@ -396,9 +390,9 @@ describe.skipIf(process.platform === "win32")("feedback in real Pi", () => {
       ]);
       const validated = await readLedger(ledger);
       expect(validated.skipped).toBe(0);
-      expect(
-        validated.events.slice(priorToValidation.length).filter(({ type }) => type !== "calls"),
-      ).toMatchObject([{ type: "report", summary: maximum, session: validation.id }]);
+      expect(validated.events.slice(priorToValidation.length)).toMatchObject([
+        { type: "report", summary: maximum, session: validation.id },
+      ]);
 
       await expect(pi.fresh()).resolves.toStrictEqual({ cancelled: false });
       const original = await pi.identity();

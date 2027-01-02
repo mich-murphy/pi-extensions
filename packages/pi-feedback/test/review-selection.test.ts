@@ -52,10 +52,13 @@ describe("review selection", () => {
     expect(awaitsReview([unowned, user(10, "b")])).toBe(false);
   });
 
-  test("selects a group without working out its failure rates", () => {
+  test("selects a group despite old call rows and emits no rates", () => {
     const rows = [...READY, calls(3, "a")];
-    expect(deriveGroups(rows)).toMatchObject([{ id: G, rate: { calls: 1 } }]);
-    expect(selectCandidate(rows)).toMatchObject({ group: { id: G, rate: null } });
+    expect(deriveGroups(rows)).toStrictEqual(deriveGroups(READY));
+    const selected = selectCandidate(rows);
+    expect(selected).toMatchObject({ group: { id: G } });
+    expect(selected?.group).not.toHaveProperty("rate");
+    expect(selected?.group).not.toHaveProperty("rateBeforeResolve");
   });
 
   test.each([resolve(3), dismiss(3)])("requires two new counted sessions after $type", (close) => {

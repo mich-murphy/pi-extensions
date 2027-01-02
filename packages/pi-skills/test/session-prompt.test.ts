@@ -1,10 +1,11 @@
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
+import type { BuildSystemPromptOptions, Skill } from "@earendil-works/pi-coding-agent";
 import { describe, expect, test } from "vitest";
-import type { ModelRef } from "../prompt-epoch.ts";
+import { buildSystemPromptSections } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
 import type { ToggleValue } from "../resources.ts";
 import {
-  adviceHeader,
   expectReads,
   loadFailure,
   loadNotice,
@@ -19,8 +20,7 @@ import {
   writeSkill,
 } from "./support/files.ts";
 import { fakeHosts } from "./support/host.ts";
-import type { FakeHost } from "./support/host.ts";
-import { assistantMessage, customMessage, promptOptions, systemMessage } from "./support/inputs.ts";
+import { promptOptions } from "./support/inputs.ts";
 import { MemoryStore, overrides } from "./support/store.ts";
 
 const alphaBlocked = refusal('skill "alpha"');
@@ -32,143 +32,74 @@ const unavailableCatalog = [
   unavailable('skill "beta"'),
   undefined,
 ];
-const readHint = "Use the read tool to load a skill's file when the task matches its description.";
-const indirectHint = "Load a skill's file when the task matches its description.";
+const openai = { provider: "openai", id: "fixture", name: "Fixture" };
+const readers = [
+  { label: "no model", selected: ["read"], hidden: [], reader: "read" },
+  {
+    label: "Claude",
+    model: { ...openai, provider: "anthropic" },
+    selected: ["read"],
+    hidden: [],
+    reader: "read",
+  },
+  {
+    label: "OpenAI with default readers",
+    model: openai,
+    selected: ["read", "bash"],
+    hidden: [],
+    reader: "read",
+  },
+  { label: "OpenAI with Bash", model: openai, selected: ["bash"], hidden: [], reader: "bash" },
+  {
+    label: "OpenAI with only edit",
+    model: openai,
+    selected: ["edit"],
+    hidden: [],
+    reader: undefined,
+  },
+  { label: "OpenAI with read", model: openai, selected: ["read"], hidden: [], reader: "read" },
+  {
+    label: "OpenAI with Bash hidden behind codemode",
+    model: openai,
+    selected: ["bash", "codemode"],
+    hidden: ["bash"],
+    reader: "indirect",
+  },
+] satisfies ReadonlyArray<{
+  label: string;
+  model?: BuildSystemPromptOptions["model"];
+  selected: Array<string>;
+  hidden: Array<string>;
+  reader: Parameters<typeof formatSkillsForPrompt>[1] | undefined;
+}>;
 
-function expectNote(
-  result: ReturnType<FakeHost["prompt"]>["result"],
-  visible: ReadonlyArray<string>,
-  content: string,
+function modelInput(model: BuildSystemPromptOptions["model"]) {
+  return model === undefined ? {} : { model };
+}
+
+function expectedCatalog(
+  skills: Array<Skill>,
+  reader: Parameters<typeof formatSkillsForPrompt>[1] | undefined,
 ) {
-  expect(result).toMatchObject({
-    message: { customType: "skills", display: false, details: { version: 1, visible }, content },
-  });
+  return reader === undefined || skills.length === 0
+    ? undefined
+    : `<skills>\n${formatSkillsForPrompt(skills, reader).trim()}\n</skills>`;
 }
 
-function skillAdvice(hint: string, ...items: ReadonlyArray<readonly [name: string, path: string]>) {
-  return [
-    "Enabled skills:",
-    "The following skills provide specialized instructions for specific tasks.",
-    hint,
-    "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
-    "",
-    "<available_skills>",
-    ...items.flatMap(([name, path]) => [
-      "  <skill>",
-      `    <name>${name}</name>`,
-      `    <description>Fixture for ${name}</description>`,
-      `    <location>${path}</location>`,
-      "  </skill>",
-    ]),
-    "</available_skills>",
-  ].join("\n");
-}
-
-function instructionXml(path: string) {
-  return `<project_instructions path="${path}">\nFollow the project rules.\n</project_instructions>`;
+function expectedInstructions(files: NonNullable<BuildSystemPromptOptions["contextFiles"]>) {
+  const blocks = files.map(
+    ({ path, content }) =>
+      `<project_instructions path="${path}">\n${content}\n</project_instructions>`,
+  );
+  return files.length === 0
+    ? undefined
+    : `<project_context>\nProject-specific instructions and guidelines:\n\n${blocks.join("\n\n")}\n</project_context>`;
 }
 
 const guardSessions = [
   { label: "main", identity: {} },
   { label: "child with an offline parent", identity: { parentSession: "offline-parent" } },
 ];
-
-const capable = {
-  provider: "openai",
-  id: "fixture",
-  compat: { supportsMidConvoSystemMessages: true },
-} satisfies ModelRef;
-
-const refreshCases = [
-  { label: "no model", model: undefined, selected: ["read"], hidden: [], hint: readHint },
-  {
-    label: "Claude with the flag",
-    model: { ...capable, provider: "anthropic" },
-    selected: ["read"],
-    hidden: [],
-    hint: readHint,
-  },
-  {
-    label: "OpenAI without compat",
-    model: { provider: "openai", id: "fixture" },
-    selected: ["read"],
-    hidden: [],
-    hint: readHint,
-  },
-  {
-    label: "OpenAI with compat off",
-    model: { ...capable, compat: { supportsMidConvoSystemMessages: false } },
-    selected: ["read"],
-    hidden: [],
-    hint: readHint,
-  },
-  {
-    label: "capable OpenAI with only edit",
-    model: capable,
-    selected: ["edit"],
-    hidden: [],
-    hint: indirectHint,
-  },
-  {
-    label: "capable OpenAI with read",
-    model: capable,
-    selected: ["read"],
-    hidden: [],
-    hint: undefined,
-  },
-  {
-    label: "capable OpenAI with bash hidden behind codemode",
-    model: capable,
-    selected: ["bash", "codemode"],
-    hidden: ["bash"],
-    hint: undefined,
-  },
-];
-
-function catalogExpectation(
-  hint: string | undefined,
-  skills: ReadonlyArray<ReturnType<typeof writeSkill>>,
-) {
-  return hint === undefined ? skills : [];
-}
-
-function fullEnableAdvice(
-  hint: string | undefined,
-  rulesPath: string,
-  ...skills: ReadonlyArray<readonly [string, string]>
-) {
-  return [
-    adviceHeader,
-    ...(hint === undefined ? [] : [skillAdvice(hint, ...skills)]),
-    "Enabled instructions:",
-    instructionXml(rulesPath),
-  ].join("\n");
-}
-
-function catalogOnlyNote(hint: string | undefined, path: string) {
-  return hint === undefined
-    ? undefined
-    : {
-        customType: "skills",
-        display: false,
-        version: 1,
-        visible: [path],
-        content: `${adviceHeader}\n${skillAdvice(hint, ["beta", path])}`,
-      };
-}
-
-function adviceWithoutPreviews(result: ReturnType<FakeHost["prompt"]>["result"]) {
-  const note = result?.message;
-  return (
-    note && {
-      customType: note.customType,
-      display: note.display,
-      content: note.content,
-      version: note.details.version,
-      visible: note.details.visible,
-    }
-  );
-}
 
 function repositoryChoices(
   repository: string,
@@ -199,7 +130,7 @@ describe("Session prompt visibility and state recovery", () => {
       );
 
     save("bad\0");
-    expect(host.prompt().options.skills).toStrictEqual([research]);
+    expect(host.prompt().options.skills).toStrictEqual([]);
     expect(host.notices).toStrictEqual([
       [expect.stringContaining("has an invalid entry"), "error"],
     ]);
@@ -366,7 +297,7 @@ describe("Session prompt visibility and state recovery", () => {
     await expect(host.read(deploy.filePath)).resolves.toBeUndefined();
 
     store.loadError = loadFailure;
-    expect(host.prompt()).toMatchObject({ options: { skills: [deploy] }, result: undefined });
+    expect(host.prompt()).toMatchObject({ options: { skills: [] }, result: undefined });
     expect(host.notices).toStrictEqual([loadNotice]);
     await expect(host.read(deploy.filePath)).resolves.toBeUndefined();
 
@@ -377,7 +308,7 @@ describe("Session prompt visibility and state recovery", () => {
     expect(store.writes).toStrictEqual([]);
   });
 
-  test("recovers first-turn choices and preserves a frozen prompt through repeated faults and later successful loads", async () => {
+  test("omits managed resources on first-turn and later faults, then reapplies saved choices", async () => {
     using w = workspace();
     using hosts = fakeHosts();
     const repository = mainCheckout(w.cwd);
@@ -391,104 +322,54 @@ describe("Session prompt visibility and state recovery", () => {
     host.start();
     host.options = promptOptions(w.cwd, { contextFiles: [rules], skills: [beta, alpha] });
     store.loadError = loadFailure;
-    const initialFailure = {
-      options: { contextFiles: [rules], skills: [beta, alpha], sections: {} },
-      result: undefined,
-    };
-    expect(host.prompt()).toMatchObject(initialFailure);
-    expect(host.prompt()).toMatchObject(initialFailure);
+    const hidden = { options: { contextFiles: [], skills: [], sections: {} }, result: undefined };
+    expect(host.prompt()).toMatchObject(hidden);
+    expect(host.prompt()).toMatchObject(hidden);
     await expectReads(host, paths, unavailableCatalog);
     expect(host.notices).toStrictEqual([loadNotice]);
 
     store.loadError = undefined;
-    const frozen = { contextFiles: [rules], skills: [alpha], sections: {} };
-    expect(host.prompt()).toMatchObject({ options: frozen, result: undefined });
+    const initial = { options: { contextFiles: [rules], skills: [alpha] }, result: undefined };
+    expect(host.prompt()).toMatchObject(initial);
     await expectReads(host, paths, [undefined, undefined, betaBlocked, undefined]);
-    host.record(
-      systemMessage({
-        skills: `<location>${alpha.filePath}</location>`,
-        project_context: instructionXml(rules.path),
-      }),
-    );
-    host.record(assistantMessage());
-    const recordedSections = host.manager.buildSessionProjection().messages;
 
     store.state = repositoryChoices(repository, [
       ["AGENTS.md", "disabled"],
       ["beta/SKILL.md", "enabled"],
     ]);
     store.loadError = loadFailure;
-    expect(host.prompt()).toMatchObject({ options: frozen, result: undefined });
+    expect(host.prompt()).toMatchObject(hidden);
     await expectReads(host, paths, unavailableCatalog);
     expect(host.notices).toStrictEqual([loadNotice, loadNotice]);
 
     store.loadError = undefined;
-    const changed = host.prompt();
-    expect(changed.options).toMatchObject(frozen);
-    const denyAlpha = "Disabled skills (do not load unless the user invokes /skill:<name>): alpha";
-    const enableBeta = skillAdvice(readHint, ["beta", beta.filePath]);
-    const firstAdvice = `${adviceHeader}\n${denyAlpha}\nDisabled instructions (disregard): ${rules.path}\n${enableBeta}`;
-    expectNote(changed.result, [beta.filePath], firstAdvice);
+    expect(host.prompt()).toMatchObject({
+      options: { contextFiles: [], skills: [beta] },
+      result: undefined,
+    });
     await expectReads(host, paths, [rulesBlocked, alphaBlocked, undefined, undefined]);
-    expect(host.manager.buildSessionProjection().messages).toStrictEqual(recordedSections);
-    host.record(customMessage("skills", { version: 1, visible: [beta.filePath] }, firstAdvice));
 
     store.state = repositoryChoices(repository, [["beta/SKILL.md", "enabled"]]);
     store.loadError = loadFailure;
-    expect(host.prompt()).toMatchObject({ options: frozen, result: undefined });
+    expect(host.prompt()).toMatchObject(hidden);
     await expectReads(host, paths, unavailableCatalog);
     expect(host.notices).toStrictEqual([loadNotice, loadNotice, loadNotice]);
     store.loadError = undefined;
-    const rulesRestored = host.prompt();
-    expect(rulesRestored.options).toMatchObject(frozen);
-    expectNote(
-      rulesRestored.result,
-      [rules.path, beta.filePath],
-      `${adviceHeader}\n${denyAlpha}\n${enableBeta}`,
-    );
+    expect(host.prompt()).toMatchObject({
+      options: { contextFiles: [rules], skills: [beta] },
+      result: undefined,
+    });
     await expectReads(host, paths, [undefined, alphaBlocked, undefined, undefined]);
-    host.record(
-      customMessage(
-        "skills",
-        { version: 1, visible: [rules.path, beta.filePath] },
-        `${adviceHeader}\n${denyAlpha}\n${enableBeta}`,
-      ),
-    );
 
     store.state = repositoryChoices(repository, [["alpha/SKILL.md", "enabled"]]);
-    const reverted = host.prompt();
-    expect(reverted.options).toMatchObject(frozen);
-    expectNote(
-      reverted.result,
-      [rules.path, alpha.filePath],
-      "This note supersedes earlier /skills notes.\nThe system prompt's skills and project instructions apply as listed.",
-    );
+    expect(host.prompt()).toMatchObject(initial);
     await expectReads(host, paths, [undefined, undefined, betaBlocked, undefined]);
     expect(store.writes).toStrictEqual([]);
   });
 
-  test("reissues a matching note when the latest replayed content is text blocks", () => {
-    using w = workspace();
-    using hosts = fakeHosts();
-    const host = hosts.create(w.cwd, { store: new MemoryStore() });
-    host.start();
-    host.options.skills = [writeSkill(join(w.cwd, "deploy", "SKILL.md"))];
-    host.record(systemMessage({ skills: null }));
-    const text =
-      "This note supersedes earlier /skills notes.\nThe system prompt's skills and project instructions apply as listed.";
-    const note = customMessage("skills", { version: 1, visible: [] }, text);
-    host.record(note);
-    expect(host.prompt().result).toBeUndefined();
-
-    host.record({ ...note, content: [{ type: "text", text }] });
-    const replayed = host.prompt();
-    expect(replayed.options.skills).toStrictEqual([]);
-    expectNote(replayed.result, [], text);
-  });
-
-  test.each(refreshCases)(
-    "refreshes only the eligible part of the frozen catalog for $label",
-    async ({ model, selected, hidden, hint }) => {
+  test.each(readers)(
+    "applies live choices and read protection with $label",
+    async ({ model, selected, hidden, reader }) => {
       using w = workspace();
       using hosts = fakeHosts();
       const repository = mainCheckout(w.cwd);
@@ -500,65 +381,42 @@ describe("Session prompt visibility and state recovery", () => {
       const store = new MemoryStore(repositoryChoices(repository, [["AGENTS.md", "disabled"]]));
       const host = hosts.create(w.cwd, { store });
       host.start();
-      host.model = model;
       host.options = promptOptions(w.cwd, {
+        ...modelInput(model),
         contextFiles: [rules],
         skills: [alpha, beta],
         selectedTools: selected,
         hiddenTools: hidden,
       });
-      const empty = { skills: [], contextFiles: [], sections: {} };
-      expect(host.prompt()).toMatchObject({ options: empty, result: undefined });
-      host.record(systemMessage({ skills: null, project_context: null }));
-      host.record(assistantMessage());
-
+      const expectSections = (skills: Array<typeof alpha>, contextFiles: Array<typeof rules>) => {
+        const { options, result } = host.prompt();
+        expect(result).toBeUndefined();
+        expect(options).toMatchObject({ skills, contextFiles, sections: {} });
+        const rendered = buildSystemPromptSections(options);
+        expect(rendered.skills).toBe(expectedCatalog(skills, reader));
+        expect(rendered.project_context).toBe(expectedInstructions(contextFiles));
+      };
+      expectSections([], []);
       store.state = repositoryChoices(repository, [
         ["alpha/SKILL.md", "enabled"],
         ["beta/SKILL.md", "enabled"],
       ]);
       store.loadError = loadFailure;
-      expect(host.prompt()).toMatchObject({ options: empty, result: undefined });
+      expectSections([], []);
       await expectReads(host, paths, unavailableCatalog);
       store.loadError = undefined;
-      const allEnabled = host.prompt();
-      expect(allEnabled.options).toMatchObject({
-        ...empty,
-        skills: catalogExpectation(hint, [alpha, beta]),
-      });
-      expectNote(
-        allEnabled.result,
-        [rules.path, alpha.filePath, beta.filePath],
-        fullEnableAdvice(hint, rules.path, ["alpha", alpha.filePath], ["beta", beta.filePath]),
-      );
+      expectSections([alpha, beta], [rules]);
       await expectReads(host, paths, [undefined, undefined, undefined, undefined]);
 
-      const allEnabledCatalog = catalogExpectation(hint, [alpha, beta]);
-      host.record(
-        systemMessage({
-          skills: allEnabledCatalog
-            .map(({ filePath }) => `<location>${filePath}</location>`)
-            .join("\n"),
-        }),
-      );
       store.state = repositoryChoices(repository, [
         ["AGENTS.md", "disabled"],
         ["beta/SKILL.md", "enabled"],
       ]);
       store.loadError = loadFailure;
-      expect(host.prompt()).toMatchObject({
-        options: { ...empty, skills: allEnabledCatalog },
-        result: undefined,
-      });
+      expectSections([], []);
       await expectReads(host, paths, unavailableCatalog);
       store.loadError = undefined;
-      const betaOnly = host.prompt();
-      expect(betaOnly.options).toMatchObject({
-        ...empty,
-        skills: catalogExpectation(hint, [beta]),
-      });
-      expect(adviceWithoutPreviews(betaOnly.result)).toStrictEqual(
-        catalogOnlyNote(hint, beta.filePath),
-      );
+      expectSections([beta], []);
       await expectReads(host, paths, [rulesBlocked, alphaBlocked, undefined, undefined]);
     },
   );

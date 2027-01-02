@@ -5,12 +5,9 @@ import { unavailableState } from "./support/state-errors.ts";
 export const loadFailure = unavailableState("load", "/state.json", "EACCES", undefined);
 
 export const loadNotice = [
-  "Could not load pi-skills state at /state.json: permission denied. Check the file and folder permissions.\nUntil the file is fixed, saved choices may not apply and reads of managed files may be blocked.",
+  "Could not load pi-skills state at /state.json: permission denied. Check the file and folder permissions.\nManaged resources are omitted from the prompt, and reads may be blocked until the file is fixed.",
   "error",
 ];
-
-export const adviceHeader =
-  "This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.";
 
 export function refusal(name: string, prefix = "") {
   return {

@@ -1,27 +1,13 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import type { Stats } from "node:fs";
-import {
-  access,
-  lstat,
-  mkdir,
-  mkdtemp,
-  open,
-  readlink,
-  realpath,
-  rename,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { errnoCode } from "../../shared/errno.ts";
 import {
   MAX_ARCHIVE,
-  MAX_BINARY,
   gatewayReleaseTag,
-  sha256,
   jsonObject,
   verifyArtifact,
   verifyManifest,
@@ -69,11 +55,8 @@ export type AcquisitionSeams = {
     mkdir: typeof mkdir;
     mkdtemp: typeof mkdtemp;
     open: typeof open;
-    readlink: typeof readlink;
     realpath: (filename: string) => Promise<string>;
-    rename: typeof rename;
     rm: typeof rm;
-    symlink: typeof symlink;
     writeFile: typeof writeFile;
   };
   fetch: (url: string, init: RequestInit) => Promise<Response>;
@@ -81,7 +64,7 @@ export type AcquisitionSeams = {
 };
 
 const production: AcquisitionSeams = {
-  fs: { lstat, mkdir, mkdtemp, open, readlink, realpath, rename, rm, symlink, writeFile },
+  fs: { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile },
   fetch: globalThis.fetch,
   exec: async (file, args, signal) =>
     new Promise((resolve, reject) => {
@@ -286,36 +269,6 @@ async function ensureSafeAncestor(current: string, io: AcquisitionSeams["fs"]): 
   }
 }
 
-async function boundedOwnedFile(
-  filename: string,
-  maximum: number,
-  io: AcquisitionSeams["fs"],
-): Promise<Buffer> {
-  const handle = await io.open(
-    filename,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
-
-  try {
-    const stat = await handle.stat();
-
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > maximum) {
-      throw new Error("An installed gateway file is not a private regular file");
-    }
-
-    const buffer = Buffer.alloc(stat.size + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-
-    if (bytesRead !== stat.size) {
-      throw new Error("An installed gateway file changed while it was checked");
-    }
-
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    await handle.close();
-  }
-}
-
 export type AcquisitionOptions = {
   signal?: AbortSignal;
   onProgress?: (message: string) => void;
@@ -339,29 +292,37 @@ export async function acquireGateway(
   options.onProgress?.("Preparing private gateway installation");
   await privateRoot(plan.installRoot, io.fs);
 
-  if (plan.method === "native" && (await entryExists(nativeDestination(plan), io.fs))) {
-    options.onProgress?.("Reauthenticating existing pinned native gateway");
-
-    return reuseNative(plan, io, signal);
-  }
-
-  const installation = await prepareAttempt(plan, io.fs);
+  const installDirectory = await prepareAttempt(plan, io.fs);
 
   try {
     signal.throwIfAborted();
 
     const executable =
       plan.method === "nix"
-        ? await acquireNix(plan, installation.installDirectory, io, signal, options.onProgress)
-        : await acquireNative(plan, installation.installDirectory, io, signal, options.onProgress);
+        ? await acquireNix(plan, installDirectory, io, signal, options.onProgress)
+        : await acquireNative(plan, installDirectory, io, signal, options.onProgress);
 
     signal.throwIfAborted();
     await probeGateway(executable, plan, io, signal);
 
-    return await publishInstallation(plan, installation, executable, io, signal);
+    if (plan.method === "nix") {
+      await recordNixExecutableForRetention(plan, installDirectory, executable, io.fs);
+    } else {
+      await flushNative(plan.installRoot, installDirectory, executable, io.fs, signal);
+    }
+
+    return completedAcquisition(plan, executable, installDirectory);
   } catch (error) {
-    if (!installation.retained) {
-      await io.fs.rm(installation.installDirectory, { recursive: true, force: true });
+    try {
+      await io.fs.rm(installDirectory, { recursive: true, force: true });
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        "The gateway install and its cleanup failed",
+        {
+          cause: cleanupError,
+        },
+      );
     }
 
     throw error;
@@ -413,158 +374,13 @@ function acquisitionSignal(plan: AcquisitionPlan, externalSignal?: AbortSignal):
   return signal;
 }
 
-type Installation = {
-  installDirectory: string;
-  retained: boolean;
-};
-
-function nativeDestination(plan: AcquisitionPlanNative): string {
-  return path.join(plan.installRoot, `${plan.version}-${plan.sourceRevision}-native`);
-}
-
-function nativeAttemptPrefix(plan: AcquisitionPlanNative): string {
-  return `.gateway-${plan.version}-${plan.sourceRevision}-native-`;
-}
-
-function isNativeAttemptName(plan: AcquisitionPlanNative, name: string): boolean {
-  const prefix = nativeAttemptPrefix(plan);
-
-  return name.startsWith(prefix) && /^[A-Za-z0-9]{6}$/u.test(name.slice(prefix.length));
-}
-
-async function entryExists(filename: string, io: AcquisitionSeams["fs"]): Promise<boolean> {
-  try {
-    await io.lstat(filename);
-
-    return true;
-  } catch (error) {
-    if (errnoCode(error) === "ENOENT") {
-      return false;
-    }
-
-    throw error;
-  }
-}
-
-async function prepareAttempt(
-  plan: AcquisitionPlan,
-  io: AcquisitionSeams["fs"],
-): Promise<Installation> {
+async function prepareAttempt(plan: AcquisitionPlan, io: AcquisitionSeams["fs"]): Promise<string> {
   const prefix =
     plan.method === "nix"
       ? `${plan.version}-${plan.sourceRevision}-nix-`
-      : nativeAttemptPrefix(plan);
+      : `.gateway-${plan.version}-${plan.sourceRevision}-native-`;
 
-  const installDirectory = await io.mkdtemp(path.join(plan.installRoot, prefix));
-
-  return { installDirectory, retained: false };
-}
-
-function validatePrivateDirectory(stat: Stats): void {
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    stat.uid !== process.getuid?.() ||
-    stat.mode & 0o077
-  ) {
-    throw new Error("The existing gateway install is not a private folder you own; it was kept");
-  }
-}
-
-async function installedPayload(
-  plan: AcquisitionPlanNative,
-  destination: string,
-  io: AcquisitionSeams["fs"],
-): Promise<string> {
-  const stat = await io.lstat(destination);
-
-  if (!stat.isSymbolicLink()) {
-    validatePrivateDirectory(stat);
-
-    return destination;
-  }
-
-  const target = await io.readlink(destination);
-
-  if (!isNativeAttemptName(plan, target)) {
-    throw new Error("The existing gateway install points somewhere unexpected; it was kept");
-  }
-
-  const payload = path.join(plan.installRoot, target);
-
-  let payloadStat: Stats;
-
-  try {
-    payloadStat = await io.lstat(payload);
-  } catch (error) {
-    throw new Error("The existing gateway install has lost its gateway files; it was kept", {
-      cause: error,
-    });
-  }
-
-  validatePrivateDirectory(payloadStat);
-
-  return payload;
-}
-
-async function verifyCompletionMarker(
-  plan: AcquisitionPlanNative,
-  payload: string,
-  executable: string,
-  io: AcquisitionSeams["fs"],
-): Promise<void> {
-  const markerBytes = await boundedOwnedFile(path.join(payload, "installed.json"), 16_384, io);
-  const marker = jsonObject(parseJson(markerBytes));
-
-  if (marker.sourceRevision !== plan.sourceRevision || marker.version !== plan.version) {
-    throw new Error("The installed gateway does not match its record; it was kept");
-  }
-
-  if (typeof marker.executable !== "string") {
-    throw new TypeError("Invalid completion marker");
-  }
-
-  if (marker.executable !== executable) {
-    throw new Error("The recorded gateway path does not match; it was not run");
-  }
-}
-
-async function reuseNative(
-  plan: AcquisitionPlanNative,
-  io: AcquisitionSeams,
-  signal: AbortSignal,
-): Promise<AcquisitionResult> {
-  const destination = nativeDestination(plan);
-  const payload = await installedPayload(plan, destination, io.fs);
-  const executable = path.join(payload, "pi-gateway");
-  await verifyCompletionMarker(plan, payload, executable, io.fs);
-
-  const { record } = verifyManifest(
-    await boundedOwnedFile(path.join(payload, "manifest.json"), 65_536, io.fs),
-    {
-      sourceRevision: plan.sourceRevision,
-      version: plan.version,
-      manifestSha256: plan.manifestSha256,
-    },
-    plan.target,
-  );
-
-  const binary = await boundedOwnedFile(executable, MAX_BINARY, io.fs);
-
-  if (binary.length !== record.binarySize || sha256(binary) !== record.binarySha256) {
-    throw new Error(
-      "The existing gateway program does not match the release checksum; it was kept",
-    );
-  }
-
-  signal.throwIfAborted();
-  await probeGateway(executable, plan, io, signal);
-
-  return completedAcquisition(
-    plan,
-    executable,
-    payload === destination ? [destination] : [destination, payload],
-  );
+  return io.mkdtemp(path.join(plan.installRoot, prefix));
 }
 
 async function acquireNix(
@@ -709,60 +525,34 @@ function trustedNixExecutable(nix: string | undefined): string {
   return nix;
 }
 
-async function publishInstallation(
-  plan: AcquisitionPlan,
-  installation: Installation,
+async function recordNixExecutableForRetention(
+  plan: AcquisitionPlanNix,
+  installDirectory: string,
   executable: string,
-  io: AcquisitionSeams,
-  signal: AbortSignal,
-): Promise<AcquisitionResult> {
-  const { installDirectory } = installation;
-  const marker = path.join(installDirectory, "installed.json");
-  await io.fs.writeFile(
-    marker,
-    JSON.stringify({
-      sourceRevision: plan.sourceRevision,
-      version: plan.version,
-      executable,
-    }),
+  io: AcquisitionSeams["fs"],
+): Promise<void> {
+  await io.writeFile(
+    path.join(installDirectory, "installed.json"),
+    JSON.stringify({ sourceRevision: plan.sourceRevision, version: plan.version, executable }),
     { flag: "wx", mode: 0o400 },
   );
+}
 
-  if (plan.method === "nix") {
-    return completedAcquisition(plan, executable, [installDirectory]);
-  }
-
-  const name = path.basename(installDirectory);
-
-  if (!isNativeAttemptName(plan, name)) {
-    throw new Error("The gateway staging folder has an unexpected name");
-  }
-
-  await Promise.all(
-    [executable, path.join(installDirectory, "manifest.json"), marker].map(async (file) =>
-      syncPath(file, "file", io.fs),
-    ),
-  );
-  await syncPath(installDirectory, "directory", io.fs);
+async function flushNative(
+  installRoot: string,
+  installDirectory: string,
+  executable: string,
+  io: AcquisitionSeams["fs"],
+  signal: AbortSignal,
+): Promise<void> {
   signal.throwIfAborted();
-  const destination = nativeDestination(plan);
-
-  try {
-    await io.fs.symlink(name, destination);
-    installation.retained = true;
-  } catch (error) {
-    return publicationCollision(plan, installation, error, io, signal);
-  }
-
-  try {
-    await syncPath(plan.installRoot, "directory", io.fs);
-  } catch (error) {
-    throw new Error("The gateway install was not confirmed on disk; it was kept for reuse", {
-      cause: error,
-    });
-  }
-
-  return completedAcquisition(plan, executable, [destination, installDirectory]);
+  await syncPath(executable, "file", io);
+  await syncPath(path.join(installDirectory, "manifest.json"), "file", io);
+  signal.throwIfAborted();
+  await syncPath(installDirectory, "directory", io);
+  signal.throwIfAborted();
+  await syncPath(installRoot, "directory", io);
+  signal.throwIfAborted();
 }
 
 async function syncPath(
@@ -791,77 +581,14 @@ async function syncPath(
   }
 }
 
-async function isOwnLink(
-  destination: string,
-  name: string,
-  io: AcquisitionSeams["fs"],
-): Promise<boolean> {
-  if (!(await entryExists(destination, io))) {
-    return false;
-  }
-
-  const stat = await io.lstat(destination);
-
-  return stat.isSymbolicLink() && (await io.readlink(destination)) === name;
-}
-
-async function publicationCollision(
-  plan: AcquisitionPlanNative,
-  installation: Installation,
-  cause: unknown,
-  io: AcquisitionSeams,
-  signal: AbortSignal,
-): Promise<AcquisitionResult> {
-  const destination = nativeDestination(plan);
-  let own: boolean;
-
-  try {
-    own = await isOwnLink(destination, path.basename(installation.installDirectory), io.fs);
-  } catch (error) {
-    installation.retained = true;
-    throw new AggregateError(
-      [cause, error],
-      "The gateway install could not be confirmed; it was kept",
-      {
-        cause: error,
-      },
-    );
-  }
-
-  if (own) {
-    installation.retained = true;
-    throw new Error("The gateway install could not be confirmed; it was kept for reuse", {
-      cause,
-    });
-  }
-
-  if (errnoCode(cause) !== "EEXIST") {
-    throw cause;
-  }
-
-  let winner: AcquisitionResult;
-
-  try {
-    winner = await reuseNative(plan, io, signal);
-  } catch (reuseError) {
-    throw new Error("Another gateway install has the same name; nothing was replaced", {
-      cause: reuseError,
-    });
-  }
-
-  await io.fs.rm(installation.installDirectory, { recursive: true, force: true });
-
-  return winner;
-}
-
 function completedAcquisition(
   plan: AcquisitionPlan,
   executable: string,
-  ownedPaths: Array<string>,
+  installDirectory: string,
 ): AcquisitionResult {
   return {
     executable,
-    ownedPaths,
+    ownedPaths: [installDirectory],
     recoveryEffects:
       plan.method === "nix"
         ? [

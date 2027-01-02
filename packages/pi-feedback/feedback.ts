@@ -1,8 +1,6 @@
-import { writeSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type {
-  AgentEndEvent,
   BeforeAgentStartEvent,
   AgentToolUpdateCallback,
   EntryRenderOptions,
@@ -16,13 +14,12 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { Component } from "@earendil-works/pi-tui";
-import { Option, Result, Schema } from "effect";
+import { Option, Schema } from "effect";
 import type { Types } from "effect";
 import { Type } from "typebox";
 import type { Static } from "typebox";
 import { isParallelBatch, isReadOnlyTool } from "./batch.ts";
 import type { BatchCall } from "./batch.ts";
-import { createCallCounter } from "./calls.ts";
 import { groupId, reportFingerprint, signalFingerprint, userFingerprint } from "./fingerprint.ts";
 import { createFooter } from "./footer.ts";
 import type { FooterContext, LedgerReader } from "./footer.ts";
@@ -166,7 +163,6 @@ export type FeedbackRegistration = {
     ): void;
     (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): void;
     (name: "session_shutdown", handler: () => Promise<void>): void;
-    (name: "agent_end", handler: (event: Pick<AgentEndEvent, "type">) => Promise<void>): void;
     (
       name: "before_agent_start",
       handler: (event: Pick<BeforeAgentStartEvent, "type">, ctx: ToggleSessionContext) => void,
@@ -197,7 +193,6 @@ export type FeedbackDependencies = {
   readonly clock?: Clock;
   readonly compact?: () => Promise<void>;
   readonly read?: LedgerReader;
-  readonly writeWarning?: (text: string) => void;
 };
 
 const decodeNote = Schema.decodeUnknownOption(
@@ -518,22 +513,22 @@ function reportFailure(error: unknown): FeedbackResult {
   return result(`Could not record the feedback: ${reason}`, { status: "failed" }, true);
 }
 
-function unconfirmedCallBatches(batches: number): string {
-  return `${batches} tool-call count ${batches === 1 ? "batch" : "batches"} could not be confirmed`;
-}
-
 function countNote(count: number, message: (count: number) => string): string {
   return count === 0 ? "" : ` ${message(count)}.`;
 }
 
-function writeStderr(text: string): void {
-  writeSync(2, text);
-}
+const COMPACTION_SHUTDOWN_BUDGET_MS = 1000;
 
-function warnUnconfirmed(write: (text: string) => void, batches: number, ledger: string): void {
-  Result.try(() => {
-    write(`pi-feedback: ${unconfirmedCallBatches(batches)} in ${ledger}.\n`);
-  });
+async function awaitCompaction(work: Promise<unknown>): Promise<void> {
+  const deadline = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => {
+    deadline.resolve(undefined);
+  }, COMPACTION_SHUTDOWN_BUDGET_MS);
+  try {
+    await Promise.race([work, deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function registerFeedback(
@@ -550,11 +545,9 @@ export function registerFeedback(
   const nested = createNestedTracker();
   let reportQueue = Promise.resolve();
   let unwritten = 0;
-  let unconfirmedCalls = 0;
   let closing = false;
   let unnoted = 0;
   const thisRun = createRunFailures();
-  const counter = createCallCounter(ledger, piVersion, clock);
   let uncompacted: string | undefined;
   let exposure: FeedbackExposure | undefined;
   const footer = createFooter(ledger, dependencies.read ?? readLedger);
@@ -594,7 +587,7 @@ export function registerFeedback(
       pi.registerTool({ ...feedbackTool, exposure: next });
     },
     note: () =>
-      ` Ledger: ${ledger}.${countNote(unwritten, (count) => `${count} tool errors could not be written to it`)}${countNote(unconfirmedCalls, unconfirmedCallBatches)}${countNote(unnoted, (count) => `${count} feedback notes could not be added to the session`)}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${footer.note()}`,
+      ` Ledger: ${ledger}.${countNote(unwritten, (count) => `${count} tool errors could not be written to it`)}${countNote(unnoted, (count) => `${count} feedback notes could not be added to the session`)}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${footer.note()}`,
   });
 
   const { compact } = dependencies;
@@ -609,6 +602,7 @@ export function registerFeedback(
   };
 
   let compacting = Promise.resolve();
+  let shutdown: Promise<void> | undefined;
 
   const refreshAreas = (): void => {
     const next = areas.list();
@@ -644,24 +638,11 @@ export function registerFeedback(
     refreshAreas();
   });
 
-  pi.on("agent_end", async () => {
-    unconfirmedCalls = await counter.flush();
-  });
-
   pi.on("session_shutdown", async () => {
     closing = true;
     footer.detach();
-    await counter.finish(
-      async () => compacting,
-      (batches) => {
-        unconfirmedCalls = batches;
-        if (batches === 0) {
-          return;
-        }
-
-        warnUnconfirmed(dependencies.writeWarning ?? writeStderr, batches, ledger);
-      },
-    );
+    shutdown ??= awaitCompaction(compacting);
+    await shutdown;
   });
 
   const record = async (
@@ -853,28 +834,16 @@ export function registerFeedback(
   });
 
   pi.on("tool_execution_end", async (event, ctx) => {
-    const { error, structuredContent } = readToolResult(event.result);
+    const failure =
+      event.isError && event.toolName !== FEEDBACK_TOOL ? readToolResult(event.result) : undefined;
+    const ended = nested.end({ ...event, isError: failure !== undefined }, failure?.error ?? "");
 
-    const ended = nested.end(
-      { ...event, isError: event.isError && event.toolName !== FEEDBACK_TOOL },
-      error,
-    );
-
-    if (!toggle.enabled(ctx.sessionManager) || event.toolName === FEEDBACK_TOOL) {
-      return;
-    }
-
-    const session = sessionFacts(ctx.sessionManager);
-    const failed = event.isError && !ended.suppressed;
-    counter.count({ ...session, ...modelOf(ctx) }, event.toolName, failed);
-
-    if (failed) {
+    if (failure && !ended.suppressed && toggle.enabled(ctx.sessionManager)) {
       await thisRun.track(
         recordFailure(ctx, {
           event,
-          error,
-          structuredContent,
-          session,
+          ...failure,
+          session: sessionFacts(ctx.sessionManager),
           calls: ended.batch ?? batch,
         }),
       );

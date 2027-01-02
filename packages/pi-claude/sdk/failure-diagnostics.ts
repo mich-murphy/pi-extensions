@@ -1,6 +1,6 @@
 import { Match } from "effect";
 import type { Types } from "effect";
-import { isOneOf } from "../../shared/is-one-of";
+import { isOneOf } from "../../shared/is-one-of.ts";
 import { writeRedirectedDiagnostic } from "../diagnostic-output";
 import type {
   SdkQueryError,

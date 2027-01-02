@@ -1,481 +1,200 @@
+import { join } from "node:path";
+import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import { arrays, booleans, integers, record, sampledFrom } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
+import {
+  buildSystemPromptSections,
+  diffSystemPromptSections,
+} from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings.ts";
-import { promptSnapshot } from "../prompt-epoch.ts";
-import type { Epoch, ProjectedEntry, TranscriptMessage } from "../prompt-epoch.ts";
-import {
-  alpha,
-  alphaPath,
-  alphaXml,
-  catalog,
-  catalogSection,
-  contextSection,
-  cwd,
-  denyRules,
-  entry,
-  header,
-  ids,
-  note,
-  plan,
-  preview,
-  readHint,
-  recorded,
-  revert,
-  rules,
-  rulesXml,
-  row,
-  select,
-} from "./prompt-fixtures.ts";
-import {
-  assistantMessage,
-  customMessage,
-  promptOptions,
-  skill,
-  systemMessage,
-} from "./support/inputs.ts";
+import type { ToggleValue } from "../resources.ts";
+import { workspace } from "./support/files.ts";
+import type { Workspace } from "./support/files.ts";
+import { fakeHosts } from "./support/host.ts";
+import type { FakeHost } from "./support/host.ts";
+import { assistantMessage, skill, systemMessage, userMessage } from "./support/inputs.ts";
+import { MemoryStore, overrides } from "./support/store.ts";
 
-const skillBit = 1;
-const rulesBit = 2;
-const both = 3;
-const grantSkill = `Enabled skills:\n${catalog(readHint, alphaXml)}`;
+const models = ["scripted", "scripted-v2", "another"] as const;
+type TurnStep = "answer" | "toggle skill" | "toggle rules" | "truncate" | (typeof models)[number];
 
-const alphaSlot = { bit: skillBit, resource: alpha, xml: alphaXml };
-const rulesSlot = { bit: rulesBit, resource: rules, xml: rulesXml };
-const zooSlot = {
-  bit: 4,
-  resource: row("skill", '/opt/A "B"/SKILL.md', "Zoo", 'Use "Zoo"'),
-  xml: `  <skill>
-    <name>Zoo</name>
-    <description>Use &quot;Zoo&quot;</description>
-    <location>/opt/A &quot;B&quot;/SKILL.md</location>
-  </skill>`,
-};
-const gammaSlot = {
-  bit: 8,
-  resource: row("skill", "/work/.pi/skills/tools/gamma/SKILL.md", "gamma", "Nested"),
-  xml: `  <skill>
-    <name>gamma</name>
-    <description>Nested</description>
-    <location>/work/.pi/skills/tools/gamma/SKILL.md</location>
-  </skill>`,
-};
-const sharedSlot = {
-  bit: 16,
-  resource: row(
-    "instruction",
-    "/opt/Shared & local/AGENTS.md",
-    "/opt/Shared & local/AGENTS.md",
-    "Shared",
-  ),
-  xml: '<project_instructions path="/opt/Shared & local/AGENTS.md">\nShared\n</project_instructions>',
-};
-const teamSlot = {
-  bit: 32,
-  resource: row(
-    "instruction",
-    "/work/teams/é/nested/AGENTS.md",
-    "/work/teams/é/nested/AGENTS.md",
-    "Team",
-  ),
-  xml: '<project_instructions path="/work/teams/é/nested/AGENTS.md">\nTeam\n</project_instructions>',
-};
-const skillSlots = [alphaSlot, gammaSlot, zooSlot];
-const instructionSlots = [rulesSlot, teamSlot, sharedSlot];
-const adviceOrder = [sharedSlot, rulesSlot, teamSlot, zooSlot, alphaSlot, gammaSlot];
-
-function inventory(skills: number, instructions: number) {
-  const skillEntries = skillSlots.filter((_, index) => (skills & (1 << index)) !== 0);
-  const instructionEntries = instructionSlots.filter(
-    (_, index) => (instructions & (1 << index)) !== 0,
-  );
-  const inPromptOrder = [...instructionEntries, ...skillEntries];
-  const skillMask = skillEntries.reduce((mask, slot) => mask + slot.bit, 0);
-  const instructionMask = instructionEntries.reduce((mask, slot) => mask + slot.bit, 0);
-  const available = skillMask | instructionMask;
+function inventory(w: Workspace, skills: number, instructions: number) {
+  const skillSlots = [
+    skill(join(w.cwd, "alpha & <b>/SKILL.md"), { name: "alpha", description: 'Alpha "skill"' }),
+    skill(join(w.cwd, ".pi/skills/tools/gamma/SKILL.md")),
+    skill(join(w.cwd, 'A "B"/SKILL.md'), { name: "Zoo" }),
+  ].map((item, i) => ({ bit: 1 << (i * 2), item }));
+  const instructionSlots = [
+    { path: join(w.cwd, "AGENTS.md"), content: "Be careful \n\n  keep whitespace  \n" },
+    { path: join(w.cwd, "teams/é/nested/AGENTS.md"), content: "Team" },
+    { path: join(w.agentDir, "AGENTS.md"), content: "Shared & local" },
+  ].map((item, i) => ({ bit: 2 << (i * 2), item }));
   return {
-    inPromptOrder,
-    skillMask,
-    instructionMask,
-    available,
-    config: {
-      rows: inPromptOrder.map(({ resource }) => resource),
-      opts: promptOptions(cwd, {
-        contextFiles: instructionEntries.map(({ resource }) => ({
-          path: resource.path,
-          content: resource.body,
-        })),
-        skills: skillEntries.map(({ resource }) =>
-          skill(resource.path, { name: resource.name, description: resource.body }),
-        ),
-      }),
-    },
+    skills: skillSlots.filter((_, i) => (skills & (1 << i)) !== 0),
+    instructions: instructionSlots.filter((_, i) => (instructions & (1 << i)) !== 0),
   };
 }
+type Inventory = ReturnType<typeof inventory>;
 
-const original = inventory(1, 1);
-
-type Slot = (typeof adviceOrder)[number];
-
-function members(mask: number, order: ReadonlyArray<Slot>) {
-  return order.filter(({ bit }) => (mask & bit) !== 0);
-}
-
-function hiddenPaths(state: Branch, visible: number) {
-  return ids(
-    ...members(state.inventory.available & ~visible, state.inventory.inPromptOrder).map(
-      ({ resource }) => resource.path,
-    ),
-  );
-}
-
-function expectedSections(state: Branch, visible: number) {
-  const { inPromptOrder, skillMask, instructionMask } = state.inventory;
-  const skills = members(visible & skillMask, inPromptOrder).map(({ xml }) => xml);
-  const instructions = members(visible & instructionMask, inPromptOrder).map(({ xml }) => xml);
-  return {
-    skills: skills.length === 0 ? null : catalogSection(readHint, ...skills),
-    project_context: instructions.length === 0 ? null : contextSection(...instructions),
-  };
-}
-
-function expectedAdvice(grants: ReadonlyArray<Slot>, denials: ReadonlyArray<Slot>) {
-  if (grants.length + denials.length === 0) {
-    return revert;
+function expectTurn(host: FakeHost, store: MemoryStore, items: Inventory, allowed: number) {
+  const choices = (bit: number): ToggleValue => ((allowed & bit) === 0 ? "disabled" : "enabled");
+  store.state = overrides([
+    ...items.skills.map(({ bit, item }) => [item.filePath, choices(bit)] as const),
+    ...items.instructions.map(({ bit, item }) => [item.path, choices(bit)] as const),
+  ]);
+  const unmanagedNestedInstruction = 8;
+  const visible = (bit: number) => bit === unmanagedNestedInstruction || (allowed & bit) !== 0;
+  const skills = items.skills.filter(({ bit }) => visible(bit)).map(({ item }) => item);
+  const contextFiles = items.instructions.filter(({ bit }) => visible(bit)).map(({ item }) => item);
+  host.options.skills = items.skills.map(({ item }) => item);
+  host.options.contextFiles = items.instructions.map(({ item }) => item);
+  const entries = host.entries;
+  const actual = host.prompt();
+  expect(actual).toMatchObject({ options: { skills, contextFiles }, result: undefined });
+  expect(actual.options.skills).toStrictEqual(skills);
+  expect(actual.options.contextFiles).toStrictEqual(contextFiles);
+  expect(host.entries).toStrictEqual(entries);
+  const previous = getCurrentSystemMessage(
+    host.manager.buildSessionProjection().messages,
+  )?.sections;
+  const patch = diffSystemPromptSections(previous ?? {}, buildSystemPromptSections(actual.options));
+  if (patch !== undefined) {
+    host.record(systemMessage(patch));
   }
-  const disabledSkills = denials.flatMap(({ resource }) =>
-    resource.kind === "skill" ? [resource.name] : [],
-  );
-  const disabledInstructions = denials.flatMap(({ resource }) =>
-    resource.kind === "instruction" ? [resource.path] : [],
-  );
-  const skillXml = grants.flatMap(({ resource, xml }) => (resource.kind === "skill" ? [xml] : []));
-  const instructionXml = grants.flatMap(({ resource, xml }) =>
-    resource.kind === "instruction" ? [xml] : [],
-  );
-  return [
-    header,
-    ...(disabledSkills.length === 0
-      ? []
-      : [
-          `Disabled skills (do not load unless the user invokes /skill:<name>): ${disabledSkills.join(", ")}`,
-        ]),
-    ...(disabledInstructions.length === 0
-      ? []
-      : [`Disabled instructions (disregard): ${disabledInstructions.join(", ")}`]),
-    ...(skillXml.length === 0 ? [] : ["Enabled skills:", catalog(readHint, ...skillXml)]),
-    ...(instructionXml.length === 0 ? [] : ["Enabled instructions:", ...instructionXml]),
-  ].join("\n");
+  const desired = buildSystemPromptSections({ ...host.options, skills, contextFiles });
+  expect(
+    getCurrentSystemMessage(host.manager.buildSessionProjection().messages)?.sections,
+  ).toStrictEqual(desired);
+  const repeat = host.prompt();
+  expect(repeat).toMatchObject({ options: { skills, contextFiles }, result: undefined });
+  expect(
+    diffSystemPromptSections(desired, buildSystemPromptSections(repeat.options)),
+  ).toBeUndefined();
+  expect(store.writes).toStrictEqual([]);
 }
 
-type Branch = {
-  inventory: ReturnType<typeof inventory>;
-  messages: Array<TranscriptMessage>;
-  listed: number | undefined;
-  overrides: number;
-  noteVisible: number;
-  lastAdvice: string | undefined;
-  desired: number;
-};
-
-function branch(desired: number, items = original): Branch {
-  return {
-    inventory: items,
-    messages: [],
-    listed: undefined,
-    overrides: 0,
-    noteVisible: 0,
-    lastAdvice: undefined,
-    desired,
-  };
-}
-
-function effective(state: Branch) {
-  return ((state.listed ?? 0) & ~state.overrides) | (state.noteVisible & state.overrides);
-}
-
-function expectView(state: Branch, entries: ReadonlyArray<ProjectedEntry>, epoch: Epoch) {
-  const snapshot = promptSnapshot(
-    { messages: state.messages, entries },
-    state.inventory.config.rows,
-  );
-  expect(snapshot.epoch).toBe(epoch);
-  expect([...snapshot.view]).toStrictEqual(
-    members(effective(state), state.inventory.inPromptOrder).map(({ resource }) => resource.path),
-  );
-  const { skills, project_context } = expectedSections(state, state.listed ?? 0);
-  expect(snapshot.sections).toStrictEqual({
-    ...(skills === null ? null : { skills }),
-    ...(project_context === null ? null : { project_context }),
-  });
-}
-
-function writeMembership(state: Branch, listed: number) {
-  const first = state.listed === undefined;
-  const changed = (state.listed ?? 0) ^ listed;
-  if (first || changed !== 0) {
-    const { skills, project_context } = expectedSections(state, listed);
-    const sections: Record<string, string | null> = {};
-    if (first || (changed & state.inventory.skillMask) !== 0) {
-      sections.skills = skills;
-      state.overrides &= ~state.inventory.skillMask;
-    }
-    if (first || (changed & state.inventory.instructionMask) !== 0) {
-      sections.project_context = project_context;
-      state.overrides &= ~state.inventory.instructionMask;
-    }
-    state.messages.push(systemMessage(sections));
-  }
-  state.listed = listed;
-}
-
-function nextListing(state: Branch, epoch: Epoch, refreshSkills: boolean) {
-  if (epoch === "frozen") {
-    const prior = state.listed ?? 0;
-    return refreshSkills
-      ? (prior & state.inventory.instructionMask) | (state.desired & state.inventory.skillMask)
-      : prior;
-  }
-  return state.desired;
-}
-
-function expectTurn(
-  state: Branch,
-  epoch: Epoch,
-  entries: ReadonlyArray<ProjectedEntry> = [],
-  refreshSkills = false,
-) {
-  expectView(state, entries, epoch);
-  const listed = nextListing(state, epoch, refreshSkills);
-  const grants = state.desired & ~listed;
-  const denials = listed & ~state.desired;
-  const delta = grants | denials;
-  const enabled = members(grants, adviceOrder);
-  const disabled = members(denials, adviceOrder);
-  const wording = expectedAdvice(enabled, disabled);
-  const needsAdvice =
-    delta === 0
-      ? state.lastAdvice !== undefined && state.lastAdvice !== revert
-      : state.lastAdvice !== wording || ((effective(state) ^ state.desired) & delta) !== 0;
-  const hidden = hiddenPaths(state, state.desired);
-  const result = plan(state.messages, hidden, {
-    ...state.inventory.config,
-    refreshSkills,
-    entries,
-  });
-  expect(result).toStrictEqual({
-    hidden: hiddenPaths(state, listed),
-    changes: {
-      enabled: enabled.map(({ resource }) => resource),
-      disabled: disabled.map(({ resource }) => resource),
-    },
-    note: needsAdvice ? expectedNote(state, wording, delta) : undefined,
-  });
-  writeMembership(state, listed);
-  if (needsAdvice) {
-    state.messages.push(recorded(result.note));
-    state.noteVisible = state.desired;
-    state.overrides = state.inventory.available;
-    state.lastAdvice = wording;
-  }
-  expect(effective(state)).toBe(state.desired);
-  return hidden;
-}
-
-function expectedNote(state: Branch, wording: string, delta: number) {
-  const visible = members(state.desired, state.inventory.inPromptOrder)
-    .map(({ resource }) => resource.path)
-    .toSorted();
-  const previews = {
-    ...((delta & state.inventory.skillMask) === 0 ? null : { skill: preview }),
-    ...((delta & state.inventory.instructionMask) === 0 ? null : { instruction: preview }),
-  };
-  return note(wording, visible, delta === 0 ? undefined : previews);
-}
-
-const modelChoices = [
-  { provider: "p", id: "m" },
-  { provider: "p", id: "n" },
-  { provider: "q", id: "m" },
-] as const;
-type Model = (typeof modelChoices)[number];
-type Step = "toggle skill" | "toggle rules" | "answer" | "truncate" | Model;
-
-function expectQuietAfterAnswer(
-  state: Branch,
-  hidden: ReturnType<typeof ids>,
-  entries: ReadonlyArray<ProjectedEntry>,
-) {
-  expectView(state, entries, "frozen");
-  expect(plan(state.messages, hidden, { ...state.inventory.config, entries }).note).toBeUndefined();
-}
-
-function turnEpoch(
-  state: Branch,
-  selected: Model | undefined,
-  answeredWith: Model | undefined,
-): Epoch {
-  if (state.listed === undefined) {
-    return "initial";
-  }
-  return selected && answeredWith && selected !== answeredWith ? "model-change" : "frozen";
-}
-
-function expectTurnHistory(initial: number, steps: ReadonlyArray<Step>) {
-  const state = branch(initial);
-  let entries: Array<ProjectedEntry> = [];
-  let selected: Model | undefined;
-  let answeredWith: Model | undefined;
+function expectTurnHistory(w: Workspace, initial: number, steps: ReadonlyArray<TurnStep>) {
+  using hosts = fakeHosts();
+  const store = new MemoryStore();
+  const host = hosts.create(w.cwd, { store });
+  host.start();
+  const items = inventory(w, 1, 1);
+  const first = host.record(userMessage("History starts here."));
+  let allowed = initial;
   for (const step of steps) {
     switch (step) {
       case "toggle skill": {
-        state.desired ^= skillBit;
+        allowed ^= 1;
         break;
       }
       case "toggle rules": {
-        state.desired ^= rulesBit;
-        break;
-      }
-      case "truncate": {
-        entries = [];
-        state.messages = state.messages.filter(
-          ({ role }) => role === "system" || role === "custom",
-        );
-        selected = undefined;
-        answeredWith = undefined;
+        allowed ^= 2;
         break;
       }
       case "answer": {
-        const epoch = turnEpoch(state, selected, answeredWith);
-        const hidden = expectTurn(state, epoch, entries);
-        answeredWith = selected ?? modelChoices[0];
-        const answer = assistantMessage({
-          provider: answeredWith.provider,
-          model: answeredWith.id,
-        });
-        entries.push(entry({ type: "message", message: answer }));
-        state.messages.push(answer);
-        expectQuietAfterAnswer(state, hidden, entries);
+        expectTurn(host, store, items, allowed);
+        host.record(userMessage("Next turn."));
+        host.record(assistantMessage({ model: host.options.model?.id ?? models[0] }));
         break;
       }
-      default: {
-        selected = step;
-        entries.push(select(step.provider, step.id));
+      case "truncate": {
+        host.manager.branch(first);
+        break;
+      }
+      case "scripted":
+      case "scripted-v2":
+      case "another": {
+        host.options.model = { id: step, name: step, provider: "skills-e2e" };
+        host.manager.appendModelChange("skills-e2e", step);
+        break;
       }
     }
   }
 }
 
-function expectSettled(state: Branch, desired = state.desired, refreshSkills = false) {
-  state.desired = desired;
-  const hidden = expectTurn(state, "frozen", [], refreshSkills);
-  expectView(state, [], "frozen");
-  expect(
-    plan(state.messages, hidden, { ...state.inventory.config, refreshSkills }).note,
-  ).toBeUndefined();
-}
-
-function branchPrefix() {
-  const main = branch(rulesBit);
-  writeMembership(main, rulesBit);
-  expectSettled(main, both, true);
-  expectSettled(main, rulesBit, true);
-  expectSettled(main, both);
-  const fork: Branch = {
-    ...main,
-    desired: skillBit,
-    noteVisible: skillBit,
-    overrides: both,
-    lastAdvice: `${header}\n${denyRules}\n${grantSkill}`,
-    messages: [
-      ...main.messages,
-      customMessage(
-        "pi-skill-toggle",
-        { visible: [alphaPath] },
-        `${header}\n${denyRules}\n${grantSkill}`,
-      ),
-    ],
-  };
-  expectSettled(fork);
-  writeMembership(fork, both);
-  expectView(fork, [], "frozen");
-  prune(fork);
-  expectSettled(fork);
-  expectSettleWithoutReplay(fork);
-  expectView(main, [], "frozen");
-  expectSettled(main, rulesBit);
-  expectSettled(main, both);
-  expectSettled(main, both, true);
-  return { main, fork };
-}
-
-function prune(state: Branch) {
-  const latestNote = state.messages.findLastIndex(({ role }) => role === "custom");
-  state.messages = state.messages.filter(({ role }, i) => role !== "custom" || i === latestNote);
-}
-
-const branchStep = sampledFrom(["main", "fork", "prune", "plan", "plan", "plan"] as const);
 const branchOperation = record({
-  action: branchStep,
+  action: sampledFrom(["main", "fork", "prune", "plan", "plan", "plan"] as const),
   desired: integers({ minValue: 0, maxValue: 63 }),
-  refresh: booleans(),
+  reader: booleans(),
 });
 type BranchOperation = {
   action: "main" | "fork" | "prune" | "plan";
   desired: number;
-  refresh: boolean;
+  reader: boolean;
 };
 
 function expectBranchHistory(
-  items: ReturnType<typeof inventory>,
+  w: Workspace,
+  items: Inventory,
   steps: ReadonlyArray<BranchOperation>,
 ) {
-  const main = branch(items.available, items);
-  writeMembership(main, items.instructionMask);
-  expectSettled(main);
-  const fork = { ...main, messages: [...main.messages] };
-  expectSettled(fork, items.skillMask);
-  let active = main;
-  for (const step of steps) {
-    switch (step.action) {
+  using hosts = fakeHosts();
+  const store = new MemoryStore();
+  const host = hosts.create(w.cwd, { store });
+  const { manager } = host;
+  const root = host.record(userMessage("Shared root."));
+  const main = manager.appendCustomMessageEntry("skills", "Old allow-all note.", false);
+  const mainUser = host.record(userMessage("Main history."));
+  manager.branch(root);
+  const fork = manager.appendCustomMessageEntry(
+    "pi-skill-toggle",
+    [{ type: "text", text: "Old deny-all note." }],
+    false,
+  );
+  const forkUser = host.record(userMessage("Fork history."));
+  manager.appendCustomMessageEntry("other-extension", "Unrelated custom content.", false);
+  host.start({ manager });
+  let branchUser = forkUser;
+  for (const { action, desired, reader } of steps) {
+    switch (action) {
       case "main": {
-        active = main;
-        expectSettleWithoutReplay(active);
+        manager.branch(mainUser);
+        branchUser = mainUser;
         break;
       }
       case "fork": {
-        active = fork;
-        expectSettleWithoutReplay(active);
+        manager.branch(forkUser);
+        branchUser = forkUser;
         break;
       }
       case "prune": {
-        prune(active);
-        expectSettleWithoutReplay(active);
+        manager.appendCompaction("Pruned prefix.", branchUser, 100);
         break;
       }
       case "plan": {
-        expectSettled(active, step.desired & items.available, step.refresh);
+        break;
       }
     }
+    host.options.selectedTools = reader ? ["read"] : ["edit"];
+    expectTurn(host, store, items, desired);
+    const { entries, messages } = manager.buildSessionProjection();
+    const old = new Set(
+      entries
+        .filter(({ sourceEntry }) => [main, fork].includes(sourceEntry.id))
+        .flatMap((entry) => entry.messages),
+    );
+    const handler = host.handlers.context_with_system;
+    expect(handler).toBeDefined();
+    const request = handler?.({ type: "context_with_system", messages });
+    expect(request?.messages ?? messages).toStrictEqual(
+      messages.filter((message) => !old.has(message)),
+    );
+    expect(manager.buildSessionProjection().messages).toStrictEqual(messages);
   }
 }
 
-function expectSettleWithoutReplay(state: Branch) {
-  expectView(state, [], "frozen");
-  const hidden = hiddenPaths(state, state.desired);
-  expect(plan(state.messages, hidden, state.inventory.config).note).toBeUndefined();
-}
-
-describe("Visibility across projected histories", () => {
-  test("converges after toggles, switch-away-and-back, a real switch, and history truncation", () => {
-    expectTurnHistory(rulesBit, [
+describe("Visibility across Pi prompt histories", () => {
+  test("follows live choices after toggles, switch-away-and-back, a model switch, and history truncation", () => {
+    using w = workspace();
+    expectTurnHistory(w, 2, [
       "answer",
       "toggle skill",
       "answer",
-      modelChoices[1],
-      modelChoices[0],
+      models[1],
+      models[0],
       "toggle rules",
       "answer",
-      modelChoices[2],
+      models[2],
       "answer",
       "truncate",
       "toggle skill",
@@ -484,33 +203,34 @@ describe("Visibility across projected histories", () => {
     ]);
   });
 
-  test("keeps desired, listed, and effective visibility separate under interleaved turn events", () => {
+  test("replays only current choices under interleaved turn events", () => {
+    using w = workspace();
     assertHegel(propertySettings(35), (tc) => {
       const initial = tc.draw(sampledFrom([0, 1, 2, 3]), "initial visible mask");
       const steps = tc.draw(
         arrays(
-          sampledFrom<Step>([
-            "toggle skill",
-            "toggle rules",
-            "answer",
-            "truncate",
-            ...modelChoices,
-          ]),
+          sampledFrom<TurnStep>(["toggle skill", "toggle rules", "answer", "truncate", ...models]),
           { maxSize: 12 },
         ),
         "events",
       );
-      expectTurnHistory(initial, ["answer", ...steps, "answer"]);
+      expectTurnHistory(w, initial, ["answer", ...steps, "answer"]);
     });
   });
 
-  test("preserves full advice through native refresh, divergent checkout, a skills-only patch and note pruning", () => {
-    const { fork, main } = branchPrefix();
-    expectSettleWithoutReplay(fork);
-    expectSettleWithoutReplay(main);
+  test("filters old overrides without losing live sections on divergent branches or after pruning", () => {
+    using w = workspace();
+    expectBranchHistory(w, inventory(w, 7, 7), [
+      { action: "main", desired: 63, reader: true },
+      { action: "plan", desired: 42, reader: true },
+      { action: "fork", desired: 42, reader: false },
+      { action: "prune", desired: 21, reader: true },
+      { action: "main", desired: 21, reader: true },
+    ]);
   });
 
-  test("keeps visibility independent across varying inventories, branch checkouts, pruning and replanning", () => {
+  test("keeps visibility independent of old overrides across varying inventories, branch checkouts, pruning and replanning", () => {
+    using w = workspace();
     assertHegel(propertySettings(25), (tc) => {
       const skills = tc.draw(integers({ minValue: 0, maxValue: 7 }), "skill inventory mask");
       const instructions = tc.draw(
@@ -521,7 +241,7 @@ describe("Visibility across projected histories", () => {
         arrays(branchOperation, { minSize: 1, maxSize: 5 }),
         "branch operations",
       );
-      expectBranchHistory(inventory(skills, instructions), steps);
+      expectBranchHistory(w, inventory(w, skills, instructions), steps);
     });
   });
 });

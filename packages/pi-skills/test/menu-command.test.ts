@@ -82,7 +82,7 @@ describe("The /skills command", () => {
     await denied.finished;
     expect(host.notices.slice(3)).toStrictEqual([
       [
-        "Could not load pi-skills state at /state.json: permission denied. Check the file and folder permissions.\nUntil the file is fixed, saved choices may not apply and reads of managed files may be blocked.",
+        "Could not load pi-skills state at /state.json: permission denied. Check the file and folder permissions.\nManaged resources are omitted from the prompt, and reads may be blocked until the file is fixed.",
         "error",
       ],
     ]);

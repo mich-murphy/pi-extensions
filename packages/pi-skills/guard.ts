@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { createReadTool } from "@earendil-works/pi-coding-agent";
 import { Option } from "effect";
-import { isOneOf } from "../shared/is-one-of";
+import { isOneOf } from "../shared/is-one-of.ts";
 import { RepositoryLocator } from "./repository";
 import { resourcePathId } from "./resource-path";
 import type { ResourcePath } from "./resource-path";

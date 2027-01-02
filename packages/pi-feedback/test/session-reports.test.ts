@@ -333,7 +333,6 @@ describe("Model reports and file faults", () => {
           reason: "the read failed",
           toolCallIds: ["read-1"],
         },
-        { ...stamp, type: "calls", id: rowId(4), tools: { read: { calls: 1, failures: 1 } } },
       ],
     });
     await expect(ledger.readRaw()).resolves.not.toMatch(

@@ -1,6 +1,6 @@
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { CacheRetention } from "@earendil-works/pi-ai";
-import { isOneOf } from "../../shared/is-one-of";
+import { isOneOf } from "../../shared/is-one-of.ts";
 import type { ImageAttachment, PromptBlock } from "../agent-request";
 
 const ANTHROPIC_IMAGE_MEDIA_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"] as const;

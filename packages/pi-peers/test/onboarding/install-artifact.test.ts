@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, readdir, readlink, rm } from "node:fs/promises";
+import { readFile, readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { Hegel } from "@hegeldev/hegel";
@@ -361,10 +361,12 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
           native: valid.pin,
         });
         await expect(readFile(result.executable)).resolves.toStrictEqual(binary);
-        const [link, payload] = result.ownedPaths;
-        assert(link !== undefined);
+        const [payload] = result.ownedPaths;
         assert(payload !== undefined);
-        await expect(readlink(link)).resolves.toBe(basename(payload));
+        expect(result.ownedPaths).toStrictEqual([payload]);
+        await expect(readdir(installRoot)).resolves.toStrictEqual([basename(payload)]);
+        const files = await readdir(payload);
+        expect(files.toSorted()).toStrictEqual(["manifest.json", "pi-gateway"]);
         expect(result.executable).toBe(join(payload, "pi-gateway"));
         expect(f.fetcher).toHaveBeenCalledTimes(2);
         expect(f.exec).toHaveBeenCalledTimes(1);

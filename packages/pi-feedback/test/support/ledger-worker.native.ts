@@ -2,8 +2,8 @@ import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import process from "node:process";
 import { compactLedger } from "../../compact.ts";
-import { writeEvent } from "../../ledger.ts";
-import { COMPACT_TIME, signal } from "./rows.ts";
+import { appendEvent } from "../../ledger.ts";
+import { COMPACT_TIME, createClock, signal } from "./rows.ts";
 
 const [operation, ...args] = process.argv.slice(2);
 
@@ -21,9 +21,10 @@ async function write(start: number, files: ReadonlyArray<string>) {
     process.send?.(`ready-${phase}`);
     await release;
     for (let n = start; n < start + 16; n += 1) {
-      await writeEvent(
+      await appendEvent(
         file,
         signal(n, `worker-${n}`, { error: `two lines\n${"界".repeat(1750)}\nend` }),
+        createClock(n),
       );
     }
   }

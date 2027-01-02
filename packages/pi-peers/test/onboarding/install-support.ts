@@ -7,11 +7,8 @@ import {
   open,
   readFile,
   readdir,
-  readlink,
   realpath,
-  rename,
   rm,
-  symlink,
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
@@ -184,7 +181,6 @@ export async function fixture(options: ReleaseOptions = {}) {
     requiredCapabilities: caps.slice(1),
   };
   const nixPlan: AcquisitionPlanNix = { ...plan, ...nix, method: "nix" };
-  const destination = join(installRoot, `${version}-${revision}-native`);
   const payloadPrefix = `.gateway-${version}-${revision}-native-`;
   const fetcher = vi.fn<AcquisitionSeams["fetch"]>(async (url) => {
     assert([manifestUrl, data.archiveUrl].includes(url), `unexpected fetch ${url}`);
@@ -203,11 +199,8 @@ export async function fixture(options: ReleaseOptions = {}) {
       mkdir,
       mkdtemp,
       open,
-      readlink,
       realpath: async (path: string) => realpath(path),
-      rename: vi.fn<typeof rename>(rename),
       rm,
-      symlink,
       writeFile,
     },
     fetch: fetcher,
@@ -246,7 +239,6 @@ export async function fixture(options: ReleaseOptions = {}) {
     plan,
     catalog,
     installRoot,
-    destination,
     payloadPrefix,
     fetcher,
     exec,

@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import { normalizeBuildSystemPromptOptions } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
 import { registerSession, unregisterSession } from "../session-registry.ts";
 import type { SessionPolicy } from "../session-registry.ts";
-import { adviceHeader, expectReads, loadFailure, refusal } from "./session-expectations.ts";
+import { expectReads, loadFailure, refusal } from "./session-expectations.ts";
 import { workspace, writeFile, writeInstruction, writeSkill } from "./support/files.ts";
 import { fakeHosts } from "./support/host.ts";
 import { assistantMessage, sessionManager, systemMessage } from "./support/inputs.ts";
@@ -503,7 +503,7 @@ describe("Session-local skill access and ancestry", () => {
     await expectReads(child, [shared.path, childOnly.path], [undefined, refusal(childOnly.path)]);
   });
 
-  test("applies live parent changes to reads without rewriting a child's frozen catalog", async () => {
+  test("applies live parent changes to child reads and the next prompt", async () => {
     using w = workspace();
     using hosts = fakeHosts();
     const research = writeSkill(join(w.agentDir, "skills", "research", "SKILL.md"), {
@@ -524,17 +524,7 @@ describe("Session-local skill access and ancestry", () => {
     store.state = overrides([[research.filePath, "disabled"]]);
 
     await expect(child.read(research.filePath)).resolves.toStrictEqual(refusal('skill "research"'));
-    expect(child.prompt()).toMatchObject({
-      options: { skills: [research] },
-      result: {
-        message: {
-          customType: "skills",
-          display: false,
-          details: { version: 1, visible: [] },
-          content: `${adviceHeader}\nDisabled skills (do not load unless the user invokes /skill:<name>): research`,
-        },
-      },
-    });
+    expect(child.prompt()).toMatchObject({ options: { skills: [] }, result: undefined });
     store.loadError = loadFailure;
     await expect(child.read(research.filePath)).resolves.toStrictEqual(refusal('skill "research"'));
     expect(child.notices).toStrictEqual([]);
