@@ -18,14 +18,14 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { Component, TUI } from "@earendil-works/pi-tui";
-import { formatIsoOffset, makeZoned, zoneMakeLocal } from "effect/DateTime";
+import { formatIsoOffset, makeZoned } from "effect/DateTime";
 import { isSome } from "effect/Option";
 import {
   Boolean as SchemaBoolean,
   Finite,
+  NonEmptyArray,
   Number as SchemaNumber,
   Struct,
-  declare,
   is,
   isGreaterThan,
   makeFilter,
@@ -144,7 +144,6 @@ type WaitPlan = { readonly dueAt: number } & (
 type Wait = WaitPlan & {
   readonly ctx: RetryContext;
   stop: () => void;
-  timer: "every" | "once";
   settled: boolean;
 };
 
@@ -178,17 +177,11 @@ function isSettingsObject(input: unknown): boolean {
 }
 
 const transientMinutes = Finite.check(isGreaterThan(0));
-const isTransientMinutes = is(transientMinutes);
 
 const isTransientSettings = is(
   Struct({
     enabled: SchemaBoolean,
-    delaysMinutes: declare<ReadonlyArray<number>>(
-      (input): input is ReadonlyArray<number> =>
-        Array.isArray(input) &&
-        input.length > 0 &&
-        input.every((delay) => isTransientMinutes(delay)),
-    ),
+    delaysMinutes: NonEmptyArray(transientMinutes),
     maxAttempts: SchemaNumber.check(makeFilter(Number.isInteger), isGreaterThan(0)),
     windowMinutes: transientMinutes,
   }),
@@ -221,7 +214,7 @@ function readTransientSettings(settings: unknown): TransientSettings | undefined
 function isTransientFailure(message: AssistantMessage, contextWindow?: number): boolean {
   return (
     (isRetryableAssistantError(message) && !isContextOverflow(message, contextWindow)) ||
-    isOneOf(TRANSIENT_ERROR_MESSAGES, message.errorMessage ?? "")
+    isOneOf(TRANSIENT_ERROR_MESSAGES, message.errorMessage)
   );
 }
 
@@ -359,29 +352,22 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
 
   const arm = (pending: Wait, current: number): void => {
     const remaining = pending.dueAt - current;
-    const once = pending.settled && remaining > 0 && remaining <= CHECK_INTERVAL_MS;
 
-    if (!once && pending.timer === "every") {
-      return;
+    if (pending.settled && remaining > 0 && remaining <= CHECK_INTERVAL_MS) {
+      pending.stop();
+      pending.stop = after(remaining, () => {
+        pending.stop = every(CHECK_INTERVAL_MS, () => {
+          check(pending);
+        });
+        check(pending);
+      });
     }
-
-    pending.stop();
-    pending.timer = once ? "once" : "every";
-    pending.stop = once ? after(remaining, check) : every(CHECK_INTERVAL_MS, check);
   };
 
-  const check = (): void => {
-    const pending = wait;
-    if (pending === undefined) {
-      return;
-    }
-
+  const check = (pending: Wait): void => {
     const current = timeFor(pending);
     resume(pending, current);
-
-    if (wait === pending) {
-      arm(pending, current);
-    }
+    arm(pending, current);
   };
 
   const startWait = (plan: WaitPlan, ctx: RetryContext, announcedAt: number): void => {
@@ -409,20 +395,22 @@ export function registerRetry(pi: RetryRegistration, dependencies: RetryDependen
         0,
       );
     });
-    wait = {
+    const pending: Wait = {
       ...plan,
       ctx,
-      stop: every(CHECK_INTERVAL_MS, check),
-      timer: "every",
+      stop: every(CHECK_INTERVAL_MS, () => {
+        check(pending);
+      }),
       settled: false,
     };
+    wait = pending;
   };
 
   const report = (resetsAt: number, ctx: RetryContext): void => {
     if (ctx.mode === "json") {
       pi.appendEntry(RETRY_TYPE, { resetsAt });
     } else {
-      const local = makeZoned(resetsAt, { timeZone: zoneMakeLocal() });
+      const local = makeZoned(resetsAt);
       const time = isSome(local) ? formatIsoOffset(local.value) : new Date(resetsAt).toISOString();
       writeStderr(`Usage limit resets at ${time}`);
     }
