@@ -10,7 +10,7 @@ import type { Screen } from "../../onboarding/menu/model.js";
 import { remoteDraft, remoteGate, remoteRows } from "../../onboarding/menu/remote-form.js";
 import { manageForm, setupForm } from "../../onboarding/menu/setup-form.js";
 import type { SetupChoice, SetupDraft } from "../../onboarding/menu/setup-form.js";
-import { defaultChoices, localPlan, localReview } from "../../onboarding/plan.js";
+import { defaultChoices, localPlan, localReview, savedChoices } from "../../onboarding/plan.js";
 import { linkedPlan, remoteReview } from "../../onboarding/remote.js";
 import { sandbox } from "./support.js";
 
@@ -140,20 +140,52 @@ describe("Peers menu forms", () => {
   test("Machine suggestions normalize hostnames and set local defaults", async () => {
     await sandbox();
     expect(
-      ["Menu Host", "!", "1st", `${"x".repeat(31)} .tail`, "X".repeat(33)].map((hostname) =>
-        defaultChoices(hostname),
+      ["Menu Host", "  MENU--- HOST!!!", "!", "1st", `${"x".repeat(31)} .tail`, "X".repeat(33)].map(
+        (hostname) => defaultChoices(hostname),
       ),
     ).toStrictEqual(
-      ["menu-host", "machine", "m-1st", "x".repeat(31), "x".repeat(32)].map((machineId) => ({
-        machineId,
-        scopeId: "local",
-        label: machineId,
-        permissions: ["discover", "push"],
-      })),
+      ["menu-host", "menu-host", "machine", "m-1st", "x".repeat(31), "x".repeat(32)].map(
+        (machineId) => ({
+          machineId,
+          scopeId: "local",
+          label: machineId,
+          permissions: ["discover", "push"],
+        }),
+      ),
     );
     expect(localPlan({ ...initial, permissions: [] }, socket).gateway.policies).toStrictEqual([]);
     expect(() => localPlan({ ...initial, permissions: ["push", "push"] }, socket)).toThrow(
       "A permission is listed twice",
+    );
+  });
+
+  test("Review names an explicitly empty grant list rather than omitting the answer", async () => {
+    await sandbox();
+    const plan = localPlan({ ...initial, permissions: [] }, socket);
+    expect(localReview(plan)).toContain("Same-machine grants: none");
+  });
+
+  test("Manage restores only grants for this machine and its first scope", async () => {
+    await sandbox();
+    const { adapter } = localPlan(initial, socket);
+    expect(
+      savedChoices({
+        ...adapter,
+        scopeIds: ["local", "other"],
+        policies: [
+          { machineId: "remote", scopeId: "local", permissions: ["push"] },
+          { machineId: adapter.machineId, scopeId: "other", permissions: ["push"] },
+          { machineId: adapter.machineId, scopeId: "local", permissions: ["discover"] },
+        ],
+      }),
+    ).toMatchObject({ scopeId: "local", permissions: ["discover"] });
+  });
+
+  test("Cannot reconstruct Manage choices from an adapter snapshot with no scope", async () => {
+    await sandbox();
+    const { adapter } = localPlan(initial, socket);
+    expect(() => savedChoices({ ...adapter, scopeIds: [] })).toThrow(
+      /pi-peers.json lists no scope/u,
     );
   });
 
