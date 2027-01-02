@@ -150,10 +150,8 @@ const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1();
 
 function describeIssue(issue: SchemaIssue.Issue): string {
   return formatIssue(issue)
-    .issues.map(({ path, message }) =>
-      [(path ?? []).map(String).join("."), message].filter(Boolean).join(": "),
-    )
-    .join("; ");
+    .issues.map(({ path, message }) => `${path?.map(String).join(".")}: ${message}`)
+    .join();
 }
 
 type MessageParser = (input: unknown) => Result.Result<SdkMessage, string>;
@@ -401,7 +399,7 @@ const decodeNode = Schema.decodeUnknownOption(
 
 function kindOf(message: typeof messageKind.Type): string {
   if (message.type === "system") {
-    return message.subtype === undefined ? "system" : `system.${message.subtype}`;
+    return `system.${message.subtype}`;
   }
 
   if (message.type !== "stream_event") {

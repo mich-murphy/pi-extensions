@@ -62,9 +62,6 @@ const IMPERSONATED_ENTRYPOINTS = new Set([
   "sdk-cli",
   "sdk-ts",
   "sdk-py",
-  "claude-vscode",
-  "claude-desktop",
-  "claude-desktop-3p",
   "local-agent",
 ] as const);
 

@@ -171,7 +171,7 @@ export class SdkQueryError extends Schema.TaggedError<SdkQueryError>()("SdkQuery
   static cancelled(operation: "start" | "iterate", cause: unknown): SdkQueryError {
     return new SdkQueryError({
       operation,
-      reason: { _tag: "Cancelled" },
+      reason: SdkQueryFailureReason.cases.Cancelled.make({}),
       cause,
     });
   }

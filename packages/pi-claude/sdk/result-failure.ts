@@ -111,16 +111,17 @@ export function resultFailureCategory(
   reason: string | undefined,
   subtype: string | undefined,
 ): typeof ResultFailureCategory.Type {
-  return (
-    TERMINAL_CATEGORIES.get(reason ?? "") ?? SUBTYPE_CATEGORIES.get(subtype ?? "") ?? "provider"
-  );
+  const terminalCategory = reason === undefined ? undefined : TERMINAL_CATEGORIES.get(reason);
+  const subtypeCategory = subtype === undefined ? undefined : SUBTYPE_CATEGORIES.get(subtype);
+
+  return terminalCategory ?? subtypeCategory ?? "provider";
 }
 
 export function effectiveResultCategory(
   category: typeof ResultFailureCategory.Type,
   apiError: string | undefined,
 ): typeof ResultFailureCategory.Type {
-  const apiCategory = API_CATEGORIES.get(apiError ?? "");
+  const apiCategory = apiError === undefined ? undefined : API_CATEGORIES.get(apiError);
 
   if (apiCategory === "authentication" || category === "provider") {
     return apiCategory ?? category;

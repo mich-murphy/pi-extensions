@@ -461,30 +461,74 @@ describe("cache expiry and wire-block lookback", () => {
   );
 
   test.each([
-    [1, {}],
-    [2, { likelyMissCause: "lookback" }],
-  ])("uses the later shared mark when appending %i wire blocks", (added, miss) => {
+    [1, {}, "5462cbc595f756a5"],
+    [2, { likelyMissCause: "lookback" }, "534a053d3438e91c"],
+  ])(
+    "uses the later shared mark when appending %i wire blocks",
+    (added, miss, savedFingerprint) => {
+      const { track, rows } = diagnosticTracker();
+      const shared = [
+        preamble,
+        textBlock("middle"),
+        ...Array.from({ length: 19 }, () => textBlock("x")),
+      ];
+      track(known, { promptBlocks: shared, cacheBreakpoints: [0, 1] })(cachedUsage);
+      const promptBlocks = [...shared, ...Array.from({ length: added }, () => textBlock("y"))];
+      track(known, { promptBlocks, cacheBreakpoints: [20 + added] })(cachedUsage);
+      expect(rows.at(-2)).toMatchObject({
+        type: "request",
+        turn: 2,
+        contentFingerprint: savedFingerprint,
+        commonPrefixBlocks: 21,
+        breakpoints: [20 + added],
+      });
+      expect(rows.at(-1)).toStrictEqual({
+        type: "usage",
+        turn: 2,
+        ...cachedUsageRow,
+        expectedReusableCharacters: 51,
+        ...miss,
+      });
+    },
+  );
+
+  test("can reuse a write when only one of the new breakpoints reaches it", () => {
     const { track, rows } = diagnosticTracker();
-    const shared = [
-      preamble,
-      textBlock("middle"),
-      ...Array.from({ length: 19 }, () => textBlock("x")),
-    ];
-    track(known, { promptBlocks: shared, cacheBreakpoints: [0, 1] })(cachedUsage);
-    const promptBlocks = [...shared, ...Array.from({ length: added }, () => textBlock("y"))];
-    track(known, { promptBlocks, cacheBreakpoints: [20 + added] })(cachedUsage);
-    expect(rows.at(-2)).toMatchObject({
-      type: "request",
-      turn: 2,
-      commonPrefixBlocks: 21,
-      breakpoints: [20 + added],
-    });
-    expect(rows.at(-1)).toStrictEqual({
+    const shared = [preamble, textBlock("middle")];
+    track(known, { promptBlocks: shared, cacheBreakpoints: [0, 1] });
+    const promptBlocks = [...shared, ...Array.from({ length: 21 }, () => textBlock("x"))];
+    track(known, { promptBlocks, cacheBreakpoints: [2, 22] })(cachedUsage);
+    expect(rows.at(-1)).toMatchObject({ type: "usage", expectedReusableCharacters: 32 });
+    expect(rows.at(-1)).not.toHaveProperty("likelyMissCause");
+  });
+
+  test.each([
+    ["the replaced closing block", [1], "new closing", [1]],
+    ["a shared write after the only new mark", [1], "old closing", [0]],
+  ] as const)(
+    "does not claim that the warm prefix reaches %s",
+    (_label, written, closing, newMarks) => {
+      const { track, rows } = diagnosticTracker();
+      track(known, {
+        promptBlocks: [preamble, textBlock("old closing")],
+        cacheBreakpoints: written,
+      })(cachedUsage);
+      track(known, { promptBlocks: [preamble, textBlock(closing)], cacheBreakpoints: newMarks })(
+        cachedUsage,
+      );
+      expect(rows.at(-2)).toMatchObject({ type: "request", prefixChange: "appended" });
+      expect(rows.at(-1)).toMatchObject({ type: "usage", likelyMissCause: "lookback" });
+    },
+  );
+
+  test("keeps the cache share finite if scaling a finite usage count would overflow", () => {
+    const { track, rows } = diagnosticTracker();
+    const cacheRead = Number.MAX_VALUE / 4;
+    track(known, markedRequest)({ input: cacheRead * 3, output: 0, cacheRead, cacheWrite: 0 });
+    expect(rows.at(-1)).toMatchObject({
       type: "usage",
-      turn: 2,
-      ...cachedUsageRow,
-      expectedReusableCharacters: 51,
-      ...miss,
+      cacheReadPercent: 25,
+      possibleCollapse: true,
     });
   });
 

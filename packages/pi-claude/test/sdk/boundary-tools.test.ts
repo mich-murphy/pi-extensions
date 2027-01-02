@@ -1,10 +1,13 @@
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import { Option } from "effect";
 import { Type } from "typebox";
 import { assert, describe, expect, test } from "vitest";
 import { createDeferredPiTools } from "../../sdk/deferred-tools";
 import { compileToolCatalog } from "../../sdk/tool-catalog";
 import { blockValidationRecovery, decodeValidationInput } from "../../validation-recovery";
+import { deliverToolUse, installedHook, requestFixture, resultMessage } from "../fixtures";
 import { advertisedTools } from "../mcp-server-helper";
+import { runTurn } from "../runner-fixture";
 
 const reserved = "pi_claude_sdk_validation_error";
 const invalid =
@@ -89,6 +92,104 @@ describe("deferred tool contracts", () => {
         additionalProperties: false,
       })),
     );
+  });
+
+  test("rejects a deferred argument that Pi accepted but the advertised schema forbids", async () => {
+    const declaration = {
+      ...probe,
+      parameters: {
+        type: "object",
+        properties: { q: { type: "string", pattern: String.raw`^\u{1f600}$` } },
+        required: ["q"],
+        additionalProperties: true,
+      },
+    };
+    const input = { q: "😀" };
+    expect(
+      validateToolArguments(declaration, {
+        type: "toolCall",
+        id: "offline",
+        name: declaration.name,
+        arguments: input,
+      }),
+    ).toStrictEqual(input);
+    const events = await runTurn(
+      async function* (params) {
+        await deliverToolUse(installedHook(params), {
+          id: "offline",
+          toolName: "mcp__pi__probe",
+          input,
+        });
+        yield resultMessage({ terminal_reason: "tool_deferred" });
+      },
+      requestFixture({ tools: [declaration] }),
+      { sdkEnvironment: {} },
+    );
+    expect(events).toStrictEqual([
+      {
+        type: "tool_calls",
+        calls: [
+          {
+            id: "offline",
+            name: reserved,
+            arguments: { error: "invalid_tool_input" },
+            rejection: { kind: "declared", attemptedToolName: "mcp__pi__probe" },
+          },
+        ],
+      },
+    ]);
+  });
+
+  test("does not pass an uncaptured declared call to a Pi tool with the same spelling", async () => {
+    const name = "mcp__pi__probe";
+    const events = await runTurn(
+      async function* ({ options }) {
+        const post = options?.hooks?.PostToolBatch?.[0]?.hooks?.[0];
+        assert(post);
+        await post(
+          {
+            hook_event_name: "PostToolBatch",
+            session_id: "offline",
+            cwd: "/",
+            transcript_path: "/dev/null",
+            tool_calls: [
+              { tool_use_id: "collision", tool_name: name, tool_input: { value: "valid" } },
+            ],
+          },
+          undefined,
+          { signal: new AbortController().signal },
+        );
+        yield resultMessage({ terminal_reason: "hook_stopped" });
+      },
+      requestFixture({ tools: [probe, { ...probe, name }] }),
+      { sdkEnvironment: {} },
+    );
+    expect(events).toStrictEqual([
+      {
+        type: "tool_calls",
+        calls: [
+          {
+            id: "collision",
+            name: reserved,
+            arguments: { error: "uncaptured_tool_batch" },
+            rejection: { kind: "declared", attemptedToolName: name },
+          },
+        ],
+      },
+    ]);
+  });
+
+  test("describes a degraded tool even if its parameter object serializes to undefined", () => {
+    const [tool] = createDeferredPiTools(
+      compileToolCatalog([
+        {
+          ...probe,
+          name: "nonserializable_parameters",
+          parameters: { toJSON: () => undefined },
+        },
+      ]),
+    );
+    expect(tool?.description).toContain("Parameters (JSON Schema): {}");
   });
 
   test.each([

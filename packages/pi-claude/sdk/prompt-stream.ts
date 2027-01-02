@@ -11,18 +11,11 @@ const SUPPORTED_IMAGE_MEDIA_TYPES = new Set(ANTHROPIC_IMAGE_MEDIA_TYPES);
 
 export type CacheTtl = "none" | "5m" | "1h";
 
-const RETENTION_VALUES = new Set(["none", "short", "long"] as const);
-
-function isCacheRetention(value: string | undefined): value is CacheRetention {
-  return value !== undefined && isOneOf(RETENTION_VALUES, value);
-}
-
 export function cacheTtlFor(
   retention: CacheRetention | undefined,
   environmentRetention?: string,
 ): CacheTtl {
-  const resolved =
-    retention ?? (isCacheRetention(environmentRetention) ? environmentRetention : undefined);
+  const resolved = retention ?? environmentRetention;
 
   if (resolved === "none") {
     return "none";

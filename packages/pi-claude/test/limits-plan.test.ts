@@ -71,6 +71,16 @@ const cannotStart = () =>
   });
 const cannotParse = () => usage(() => ({ readUsage: async () => "PRIVATE PARSE CAUSE", close }));
 
+const invalidUtilization = (utilization: number) =>
+  usage(() => ({
+    readUsage: async () => ({
+      rate_limits_available: true,
+      subscription_type: "max",
+      rate_limits: { five_hour: { utilization, resets_at: "2026-12-21T12:00:00Z" } },
+    }),
+    close,
+  }));
+
 function plan(
   scripts: ReadonlyArray<SdkScript>,
   ...answers: ReadonlyArray<ReturnType<UsageLookup>>
@@ -169,6 +179,7 @@ describe("Plan-limited turns", () => {
       [report(1_797_767_879_999)],
       blocked,
     ],
+    ["no notice for a negative stale lookup", [], Effect.succeed(-1), billingStop, [], blocked],
     [
       "no notice for a rejected overage window",
       [rejected({ rateLimitType: "overage", resetsAt: 1000, overageResetsAt: 2000 })],
@@ -344,6 +355,24 @@ describe("Plan-limited turns", () => {
     expect(fixture.lookup.mock.calls).toStrictEqual([["claude-sonnet"]]);
     expect(fixture.publish).not.toHaveBeenCalled();
     expect(fixture.sdk.returns).toStrictEqual([{ query: 0, aborted: true }]);
+  });
+
+  test("aborting the preflight of a blocked model prevents a second request", async () => {
+    const checking = Promise.withResolvers<undefined>();
+    const interrupted = vi.fn<() => void>();
+    const pending = Effect.callback<number>(() => {
+      checking.resolve(undefined);
+      return Effect.sync(interrupted);
+    });
+    const fixture = plan([stop, success], Effect.succeed(currentReset), pending);
+    await expect(fixture.turn()).resolves.toMatchObject([blocked]);
+    const caller = new AbortController();
+    const turn = fixture.turn(sonnet, { signal: caller.signal });
+    await checking.promise;
+    caller.abort();
+    await expect(turn).resolves.toMatchObject([cancelled]);
+    expect(interrupted).toHaveBeenCalledTimes(1);
+    expect(fixture.sdk.calls).toHaveLength(1);
   });
 
   test("cancels a live SDK pull without waiting for the provider or doing a plan lookup", async () => {
@@ -596,6 +625,32 @@ describe("Plan-limited turns", () => {
         ["claude-sonnet"],
       ]);
       expect(fixture.sdk.calls).toHaveLength(2);
+    },
+  );
+
+  test.each([100.01, 101])(
+    "does not send a request when Claude reports %s percent utilisation",
+    async (utilization) => {
+      const check = invalidUtilization(utilization);
+      await expect(Effect.runPromise(check)).rejects.toMatchObject({
+        _tag: "ClaudeUsageInspectionError",
+        operation: "parse",
+      });
+      const fixture = plan([stop, success], Effect.succeed(0), check);
+      await expect(fixture.turn()).resolves.toMatchObject([blocked]);
+      await expect(fixture.turn()).resolves.toMatchObject([
+        {
+          type: "failed",
+          error: {
+            _tag: "SdkResultError",
+            category: "provider",
+            usageCheckProblem:
+              "Claude returned usage data in a format pi-claude does not recognize. No request was sent.",
+          },
+        },
+      ]);
+      expect(fixture.sdk.calls).toHaveLength(1);
+      expect(fixture.publish).not.toHaveBeenCalled();
     },
   );
 

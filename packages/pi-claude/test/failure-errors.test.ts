@@ -608,6 +608,8 @@ describe("Public Claude runner and query errors", () => {
       ["missing exit code", { errorClass: "process_exited_nonzero" }],
       ["non-integer exit code", { errorClass: "process_exited_nonzero", exitCode: 2.5 }],
       ["private signal text", { errorClass: "process_killed_by_signal", signal: marker }],
+      ["prefixed signal", { errorClass: "process_killed_by_signal", signal: "private-SIGTERM" }],
+      ["suffixed signal", { errorClass: "process_killed_by_signal", signal: "SIGTERM-private" }],
       ["unknown rejection label", { errorClass: marker }],
       ["unclassified rejection", {}],
     ] as const)(`uses a generic error for %s${phase}`, (_label, fields) => {
@@ -754,6 +756,15 @@ describe("Claude failure diagnostics", () => {
       expect(lines).toStrictEqual([`[claude-error] ${row}\n`]);
     },
   );
+
+  test("categorizes a plain usage-limit rejection without exposing the rejected value", () => {
+    const failure = SdkQueryError.fromCause("iterate", `out of usage for ${marker}`);
+    const writes: Array<string> = [];
+    writeSdkFailureDiagnostic(failure, (line) => writes.push(line));
+    expect(writes).toStrictEqual([
+      '[claude-error] {"schemaVersion":1,"kind":"usage-limit","errorTag":"SdkQueryError","operation":"iterate"}\n',
+    ]);
+  });
 
   test.each([
     ["stderr with no isTTY property", {}, [cancelledRow], removeStderrTtyFlag],

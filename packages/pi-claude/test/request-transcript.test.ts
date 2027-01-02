@@ -224,6 +224,20 @@ B
     ]);
   });
 
+  test("does not insert blank lines for empty assistant deltas", () => {
+    const request = replay([
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "Before" },
+          { type: "text", text: "" },
+          { type: "text", text: "After" },
+        ],
+      },
+    ]);
+    expect(entries(request)).toStrictEqual([textBlock("<assistant>\nBefore\nAfter\n</assistant>")]);
+  });
+
   test("uses the active tool alias in calls and results for an unusual name", () => {
     const request = replay(
       [assistant(call("call-1", "probe.v2", { path: "a" })), result("call-1", "probe.v2", "A")],
@@ -730,6 +744,9 @@ describe("Printed tool calls", () => {
     ["an XML call on a new line", `Sure:\n${xml}`, true],
     ["an indented XML call", `Sure:\n \t${xml}`, true],
     ["a standalone JSON call", json, true],
+    ["empty assistant JSON content", '{"role":"assistant"}', false],
+    ["a final stray brace", `${json} }`, false],
+    ["a JSON call with a trailing line comment", `${json}\nnot a call`, false],
     [
       "nested JSON with unrelated children",
       '{"content":[{},42,"ignored",{"type":"toolCall","name":"read"}]}',
@@ -747,6 +764,11 @@ describe("Printed tool calls", () => {
     ],
     ["JSON beginning at the fourth candidate from the end", fourCandidates, true],
     ["JSON beginning at the fifth candidate from the end", fiveCandidates, false],
+    [
+      "a JSON string containing a Unicode line separator and backticks",
+      '{"type":"toolCall","name":"read ```"}',
+      true,
+    ],
     ["invalid JSON", '{"type":"toolCall","name":"read",}', false],
     [
       "a JSON text block mentioning a tool",
@@ -762,6 +784,8 @@ describe("Printed tool calls", () => {
     ["XML with trailing prose", `${xml}\nThis is an example.`, false],
     ["XML for a foreign namespace", '<call id="x" tool="mcp__other__read">{}</call>', false],
     ["XML in a closed fence", `\`\`\`xml\n${xml}\n\`\`\``, false],
+    ["inline backticks before an XML call", `Use \`\`\` inline syntax.\n${xml}`, true],
+    ["inline backticks before a JSON call", `Use \`\`\` inline syntax.\n${json}`, true],
     ["XML in an open fence", ` \t\`\`\`xml\n${xml}`, false],
     ["JSON in a closed fence", `\`\`\`json\n${json}\n\`\`\``, false],
     ["JSON in an open fence", ` \t\`\`\`json\n${json}`, false],
@@ -771,6 +795,21 @@ describe("Printed tool calls", () => {
     [
       "an attribute whose name only ends in tool",
       '<call id="x" data-tool="mcp__pi__read">{}</call>',
+      false,
+    ],
+    [
+      "an XML call with malformed argument text",
+      '<call tool="mcp__pi__read">not JSON</call>',
+      true,
+    ],
+    [
+      "an inline fence in XML arguments",
+      '<call tool="mcp__pi__read">plain text\n```example\n</call>',
+      true,
+    ],
+    [
+      "an inline call opener before an earlier closer, followed by a stray close",
+      '<call tool="mcp__pi__read">seen <call example>x</call> in prose</call>',
       false,
     ],
     ["a tool attribute written first", '<call tool="mcp__pi__read" id="x">{}</call>', true],

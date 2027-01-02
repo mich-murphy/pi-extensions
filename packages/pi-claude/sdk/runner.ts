@@ -3,9 +3,8 @@ import process from "node:process";
 import { createSdkMcpServer, query } from "@anthropic-ai/claude-agent-sdk";
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { Cause, Data, Effect, Result, Schema, Stream } from "effect";
+import { Cause, Data, Effect, Match, Result, Schema, Stream } from "effect";
 import type { Scope, Types } from "effect";
-import { absurd } from "effect/Function";
 import type { AgentRequest } from "../agent-request";
 import type { AgentSdkRun, BridgeEvent, TokenUsage } from "../bridge";
 import type { CacheDiagnosticTracker, CacheUsageMetadata } from "../cache-tracker";
@@ -117,11 +116,12 @@ function createQueryCapture(
       return (
         fallbackError ??
         (validationRecovery === undefined &&
-        deferred.invalidGatewayCalls +
-          deferred.unexpectedToolCalls +
-          deferred.uncapturedBatchCalls +
-          deferred.sdkRejectedCalls >
-          0
+        [
+          deferred.invalidGatewayCalls,
+          deferred.unexpectedToolCalls,
+          deferred.uncapturedBatchCalls,
+          deferred.sdkRejectedCalls,
+        ].some((count) => count !== 0)
           ? new SdkResultError({
               terminalReason: "tool_deferred_unavailable",
               category: "tool-contract",
@@ -157,15 +157,15 @@ function reasoningOptions({
     return {};
   }
 
-  const reasoning = options?.reasoning;
+  const manualBudget = usesManualThinkingBudget(model);
+  if (!options?.reasoning) {
+    return manualBudget ? { thinking: { type: "disabled" } } : {};
+  }
 
-  if (usesManualThinkingBudget(model)) {
-    if (!reasoning) {
-      return { thinking: { type: "disabled" } };
-    }
-
+  const { reasoning } = options;
+  if (manualBudget) {
     const level = reasoning === "xhigh" || reasoning === "max" ? "high" : reasoning;
-    const requested = options?.thinkingBudgets?.[level];
+    const requested = options.thinkingBudgets?.[level];
 
     const budget =
       requested !== undefined && Number.isFinite(requested) ? requested : thinkingBudgets[level];
@@ -178,12 +178,12 @@ function reasoningOptions({
     };
   }
 
-  return reasoning ? { effort: reasoning === "minimal" ? "low" : reasoning } : {};
+  return { effort: reasoning === "minimal" ? "low" : reasoning };
 }
 
 function claudeCodeRetries(requested: number | undefined): number {
-  return requested !== undefined && Number.isFinite(requested) && requested >= 0
-    ? Math.floor(requested)
+  return requested !== undefined && Number.isFinite(requested)
+    ? Math.max(0, Math.floor(requested))
     : 0;
 }
 
@@ -246,22 +246,22 @@ function queryParameters(
     },
   };
 
-  if (catalog.length > 0) {
-    options.mcpServers = {
-      pi: createMcpServer({
-        name: "pi",
-        version: "0.1.0",
-        tools: createDeferredPiTools(catalog, onFallback),
-        alwaysLoad: true,
-      }),
-    };
-    options.allowedTools = ["mcp__pi__*"];
+  const prompt = buildPromptStream(request.promptBlocks, request.cacheBreakpoints, ttl);
+  if (catalog.length === 0) {
+    return { prompt, options };
   }
 
-  return {
-    prompt: buildPromptStream(request.promptBlocks, request.cacheBreakpoints, ttl),
-    options,
+  options.mcpServers = {
+    pi: createMcpServer({
+      name: "pi",
+      version: "0.1.0",
+      tools: createDeferredPiTools(catalog, onFallback),
+      alwaysLoad: true,
+    }),
   };
+  options.allowedTools = ["mcp__pi__*"];
+
+  return { prompt, options };
 }
 
 function failedResultEvent(
@@ -284,7 +284,11 @@ function lostToolCall(
   { assistantToolUses, modelRequests }: QueryProgress,
   reportedInResult: boolean,
 ): boolean {
-  return (reportedInResult || assistantToolUses > 0) && modelRequests <= 1;
+  if (assistantToolUses === 0 && !reportedInResult) {
+    return false;
+  }
+
+  return modelRequests <= 1;
 }
 
 function terminalEvent(
@@ -301,31 +305,31 @@ function terminalEvent(
     return failedResultEvent(result.error, progress);
   }
 
-  if (batchStopped && calls.length === 0) {
-    return failed(
-      new SdkProtocolError({
-        messageType: "result",
-        detail: "stopped batch had no recoverable calls",
-      }),
-    );
-  }
-
   const deferred =
     result.stopReason === "stop" &&
     (result.terminalReason === "tool_deferred" ||
       (batchStopped && result.terminalReason === "hook_stopped"));
 
-  if (deferred && calls.length === 0) {
-    const detail = "tool handoff terminal result captured no calls";
+  if (calls.length === 0) {
+    if (batchStopped) {
+      return failed(
+        new SdkProtocolError({
+          messageType: "result",
+          detail: "stopped batch had no recoverable calls",
+        }),
+      );
+    }
 
-    return failed(new SdkProtocolError({ messageType: "result", detail }));
-  }
+    if (deferred) {
+      const detail = "tool handoff terminal result captured no calls";
 
-  if (calls.length === 0 && lostToolCall(progress, result.reportedToolUse === true)) {
-    return failed(new SdkStreamInterruptedError({ evidence: "lost-tool-call" }));
-  }
+      return failed(new SdkProtocolError({ messageType: "result", detail }));
+    }
 
-  if (!deferred && calls.length > 0) {
+    if (lostToolCall(progress, result.reportedToolUse === true)) {
+      return failed(new SdkStreamInterruptedError({ evidence: "lost-tool-call" }));
+    }
+  } else if (!deferred) {
     const detail = `captured deferred calls but terminal_reason was ${result.terminalReason ?? "missing"}`;
 
     return failed(new SdkProtocolError({ messageType: "result", detail }));
@@ -407,72 +411,63 @@ function advanceUsage(
   };
 }
 
-function advance(progress: QueryProgress, message: SdkMessage): Advanced {
-  switch (message.type) {
-    case "text_delta":
-    case "thinking_delta": {
-      return { progress, event: message };
-    }
+function advance(progress: QueryProgress, frame: SdkMessage): Advanced {
+  const delta = (event: Extract<SdkMessage, { text: string }>): Advanced => ({ progress, event });
+  const ignore = (): Advanced => ({ progress, event: undefined });
+  return Match.value(frame).pipe(
+    Match.withReturnType<Advanced>(),
+    Match.discriminatorsExhaustive("type")({
+      text_delta: delta,
+      thinking_delta: delta,
+      usage: (usage) => advanceUsage(progress, usage),
+      result: (message) => {
+        if (message.usage === undefined) {
+          return { progress: { ...progress, result: message }, event: undefined };
+        }
 
-    case "usage": {
-      return advanceUsage(progress, message);
-    }
+        const usage = applyUsage(progress.usage, message.usage, "turn");
 
-    case "result": {
-      if (message.usage === undefined) {
-        return { progress: { ...progress, result: message }, event: undefined };
-      }
+        const unchanged =
+          progress.usage !== undefined &&
+          progress.usage.input === usage.input &&
+          progress.usage.output === usage.output &&
+          progress.usage.cacheRead === usage.cacheRead &&
+          progress.usage.cacheWrite === usage.cacheWrite &&
+          progress.usage.cacheWrite1h === usage.cacheWrite1h;
 
-      const usage = applyUsage(progress.usage, message.usage, "turn");
+        return {
+          progress: { ...progress, usage, result: message },
+          event: unchanged ? undefined : { type: "usage", usage },
+        };
+      },
+      tool_results: (message) => {
+        return {
+          progress: {
+            ...progress,
+            errorToolResults: progress.errorToolResults + message.errorToolResults,
+          },
+          event: undefined,
+        };
+      },
+      usage_limit: (message) => {
+        return {
+          progress: {
+            ...progress,
+            usageLimitResetsAt: message.resetsAt,
+            usageLimitRejected: message.rejected,
+          },
+          event: undefined,
+        };
+      },
 
-      const unchanged =
-        progress.usage !== undefined &&
-        progress.usage.input === usage.input &&
-        progress.usage.output === usage.output &&
-        progress.usage.cacheRead === usage.cacheRead &&
-        progress.usage.cacheWrite === usage.cacheWrite &&
-        progress.usage.cacheWrite1h === usage.cacheWrite1h;
-
-      return {
-        progress: { ...progress, usage, result: message },
-        event: unchanged ? undefined : { type: "usage", usage },
-      };
-    }
-
-    case "tool_results": {
-      return {
-        progress: {
-          ...progress,
-          errorToolResults: progress.errorToolResults + message.errorToolResults,
-        },
+      refusal: (message) => ({
+        progress: { ...progress, refusalCategory: message.category },
         event: undefined,
-      };
-    }
-
-    case "usage_limit": {
-      return {
-        progress: {
-          ...progress,
-          usageLimitResetsAt: message.resetsAt,
-          usageLimitRejected: message.rejected,
-        },
-        event: undefined,
-      };
-    }
-
-    case "refusal": {
-      return { progress: { ...progress, refusalCategory: message.category }, event: undefined };
-    }
-
-    case "api_retry":
-    case "ignored": {
-      return { progress, event: undefined };
-    }
-
-    default: {
-      return absurd(message);
-    }
-  }
+      }),
+      api_retry: ignore,
+      ignored: ignore,
+    }),
+  );
 }
 
 type QueryStep = Data.TaggedEnum<{
@@ -595,7 +590,7 @@ function step(
         parsed.success.type !== "result" ||
         parsed.success.result._tag !== "failed")
     ) {
-      return [progress, [settle(capture, progress, callerSignal)]];
+      return [progress, []];
     }
 
     if (Result.isFailure(parsed)) {
@@ -640,9 +635,7 @@ function querySteps(
           ? Effect.void
           : instrumentEvent(signal, async () => onEvent(event, turn.model)).pipe(
               Effect.catch((error) =>
-                error instanceof SdkQueryError && error.reason._tag === "Cancelled"
-                  ? Effect.void
-                  : Effect.fail(error),
+                error instanceof SdkQueryError ? Effect.void : Effect.fail(error),
               ),
             )
       ).pipe(Effect.as(event));
@@ -741,8 +734,11 @@ function queryUsageMetadata(
 }
 
 function startedApiFailure(terminal: BridgeEvent, progress: QueryProgress): BridgeEvent {
+  if (progress.modelRequests === 0) {
+    return terminal;
+  }
+
   return terminal.type === "failed" &&
-    progress.modelRequests > 0 &&
     terminal.error._tag === "SdkResultError" &&
     terminal.error.terminalReason === "api_error" &&
     effectiveResultCategory(terminal.error.category, terminal.error.apiError) === "provider"

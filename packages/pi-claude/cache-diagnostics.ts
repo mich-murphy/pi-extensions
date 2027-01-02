@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import { createCacheDiagnosticTracker } from "./cache-tracker";
 import type { CacheDiagnosticTracker } from "./cache-tracker";
 import { writeRedirectedDiagnostic } from "./diagnostic-output";
@@ -12,7 +12,7 @@ export function parseCacheDiagnosticsMode(
 ): CacheDiagnosticsMode {
   const file = claudeVariable(environment, "PI_CLAUDE_CACHE_DIAGNOSTICS_FILE");
 
-  if (file !== undefined && file.length > 0) {
+  if (file !== undefined && file !== "") {
     return { file };
   }
 
@@ -22,13 +22,9 @@ export function parseCacheDiagnosticsMode(
 }
 
 function appendDiagnostic(file: string, line: string): void {
-  try {
+  Result.try(() => {
     appendFileSync(file, line, { mode: 0o600 });
-  } catch {
-    return undefined;
-  }
-
-  return undefined;
+  });
 }
 
 export const cacheDiagnosticsTracker = Effect.fnUntraced(function* (

@@ -52,7 +52,7 @@ export function createPlanLimitedRunner(options: PlanLimitOptions): AgentSdkRun 
   ): Promise<SdkRunError | undefined> => {
     let seen = limitsSeen(modelId);
 
-    if ((cleared.get(modelId) ?? 0) >= seen || allowExtraUsage()) {
+    if ((cleared.get(modelId) ?? 0) === seen || allowExtraUsage()) {
       return undefined;
     }
 
