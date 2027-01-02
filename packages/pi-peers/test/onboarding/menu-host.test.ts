@@ -328,10 +328,14 @@ describe("Peers menu host", () => {
     },
   );
 
-  test.each(["Apply: Ready", "Reconnect", "Turn off peers"] as const)(
+  test.each([
+    ["Apply: Ready", busy],
+    ["Reconnect", "Retry connecting this Pi. It never restarts a shared gateway."],
+    ["Turn off peers", busy],
+  ] as const)(
     "A still-offered %s reply cannot borrow another menu's ownership",
-    async (staleChoice) => {
-      await expectHeldConsent(staleChoice);
+    async (choice, note) => {
+      await expectHeldConsent(choice, note);
     },
   );
 
@@ -597,7 +601,10 @@ async function expectFreshOwnership(
   });
 }
 
-async function expectHeldConsent(staleChoice: "Apply: Ready" | "Reconnect" | "Turn off peers") {
+async function expectHeldConsent(
+  staleChoice: "Apply: Ready" | "Reconnect" | "Turn off peers",
+  note: string,
+) {
   const box = await sandbox();
   const stub = await gatewayStub(box);
   const { paths } = await seedManaged(box, stub.executable);
@@ -640,11 +647,7 @@ async function expectHeldConsent(staleChoice: "Apply: Ready" | "Reconnect" | "Tu
   await entered.promise;
   stale.answer(staleChoice);
   const again = await host.menu.screen(index++);
-  expect(again.title).toContain(
-    staleChoice === "Reconnect"
-      ? "Retry connecting this Pi. It never restarts a shared gateway."
-      : busy,
-  );
+  expect(again.title).toContain(note);
   expect(again.title.split("\n")[0]).toBe(stale.title.split("\n")[0]);
   expect(again).toMatchObject({
     choices: expect.arrayContaining([

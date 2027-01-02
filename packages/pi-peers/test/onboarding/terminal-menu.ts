@@ -28,21 +28,6 @@ function isPeersMenu(view: Component): view is PeersMenu {
   return Object.getPrototypeOf(view) === PeersMenu.prototype;
 }
 
-function rowChoices(screen: Screen): ReadonlyArray<{ id: string; label: string }> {
-  if (screen.kind === "list") {
-    return screen.rows().map(({ id, label, value }) => ({
-      id,
-      label: value === "" ? label : `${label}: ${value}`,
-    }));
-  }
-  if (screen.kind === "toggle") {
-    return screen
-      .items()
-      .map(({ id, label, on }) => ({ id, label: `${label}: ${on ? "On" : "Off"}` }));
-  }
-  return [];
-}
-
 function screenDetails(screen: Screen): ReadonlyArray<string | undefined> {
   if (screen.kind === "list") {
     return [screen.note];
@@ -54,7 +39,7 @@ function screenDetails(screen: Screen): ReadonlyArray<string | undefined> {
 }
 
 function pressChoice(view: PeersMenu, screen: Screen, id: string | undefined): void {
-  const current = rowChoices(screen);
+  const current = view.entries(screen);
   const target = current.findIndex((row) => row.id === id);
   assert(target >= 0, `No longer offered: ${id ?? "missing row"}`);
   const cursor = view.cursor(screen, current.length);
@@ -71,9 +56,9 @@ function snapshot(view: PeersMenu, answered: () => void): MenuScreen | undefined
   if (model.closed || model.busy || screen.kind === "progress") {
     return undefined;
   }
-  const rows = rowChoices(screen);
+  const rows = view.entries(screen);
   const choices = [
-    ...rows.map(({ label }) => label),
+    ...rows.map(({ label, value }) => (value === "" ? label : `${label}: ${value}`)),
     ...(screen.kind === "outcome" ? ["Close"] : []),
     ...(model.depth === 0 ? [] : ["Back"]),
   ];
@@ -83,25 +68,24 @@ function snapshot(view: PeersMenu, answered: () => void): MenuScreen | undefined
   let used = false;
   const answer = (value: string | undefined): void => {
     assert(!used, `Already answered: ${title}`);
-    assert(model.top === screen && !model.closed, `No longer showing: ${title}`);
-    if (screen.kind !== "text" && value !== undefined) {
-      assert(
-        choices.includes(value),
-        `Answer ${JSON.stringify(value)} is not offered by ${title}. Options: ${JSON.stringify(choices)}`,
-      );
-    }
+    assert(!model.closed, `Menu closed before answering: ${title}`);
+    assert(model.top === screen, `No longer showing: ${title}`);
+    assert(
+      screen.kind === "text" || value === undefined || choices.includes(value),
+      `Answer ${JSON.stringify(value)} is not offered by ${title}. Options: ${JSON.stringify(choices)}`,
+    );
     used = true;
     answered();
-    if (value === undefined || (value === "Back" && screen.kind !== "text")) {
-      view.handleInput(escape);
-    } else if (screen.kind === "text") {
+    if (screen.kind === "text" && value !== undefined) {
       view.handleInput("\u0015");
       view.handleInput(`\u001b[200~${value}\u001b[201~`);
       view.handleInput(enter);
+    } else if (value === undefined || value === "Back") {
+      view.handleInput(escape);
     } else if (screen.kind === "outcome") {
       view.handleInput(enter);
     } else {
-      pressChoice(view, screen, rows.find(({ label }) => label === value)?.id);
+      pressChoice(view, screen, rows[choices.indexOf(value)]?.id);
     }
   };
   return screen.kind === "text"

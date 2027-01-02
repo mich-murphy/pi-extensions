@@ -16,7 +16,7 @@ import type {
 } from "@earendil-works/pi-tui";
 import { visibleText } from "../../adapter/config.ts";
 import { hint } from "./model.ts";
-import type { MenuModel, Screen } from "./model.ts";
+import type { MenuModel, Row, Screen } from "./model.ts";
 
 export type MenuHost = {
   readonly tui: TUI;
@@ -24,13 +24,6 @@ export type MenuHost = {
   readonly keybindings: KeybindingsManager;
   readonly done: () => void;
   readonly detached?: () => void;
-};
-
-type Entry = {
-  readonly id: string;
-  readonly label: string;
-  readonly value: string;
-  readonly description?: string;
 };
 
 type TextScreen = Extract<Screen, { kind: "text" }>;
@@ -184,7 +177,7 @@ export class PeersMenu implements Component, Focusable {
     return Math.max(3, Math.min(12, this.host.tui.terminal.rows - 15));
   }
 
-  private entries(screen: Screen): ReadonlyArray<Entry> {
+  entries(screen: Screen): ReadonlyArray<Omit<Row, "activation">> {
     if (screen.kind === "list") {
       return screen.rows();
     }
