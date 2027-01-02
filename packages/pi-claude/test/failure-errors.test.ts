@@ -1,15 +1,11 @@
-import { chmod, readFile, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { AbortError } from "@anthropic-ai/claude-agent-sdk";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { Result, Effect } from "effect";
+import { Result } from "effect";
 import { Type } from "typebox";
-import { assert, describe, expect, test, vi } from "vitest";
+import { assert, describe, expect, test } from "vitest";
 import { createAgentSdkStream } from "../bridge";
-import { cacheDiagnosticsTracker, parseCacheDiagnosticsMode } from "../cache-diagnostics";
-import type { CacheDiagnosticsMode } from "../cache-diagnostics";
 import {
   SdkInstrumentationError,
   SdkInternalContinuationError,
@@ -39,7 +35,6 @@ import {
 import { failureOf, queryWith, runTurn } from "./runner-fixture";
 import { withStderr } from "./support/diagnostics";
 import { scriptedQuery } from "./support/sdk";
-import { withWorkspace } from "./support/workspace";
 
 const marker = "SYNTHETIC_FAILURE_PRIVATE";
 const generic = "Claude Code stopped with an error but did not say why.";
@@ -649,33 +644,14 @@ describe("Public Claude runner and query errors", () => {
   );
 });
 
-const cacheMarker = "SYNTHETIC_CACHE_PRIVATE";
-const cacheRequest =
-  '{"type":"request","turn":1,"model":"offline-model","ttl":"5m","blocks":1,"textCharacters":23,"imageBase64Characters":0,"breakpoints":[0],"commonPrefixBlocks":0,"commonPrefixCharacters":0,"contentFingerprint":"a8e8f7381ffd90c6","systemFingerprint":"a8e8f7381ffd90c6","prefixChange":"first","reusablePrefixFingerprint":"a8e8f7381ffd90c6"}';
-const cacheUsage =
-  '{"type":"usage","turn":1,"input":5,"output":2,"cacheRead":95,"cacheWrite":0,"promptTokens":100,"cacheReadPercent":95,"possibleCollapse":false,"expectedReusableCharacters":0}';
-const nextCacheRequest =
-  '{"type":"request","turn":2,"model":"offline-model","ttl":"5m","blocks":1,"textCharacters":23,"imageBase64Characters":0,"breakpoints":[0],"commonPrefixBlocks":1,"commonPrefixCharacters":23,"contentFingerprint":"a8e8f7381ffd90c6","systemFingerprint":"a8e8f7381ffd90c6","prefixChange":"appended","reusablePrefixFingerprint":"a8e8f7381ffd90c6","msSincePreviousRequest":1000}';
-const nextCacheUsage =
-  '{"type":"usage","turn":2,"input":5,"output":2,"cacheRead":95,"cacheWrite":0,"promptTokens":100,"cacheReadPercent":95,"possibleCollapse":false,"expectedReusableCharacters":23}';
-const cacheLines = [`[claude-cache] ${cacheRequest}\n`, `[claude-cache] ${cacheUsage}\n`];
+const failureMarker = "SYNTHETIC_FAILURE_DIAGNOSTIC_PRIVATE";
 const cancelledRow =
   '[claude-error] {"schemaVersion":1,"kind":"cancelled","errorTag":"SdkQueryError","operation":"iterate"}\n';
-const enable = { PI_CLAUDE_CACHE_DIAGNOSTICS: "1" };
-const brokenPipe = Object.assign(new Error(`write failed ${cacheMarker}`), { code: "EPIPE" });
+const brokenPipe = Object.assign(new Error(`write failed ${failureMarker}`), { code: "EPIPE" });
 
 function removeStderrTtyFlag() {
   Reflect.deleteProperty(process.stderr, "isTTY");
   expect(Reflect.has(process.stderr, "isTTY")).toBe(false);
-}
-
-function cacheRecorder(mode: CacheDiagnosticsMode) {
-  const track = Effect.runSync(cacheDiagnosticsTracker(mode));
-  return () =>
-    track?.("offline-model", {
-      promptBlocks: [{ text: cacheMarker, images: [] }],
-      cacheBreakpoints: [0],
-    })({ input: 5, output: 2, cacheRead: 95, cacheWrite: 0 });
 }
 
 describe("Claude failure diagnostics", () => {
@@ -692,7 +668,7 @@ describe("Claude failure diagnostics", () => {
     ],
     [
       "an invalid result frame",
-      new SdkProtocolError({ messageType: "result", detail: cacheMarker }),
+      new SdkProtocolError({ messageType: "result", detail: failureMarker }),
       '{"schemaVersion":1,"kind":"protocol","errorTag":"SdkProtocolError"}',
     ],
     [
@@ -702,7 +678,7 @@ describe("Claude failure diagnostics", () => {
     ],
     [
       "a bridge rejection",
-      new SdkProviderDefect({ reason: "run-rejected", cause: new Error(cacheMarker) }),
+      new SdkProviderDefect({ reason: "run-rejected", cause: new Error(failureMarker) }),
       '{"schemaVersion":1,"kind":"defect","errorTag":"SdkProviderDefect"}',
     ],
     [
@@ -719,7 +695,7 @@ describe("Claude failure diagnostics", () => {
     const lines: Array<string> = [];
     writeSdkFailureDiagnostic(failure, (line) => lines.push(line));
     expect(lines).toStrictEqual([`[claude-error] ${row}\n`]);
-    expect(lines.join("")).not.toContain(cacheMarker);
+    expect(lines.join("")).not.toContain(failureMarker);
   });
 
   test.each([
@@ -746,7 +722,7 @@ describe("Claude failure diagnostics", () => {
   ] as const)(
     "projects unclassified %s wording to a kind without copying provider text",
     (_label, wording, row) => {
-      const cause = new Error(wording, { cause: cacheMarker });
+      const cause = new Error(wording, { cause: failureMarker });
       const error = SdkQueryError.fromCause("iterate", cause);
       const lines: Array<string> = [];
       expect(error.reason).toStrictEqual({ _tag: "Unclassified" });
@@ -766,23 +742,23 @@ describe("Claude failure diagnostics", () => {
       undefined,
     ],
   ] as const)(
-    "handles cancellation diagnostics on %s without enabling cache diagnostics",
+    "handles cancellation diagnostics on %s",
     async (_label, stderr, expected, prepareStderr) => {
       const sdk = scriptedQuery({
         steps: [
           () => {
-            throw Object.assign(new Error(`provider wording /offline/${cacheMarker}`), {
+            throw Object.assign(new Error(`provider wording /offline/${failureMarker}`), {
               errorClass: "aborted",
             });
           },
         ],
       });
       const run = createClaudeAgentSdkRunner({
-        claudeExecutable: `/offline/${cacheMarker}/claude`,
+        claudeExecutable: `/offline/${failureMarker}/claude`,
         sdkEnvironment: {},
         runSdkQuery: sdk.runSdkQuery,
       });
-      const context = contextFixture({ messages: [{ role: "user", content: cacheMarker }] });
+      const context = contextFixture({ messages: [{ role: "user", content: failureMarker }] });
       await withStderr(async (writes) => {
         prepareStderr?.();
         const stream = createAgentSdkStream({ model: sonnet, context, options: {}, run });
@@ -794,102 +770,8 @@ describe("Claude failure diagnostics", () => {
           errorMessage: "The request was cancelled.",
         });
         expect(writes).toStrictEqual(expected);
-        expect(JSON.stringify({ events, writes })).not.toContain(cacheMarker);
+        expect(JSON.stringify({ events, writes })).not.toContain(failureMarker);
       }, stderr);
     },
   );
-});
-
-describe("Claude cache diagnostic sinks", () => {
-  test.each([
-    ["redirected stderr when enabled", enable, { isTTY: false }, cacheLines],
-    ["stderr with no isTTY value when enabled", enable, {}, cacheLines],
-    ["terminal stderr even when enabled", enable, { isTTY: true }, []],
-    ["redirected stderr by default", {}, { isTTY: false }, []],
-    ["an empty enable setting", { PI_CLAUDE_CACHE_DIAGNOSTICS: "" }, { isTTY: false }, []],
-    ["a non-enabling value", { PI_CLAUDE_CACHE_DIAGNOSTICS: "0" }, { isTTY: false }, []],
-    [
-      "an empty file setting with stderr enabled",
-      { ...enable, PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: "" },
-      { isTTY: false },
-      cacheLines,
-    ],
-    ["a failing redirected write", enable, { isTTY: false, writeError: brokenPipe }, cacheLines],
-  ] as const)(
-    "writes exactly the opted-in cache rows for %s",
-    async (_label, env, stderr, expected) => {
-      await withStderr(async (writes) => {
-        cacheRecorder(parseCacheDiagnosticsMode(env))();
-        expect(writes).toStrictEqual(expected);
-        expect(writes.join("")).not.toContain(cacheMarker);
-      }, stderr);
-    },
-  );
-
-  test("appends bare request and usage rows to a private explicit file even on a terminal", async () => {
-    await withWorkspace(async ({ cwd }) => {
-      const file = join(cwd, `${cacheMarker}.jsonl`);
-      await withStderr(
-        async (writes) => {
-          vi.useFakeTimers({ now: 0, toFake: ["Date"] });
-          try {
-            const record = cacheRecorder(
-              parseCacheDiagnosticsMode({ ...enable, PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: file }),
-            );
-            record();
-            await expect(readFile(file, "utf8")).resolves.toBe(`${cacheRequest}\n${cacheUsage}\n`);
-            const created = await stat(file);
-            expect(created.mode & 0o777).toBe(0o600);
-            vi.setSystemTime(1000);
-            record();
-            const rows = [cacheRequest, cacheUsage, nextCacheRequest, nextCacheUsage];
-            await expect(readFile(file, "utf8")).resolves.toBe(`${rows.join("\n")}\n`);
-            expect(writes).toStrictEqual([]);
-          } finally {
-            vi.useRealTimers();
-          }
-        },
-        { isTTY: true },
-      );
-    });
-  });
-
-  test("an explicit file beats the stderr toggle without changing existing file permissions", async () => {
-    await withWorkspace(async ({ cwd }) => {
-      const file = join(cwd, "existing.jsonl");
-      await writeFile(file, '{"previous":true}\n');
-      await chmod(file, 0o640);
-      await withStderr(
-        async (writes) => {
-          cacheRecorder(
-            parseCacheDiagnosticsMode({ ...enable, PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: file }),
-          )();
-          await expect(readFile(file, "utf8")).resolves.toBe(
-            `{"previous":true}\n${cacheRequest}\n${cacheUsage}\n`,
-          );
-          const existing = await stat(file);
-          expect(existing.mode & 0o777).toBe(0o640);
-          expect(writes).toStrictEqual([]);
-        },
-        { isTTY: false },
-      );
-    });
-  });
-
-  test("a missing parent for an explicit file does not fail or fall back to redirected stderr", async () => {
-    await withWorkspace(async ({ cwd }) => {
-      const file = join(cwd, "missing-parent", `${cacheMarker}.jsonl`);
-      await withStderr(
-        async (writes) => {
-          const record = cacheRecorder(
-            parseCacheDiagnosticsMode({ ...enable, PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: file }),
-          );
-          expect(record).not.toThrow();
-          await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
-          expect(writes).toStrictEqual([]);
-        },
-        { isTTY: false },
-      );
-    });
-  });
 });

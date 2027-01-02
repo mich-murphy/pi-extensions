@@ -77,23 +77,9 @@ describe("Registered Claude command", () => {
 
   test.each([
     ["absent", {}, extraUsageBlocked],
-    ["modern on", { PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" }, allowed],
-    ["legacy on", { PI_CLAUDE_SDK_ALLOW_EXTRA_USAGE: "1" }, allowed],
-    [
-      "modern zero masks legacy on",
-      { PI_CLAUDE_ALLOW_EXTRA_USAGE: "0", PI_CLAUDE_SDK_ALLOW_EXTRA_USAGE: "1" },
-      extraUsageBlocked,
-    ],
-    [
-      "modern on masks legacy zero",
-      { PI_CLAUDE_ALLOW_EXTRA_USAGE: "1", PI_CLAUDE_SDK_ALLOW_EXTRA_USAGE: "0" },
-      allowed,
-    ],
-    [
-      "modern empty masks legacy on",
-      { PI_CLAUDE_ALLOW_EXTRA_USAGE: "", PI_CLAUDE_SDK_ALLOW_EXTRA_USAGE: "1" },
-      extraUsageBlocked,
-    ],
+    ["on", { PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" }, allowed],
+    ["zero", { PI_CLAUDE_ALLOW_EXTRA_USAGE: "0" }, extraUsageBlocked],
+    ["empty", { PI_CLAUDE_ALLOW_EXTRA_USAGE: "" }, extraUsageBlocked],
     ["non-exact on", { PI_CLAUDE_ALLOW_EXTRA_USAGE: " 1" }, extraUsageBlocked],
     ["arbitrary truthy value", { PI_CLAUDE_ALLOW_EXTRA_USAGE: "true" }, extraUsageBlocked],
   ] as const)(

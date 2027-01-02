@@ -8,7 +8,6 @@ import type { Scope, Types } from "effect";
 import { absurd } from "effect/Function";
 import type { AgentRequest } from "../agent-request";
 import type { AgentSdkRun, BridgeEvent, TokenUsage } from "../bridge";
-import type { CacheDiagnosticTracker, CacheUsageMetadata } from "../cache-tracker";
 import { sdkModelSelectorFor, undatedModelId } from "../models";
 import { resolveClaudeExecutable, tooOldClaudeCode } from "./claude-executable";
 import { createDeferredCallCapture, createDeferredPiTools } from "./deferred-tools";
@@ -30,6 +29,7 @@ import type { SdkMessage } from "./messages";
 import { buildPromptStream, cacheTtlFor } from "./prompt-stream";
 import type { CacheTtl } from "./prompt-stream";
 import { queryDiagnostics } from "./query-diagnostics";
+import type { QueryDiagnostics } from "./query-diagnostics";
 import { ownQuery } from "./query-lifetime";
 import type { QueryLifetime } from "./query-lifetime";
 import { effectiveResultCategory } from "./result-failure";
@@ -46,13 +46,21 @@ export type ModelObservation = {
   readonly maxOutputTokens: number | undefined;
 };
 
+export type QueryUsageMetadata = {
+  readonly query: QueryDiagnostics;
+};
+
+export type QueryObserver = (
+  request: AgentRequest,
+) => (usage: TokenUsage | undefined, metadata: QueryUsageMetadata) => void;
+
 export type RunnerOptions = {
   readonly runSdkQuery?: RunSdkQuery;
   readonly claudeExecutable?: string;
   readonly validationRecovery?: "pi-tool-loop";
   readonly createMcpServer?: typeof createSdkMcpServer;
   readonly sdkEnvironment?: Readonly<Record<string, string | undefined>>;
-  readonly cacheDiagnostics?: CacheDiagnosticTracker | undefined;
+  readonly queryObserver?: QueryObserver;
   readonly modelObserver?: (observation: ModelObservation) => void;
   readonly usageLimitObserver?: (limit: UsageLimitObservation) => void | Promise<void>;
   readonly allowExtraUsage?: () => boolean;
@@ -668,7 +676,7 @@ type TurnObservers = {
   readonly selector: string;
   readonly modelObserver: RunnerOptions["modelObserver"];
   readonly usageLimitObserver: RunnerOptions["usageLimitObserver"];
-  readonly recordUsage: ReturnType<CacheDiagnosticTracker> | undefined;
+  readonly recordUsage: ReturnType<QueryObserver> | undefined;
 };
 
 function conclude(
@@ -707,8 +715,8 @@ function queryUsageMetadata(
   terminal: BridgeEvent,
   progress: QueryProgress,
   capture: QueryCapture,
-): CacheUsageMetadata {
-  const { observedModel, result, apiError } = progress;
+): QueryUsageMetadata {
+  const { result, apiError } = progress;
   const queryInput: Types.Mutable<Parameters<typeof queryDiagnostics>[0]> = {
     outcome: terminal.type === "failed" ? "failed" : "completed",
     modelUsage: result?.modelUsage ?? {},
@@ -731,13 +739,7 @@ function queryUsageMetadata(
     queryInput.apiError = apiError;
   }
 
-  const metadata: Types.Mutable<CacheUsageMetadata> = { query: queryDiagnostics(queryInput) };
-
-  if (observedModel !== undefined) {
-    metadata.observedModel = observedModel;
-  }
-
-  return metadata;
+  return { query: queryDiagnostics(queryInput) };
 }
 
 function startedApiFailure(terminal: BridgeEvent, progress: QueryProgress): BridgeEvent {
@@ -792,7 +794,7 @@ const runTurn = Effect.fnUntraced(function* (
     runSdkQuery,
     claudeExecutable,
     sdkEnvironment,
-    cacheDiagnostics,
+    queryObserver,
     modelObserver,
     usageLimitObserver,
     createMcpServer,
@@ -866,10 +868,7 @@ const runTurn = Effect.fnUntraced(function* (
     options?.env?.PI_CACHE_RETENTION ?? sdkEnvironment.PI_CACHE_RETENTION,
   );
 
-  const recordUsage = cacheDiagnostics?.(`${model.provider}/${model.id}`, request, {
-    ttl,
-    reasoning: options?.reasoning,
-  });
+  const recordUsage = queryObserver?.(request);
 
   const started = Result.try({
     try: () =>

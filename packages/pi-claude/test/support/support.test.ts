@@ -1,10 +1,8 @@
-import { access } from "node:fs/promises";
+import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
-import { Effect } from "effect";
 import { assert, describe, expect, test } from "vitest";
 import { scriptedTurn } from "../../../../test-support/scripted-turn";
-import { cacheDiagnosticsTracker } from "../../cache-diagnostics";
 import { writeRedirectedDiagnostic } from "../../diagnostic-output";
 import { resultMessage } from "../fixtures";
 import { runTurn } from "../runner-fixture";
@@ -111,24 +109,14 @@ describe("Claude test support", () => {
     expect(recorded).toStrictEqual(["test line\n"]);
   });
 
-  test("reads JSONL from the real file sink without a stderr fallback", async () => {
+  test("reads JSONL rows from a file in order", async () => {
     await withWorkspace(async ({ cwd }) => {
-      const file = join(cwd, "cache.jsonl");
-      await withStderr(async (writes) => {
-        const track = Effect.runSync(cacheDiagnosticsTracker({ file }));
-        track?.("claude/sonnet", {
-          promptBlocks: [{ text: "hi", images: [] }],
-          cacheBreakpoints: [],
-        });
-        await expect(readDiagnosticRows(file)).resolves.toStrictEqual([
-          expect.objectContaining({
-            type: "request",
-            turn: 1,
-            model: "claude/sonnet",
-          }),
-        ]);
-        expect(writes).toStrictEqual([]);
-      });
+      const file = join(cwd, "fixture.jsonl");
+      await writeFile(file, '{"record":"first"}\n{"record":"second"}\n');
+      await expect(readDiagnosticRows(file)).resolves.toStrictEqual([
+        { record: "first" },
+        { record: "second" },
+      ]);
     });
   });
 

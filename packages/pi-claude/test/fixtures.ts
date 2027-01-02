@@ -119,13 +119,9 @@ export function requestFixture(overrides: Partial<AgentRequest> = {}): AgentRequ
     systemPrompt: "stable system prompt",
     promptBlocks: [textBlock("hello")],
     cacheBreakpoints: [],
-    toolDescription: "stable tools",
-    toolNames: new Set(["read"]),
-    tools: [...(overrides.toolNames ?? ["read"])].map((name) => ({
-      name,
-      description: name,
-      parameters: name === "read" ? Type.Object({ path: Type.String() }) : Type.Object({}),
-    })),
+    tools: [
+      { name: "read", description: "read", parameters: Type.Object({ path: Type.String() }) },
+    ],
     ...overrides,
   };
 }

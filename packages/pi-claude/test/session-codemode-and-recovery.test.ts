@@ -412,8 +412,8 @@ describe("durable recovery through Pi", () => {
           advertised.push(config.tools?.map(({ name }) => name));
           return createSdkMcpServer(config);
         },
-        cacheDiagnostics: () => (_usage, metadata) => {
-          requests.push(metadata?.query?.modelRequests);
+        queryObserver: () => (_usage, metadata) => {
+          requests.push(metadata.query.modelRequests);
         },
       });
       const lastRequests: Array<Awaited<ReturnType<typeof transcript>>> = [];

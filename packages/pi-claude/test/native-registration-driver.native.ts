@@ -30,7 +30,6 @@ const envKeys = [
   "CLAUDE_CONFIG_DIR",
   "DISABLE_PROMPT_CACHING",
   "PI_CLAUDE_CLI_CACHE",
-  "PI_CLAUDE_SDK_CLI_CACHE",
 ];
 
 const stubOptions = {
@@ -320,9 +319,6 @@ async function main() {
   const result = await registrationJourney(ws);
 
   process.env.PI_CLAUDE_ALLOW_EXTRA_USAGE = "1";
-  Reflect.deleteProperty(process.env, "PI_CLAUDE_CLI_CACHE");
-  process.env.PI_CLAUDE_SDK_CLI_CACHE = "1";
-  Reflect.deleteProperty(process.env, "PI_CLAUDE_CACHE_DIAGNOSTICS_FILE");
   await stageStub(ws, stubOptions);
   const seededOn = await withClaudeHost(ws, async (host) => {
     const { command, turn } = registeredTurn(host);

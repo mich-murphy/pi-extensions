@@ -1,9 +1,10 @@
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { assert, describe, expect, test, vi } from "vitest";
 import { createAgentSdkStream } from "../bridge";
-import type { CacheUsageMetadata } from "../cache-tracker";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
+import type { QueryUsageMetadata } from "../sdk/runner";
 import { subscriptionEnvironment } from "../sdk/subscription-environment";
 import {
   contextFixture,
@@ -705,7 +706,7 @@ describe("SDK retry ownership", () => {
     "interrupts an open request on %s without pulling later frames",
     async (_label, prefix, interruption, evidence, expected, opening = start) => {
       const { frames, onProviderStreamEvent } = observe();
-      const metadata: Array<CacheUsageMetadata | undefined> = [];
+      const metadata: Array<QueryUsageMetadata> = [];
       const sdk = scriptedQuery({
         steps: [
           async (params) => {
@@ -723,13 +724,13 @@ describe("SDK retry ownership", () => {
       const events = await runTurn(sdk.runSdkQuery, requestFixture(), {
         onProviderStreamEvent,
         sdkEnvironment: {},
-        cacheDiagnostics: () => (_usage, value) => {
+        queryObserver: () => (_usage, value) => {
           metadata.push(value);
         },
       });
       const admitted = [opening, ...prefix, interruption];
       expectTrace(sdk, frames, admitted);
-      expect(metadata.map((value) => value?.query?.modelRequests)).toStrictEqual([1]);
+      expect(metadata.map((value) => value.query.modelRequests)).toStrictEqual([1]);
       expect(events.slice(0, -1)).toStrictEqual(expected);
       expect(events.at(-1)).toMatchObject({
         type: "failed",
@@ -910,7 +911,9 @@ describe("SDK retry ownership", () => {
     const { frames, onProviderStreamEvent } = observe();
     const events = await runTurn(
       sdk.runSdkQuery,
-      requestFixture({ toolNames: new Set(["probe"]) }),
+      requestFixture({
+        tools: [{ name: "probe", description: "probe", parameters: Type.Object({}) }],
+      }),
       { onProviderStreamEvent, sdkEnvironment: {} },
     );
     expect(events.slice(0, -1)).toStrictEqual([noUsage, noUsage, noUsage]);

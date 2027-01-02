@@ -641,20 +641,16 @@ const publicError =
   "Claude Code 2.1.316 is too old; 2.1.317 or newer is required. Run `claude update`.";
 
 describe("Claude executable selection and admission", () => {
-  test("uses the old executable override only when the new override is absent", async () => {
+  test("resolves the executable override without changing the supplied environment", async () => {
     await withWorkspace(async ({ cwd }) => {
-      const oldPath = join(cwd, "legacy");
-      const newPath = join(cwd, "modern");
-      await Promise.all([file(oldPath, 0o700), file(newPath, 0o755)]);
-      const legacyEnv = { PATH: "", PI_CLAUDE_SDK_CLAUDE_PATH: oldPath };
+      const executable = join(cwd, "claude");
+      await file(executable, 0o700);
       const cases = [
-        [legacyEnv, oldPath],
-        [{ PATH: "", PI_CLAUDE_PATH: oldPath }, oldPath],
-        [{ ...legacyEnv, PI_CLAUDE_PATH: undefined }, oldPath],
-        [{ ...legacyEnv, PI_CLAUDE_PATH: newPath }, newPath],
-        [{ ...legacyEnv, PI_CLAUDE_PATH: "" }, undefined],
-        [{ ...legacyEnv, PI_CLAUDE_PATH: "0" }, undefined],
-        [{ ...legacyEnv, PI_CLAUDE_PATH: join(cwd, "missing") }, undefined],
+        [{ PATH: "", PI_CLAUDE_PATH: executable }, executable],
+        [{ PATH: "", PI_CLAUDE_PATH: undefined }, undefined],
+        [{ PATH: "", PI_CLAUDE_PATH: "" }, undefined],
+        [{ PATH: "", PI_CLAUDE_PATH: "0" }, undefined],
+        [{ PATH: "", PI_CLAUDE_PATH: join(cwd, "missing") }, undefined],
       ] as const;
       for (const [source, expected] of cases) {
         const env = Object.freeze({ ...source });

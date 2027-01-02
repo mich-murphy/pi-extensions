@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
@@ -117,9 +116,9 @@ function assertWire(calls: ReturnType<typeof invocations>, config: string) {
   }
   expect(calls[5]?.frames).toStrictEqual([]);
   expect(calls[12]?.launch.argv).toContain("--model=claude-sonnet-5-6");
-  expect(
-    queries.map(({ launch: { env } }) => [env.PI_CLAUDE_CLI_CACHE, env.PI_CLAUDE_SDK_CLI_CACHE]),
-  ).toStrictEqual([...Array.from({ length: 11 }, () => ["1", null]), [null, "1"], [null, "1"]]);
+  expect(queries.map(({ launch: { env } }) => env.PI_CLAUDE_CLI_CACHE)).toStrictEqual(
+    Array.from({ length: 13 }, () => "1"),
+  );
   expect(
     queries.flatMap(({ frames }) =>
       frames.flatMap((frame) =>
@@ -155,7 +154,6 @@ describe("The registered Claude provider and command", () => {
   test("routes subscription turns, applies model-scoped limits, and manages idle usage across quit", async () => {
     await withCheckedWorkspace(async (ws) => {
       const executable = join(ws.root, "claude-fixture");
-      const diagnostics = join(ws.root, "registered-cache.jsonl");
       const finished = runOffline(ws, process.execPath, [jiti, driver], {
         env: {
           PI_CLAUDE_PATH: executable,
@@ -172,7 +170,6 @@ describe("The registered Claude provider and command", () => {
           PI_CLAUDE_ALLOW_EXTRA_USAGE: "0",
           PI_CLAUDE_CLI_CACHE: "1",
           DISABLE_PROMPT_CACHING: "0",
-          PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: diagnostics,
         },
       });
       let calls: ReturnType<typeof invocations> = [];
@@ -299,28 +296,6 @@ describe("The registered Claude provider and command", () => {
       expect(probeMs).toBeGreaterThanOrEqual(2950);
       expect(probeMs).toBeLessThan(3500);
       assertWire(calls, join(ws.home, "isolated-account"));
-      const { mode } = await stat(diagnostics);
-      expect(mode & 0o777).toBe(0o600);
-      await expect(readFile(diagnostics, "utf8")).resolves.not.toMatch(
-        /private-registered-|synthetic-subscription-oauth/u,
-      );
-      const rows = await readDiagnosticRows(diagnostics);
-      expect(rows).toMatchObject([
-        { type: "request", turn: 1, ttl: "1h", breakpoints: [0, 1] },
-        { type: "query", turn: 1, query: { outcome: "failed" } },
-        { type: "request", turn: 2, ttl: "1h", breakpoints: [0, 1] },
-        {
-          type: "usage",
-          turn: 2,
-          input: 8,
-          minimumCacheableTokens: 4096,
-          query: { outcome: "completed" },
-        },
-        { type: "request", turn: 3, ttl: "1h", breakpoints: [0, 1] },
-        { type: "query", turn: 3, query: { outcome: "failed" } },
-        { type: "request", turn: 4, model: "claude/claude-sonnet-5-6" },
-        { type: "query", turn: 4, query: { outcome: "completed" } },
-      ]);
     });
   }, 22_000);
 });

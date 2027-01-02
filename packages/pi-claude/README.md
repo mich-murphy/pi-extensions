@@ -49,7 +49,7 @@ If Claude Code reports Extra Usage before you reach a plan limit, waiting for a 
 
 To block it again, run `/claude extra-usage off`. To check the current setting, run `/claude extra-usage`. These commands don't change your account's billing settings.
 
-If you reload or restart Pi, or start or switch sessions, the extension goes back to [your environment variables](docs/configuration.md#set-environment-variables). If `PI_CLAUDE_ALLOW_EXTRA_USAGE` or the older `PI_CLAUDE_SDK_ALLOW_EXTRA_USAGE` is `1`, this can allow Extra Usage again.
+If you reload or restart Pi, or start or switch sessions, the extension goes back to [your environment variables](docs/configuration.md#set-environment-variables). If `PI_CLAUDE_ALLOW_EXTRA_USAGE` is `1`, this can allow Extra Usage again.
 
 ## Limitations
 
@@ -64,7 +64,7 @@ To check which versions of Claude Code and the Agent SDK you're using, run `/cla
 
 - [Configure `pi-claude`](docs/configuration.md)
 - [How requests, usage checks, and output filtering work](docs/behavior.md)
-- [Capture cache and error diagnostics](docs/diagnostics.md)
+- [Capture error diagnostics](docs/diagnostics.md)
 - [Upgrade the SDK (for maintainers)](docs/sdk-upgrade.md)
 
 ## Get help

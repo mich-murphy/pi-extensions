@@ -137,10 +137,6 @@ describe("Pi transcript replay", () => {
     const amended = buildAgentRequest(staleFields);
     expect(amended.systemPrompt).toBe(system);
     expect(amended.tools).toStrictEqual([inspect, revisedBash]);
-    expect(amended.toolNames).toStrictEqual(new Set(["inspect", "bash"]));
-    expect(amended.toolDescription).toBe(
-      '[{"name":"inspect","description":"Inspect a file","parameters":{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}},{"name":"bash","description":"Run a command","parameters":{"type":"object","required":["command"],"properties":{"command":{"type":"string"}}}}]',
-    );
     expect(amended.promptBlocks).toStrictEqual([
       textBlock(
         `Pi working instructions:\n\nOriginal rules.\n\nUse the revised loadout.\n\n${header}`,
@@ -163,24 +159,13 @@ describe("Pi transcript replay", () => {
   });
 
   test.each([
-    ["empty", [], [], [], "[]"],
-    ["reserved only", [sentinel], [], [], "[]"],
-    [
-      "mixed",
-      [bash, sentinel, read],
-      [bash, read],
-      ["bash", "read"],
-      '[{"name":"bash","description":"Run a command","parameters":{"type":"object","properties":{}}},{"name":"read","description":"Read a file","parameters":{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}}]',
-    ],
-  ] as const)(
-    "excludes the recovery sentinel from a %s catalog",
-    (_label, tools, expected, names, catalog) => {
-      const request = replay([], [...tools]);
-      expect(request.tools).toStrictEqual(expected);
-      expect(request.toolNames).toStrictEqual(new Set(names));
-      expect(request.toolDescription).toBe(catalog);
-    },
-  );
+    ["empty", [], []],
+    ["reserved only", [sentinel], []],
+    ["mixed", [bash, sentinel, read], [bash, read]],
+  ] as const)("excludes the recovery sentinel from a %s catalog", (_label, tools, expected) => {
+    const request = replay([], [...tools]);
+    expect(request.tools).toStrictEqual(expected);
+  });
 
   test("interleaves assistant prose and calls and groups adjacent results in arrival order", () => {
     const request = replay([
@@ -714,7 +699,7 @@ name>
         JSON.stringify(previous.slice(0, keep + 1)),
       );
       expect(current.systemPrompt).toBe(fresh.systemPrompt);
-      expect(current.toolDescription).toBe(fresh.toolDescription);
+      expect(current.tools).toStrictEqual(fresh.tools);
       previous = current.promptBlocks;
     }
   });

@@ -7,8 +7,7 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { assert, describe, expect, test, vi } from "vitest";
 import type { AgentRequest } from "../agent-request";
-import type { CacheDiagnosticTracker } from "../cache-tracker";
-import type { ModelObservation, RunSdkQuery } from "../sdk/runner";
+import type { ModelObservation, QueryObserver, RunSdkQuery } from "../sdk/runner";
 import {
   deliverToolUse,
   drain,
@@ -58,7 +57,6 @@ const batchCall = {
   calls: [{ id: "batch-1", name: "write_file", arguments: { value: "" } }],
 };
 const callRequest = requestFixture({
-  toolNames: new Set(["echo", "write_file"]),
   tools: ["echo", "write_file"].map((name) => ({
     name,
     description: name,
@@ -523,7 +521,7 @@ describe("Claude SDK result and tool routing", () => {
     "preserves the fallback tool-contract failure when the SDK %s",
     async (_label, exit) => {
       const fallback = Promise.withResolvers<() => ReturnType<SdkMcpToolDefinition["handler"]>>();
-      const recordUsage = vi.fn<ReturnType<CacheDiagnosticTracker>>();
+      const recordUsage = vi.fn<ReturnType<QueryObserver>>();
       const transitions: Array<boolean> = [];
       const createMcpServer: typeof createSdkMcpServer = (options) => {
         const tool = options.tools?.[0];
@@ -544,7 +542,7 @@ describe("Claude SDK result and tool routing", () => {
         exit(signal);
       });
       const events = await drain(
-        sdkRunner(query, { createMcpServer, cacheDiagnostics: () => recordUsage })(
+        sdkRunner(query, { createMcpServer, queryObserver: () => recordUsage })(
           requestFixture(),
           sonnet,
         ),
@@ -601,7 +599,7 @@ describe("Claude SDK query options", () => {
   test("requests verbatim prompts with the eight-turn ceiling and the smaller caller output cap even without tools", async () => {
     const sdk = scriptedQuery({ steps: [() => clean] });
     const { options } = await capturedParameters(
-      requestFixture({ tools: [], toolNames: new Set() }),
+      requestFixture({ tools: [] }),
       { ...modelFixture({ id: "claude-sonnet-5-6", reasoning: true }), maxTokens: 128_000 },
       { maxTokens: 37 },
       { claudeExecutable: "/offline/claude", sdkEnvironment: {}, runSdkQuery: sdk.runSdkQuery },

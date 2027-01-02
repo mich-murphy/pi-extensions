@@ -1,15 +1,11 @@
-import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import process from "node:process";
-import { Clock, Effect } from "effect";
 import { describe, expect, test } from "vitest";
 import { createAgentSdkStream } from "../bridge";
 import type { BridgeEvent, TokenUsage } from "../bridge";
-import { cacheDiagnosticsTracker, parseCacheDiagnosticsMode } from "../cache-diagnostics";
 import { queryDiagnostics } from "../sdk/query-diagnostics";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
-import type { ModelObservation } from "../sdk/runner";
-import { diagnosticTracker, emptyQuery, fingerprint, diagnosticClock } from "./diagnostics-fixture";
+import type { ModelObservation, QueryObserver, QueryUsageMetadata } from "../sdk/runner";
 import {
   deliverToolUses,
   drain,
@@ -25,7 +21,7 @@ import {
   sdkPromptFixture,
 } from "./fixtures";
 import { queryWith, runTurn } from "./runner-fixture";
-import { withStderr, readDiagnosticRows } from "./support/diagnostics";
+import { withStderr } from "./support/diagnostics";
 import { scriptedQuery } from "./support/sdk";
 import { withWorkspace } from "./support/workspace";
 
@@ -34,26 +30,32 @@ const privateRequest = requestFixture({
   systemPrompt: `${privateMarker}-system`,
   promptBlocks: [textBlock(`${privateMarker}-prompt`)],
   cacheBreakpoints: [0],
-  toolDescription: `${privateMarker}-tools`,
 });
-const requestRow = {
-  type: "request",
-  turn: 1,
-  model: "claude/claude-sonnet",
-  minimumCacheableTokens: 512,
-  ttl: "5m",
-  blocks: 1,
-  textCharacters: 36,
-  imageBase64Characters: 0,
-  breakpoints: [0],
-  commonPrefixBlocks: 0,
-  commonPrefixCharacters: 0,
-  contentFingerprint: fingerprint,
-  systemFingerprint: fingerprint,
-  toolsFingerprint: fingerprint,
-  reusablePrefixFingerprint: fingerprint,
-  prefixChange: "first",
-};
+const emptyQuery = {
+  outcome: "completed",
+  modelRequests: 0,
+  models: [],
+  modelEntriesOmitted: 0,
+  assistantToolUses: 0,
+  maxAssistantToolUses: 0,
+  errorToolResults: 0,
+  invalidGatewayCalls: 0,
+  unexpectedToolCalls: 0,
+  uncapturedBatchCalls: 0,
+  sdkRejectedCalls: 0,
+  fallbackCalls: 0,
+} as const;
+
+function observeQueries() {
+  const observations: Array<{ usage: TokenUsage | undefined; query: QueryUsageMetadata["query"] }> =
+    [];
+  const queryObserver: QueryObserver =
+    () =>
+    (usage, { query }) => {
+      observations.push({ usage, query });
+    };
+  return { queryObserver, observations };
+}
 
 function start(id: string, usage: Record<string, number | Record<string, number>>, model?: string) {
   return streamEvent({
@@ -220,9 +222,9 @@ describe("SDK query diagnostics", () => {
   );
 });
 
-describe("cache diagnostics from a Claude turn", () => {
-  test("pairs the request mark with the terminal cache hit", async () => {
-    const { track, rows } = diagnosticTracker();
+describe("query observations from a Claude turn", () => {
+  test("reports the terminal cache hit", async () => {
+    const { queryObserver, observations } = observeQueries();
     const events = await runTurn(
       queryWith(
         [],
@@ -231,65 +233,36 @@ describe("cache diagnostics from a Claude turn", () => {
         }),
       ),
       privateRequest,
-      { cacheDiagnostics: track, sdkEnvironment: {} },
+      { queryObserver, sdkEnvironment: {} },
     );
     expect(events).toStrictEqual([
       usageEvent({ input: 5, output: 2, cacheRead: 95, cacheWrite: 0 }),
       { type: "done", reason: "stop" },
     ]);
-    expect(rows).toStrictEqual([
-      requestRow,
+    expect(observations).toStrictEqual([
       {
-        type: "usage",
-        turn: 1,
-        input: 5,
-        output: 2,
-        cacheRead: 95,
-        cacheWrite: 0,
-        promptTokens: 100,
-        cacheReadPercent: 95,
-        possibleCollapse: false,
-        expectedReusableCharacters: 0,
-        minimumCacheableTokens: 512,
+        usage: { input: 5, output: 2, cacheRead: 95, cacheWrite: 0 },
         query: emptyQuery,
       },
     ]);
   });
 
-  test.each([
-    [3, 0.02],
-    [5004, 25.02],
-    [5005, 25.03],
-    [5006, 25.03],
-  ])(
-    "rounds the diagnostic cache percentage for %i of 20000 tokens",
-    async (cacheRead, percent) => {
-      const { track, rows } = diagnosticTracker();
-      const usage = { input: 20_000 - cacheRead, output: 0, cacheRead, cacheWrite: 0 };
-      const events = await runTurn(
-        queryWith(
-          [],
-          resultMessage({
-            usage: { input_tokens: usage.input, cache_read_input_tokens: cacheRead },
-          }),
-        ),
-        privateRequest,
-        { cacheDiagnostics: track, sdkEnvironment: {} },
-      );
-      expect(events).toStrictEqual([usageEvent(usage), { type: "done", reason: "stop" }]);
-      expect(rows.at(-1)).toMatchObject({
-        type: "usage",
-        ...usage,
-        promptTokens: 20_000,
-        cacheReadPercent: percent,
-        possibleCollapse: true,
-      });
-    },
-  );
+  test.each([3, 5004, 5005, 5006])("publishes usage for %i cached tokens", async (cacheRead) => {
+    const usage = { input: 20_000 - cacheRead, output: 0, cacheRead, cacheWrite: 0 };
+    const events = await runTurn(
+      queryWith(
+        [],
+        resultMessage({ usage: { input_tokens: usage.input, cache_read_input_tokens: cacheRead } }),
+      ),
+      privateRequest,
+      { sdkEnvironment: {} },
+    );
+    expect(events).toStrictEqual([usageEvent(usage), { type: "done", reason: "stop" }]);
+  });
 
   test("records the failed capture and only aggregate tool, model and error data", async () => {
     await withWorkspace(async ({ cwd }) => {
-      const { track, rows } = diagnosticTracker();
+      const { queryObserver, observations } = observeQueries();
       const path = join(cwd, `${privateMarker}-path`);
       const tool = (id: string) => ({
         type: "tool_use",
@@ -356,7 +329,7 @@ describe("cache diagnostics from a Claude turn", () => {
       });
       const events = await runTurn(script.runSdkQuery, privateRequest, {
         claudeExecutable: path,
-        cacheDiagnostics: track,
+        queryObserver,
         sdkEnvironment: {},
       });
       expect(events.slice(0, -1)).toStrictEqual([
@@ -365,20 +338,9 @@ describe("cache diagnostics from a Claude turn", () => {
         usageEvent({ input: 20, output: 0, cacheRead: 100, cacheWrite: 0 }),
       ]);
       expect(terminalTag(events)).toBe("SdkProtocolError");
-      expect(rows).toStrictEqual([
-        requestRow,
+      expect(observations).toStrictEqual([
         {
-          type: "usage",
-          turn: 1,
-          input: 20,
-          output: 0,
-          cacheRead: 100,
-          cacheWrite: 0,
-          promptTokens: 120,
-          cacheReadPercent: 83.33,
-          possibleCollapse: false,
-          expectedReusableCharacters: 0,
-          minimumCacheableTokens: 512,
+          usage: { input: 20, output: 0, cacheRead: 100, cacheWrite: 0 },
           query: {
             ...emptyQuery,
             outcome: "failed",
@@ -395,26 +357,25 @@ describe("cache diagnostics from a Claude turn", () => {
           },
         },
       ]);
-      expect(JSON.stringify(rows)).not.toContain(privateMarker);
+      expect(JSON.stringify(observations)).not.toContain(privateMarker);
     });
   });
 
   test("reports a failed query without fabricating usage at empty EOF", async () => {
-    const { track, rows } = diagnosticTracker();
+    const { queryObserver, observations } = observeQueries();
     const events = await runTurn(queryWith([]), privateRequest, {
-      cacheDiagnostics: track,
+      queryObserver,
       sdkEnvironment: {},
     });
     expect(events).toHaveLength(1);
     expect(terminalTag(events)).toBe("SdkMissingResultError");
-    expect(rows).toStrictEqual([
-      requestRow,
-      { type: "query", turn: 1, query: { ...emptyQuery, outcome: "failed" } },
+    expect(observations).toStrictEqual([
+      { usage: undefined, query: { ...emptyQuery, outcome: "failed" } },
     ]);
   });
 
   test("publishes repeated streamed snapshots but deduplicates identical terminal totals and request IDs", async () => {
-    const { track, rows } = diagnosticTracker();
+    const { queryObserver, observations } = observeQueries();
     const events = await runTurn(
       queryWith(
         [],
@@ -429,7 +390,7 @@ describe("cache diagnostics from a Claude turn", () => {
         resultMessage({ num_turns: 7, usage: { input_tokens: 8, output_tokens: 3 } }),
       ),
       privateRequest,
-      { cacheDiagnostics: track, sdkEnvironment: {} },
+      { queryObserver, sdkEnvironment: {} },
     );
     expect(events).toStrictEqual([
       usageEvent({ input: 8, output: 1, cacheRead: 9, cacheWrite: 2 }),
@@ -437,21 +398,9 @@ describe("cache diagnostics from a Claude turn", () => {
       usageEvent({ input: 8, output: 3, cacheRead: 9, cacheWrite: 2 }),
       { type: "done", reason: "stop" },
     ]);
-    expect(rows).toStrictEqual([
-      requestRow,
+    expect(observations).toStrictEqual([
       {
-        type: "usage",
-        turn: 1,
-        input: 8,
-        output: 3,
-        cacheRead: 9,
-        cacheWrite: 2,
-        promptTokens: 19,
-        cacheReadPercent: 47.37,
-        possibleCollapse: false,
-        expectedReusableCharacters: 0,
-        minimumCacheableTokens: 512,
-        likelyMissCause: "first",
+        usage: { input: 8, output: 3, cacheRead: 9, cacheWrite: 2 },
         query: { ...emptyQuery, modelRequests: 1, numTurns: 7 },
       },
     ]);
@@ -463,9 +412,6 @@ describe("cache diagnostics from a Claude turn", () => {
       terminal: resultMessage(),
       events: [],
       expected: { input: 8, output: 3, cacheRead: 11, cacheWrite: 4, cacheWrite1h: 4 },
-      promptTokens: 23,
-      readPercent: 47.83,
-      cause: "first",
     },
     {
       label: "explicit zero replaces every counter",
@@ -480,72 +426,51 @@ describe("cache diagnostics from a Claude turn", () => {
       }),
       events: [usageEvent({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 })],
       expected: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 },
-      promptTokens: 0,
-      readPercent: 0,
-      cause: "first",
     },
     {
       label: "one-hour split alone changes",
       terminal: resultMessage({ usage: { cache_creation: { ephemeral_1h_input_tokens: 1 } } }),
       events: [usageEvent({ input: 8, output: 3, cacheRead: 11, cacheWrite: 4, cacheWrite1h: 1 })],
       expected: { input: 8, output: 3, cacheRead: 11, cacheWrite: 4, cacheWrite1h: 1 },
-      promptTokens: 23,
-      readPercent: 47.83,
-      cause: "first",
     },
     {
       label: "one-hour split alone disappears",
       terminal: resultMessage({ usage: {} }),
       events: [usageEvent({ input: 8, output: 3, cacheRead: 11, cacheWrite: 4 })],
       expected: { input: 8, output: 3, cacheRead: 11, cacheWrite: 4 },
-      promptTokens: 23,
-      readPercent: 47.83,
-      cause: "first",
     },
-  ])(
-    "records the final snapshot when $label",
-    async ({ terminal, events, expected, promptTokens, readPercent, cause }) => {
-      const { track, rows } = diagnosticTracker();
-      const observed = await runTurn(
-        queryWith(
-          [],
-          start("one", {
-            input_tokens: 8,
-            output_tokens: 3,
-            cache_read_input_tokens: 11,
-            cache_creation_input_tokens: 4,
-            cache_creation: { ephemeral_1h_input_tokens: 4 },
-          }),
-          terminal,
-        ),
-        privateRequest,
-        { cacheDiagnostics: track, sdkEnvironment: {} },
-      );
-      expect(observed).toStrictEqual([
-        usageEvent({ input: 8, output: 3, cacheRead: 11, cacheWrite: 4, cacheWrite1h: 4 }),
-        ...events,
-        { type: "done", reason: "stop" },
-      ]);
-      expect(rows).toStrictEqual([
-        requestRow,
-        {
-          type: "usage",
-          turn: 1,
-          ...expected,
-          promptTokens,
-          cacheReadPercent: readPercent,
-          possibleCollapse: false,
-          expectedReusableCharacters: 0,
-          minimumCacheableTokens: 512,
-          likelyMissCause: cause,
-          query: { ...emptyQuery, modelRequests: 1 },
-        },
-      ]);
-    },
-  );
+  ])("records the final snapshot when $label", async ({ terminal, events, expected }) => {
+    const { queryObserver, observations } = observeQueries();
+    const observed = await runTurn(
+      queryWith(
+        [],
+        start("one", {
+          input_tokens: 8,
+          output_tokens: 3,
+          cache_read_input_tokens: 11,
+          cache_creation_input_tokens: 4,
+          cache_creation: { ephemeral_1h_input_tokens: 4 },
+        }),
+        terminal,
+      ),
+      privateRequest,
+      { queryObserver, sdkEnvironment: {} },
+    );
+    expect(observed).toStrictEqual([
+      usageEvent({ input: 8, output: 3, cacheRead: 11, cacheWrite: 4, cacheWrite1h: 4 }),
+      ...events,
+      { type: "done", reason: "stop" },
+    ]);
+    expect(observations).toStrictEqual([
+      {
+        usage: expected,
+        query: { ...emptyQuery, modelRequests: 1 },
+      },
+    ]);
+  });
 
   test("publishes replaced totals before a failed SDK result and records them once", async () => {
-    const { track, rows } = diagnosticTracker();
+    const { queryObserver, observations } = observeQueries();
     const events = await runTurn(
       queryWith(
         [],
@@ -558,37 +483,25 @@ describe("cache diagnostics from a Claude turn", () => {
         }),
       ),
       privateRequest,
-      { cacheDiagnostics: track, sdkEnvironment: {} },
+      { queryObserver, sdkEnvironment: {} },
     );
     expect(events.slice(0, -1)).toStrictEqual([
       usageEvent({ input: 50, output: 2, cacheRead: 0, cacheWrite: 0 }),
       usageEvent({ input: 20, output: 1, cacheRead: 10, cacheWrite: 0 }),
     ]);
     expect(terminalTag(events)).toBe("SdkResultError");
-    expect(rows).toStrictEqual([
-      requestRow,
+    expect(observations).toStrictEqual([
       {
-        type: "usage",
-        turn: 1,
-        input: 20,
-        output: 1,
-        cacheRead: 10,
-        cacheWrite: 0,
-        promptTokens: 30,
-        cacheReadPercent: 33.33,
-        possibleCollapse: false,
-        expectedReusableCharacters: 0,
-        minimumCacheableTokens: 512,
-        likelyMissCause: "first",
+        usage: { input: 20, output: 1, cacheRead: 10, cacheWrite: 0 },
         query: { ...emptyQuery, outcome: "failed", modelRequests: 1, numTurns: 0 },
       },
     ]);
   });
 
   test("keeps whole multi-call terminal totals but removes obsolete cache splits from Pi", async () => {
-    const { track, rows } = diagnosticTracker();
+    const { queryObserver, observations } = observeQueries();
     const run = createClaudeAgentSdkRunner({
-      cacheDiagnostics: track,
+      queryObserver,
       claudeExecutable: "/nonexistent/claude",
       sdkEnvironment: {},
       runSdkQuery: queryWith(
@@ -674,21 +587,9 @@ describe("cache diagnostics from a Claude turn", () => {
       usageEvent({ input: 30, output: 0, cacheRead: 0, cacheWrite: 10 }),
     ]);
     expect(terminalTag(events)).toBe("SdkInternalContinuationError");
-    expect(rows).toStrictEqual([
-      requestRow,
+    expect(observations).toStrictEqual([
       {
-        type: "usage",
-        turn: 1,
-        input: 30,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 10,
-        promptTokens: 40,
-        cacheReadPercent: 0,
-        possibleCollapse: false,
-        expectedReusableCharacters: 0,
-        minimumCacheableTokens: 512,
-        likelyMissCause: "first",
+        usage: { input: 30, output: 0, cacheRead: 0, cacheWrite: 10 },
         query: { ...emptyQuery, outcome: "failed", modelRequests: 2, numTurns: 2 },
       },
     ]);
@@ -795,53 +696,10 @@ describe("runner model observations", () => {
   );
 });
 
-const sinkMarker = "synthetic-private-sink";
-const prompt = `${sinkMarker}-prompt`;
+const prompt = "offline cache retention check";
 const request = requestFixture({ promptBlocks: [textBlock(prompt)], cacheBreakpoints: [0] });
-const first = {
-  type: "request",
-  turn: 1,
-  model: "claude/claude-sonnet",
-  minimumCacheableTokens: 512,
-  ttl: "1h",
-  blocks: 1,
-  textCharacters: 29,
-  imageBase64Characters: 0,
-  breakpoints: [0],
-  commonPrefixBlocks: 0,
-  commonPrefixCharacters: 0,
-  contentFingerprint: fingerprint,
-  systemFingerprint: fingerprint,
-  toolsFingerprint: fingerprint,
-  reusablePrefixFingerprint: fingerprint,
-  prefixChange: "first",
-};
-const usage = {
-  type: "usage",
-  turn: 1,
-  input: 5,
-  output: 1,
-  cacheRead: 95,
-  cacheWrite: 0,
-  promptTokens: 100,
-  cacheReadPercent: 95,
-  possibleCollapse: false,
-  expectedReusableCharacters: 0,
-  minimumCacheableTokens: 512,
-  query: emptyQuery,
-};
-const longPrompt = [
-  { type: "text", text: prompt, cache_control: { type: "ephemeral", ttl: "1h" } },
-];
-const unmarkedPrompt = [{ type: "text", text: prompt }];
 
 async function cacheTurn(executable: string) {
-  const { clock } = diagnosticClock();
-  const cacheDiagnostics = Effect.runSync(
-    cacheDiagnosticsTracker(parseCacheDiagnosticsMode(process.env)).pipe(
-      Effect.provideService(Clock.Clock, clock),
-    ),
-  );
   const frames: Array<unknown> = [];
   const script = scriptedQuery({
     steps: [
@@ -850,14 +708,12 @@ async function cacheTurn(executable: string) {
         frames.push(sdkContentRecords(message));
         return resultMessage({
           usage: { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 95 },
-          result: `${sinkMarker}-provider`,
         });
       },
     ],
   });
   const events = await runTurn(script.runSdkQuery, request, {
     claudeExecutable: executable,
-    cacheDiagnostics,
     sdkEnvironment: { PI_CACHE_RETENTION: process.env.PI_CACHE_RETENTION },
   });
   expect(events).toStrictEqual([
@@ -867,105 +723,16 @@ async function cacheTurn(executable: string) {
   return frames;
 }
 
-function stderrRows(writes: ReadonlyArray<string>) {
-  const prefix = "[claude-cache] ";
-  return writes.map((write) => {
-    expect(write).toMatch(/^\[claude-cache\] [^\r\n]+\n$/u);
-    expect(write).not.toContain(sinkMarker);
-    return JSON.parse(write.slice(prefix.length, -1)) as unknown;
-  });
-}
-
-describe("cache sinks do not change the prompt cache policy", () => {
+describe("prompt cache retention", () => {
   test.each([
-    { label: "the toggle is absent", flag: undefined, tty: false, rows: [] },
-    { label: "the toggle is true instead of one", flag: "true", tty: false, rows: [] },
-    { label: "the toggle contains trailing space", flag: "1 ", tty: false, rows: [] },
-    { label: "one with redirected stderr", flag: "1", tty: false, rows: [first, usage] },
-    { label: "one on a terminal", flag: "1", tty: true, rows: [] },
-  ])("sends the same long marks when $label", async ({ flag, tty, rows }) => {
+    ["long", [{ type: "text", text: prompt, cache_control: { type: "ephemeral", ttl: "1h" } }]],
+    ["none", [{ type: "text", text: prompt }]],
+  ] as const)("sends wire marks for %s retention", async (retention, expected) => {
     await withWorkspace(
-      async ({ cwd }) =>
-        withStderr(
-          async (writes) => {
-            await expect(cacheTurn(join(cwd, `${sinkMarker}-claude`))).resolves.toStrictEqual([
-              longPrompt,
-            ]);
-            expect(stderrRows(writes)).toStrictEqual(rows);
-          },
-          { isTTY: tty },
-        ),
-      { PI_CLAUDE_CACHE_DIAGNOSTICS: flag, PI_CACHE_RETENTION: "long" },
-    );
-  });
-
-  test("prefers a private file over redirected stderr while retention remains independent", async () => {
-    await withWorkspace(
-      async ({ cwd }) =>
-        withStderr(
-          async (writes) => {
-            const file = join(cwd, `${sinkMarker}-cache.jsonl`);
-            process.env.PI_CLAUDE_CACHE_DIAGNOSTICS_FILE = file;
-            const executable = join(cwd, `${sinkMarker}-claude`);
-            const oldMask = process.umask(0o027);
-            try {
-              await expect(cacheTurn(executable)).resolves.toStrictEqual([longPrompt]);
-              process.env.PI_CACHE_RETENTION = "none";
-              await expect(cacheTurn(executable)).resolves.toStrictEqual([unmarkedPrompt]);
-            } finally {
-              process.umask(oldMask);
-            }
-            expect(writes).toStrictEqual([]);
-            const disabled = { ...first, ttl: "none" };
-            await expect(readDiagnosticRows(file)).resolves.toStrictEqual([
-              first,
-              usage,
-              disabled,
-              usage,
-            ]);
-            const raw = await readFile(file, "utf8");
-            expect(raw).not.toContain(sinkMarker);
-            expect(raw).not.toContain("[claude-cache]");
-            const details = await stat(file);
-            expect(details.mode & 0o777).toBe(0o600);
-          },
-          { isTTY: false },
-        ),
-      { PI_CLAUDE_CACHE_DIAGNOSTICS: "1", PI_CACHE_RETENTION: "long" },
-    );
-  });
-
-  test("a file write targeting a directory neither fails the turn nor falls back to stderr", async () => {
-    await withWorkspace(
-      async ({ cwd }) =>
-        withStderr(
-          async (writes) => {
-            process.env.PI_CLAUDE_CACHE_DIAGNOSTICS_FILE = cwd;
-            await expect(cacheTurn(join(cwd, `${sinkMarker}-claude`))).resolves.toStrictEqual([
-              longPrompt,
-            ]);
-            expect(writes).toStrictEqual([]);
-            await expect(readdir(cwd)).resolves.toStrictEqual([]);
-          },
-          { isTTY: false },
-        ),
-      { PI_CLAUDE_CACHE_DIAGNOSTICS: "1", PI_CACHE_RETENTION: "long" },
-    );
-  });
-
-  test("a throwing redirected cache write does not prevent usage or change the sent marks", async () => {
-    await withWorkspace(
-      async ({ cwd }) =>
-        withStderr(
-          async (writes) => {
-            await expect(cacheTurn(join(cwd, `${sinkMarker}-claude`))).resolves.toStrictEqual([
-              longPrompt,
-            ]);
-            expect(stderrRows(writes)).toStrictEqual([first, usage]);
-          },
-          { isTTY: false, writeError: new Error("offline stderr failure") },
-        ),
-      { PI_CLAUDE_CACHE_DIAGNOSTICS: "1", PI_CACHE_RETENTION: "long" },
+      async ({ cwd }) => {
+        await expect(cacheTurn(join(cwd, "no-claude"))).resolves.toStrictEqual([expected]);
+      },
+      { PI_CACHE_RETENTION: retention },
     );
   });
 });

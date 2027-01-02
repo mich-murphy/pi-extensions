@@ -9,12 +9,11 @@ import { Type } from "typebox";
 import { buildAgentRequest } from "../../agent-request";
 import type { AgentRequest } from "../../agent-request";
 import type { AgentSdkRun, BridgeEvent } from "../../bridge";
-import type { CacheUsageMetadata } from "../../cache-tracker";
 import { models } from "../../models";
 import type { ModelFamily } from "../../models";
 import { formatSdkRunError } from "../../sdk/failure-diagnostics";
 import { createClaudeAgentSdkRunner } from "../../sdk/runner";
-import type { ModelObservation } from "../../sdk/runner";
+import type { ModelObservation, QueryUsageMetadata } from "../../sdk/runner";
 import { subscriptionEnvironment } from "../../sdk/subscription-environment";
 import { contextFixture, drain, modelFixture } from "../fixtures";
 import type { SdkQueryParameters } from "../runner-fixture";
@@ -54,7 +53,7 @@ function recorded(event: BridgeEvent) {
 }
 
 type Params = SdkQueryParameters;
-export type UsageQuery = CacheUsageMetadata["query"];
+export type UsageQuery = QueryUsageMetadata["query"];
 export type ReportedMessage = Extract<SDKMessage, { type: "result" | "user" }>;
 
 export class TurnReport {
@@ -207,11 +206,11 @@ async function scenario(plan: Plan) {
     sdkEnvironment: env,
     validationRecovery: "pi-tool-loop",
     modelObserver: (observation) => active?.models.push(observation),
-    cacheDiagnostics: (_model, { promptBlocks, cacheBreakpoints }) => {
+    queryObserver: ({ promptBlocks, cacheBreakpoints }) => {
       const turn = active;
       assert(turn !== undefined);
       turn.prompt = { promptBlocks, cacheBreakpoints };
-      return (_usage, metadata) => turn.usage.push(metadata?.query);
+      return (_usage, metadata) => turn.usage.push(metadata.query);
     },
     async *runSdkQuery(params) {
       const turn = active;

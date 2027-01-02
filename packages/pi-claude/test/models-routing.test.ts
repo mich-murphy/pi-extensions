@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
   formatModelStatus,
-  minimumCacheableTokensFor,
   modelFamilyOf,
   providerModel,
   sdkModelSelectorFor,
@@ -63,101 +62,12 @@ describe("Claude model routing and metadata", () => {
     },
   );
 
-  test.each([
-    ["claude-sonnet-5-6", 512],
-    ["claude-opus-5-6", 512],
-    ["claude-fable-5-2", 512],
-    ["claude-haiku-5-5", 512],
-    ["sonnet", 512],
-    ["opus", 512],
-    ["fable", 512],
-    ["haiku", 512],
-    ["claude-sonnet", 512],
-    ["claude-opus", 512],
-    ["claude-fable", 512],
-    ["claude-haiku", 512],
-    ["claude-5.5-sonnet", 512],
-    ["claude-5.5-opus", 512],
-    ["claude-5.1-fable", 512],
-    ["claude-4.5-haiku", 512],
-    ["claude-sonnet-5-5", 512],
-    ["claude-opus-5-5", 512],
-    ["claude-fable-5", 512],
-    ["claude-fable-5-1", 512],
-    ["claude-mythos-5", 512],
-    ["claude-mythos-5-1", 512],
-    ["claude-mythos-5-2", 512],
-    ["claude-opus-5", 512],
-    ["claude-opus-4-8", 1024],
-    ["claude-opus-4-1", 1024],
-    ["claude-opus-4", 1024],
-    ["claude-sonnet-5", 1024],
-    ["claude-sonnet-4-6", 1024],
-    ["claude-sonnet-4-5", 1024],
-    ["claude-sonnet-4", 1024],
-    ["claude-mythos-preview", 2048],
-    ["claude-opus-4-7", 2048],
-    ["claude-3-5-haiku", 2048],
-    ["claude-haiku-4-5", 4096],
-    ["claude-opus-4-5", 4096],
-    ["claude-opus-4-6", 4096],
-  ] as const)("looks up %s as %i tokens with or without a namespace and date", (id, minimum) => {
-    const spellings = [
-      id,
-      `${id}-20270115`,
-      `claude/${id}`,
-      `claude/${id}-00000000`,
-      `claude-sdk/${id}`,
-      `claude-sdk/${id}-99999999`,
-    ];
-    expect(spellings.map((spelling) => minimumCacheableTokensFor(spelling))).toStrictEqual([
-      minimum,
-      minimum,
-      minimum,
-      minimum,
-      minimum,
-      minimum,
-    ]);
-  });
-
-  test.each([
-    "constructor",
-    "toString",
-    "valueOf",
-    "hasOwnProperty",
-    "__proto__",
-    "isPrototypeOf",
-    "toLocaleString",
-    "junk",
-    "claude-opus-6-2",
-    "claude-fable-5-2-2027011",
-    "claude-fable-5-2-202701150",
-    "claude-fable-5-2-20270115-x",
-    "claude-fable-5-2-20270115-1",
-    "claude-fable-5-2-20270115-20270116",
-    "anthropic/claude-fable-5-2",
-    "claude",
-    "claudeclaude-fable-5-2",
-    "claude//claude-fable-5-2",
-    "openai/claude-fable-5-2",
-    "Claude-SDK/claude-fable-5-2",
-    " claude/claude-fable-5-2",
-    "claude-sdk/claude/claude-fable-5-2",
-  ] as const)("does not infer a token minimum for %s", (id) => {
-    expect([
-      minimumCacheableTokensFor(id),
-      minimumCacheableTokensFor(`claude/${id}`),
-      minimumCacheableTokensFor(`claude-sdk/${id}`),
-    ]).toStrictEqual([undefined, undefined, undefined]);
-  });
-
   test("projects Pi metadata without changing the SDK configuration", () => {
     const config = {
       id: "claude-opus-6-2",
       name: "Claude Opus 6.2",
       label: "Offline fixture",
       sdkModel: "opus",
-      minimumCacheableTokens: 2048,
       reasoning: true,
       thinkingLevelMap: { max: "max" },
       input: ["text"],

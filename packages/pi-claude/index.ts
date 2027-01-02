@@ -21,7 +21,6 @@ import { USAGE_LIMIT_CHANNEL } from "../shared/usage-limit";
 import type { UsageLimitNotice } from "../shared/usage-limit";
 import { createAgentSdkStream } from "./bridge";
 import type { AgentSdkRun } from "./bridge";
-import { cacheDiagnosticsTracker, parseCacheDiagnosticsMode } from "./cache-diagnostics";
 import { createCommandRunner } from "./command-runtime";
 import type { CommandRunner } from "./command-runtime";
 import { formatModelStatus, models, providerModel } from "./models";
@@ -289,9 +288,6 @@ export default function registerClaudeProvider(pi: ClaudeRegistration): void {
 
   const runClaudeAgentSdk = createPlanLimitedRunner({
     validationRecovery: "pi-tool-loop",
-    cacheDiagnostics: Effect.runSync(
-      cacheDiagnosticsTracker(parseCacheDiagnosticsMode(process.env)),
-    ),
     modelObserver: (observation) => {
       observedModels.set(observation.selector, observation.canonicalModel);
     },
