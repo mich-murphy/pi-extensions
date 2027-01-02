@@ -108,11 +108,14 @@ function drawRows(
   prior: ReadonlyArray<LedgerEvent>,
 ) {
   const sessions = ["a", "b", "c", sessionId(1, now - 60 * day)];
+  const poolGroups = pool.map((row) => key(row));
+  const historical = from === 1;
+  const callPrefix = historical ? "call" : "late";
   const rows: Array<LedgerEvent> = [];
   for (let i = 0; i < size; i += 1) {
     const n = from + i;
     const session = pick(tc, sessions);
-    const time = at(n, from === 1 ? number(tc, 0, 45) : -1);
+    const time = at(n, historical ? number(tc, 0, 45) : -1);
     const emitter = pick(tc, [
       "signal",
       "signal",
@@ -127,8 +130,8 @@ function drawRows(
     ] as const);
     const variant = pick(tc, pool);
     const existing = [...prior, ...rows].flatMap((row) => (isRecord(row) ? [key(row)] : []));
-    const group = pick(tc, [...pool.map((row) => key(row)), ...existing]);
-    const link = pick(tc, [undefined, `${from === 1 ? "call" : "late"}-${number(tc, 1, 2)}`]);
+    const group = pick(tc, [...poolGroups, ...existing]);
+    const link = pick(tc, [undefined, `${callPrefix}-${number(tc, 1, 2)}`]);
     const linked = pick(tc, [link, ...linkableIds(rows, session, time)]);
     const ownerDir = pick(tc, [undefined, "/X", "/Y"]);
     const recorded = { at: time, ...drawLineage(tc, session) };
@@ -138,73 +141,45 @@ function drawRows(
     const failureCount = number(tc, 0, amount);
     const evidence = drawEvidence(tc, variant.owner);
     const cause = drawCause(tc);
-    switch (emitter) {
-      case "signal": {
-        rows.push(
-          signal(n, session, {
-            ...variant,
-            ...recorded,
-            ...location,
-            ...evidence,
-            ...cause,
-            ...(link === undefined ? null : { toolCallId: link }),
-          }),
-        );
-        break;
-      }
-      case "report": {
-        rows.push(
-          report(n, session, {
-            ...recorded,
-            ...location,
-            ...toolCallIds,
-            impact: pick(tc, ["slowed", "blocked"]),
-          }),
-        );
-        break;
-      }
-      case "user": {
-        rows.push(
-          user(n, session, {
-            ...recorded,
-            ...toolCallIds,
-            reason: "it broke",
-            fingerprint: "user/it broke",
-          }),
-        );
-        break;
-      }
-      case "calls": {
-        rows.push(
-          calls(n, session, {
-            ...recorded,
-            tools: { read: { calls: amount, failures: failureCount } },
-          }),
-        );
-        break;
-      }
-      case "resolve": {
-        rows.push(resolve(n, group, { at: time }));
-        break;
-      }
-      case "dismiss": {
-        rows.push(dismiss(n, group, { at: time }));
-        break;
-      }
-      case "reopen": {
-        rows.push(reopen(n, group, { at: time }));
-        break;
-      }
-      case "triage": {
-        rows.push(
-          triage(n, group, {
-            at: time,
-            outcome: pick(tc, ["recorded", "pr-opened", "gates-failed"]),
-          }),
-        );
-        break;
-      }
-    }
+    const draw = {
+      signal: () =>
+        signal(n, session, {
+          ...variant,
+          ...recorded,
+          ...location,
+          ...evidence,
+          ...cause,
+          ...(link === undefined ? null : { toolCallId: link }),
+        }),
+      report: () =>
+        report(n, session, {
+          ...recorded,
+          ...location,
+          ...toolCallIds,
+          impact: pick(tc, ["slowed", "blocked"]),
+        }),
+      user: () =>
+        user(n, session, {
+          ...recorded,
+          ...toolCallIds,
+          reason: "it broke",
+          fingerprint: "user/it broke",
+        }),
+      calls: () =>
+        calls(n, session, {
+          ...recorded,
+          tools: { read: { calls: amount, failures: failureCount } },
+        }),
+      triage: () =>
+        triage(n, group, {
+          at: time,
+          outcome: pick(tc, ["recorded", "pr-opened", "gates-failed"]),
+        }),
+      resolve: () => resolve(n, group, { at: time }),
+      dismiss: () => dismiss(n, group, { at: time }),
+      reopen: () => reopen(n, group, { at: time }),
+    } satisfies Record<typeof emitter, () => LedgerEvent>;
+    rows.push(draw[emitter]());
   }
   return rows;
 }
@@ -452,6 +427,11 @@ function hasSettledOnlyWitness(rows: ReadonlyArray<LedgerEvent>, target: Signal)
   );
 }
 
+const clippedTail = new Map([
+  ["webfetch", "y"],
+  ["bash", "0"],
+]);
+
 function expectedError(row: Signal): string {
   if (row.error.length <= 600 || !old(row, 7)) {
     return row.error;
@@ -459,11 +439,12 @@ function expectedError(row: Signal): string {
   if (row.tool === "read" && row.error.startsWith("ENOENT ")) {
     return `ENOENT ${"x".repeat(392)}…${"x".repeat(172)}\n\nCommand exited with code 1`;
   }
-  if (row.tool === "webfetch" && row.cause === "parallel-batch") {
-    return `${"x".repeat(399)}…${"y".repeat(200)}`;
-  }
-  if (row.tool === "bash" && (row.owner !== "unattributed" || row.cause === "parallel-batch")) {
-    return `${"x".repeat(399)}…${"0".repeat(200)}`;
+  const tail = clippedTail.get(row.tool);
+  if (
+    tail !== undefined &&
+    (row.cause === "parallel-batch" || (row.tool === "bash" && row.owner !== "unattributed"))
+  ) {
+    return `${"x".repeat(399)}…${tail.repeat(200)}`;
   }
   return row.error;
 }

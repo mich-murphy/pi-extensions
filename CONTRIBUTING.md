@@ -21,7 +21,9 @@ Install the hooks with `prek install`. If a fixer changes a file, stage the resu
 
 [`oxlint.config.ts`](oxlint.config.ts) extends [`@cloudflare/oxlint-config`](https://www.npmjs.com/package/@cloudflare/oxlint-config). When you update the preset, turn on its new rules and fix their findings in the same change.
 
-Fix findings instead of silencing them. Don't raise Fallow thresholds or exclude files. Test through the public API: don't export a helper, constant or wrapper only so a test can import it. Fallow's `test-only-export` rule fails the check, and [`fallow-dead-code-baseline.json`](config/fallow-dead-code-baseline.json) lists the findings not yet fixed; don't add to it, and remove an entry once you fix it. `npm run fallow:production` fails on a class member that only tests use. Test any `Schema.declare` guard that checks less than its type claims against the real producer, as in [`layout.test.ts`](packages/pi-scrollback/test/layout.test.ts).
+Fix findings instead of silencing them. Don't raise Fallow thresholds or exclude files. Test through the public API: don't export a helper, constant or wrapper only so a test can import it. Fallow checks for test-only exports and package files without a dead-code baseline. Keep fixtures in `test/` or `test-support/`. `npm run fallow:production` fails on a class member that only tests use. Test any `Schema.declare` guard that checks less than its type claims against the real producer, as in [`layout.test.ts`](packages/pi-scrollback/test/layout.test.ts).
+
+The staged and pull request audits gate new and worsened complexity in tests as well as production. Use `npm run fallow:review -- --base origin/main` to inspect the diff. Fallow's change coupling shows which files often change together. Check their responsibilities before joining them: for example, Peers menus and plans describe an action, while the owning route performs it after approval.
 
 ## Remove a test that adds no detection
 
@@ -51,7 +53,7 @@ The `--compare` run must pass: it exits 1 if a mutant is no longer detected. Cov
 
 ## Property tests
 
-Property tests use `@hegeldev/hegel`. The pull request gate replays seed 12345. A nightly workflow uses a random seed and 2,000 cases. To reproduce a nightly failure, set `HEGEL_SEED` and `HEGEL_TEST_CASES` from the log and run `npm run test:properties` or `npm run test:properties:rust`.
+Property tests use `@hegeldev/hegel`. The dedicated TypeScript property suite runs files serially, matching the nightly workflow. The pull request gate replays seed 12345. A nightly workflow uses a random seed and 2,000 cases. To reproduce a nightly failure, set `HEGEL_SEED` and `HEGEL_TEST_CASES` from the log and run `npm run test:properties` or `npm run test:properties:rust`.
 
 - Before you fix the code, turn every counterexample into a regression test with an explicit example. Hegel's failure database is off.
 - If the oracle or generator allows a state that can't occur, fix the property.

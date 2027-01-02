@@ -308,11 +308,7 @@ describe("shared feedback fixtures", () => {
     const tail = fault.rule(0);
     const held = fault.rule(1);
     expect.assertions(5);
-    const work = appendEvent(
-      ledger.file,
-      { type: "calls", session: "held", tools: {} },
-      createClock(),
-    );
+    const work = appendEvent(ledger.file, signal(1, "held"), createClock());
     await expect(tail.reached).resolves.toMatchObject({ occurrence: 1, operation: "tail" });
     await expect(held.reached).resolves.toMatchObject({ occurrence: 1, operation: "write" });
     await expect(ledger.readRaw()).resolves.toBe("{x\n");
@@ -322,7 +318,7 @@ describe("shared feedback fixtures", () => {
     expect(tailPositions).toStrictEqual([0]);
     await expect(ledger.read()).resolves.toMatchObject({
       skipped: 1,
-      events: [{ type: "calls", session: "held" }],
+      events: [signal(1, "held")],
     });
   });
 

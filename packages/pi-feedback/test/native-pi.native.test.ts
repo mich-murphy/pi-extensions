@@ -508,14 +508,15 @@ describe.skipIf(process.platform === "win32")("feedback in real Pi", () => {
     ]);
     const parents = ends(scripts).filter(({ toolName }) => toolName === "codemode");
     expect(parents.map(({ isError }) => isError)).toStrictEqual([false, true]);
+    const success = required(parents[0], "successful only-mode parent");
     expect(end(scripts, "bash")).toMatchObject({
       isError: true,
-      parentToolCallId: parents[0]?.toolCallId,
+      parentToolCallId: success.toolCallId,
     });
     expect(text(required(parents[1], "failed only-mode parent"))).toContain(
       "Script error:\nError: Synthetic extension failure",
     );
-    const body = text(required(parents[0], "successful only-mode parent"));
+    const body = text(success);
     const decoded: unknown = JSON.parse(body.slice(body.indexOf("{")));
     expect(decoded).toMatchObject({ bash: { exit_code: 1 }, result: recorded });
     const catalog = await pi.registry();
@@ -545,24 +546,20 @@ describe.skipIf(process.platform === "win32")("feedback in real Pi", () => {
       "Call harness_feedback when a Pi tool, extension, skill or instruction gets in your way, even if you found a workaround, then carry on with the task.";
     const exclusion =
       "Do not use harness_feedback for bugs in the user's project or failures of outside services.";
-    for (const { messages, tools } of [initially, disabled, enabled]) {
+    for (const [{ messages, tools }, feedbackOn] of [
+      [initially, true],
+      [disabled, false],
+      [enabled, true],
+    ] as const) {
       expect(tools).toContain("codemode");
       expect(tools).not.toContain("bash");
       expect(tools).not.toContain(feedback);
-      expect(getCurrentSystemMessage(messages)?.sections?.codemode).toStrictEqual(
-        expect.any(String),
-      );
-    }
-    for (const { messages } of [initially, enabled]) {
       const section = getCurrentSystemMessage(messages)?.sections?.codemode;
-      expect(section).toContain(feedback);
-      expect(section).toContain(usage);
-      expect(section).toContain(exclusion);
+      expect(section).toStrictEqual(expect.any(String));
+      for (const hint of [feedback, usage, exclusion]) {
+        expect(section?.includes(hint), `codemode prompt: ${hint}`).toBe(feedbackOn);
+      }
     }
-    const offSection = getCurrentSystemMessage(disabled.messages)?.sections?.codemode;
-    expect(offSection).not.toContain(feedback);
-    expect(offSection).not.toContain(usage);
-    expect(offSection).not.toContain(exclusion);
 
     const before = await pi.snapshots();
     await expect(pi.fresh()).resolves.toStrictEqual({ cancelled: false });

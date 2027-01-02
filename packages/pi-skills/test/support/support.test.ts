@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { env } from "node:process";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { describe, expect, test, vi } from "vitest";
+import { assert, describe, expect, test, vi } from "vitest";
 import { RepositoryLocator } from "../../repository.ts";
 import { resourcePathId } from "../../resource-path.ts";
 import { sessionPolicy } from "../../session-registry.ts";
@@ -76,7 +76,7 @@ describe("Shared pi-skills fixtures", () => {
         reason:
           '/skills blocked access to skill "deploy". Continue without it, do not retry it with any path or tool, and ask the user for access only if you need it.',
       });
-      parent.input(" /skill:deploy ship it ", "rpc");
+      parent.input("/skill:deploy ship it ", "rpc");
       await expect(child.read(item.filePath)).resolves.toBeUndefined();
       expect(child.prompt().options.skills.map(({ name }) => name)).toStrictEqual(["deploy"]);
       parent.record(userMessage("Ship it."));
@@ -99,12 +99,13 @@ describe("Shared pi-skills fixtures", () => {
       const item = writeSkill(join(fixture.cwd, "deploy", "SKILL.md"));
       host.options.skills = [item];
       const { menu, finished } = await host.command();
-      expect(menu?.lines().map((line) => line.trim())).toContain("Context");
-      menu?.press("\u001b[B", "\u001b[B", "\u001b[B", "\r");
-      menu?.resize({ rows: 18, columns: 60 });
-      expect(menu?.lines().some((line) => /deploy\s+Off/u.test(line))).toBe(true);
+      assert.isDefined(menu);
+      expect(menu.lines().map((line) => line.trim())).toContain("Context");
+      menu.press("\u001b[B", "\u001b[B", "\u001b[B", "\r");
+      menu.resize({ rows: 18, columns: 60 });
+      expect(menu.lines().some((line) => /deploy\s+Off/u.test(line))).toBe(true);
       store.updateError = unavailableState("update", "/state.json", "EACCES", undefined);
-      menu?.press("\r");
+      menu.press("\r");
       expect(store.state.files.size).toBe(0);
       expect(host.notices).toStrictEqual([
         [
@@ -113,11 +114,11 @@ describe("Shared pi-skills fixtures", () => {
         ],
       ]);
       store.updateError = undefined;
-      menu?.press("\r");
-      expect(menu?.lines().some((line) => /deploy\s+On/u.test(line))).toBe(true);
-      menu?.press("\u001b", "\u001b");
+      menu.press("\r");
+      expect(menu.lines().some((line) => /deploy\s+On/u.test(line))).toBe(true);
+      menu.press("\u001b", "\u001b");
       await finished;
-      expect(menu?.closeCount).toBe(1);
+      expect(menu.closeCount).toBe(1);
       const id = resourcePathId(item.filePath, fixture.cwd);
       expect(store.writes).toStrictEqual([
         [id, "enabled"],

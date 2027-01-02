@@ -113,6 +113,10 @@ function assertWire(calls: ReturnType<typeof invocations>, config: string) {
       type: "control_request",
       request: { subtype: "initialize", systemPrompt: [""], skills: [] },
     });
+    expect(frames[1]).toMatchObject({
+      type: "control_request",
+      request: { subtype: "get_usage", skip_behaviors: true },
+    });
   }
   expect(calls[5]?.frames).toStrictEqual([]);
   expect(calls[12]?.launch.argv).toContain("--model=claude-sonnet-5-6");

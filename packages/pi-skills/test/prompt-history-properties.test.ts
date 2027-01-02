@@ -50,7 +50,7 @@ function expectTurn(host: FakeHost, store: MemoryStore, items: Inventory, allowe
   host.options.contextFiles = items.instructions.map(({ item }) => item);
   const entries = host.entries;
   const actual = host.prompt();
-  expect(actual).toMatchObject({ options: { skills, contextFiles }, result: undefined });
+  expect(actual.result).toBeUndefined();
   expect(actual.options.skills).toStrictEqual(skills);
   expect(actual.options.contextFiles).toStrictEqual(contextFiles);
   expect(host.entries).toStrictEqual(entries);
@@ -65,12 +65,22 @@ function expectTurn(host: FakeHost, store: MemoryStore, items: Inventory, allowe
   expect(
     getCurrentSystemMessage(host.manager.buildSessionProjection().messages)?.sections,
   ).toStrictEqual(desired);
+  const projectedEntries = host.entries;
   const repeat = host.prompt();
-  expect(repeat).toMatchObject({ options: { skills, contextFiles }, result: undefined });
+  expect(repeat.result).toBeUndefined();
+  expect(repeat.options.skills).toStrictEqual(skills);
+  expect(repeat.options.contextFiles).toStrictEqual(contextFiles);
+  expect(host.entries).toStrictEqual(projectedEntries);
   expect(
     diffSystemPromptSections(desired, buildSystemPromptSections(repeat.options)),
   ).toBeUndefined();
   expect(store.writes).toStrictEqual([]);
+}
+
+function recordAnsweredTurn(host: FakeHost, store: MemoryStore, items: Inventory, allowed: number) {
+  expectTurn(host, store, items, allowed);
+  host.record(userMessage("Next turn."));
+  host.record(assistantMessage({ model: host.options.model?.id ?? models[0] }));
 }
 
 function expectTurnHistory(w: Workspace, initial: number, steps: ReadonlyArray<TurnStep>) {
@@ -92,9 +102,7 @@ function expectTurnHistory(w: Workspace, initial: number, steps: ReadonlyArray<T
         break;
       }
       case "answer": {
-        expectTurn(host, store, items, allowed);
-        host.record(userMessage("Next turn."));
-        host.record(assistantMessage({ model: host.options.model?.id ?? models[0] }));
+        recordAnsweredTurn(host, store, items, allowed);
         break;
       }
       case "truncate": {
@@ -123,14 +131,7 @@ type BranchOperation = {
   reader: boolean;
 };
 
-function expectBranchHistory(
-  w: Workspace,
-  items: Inventory,
-  steps: ReadonlyArray<BranchOperation>,
-) {
-  using hosts = fakeHosts();
-  const store = new MemoryStore();
-  const host = hosts.create(w.cwd, { store });
+function seedDivergentHistory(host: FakeHost) {
   const { manager } = host;
   const root = host.record(userMessage("Shared root."));
   const main = manager.appendCustomMessageEntry("skills", "Old allow-all note.", false);
@@ -144,6 +145,40 @@ function expectBranchHistory(
   const forkUser = host.record(userMessage("Fork history."));
   manager.appendCustomMessageEntry("other-extension", "Unrelated custom content.", false);
   host.start({ manager });
+  return { mainUser, forkUser, legacyIds: new Set([main, fork]) };
+}
+
+function expectLegacyNotesOmitted(host: FakeHost, legacyIds: ReadonlySet<string>) {
+  const { manager } = host;
+  const { entries, messages } = manager.buildSessionProjection();
+  const obsolete = new Set(
+    entries
+      .filter(({ sourceEntry }) => legacyIds.has(sourceEntry.id))
+      .flatMap((entry) => entry.messages),
+  );
+  const handler = host.handlers.context_with_system;
+  if (handler === undefined) {
+    throw new Error("Expected legacy history to register a context filter");
+  }
+  const result = handler({ type: "context_with_system", messages });
+  expect(result).toStrictEqual(
+    obsolete.size === 0
+      ? undefined
+      : { messages: messages.filter((message) => !obsolete.has(message)) },
+  );
+  expect(manager.buildSessionProjection().messages).toStrictEqual(messages);
+}
+
+function expectBranchHistory(
+  w: Workspace,
+  items: Inventory,
+  steps: ReadonlyArray<BranchOperation>,
+) {
+  using hosts = fakeHosts();
+  const store = new MemoryStore();
+  const host = hosts.create(w.cwd, { store });
+  const { manager } = host;
+  const { mainUser, forkUser, legacyIds } = seedDivergentHistory(host);
   let branchUser = forkUser;
   for (const { action, desired, reader } of steps) {
     switch (action) {
@@ -167,19 +202,7 @@ function expectBranchHistory(
     }
     host.options.selectedTools = reader ? ["read"] : ["edit"];
     expectTurn(host, store, items, desired);
-    const { entries, messages } = manager.buildSessionProjection();
-    const old = new Set(
-      entries
-        .filter(({ sourceEntry }) => [main, fork].includes(sourceEntry.id))
-        .flatMap((entry) => entry.messages),
-    );
-    const handler = host.handlers.context_with_system;
-    expect(handler).toBeDefined();
-    const request = handler?.({ type: "context_with_system", messages });
-    expect(request?.messages ?? messages).toStrictEqual(
-      messages.filter((message) => !old.has(message)),
-    );
-    expect(manager.buildSessionProjection().messages).toStrictEqual(messages);
+    expectLegacyNotesOmitted(host, legacyIds);
   }
 }
 

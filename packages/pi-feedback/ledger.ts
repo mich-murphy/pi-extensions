@@ -298,7 +298,7 @@ export type RecordEvent = Report | UserReport | Signal;
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 export type EventDraft = DistributiveOmit<
-  Exclude<LedgerEvent, Triage | typeof LegacySearchOutcomeEvent.Type>,
+  Exclude<LedgerEvent, Triage | typeof LegacySearchOutcomeEvent.Type | typeof CallsEvent.Type>,
   "id" | "at"
 >;
 
@@ -316,7 +316,6 @@ const decodeDraft: { [Type in DraftType]: (value: unknown) => Option<Saved<Type>
   report: decodeUnknownOption(ReportEvent),
   user: decodeUnknownOption(UserEvent),
   signal: decodeUnknownOption(SignalEvent),
-  calls: decodeUnknownOption(CallsEvent),
   resolve: decodeUnknownOption(ResolveEvent),
   dismiss: decodeUnknownOption(DismissEvent),
   reopen: decodeUnknownOption(ReopenEvent),
@@ -383,7 +382,9 @@ export async function appendEvent<Type extends EventDraft["type"]>(
     Object.entries<LedgerField>(stamped).map(([key, value]) => [key, clean(value)]),
   );
 
-  const event = getOrUndefined(decodeDraft[draft.type](cleaned));
+  const event = Object.hasOwn(decodeDraft, draft.type)
+    ? getOrUndefined(decodeDraft[draft.type](cleaned))
+    : undefined;
 
   if (event === undefined) {
     throw new TypeError(`Not a valid ${draft.type} event for the feedback ledger.`);

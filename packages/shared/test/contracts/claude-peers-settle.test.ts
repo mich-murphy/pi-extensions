@@ -1,11 +1,16 @@
-import { setImmediate } from "node:timers/promises";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { AgentSession, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { assert, describe, expect, test } from "vitest";
 import { registerClaudeResume } from "../../../pi-claude/resume.ts";
 import { fakePi } from "../../../pi-claude/test/support/resume-host.ts";
 import peers from "../../../pi-peers/index.ts";
+import { journal } from "../../../pi-peers/test/support/journal.ts";
 import { offlinePeersSession } from "../../../pi-peers/test/support/sdk-session.ts";
+
+const flushPeerPump = async () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
 
 const failure = () =>
   fauxAssistantMessage([], { stopReason: "error", errorMessage: "Monthly usage limit reached" });
@@ -30,8 +35,12 @@ async function resumeAndPeers(
     last = vetoCompaction,
   } = options;
   const clock = fakePi(mode);
+  const settled = journal<number>();
   const resumeExtension: ExtensionFactory = (pi) => {
     const resume = registerClaudeResume(pi, clock.deps);
+    pi.on("agent_settled", () => {
+      settled.record(host.faux.state.callCount);
+    });
     pi.on("message_end", ({ message }) => {
       if (message.role === "assistant" && message.stopReason === "error") {
         const { provider, api, model: id } = message;
@@ -47,9 +56,15 @@ async function resumeAndPeers(
     factories: [first, ...(order === "resume first" ? pair : pair.toReversed()), last],
   });
   const { session, faux, notices } = host;
+  const settledAfter = async (calls: number) => {
+    await settled.matching((count) => count >= calls);
+    await host.session.waitForIdle();
+    expect(faux.state.callCount).toBe(calls);
+  };
 
   return {
     ...host,
+    settledAfter,
     state: () => ({
       modelCalls: faux.state.callCount,
       waits: clock.timerCount(),
@@ -61,9 +76,10 @@ async function resumeAndPeers(
       return host.notified.at(-1);
     },
     resumeDue: async () => {
+      const calls = faux.state.callCount;
       clock.advanceTo(120_000);
-      await expect.poll(() => session.isIdle && faux.state.callCount > 1).toBe(true);
-      await session.waitForIdle();
+      await settledAfter(calls + 2);
+      expect(session.isIdle).toBe(true);
     },
   };
 }
@@ -156,7 +172,7 @@ describe("a peer message around a usage limit, with pi-claude and pi-peers in a 
     await host.session.prompt("three");
     expect(host.state()).toStrictEqual({ modelCalls: 3, waits: 0, notices: 0 });
     await host.deliver("5");
-    await expect.poll(() => host.faux.state.callCount).toBe(4);
+    await host.settledAfter(4);
     expect(host.notices()).toHaveLength(1);
   });
 
@@ -190,7 +206,7 @@ describe("a peer message around a usage limit, with pi-claude and pi-peers in a 
     expect(host.faux.state.callCount).toBe(3);
     expect(host.notices()).toHaveLength(0);
     await host.deliver("5");
-    await expect.poll(() => host.faux.state.callCount).toBe(4);
+    await host.settledAfter(4);
     expect(host.notices()).toHaveLength(1);
   });
 
@@ -200,7 +216,7 @@ describe("a peer message around a usage limit, with pi-claude and pi-peers in a 
     await host.session.prompt("go");
     await host.restart();
     await host.deliver("4");
-    await expect.poll(() => host.faux.state.callCount).toBe(2);
+    await host.settledAfter(2);
     expect(host.notices()).toHaveLength(1);
   });
 
@@ -213,12 +229,11 @@ describe("a peer message around a usage limit, with pi-claude and pi-peers in a 
     });
     whileSettling.push(async () => {
       await host.deliver("4");
-      await setImmediate();
+      await flushPeerPump();
     });
     host.faux.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("done")]);
     await host.session.prompt("go");
-    await expect.poll(() => host.faux.state.callCount).toBe(2);
-    await host.session.waitForIdle();
+    await host.settledAfter(2);
     expect(host.state()).toStrictEqual({ modelCalls: 2, waits: 0, notices: 1 });
   });
 
@@ -241,7 +256,7 @@ describe("a peer message around a usage limit, with pi-claude and pi-peers in a 
     });
     whileSettling.push(async () => {
       await host.deliver("4");
-      await setImmediate();
+      await flushPeerPump();
     });
     host.faux.setResponses([
       fauxAssistantMessage("first"),
@@ -250,8 +265,9 @@ describe("a peer message around a usage limit, with pi-claude and pi-peers in a 
       fauxAssistantMessage("done"),
     ]);
     await host.session.prompt("go");
-    await expect.poll(() => host.state().waits).toBe(1);
-    await setImmediate();
+    await host.settledAfter(2);
+    expect(host.state().waits).toBe(1);
+    await flushPeerPump();
     await host.session.waitForIdle();
     expect(host.state()).toStrictEqual({ modelCalls: 2, waits: 1, notices: 0 });
     await host.resumeDue();
@@ -264,7 +280,7 @@ describe("a peer message around a usage limit, with pi-claude and pi-peers in a 
     await host.session.prompt("go");
     expect(host.state()).toStrictEqual({ modelCalls: 1, waits: 0, notices: 0 });
     await host.deliver("4");
-    await expect.poll(() => host.faux.state.callCount).toBe(2);
+    await host.settledAfter(2);
     expect(host.notices()).toHaveLength(1);
   });
 });

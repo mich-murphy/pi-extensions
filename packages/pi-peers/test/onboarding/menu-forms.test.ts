@@ -254,6 +254,30 @@ describe("Peers native forms", () => {
     });
   });
 
+  test("Setup keeps a wide label on one selector row without shortening the edit or review", async () => {
+    await sandbox();
+    const label = `${"界".repeat(40)}-desktop`;
+    const preview = `Label: ${"界".repeat(34)}…`;
+    const form = manageForm({
+      saved: initial,
+      rebuild: (choices) => localPlan(choices, socket),
+      details: (plan) => planDetails(plan, false),
+      apply: async () => success,
+      actions: [],
+    });
+    const result = await drive(form, [
+      "Label: render-host",
+      label,
+      preview,
+      "",
+      "Apply: Ready",
+      "Back",
+    ]);
+    expect(result.inputs[1]).toContain(`Label: ${label} (blank keeps current)`);
+    expect(reviewText(result.prompts)).toContain(`label: ${label}`);
+    expect(result.acted).toBe(false);
+  });
+
   test("The plan rejects blank or ill-formed adapter labels before work can be approved", async () => {
     await sandbox();
     expect(() => localPlan({ ...initial, label: " " }, socket)).toThrow(/label/u);

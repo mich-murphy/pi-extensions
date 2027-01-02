@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { isOneOf } from "../../shared/is-one-of.ts";
-import { decodeJson, MAX_BODY_BYTES, ProtocolError } from "./json.ts";
+import { decodeJson, MAX_BODY_BYTES, ProtocolError, scanJson } from "./json.ts";
 import type { ObjectBytesVisitor, ScannedJson } from "./json.ts";
 import { Frame, MAX_AUTHORED_BYTES, retiredOps } from "./schema.ts";
 
@@ -137,12 +137,13 @@ function checkedFrame(value: Schema.Json, role: BoundaryRole): Frame {
 export class FrameTooLargeError extends ProtocolError {}
 
 function encodedBody(frame: Frame): Buffer {
-  const body = Buffer.from(JSON.stringify(frame), "utf8");
+  const text = JSON.stringify(frame);
+  const body = Buffer.from(text, "utf8");
   if (body.length > MAX_BODY_BYTES) {
     throw new FrameTooLargeError();
   }
 
-  decodeJson(body);
+  scanJson(text);
 
   return body;
 }

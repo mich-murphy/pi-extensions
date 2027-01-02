@@ -69,7 +69,7 @@ jobs:
         run: nix develop -c cargo build --locked --manifest-path packages/pi-peers/gateway/Cargo.toml
       - name: Run property tests
         timeout-minutes: 35
-        run: nix develop -c npm run test:properties -- --fileParallelism=false
+        run: nix develop -c npm run test:properties
       - name: Run gateway property tests
         if: ${{ !cancelled() }}
         timeout-minutes: 15

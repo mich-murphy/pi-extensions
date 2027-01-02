@@ -173,7 +173,7 @@ const STATE_FAILURE_CONSEQUENCE = {
   update: "The toggle was not saved.",
 } as const;
 
-const MANUAL_SKILL = /^\/skill:(?<name>\S+)/u;
+const PI_MANUAL_SKILL_COMMAND = /^\/skill:(?<name>[^ ]+)/u;
 const GIT_TIMEOUT_MS = 5000;
 
 function createFailureReporter(): (ctx: UiContext, failure: string | undefined) => void {
@@ -328,7 +328,7 @@ class PiSkills {
       return;
     }
 
-    const name = MANUAL_SKILL.exec(event.text.trim())?.groups?.name;
+    const name = PI_MANUAL_SKILL_COMMAND.exec(event.text)?.groups?.name;
 
     if (name !== undefined) {
       this.manualSkills.add(name);

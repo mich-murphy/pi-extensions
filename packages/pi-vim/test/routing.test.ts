@@ -152,9 +152,12 @@ describe("Vim session registration and command", () => {
 
   test("enabled RPC startup and commands never set an editor", async () => {
     const h = host("rpc");
+    const original = h.editor();
     h.start();
     await h.run("on");
     expect(h.setEditorComponent).not.toHaveBeenCalled();
+    expect(h.editor()).toBe(original);
+    expect(h.notify.mock.calls).toStrictEqual([onNotice]);
   });
 
   test("empty and whitespace toggles save off then on and reopening installs Vim", async () => {

@@ -29,6 +29,7 @@ export default defineConfig({
   test: {
     ...base.test,
     include: files,
+    fileParallelism: false,
     testTimeout: 5000 * Math.max(1, Number(testCases) / 200),
     coverage: { enabled: false },
   },
