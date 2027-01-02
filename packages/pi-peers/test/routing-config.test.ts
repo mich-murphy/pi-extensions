@@ -57,6 +57,51 @@ describe("Routing config", () => {
     );
   });
 
+  test("retired permissions are no excuse to discard malformed policy entries", () => {
+    const policies = [null, { ...policy, permissions: "read" }];
+    const saved = { ...base, policies };
+    expect(dropRetiredPermissions(saved)).toStrictEqual(saved);
+    expect(() => decodeConfiguration(saved)).toThrow(/policies/u);
+  });
+
+  test("loading rejects invalid UTF-8 and a BOM rather than repairing a configuration", async () => {
+    const { agentDir } = await sandbox();
+    await mkdir(agentDir);
+    const path = join(agentDir, "pi-peers.json");
+    const withBadLabel = Buffer.from(JSON.stringify({ ...base, label: "a" }).replace('"a"', '"�"'));
+    const broken = Buffer.concat([
+      withBadLabel.subarray(0, withBadLabel.indexOf(Buffer.from("�"))),
+      Buffer.from([0xff]),
+      withBadLabel.subarray(withBadLabel.indexOf(Buffer.from("�")) + 3),
+    ]);
+    for (const raw of [broken, Buffer.from(`\ufeff${JSON.stringify(base)}`)]) {
+      await writeFile(path, raw);
+      await expect(loadConfiguration(agentDir)).rejects.toThrow(/^pi-peers.json is not valid$/u);
+    }
+  });
+
+  test("reports an oversized configuration as a read failure with the size reason", async () => {
+    const { agentDir } = await sandbox();
+    await mkdir(agentDir);
+    const path = join(agentDir, "pi-peers.json");
+    const boundary = JSON.stringify(base).padEnd(32_768);
+    await writeFile(path, boundary);
+    await expect(loadConfiguration(agentDir)).resolves.toStrictEqual(base);
+    await writeFile(path, `${boundary} `);
+    await expect(loadConfiguration(agentDir)).rejects.toMatchObject({
+      message: "Peers configuration could not be loaded",
+      cause: { message: expect.stringMatching(/too large/u) as unknown },
+    });
+  });
+
+  test("a policy naming a different machine cannot grant local push", () => {
+    const config = decodeConfiguration({
+      ...base,
+      policies: [{ ...policy, machineId: "beta", permissions: ["push"] }],
+    });
+    expect(permits(config, "alpha", "team", "push")).toBe(false);
+  });
+
   test("configuration accepts exact scope and policy count limits and refuses one more", () => {
     const policies = Array.from({ length: 256 }, () => ({
       machineId: "beta",

@@ -93,6 +93,31 @@ const off = {
 const offList = { ...off, structuredContent: { ok: false, code: "unavailable", note: OFF } };
 
 describe("Peers tool declarations and discovery", () => {
+  test("relisting a session preserves a retained runtime and gives two newcomers distinct slots", async () => {
+    const fixture = toolSession();
+    const old = descriptor(beta, "Old instance");
+    const withNonce = (nonce: string) => ({ ...beta, runtimeNonce: nonce.repeat(32) });
+    const retained = descriptor(withNonce("3"), "Retained instance");
+    offer(fixture, [old, retained]);
+    const [first, second] = handles(await fixture.run("peers_list"));
+    assert(first !== undefined);
+    assert(second !== undefined);
+    offer(fixture, [
+      descriptor(withNonce("4"), "New instance"),
+      retained,
+      descriptor(withNonce("5"), "Another new instance"),
+    ]);
+    const { structuredContent: listed } = await fixture.run("peers_list");
+    expect(listed).toMatchObject({
+      ok: true,
+      peers: [
+        { handle: first, label: "New instance", restarted: true },
+        { handle: second, label: "Retained instance", restarted: false },
+        { handle: `${first}/3`, label: "Another new instance", restarted: false },
+      ],
+    });
+  });
+
   test("registers only list as a scriptable Peers tool and directs the model to safe peer names", () => {
     const { tools } = toolSession();
     expect(new Set(tools.keys())).toStrictEqual(

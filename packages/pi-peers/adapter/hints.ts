@@ -62,7 +62,7 @@ function refusalHint(to: SendTarget): string {
   return `${to.machine} refused it: the tailnet policy does not grant this machine \`push\` on ${to.machine} in scope ${to.scopeId}, so at most a reply to a message that session sent you can go through. Do not retry; tell the user, who can add \`push\` to the grant or pass the message on.`;
 }
 
-const SAFE = new Set(["no_route", "link_down", "expired"]);
+const SAFE = new Set(["no_route", "expired"]);
 
 export function sendHint(outcome: HintOutcome, to: SendTarget): string {
   if (outcome.tag === "admitted") {
@@ -81,9 +81,10 @@ export function sendHint(outcome: HintOutcome, to: SendTarget): string {
     return `Not delivered. ${refusalHint(to)}`;
   }
 
-  const hint = failureHint(outcome.code ?? "unavailable", outcome.resource);
+  const code = outcome.code ?? "unavailable";
+  const hint = failureHint(code, outcome.resource);
 
-  return SAFE.has(outcome.code ?? "")
+  return SAFE.has(code)
     ? `Not delivered. ${hint} Sending again cannot duplicate it.`
     : `Not delivered. ${hint}`;
 }

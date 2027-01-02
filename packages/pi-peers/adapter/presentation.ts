@@ -43,10 +43,6 @@ function fields(value: Schema.Json | undefined): Schema.JsonObject {
   return typeof value === "object" && value !== null && !isArray(value) ? value : {};
 }
 
-function items(value: Schema.Json | undefined): ReadonlyArray<Schema.Json> {
-  return isArray(value) ? value : [];
-}
-
 function text(value: Schema.Json | undefined, fallback: string): string {
   return isText(value) ? String(value) : fallback;
 }
@@ -56,7 +52,7 @@ function preview(value: Schema.Json | undefined, fallback = "…", width = 96): 
 }
 
 function cleanTag(label: Schema.Json | undefined): string {
-  return isString(label) ? preview(label, "", 48).trim() : "";
+  return isString(label) ? preview(label, undefined, 48).trim() : "";
 }
 
 function peerIdentity(
@@ -294,11 +290,11 @@ function renderTakeResult(
   theme: PresentationTheme,
   context: RenderContext,
 ): RenderedResult {
-  if (!Array.isArray(value.messages)) {
+  if (!isArray(value.messages)) {
     return { lines: [theme.fg("toolOutput", "Inbox result unavailable")], primary: "" };
   }
 
-  const messages = items(value.messages);
+  const messages = value.messages;
   const count = `${messages.length} ${messages.length === 1 ? "message" : "messages"}`;
   const visible = expanded ? messages : messages.slice(0, 3);
   const extra = messages.length - visible.length;
@@ -346,11 +342,11 @@ function renderListResult(
   theme: PresentationTheme,
   context: RenderContext,
 ): RenderedResult {
-  if (!Array.isArray(value.peers)) {
+  if (!isArray(value.peers)) {
     return { lines: [theme.fg("toolOutput", "Discovery result unavailable")], primary: "" };
   }
 
-  const peers = items(value.peers);
+  const peers = value.peers;
   const count = `${peers.length} ${peers.length === 1 ? "peer" : "peers"}`;
   const visible = expanded ? peers : peers.slice(0, 3);
   const extra = peers.length - visible.length;
@@ -523,7 +519,7 @@ export type StatusSummary = {
   readonly technical: Array<string>;
 };
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const graphemes = new Intl.Segmenter();
 
 function plain(value: string | undefined, limit = 64): string {
   const flat = visibleText(text(value, "")).replaceAll(/\s+/gu, " ").trim();

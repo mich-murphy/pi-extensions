@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { sendHint } from "../adapter/hints.js";
+import { failureHint, sendHint } from "../adapter/hints.js";
 import { remainingBudget, sendWithRetries } from "../adapter/send.js";
 import type { SendOptions } from "../adapter/send.js";
 import { ConnectionFailureError } from "../adapter/transport.js";
@@ -311,6 +311,15 @@ describe("Sending within the original delivery budget", () => {
       expect(delay.mock.calls.map(([ms]) => ms)).toStrictEqual(pauses);
     },
   );
+
+  test("failure guidance distinguishes a down link from missing or unknown refusal details", () => {
+    const destination = { machine: "beta", scopeId: "team", local: false, answer: false };
+    expect(failureHint("link_down")).toMatch(/machine is down.*peers_take.*waitSeconds/u);
+    expect(failureHint("future_reason")).toContain("future_reason");
+    const absent = sendHint({ tag: "not_admitted" }, destination);
+    expect(absent).toMatch(/Not delivered.*not connected.*\/peers status/u);
+    expect(absent).not.toContain("cannot duplicate");
+  });
 
   test("aborting during backoff returns unknown without a second request", async () => {
     const clock = testClock();

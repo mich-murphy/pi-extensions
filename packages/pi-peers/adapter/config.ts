@@ -31,7 +31,6 @@ const bidiControl = /\p{Bidi_Control}/u;
 
 export function isLabel(value: string): boolean {
   return (
-    value.length > 0 &&
     value.isWellFormed() &&
     Buffer.byteLength(value) <= 128 &&
     !hasControls(value) &&
