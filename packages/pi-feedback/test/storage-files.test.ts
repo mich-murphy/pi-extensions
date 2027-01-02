@@ -8,15 +8,17 @@ import fs, {
   rename,
   rm,
   stat,
+  symlink,
+  truncate,
   unlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { compactLedger } from "../compact.ts";
-import { appendEvent, appendRows } from "../ledger.ts";
+import { appendEvent, appendRows, stagedFiles, stagedPath } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import {
   COMPACT_TIME,
@@ -230,6 +232,16 @@ describe("ledger filesystem", () => {
     });
   });
 
+  test("does not resample a complete row with a stable unterminated tail", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRaw(json(anchor));
+    const fault = ledgerFaults(ledger.file, []);
+    const next = signal(2, "after separator");
+    await expect(appendEvent(ledger.file, next, createClock(2))).resolves.toStrictEqual(next);
+    expect(fault.count("tail")).toBe(1);
+    await expect(ledger.readRaw()).resolves.toBe(`${line(anchor)}${line(next)}`);
+  });
+
   test("rechecks a sampled 4096-byte tail when a multibyte writer finishes its row", async () => {
     const ledger = await createLedger();
     const first = signal(1, "session-a");
@@ -313,6 +325,29 @@ describe("ledger filesystem", () => {
     },
   );
 
+  test("does not confirm a write when the live name cannot be checked", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([anchor]);
+    const parked = `${ledger.file}.parked`;
+    const next = signal(2, "uncertain write");
+    const fault = ledgerFaults(ledger.file, [
+      {
+        operation: "write",
+        after: async () => {
+          await rename(ledger.file, parked);
+          await symlink(ledger.file, ledger.file);
+        },
+      },
+    ]);
+    await expect(appendEvent(ledger.file, next, createClock(2))).rejects.toMatchObject({
+      code: "ELOOP",
+      syscall: "stat",
+    });
+    expect(fault.count("write")).toBe(1);
+    fault.restore();
+    await expect(readFile(parked, "utf8")).resolves.toBe(`${line(anchor)}${line(next)}`);
+  });
+
   test("rejects instead of acknowledging a write after ten destination moves", async () => {
     const ledger = await createLedger();
     await ledger.writeRows([anchor]);
@@ -331,6 +366,46 @@ describe("ledger filesystem", () => {
     expect(fault.count("write")).toBe(10);
     await expect(ledger.read()).resolves.toStrictEqual({ events: [], skipped: 0 });
     await expect(readFile(`${ledger.file}.moved-10`, "utf8")).resolves.toBe(line(next));
+  });
+
+  test("rejects an append when a concurrent truncation removes the expected last byte", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([anchor]);
+    const fault = ledgerFaults(ledger.file, [
+      { operation: "tail", before: async () => truncate(ledger.file, 0) },
+    ]);
+    await expect(appendEvent(ledger.file, signal(2, "raced"), createClock(2))).rejects.toThrow(
+      "Could not read the last byte of the feedback ledger.",
+    );
+    expect(fault.count("write")).toBe(0);
+    await expect(ledger.readRaw()).resolves.toBe("");
+  });
+
+  test.each([
+    { delta: -1, writes: 1 },
+    { delta: 0, writes: 2 },
+    { delta: 1, writes: 2 },
+  ])("keeps rows whole near the write chunk boundary ($delta)", async ({ delta, writes }) => {
+    const ledger = await createLedger();
+    await ledger.writeRaw("");
+    const first = json(anchor);
+    const second = json(signal(2, "next"));
+    const padding = " ".repeat(65_536 - first.length - second.length - 1 + delta);
+    const fault = ledgerFaults(ledger.file, []);
+    await appendRows(ledger.file, [`${first}${padding}`, second]);
+    expect(fault.count("write")).toBe(writes);
+    expect(fault.count("sync")).toBe(0);
+    await expect(ledger.readRaw()).resolves.toBe(`${first}${padding}\n${second}\n`);
+  });
+
+  test("does not issue an empty write before an oversized preserved row", async () => {
+    const ledger = await createLedger();
+    const row = json({ type: "future", text: "x".repeat(65_536) });
+    await ledger.writeRaw("");
+    const fault = ledgerFaults(ledger.file, []);
+    await appendRows(ledger.file, [row]);
+    expect(fault.count("write")).toBe(1);
+    await expect(ledger.readRaw()).resolves.toBe(`${row}\n`);
   });
 
   test("rejects a partial write even when the landed JSON is complete", async () => {
@@ -369,9 +444,36 @@ describe("ledger filesystem", () => {
     await expect(ledger.read()).rejects.toMatchObject({ code: "EISDIR" });
   });
 
+  test("propagates a non-missing compaction stamp error without moving active rows", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([anchor]);
+    const stamp = `${ledger.file}.compacted`;
+    await symlink(stamp, stamp);
+    const fault = ledgerFaults(ledger.file, []);
+    await expect(compactLedger(ledger.file, new Date(now))).rejects.toMatchObject({
+      code: "ELOOP",
+    });
+    expect(fault.count("rename")).toBe(0);
+    expect(fault.count("write")).toBe(0);
+    await expect(ledger.readRaw()).resolves.toBe(line(anchor));
+  });
+
+  test("creates an empty private marker after compacting the live ledger", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([anchor]);
+    await expect(compact(ledger.file)).resolves.toStrictEqual(result(1));
+    const stamp = `${ledger.file}.compacted`;
+    await expect(readFile(stamp, "utf8")).resolves.toBe("");
+    const info = await stat(stamp);
+    expect(info.mode & 0o777).toBe(0o600);
+  });
+
   test("tolerates an absent ledger and a staged file that vanishes just before read", async () => {
     const ledger = await createLedger();
+    const absent = ledgerFaults(ledger.file, []);
     await expect(ledger.read()).resolves.toStrictEqual({ events: [], skipped: 0 });
+    expect(absent.count("list")).toBe(2);
+    absent.restore();
     await ledger.writeRows([anchor]);
     const stage = oldStage(ledger.file);
     await writeFile(stage, line(signal(2, "stage")));
@@ -380,6 +482,77 @@ describe("ledger filesystem", () => {
     ]);
     await expect(ledger.read()).resolves.toStrictEqual({ events: [anchor], skipped: 0 });
     fault.restore();
+  });
+
+  test("propagates a symlink-loop error when verifying an open inode against the live name", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([anchor]);
+    const moved = `${ledger.file}.parked`;
+    const fault = ledgerFaults(ledger.file, [
+      {
+        operation: "list",
+        nth: 2,
+        after: async () => {
+          await rename(ledger.file, moved);
+          await symlink(ledger.file, ledger.file);
+        },
+      },
+    ]);
+    await expect(ledger.read()).rejects.toMatchObject({ code: "ELOOP", syscall: "stat" });
+    fault.restore();
+    await expect(readFile(moved, "utf8")).resolves.toBe(line(anchor));
+  });
+
+  test("returns the final sampled inode after five consecutive snapshot races", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([signal(1, "live-1")]);
+    const moved = `${ledger.file}.parked`;
+    const fault = ledgerFaults(
+      ledger.file,
+      [2, 4, 6, 8, 10].map((nth, i) => ({
+        operation: "list",
+        nth,
+        after: async () => {
+          await rename(ledger.file, moved);
+          await writeFile(ledger.file, line(signal(i + 2, `live-${i + 2}`)));
+        },
+      })),
+    );
+    await expect(ledger.read()).resolves.toStrictEqual({
+      events: [signal(5, "live-5")],
+      skipped: 0,
+    });
+    expect(fault.count("list")).toBe(10);
+    fault.restore();
+    await expect(ledger.read()).resolves.toStrictEqual({
+      events: [signal(6, "live-6")],
+      skipped: 0,
+    });
+  });
+
+  test.each(["missing", "not a directory"] as const)(
+    "finds no staged files when the parent is %s",
+    async (state) => {
+      const ledger = await createLedger();
+      const entry = join(ledger.dir, "file");
+      await writeFile(entry, "not a directory");
+      const files = {
+        missing: join(ledger.dir, "absent", "ledger.jsonl"),
+        "not a directory": join(entry, "ledger.jsonl"),
+      } as const;
+      await expect(stagedFiles(files[state])).resolves.toStrictEqual([]);
+    },
+  );
+
+  test("does not reread a stage that was already sampled in this snapshot", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([anchor]);
+    const stage = oldStage(ledger.file);
+    await writeFile(stage, `${line(signal(2, "staged"))}{broken\n`);
+    await expect(ledger.read()).resolves.toStrictEqual({
+      events: [signal(2, "staged"), anchor],
+      skipped: 1,
+    });
   });
 
   test("reads a live inode held across a rename and return between directory listings", async () => {
@@ -457,14 +630,24 @@ describe("ledger filesystem", () => {
     const stamp = `${ledger.file}.compacted`;
     const fault = ledgerFaults(ledger.file, [{ operation: "sync", hold: true }]);
     const first = compactLedger(ledger.file, new Date(now));
-    await fault.rule(0).reached;
-    await expect(stat(stamp)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(namesAt(ledger.file)).resolves.toStrictEqual([
-      "ledger.jsonl",
-      expect.stringMatching(/^ledger\.jsonl\.compact-/u),
+    const checkpoint = Promise.race([
+      fault.rule(0).reached.then(() => "sync"),
+      first.then(
+        () => "finished",
+        () => "rejected",
+      ),
     ]);
-    fault.rule(0).release();
-    await expect(first).resolves.toStrictEqual(result(1));
+    try {
+      await expect(checkpoint).resolves.toBe("sync");
+      await expect(stat(stamp)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(namesAt(ledger.file)).resolves.toStrictEqual([
+        "ledger.jsonl",
+        expect.stringMatching(/^ledger\.jsonl\.compact-/u),
+      ]);
+    } finally {
+      fault.rule(0).release();
+      await expect(first).resolves.toStrictEqual(result(1));
+    }
     fault.restore();
     await expect(namesAt(ledger.file)).resolves.toStrictEqual(cleanNames);
     await expect(mtime(stamp)).resolves.toBe(now);
@@ -526,6 +709,38 @@ describe("ledger filesystem", () => {
       expect(second.events.toSorted(byId)).toStrictEqual(expected);
     },
   );
+
+  test("does not reclaim its own stage when the supplied time advances during the listing", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([anchor]);
+    const time = new Date(now);
+    const fault = ledgerFaults(ledger.file, [{ operation: "list", hold: true }]);
+    const pending = compactLedger(ledger.file, time, true);
+    await fault.rule(0).reached;
+    time.setTime(now + 600_001);
+    fault.rule(0).release();
+
+    await expect(pending).resolves.toStrictEqual(result(1));
+    expect(fault.count("rename")).toBe(1);
+    await expect(ledger.readRaw()).resolves.toBe(line(anchor));
+    await expect(namesAt(ledger.file)).resolves.toStrictEqual(cleanNames);
+  });
+
+  test("recovers a stage older than ten minutes without claiming one at the boundary", async () => {
+    const ledger = await createLedger();
+    const mature = stagedPath(ledger.file, now - 600_001);
+    const boundary = stagedPath(ledger.file, now - 600_000);
+    const recoverable = signal(2, "orphaned");
+    const inFlight = signal(3, "in-flight");
+    await ledger.writeRows([anchor]);
+    await writeFile(mature, line(recoverable));
+    await writeFile(boundary, line(inFlight));
+
+    await expect(compact(ledger.file)).resolves.toStrictEqual(result(2));
+    await expect(ledger.readRaw()).resolves.toBe(line(anchor) + line(recoverable));
+    await expect(stagedFiles(ledger.file)).resolves.toStrictEqual([boundary]);
+    await expect(readFile(boundary, "utf8")).resolves.toBe(line(inFlight));
+  });
 
   test("repairs a torn tail without joining a live row and an unterminated stage row", async () => {
     const ledger = await createLedger();

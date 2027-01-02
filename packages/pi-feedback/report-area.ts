@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, parse, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse } from "node:path";
 import { Option, Schema } from "effect";
 import type { InstalledPackage } from "./owner.ts";
+import { ownPackageAt } from "./packages.ts";
 
 export const PI_AREA = "pi";
 
@@ -60,7 +61,11 @@ function isSyntheticPath(path: string): boolean {
 }
 
 function mcpArea(namespace: string | undefined): string | undefined {
-  const server = MCP_NAMESPACE.exec(namespace ?? "")?.groups?.server;
+  if (namespace === undefined) {
+    return undefined;
+  }
+
+  const server = MCP_NAMESPACE.exec(namespace)?.groups?.server;
 
   return server === undefined ? undefined : `mcp:${server}`;
 }
@@ -69,10 +74,6 @@ function fileArea(path: string): string {
   const { name, dir } = parse(path);
 
   return `extension:${name === "index" && basename(dir) !== "" ? basename(dir) : name}`;
-}
-
-function byCodeUnit(a: string, b: string): number {
-  return Number(a > b) - Number(a < b);
 }
 
 export function sameAreas(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
@@ -107,28 +108,23 @@ export function createAreas(sources: AreaSources, settings: AreaSettings) {
     return undefined;
   };
 
-  const ownPackageAt = (path: string): string | undefined => {
-    const inside = relative(settings.packagesDir, path);
-    const name = inside.split(sep)[0] ?? "";
-
-    return inside.startsWith("..") || isAbsolute(inside) || !own.has(name) ? undefined : name;
-  };
+  const ownAt = (path: string): string | undefined => ownPackageAt(path, settings.packagesDir, own);
 
   const pathArea = (path: string): string => {
     if (isSyntheticPath(path)) {
       return PI_AREA;
     }
 
-    const named = isAbsolute(path) ? (ownPackageAt(path) ?? packageOf(path)?.name) : undefined;
+    const named = isAbsolute(path) ? (ownAt(path) ?? packageOf(path)?.name) : undefined;
 
-    return named !== undefined && isArea(named) ? named : fileArea(path);
+    return isArea(named) ? named : fileArea(path);
   };
 
   const toolArea = (tool: AreaTool): string =>
     mcpArea(tool.namespace?.name) ?? pathArea(tool.sourceInfo.path);
 
   const installedAt = (path: string): InstalledPackage | undefined => {
-    if (isSyntheticPath(path) || !isAbsolute(path) || ownPackageAt(path) !== undefined) {
+    if (!isAbsolute(path) || ownAt(path) !== undefined) {
       return undefined;
     }
 
@@ -139,16 +135,16 @@ export function createAreas(sources: AreaSources, settings: AreaSettings) {
     mcpArea(tool.namespace?.name) === undefined ? installedAt(tool.sourceInfo.path) : undefined;
 
   const packageNamed = (name: string): InstalledPackage | undefined => {
-    const paths = [
-      ...sources
-        .getAllTools()
-        .flatMap((tool) => (toolPackage(tool) === undefined ? [] : [tool.sourceInfo.path])),
+    const packages = [
+      ...sources.getAllTools().map((tool) => toolPackage(tool)),
       ...sources
         .getCommands()
-        .flatMap((command) => (command.source === "extension" ? [command.sourceInfo.path] : [])),
+        .map((command) =>
+          command.source === "extension" ? installedAt(command.sourceInfo.path) : undefined,
+        ),
     ];
 
-    return paths.map((path) => installedAt(path)).find((found) => found?.name === name);
+    return packages.find((found) => found?.name === name);
   };
 
   const list = (): ReadonlyArray<string> => {
@@ -169,9 +165,7 @@ export function createAreas(sources: AreaSources, settings: AreaSettings) {
     }
 
     const fixed = new Set(FIXED_AREAS);
-    const named = [...found]
-      .filter((area) => !fixed.has(area) && isArea(area))
-      .toSorted(byCodeUnit);
+    const named = [...found].filter((area) => !fixed.has(area) && isArea(area)).toSorted();
 
     return [...FIXED_AREAS, ...named];
   };

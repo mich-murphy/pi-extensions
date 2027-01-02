@@ -23,6 +23,7 @@ const outside = [
   "Web fetch timed out after 30s; the site may be slow.",
   "getaddrinfo ENOTFOUND example.invalid",
   "Free-tier rate limit on exa. Ask the user to add a key.",
+  "Ratelimit reached on exa",
   "HTTP 503 Service Unavailable",
   "429 Too Many Requests",
   "Error fetching URL(s): https://example.com/page.html: CRAWL_NOT_FOUND",
@@ -41,6 +42,9 @@ const inside = [
   "No URL supplied",
   "HTTP 499",
   "HTTP 600",
+  "HTTP 5032 is not an HTTP status",
+  "vendor error 1429",
+  "vendor error 4290",
 ];
 const evidenced = { owner: "unattributed", evidence: "pi-path", pathExisted: true } as const;
 const piError = "ls: unrecognized option '--home-u-dev-x--'";
@@ -119,6 +123,24 @@ describe("which failures contribute to review", () => {
     ],
     ["single inside", "websearch", "All search providers failed (exa: rejected (HTTP 401))", false],
     ["single outside", "websearch", " \nAll search providers failed (exa: ENOTFOUND).\n", true],
+    [
+      "mixed with whitespace",
+      "websearch",
+      " \nAll search providers failed (exa: HTTP 503; brave: invalid response).\n",
+      false,
+    ],
+    [
+      "quoted prefix",
+      "websearch",
+      "Logged: All search providers failed (exa: HTTP 503; brave: invalid response)",
+      true,
+    ],
+    [
+      "quoted suffix",
+      "websearch",
+      "All search providers failed (exa: HTTP 503; brave: invalid response) then retried",
+      true,
+    ],
     [
       "inside first",
       "websearch",
@@ -209,6 +231,11 @@ describe("Pi core evidence", () => {
     ["one session", [first, { ...second, session: "a" }], false],
     ["missing path", [first, { ...second, pathExisted: false }], false],
     ["unmarked signal", [first, signal(2, "b", { owner: "unattributed" })], false],
+    [
+      "existence without Pi path evidence",
+      [first, signal(2, "b", { owner: "unattributed", pathExisted: true })],
+      false,
+    ],
     ["parallel writer", [first, second, { ...third, cause: "parallel-batch" }], false],
     ["outside service", [first, second, blockedOutside], false],
     [
@@ -242,7 +269,7 @@ describe("Pi core evidence", () => {
   });
 
   test("never treats a group without live records as Pi core", () => {
-    expect(isPiCore({ owner: "unattributed", live: [], excluded: [], sessions: 2 })).toBe(false);
+    expect(isPiCore({ owner: "unattributed", live: [], excluded: [] })).toBe(false);
   });
 
   test("rejects owned Pi evidence and excluded rows in either candidate list", () => {
@@ -257,7 +284,6 @@ describe("Pi core evidence", () => {
         owner: "unattributed",
         live: [first, second, blockedOutside],
         excluded: [],
-        sessions: 3,
       }),
     ).toBe(false);
     expect(
@@ -265,7 +291,6 @@ describe("Pi core evidence", () => {
         owner: "unattributed",
         live: [first, second],
         excluded: [blockedOutside],
-        sessions: 2,
       }),
     ).toBe(false);
   });

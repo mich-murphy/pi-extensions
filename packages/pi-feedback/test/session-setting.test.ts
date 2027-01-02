@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSessionContext, VERSION } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -167,6 +169,52 @@ describe("Feedback command and session setting", () => {
       await expect(ledger.readRaw()).resolves.not.toContain("hunter2");
     },
   );
+
+  test("an explicit on before startup leaves an already-active recording tool untouched", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger);
+    const set = vi.spyOn(host.pi, "setActiveTools");
+    const before = host.registrations.length;
+    await host.command("on");
+    expect(host.registrations).toHaveLength(before);
+    expect(set).not.toHaveBeenCalled();
+    expect(host.declarations()).toStrictEqual(ACTIVE);
+    expect(host.notices).toStrictEqual([toggle("on", ledger.file)]);
+    set.mockRestore();
+  });
+
+  test("off does not reactivate an absent recording tool from a saved loadout", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger);
+    host.restoreLoadout(BASIC);
+    const set = vi.spyOn(host.pi, "setActiveTools");
+    await host.command("off");
+    expect(set).not.toHaveBeenCalled();
+    expect(host.declarations()).toStrictEqual(BASIC);
+    expect(host.notices).toStrictEqual([toggle("off", ledger.file)]);
+    set.mockRestore();
+  });
+
+  test("displays a non-Error startup compaction failure instead of losing its diagnostic", async () => {
+    const ledger = await createLedger();
+    const compact = vi.fn<() => Promise<void>>().mockRejectedValue("portably simulated disk fault");
+    const readReached = Promise.withResolvers<undefined>();
+    const host = createHost(ledger, {
+      dependencies: {
+        compact,
+        read: async () => {
+          readReached.resolve(undefined);
+          return { events: [], skipped: 0 };
+        },
+      },
+    });
+    await host.start();
+    await readReached.promise;
+    await host.command("on");
+    expect(host.notices.at(-1)?.text).toContain(
+      "Compacting it failed: portably simulated disk fault.",
+    );
+  });
 
   test("off keeps earlier evidence and hides automatic recording; two ons restore exactly one tool", async () => {
     const ledger = await createLedger();
@@ -440,7 +488,7 @@ describe("Feedback command and session setting", () => {
       register: feedback satisfies (pi: ExtensionAPI) => void,
       tools: [
         {
-          name: "pi_claude_sdk_validation_error",
+          name: "sdk_tool",
           sourceInfo: {
             path: fileURLToPath(new URL("../../pi-claude/index.ts", import.meta.url)),
             source: "extension",
@@ -453,11 +501,7 @@ describe("Feedback command and session setting", () => {
     await host.shutdown();
     await expect(ledger.readRaw()).resolves.toBe(`${JSON.stringify(legacy)}\n`);
     const other = host.reopen();
-    await other.failure(
-      "pi_claude_sdk_validation_error",
-      "sdk-1",
-      "The SDK tried to call an undeclared tool.",
-    );
+    await other.failure("sdk_tool", "sdk-1", "The tool could not complete its request.");
     await other.endRun();
     const { events, skipped } = await ledger.read();
     expect(skipped).toBe(0);
@@ -465,11 +509,11 @@ describe("Feedback command and session setting", () => {
       legacy,
       {
         type: "signal",
-        tool: "pi_claude_sdk_validation_error",
+        tool: "sdk_tool",
         toolCallId: "sdk-1",
         owner: "pi-claude",
         piVersion: VERSION,
-        error: "The SDK tried to call an undeclared tool.",
+        error: "The tool could not complete its request.",
         session: "session-a",
         parentOrSelf: "session-a",
       },
@@ -477,10 +521,15 @@ describe("Feedback command and session setting", () => {
         type: "calls",
         piVersion: VERSION,
         session: "session-a",
-        tools: { pi_claude_sdk_validation_error: { calls: 1, failures: 1 } },
+        tools: { sdk_tool: { calls: 1, failures: 1 } },
       },
     ]);
+    expect(events[1]).not.toHaveProperty("ownerDir");
     expect(new Set(events.map(({ id }) => id)).size).toBe(3);
+  });
+
+  test("uses the operating system home when the caller supplies no profile or home", () => {
+    expect(agentDir({})).toBe(join(homedir(), ".pi", "agent"));
   });
 
   test.each([

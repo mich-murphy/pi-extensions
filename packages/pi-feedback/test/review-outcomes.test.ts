@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
-import { cwd } from "node:process";
+import process, { cwd } from "node:process";
 import { describe, expect, test } from "vitest";
 import { compactLedger } from "../compact.ts";
 import { createSearchOutcomes } from "../search-outcomes.ts";
@@ -18,12 +18,20 @@ import {
   createHost,
   createLedger,
   createSession,
+  ledgerFaults,
   rowAt,
   rowId,
   searchOutcome,
   signal,
 } from "./support/index.ts";
-import type { FeedbackHost, TemporaryLedger } from "./support/index.ts";
+import type { FeedbackHost, LedgerFault, TemporaryLedger } from "./support/index.ts";
+import { sandbox } from "./support/process.native.ts";
+
+const failOutcomeWrite: NonNullable<LedgerFault["before"]> = ({ args: [bytes] }) => {
+  if (Buffer.isBuffer(bytes) && bytes.includes('"type":"search-outcome"')) {
+    throw new Error("Could not append the outcome batch.");
+  }
+};
 
 const FILES = [
   "pi-search/index.ts",
@@ -151,6 +159,47 @@ async function assertUnobserved(ledger: TemporaryLedger) {
 }
 
 describe("search outcome recording", () => {
+  test("a session restored with recording off leaves no search outcomes or tool counts", async () => {
+    const ledger = await createLedger();
+    const { entry } = await samples(ledger);
+    const prior = createHost(ledger, { tools: [tool(entry)] });
+    await prior.command("off");
+    const host = prior.reopen({ tools: [tool(entry)] });
+    await host.start("resume");
+    await observe(host, self, "disabled-on-resume");
+    await host.shutdown();
+    await assertUnobserved(ledger);
+    await expect(ledger.read()).resolves.toStrictEqual({ events: [], skipped: 0 });
+  });
+
+  test("does not inspect a branch or record a search when the recorder starts off", async () => {
+    const ledger = await createLedger();
+    const { entry } = await samples(ledger);
+    const host = createHost(ledger);
+    const assistant = await host.assistant([{ id: "disabled", name: SEARCH }]);
+    const recorder = createSearchOutcomes(
+      { getAllTools: () => [tool(entry)] },
+      ledger.file,
+      "1.10.0",
+      ledger.clock,
+    );
+    recorder.start(false);
+    recorder.observe(
+      {
+        type: "tool_execution_end",
+        toolName: SEARCH,
+        toolCallId: "disabled",
+        result: self(assistant.id),
+        durationMs: 1,
+        isError: false,
+      },
+      () => {
+        throw new Error("Recording is off; the branch is private.");
+      },
+    );
+    await recorder.flush();
+    await assertUnobserved(ledger);
+  });
   test.each([
     { label: "its own Search call", buildResult: self, expected: [SELF] },
     {
@@ -169,6 +218,21 @@ describe("search outcome recording", () => {
       expected: [UNKNOWN],
     },
     { label: "a user hit", buildResult: original, expected: [OTHER] },
+    ...["assistant", "user_bash", "custom", "summary"].map((source) => ({
+      label: `a ${source} hit`,
+      buildResult: () => result([{ id: "earlier", source }]),
+      expected: [OTHER],
+    })),
+    {
+      label: "a page of a larger set of hits",
+      buildResult: (entry: string) => result([hit(entry)], { total: 4 }),
+      expected: [SELF],
+    },
+    {
+      label: "a tool result without its tool name",
+      buildResult: (entry: string) => result([{ id: entry, source: "tool_result" }]),
+      expected: [UNKNOWN],
+    },
     { label: "an older Search call", buildResult: () => result([hit("old")]), expected: [SUCCESS] },
     {
       label: "its own entry but a different tool",
@@ -243,6 +307,48 @@ describe("search outcome recording", () => {
     await assertUnobserved(ledger);
   });
 
+  test("measures an unambiguous search alongside another tool and ignores later non-assistant entries", async () => {
+    const ledger = await createLedger();
+    const { entry } = await samples(ledger);
+    const host = createHost(ledger, { tools: [tool(entry)] });
+    await host.start();
+    const search = { name: SEARCH, id: "together" };
+    const from = await host.assistant([search, { name: "read", id: "same-turn" }]);
+    host.session().appendCustom("synthetic", { label: "not a message" });
+    await host.message({
+      role: "user",
+      content: "A later user message",
+      timestamp: Date.parse(rowAt(5)),
+    });
+    await host.call(search, { result: self(from.id), durationMs: 1, isError: false });
+    await host.shutdown();
+    await expect(outcomeRows(ledger)).resolves.toMatchObject([SELF]);
+  });
+
+  test("counts all unconfirmed outcomes after an append failure and permits a later batch", async () => {
+    const ledger = await createLedger();
+    const { entry } = await samples(ledger);
+    const host = createHost(ledger, { tools: [tool(entry)] });
+    await host.start();
+    await observe(host, self, "self");
+    await observe(host, original, "original");
+    await observe(host, () => ({ content: [] }), "unknown");
+    const fault = ledgerFaults(ledger.file, [
+      { operation: "write", times: 2, before: failOutcomeWrite },
+    ]);
+    await host.endRun();
+    fault.restore();
+    await assertUnobserved(ledger);
+    await expect(ledger.read()).resolves.toMatchObject({ events: [{ type: "calls" }], skipped: 0 });
+    await host.command("on");
+    expect(host.notices.at(-1)?.text).toContain(
+      "Could not verify or confirm writing 3 search outcomes.",
+    );
+    await observe(host, original, "recovered");
+    await host.endRun();
+    await expect(outcomeRows(ledger)).resolves.toMatchObject([OTHER]);
+  });
+
   test("requires the registered Search tool to belong to history", async () => {
     const ledger = await createLedger();
     const { entry } = await samples(ledger);
@@ -264,7 +370,7 @@ describe("search outcome recording", () => {
       "1.10.0",
       ledger.clock,
     );
-    recorder.start();
+    recorder.start(true);
     recorder.observe(
       {
         type: "tool_execution_end",
@@ -292,7 +398,7 @@ describe("search outcome recording", () => {
       "1.10.0",
       ledger.clock,
     );
-    recorder.start();
+    recorder.start(true);
     recorder.observe(
       {
         type: "tool_execution_end",
@@ -537,6 +643,43 @@ describe("search outcome recording", () => {
 });
 
 describe("search outcome commands", () => {
+  test.skipIf(process.platform === "win32")(
+    "rejects a readable named pipe in place of a regular source",
+    async () => {
+      const ledger = await createLedger();
+      const { entry, history } = await samples(ledger);
+      await unlink(history);
+      const box = await sandbox();
+      const pipe = await box.run("make-pipe", "mkfifo", [history]);
+      await expect(pipe.result()).resolves.toMatchObject({ exit: [0, null] });
+      await box.run("pipe-writer", process.execPath, [
+        "--eval",
+        "require('node:fs').writeFileSync(process.argv[1], 'synthetic source')",
+        history,
+      ]);
+      await expect(ledger.cli(["outcomes", "--fingerprint", entry])).resolves.toStrictEqual(
+        FINGERPRINT_FAILURE,
+      );
+    },
+  );
+  test("keeps the versioned identity of unchanged synthetic source bytes", async () => {
+    const ledger = await createLedger();
+    const { entry } = await samples(ledger);
+    await expect(fingerprint(ledger, entry)).resolves.toBe(
+      "a61d5cfe05a98cc78072a15f42824f458daa5dba2437535af5dfe35892f88618",
+    );
+  });
+
+  test("rejects a directory in place of a sampled source", async () => {
+    const ledger = await createLedger();
+    const { entry, history } = await samples(ledger);
+    await unlink(history);
+    await mkdir(history);
+    await expect(ledger.cli(["outcomes", "--fingerprint", entry])).resolves.toStrictEqual(
+      FINGERPRINT_FAILURE,
+    );
+  });
+
   test("changes the fingerprint for any one of the six sampled source files", async () => {
     const ledger = await createLedger();
     const { root, entry } = await samples(ledger);

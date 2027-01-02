@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { deriveGroups, groupRecords, listReports } from "../queue.ts";
+import { callIndex, rateOf } from "../rates.ts";
 import {
   G,
   calls,
@@ -149,6 +150,15 @@ describe("saved report links and call rates", () => {
     expect(listReports([...second, ...first, human])).toStrictEqual(expected);
   });
 
+  test("a report without call IDs never borrows a matching session's signal", () => {
+    const failure = signal(1, "a", { toolCallId: "fallow" });
+    const human = user(2, "a");
+    expect(listReports([failure, human]).map((item) => listingTargets(item))).toStrictEqual([[]]);
+    expect(deriveGroups([failure, human]).find(({ id }) => id === G)).toMatchObject({
+      userReports: [],
+    });
+  });
+
   test("counts repeated links as separate reports but never as occurrences or tool failures", () => {
     const first = signal(1, "a", { toolCallId: "reused" });
     const second = signal(2, "a", { toolCallId: "reused" });
@@ -214,8 +224,10 @@ describe("saved report links and call rates", () => {
       calls(3, "a", { tools: { read: { calls: 4, failures: 2 } } }),
       resolve(4, G, { at: rowAt(3) }),
     ];
+    const lateLowId = calls(0, "b", { at: rowAt(8), tools: { read: { calls: 2, failures: 0 } } });
     const batch = calls(5, "b", { at: rowAt(3), tools: { read: { calls: 10, failures: 1 } } });
     const second = [
+      lateLowId,
       batch,
       signal(6, "b"),
       signal(7, "b"),
@@ -224,7 +236,7 @@ describe("saved report links and call rates", () => {
       calls(10, "c", { tools: { read: { calls: 10, failures: 0 } } }),
     ];
     const prior = { calls: 4, records: 2, rate: 0.5 };
-    const current = { calls: 25, records: 3, rate: 0.12 };
+    const current = { calls: 27, records: 3, rate: 3 / 27 };
     expect(deriveGroups([...second, ...first])).toMatchObject([
       { status: "reopened", rateBeforeResolve: prior, rate: current },
     ]);
@@ -240,6 +252,27 @@ describe("saved report links and call rates", () => {
       ]),
     ).toMatchObject([
       { status: "dismissed", rateBeforeResolve: current, rate: { calls: 1, records: 0, rate: 0 } },
+    ]);
+  });
+
+  test("excludes a batch exactly at the lower stamp but includes one at the upper stamp", () => {
+    const lower = calls(1, "a", { tools: { read: { calls: 2, failures: 0 } } });
+    const upper = calls(2, "a", { tools: { read: { calls: 3, failures: 1 } } });
+    const index = callIndex([lower, upper]);
+    expect(rateOf(index, "read", { after: lower, until: upper }, [signal(3, "a")])).toStrictEqual({
+      calls: 3,
+      records: 1,
+      rate: 1 / 3,
+    });
+  });
+
+  test("includes earlier batches in the resolved rate even when their IDs sort later", () => {
+    const failure = signal(1, "a");
+    const close = resolve(3, G);
+    const before = calls(4, "a", { at: rowAt(2), tools: { read: { calls: 5, failures: 1 } } });
+    const sameTime = calls(5, "a", { at: rowAt(3), tools: { read: { calls: 3, failures: 0 } } });
+    expect(deriveGroups([sameTime, close, before, failure])).toMatchObject([
+      { status: "resolved", rateBeforeResolve: { calls: 5, records: 1, rate: 0.2 } },
     ]);
   });
 

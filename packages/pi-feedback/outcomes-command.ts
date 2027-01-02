@@ -1,6 +1,7 @@
 import type { CliIo } from "./commands.ts";
 import { readLedger } from "./ledger.ts";
 import type { EventDraft } from "./ledger.ts";
+import { writeSkipped } from "./output.ts";
 import { searchBuild, add, emptyCounts } from "./search-build.ts";
 import type { Counts } from "./search-build.ts";
 
@@ -29,12 +30,15 @@ function report(events: Awaited<ReturnType<typeof readLedger>>["events"]) {
     .map(([, group]) => {
       const opportunities = group.failures + group.successes + group.unknown;
 
+      if (opportunities === 0) {
+        return { ...group, opportunities, status: "unobserved", failureRate: null };
+      }
+
       return {
         ...group,
         opportunities,
-        status: opportunities === 0 ? "unobserved" : "observed",
-        failureRate:
-          opportunities === 0 || group.unknown > 0 ? null : group.failures / opportunities,
+        status: "observed",
+        failureRate: group.unknown === 0 ? group.failures / opportunities : null,
       };
     });
 
@@ -44,7 +48,7 @@ function report(events: Awaited<ReturnType<typeof readLedger>>["events"]) {
       "Post-hook incidence per completed, unambiguous direct search on the active branch, excluding query errors; not conditional on matching its own arguments",
     provenance:
       "Verified stable installed source bytes at recording start and flush; not proof of in-memory identity or Git revision",
-    status: cohorts.some((cohort) => cohort.opportunities > 0) ? "observed" : "unobserved",
+    status: cohorts.some((cohort) => cohort.status === "observed") ? "observed" : "unobserved",
     cohorts,
   };
 }
@@ -74,9 +78,7 @@ export async function outcomesCommand(args: ReadonlyArray<string>, io: CliIo): P
 
   const { events, skipped } = await readLedger(first ?? io.ledger);
 
-  if (skipped > 0) {
-    io.err(`Skipped ${skipped} unreadable ledger lines.\n`);
-  }
+  writeSkipped(skipped, io.err);
 
   io.out(`${JSON.stringify(report(events), null, 2)}\n`);
 

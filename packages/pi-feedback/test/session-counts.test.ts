@@ -1,6 +1,10 @@
+import fs from "node:fs";
 import { mkdir, rmdir } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { createCallCounter } from "../calls.ts";
+import { registerFeedback } from "../feedback.ts";
 import {
   createHost,
   createLedger,
@@ -92,6 +96,140 @@ async function expectBoundedShutdown({
 }
 
 describe("Signals, call totals and shutdown", () => {
+  test("disposes both flush deadlines when the work completes early", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const ledger = await createLedger();
+    const host = createHost(ledger);
+    await host.success("read", "before-flush");
+    await host.endRun();
+    expect(vi.getTimerCount()).toBe(0);
+    await host.shutdown();
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(ledger.read()).resolves.toStrictEqual({ events: [counts(1, read)], skipped: 0 });
+  });
+
+  test("reports an unstamped batch and still persists the batch from another origin", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger, {
+      dependencies: {
+        clock: {
+          ...ledger.clock,
+          id: vi.fn<() => string>(ledger.clock.id).mockReturnValueOnce("invalid-id"),
+        },
+      },
+    });
+    await host.success("read", "unstamped");
+    await host.switchSession(createSession("session-b"));
+    await host.success("bash", "saved");
+    await host.shutdown();
+    expect(host.warnings).toStrictEqual([
+      `pi-feedback: 1 tool-call count batch could not be confirmed in ${ledger.file}.\n`,
+    ]);
+    await expect(ledger.read()).resolves.toStrictEqual({
+      events: [{ ...counts(1, bash), session: "session-b", parentOrSelf: "session-b" }],
+      skipped: 0,
+    });
+  });
+
+  test("retries a lost count write before the other shutdown work is ready", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRaw("");
+    const counter = createCallCounter(ledger.file, "1.10.0", ledger.clock);
+    const fault = ledgerFaults(ledger.file, [
+      { operation: "write", fail: "before" },
+      { operation: "write", nth: 2, hold: true },
+    ]);
+    const settle = Promise.withResolvers<undefined>();
+    const report = vi.fn<(pending: number) => void>();
+    counter.count({ session: "session-a", parentOrSelf: "session-a" }, "read", false);
+    const closing = counter.finish(async () => settle.promise, report);
+    const checkpoint = await Promise.race([
+      fault.rule(1).reached.then(() => "retry"),
+      closing.then(() => "deadline"),
+    ]);
+    fault.rule(1).release();
+    settle.resolve(undefined);
+    await closing;
+    expect(checkpoint).toBe("retry");
+    expect(report).toHaveBeenCalledExactlyOnceWith(0);
+    await expect(ledger.read()).resolves.toStrictEqual({ events: [counts(1, read)], skipped: 0 });
+  });
+
+  test("does not stamp new work after the shutdown deadline when the other work finally settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const ledger = await createLedger();
+    const id = vi.fn<() => string>(ledger.clock.id);
+    const counter = createCallCounter(ledger.file, "1.10.0", { ...ledger.clock, id });
+    const settle = Promise.withResolvers<undefined>();
+    const begin = Promise.withResolvers<undefined>();
+    const report = vi.fn<(pending: number) => void>();
+    const closing = counter.finish(async () => {
+      begin.resolve(undefined);
+      await settle.promise;
+    }, report);
+    await begin.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    counter.count({ session: "session-a" }, "read", false);
+    const doNotSettle = vi.fn<() => Promise<void>>(async () => undefined);
+    await expect(counter.flush(doNotSettle)).resolves.toBe(1);
+    expect(doNotSettle).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    await closing;
+    expect(report).toHaveBeenCalledExactlyOnceWith(1);
+    settle.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(id).not.toHaveBeenCalled();
+    await expect(ledger.read()).resolves.toStrictEqual({ events: [], skipped: 0 });
+  });
+
+  test("does not stamp a queued turn flush after shutdown expires during an append", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const ledger = await createLedger();
+    await ledger.writeRaw("");
+    const id = vi.fn<() => string>(ledger.clock.id);
+    const counter = createCallCounter(ledger.file, "1.10.0", { ...ledger.clock, id });
+    const afterClose = Promise.withResolvers<undefined>();
+    const fault = ledgerFaults(ledger.file, [
+      { operation: "write", hold: true },
+      {
+        operation: "close",
+        after: () => {
+          afterClose.resolve(undefined);
+        },
+      },
+    ]);
+    const settle = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const report = vi.fn<(pending: number) => void>();
+    const origin = { session: "session-a", parentOrSelf: "session-a" };
+    counter.count(origin, "read", false);
+    const first = counter.flush(settle);
+    await fault.rule(0).reached;
+    counter.count(origin, "bash", false);
+    const second = counter.flush(settle);
+    const closing = counter.finish(settle, report);
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      await Promise.all([first, second, closing]);
+      expect(report).toHaveBeenCalledExactlyOnceWith(2);
+    } finally {
+      fault.rule(0).release();
+      await afterClose.promise;
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(id).toHaveBeenCalledTimes(1);
+    expect(fault.count("write")).toBe(1);
+    await expect(ledger.readRaw()).resolves.toBe(`${JSON.stringify(counts(1, read))}\n`);
+  });
+
   test("ordinary and shutdown flushes each write only the calls not already confirmed", async () => {
     const ledger = await createLedger();
     const host = createHost(ledger);
@@ -275,6 +413,30 @@ describe("Signals, call totals and shutdown", () => {
       });
     },
   );
+
+  test("sends the default shutdown warning to file descriptor two", async () => {
+    const ledger = await createLedger();
+    await mkdir(ledger.file, { recursive: true });
+    const host = createHost(ledger, {
+      register: (pi, { writeWarning: _injected, ...deps }) => {
+        registerFeedback(pi, deps);
+      },
+    });
+    const write = vi.spyOn(fs, "writeSync");
+    syncBuiltinESMExports();
+    try {
+      await host.start();
+      await host.success("read", "read-1");
+      await host.shutdown();
+      expect(write).toHaveBeenCalledWith(
+        2,
+        `pi-feedback: 1 tool-call count batch could not be confirmed in ${ledger.file}.\n`,
+      );
+    } finally {
+      write.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
 
   test("shutdown still resolves when the warning sink throws EPIPE", async () => {
     const ledger = await createLedger();

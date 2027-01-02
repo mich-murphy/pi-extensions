@@ -4,7 +4,7 @@ import { groupId } from "../fingerprint.ts";
 import { createFooter } from "../footer.ts";
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
-import { selectCandidate, sessionCreatedAt } from "../triage-select.ts";
+import { selectCandidate, sessionCreatedAt, sessionStarts } from "../triage-select.ts";
 import {
   BASE_TIME,
   COMPACT_TIME,
@@ -54,8 +54,11 @@ const choice = (rows: ReadonlyArray<LedgerEvent>, id?: string) => {
 async function runCompaction(input: ReadonlyArray<unknown>, at = now) {
   const ledger = await createLedger();
   await ledger.writeRows(input);
-  const result = await compactLedger(ledger.file, new Date(at), true);
-  return { result, raw: await ledger.readRaw(), ...(await ledger.read()) };
+  const compaction = compactLedger(ledger.file, new Date(at), true);
+  await expect(compaction).resolves.toMatchObject({ status: "compacted" });
+  const raw = ledger.readRaw();
+  await expect(raw).resolves.toBeTypeOf("string");
+  return { result: await compaction, raw: await raw, ...(await ledger.read()) };
 }
 
 async function expectRetention(
@@ -245,6 +248,12 @@ describe("compaction retention", () => {
       at: Date.parse("2026-12-20"),
       input: [excluded(1, "a"), excluded(2, "b")],
       kept: [excluded(1, "a"), excluded(2, "b")],
+    },
+    {
+      name: "one millisecond under thirty days",
+      at: T30 - 1,
+      input: [S1, X2, X3],
+      kept: [S1, X2, X3],
     },
     { name: "exactly thirty days", at: T30, input: [S1, X2, X3], kept: [S1, X2, X3] },
     { name: "one millisecond over thirty days", at: T30 + 1, input: [S1, X2, X3], kept: [S1, X3] },
@@ -520,6 +529,51 @@ describe("compaction retention", () => {
     expect(deriveGroups(events)).toMatchObject([
       { id: G, status: "resolved", excluded: 1, records: 0 },
     ]);
+  });
+
+  test("keeps the oldest signal witness even when a report predates every signal", async () => {
+    const filed = report(1, "earlier-report", { fingerprint: "read: ENOENT" });
+    const first = x(2);
+    const redundant = x(3);
+    const latest = x(4);
+    await expectRetention([latest, filed, redundant, first], [latest, filed, first]);
+  });
+
+  test("keeps an independent pre-close witness in each group when close and failure share a timestamp", async () => {
+    const a = [x(1), x(8), x(10)];
+    const b = [otherX(2, sessionId(2)), otherX(9, sessionId(9)), otherX(11, sessionId(11))];
+    const closes = [resolve(20, G, { at: rowAt(8) }), resolve(21, H, { at: rowAt(9) })];
+    const rows = [...a, ...b, ...closes];
+    const events = await expectRetention(rows, rows);
+    expect(deriveGroups(events)).toStrictEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: G, status: "resolved", excluded: 2 }),
+        expect.objectContaining({ id: H, status: "resolved", excluded: 2 }),
+      ]),
+    );
+  });
+
+  test("does not keep an old excluded signal as the session start when earlier counts are already kept", async () => {
+    const counter = calls(1, "earlier-counts");
+    const first = x(0);
+    const redundant = excluded(2, "earlier-counts");
+    const latest = x(3);
+    await expectRetention([counter, first, redundant, latest], [counter, first, latest]);
+  });
+
+  test("preserves the latest-starting excluded session, not the later counted session", async () => {
+    const first = piPath(1, 1, "parallel-batch");
+    const latestStart = piPath(2, 4, "parallel-batch");
+    const newestRecord = piPath(3, 2, "parallel-batch");
+    const counted = piPath(5, 5);
+    const anotherCounted = piPath(6, 6);
+    const otherGroup = [
+      piPath(7, 7, "parallel-batch"),
+      piPath(8, 9, "parallel-batch"),
+      piPath(9, 8, "parallel-batch"),
+    ].map((row) => ({ ...row, fingerprint: "read: second failure" }));
+    const rows = [first, latestStart, newestRecord, counted, anotherCounted, ...otherGroup];
+    await expectRetention(rows, rows);
   });
 
   test("ignores a close before first evidence and retains a later dismissal with its reason", async () => {
@@ -826,11 +880,25 @@ describe("compaction retention", () => {
     },
   );
 
+  test("never backdates a UUIDv7 start to an earlier observation from a different ledger", () => {
+    const v7 = sessionId(1, BASE_TIME + 4);
+    const newer = [signal(9, v7), calls(8, "legacy")];
+    const older = [calls(2, v7), signal(1, "legacy")];
+    const expected = new Map([
+      [v7, rowAt(4)],
+      ["legacy", rowAt(1)],
+    ]);
+    expect(sessionStarts([...newer, ...older])).toStrictEqual(expected);
+    expect(sessionStarts([...older, ...newer])).toStrictEqual(expected);
+  });
+
   test("decodes valid UUIDv7 starts, including the last supported timestamp, without accepting invalid variants", () => {
     const max = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
     expect(sessionCreatedAt(sessionId(1, max).toUpperCase())).toBe("9999-12-31T23:59:59.999Z");
     expect(sessionCreatedAt(sessionId(1, max + 1))).toBeUndefined();
     expect(sessionCreatedAt(sessionId(1).replace("-7000-", "-4000-"))).toBeUndefined();
     expect(sessionCreatedAt(sessionId(1).replace("-8000-", "-c000-"))).toBeUndefined();
+    expect(sessionCreatedAt(`prefix-${sessionId(1)}`)).toBeUndefined();
+    expect(sessionCreatedAt(`${sessionId(1)}-suffix`)).toBeUndefined();
   });
 });

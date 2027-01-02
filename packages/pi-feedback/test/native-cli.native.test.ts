@@ -44,6 +44,34 @@ const group = {
 };
 
 describe("feedback CLI and Search entry points", () => {
+  test("writes an unconfirmed shutdown warning to the child's stderr by default", async () => {
+    const box = await sandbox();
+    const ledger = { dir: box.root, agentDir: box.agent, file: join(box.agent, "blocked") };
+    await mkdir(ledger.file);
+    const hostModule = new URL("./support/host.ts", import.meta.url).href;
+    const feedbackModule = new URL("../feedback.ts", import.meta.url).href;
+    const code = `
+      import {createHost} from ${JSON.stringify(hostModule)};
+      import {registerFeedback} from ${JSON.stringify(feedbackModule)};
+      const host = createHost(${JSON.stringify(ledger)}, {
+        register: (pi, {writeWarning, ...dependencies}) => registerFeedback(pi, dependencies),
+      });
+      await host.start();
+      await host.success("read", "read-1");
+      await host.shutdown();
+    `;
+    const child = await box.run("shutdown-warning", process.execPath, [
+      "--input-type=module",
+      "--eval",
+      code,
+    ]);
+    await expect(child.result()).resolves.toStrictEqual({
+      exit: [0, null],
+      stdout: "",
+      stderr: `pi-feedback: 1 tool-call count batch could not be confirmed in ${ledger.file}.\n`,
+    });
+  });
+
   test.skipIf(process.platform === "win32")(
     "queue exits successfully when a consumer closes its stdout pipe",
     async () => {
@@ -113,6 +141,7 @@ describe("feedback CLI and Search entry points", () => {
       defaultProcess.result(),
     ]);
     expect(defaultQueue).toMatchObject({ exit: [0, null], stderr: "" });
+    expect(defaultQueue.stdout).toMatch(/^\s*\[/u);
     expect(parse(defaultQueue.stdout)).toMatchObject([{ ...group, status: "open" }]);
     const unknownLedger = join(box.root, "unknown/private agent/harness-feedback/ledger.jsonl");
     expect(unknown).toStrictEqual({

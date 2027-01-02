@@ -1,11 +1,13 @@
+import { Order } from "effect";
 import { isOneOf } from "../shared/is-one-of.ts";
 import { groupId } from "./fingerprint.ts";
 import type { LedgerEvent, RecordEvent, Report, UserReport } from "./ledger.ts";
 import { linkedGroups, linkIndex } from "./links.ts";
+import type { LinkedGroup } from "./links.ts";
 import { PI_CORE, UNATTRIBUTED } from "./owner.ts";
 import { ownPackages } from "./packages.ts";
-import { callIndex, rateOf } from "./rates.ts";
-import type { Rate, Stamp } from "./rates.ts";
+import { callIndex, compareText, rateOf } from "./rates.ts";
+import type { CallIndex, Rate, Stamp } from "./rates.ts";
 import { isExcluded, isPiCore } from "./verdict.ts";
 
 const NOT_FIXED_HERE = new Set([PI_CORE, UNATTRIBUTED] as const);
@@ -68,6 +70,7 @@ type Builder = {
   tool: string | undefined;
   status: GroupStatus;
   readonly all: Array<RecordEvent>;
+  readonly firstAt: string;
   live: Array<RecordEvent>;
   linked: Array<Report>;
   users: Array<UserReport>;
@@ -79,15 +82,6 @@ type Builder = {
   reopenedAt: string | undefined;
 };
 
-type Indexes = {
-  readonly links: ReturnType<typeof linkIndex>;
-  readonly calls: ReturnType<typeof callIndex>;
-};
-
-const order = (a: string, b: string): number => Number(a > b) - Number(a < b);
-
-export const byTime = (a: Stamp, b: Stamp): number => order(a.at, b.at) || order(a.id, b.id);
-
 export function isClosing(event: LedgerEvent): event is ClosingEvent {
   return event.type === "resolve" || event.type === "dismiss";
 }
@@ -97,25 +91,22 @@ export function isRecord(event: LedgerEvent): event is RecordEvent {
 }
 
 function canonical<Event extends LedgerEvent>(events: ReadonlyArray<Event>): ReadonlyArray<Event> {
+  const first = Order.min(Order.mapInput(Order.String, (event: Event) => JSON.stringify(event)));
   const byId = new Map<string, Event>();
 
   for (const event of events) {
-    const kept = byId.get(event.id);
-
-    if (kept === undefined || JSON.stringify(event) < JSON.stringify(kept)) {
-      byId.set(event.id, event);
-    }
+    byId.set(event.id, first(byId.get(event.id) ?? event, event));
   }
 
   return [...byId.values()].toSorted(
-    (a, b) => order(a.at, b.at) || Number(isRecord(a)) - Number(isRecord(b)) || order(a.id, b.id),
+    (a, b) =>
+      compareText(a.at, b.at) ||
+      Number(isRecord(a)) - Number(isRecord(b)) ||
+      compareText(a.id, b.id),
   );
 }
 
-function builderFor(
-  builders: Map<string, Builder>,
-  key: Pick<Builder, "id" | "owner" | "fingerprint">,
-): Builder {
+function builderFor(builders: Map<string, Builder>, key: LinkedGroup, firstAt: string): Builder {
   const known = builders.get(key.id);
 
   if (known !== undefined) {
@@ -124,6 +115,7 @@ function builderFor(
 
   const builder: Builder = {
     ...key,
+    firstAt,
     fingerprints: new Set<string>(),
     tool: undefined,
     status: "open",
@@ -157,13 +149,7 @@ function replayable(events: ReadonlyArray<LedgerEvent>) {
     }
   }
 
-  const effective = unique.filter(
-    (event) =>
-      !(isClosing(event) || event.type === "reopen") ||
-      event.at >= (first.get(event.group)?.at ?? "~"),
-  );
-
-  return { effective, links, first };
+  return { unique, links, first };
 }
 
 function reopen(builder: Builder, by: RecordEvent): void {
@@ -176,7 +162,7 @@ function reopen(builder: Builder, by: RecordEvent): void {
 function addRecord(builders: Map<string, Builder>, event: RecordEvent): void {
   const id = groupOf(event);
   const { owner, fingerprint } = event;
-  const builder = builderFor(builders, { id, owner, fingerprint });
+  const builder = builderFor(builders, { id, owner, fingerprint }, event.at);
 
   if (!isExcluded(event)) {
     reopen(builder, event);
@@ -194,9 +180,9 @@ function addRecord(builders: Map<string, Builder>, event: RecordEvent): void {
 function addReport(
   builders: Map<string, Builder>,
   report: Report | UserReport,
-  indexes: Indexes,
+  links: ReturnType<typeof linkIndex>,
 ): void {
-  const linked = linkedGroups(report, indexes.links);
+  const linked = linkedGroups(report, links);
 
   if (linked.length === 0) {
     addRecord(builders, report);
@@ -205,7 +191,7 @@ function addReport(
   }
 
   for (const key of linked) {
-    const builder = builderFor(builders, key);
+    const builder = builderFor(builders, key, report.at);
 
     reopen(builder, report);
 
@@ -236,9 +222,13 @@ function closeGroup(builder: Builder, event: ClosingEvent): void {
   builder.users = [];
 }
 
-function apply(builders: Map<string, Builder>, event: LedgerEvent, indexes: Indexes): void {
+function apply(
+  builders: Map<string, Builder>,
+  event: LedgerEvent,
+  links: ReturnType<typeof linkIndex>,
+): void {
   if (event.type === "report" || event.type === "user") {
-    addReport(builders, event, indexes);
+    addReport(builders, event, links);
 
     return;
   }
@@ -255,7 +245,7 @@ function apply(builders: Map<string, Builder>, event: LedgerEvent, indexes: Inde
 
   const builder = builders.get(event.group);
 
-  if (builder === undefined) {
+  if (builder === undefined || event.at < builder.firstAt) {
     return;
   }
 
@@ -287,11 +277,11 @@ export function exampleOf(event: RecordEvent): string {
   return `${text.slice(0, end - Number(splitsPair))}…`;
 }
 
-function rates(builder: Builder, calls: Indexes["calls"]) {
+function rates(builder: Builder, calls: CallIndex | undefined) {
   const { tool, closed } = builder;
 
-  if (tool === undefined) {
-    return { tool: null, rate: null, rateBeforeResolve: null };
+  if (tool === undefined || calls === undefined) {
+    return { tool: tool ?? null, rate: null, rateBeforeResolve: null };
   }
 
   return {
@@ -320,7 +310,7 @@ function ownerDirOf(live: ReadonlyArray<RecordEvent>): string | null {
   return dirs.at(-1) ?? null;
 }
 
-function finish(builder: Builder, calls: Indexes["calls"]): Group {
+function finish(builder: Builder, calls: CallIndex | undefined): Group {
   const { status } = builder;
   const live = builder.live.filter((event) => !isExcluded(event));
   const excluded = builder.live.filter((event) => isExcluded(event));
@@ -330,10 +320,9 @@ function finish(builder: Builder, calls: Indexes["calls"]): Group {
     (event) => event.type === "report" && event.impact === "blocked",
   );
   const latest = live.at(-1);
-  const open = !isClosed(status);
-  const fingerprints = [...builder.fingerprints].toSorted(order).map((text) => text.toWellFormed());
+  const fingerprints = [...builder.fingerprints].toSorted().map((text) => text.toWellFormed());
 
-  const piCore = isPiCore({ owner: builder.owner, live, excluded, sessions });
+  const piCore = isPiCore({ owner: builder.owner, live, excluded });
 
   return {
     id: builder.id,
@@ -346,14 +335,15 @@ function finish(builder: Builder, calls: Indexes["calls"]): Group {
     records: live.length,
     excluded: excluded.length,
     sessions,
-    parentOrSelfSessions: lineage.length === 0 && live.length > 0 ? null : new Set(lineage).size,
+    parentOrSelfSessions:
+      lineage.length === 0 && latest !== undefined ? null : new Set(lineage).size,
     parentOrSelfRecords: lineage.length,
     piCore,
     blocked,
     lastAt: latest?.at ?? builder.closed?.at ?? "",
     example: latest === undefined ? "" : exampleOf(latest),
-    ready: open && !isOneOf(NOT_FIXED_HERE, builder.owner) && sessions >= MIN_SESSIONS,
-    rank: open ? sessions * live.length * (blocked ? 2 : 1) : 0,
+    ready: !isOneOf(NOT_FIXED_HERE, builder.owner) && sessions >= MIN_SESSIONS,
+    rank: sessions * live.length * (blocked ? 2 : 1),
     resolution: builder.resolution,
     dismissal: builder.dismissal,
     linkedReports: builder.linked.map((report) => report.id),
@@ -368,27 +358,40 @@ function byPriority(a: Group, b: Group): number {
   return (
     Number(b.ready) - Number(a.ready) ||
     b.rank - a.rank ||
-    order(b.lastAt, a.lastAt) ||
-    order(a.id, b.id)
+    compareText(b.lastAt, a.lastAt) ||
+    compareText(a.id, b.id)
   );
 }
 
-export function groupRecords(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<GroupRecords> {
+function replayBuilders(events: ReadonlyArray<LedgerEvent>) {
   const builders = new Map<string, Builder>();
-  const { effective, links, first } = replayable(events);
-  const indexes: Indexes = { links, calls: callIndex(effective) };
+  const { unique, links, first } = replayable(events);
 
-  for (const [id, { owner, fingerprint }] of first) {
-    builderFor(builders, { id, owner, fingerprint });
+  for (const [id, { owner, fingerprint, at }] of first) {
+    builderFor(builders, { id, owner, fingerprint }, at);
   }
 
-  for (const event of effective) {
-    apply(builders, event, indexes);
+  for (const event of unique) {
+    apply(builders, event, links);
   }
 
-  return [...builders.values()]
+  return { builders: [...builders.values()], unique };
+}
+
+export function groupRecordHistory(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<RecordEvent> {
+  return replayBuilders(events).builders.flatMap(({ all }) => all);
+}
+
+export function groupRecords(
+  events: ReadonlyArray<LedgerEvent>,
+  { includeRates = true }: { readonly includeRates?: boolean } = {},
+): ReadonlyArray<GroupRecords> {
+  const { builders, unique } = replayBuilders(events);
+  const calls = includeRates ? callIndex(unique) : undefined;
+
+  return builders
     .map((builder) => ({
-      group: finish(builder, indexes.calls),
+      group: finish(builder, calls),
       live: builder.live,
       all: builder.all,
       linked: builder.linked,

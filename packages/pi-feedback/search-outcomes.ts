@@ -104,7 +104,7 @@ export function createSearchOutcomes(
   let pending: Counts | undefined;
   let dropped = 0;
 
-  const start = (enabled = true): void => {
+  const start = (enabled: boolean): void => {
     deployment = undefined;
     pending = undefined;
     const entry = enabled ? searchEntry(pi.getAllTools()) : undefined;
@@ -117,7 +117,7 @@ export function createSearchOutcomes(
 
   const observe = (
     event: ToolExecutionEndEvent,
-    branch: () => ReadonlyArray<SessionEntry> | undefined,
+    branch: () => ReadonlyArray<SessionEntry>,
   ): void => {
     if (
       deployment === undefined ||
@@ -128,7 +128,7 @@ export function createSearchOutcomes(
       return;
     }
 
-    const entry = currentEntry(branch() ?? [], event.toolCallId);
+    const entry = currentEntry(branch(), event.toolCallId);
     const counts = entry === undefined ? undefined : classify(event, entry);
 
     if (counts !== undefined) {

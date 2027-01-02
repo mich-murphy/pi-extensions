@@ -1,4 +1,4 @@
-import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { nextOnOff, onOffCompletions } from "../shared/on-off-command.ts";
 import type { OnOffCommand } from "../shared/on-off-command.ts";
 import { readSessionSetting, saveSessionSetting } from "../shared/session-setting.ts";
@@ -22,10 +22,6 @@ export type FeedbackCommandContext = {
 };
 
 export type ToggleRegistration = {
-  readonly on: (
-    name: "session_start",
-    handler: (event: SessionStartEvent, ctx: ToggleSessionContext) => void,
-  ) => void;
   readonly registerCommand: (name: string, options: OnOffCommand<FeedbackCommandContext>) => void;
   readonly appendEntry: SettingHost["appendEntry"];
   readonly getActiveTools: () => Array<string>;
@@ -90,10 +86,6 @@ export function registerFeedbackToggle(
     }
   };
 
-  pi.on("session_start", (_event, ctx) => {
-    restore(ctx.sessionManager);
-  });
-
   pi.registerCommand("feedback", {
     description: "Turn harness feedback on or off, or report a problem with /feedback <reason>",
     getArgumentCompletions: onOffCompletions,
@@ -114,5 +106,5 @@ export function registerFeedbackToggle(
     },
   });
 
-  return { enabled };
+  return { enabled, restore };
 }
