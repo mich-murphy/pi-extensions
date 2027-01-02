@@ -1,21 +1,21 @@
-import { visibleText } from "../../adapter/config.js";
-import type { Row, Saved, Screen } from "./model.js";
-import type { Outcome, Step } from "./progress.js";
+import { displayValue, readPages, showReport } from "./dialogs.ts";
+import type { Dialogs } from "./dialogs.ts";
+import type { Outcome, Step } from "./progress.ts";
+
+export type ActionKind = "setup" | "reset" | "reconnect";
 
 export type Progress = (
+  action: string,
   title: string,
-  planned: ReadonlyArray<string>,
   work: (step: Step) => Promise<Outcome>,
-  result?: string,
-  kind?: "reconnect",
-) => void;
+  kind?: ActionKind,
+) => Promise<boolean>;
+
+export type Flow = (dialog: Dialogs, run: Progress) => Promise<boolean>;
 
 export type Gate<T> =
   | { readonly kind: "ready"; readonly value: T }
-  | {
-      readonly kind: "missing" | "invalid" | "blocked";
-      readonly reason: string;
-    }
+  | { readonly kind: "missing" | "invalid" | "blocked"; readonly reason: string }
   | { readonly kind: "unchanged" };
 
 export const BLOCKED_HELP =
@@ -31,186 +31,43 @@ export function gateText<T>(gate: Gate<T>): string {
   return gate.kind === "unchanged" ? "No changes" : `${PREFIX[gate.kind]}: ${gate.reason}`;
 }
 
-export function report(title: string, lines: () => ReadonlyArray<string>): Screen {
-  return { kind: "report", title, lines };
+export async function review(
+  dialog: Dialogs,
+  action: string,
+  lines: ReadonlyArray<string>,
+  blocked?: string,
+): Promise<boolean> {
+  if (blocked !== undefined) {
+    await showReport(dialog, `Review ${action}`, [blocked, ...lines]);
+    return false;
+  }
+
+  return readPages(dialog, `Review ${action}`, lines, "Back", action);
 }
 
-export function detailsRow(
-  lines: () => ReadonlyArray<string>,
-  description = "Everything Apply will download, write and start.",
-): Row {
-  return {
-    id: "review",
-    label: "Review details",
-    value: "",
-    description,
-    activation: { kind: "open", screen: () => report("Details", lines) },
-  };
-}
-
-export function opener(id: string, label: string, description: string, screen: () => Screen): Row {
-  return { id, label, value: "", description, activation: { kind: "open", screen } };
-}
-
-export type TextField = {
-  readonly id: string;
-  readonly label: string;
-  readonly description: string;
-  readonly placeholder: string;
-  readonly empty?: string;
-  readonly get: () => string;
-  readonly save: (value: string) => Saved | Promise<Saved>;
-};
-
-export function textField(field: TextField): Row {
-  const current = field.get();
-
-  return {
-    id: field.id,
-    label: field.label,
-    value: current === "" ? (field.empty ?? "Required") : visibleText(current),
-    description: field.description,
-    activation: {
-      kind: "open",
-      screen: () => ({
-        kind: "text",
-        title: field.label,
-        description: field.description,
-        value: field.get,
-        placeholder: field.placeholder,
-        save: field.save,
-      }),
-    },
-  };
-}
-
-export function validated(
-  validate: (value: string) => string | undefined,
-  set: (value: string) => void,
-): (value: string) => Saved {
-  return (value) => {
-    const error = validate(value);
-
-    if (error === undefined) {
-      set(value);
+export async function editText(
+  dialog: Dialogs,
+  field: {
+    readonly label: string;
+    readonly current: string;
+    readonly description: string;
+    readonly validate: (value: string) => string | undefined;
+  },
+): Promise<string | undefined> {
+  const { label, current, description, validate } = field;
+  const instruction =
+    current === "" ? label : `${label}: ${displayValue(current)} (blank keeps current)`;
+  const prompt = async (error?: string): Promise<string | undefined> => {
+    const value = await dialog.input(
+      [instruction, description, error].filter((line) => line !== undefined).join("\n"),
+    );
+    if (value === undefined || (value === "" && current !== "")) {
+      return undefined;
     }
-
-    return error === undefined ? undefined : { error };
+    const invalid = validate(value);
+    return invalid === undefined ? value : prompt(invalid);
   };
-}
-
-export type CycleField<T extends string> = {
-  readonly id: string;
-  readonly label: string;
-  readonly description: string;
-  readonly options: ReadonlyArray<readonly [T, string]>;
-  readonly get: () => T;
-  readonly set: (value: T) => void;
-};
-
-export function cycleField<T extends string>(field: CycleField<T>): Row {
-  const index = Math.max(
-    0,
-    field.options.findIndex(([value]) => value === field.get()),
-  );
-
-  return {
-    id: field.id,
-    label: field.label,
-    value: field.options[index]?.[1] ?? "",
-    description: field.description,
-    activation: {
-      kind: "cycle",
-      next: () => {
-        const next = field.options[(index + 1) % field.options.length];
-
-        if (next !== undefined) {
-          field.set(next[0]);
-        }
-      },
-    },
-  };
-}
-
-export type ConsentSpec<T> = {
-  readonly id?: string;
-  readonly label: string;
-  readonly action: string;
-  readonly gate: Gate<T>;
-  readonly description: string;
-  readonly blockedHelp?: string;
-  readonly run: (value: T) => void;
-};
-
-function gateDescription<T>(spec: ConsentSpec<T>): string {
-  const { gate } = spec;
-
-  if (gate.kind === "ready") {
-    return spec.description;
-  }
-
-  if (gate.kind === "missing") {
-    return `Fill in ${gate.reason} above first.`;
-  }
-
-  if (gate.kind === "blocked") {
-    return spec.blockedHelp ?? "This can't run here; the reason is shown.";
-  }
-
-  return gate.kind === "unchanged"
-    ? "Change a setting above first."
-    : "Fix the setting shown above first.";
-}
-
-export function consentRow<T>(spec: ConsentSpec<T>): Row {
-  const { gate } = spec;
-
-  return {
-    id: spec.id ?? "apply",
-    label: spec.label,
-    value: gateText(gate),
-    description: gateDescription(spec),
-    activation:
-      gate.kind === "ready"
-        ? {
-            kind: "consent",
-            action: spec.action,
-            run: () => {
-              spec.run(gate.value);
-            },
-          }
-        : { kind: "none" },
-  };
-}
-
-export type ActionForm<T> = {
-  readonly title: string;
-  readonly note?: string;
-  readonly rows?: () => ReadonlyArray<Row>;
-  readonly details: () => ReadonlyArray<string>;
-  readonly detailsDescription?: string;
-  readonly consent: () => ConsentSpec<T>;
-};
-
-export function actionForm<T>(form: ActionForm<T>): Screen {
-  type Heading = Pick<Extract<Screen, { kind: "list" }>, "kind" | "title"> & {
-    note?: string;
-  };
-
-  const heading: Heading = { kind: "list", title: form.title };
-
-  if (form.note !== undefined) {
-    heading.note = form.note;
-  }
-
-  return {
-    ...heading,
-    rows: () => [
-      ...(form.rows?.() ?? []),
-      detailsRow(form.details, form.detailsDescription),
-      consentRow(form.consent()),
-    ],
-  };
+  return prompt();
 }
 
 export function withTechnical(
@@ -220,4 +77,15 @@ export function withTechnical(
   return technical.length === 0
     ? [...lines]
     : [...lines, "Technical details:", ...technical.map((line) => `  ${line}`)];
+}
+
+export function reviewedAction(
+  action: string,
+  title: string,
+  lines: ReadonlyArray<string>,
+  work: (step: Step) => Promise<Outcome>,
+  { blocked, kind }: { readonly blocked?: string; readonly kind?: ActionKind } = {},
+): Flow {
+  return async (dialog, run) =>
+    (await review(dialog, action, lines, blocked)) && run(action, title, work, kind);
 }

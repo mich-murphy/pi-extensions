@@ -1,6 +1,6 @@
-import { visibleText } from "../adapter/config.js";
-import type { Outcome } from "./menu/progress.js";
-import { RefusalError } from "./refusal.js";
+import { visibleText } from "../adapter/config.ts";
+import type { Outcome } from "./menu/progress.ts";
+import { RefusalError } from "./refusal.ts";
 
 const SAFE_REASON = /^[\p{L}\p{N} .,;:()'’—–-]{1,240}$/u;
 
@@ -48,7 +48,8 @@ function capitalize(text: string): string {
 
 export const INCOMPLETE_NEXT = "Your settings were not changed. Try again.";
 export const GATEWAY_CHANGED = "the gateway started or stopped since you reviewed";
-export const REVIEW_AGAIN = "Nothing was changed. Open Review details, then choose Apply again.";
+export const REVIEW_AGAIN =
+  "Nothing was changed. Reopen /peers setup and review the changes again.";
 
 export const SAVED_NEXT =
   "Choose Reconnect. If that fails, choose Setup › Activate saved configuration.";

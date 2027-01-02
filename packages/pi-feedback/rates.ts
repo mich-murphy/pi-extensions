@@ -11,13 +11,14 @@ export type Rate = {
 
 export type Window = { readonly after: Stamp | undefined; readonly until: Stamp | undefined };
 
-export type CallRow = Stamp & {
-  readonly session: string;
-  readonly calls: number;
-  readonly failures: number;
+export type CountSeries = Array<Stamp & { readonly amount: number; readonly total: number }>;
+
+export type CallHistory = {
+  readonly calls: CountSeries;
+  readonly failures: Map<string, CountSeries>;
 };
 
-export type CallIndex = ReadonlyMap<string, ReadonlyArray<CallRow>>;
+export type CallIndex = Map<string, CallHistory>;
 
 export const compareText = (a: string, b: string): number => Number(a > b) - Number(a < b);
 
@@ -26,41 +27,73 @@ export const byTime = (a: Stamp, b: Stamp): number =>
 
 export const isEarlier = (a: Stamp, b: Stamp): boolean => byTime(a, b) < 0;
 
-function addRows(index: Map<string, Array<CallRow>>, event: Calls): void {
-  for (const [tool, counts] of Object.entries(event.tools)) {
-    const rows = index.get(tool) ?? [];
-    rows.push({ at: event.at, id: event.id, session: event.session, ...counts });
-    index.set(tool, rows);
+function append(rows: CountSeries | undefined, { at, id }: Stamp, amount: number): CountSeries {
+  const row = { at, id, amount, total: (rows?.at(-1)?.total ?? 0) + amount };
+
+  if (rows === undefined) {
+    return [row];
+  }
+
+  rows.push(row);
+
+  return rows;
+}
+
+function appendCalls(index: CallIndex, event: Calls): void {
+  for (const [tool, { calls, failures }] of Object.entries(event.tools)) {
+    const history: CallHistory = index.get(tool) ?? { calls: [], failures: new Map() };
+    append(history.calls, event, calls);
+
+    if (failures > 0) {
+      const rows = history.failures.get(event.session);
+      history.failures.set(event.session, append(rows, event, failures));
+    }
+
+    index.set(tool, history);
   }
 }
 
 export function callIndex(events: ReadonlyArray<LedgerEvent>): CallIndex {
-  const index = new Map<string, Array<CallRow>>();
-
+  const index: CallIndex = new Map();
   for (const event of events) {
     if (event.type === "calls") {
-      addRows(index, event);
+      appendCalls(index, event);
     }
   }
-
   return index;
 }
 
-function inside(row: Stamp, window: Window): boolean {
-  return (
-    (window.after === undefined || isEarlier(window.after, row)) &&
-    (window.until === undefined || !isEarlier(window.until, row))
-  );
-}
+function through(rows: CountSeries, end: Stamp): number {
+  let low = 0;
+  let high = rows.length;
 
-function perSession(entries: ReadonlyArray<readonly [string, number]>): Map<string, number> {
-  const totals = new Map<string, number>();
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    const row = rows[mid];
 
-  for (const [session, amount] of entries) {
-    totals.set(session, (totals.get(session) ?? 0) + amount);
+    if (row !== undefined && isEarlier(end, row)) {
+      high = mid;
+    } else {
+      low = mid + 1;
+    }
   }
 
-  return totals;
+  return low;
+}
+
+function count({ after, until }: Window, rows: CountSeries = []): number {
+  const end = until === undefined ? rows.length : through(rows, until);
+  const total = rows[end - 1]?.total ?? 0;
+
+  if (after === undefined) {
+    return total;
+  }
+
+  const start = through(rows, after);
+
+  return Number.isSafeInteger(total)
+    ? total - (rows[start - 1]?.total ?? 0)
+    : rows.slice(start, end).reduce((sum, row) => sum + row.amount, 0);
 }
 
 export function rateOf(
@@ -69,15 +102,13 @@ export function rateOf(
   window: Window,
   records: ReadonlyArray<RecordEvent>,
 ): Rate {
-  const rows = (index.get(tool) ?? []).filter((row) => inside(row, window));
-  const calls = rows.reduce((total, row) => total + row.calls, 0);
-  const counted = records.filter((record) => record.type === "signal" && !isExcluded(record));
-  const seen = perSession(counted.map((record) => [record.session, 1] as const));
-  const covered = perSession(rows.map((row) => [row.session, row.failures] as const));
+  const history = index.get(tool);
+  const calls = count(window, history?.calls);
+  const signals = records.filter((record) => record.type === "signal" && !isExcluded(record));
   let matched = 0;
 
-  for (const [session, found] of seen) {
-    matched += Math.min(found, covered.get(session) ?? 0);
+  for (const [session, seen] of Map.groupBy(signals, (record) => record.session)) {
+    matched += Math.min(seen.length, count(window, history?.failures.get(session)));
   }
 
   return { calls, records: matched, rate: calls === 0 ? null : matched / calls };

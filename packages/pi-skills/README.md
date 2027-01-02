@@ -54,7 +54,7 @@ This extension isn't a sandbox, and doesn't protect sensitive files.
 
 ## Learn more
 
-- [Saved choices and diagnostics](docs/state.md)
+- [Saved choices](docs/state.md)
 
 ## Get help
 

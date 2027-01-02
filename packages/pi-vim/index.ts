@@ -59,6 +59,7 @@ const ACTIONS = {
 type ActionName = keyof typeof ACTIONS;
 
 const DEFAULT_KEYBINDINGS = new KeybindingsManager(TUI_KEYBINDINGS);
+const JUMP_FORWARD = "\u001D";
 
 type Command = {
   readonly mode: "insert" | "normal";
@@ -253,7 +254,21 @@ class VimEditor extends CustomEditor {
         return;
       }
 
-      view = next;
+      const target = /^[ \t]+(?<target>[!-~]|$)/u.exec(next.text.slice(next.col))?.groups?.target;
+
+      if (target === "") {
+        this.performInput(ACTIONS.lineEnd.input);
+        view = this.view();
+      } else if (
+        target !== undefined &&
+        DEFAULT_KEYBINDINGS.matches(JUMP_FORWARD, "tui.editor.jumpForward")
+      ) {
+        this.performInput(JUMP_FORWARD);
+        this.performInput(target);
+        return;
+      } else {
+        view = next;
+      }
     }
   }
 

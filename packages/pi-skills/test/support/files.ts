@@ -51,8 +51,6 @@ export function workspace(): Workspace {
       USERPROFILE: home,
       XDG_CONFIG_HOME: join(home, ".config"),
       PI_CODING_AGENT_DIR: agentDir,
-      PI_SKILLS_CACHE_DEBUG: undefined,
-      PI_SKILL_TOGGLE_CACHE_DEBUG: undefined,
     });
     return {
       root,

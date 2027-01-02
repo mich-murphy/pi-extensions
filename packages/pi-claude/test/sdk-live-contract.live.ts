@@ -96,7 +96,6 @@ function request(prompt: string, toolNames: ReadonlyArray<string> = []): AgentRe
         },
       };
     }),
-    toolNames: new Set(toolNames),
   });
 }
 
@@ -205,13 +204,7 @@ describe("installed Claude Agent SDK live contract", () => {
       ["read"],
     );
 
-    const readEvents = await collect({
-      ...codingRequest,
-      toolDescription: [
-        "Request one tool from Pi; do not print tool-call markup in your response.",
-        'Available Pi tools: [{"name":"read","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}]',
-      ].join("\n"),
-    });
+    const readEvents = await collect(codingRequest);
 
     expect(readEvents.at(-1)).toMatchObject({
       type: "tool_calls",
@@ -226,16 +219,7 @@ describe("installed Claude Agent SDK live contract", () => {
       ["bash"],
     );
 
-    const bashEvents = await collect(
-      {
-        ...bashRequest,
-        toolDescription:
-          'Available Pi tools: [{"name":"bash","description":"Run a shell command","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]',
-      },
-      modelFixture(haiku),
-      {},
-      { reasoning: "medium" },
-    );
+    const bashEvents = await collect(bashRequest, modelFixture(haiku), {}, { reasoning: "medium" });
 
     expect(bashEvents.at(-1)).toMatchObject({
       type: "tool_calls",

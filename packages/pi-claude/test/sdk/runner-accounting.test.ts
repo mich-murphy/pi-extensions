@@ -1,8 +1,8 @@
 import { chmod, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import type { CacheUsageMetadata } from "../../cache-tracker";
 import { createClaudeAgentSdkRunner } from "../../sdk/runner";
+import type { QueryUsageMetadata } from "../../sdk/runner";
 import {
   drain,
   modelFixture,
@@ -45,7 +45,7 @@ describe("SDK runner accounting", () => {
   );
 
   test("retains the reported unknown API error when later usage has no error field", async () => {
-    const reports: Array<CacheUsageMetadata | undefined> = [];
+    const reports: Array<QueryUsageMetadata> = [];
     const sdk = scriptedQuery({
       steps: [
         () => ({ type: "assistant", error: "unknown", message: { usage: totals } }),
@@ -55,7 +55,7 @@ describe("SDK runner accounting", () => {
     });
     await runTurn(sdk.runSdkQuery, requestFixture(), {
       sdkEnvironment: {},
-      cacheDiagnostics: () => (_usage, data) => {
+      queryObserver: () => (_usage, data) => {
         reports.push(data);
       },
     });

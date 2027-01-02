@@ -12,8 +12,6 @@ Set these variables before you start Pi:
 | `PI_CLAUDE_ALLOW_EXTRA_USAGE` | Set to `1` to allow Extra Usage, which is pay-as-you-go billing, whenever Pi starts, reloads, or starts or switches sessions. By default, the extension blocks it. The `/claude extra-usage` commands override this value until then. |
 | `PI_CLAUDE_ENTRYPOINT` | Sets the [client label](#set-the-client-label). The default is `pi-claude`. |
 | `PI_CLAUDE_CLI_CACHE` | Set to `1` to let Claude Code add its own cache breakpoints to Pi's, unless you set `DISABLE_PROMPT_CACHING=1`. By default, the extension turns them off. |
-| `PI_CLAUDE_CACHE_DIAGNOSTICS` | Set to `1` to write cache records to redirected standard error. See [Capture cache records](diagnostics.md#capture-cache-records). |
-| `PI_CLAUDE_CACHE_DIAGNOSTICS_FILE` | Writes cache records to this file instead of standard error. |
 | `PI_CACHE_RETENTION` | Sets how long Pi's cached prompts last: `short` (5 minutes, the default) or `long` (1 hour). `none` turns off Pi's cache breakpoints. |
 
 The extension never runs a bundled copy of Claude Code.
@@ -44,4 +42,13 @@ The extension doesn't rewrite your settings. To update them, do the following:
 2. In `settings.json`, change model prefixes from `claude-sdk/` to `claude/`.
 3. Use `/claude status` and `/claude usage`. The old commands have no aliases.
 
-If a `PI_CLAUDE_` variable isn't set, the extension reads the older `PI_CLAUDE_SDK_` name. The older name for `PI_CLAUDE_PATH` is `PI_CLAUDE_SDK_CLAUDE_PATH`. An empty new variable still hides the older one.
+The extension no longer reads the `PI_CLAUDE_SDK_` names. If you still set any of them, rename them in your shell or launch configuration before restarting Pi.
+
+| Old name | Current name |
+| --- | --- |
+| `PI_CLAUDE_SDK_CLAUDE_PATH` | `PI_CLAUDE_PATH` |
+| `PI_CLAUDE_SDK_ALLOW_EXTRA_USAGE` | `PI_CLAUDE_ALLOW_EXTRA_USAGE` |
+| `PI_CLAUDE_SDK_ENTRYPOINT` | `PI_CLAUDE_ENTRYPOINT` |
+| `PI_CLAUDE_SDK_CLI_CACHE` | `PI_CLAUDE_CLI_CACHE` |
+
+The old cache diagnostic logging settings have no replacement. Prompt caching still works; use `PI_CACHE_RETENTION` to set its retention.

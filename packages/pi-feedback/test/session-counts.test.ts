@@ -176,9 +176,8 @@ describe("Signals, call totals and shutdown", () => {
     await begin.promise;
     await vi.advanceTimersByTimeAsync(0);
     counter.count({ session: "session-a" }, "read", false);
-    const doNotSettle = vi.fn<() => Promise<void>>(async () => undefined);
-    await expect(counter.flush(doNotSettle)).resolves.toBe(1);
-    expect(doNotSettle).not.toHaveBeenCalled();
+    await expect(counter.flush()).resolves.toBe(1);
+    expect(id).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1000);
     await closing;
     expect(report).toHaveBeenCalledExactlyOnceWith(1);
@@ -211,10 +210,10 @@ describe("Signals, call totals and shutdown", () => {
     const report = vi.fn<(pending: number) => void>();
     const origin = { session: "session-a", parentOrSelf: "session-a" };
     counter.count(origin, "read", false);
-    const first = counter.flush(settle);
+    const first = counter.flush();
     await fault.rule(0).reached;
     counter.count(origin, "bash", false);
-    const second = counter.flush(settle);
+    const second = counter.flush();
     const closing = counter.finish(settle, report);
     try {
       await vi.advanceTimersByTimeAsync(1000);

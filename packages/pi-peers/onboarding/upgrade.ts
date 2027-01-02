@@ -1,18 +1,18 @@
 import type { Schema } from "effect";
-import { loadConfiguration, visibleText } from "../adapter/config.js";
-import type { Configuration } from "../adapter/config.js";
-import { stableValue } from "../protocol/identity.js";
-import { activationScreen, restartAndConnect } from "./activation.js";
-import { inspectSetup, readManaged, setupPaths } from "./backend.js";
-import { regularBytes } from "./files.js";
-import type { ManagedSetup } from "./managed.js";
-import { actionForm, gateText, opener, withTechnical } from "./menu/forms.js";
-import type { Progress } from "./menu/forms.js";
-import type { Row, Screen } from "./menu/model.js";
-import type { Outcome, Step } from "./menu/progress.js";
-import { remoteDraft, remoteGate, remoteRows } from "./menu/remote-form.js";
-import { manageForm } from "./menu/setup-form.js";
-import type { ManageFormOptions } from "./menu/setup-form.js";
+import { loadConfiguration, visibleText } from "../adapter/config.ts";
+import type { Configuration } from "../adapter/config.ts";
+import { stableValue } from "../protocol/identity.ts";
+import { activationForm, restartAndConnect } from "./activation.ts";
+import { inspectSetup, readManaged, setupPaths } from "./backend.ts";
+import { regularBytes } from "./files.ts";
+import type { ManagedSetup } from "./managed.ts";
+import { readPages } from "./menu/dialogs.ts";
+import { gateText, review, reviewedAction, withTechnical } from "./menu/forms.ts";
+import type { Flow } from "./menu/forms.ts";
+import type { Outcome, Step } from "./menu/progress.ts";
+import { editRemote, remoteDraft, remoteGate, remoteOptions } from "./menu/remote-form.ts";
+import { manageForm } from "./menu/setup-form.ts";
+import type { ManageFormOptions } from "./menu/setup-form.ts";
 import {
   afterSave,
   attempt,
@@ -20,10 +20,10 @@ import {
   GATEWAY_CHANGED,
   INCOMPLETE_NEXT,
   REVIEW_AGAIN,
-} from "./outcome.js";
-import { currentPlan, localPlan, localReview, savedChoices } from "./plan.js";
-import type { LocalChoices, LocalPlan } from "./plan.js";
-import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
+} from "./outcome.ts";
+import { currentPlan, localPlan, localReview, savedChoices } from "./plan.ts";
+import type { LocalChoices, LocalPlan } from "./plan.ts";
+import { RefusalError, SETTINGS_CHANGED } from "./refusal.ts";
 import {
   endpointText,
   grantInto,
@@ -35,9 +35,9 @@ import {
   savedLink,
   savedTailscale,
   unlinkedPlan,
-} from "./remote.js";
-import type { Endpoint, RemoteIntent } from "./remote.js";
-import type { ActivatePlan, GatewayControl, Reconnect, UpdateOffer } from "./route.js";
+} from "./remote.ts";
+import type { Endpoint, RemoteIntent } from "./remote.ts";
+import type { ActivatePlan, GatewayControl, Reconnect, UpdateOffer } from "./route.ts";
 import {
   findTailscale,
   listenAddress,
@@ -46,11 +46,11 @@ import {
   tailnetNameMismatch,
   tailscaleSelf,
   whoisName,
-} from "./tailscale.js";
-import type { TailscaleSelf } from "./tailscale.js";
-import { saveOwnedPlan } from "./update.js";
+} from "./tailscale.ts";
+import type { TailscaleSelf } from "./tailscale.ts";
+import { saveOwnedPlan } from "./update.ts";
 
-export type { ActivatePlan } from "./route.js";
+export type { ActivatePlan } from "./route.ts";
 
 const RECONNECT_STEPS = ["Reconnecting this Pi"] as const;
 
@@ -71,7 +71,7 @@ type Manage = {
   readonly control: GatewayControl;
   readonly saved: LocalPlan | undefined;
   readonly tailscale: string | undefined;
-  readonly upgrade: ((progress: Progress) => Screen) | undefined;
+  readonly upgrade: Flow | undefined;
   readonly update: UpdateOffer | undefined;
   shared: boolean;
 };
@@ -294,43 +294,47 @@ async function linkWork(manage: Manage, intent: RemoteIntent, step: Step): Promi
 
 const LINK_NOTE = `Link this computer with one other computer over Tailscale. One computer listens on its tailnet IP and the other connects to it. Nothing changes until you choose Link.`;
 
-function linkForm(manage: Manage, progress: Progress): Screen {
-  const link = linkOf(manage);
-  const draft = remoteDraft(link?.retired === false ? link.endpoint : undefined);
-  const gate = () => remoteGate(draft);
+function linkForm(manage: Manage): Flow {
+  return async (dialog, run) => {
+    const link = linkOf(manage);
+    const draft = remoteDraft(link?.retired === false ? link.endpoint : undefined);
 
-  return actionForm({
-    title: "Link",
-    note: LINK_NOTE,
-    rows: () => remoteRows(draft),
-    details: () => {
-      const current = gate();
-
-      return withTechnical(
-        [
-          ...(current.kind === "ready"
-            ? remoteReview(current.value, manage.config.machineId)
-            : [`Link is not ready: ${gateText(current)}`]),
-          ...CHANGE_LINES,
-          ...(link?.retired === true ? [retiredFiles(manage)] : []),
-        ],
-        [CHANGE_TECHNICAL],
-      );
-    },
-    detailsDescription: "What linking checks and changes.",
-    consent: () => ({
-      label: "Link",
-      action: "Link",
-      gate: gate(),
-      description:
-        "Check Tailscale and save the link. Restart the gateway once if the machine name matches, then reconnect this Pi.",
-      run: (intent) => {
-        progress("Linking", [LINK_STEP, ...EDIT_STEPS], async (step) =>
-          attempt("Linking failed", INCOMPLETE_NEXT, async () => linkWork(manage, intent, step)),
+    const present = async (): Promise<boolean> => {
+      const state = remoteGate(draft);
+      const action = `Link: ${gateText(state)}`;
+      const answer = await dialog.select(`Link\n${LINK_NOTE}`, [
+        ...remoteOptions(draft),
+        action,
+        "Back",
+      ]);
+      if (answer === undefined || answer === "Back") {
+        return false;
+      }
+      if (answer === action) {
+        const details = withTechnical(
+          [
+            ...(state.kind === "ready" ? remoteReview(state.value, manage.config.machineId) : []),
+            ...CHANGE_LINES,
+            ...(link?.retired === true ? [retiredFiles(manage)] : []),
+          ],
+          [CHANGE_TECHNICAL],
         );
-      },
-    }),
-  });
+        const blocked =
+          state.kind === "ready" ? undefined : `Link is not ready: ${gateText(state)}`;
+        if ((await review(dialog, "Link", details, blocked)) && state.kind === "ready") {
+          return run("Link", "Linking", async (step) =>
+            attempt("Linking failed", INCOMPLETE_NEXT, async () =>
+              linkWork(manage, state.value, step),
+            ),
+          );
+        }
+      } else {
+        await editRemote(dialog, draft, answer);
+      }
+      return present();
+    };
+    return present();
+  };
 }
 
 async function unlinkWork(manage: Manage, endpoint: Endpoint, step: Step): Promise<Outcome> {
@@ -350,34 +354,23 @@ async function unlinkWork(manage: Manage, endpoint: Endpoint, step: Step): Promi
   );
 }
 
-function unlinkForm(manage: Manage, endpoint: Endpoint, progress: Progress): Screen {
-  return actionForm({
-    title: "Remove link",
-    note: `Stop ${endpointText(endpoint)}. Nothing changes until you choose Remove link.`,
-    details: () =>
-      withTechnical(
-        [
-          "Removes the remote link. Local sessions keep working. Your tailnet policy is not changed.",
-          ...CHANGE_LINES,
-        ],
-        [CHANGE_TECHNICAL],
+function unlinkForm(manage: Manage, endpoint: Endpoint): Flow {
+  return reviewedAction(
+    "Remove link",
+    "Removing the link",
+    withTechnical(
+      [
+        `Stop ${endpointText(endpoint)}.`,
+        "Removes the remote link. Local sessions keep working. Your tailnet policy is not changed.",
+        ...CHANGE_LINES,
+      ],
+      [CHANGE_TECHNICAL],
+    ),
+    async (step) =>
+      attempt("Removing the link failed", INCOMPLETE_NEXT, async () =>
+        unlinkWork(manage, endpoint, step),
       ),
-    detailsDescription: "What removing the link changes.",
-    consent: () => ({
-      label: "Remove link",
-      action: "Remove",
-      gate: { kind: "ready", value: undefined },
-      description:
-        "Remove the link, restart the gateway once if the machine name matches, then reconnect this Pi.",
-      run: () => {
-        progress("Removing the link", EDIT_STEPS, async (step) =>
-          attempt("Removing the link failed", INCOMPLETE_NEXT, async () =>
-            unlinkWork(manage, endpoint, step),
-          ),
-        );
-      },
-    }),
-  });
+  );
 }
 
 function editDetails(manage: Manage, plan: LocalPlan | undefined): Array<string> {
@@ -403,87 +396,39 @@ function editDetails(manage: Manage, plan: LocalPlan | undefined): Array<string>
   );
 }
 
-function linkScreen(manage: Manage, progress: Progress): Screen {
-  if (manage.upgrade !== undefined) {
-    return manage.upgrade(progress);
-  }
-
-  return linkForm(manage, progress);
-}
-
-function linkRows(manage: Manage, progress: Progress): Array<Row> {
+function managementActions(manage: Manage): ManageFormOptions["actions"] {
+  const { setup, reconnect, update } = manage;
   const link = linkOf(manage);
-
-  let description = "Link one other computer over Tailscale.";
-
-  if (link !== undefined) {
-    description = link.retired
-      ? "Link again over Tailscale. This replaces the retired link."
-      : `Change the link (${endpointText(link.endpoint)}), or link another computer instead.`;
-  }
-
   return [
-    opener("link", LINK_LABEL, description, () => linkScreen(manage, progress)),
+    ...(update === undefined ? [] : [{ label: "Update gateway", open: update.open }]),
+    {
+      label: "Keep and reconnect",
+      open: reviewedAction(
+        "Reconnect",
+        "Reconnecting",
+        [
+          "Reuse this Pi’s current settings, or load the saved settings if this Pi has no runtime. Nothing is written.",
+        ],
+        async (step) => keepWork(reconnect, step),
+        { kind: "reconnect" },
+      ),
+    },
+    {
+      label: "Activate saved configuration",
+      open: activationForm({
+        agentDir: manage.agentDir,
+        setup,
+        reconnect,
+        control: manage.control,
+      }),
+    },
+    {
+      label: LINK_LABEL,
+      open: manage.upgrade ?? linkForm(manage),
+    },
     ...(link === undefined
       ? []
-      : [
-          opener("unlink", "Remove the remote link", `Stop ${endpointText(link.endpoint)}.`, () =>
-            unlinkForm(manage, link.endpoint, progress),
-          ),
-        ]),
-  ];
-}
-
-function actionRows(manage: Manage, progress: Progress): Array<Row> {
-  const { setup, reconnect, update } = manage;
-
-  return [
-    ...(update === undefined
-      ? []
-      : [
-          opener(
-            "update",
-            "Update gateway",
-            `Gateway ${update.installed} is installed; ${update.pinned} is available.`,
-            () => update.screen(progress),
-          ),
-        ]),
-    {
-      id: "keep",
-      label: "Keep and reconnect",
-      value: "",
-      description:
-        "Reuse this Pi’s current settings, or load the saved settings if this Pi has no runtime. Nothing is written.",
-      activation: {
-        kind: "consent",
-        action: "Reconnect",
-        run: () => {
-          progress(
-            "Reconnecting",
-            RECONNECT_STEPS,
-            async (step) => keepWork(reconnect, step),
-            undefined,
-            "reconnect",
-          );
-        },
-      },
-    },
-    opener(
-      "activate",
-      "Activate saved configuration",
-      "Connect with the saved settings. Restart only if the running gateway has the same name and needs to load them.",
-      () =>
-        activationScreen(
-          {
-            agentDir: manage.agentDir,
-            setup,
-            reconnect,
-            control: manage.control,
-          },
-          progress,
-        ),
-    ),
-    ...linkRows(manage, progress),
+      : [{ label: "Remove the remote link", open: unlinkForm(manage, link.endpoint) }]),
   ];
 }
 
@@ -502,10 +447,10 @@ export async function manageRoute(
   activate: ActivatePlan,
   reconnect: Reconnect | undefined,
   control: GatewayControl,
-  upgrade?: (progress: Progress) => Screen,
+  upgrade?: Flow,
   tailscale?: string,
   update?: UpdateOffer,
-): Promise<((progress: Progress) => Screen) | undefined> {
+): Promise<Flow | undefined> {
   const config = await loadConfiguration(agentDir);
 
   if (config === undefined) {
@@ -536,20 +481,13 @@ export async function manageRoute(
 
   const rebuild = rebuilder(manage);
 
-  return (progress) => manageScreen(manage, rebuild, progress);
-}
-
-function manageNote(manage: Manage): string {
-  const machine = visibleText(manage.config.machineId);
-  const link = linkOf(manage);
-
-  if (link === undefined) {
-    return `Peers is set up on this computer as ${machine}. Nothing changes until you choose Apply.`;
+  const screen = manageScreen(manage, rebuild);
+  if (linkOf(manage)?.retired !== true) {
+    return screen;
   }
-
-  return link.retired
-    ? `Set up as ${machine}. ${RETIRED_NOTICE} Choose ${LINK_LABEL}. ${retiredFiles(manage)}`
-    : `Set up as ${machine}, linked over Tailscale (${endpointText(link.endpoint)}). Nothing changes until you choose Apply.`;
+  return async (dialog, run) =>
+    (await readPages(dialog, "Retired link", [RETIRED_NOTICE, retiredFiles(manage)], "Continue")) &&
+    screen(dialog, run);
 }
 
 function labelOnlyEdit(saved: LocalPlan | undefined, plan: LocalPlan): boolean {
@@ -561,51 +499,42 @@ function labelOnlyEdit(saved: LocalPlan | undefined, plan: LocalPlan): boolean {
   );
 }
 
-function manageScreen(
-  manage: Manage,
-  rebuild: ManageFormOptions["rebuild"],
-  progress: Progress,
-): Screen {
+function manageScreen(manage: Manage, rebuild: ManageFormOptions["rebuild"]): Flow {
   const link = linkOf(manage);
 
-  const options: ManageFormOptions = {
-    saved: savedChoices(manage.config),
-    note: manageNote(manage),
-    shared: () => manage.shared,
+  const saved = savedChoices(manage.config);
+  return manageForm({
+    saved,
     details: (plan) => editDetails(manage, plan),
-    apply: (plan) => {
-      progress("Applying", EDIT_STEPS, async (step) =>
-        attempt("Changing settings failed", INCOMPLETE_NEXT, async () =>
-          changeWork(
-            manage,
-            {
-              plan,
-              failure: "Changing settings failed",
-              labelOnly: labelOnlyEdit(manage.saved, plan),
-              done: {
-                ok: true,
-                headline: `✓ Settings changed — connected as ${visibleText(plan.adapter.machineId)}`,
-                facts: changed(plan),
-                next: "Other open Pi sessions keep the old settings until they restart.",
-              },
+    apply: async (plan, step) =>
+      attempt("Changing settings failed", INCOMPLETE_NEXT, async () =>
+        changeWork(
+          manage,
+          {
+            plan,
+            failure: "Changing settings failed",
+            labelOnly: labelOnlyEdit(manage.saved, plan),
+            done: {
+              ok: true,
+              headline: `✓ Settings changed — connected as ${visibleText(plan.adapter.machineId)}`,
+              facts: changed(plan),
+              next: "Other open Pi sessions keep the old settings until they restart.",
             },
-            step,
-          ),
+          },
+          step,
         ),
-      );
-    },
-    actions: () => actionRows(manage, progress),
-  };
-
-  if (link !== undefined) {
-    options.fixedMachine =
-      "Can't change here: while linked it must match this computer's tailnet name. Remove the remote link to rename it.";
-    options.linked = true;
-  }
-
-  if (rebuild !== undefined) {
-    options.rebuild = rebuild;
-  }
-
-  return manageForm(options);
+      ),
+    actions: managementActions(manage),
+    ...(link === undefined
+      ? null
+      : {
+          fixedIdentity: [
+            `Set up as ${visibleText(manage.config.machineId)}, linked over Tailscale (${endpointText(link.endpoint)}).`,
+            "The machine name must match this computer's tailnet name.",
+            `Scope: ${visibleText(saved.scopeId)}. Can't change here: your tailnet policy grants name this scope.`,
+            "Remove the remote link to change either setting.",
+          ].join("\n"),
+        }),
+    ...(rebuild === undefined ? null : { rebuild }),
+  });
 }

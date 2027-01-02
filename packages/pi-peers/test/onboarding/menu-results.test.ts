@@ -1,15 +1,14 @@
 import { describe, expect, test, vi } from "vitest";
-import { MenuModel } from "../../onboarding/menu/model.js";
 import {
   outcomeLevel,
   outcomeLines,
   outcomeText,
-  runWithProgress,
   storedOutcome,
 } from "../../onboarding/menu/progress.js";
 import { afterSave, failedWith, pendingOutcome } from "../../onboarding/outcome.js";
 import { sharedFolder } from "../../onboarding/refusal.js";
-import { sandbox } from "./support.js";
+import { extensionHost, sandbox } from "./support.js";
+import { answer } from "./terminal-menu.ts";
 
 describe("Peers menu results", () => {
   test("Refusals show the action, folder and remedy without technical details", async () => {
@@ -131,22 +130,27 @@ describe("Peers menu results", () => {
     await expectStoredReport();
   });
 
-  test("A secret thrown by approved work is redacted even when the report receiver has closed", async () => {
-    await sandbox();
-    const model = new MenuModel({ kind: "list", title: "Peers", rows: () => [] });
-    const deferred = Promise.withResolvers<never>();
-    const finished = vi.fn<() => never>(() => {
-      throw new Error("view gone");
+  test("A secret thrown by approved work is redacted from the outcome and its native report", async () => {
+    const box = await sandbox();
+    const acquire = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValue(new SyntaxError("secret token"));
+    const host = extensionHost(box, {
+      setup: { backend: { acquire }, description: "Offline source" },
     });
-    const done = runWithProgress(model, "Applying", [], async () => deferred.promise, finished);
-    model.back();
-    expect(model.closed).toBe(true);
-    deferred.reject(new SyntaxError("secret token"));
-    await expect(done).resolves.toBeUndefined();
-    expect(finished).toHaveBeenCalledExactlyOnceWith(
-      { ok: false, headline: "✗ Failed: unexpected error", facts: [] },
-      true,
-    );
+    const done = host.command("setup");
+    await answer(host.menu, 0, "Apply: Ready");
+    await answer(host.menu, 1, "Apply");
+    await done;
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(storedOutcome(host.reports.items[0]?.data)).toMatchObject({
+      ok: false,
+      headline: "✗ Setup failed: unexpected error",
+      facts: [],
+    });
+    expect(JSON.stringify(host.reports.items)).not.toContain("secret token");
+    const report = await host.menu.screen(2);
+    expect(report.title).not.toContain("secret token");
   });
 });
 

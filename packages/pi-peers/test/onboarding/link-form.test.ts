@@ -10,12 +10,13 @@ import { decodeManaged, parseJson } from "../../onboarding/schema.js";
 import {
   extensionHost,
   gatewayStub,
-  rpcMenu,
+  terminalMenu,
   sandbox,
   seedManaged,
   tailscaleStub,
   wirePeer,
 } from "./support.js";
+import type { MenuScreen } from "./terminal-menu.js";
 
 const status = ["status", "--json", "--peers=false"];
 const whois = (ip: string) => ["whois", "--json", ip];
@@ -143,12 +144,12 @@ async function fixture(options: FixtureOptions = {}) {
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 function setupMenu(f: Fixture) {
-  const menu = rpcMenu(f.box.signal);
+  const menu = terminalMenu(f.box.signal);
   const done = f.host.command("setup", menu);
   let index = 0;
   const dialog = async () =>
     Promise.race([
-      menu.dialog(index++),
+      menu.screen(index++),
       done.then(() => {
         throw new Error("Setup closed before showing the expected dialog");
       }),
@@ -158,10 +159,10 @@ function setupMenu(f: Fixture) {
     shown.answer(label);
   };
 
-  return { done, dialog, choose };
+  return { done, dialog, choose, result: () => menu.screens.at(-1)?.title };
 }
 
-function selectOptions(dialog: Awaited<ReturnType<ReturnType<typeof rpcMenu>["dialog"]>>) {
+function selectOptions(dialog: MenuScreen) {
   return dialog.kind === "select" ? dialog.choices : [];
 }
 
@@ -170,7 +171,13 @@ async function linkForm(
   input: { mode: "listen" | "connect"; host?: string | undefined; port?: number | undefined },
 ) {
   const menu = setupMenu(f);
-  await menu.choose("Link a remote computer");
+  const setup = await menu.dialog();
+  if (selectOptions(setup).includes("Continue")) {
+    setup.answer("Continue");
+    await menu.choose("Link a remote computer");
+  } else {
+    setup.answer("Link a remote computer");
+  }
   const current = await menu.dialog();
   expect(current.kind).toBe("select");
   if (current.kind !== "select") {
@@ -184,6 +191,7 @@ async function linkForm(
   let form = current;
   if (connection !== expected) {
     current.answer(connection);
+    await menu.choose(expected.slice("Connection: ".length));
     const changed = await menu.dialog();
     if (changed.kind !== "select") {
       throw new Error("Expected the edited Link form");
@@ -211,13 +219,13 @@ async function linkForm(
 }
 
 async function reviewedLink(f: Fixture, options: Parameters<typeof linkForm>[1]) {
-  const { form, choose, dialog, done } = await linkForm(f, options);
-  form.answer("Review details");
+  const { form, dialog, ...menu } = await linkForm(f, options);
+  form.answer("Link: Ready");
   const review = await dialog();
   expect(review.title).toContain("Your tailnet policy decides what it may do here");
   review.answer("Back");
 
-  return { choose, done };
+  return menu;
 }
 
 async function register(
@@ -271,19 +279,18 @@ function expectNotice(
 function reportContains(
   f: Fixture,
   index: number,
+  immediate: string | undefined,
   headline: string,
   advice: string,
   grant: object,
   notice?: string,
 ): void {
-  const immediate = f.host.notifications.items[index];
-  expect(immediate?.level).toBe("info");
-  expect(immediate?.message).toContain(headline);
-  expect(immediate?.message).toContain(advice);
-  expect(immediate?.message).toContain(next);
+  expect(immediate).toContain(headline);
+  expect(immediate).toContain(advice);
+  expect(immediate).toContain(next);
   const restored = storedOutcome(parseJson(JSON.stringify(f.host.reports.items[index]?.data)));
   expect(restored).toMatchObject({ ok: true, headline, next: `${advice} ${next}` });
-  const shown = immediate?.message.split("\n").find((line) => line.startsWith("{"));
+  const shown = immediate?.split("\n").find((line) => line.startsWith("{"));
   expect(shown).toBeDefined();
   if (restored === undefined || shown === undefined) {
     throw new Error("Expected a printable grant and a restored report");
@@ -295,7 +302,7 @@ function reportContains(
     grant,
   );
   if (notice !== undefined) {
-    expectNotice(notice, immediate?.message, lines);
+    expectNotice(notice, immediate, lines);
   }
 }
 
@@ -400,11 +407,12 @@ async function successfulLink(row: (typeof successCases)[number]) {
     },
   });
   const before = await f.snapshot();
-  const { choose, done } = await reviewedLink(f, { mode, host, port });
+  const { choose, done, result } = await reviewedLink(f, { mode, host, port });
   await expect(f.snapshot()).resolves.toStrictEqual(before);
   expect(f.tailscale.calls()).toStrictEqual([]);
   expect(f.runtime).not.toHaveBeenCalled();
   await choose("Link: Ready");
+  await choose("Link");
   const socket = await Promise.race([
     f.socketReady,
     done.then(() => {
@@ -429,6 +437,7 @@ async function successfulLink(row: (typeof successCases)[number]) {
   reportContains(
     f,
     0,
+    result(),
     `✓ Linked over Tailscale — ${where}`,
     advice,
     expectedGrant(machine, other, scope, mode === "listen" ? (port ?? 7443) : undefined),
@@ -463,7 +472,6 @@ describe("link setup", () => {
     expect(selectOptions(ready)).toContain("Port: 65535");
     expect(selectOptions(ready)).toContain("Link: Ready");
     ready.answer("Back");
-    await menu.choose("Back");
     await menu.choose(undefined);
     await menu.done;
     expect(f.tailscale.calls()).toStrictEqual([]);
@@ -501,7 +509,7 @@ describe("link setup", () => {
     expect(f.tailscale.calls()).toStrictEqual([]);
     expect(f.acquire).not.toHaveBeenCalled();
     await expect(f.saved()).resolves.toStrictEqual(before);
-    review.answer("Repair installation: Ready");
+    review.answer("Repair");
     await menu.done;
     expect(f.host.consents.items).toStrictEqual(["Repair"]);
     expect(storedOutcome(f.host.reports.items[0]?.data)).toMatchObject({
@@ -528,7 +536,7 @@ describe("link setup", () => {
     expect(form.choices).toContain("Link: Missing: Other computer");
     form.answer("Link: Missing: Other computer");
     const disabled = await dialog();
-    expect(disabled.title).toContain("Fill in Other computer above first.");
+    expect(disabled.title).toContain("Link is not ready: Missing: Other computer");
     disabled.answer("Back");
     await choose("Back");
     await choose(undefined);
@@ -671,10 +679,11 @@ describe("link setup", () => {
       },
     });
     const before = await f.snapshot();
-    const { choose, done } = await reviewedLink(f, row);
+    const { choose, done, result } = await reviewedLink(f, row);
     expect(f.tailscale.calls()).toStrictEqual([]);
     await expect(f.snapshot()).resolves.toStrictEqual(before);
     await choose("Link: Ready");
+    await choose("Link");
     await done;
     expect(f.tailscale.calls()).toStrictEqual(row.calls);
     expect(f.host.reports.items).toHaveLength(1);
@@ -682,8 +691,8 @@ describe("link setup", () => {
     expect(report?.ok).toBe(false);
     expect(report?.headline).toMatch(/^✗ Linking failed:/u);
     expect(report?.grant).toBeUndefined();
-    expect(f.host.notifications.items[0]?.message).toContain(row.text);
-    expect(f.host.notifications.items[0]?.level).toBe("error");
+    expect(result()).toContain("✗ Linking failed:");
+    expect(result()).toContain(row.text.replace(". ", "\nNext: "));
     await expect(f.snapshot()).resolves.toStrictEqual(before);
     expect(
       f.gateway.calls().every(([flag]) => ["--version", "--diagnose"].includes(flag ?? "")),
@@ -720,6 +729,7 @@ describe("link setup", () => {
     const first = await reviewedLink(f, { mode: "connect", host: "dev-01" });
     expect(restartCalls()).toStrictEqual([]);
     await first.choose("Link: Ready");
+    await first.choose("Link");
     const firstFrame = await Promise.race([
       socket.registration(1),
       first.done.then(() => {
@@ -736,7 +746,7 @@ describe("link setup", () => {
     const advice = "Add the grant to your tailnet policy so dev-01 may use sessions here.";
     const grant = expectedGrant("dev-02", "dev-01", "local");
     const headline = "✓ Linked over Tailscale — connecting to 100.64.0.2:7443";
-    reportContains(f, 0, headline, advice, grant, "No second request was sent.");
+    reportContains(f, 0, first.result(), headline, advice, grant, "No second request was sent.");
     await expect(f.saved()).resolves.toMatchObject({
       gateway: {
         remote: {
@@ -751,6 +761,7 @@ describe("link setup", () => {
     const second = await reviewedLink(f, { mode: "connect" });
     expect(restartCalls()).toHaveLength(1);
     await second.choose("Link: Ready");
+    await second.choose("Link");
     const secondFrame = await register(f, socket, 2, hash, second.done);
     await second.done;
     await firstFrame.connection.closed;
@@ -767,7 +778,7 @@ describe("link setup", () => {
       "register",
     ]);
     expect(f.host.consents.items).toStrictEqual(["Link", "Link"]);
-    reportContains(f, 1, headline, advice, grant, "No second request was sent.");
+    reportContains(f, 1, second.result(), headline, advice, grant, "No second request was sent.");
     await f.host.shutdown();
   });
 
@@ -816,16 +827,16 @@ describe("link setup", () => {
     expect(setup.title).toContain(
       "are no longer used and can be deleted. Setup never deletes them.",
     );
-    setup.answer("Link a remote computer");
+    setup.answer("Continue");
+    await cancel.choose("Link a remote computer");
     const link = await cancel.dialog();
     expect(selectOptions(link)).toContain("Connection: Listen on this computer");
     expect(selectOptions(link)).toContain("Other computer: Optional");
     expect(selectOptions(link)).toContain("Port: 7443");
-    link.answer("Review details");
+    link.answer("Link: Ready");
     const review = await cancel.dialog();
     expect(review.title).toContain("Old certificate folders");
     review.answer("Back");
-    await cancel.choose("Back");
     await cancel.choose("Back");
     await cancel.choose(undefined);
     await cancel.done;
@@ -834,8 +845,8 @@ describe("link setup", () => {
     expect(f.runtime).not.toHaveBeenCalled();
     expect(f.gateway.calls().filter(([flag]) => flag === "--diagnose")).toStrictEqual([]);
     const migrate = await reviewedLink(f, { mode: "listen" });
-    const noticeCount = f.host.notifications.items.length;
     await migrate.choose("Link: Ready");
+    await migrate.choose("Link");
     const socket = await Promise.race([
       f.socketReady,
       migrate.done.then(() => {
@@ -844,9 +855,7 @@ describe("link setup", () => {
     ]);
     const active = await register(f, socket, 0, await savedHash(f), migrate.done);
     await migrate.done;
-    expect(f.host.notifications.items[noticeCount]?.message).toContain(
-      "✓ Linked over Tailscale — listening on 100.64.0.1:7443",
-    );
+    expect(migrate.result()).toContain("✓ Linked over Tailscale — listening on 100.64.0.1:7443");
     await expect(f.saved()).resolves.toStrictEqual({
       adapter: f.local.adapter,
       gateway: {
@@ -860,11 +869,9 @@ describe("link setup", () => {
     expect(f.tailscale.calls()).toStrictEqual([status]);
     const remove = setupMenu(f);
     await remove.choose("Remove the remote link");
-    await remove.choose("Review details");
     const unlinkReview = await remove.dialog();
     expect(unlinkReview.title).toContain("Your tailnet policy is not changed.");
-    unlinkReview.answer("Back");
-    await remove.choose("Remove link: Ready");
+    unlinkReview.answer("Remove link");
     const replacement = await Promise.race([
       socket.registration(1),
       remove.done.then(() => {
@@ -887,7 +894,7 @@ describe("link setup", () => {
     await expect(readFile(join(f.paths.directory, "pairing.json"), "utf8")).resolves.toBe(
       "owned pairing bytes",
     );
-    expect(f.host.consents.items).toStrictEqual(["Link", "Remove"]);
+    expect(f.host.consents.items).toStrictEqual(["Link", "Remove link"]);
     await f.host.shutdown();
   });
 });

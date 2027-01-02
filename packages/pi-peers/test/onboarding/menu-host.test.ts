@@ -8,7 +8,15 @@ import { setupPaths } from "../../onboarding/backend.js";
 import { storedOutcome } from "../../onboarding/menu/progress.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import { wireDelivery } from "../support/frames.js";
-import { extensionHost, gatewayStub, rpcMenu, sandbox, seedManaged, wirePeer } from "./support.js";
+import {
+  extensionHost,
+  gatewayStub,
+  terminalMenu,
+  sandbox,
+  seedManaged,
+  wirePeer,
+} from "./support.js";
+import { answer } from "./terminal-menu.ts";
 
 type RuntimeFactory = typeof createAdapterRuntime;
 type RuntimeParts = Parameters<RuntimeFactory>;
@@ -44,12 +52,6 @@ function offline() {
     },
     description: "Verified offline pin",
   };
-}
-
-async function answer(menu: ReturnType<typeof rpcMenu>, index: number, value: string | undefined) {
-  const dialog = await menu.dialog(index);
-  dialog.answer(value);
-  return dialog;
 }
 
 async function absent(path: string) {
@@ -124,7 +126,7 @@ describe("Peers menu host", () => {
       { message: expect.stringContaining("not enabled") as unknown, level: "info" },
     ]);
     expect(host.statuses.items).toStrictEqual([]);
-    expect(host.menu.dialogs).toStrictEqual([]);
+    expect(host.menu.screens).toStrictEqual([]);
     await absent(box.agentDir);
   });
 
@@ -157,18 +159,21 @@ describe("Peers menu host", () => {
       disposing.resolve(undefined);
       await release.promise;
     });
-    const host = extensionHost(box, { setup: { ...offline(), runtime } });
+    const host = extensionHost(box, {
+      menu: terminalMenu(box.signal, { keepResult: true }),
+      setup: { ...offline(), runtime },
+    });
     await host.start();
     const command = host.command("setup");
     await answer(host.menu, 0, "Label: desk");
     await answer(host.menu, 1, "Renamed peer");
     await answer(host.menu, 2, "Apply: Ready");
+    await answer(host.menu, 3, "Apply");
     await disposing.promise;
     await host.shutdown("new");
     await unlink(paths.adapter);
     await host.start();
     release.resolve(undefined);
-    await answer(host.menu, 3, "Close");
     await command;
     await host.command("status");
     expect(host.notifications.items.at(-1)?.message).toContain(
@@ -188,6 +193,7 @@ describe("Peers menu host", () => {
       await release.promise;
     });
     const host = extensionHost(box, {
+      menu: terminalMenu(box.signal, { keepResult: true }),
       setup: { ...offline(), runtime: holdOriginalDisposal(hold) },
     });
     await host.start();
@@ -197,7 +203,6 @@ describe("Peers menu host", () => {
     await host.shutdown("new");
     await host.start();
     release.resolve(undefined);
-    await answer(host.menu, 1, "Close");
     await reset;
     await host.command("status");
     expect(host.notifications.items.at(-1)?.message).toContain(
@@ -211,6 +216,7 @@ describe("Peers menu host", () => {
     const { paths } = await seedManaged(box, stub.executable);
     const disposed: Array<string> = [];
     const host = extensionHost(box, {
+      menu: terminalMenu(box.signal, { keepResult: true }),
       setup: {
         ...offline(),
         runtime: async (...args) =>
@@ -233,7 +239,6 @@ describe("Peers menu host", () => {
       await host.command("status");
       expect(host.notifications.items.at(-1)?.message).toContain("new-desk");
       pending.release(undefined);
-      await answer(host.menu, 1, "Close");
       await reset;
       expect(disposed).toStrictEqual(["desk"]);
     } finally {
@@ -241,7 +246,7 @@ describe("Peers menu host", () => {
     }
   });
 
-  test.each(["print", "json"] as const)(
+  test.each(["print", "json", "rpc"] as const)(
     "Setup and Reset refuse to open in %s mode",
     async (mode) => {
       const box = await sandbox();
@@ -251,30 +256,28 @@ describe("Peers menu host", () => {
       await host.command("setup");
       await host.command("reset");
       expect(host.notifications.items).toStrictEqual([
-        { message: "/peers setup needs an interactive session.", level: "warning" },
-        { message: "/peers reset needs an interactive session.", level: "warning" },
+        { message: "/peers setup needs Pi's terminal UI.", level: "warning" },
+        { message: "/peers reset needs Pi's terminal UI.", level: "warning" },
       ]);
-      expect(host.menu.dialogs).toStrictEqual([]);
+      expect(host.menu.screens).toStrictEqual([]);
       expect(host.consents.items).toStrictEqual([]);
       expect(setup.backend.acquire).not.toHaveBeenCalled();
       await absent(box.agentDir);
     },
   );
 
-  test("Attended setup cancelled without Apply reports that nothing changed", async () => {
+  test("Closing terminal setup without Apply changes nothing", async () => {
     const box = await sandbox();
     const setup = offline();
     const host = extensionHost(box, { setup });
     await host.start();
     const command = host.command("setup");
     const form = await answer(host.menu, 0, undefined);
-    expect(form.title).toContain("Peers › Setup");
+    expect(form.title).toMatch(/^Setup/u);
     expect(form).toMatchObject({ choices: expect.arrayContaining(["Apply: Ready"]) as unknown });
-    await answer(host.menu, 1, undefined);
     await command;
-    expect(host.notifications.items).toStrictEqual([
-      { level: "info", message: "Cancelled. Nothing was changed." },
-    ]);
+    expect(host.notifications.items).toStrictEqual([]);
+    expect(host.reports.items).toStrictEqual([]);
     expect(host.consents.items).toStrictEqual([]);
     expect(setup.backend.acquire).not.toHaveBeenCalled();
     await absent(box.agentDir);
@@ -302,7 +305,7 @@ describe("Peers menu host", () => {
       /generation|bounded|replayed|accounting/u,
     );
     expect(host.consents.items).toStrictEqual([]);
-    expect(host.menu.dialogs).toStrictEqual([]);
+    expect(host.menu.screens).toStrictEqual([]);
     await absent(box.agentDir);
   });
 
@@ -313,12 +316,59 @@ describe("Peers menu host", () => {
     },
   );
 
-  test.each(["Apply: Ready", "Reconnect", "Turn off peers"] as const)(
-    "A still-offered %s reply cannot borrow another menu's ownership",
-    async (staleChoice) => {
-      await expectHeldConsent(staleChoice);
+  test.each(["Apply", "Reconnect", "Turn off peers"] as const)(
+    "A held %s confirmation cannot borrow another action's ownership",
+    async (choice) => {
+      await expectHeldConsent(choice);
     },
   );
+
+  test("a held Apply cannot proceed after a rival action has already finished", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { paths } = await seedManaged(box, stub.executable);
+    const original = await readFile(paths.adapter);
+    const setup = offline();
+    const host = extensionHost(box, {
+      setup: { ...setup, runtime: async (...args) => fakeRuntime(args) },
+    });
+    await host.start();
+    const pending = host.command("setup");
+    await answer(host.menu, 0, "Label: desk");
+    await answer(host.menu, 1, "Renamed");
+    await answer(host.menu, 2, "Apply: Ready");
+    const stale = await host.menu.screen(3);
+    await host.command("reconnect");
+    stale.answer("Apply");
+    await pending;
+    expect(host.notifications.items.at(-1)).toStrictEqual({
+      message: "Peers changed while this menu was open. Reopen it to review the current settings.",
+      level: "warning",
+    });
+    expect(host.consents.items).toStrictEqual([]);
+    expect(host.reports.items).toStrictEqual([]);
+    expect(setup.backend.acquire).not.toHaveBeenCalled();
+    await expect(readFile(paths.adapter)).resolves.toStrictEqual(original);
+  });
+
+  test("a confirmation from an ended session cannot start Apply after a new session opens", async () => {
+    const box = await sandbox();
+    const setup = offline();
+    const host = extensionHost(box, { setup });
+    await host.start();
+    const pending = host.command("setup");
+    await answer(host.menu, 0, "Apply: Ready");
+    const prompt = await host.menu.screen(1);
+    await host.shutdown("new");
+    await host.start();
+    expect(prompt.signal?.aborted).toBe(true);
+    prompt.answer("Apply");
+    await pending;
+    expect(host.consents.items).toStrictEqual([]);
+    expect(host.reports.items).toStrictEqual([]);
+    expect(setup.backend.acquire).not.toHaveBeenCalled();
+    await absent(box.agentDir);
+  });
 
   test.each([false, true])(
     "Keep and reconnect uses saved or current settings without setup progress (active runtime: %s)",
@@ -387,16 +437,16 @@ describe("Peers menu host", () => {
     });
     await host.start();
     const losing = host.command("");
-    const stale = await host.menu.dialog(0);
-    const winner = rpcMenu();
+    await answer(host.menu, 0, "Reconnect");
+    const stale = await host.menu.screen(1);
+    const winner = terminalMenu();
     const winning = host.command("reset", winner);
-    const reset = await winner.dialog(0);
+    const reset = await winner.screen(0);
     expect(trace).toStrictEqual([]);
     reset.answer("Turn off peers");
     await entered.promise;
     stale.answer("Reconnect");
-    const remaining = await answer(host.menu, 1, undefined);
-    expect(remaining.title).toBe(`Peers\n${busy}`);
+    expect(stale.title).toContain("Retry connecting this Pi. It never restarts a shared gateway.");
     await losing;
     expect(trace).toStrictEqual(["consent:Disable", "start:Disable"]);
     release.resolve(undefined);
@@ -453,7 +503,7 @@ describe("Peers menu host", () => {
     ]);
     expect(host.messages.items).toHaveLength(1);
     expect(host.consents.items).toStrictEqual([]);
-    expect(host.menu.dialogs).toStrictEqual([]);
+    expect(host.menu.screens).toStrictEqual([]);
     expect(restart).not.toHaveBeenCalled();
     expect(setup.backend.acquire).not.toHaveBeenCalled();
     await expect(readFile(paths.adapter)).resolves.toStrictEqual(original);
@@ -494,7 +544,7 @@ async function expectNoResetTarget(state: string) {
     { message: "Nothing to reset: peers is not set up.", level: "info" },
     { message: expect.stringContaining("not enabled") as unknown, level: "info" },
   ]);
-  expect(host.menu.dialogs).toStrictEqual([]);
+  expect(host.menu.screens).toStrictEqual([]);
   expect(host.consents.items).toStrictEqual([]);
   expect(host.reports.items).toStrictEqual([]);
   expect(setup.backend.acquire).not.toHaveBeenCalled();
@@ -539,6 +589,7 @@ async function expectFreshOwnership(
   await host.start();
   const command = host.command("setup");
   await answer(host.menu, 0, "Apply: Ready");
+  await answer(host.menu, 1, "Apply");
   await acquisitionEntered.promise;
   expect(trace).toStrictEqual(["consent:Apply", "start:Apply"]);
   expectSettingUp(host);
@@ -577,7 +628,7 @@ async function expectFreshOwnership(
   });
 }
 
-async function expectHeldConsent(staleChoice: "Apply: Ready" | "Reconnect" | "Turn off peers") {
+async function expectHeldConsent(staleChoice: "Apply" | "Reconnect" | "Turn off peers") {
   const box = await sandbox();
   const stub = await gatewayStub(box);
   const { paths } = await seedManaged(box, stub.executable);
@@ -606,32 +657,25 @@ async function expectHeldConsent(staleChoice: "Apply: Ready" | "Reconnect" | "Tu
   await host.start();
   let index = 0;
   const pending = host.command(
-    { "Apply: Ready": "setup", "Turn off peers": "reset", Reconnect: "" }[staleChoice],
+    { Apply: "setup", "Turn off peers": "reset", Reconnect: "" }[staleChoice],
   );
-  if (staleChoice === "Apply: Ready") {
+  if (staleChoice === "Apply") {
     await answer(host.menu, index++, "Label: desk");
     await answer(host.menu, index++, "Renamed");
+    await answer(host.menu, index++, "Apply: Ready");
+  } else if (staleChoice === "Reconnect") {
+    await answer(host.menu, index++, "Reconnect");
   }
-  const stale = await host.menu.dialog(index++);
-  expect(stale).toMatchObject({ choices: expect.arrayContaining([staleChoice]) as unknown });
-  const winner = rpcMenu();
+  const stale = await host.menu.screen(index);
+  expect(stale).toMatchObject({ choices: ["Back", staleChoice], permission: true });
+  const winner = terminalMenu();
   const winning = host.command("", winner);
   await answer(winner, 0, "Reconnect");
+  await answer(winner, 1, "Reconnect");
   await entered.promise;
   stale.answer(staleChoice);
-  const again = await host.menu.dialog(index++);
-  expect(again.title).toContain(busy);
-  expect(again.title.split("\n")[0]).toBe(stale.title.split("\n")[0]);
-  expect(again).toMatchObject({
-    choices: expect.arrayContaining([
-      staleChoice === "Reconnect" ? "Reconnect: Busy" : staleChoice,
-    ]) as unknown,
-  });
-  again.answer(staleChoice === "Reconnect" ? undefined : "Back");
-  const destination =
-    staleChoice === "Reconnect" ? undefined : await answer(host.menu, index, undefined);
-  expect(destination?.title).toBe(staleChoice === "Reconnect" ? undefined : "Peers");
   await pending;
+  expect(host.notifications.items).toStrictEqual([{ level: "warning", message: busy }]);
   expect(trace).toStrictEqual(["consent:Reconnect", "start:Reconnect"]);
   released.resolve(undefined);
   await winning;
@@ -672,6 +716,7 @@ async function expectKeepReconnect(active: boolean) {
   }
   const command = host.command("setup");
   await answer(host.menu, 0, "Keep and reconnect");
+  await answer(host.menu, 1, "Reconnect");
   await command;
   const result = storedOutcome(host.reports.items[0]?.data);
   trace.push(`finish:${result?.ok === true ? "Reconnect" : "failed"}`);
@@ -694,7 +739,7 @@ async function expectBusyMenus(host: ReturnType<typeof extensionHost>, trace: Ar
   expect(host.notifications.items).toStrictEqual(
     Array.from({ length: 3 }, () => ({ level: "warning", message: busy })),
   );
-  const visitor = rpcMenu();
+  const visitor = terminalMenu();
   const viewing = host.command("", visitor);
   const root = await answer(visitor, 0, "Setup: Applying…");
   expect(root).toMatchObject({
@@ -713,14 +758,16 @@ async function expectBusyMenus(host: ReturnType<typeof extensionHost>, trace: Ar
   expect(status.title).toContain("not enabled");
   await answer(visitor, 5, "Doctor");
   const doctor = await answer(visitor, 6, "Back");
-  expect(doctor.title).toContain("Peers › Doctor");
+  expect(doctor.title).toMatch(/^Doctor/u);
   await answer(visitor, 7, undefined);
   await viewing;
   expect(trace).toStrictEqual(["consent:Apply", "start:Apply"]);
 }
 
 function expectSettingUp(host: ReturnType<typeof extensionHost>) {
-  expect(host.statuses.items).toStrictEqual([{ key: "peers", text: "peers ⋯ setting up" }]);
+  expect(host.statuses.items.filter(({ key }) => key === "peers")).toStrictEqual([
+    { key: "peers", text: "peers ⋯ setting up" },
+  ]);
 }
 
 async function expectClaimAndShutdown(
@@ -757,9 +804,7 @@ async function expectNoClaimAfterShutdown(
   disposed: () => void,
   count: number,
 ) {
-  const pending = await answer(host.menu, 1, "Close");
-  expect(pending.title).toContain("! Settings saved but not active yet");
-  expect(pending.title).toContain("This session ended");
+  expect(host.menu.screens).toHaveLength(2);
   await command;
   expect(host.notifications.items).toStrictEqual([]);
   expect(host.reports.items).toStrictEqual([]);
@@ -828,6 +873,7 @@ async function expectReplacement(scenario: {
   await answer(host.menu, 1, "Renamed peer");
   expect(trace).toStrictEqual([]);
   await answer(host.menu, 2, "Apply: Ready");
+  await answer(host.menu, 3, "Apply");
   if (scenario.idleOnApply) {
     await registration.promise;
     await expectProvisionalIdentity(original, candidate.promise, trace);

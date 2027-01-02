@@ -1,5 +1,5 @@
 import { join, sep } from "node:path";
-import { Schema } from "effect";
+import { String as SchemaString, Struct, is } from "effect/Schema";
 import { isOwnerName } from "./ledger.ts";
 import { ownPackageAt } from "./packages.ts";
 import { ABSOLUTE_RUN, escapeRegExp, startsPath } from "./path-start.ts";
@@ -23,7 +23,7 @@ const CLAUDE_QUARANTINE_REPORT =
 const CLAUDE_QUARANTINE_NOTICE =
   /^\[(?:Binary|Base64)-like bash output quarantined(?: by pi-claude)? and kept out of context \(\d+(?:,\d{3})* characters(?:; exit code (?:-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)|NaN)(?: \((?:-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)|NaN)s\))?)?\)\.[^\]\r\n]*\](?:\n\nCommand (?:exited|timed out|aborted|terminated)\b[^\r\n]*)?$/u;
 
-const hasBashOutput = Schema.is(Schema.Struct({ output: Schema.String }));
+const hasBashOutput = is(Struct({ output: SchemaString }));
 
 function isQuarantineNotice(text: string, structuredContent: unknown): boolean {
   return (

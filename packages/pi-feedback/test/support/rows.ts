@@ -137,7 +137,7 @@ export function triage(n: number, group = G, overrides?: Overrides<"triage">): R
   };
 }
 
-export function searchOutcome(
+export function legacySearchOutcome(
   n: number,
   overrides?: Overrides<"search-outcome">,
 ): Row<"search-outcome"> {

@@ -4,7 +4,7 @@ This page is a reference for `pi-peers`. For setup, see [Get started](../README.
 
 ## Commands
 
-The menus need Pi's terminal UI or an RPC client. The following table lists the commands:
+The menus need Pi's terminal UI. In an RPC client, `/peers` reports the session status instead of opening a menu. Use `/peers status` or `/peers doctor` for read-only diagnostics. The following table lists the commands:
 
 | Command | Effect |
 | --- | --- |

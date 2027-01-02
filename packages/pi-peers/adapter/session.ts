@@ -1,26 +1,26 @@
 import type { AgentBeforeSettleEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
 import type { Types } from "effect";
-import { setThemedStatus } from "../../shared/themed-status.js";
-import type { ThemedStatusUi } from "../../shared/themed-status.js";
-import { samePeer } from "../protocol/identity.js";
-import { retiredOps } from "../protocol/schema.js";
-import type { Message, PeerRef } from "../protocol/schema.js";
-import { createState } from "../state/core.js";
-import type { SessionState } from "../state/core.js";
-import type { Delivery } from "../state/types.js";
-import { MessageAliases } from "./aliases.js";
-import type { ClientOptions, EnsureGateway, LinkState } from "./client.js";
-import { GatewayClient } from "./client.js";
-import { permits, plainText } from "./config.js";
-import type { Configuration } from "./config.js";
-import { Handles } from "./handles.js";
-import { footerStatus } from "./presentation.js";
-import type { FooterTheme } from "./presentation.js";
-import { SEND_BUDGET_MS } from "./send.js";
-import type { SendRefusal } from "./send.js";
-import { freshId } from "./transport.js";
-import type { Reply, Request } from "./transport.js";
+import { setThemedStatus } from "../../shared/themed-status.ts";
+import type { ThemedStatusUi } from "../../shared/themed-status.ts";
+import { samePeer } from "../protocol/identity.ts";
+import { retiredOps } from "../protocol/schema.ts";
+import type { Message, PeerRef } from "../protocol/schema.ts";
+import { createState } from "../state/core.ts";
+import type { SessionState } from "../state/core.ts";
+import type { Delivery } from "../state/types.ts";
+import { MessageAliases } from "./aliases.ts";
+import type { ClientOptions, EnsureGateway, LinkState } from "./client.ts";
+import { GatewayClient } from "./client.ts";
+import { permits, plainText } from "./config.ts";
+import type { Configuration } from "./config.ts";
+import { Handles } from "./handles.ts";
+import { footerStatus } from "./presentation.ts";
+import type { FooterTheme } from "./presentation.ts";
+import { SEND_BUDGET_MS } from "./send.ts";
+import type { SendRefusal } from "./send.ts";
+import { freshId } from "./transport.ts";
+import type { Reply, Request } from "./transport.ts";
 
 export type AdapterContext = (publisher?: AdapterSession) =>
   | {

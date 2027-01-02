@@ -2,7 +2,6 @@ import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import process from "node:process";
 import { Option, Schema } from "effect";
-import { claudeVariable } from "../environment-variables";
 
 const MINIMUM_VERSION = [2, 1, 317] as const;
 export const MIN_CLAUDE_CODE_VERSION = MINIMUM_VERSION.join(".");
@@ -69,7 +68,7 @@ export function resolveClaudeExecutable(
   env: Readonly<Record<string, string | undefined>> = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
-  const override = claudeVariable(env, "PI_CLAUDE_PATH")?.trim();
+  const override = env.PI_CLAUDE_PATH?.trim();
 
   if (override !== undefined && override !== "") {
     return isExecutableFile(override, platform) ? override : undefined;

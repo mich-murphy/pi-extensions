@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { setupPaths } from "../../onboarding/backend.js";
 import { digest } from "../../onboarding/files.js";
-import { storedOutcome } from "../../onboarding/menu/progress.js";
+import { outcomeLevel, outcomeText, storedOutcome } from "../../onboarding/menu/progress.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import type { Restart } from "../../onboarding/route.js";
 import {
@@ -21,7 +21,7 @@ import {
   edit,
 } from "./live-support.js";
 import type { Host, Seed } from "./live-support.js";
-import { gatewayStub, rpcMenu, sandbox, seedManaged, wirePeer } from "./support.js";
+import { gatewayStub, terminalMenu, sandbox, seedManaged, wirePeer } from "./support.js";
 
 const newSessionAdvice =
   "Peers settings changed after this Pi connected. Start a new Pi session to use the saved settings.";
@@ -55,11 +55,13 @@ async function commandReconnect(host: Host) {
 }
 
 async function menuReconnect(host: Host, next: string) {
-  const work = edit(host, ["Reconnect"], "");
+  const work = edit(host, ["Reconnect", "Reconnect"], "");
   await work.choose;
   await work.done;
-  expect(storedOutcome(host.reports.items.at(-1)?.data)?.next).toBe(next);
-  return host.notifications.items.at(-1);
+  const result = required(storedOutcome(host.reports.items.at(-1)?.data));
+  expect(result.next).toBe(next);
+  expect(work.menu.screens.at(-1)?.title).toContain(next);
+  return { message: outcomeText(result), level: outcomeLevel(result) };
 }
 
 async function movedSocketHost(invalid: boolean) {
@@ -143,7 +145,7 @@ describe("live gateway workflows", () => {
     const host = hostFor(box, { setup });
     const old = await attach(host, socket, 0, seed);
     const before = await settingsBytes(seed.paths);
-    const keep = ["Keep and reconnect"];
+    const keep = ["Keep and reconnect", "Reconnect"];
     const reuse = await action(host, keep);
     await expect(reuse.outcome()).resolves.toMatchObject({
       ok: true,
@@ -161,9 +163,9 @@ describe("live gateway workflows", () => {
     });
     await host.shutdown("reload");
     const notices = host.notifications.items.length;
-    const abandoned = rpcMenu();
+    const abandoned = terminalMenu();
     await host.command("setup", abandoned);
-    expect(abandoned.dialogs).toStrictEqual([]);
+    expect(abandoned.screens).toStrictEqual([]);
     expect(host.notifications.items).toHaveLength(notices);
     expect(socket.frames).toHaveLength(2);
     expect(restart).not.toHaveBeenCalled();

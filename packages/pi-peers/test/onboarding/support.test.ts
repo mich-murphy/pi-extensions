@@ -105,16 +105,16 @@ describe("onboarding support", () => {
     });
     await host.start();
     const command = host.command("");
-    const dialog = await host.menu.dialog(0);
+    const dialog = await host.menu.screen(0);
     expect(dialog.title).toBe("Peers");
     expect(() => {
       dialog.answer("STATUS");
     }).toThrow(/not offered.*Options:.*Status/u);
     dialog.answer("Doctor");
-    const doctor = await host.menu.dialog(1);
-    expect(doctor.title).toContain("Peers › Doctor");
+    const doctor = await host.menu.screen(1);
+    expect(doctor.title).toContain("Doctor");
     doctor.answer("Back");
-    const root = await host.menu.dialog(2);
+    const root = await host.menu.screen(2);
     root.answer(undefined);
     await command;
     expect(host.consents.items).toStrictEqual([]);
@@ -166,8 +166,10 @@ describe("onboarding support", () => {
     const notification = await host.notifications.at(0);
     expect(notification.message).toContain("Inbox: 1");
     const reconnect = host.command("");
-    const root = await host.menu.dialog(0);
+    const root = await host.menu.screen(0);
     root.answer("Reconnect");
+    const consent = await host.menu.screen(1);
+    consent.answer("Reconnect");
     await expect(host.consents.at(0)).resolves.toBe("Reconnect");
     const report = await host.reports.at(0);
     expect(storedOutcome(report.data)?.ok).toBe(true);

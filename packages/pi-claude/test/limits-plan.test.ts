@@ -1,9 +1,9 @@
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
-import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { AssistantMessage, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Effect } from "effect";
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from "vitest";
 import { createAgentSdkStream } from "../bridge";
-import type { BridgeEvent } from "../bridge";
+import type { AgentSdkRun, BridgeEvent } from "../bridge";
 import { blockedUntil, ClaudeUsageQueries } from "../sdk-usage";
 import type { StartClaudeUsageQuery, UsageLookup } from "../sdk-usage";
 import { createPlanLimitedRunner } from "../sdk/plan-limits";
@@ -94,14 +94,21 @@ function plan(
   }
   const publish = vi.fn<(notice: { resetsAt: number }) => void>();
   const state = { extra: false };
-  const run = createPlanLimitedRunner({
+  const runPlan = createPlanLimitedRunner({
     claudeExecutable: "/offline/claude",
     sdkEnvironment: {},
     runSdkQuery: sdk.runSdkQuery,
     allowExtraUsage: () => state.extra,
-    usageLimitObserver: publish,
     usageLookup: lookup,
   });
+  async function* run(...args: Parameters<AgentSdkRun>): AsyncIterable<BridgeEvent> {
+    for await (const event of runPlan(...args)) {
+      if (event.type === "failed" && event.resetsAt !== undefined) {
+        publish(report(event.resetsAt));
+      }
+      yield event;
+    }
+  }
   return {
     sdk,
     lookup,
@@ -410,28 +417,28 @@ describe("Plan-limited turns", () => {
         throw new Error("synthetic observer failure");
       },
     },
-    {
-      behavior: "rejects",
-      fail: async () => {
-        throw new Error("synthetic observer failure");
-      },
-    },
     { behavior: "returns", fail: () => undefined },
-  ])("keeps the Pi usage-limit failure when the reset observer $behavior", async ({ fail }) => {
+  ])("keeps the Pi usage-limit failure when local reset delivery $behavior", async ({ fail }) => {
     const sdk = scriptedQuery(stop, success);
-    const notices: Array<{ resetsAt: number }> = [];
+    const notices: Array<{ resetsAt: number; failed: AssistantMessage }> = [];
     const run = createPlanLimitedRunner({
       claudeExecutable: "/offline/claude",
       sdkEnvironment: {},
       runSdkQuery: sdk.runSdkQuery,
       allowExtraUsage: () => false,
       usageLookup: () => Effect.succeed(currentReset),
-      usageLimitObserver: (notice): void | Promise<void> => {
-        notices.push(notice);
-        return fail();
-      },
     });
-    const stream = () => createAgentSdkStream({ model: sonnet, context: prompt, options: {}, run });
+    const stream = () =>
+      createAgentSdkStream({
+        model: sonnet,
+        context: prompt,
+        options: {},
+        run,
+        publishReset: (resetsAt, failed) => {
+          notices.push({ resetsAt, failed });
+          fail();
+        },
+      });
     const results = await withStderr(async () => [
       await stream().result(),
       await stream().result(),
@@ -442,7 +449,9 @@ describe("Plan-limited turns", () => {
         errorMessage: "Claude usage or billing limit reached; `/claude usage` shows your limits.",
       })),
     );
-    expect(notices).toStrictEqual([report(currentReset), report(currentReset)]);
+    expect(notices.map(({ resetsAt }) => resetsAt)).toStrictEqual([currentReset, currentReset]);
+    expect(notices[0]?.failed).toBe(results[0]);
+    expect(notices[1]?.failed).toBe(results[1]);
     expect(sdk.calls).toHaveLength(1);
   });
 

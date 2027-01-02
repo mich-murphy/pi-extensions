@@ -2,7 +2,31 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, open, readdir, readFile, stat } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { Option, Schema } from "effect";
+import type { Option } from "effect/Option";
+import { flatMap, getOrUndefined, liftThrowable } from "effect/Option";
+import {
+  Array as SchemaArray,
+  Boolean as SchemaBoolean,
+  Int,
+  Literal,
+  Literals,
+  Number as SchemaNumber,
+  Record as SchemaRecord,
+  String as SchemaString,
+  Struct,
+  Union,
+  check,
+  decodeUnknownOption,
+  is,
+  isFinite as isFiniteNumber,
+  isGreaterThanOrEqualTo,
+  isMaxLength,
+  isMinLength,
+  isNonEmpty,
+  isPattern,
+  makeFilter,
+  optionalKey,
+} from "effect/Schema";
 import { errnoCode } from "../shared/errno.ts";
 import { redact } from "../shared/redact.ts";
 
@@ -26,9 +50,9 @@ export const LAYERS = ["architecture", "types", "lint", "test", "docs"] as const
 
 export const IMPACTS = ["blocked", "slowed"] as const;
 
-const matching = (pattern: RegExp) => Schema.String.pipe(Schema.check(Schema.isPattern(pattern)));
-const Text = Schema.String.pipe(Schema.check(Schema.isMaxLength(FIELD_LIMIT)));
-const Line = Schema.String.pipe(Schema.check(Schema.isNonEmpty(), Schema.isMaxLength(FIELD_LIMIT)));
+const matching = (pattern: RegExp) => SchemaString.pipe(check(isPattern(pattern)));
+const Text = SchemaString.pipe(check(isMaxLength(FIELD_LIMIT)));
+const Line = SchemaString.pipe(check(isNonEmpty(), isMaxLength(FIELD_LIMIT)));
 
 const stamp = {
   id: matching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u),
@@ -38,15 +62,13 @@ const stamp = {
 const OWNER_LIMIT = 214;
 
 const Owner = matching(/^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u).pipe(
-  Schema.check(Schema.isMaxLength(OWNER_LIMIT)),
+  check(isMaxLength(OWNER_LIMIT)),
 );
 
-export const isOwnerName = Schema.is(Owner);
+export const isOwnerName = is(Owner);
 
-const SessionId = Line.pipe(
-  Schema.check(Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/u)),
-);
-const isSessionId = Schema.is(SessionId);
+const SessionId = Line.pipe(check(isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/u)));
+const isSessionId = is(SessionId);
 
 export function canRecordSessionId(id: string): boolean {
   return isSessionId(id) && redact(id) === id;
@@ -55,7 +77,7 @@ export function canRecordSessionId(id: string): boolean {
 const MAX_TOOL_CALL_LINKS = 64;
 
 const ToolCallId = matching(/^[!-~]{1,256}$/u);
-const isToolCallId = Schema.is(ToolCallId);
+const isToolCallId = is(ToolCallId);
 
 function canRecordToolCallId(id: string): boolean {
   return isToolCallId(id) && redact(id) === id;
@@ -66,82 +88,78 @@ const ToolName = matching(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const recorded = {
   ...stamp,
   session: Line,
-  parentOrSelf: Schema.optionalKey(SessionId),
+  parentOrSelf: optionalKey(SessionId),
   owner: Owner,
-  ownerDir: Schema.optionalKey(Line),
+  ownerDir: optionalKey(Line),
   fingerprint: Line,
-  model: Schema.optionalKey(Line),
-  piVersion: Schema.optionalKey(Line),
-  evidence: Schema.optionalKey(Schema.Literal("pi-path")),
-  pathExisted: Schema.optionalKey(Schema.Boolean),
+  model: optionalKey(Line),
+  piVersion: optionalKey(Line),
+  evidence: optionalKey(Literal("pi-path")),
+  pathExisted: optionalKey(SchemaBoolean),
 };
 
 const GroupId = matching(/^[0-9a-f]{12}$/u);
 
-const ToolCallLinks = Schema.optionalKey(
-  Schema.Array(ToolCallId).pipe(
-    Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_TOOL_CALL_LINKS)),
-  ),
+const ToolCallLinks = optionalKey(
+  SchemaArray(ToolCallId).pipe(check(isMinLength(1), isMaxLength(MAX_TOOL_CALL_LINKS))),
 );
 
-const ReportEvent = Schema.Struct({
-  type: Schema.Literal("report"),
+const ReportEvent = Struct({
+  type: Literal("report"),
   ...recorded,
-  kind: Schema.Literals(KINDS),
-  area: Schema.optionalKey(Line),
+  kind: Literals(KINDS),
+  area: optionalKey(Line),
   component: Line,
   summary: Line,
   expected: Text,
   actual: Line,
-  workaround: Schema.optionalKey(Text),
-  impact: Schema.Literals(IMPACTS),
+  workaround: optionalKey(Text),
+  impact: Literals(IMPACTS),
   toolCallIds: ToolCallLinks,
 });
 
-const UserEvent = Schema.Struct({
-  type: Schema.Literal("user"),
+const UserEvent = Struct({
+  type: Literal("user"),
   ...stamp,
   session: Line,
-  parentOrSelf: Schema.optionalKey(SessionId),
+  parentOrSelf: optionalKey(SessionId),
   owner: Owner,
   fingerprint: Line,
-  model: Schema.optionalKey(Line),
-  piVersion: Schema.optionalKey(Line),
+  model: optionalKey(Line),
+  piVersion: optionalKey(Line),
   reason: Line,
   toolCallIds: ToolCallLinks,
 });
 
-const SignalEvent = Schema.Struct({
-  type: Schema.Literal("signal"),
+const SignalEvent = Struct({
+  type: Literal("signal"),
   ...recorded,
   tool: ToolName,
   error: Text,
-  cause: Schema.optionalKey(Schema.Literal("parallel-batch")),
-  toolCallId: Schema.optionalKey(ToolCallId),
+  cause: optionalKey(Literal("parallel-batch")),
+  toolCallId: optionalKey(ToolCallId),
 });
 
-const Count = Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)));
+const Count = Int.pipe(check(isGreaterThanOrEqualTo(0)));
 
-const ToolCounts = Schema.Struct({ calls: Count, failures: Count }).pipe(
-  Schema.check(
-    Schema.makeFilter(
-      (counts: { calls: number; failures: number }) => counts.failures <= counts.calls,
-    ),
+const ToolCounts = Struct({ calls: Count, failures: Count }).pipe(
+  check(
+    makeFilter((counts: { calls: number; failures: number }) => counts.failures <= counts.calls),
   ),
 );
 
-const CallsEvent = Schema.Struct({
-  type: Schema.Literal("calls"),
+const CallsEvent = Struct({
+  type: Literal("calls"),
   ...stamp,
   session: Line,
-  parentOrSelf: Schema.optionalKey(SessionId),
-  model: Schema.optionalKey(Line),
-  piVersion: Schema.optionalKey(Line),
-  tools: Schema.Record(Schema.String, ToolCounts),
+  parentOrSelf: optionalKey(SessionId),
+  model: optionalKey(Line),
+  piVersion: optionalKey(Line),
+  tools: SchemaRecord(SchemaString, ToolCounts),
 });
 
-const SearchOutcomeEvent = Schema.Struct({
-  type: Schema.Literal("search-outcome"),
+const LegacySearchOutcomeEvent = Struct({
+  type: Literal("search-outcome"),
   ...stamp,
   build: matching(/^[a-f0-9]{64}$/u),
   piVersion: matching(/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/u),
@@ -149,27 +167,25 @@ const SearchOutcomeEvent = Schema.Struct({
   successes: Count,
   unknown: Count,
   withOtherMaterial: Count,
-}).pipe(
-  Schema.check(Schema.makeFilter((row) => row.withOtherMaterial <= row.failures + row.successes)),
-);
+}).pipe(check(makeFilter((row) => row.withOtherMaterial <= row.failures + row.successes)));
 
-const ResolveEvent = Schema.Struct({
-  type: Schema.Literal("resolve"),
+const ResolveEvent = Struct({
+  type: Literal("resolve"),
   ...stamp,
   group: GroupId,
   commit: matching(/^[0-9a-f]{7,40}$/u),
-  layer: Schema.Literals(LAYERS),
+  layer: Literals(LAYERS),
 });
 
-const DismissEvent = Schema.Struct({
-  type: Schema.Literal("dismiss"),
+const DismissEvent = Struct({
+  type: Literal("dismiss"),
   ...stamp,
   group: GroupId,
   reason: Line,
 });
 
-const ReopenEvent = Schema.Struct({
-  type: Schema.Literal("reopen"),
+const ReopenEvent = Struct({
+  type: Literal("reopen"),
   ...stamp,
   group: GroupId,
   reason: Line,
@@ -187,42 +203,40 @@ const TRIAGE_OUTCOMES = [
 
 const MAX_FIX_FILES = 50;
 
-const FixVerdict = Schema.Struct({
-  decision: Schema.Literal("fix"),
-  layer: Schema.Literals(LAYERS),
+const FixVerdict = Struct({
+  decision: Literal("fix"),
+  layer: Literals(LAYERS),
   summary: Line,
-  files: Schema.Array(Line).pipe(
-    Schema.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_FIX_FILES)),
-  ),
+  files: SchemaArray(Line).pipe(check(isMinLength(1), isMaxLength(MAX_FIX_FILES))),
 });
 
-const NotOursVerdict = Schema.Struct({
-  decision: Schema.Literal("not-ours"),
-  belongsTo: Schema.Literals(BELONGS_TO),
+const NotOursVerdict = Struct({
+  decision: Literal("not-ours"),
+  belongsTo: Literals(BELONGS_TO),
   reason: Line,
 });
 
-const DuplicateVerdict = Schema.Struct({ decision: Schema.Literal("duplicate"), of: GroupId });
+const DuplicateVerdict = Struct({ decision: Literal("duplicate"), of: GroupId });
 
-const CannotReproduceVerdict = Schema.Struct({
-  decision: Schema.Literal("cannot-reproduce"),
+const CannotReproduceVerdict = Struct({
+  decision: Literal("cannot-reproduce"),
   tried: Line,
   missing: Line,
 });
 
-const UpstreamVerdict = Schema.Struct({
-  decision: Schema.Literal("upstream"),
+const UpstreamVerdict = Struct({
+  decision: Literal("upstream"),
   package: Owner,
   title: Line,
   body: Line,
 });
 
-const RetiredNeedsHumanVerdict = Schema.Struct({
-  decision: Schema.Literal("needs-human"),
+const RetiredNeedsHumanVerdict = Struct({
+  decision: Literal("needs-human"),
   question: Line,
 });
 
-const VerdictOrRetired = Schema.Union([
+const VerdictOrRetired = Union([
   FixVerdict,
   NotOursVerdict,
   DuplicateVerdict,
@@ -231,9 +245,9 @@ const VerdictOrRetired = Schema.Union([
   RetiredNeedsHumanVerdict,
 ]);
 
-const Cost = Schema.Number.pipe(Schema.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)));
+const Cost = SchemaNumber.pipe(check(isFiniteNumber(), isGreaterThanOrEqualTo(0)));
 
-const TriageUsage = Schema.Struct({
+const TriageUsage = Struct({
   input: Count,
   output: Count,
   cacheRead: Count,
@@ -242,27 +256,27 @@ const TriageUsage = Schema.Struct({
   cost: Cost,
 });
 
-const TriageEvent = Schema.Struct({
-  type: Schema.Literal("triage"),
+const TriageEvent = Struct({
+  type: Literal("triage"),
   ...stamp,
   group: GroupId,
-  verdict: Schema.optionalKey(VerdictOrRetired),
+  verdict: optionalKey(VerdictOrRetired),
   promptVersion: matching(/^[0-9a-f]{16}$/u),
   ledgerDigest: matching(/^[0-9a-f]{64}$/u),
   model: Line,
-  outcome: Schema.Literals(TRIAGE_OUTCOMES),
-  extensions: Schema.Array(Line),
+  outcome: Literals(TRIAGE_OUTCOMES),
+  extensions: SchemaArray(Line),
   trace: Line,
-  pr: Schema.optionalKey(Line),
-  usage: Schema.optionalKey(TriageUsage),
+  pr: optionalKey(Line),
+  usage: optionalKey(TriageUsage),
 });
 
-const LedgerEvent = Schema.Union([
+const LedgerEvent = Union([
   ReportEvent,
   UserEvent,
   SignalEvent,
   CallsEvent,
-  SearchOutcomeEvent,
+  LegacySearchOutcomeEvent,
   ResolveEvent,
   DismissEvent,
   ReopenEvent,
@@ -285,27 +299,29 @@ export type RecordEvent = Report | UserReport | Signal;
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-export type EventDraft = DistributiveOmit<Exclude<LedgerEvent, Triage>, "id" | "at">;
+export type EventDraft = DistributiveOmit<
+  Exclude<LedgerEvent, Triage | typeof LegacySearchOutcomeEvent.Type>,
+  "id" | "at"
+>;
 
 export type LedgerRead = { readonly events: ReadonlyArray<LedgerEvent>; readonly skipped: number };
 
 export type Clock = { readonly now: () => Date; readonly id: () => string };
 
 const systemClock: Clock = { now: () => new Date(), id: randomUUID };
-const decodeEvent = Schema.decodeUnknownOption(LedgerEvent);
+const decodeEvent = decodeUnknownOption(LedgerEvent);
 
 type DraftType = EventDraft["type"];
 type Saved<Type extends DraftType> = Extract<LedgerEvent, { type: Type }>;
 
-const decodeDraft: { [Type in DraftType]: (value: unknown) => Option.Option<Saved<Type>> } = {
-  report: Schema.decodeUnknownOption(ReportEvent),
-  user: Schema.decodeUnknownOption(UserEvent),
-  signal: Schema.decodeUnknownOption(SignalEvent),
-  calls: Schema.decodeUnknownOption(CallsEvent),
-  "search-outcome": Schema.decodeUnknownOption(SearchOutcomeEvent),
-  resolve: Schema.decodeUnknownOption(ResolveEvent),
-  dismiss: Schema.decodeUnknownOption(DismissEvent),
-  reopen: Schema.decodeUnknownOption(ReopenEvent),
+const decodeDraft: { [Type in DraftType]: (value: unknown) => Option<Saved<Type>> } = {
+  report: decodeUnknownOption(ReportEvent),
+  user: decodeUnknownOption(UserEvent),
+  signal: decodeUnknownOption(SignalEvent),
+  calls: decodeUnknownOption(CallsEvent),
+  resolve: decodeUnknownOption(ResolveEvent),
+  dismiss: decodeUnknownOption(DismissEvent),
+  reopen: decodeUnknownOption(ReopenEvent),
 };
 
 export function ledgerPath(agentDir: string): string {
@@ -368,7 +384,7 @@ export function stampEvent<Type extends EventDraft["type"]>(
     Object.entries<LedgerField>(stamped).map(([key, value]) => [key, clean(value)]),
   );
 
-  const event = Option.getOrUndefined(decodeDraft[draft.type](cleaned));
+  const event = getOrUndefined(decodeDraft[draft.type](cleaned));
 
   if (event === undefined) {
     throw new TypeError(`Not a valid ${draft.type} event for the feedback ledger.`);
@@ -518,18 +534,10 @@ export async function appendRows(
 }
 
 export function decodeLedgerEvent(value: unknown): LedgerEvent | undefined {
-  return Option.getOrUndefined(decodeEvent(value));
+  return getOrUndefined(decodeEvent(value));
 }
 
-function parseJson(line: string): Option.Option<unknown> {
-  try {
-    const value: unknown = JSON.parse(line);
-
-    return Option.some(value);
-  } catch {
-    return Option.none();
-  }
-}
+const parseJson = liftThrowable<[string], unknown>(JSON.parse);
 
 function parseLedger(text: string): LedgerRead {
   const events: Array<LedgerEvent> = [];
@@ -540,7 +548,7 @@ function parseLedger(text: string): LedgerRead {
       continue;
     }
 
-    const event = Option.getOrUndefined(Option.flatMap(parseJson(line), decodeEvent));
+    const event = getOrUndefined(flatMap(parseJson(line), decodeEvent));
 
     if (event === undefined) {
       skipped += 1;

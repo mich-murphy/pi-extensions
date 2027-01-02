@@ -6,9 +6,9 @@ import { blockedUntil, ClaudeUsageQueries } from "../../sdk-usage";
 import type { StartClaudeUsageQuery, UsageLookup } from "../../sdk-usage";
 import { SdkOverageError } from "../../sdk/errors";
 import { createPlanLimitedRunner } from "../../sdk/plan-limits";
-import type { RunSdkQuery, UsageLimitObservation } from "../../sdk/runner";
+import type { RunSdkQuery } from "../../sdk/runner";
 import { drain, requestFixture, resultMessage, sonnet as sonnetFixture } from "../fixtures";
-import { expectResultFailure, failureOf } from "../runner-fixture";
+import { expectResultFailure, failureOf, planResets } from "../runner-fixture";
 
 const sonnet = { ...sonnetFixture, id: models.sonnet };
 const reset = Date.parse("2026-12-20T12:34:01Z");
@@ -51,9 +51,6 @@ describe("Claude plan runner stops", () => {
       runSdkQuery: query,
       allowExtraUsage: () => false,
       usageLookup: lookup,
-      usageLimitObserver: ({ resetsAt }) => {
-        ledger.push(`notice:${resetsAt}`);
-      },
     });
     query.mockImplementationOnce(async function* (params: Parameters<RunSdkQuery>[0]) {
       params.options?.abortController?.signal.addEventListener(
@@ -74,17 +71,17 @@ describe("Claude plan runner stops", () => {
     const events = run(requestFixture(), sonnet)[Symbol.asyncIterator]();
     try {
       await expect(Promise.race([events.next(), closed.promise])).resolves.toMatchObject({
-        value: { type: "failed", error: { _tag: "SdkResultError", category: "usage-limit" } },
+        value: {
+          type: "failed",
+          resetsAt: reset,
+          error: { _tag: "SdkResultError", category: "usage-limit" },
+        },
       });
       expect(ledger[0]).toBe("abort");
-      expectResultFailure(failureOf(await sibling.promise), { category: "usage-limit" });
-      expect(ledger).toStrictEqual([
-        "abort",
-        "lookup",
-        "lookup",
-        `notice:${reset}`,
-        `notice:${reset}`,
-      ]);
+      const siblingEvents = await sibling.promise;
+      expectResultFailure(failureOf(siblingEvents), { category: "usage-limit" });
+      expect(siblingEvents).toMatchObject([{ type: "failed", resetsAt: reset }]);
+      expect(ledger).toStrictEqual(["abort", "lookup", "lookup"]);
       expect(lookup.mock.calls).toHaveLength(2);
       expect(query).toHaveBeenCalledTimes(1);
     } finally {
@@ -134,7 +131,6 @@ describe("Claude plan runner stops", () => {
       vi.useFakeTimers({ now });
       try {
         const lookup = vi.fn<UsageLookup>(() => Effect.succeed(reset));
-        const notice = vi.fn<(notice: UsageLimitObservation) => void>();
         const query = vi.fn<RunSdkQuery>(async function* () {
           yield* frames;
           yield { type: "assistant", message: { usage: {} }, error: apiError };
@@ -145,16 +141,17 @@ describe("Claude plan runner stops", () => {
           claudeExecutable: "/offline/claude",
           runSdkQuery: query,
           usageLookup: lookup,
-          usageLimitObserver: notice,
           allowExtraUsage: () => false,
         });
-        await expect(drain(run(requestFixture(), sonnet))).resolves.toMatchObject([
+        const events = await drain(run(requestFixture(), sonnet));
+        expect(events).toMatchObject([
           { type: "usage" },
           { type: "failed", error: { _tag: "SdkResultError", message } },
         ]);
         expect(query).toHaveBeenCalledTimes(1);
         expect(lookup.mock.calls).toStrictEqual(checkedModels.map((id) => [id]));
-        expect(notice.mock.calls).toStrictEqual(checkedModels.map(() => [{ resetsAt: reset }]));
+        expect(events.at(-1)).toMatchObject({ type: "failed" });
+        expect(planResets(events)).toStrictEqual(checkedModels.map(() => reset));
       } finally {
         vi.useRealTimers();
       }
@@ -190,23 +187,21 @@ describe("Claude plan runner stops", () => {
           .mockImplementation(async function* () {
             yield resultMessage();
           });
-        const notice = vi.fn<(notice: UsageLimitObservation) => void>();
         const run = createPlanLimitedRunner({
           sdkEnvironment: {},
           claudeExecutable: "/offline/claude",
           runSdkQuery: query,
           allowExtraUsage: () => false,
           usageLookup: lookup,
-          usageLimitObserver: notice,
         });
         const turn = async () => drain(run(requestFixture(), sonnet));
         expectResultFailure(failureOf(await turn()), { category: "usage-limit" });
-        notice.mockClear();
-        const error = failureOf(await turn());
+        const rejected = await turn();
+        const error = failureOf(rejected);
         expectResultFailure(error, { category: "provider" });
         expect(error.message).toBe(`${message} No request was sent.`);
         expect(query).toHaveBeenCalledTimes(1);
-        expect(notice).not.toHaveBeenCalled();
+        expect(rejected.at(-1)).not.toHaveProperty("resetsAt");
         await expect(turn()).resolves.toMatchObject([{ type: "done" }]);
         expect(lookup.mock.calls).toStrictEqual([[sonnet.id], [sonnet.id]]);
       } finally {

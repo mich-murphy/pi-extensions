@@ -1,6 +1,5 @@
 import process from "node:process";
 import { describe, expect, test, vi } from "vitest";
-import { parseCacheDiagnosticsMode } from "../cache-diagnostics";
 import { extraUsageAllowed, subscriptionEnvironment } from "../sdk/subscription-environment";
 import { withStderr } from "./support/diagnostics";
 
@@ -209,52 +208,25 @@ describe("Claude environment", () => {
   };
 
   test.each([
-    ["no escape", undefined, undefined, "1", "first,extended-cache-ttl-2025-04-11,second"],
-    ["legacy escape", undefined, "1", "0", messyBetas],
-    ["modern escape overrides legacy off", "1", "0", "0", messyBetas],
-    [
-      "modern off overrides legacy escape",
-      "0",
-      "1",
-      "1",
-      "first,extended-cache-ttl-2025-04-11,second",
-    ],
-    [
-      "modern empty overrides legacy escape",
-      "",
-      "1",
-      "1",
-      "first,extended-cache-ttl-2025-04-11,second",
-    ],
-    [
-      "non-exact modern escape overrides legacy escape",
-      " 1",
-      "1",
-      "1",
-      "first,extended-cache-ttl-2025-04-11,second",
-    ],
-  ] as const)(
-    "projects CLI cache flags and betas with %s",
-    (_case, modern, legacy, disable, betas) => {
-      const source = Object.freeze({
-        ...inheritedCache,
-        PI_CLAUDE_CLI_CACHE: modern,
-        PI_CLAUDE_SDK_CLI_CACHE: legacy,
-      });
-      const before = { ...source };
-      expect(subscriptionEnvironment(source)).toStrictEqual({
-        ...defaults,
-        PI_CLAUDE_CLI_CACHE: modern,
-        PI_CLAUDE_SDK_CLI_CACHE: legacy,
-        CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
-        FORCE_PROMPT_CACHING_5M: "0",
-        ENABLE_PROMPT_CACHING_1H: "1",
-        DISABLE_PROMPT_CACHING: disable,
-        ANTHROPIC_BETAS: betas,
-      });
-      expect(source).toStrictEqual(before);
-    },
-  );
+    ["no escape", undefined, "1", "first,extended-cache-ttl-2025-04-11,second"],
+    ["escape on", "1", "0", messyBetas],
+    ["escape off", "0", "1", "first,extended-cache-ttl-2025-04-11,second"],
+    ["empty escape", "", "1", "first,extended-cache-ttl-2025-04-11,second"],
+    ["non-exact escape", " 1", "1", "first,extended-cache-ttl-2025-04-11,second"],
+  ] as const)("projects CLI cache flags and betas with %s", (_case, escape, disable, betas) => {
+    const source = Object.freeze({ ...inheritedCache, PI_CLAUDE_CLI_CACHE: escape });
+    const before = { ...source };
+    expect(subscriptionEnvironment(source)).toStrictEqual({
+      ...defaults,
+      PI_CLAUDE_CLI_CACHE: escape,
+      CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
+      FORCE_PROMPT_CACHING_5M: "0",
+      ENABLE_PROMPT_CACHING_1H: "1",
+      DISABLE_PROMPT_CACHING: disable,
+      ANTHROPIC_BETAS: betas,
+    });
+    expect(source).toStrictEqual(before);
+  });
 
   test.each([
     ["first, , second, first", "first,second,extended-cache-ttl-2025-04-11"],
@@ -288,117 +260,41 @@ describe("Claude environment", () => {
     });
   });
 
-  const legacy = {
-    PI_CLAUDE_SDK_ENTRYPOINT: "old-s",
-    PI_CLAUDE_SDK_ALLOW_EXTRA_USAGE: "1",
-    PI_CLAUDE_SDK_CACHE_DIAGNOSTICS: "1",
-    PI_CLAUDE_SDK_CACHE_DIAGNOSTICS_FILE: "/tmp/c",
-  };
-
   test.each([
-    ["only legacy", legacy, "old-s", true, { file: "/tmp/c" }],
     [
-      "only modern",
-      {
-        PI_CLAUDE_ENTRYPOINT: "old-s",
-        PI_CLAUDE_ALLOW_EXTRA_USAGE: "1",
-        PI_CLAUDE_CACHE_DIAGNOSTICS: "1",
-        PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: "/tmp/c",
-      },
+      "explicit values",
+      { PI_CLAUDE_ENTRYPOINT: "old-s", PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" },
       "old-s",
       true,
-      { file: "/tmp/c" },
     ],
     [
-      "modern empty strings",
-      {
-        ...legacy,
-        PI_CLAUDE_ENTRYPOINT: "",
-        PI_CLAUDE_ALLOW_EXTRA_USAGE: "",
-        PI_CLAUDE_CACHE_DIAGNOSTICS: "",
-        PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: "",
-      },
+      "empty strings",
+      { PI_CLAUDE_ENTRYPOINT: "", PI_CLAUDE_ALLOW_EXTRA_USAGE: "" },
       "pi-claude",
       false,
-      "disabled",
     ],
+    ["zeroes", { PI_CLAUDE_ENTRYPOINT: "0", PI_CLAUDE_ALLOW_EXTRA_USAGE: "0" }, "0", false],
     [
-      "modern zeroes",
-      {
-        ...legacy,
-        PI_CLAUDE_ENTRYPOINT: "0",
-        PI_CLAUDE_ALLOW_EXTRA_USAGE: "0",
-        PI_CLAUDE_CACHE_DIAGNOSTICS: "0",
-        PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: "0",
-      },
-      "0",
-      false,
-      { file: "0" },
-    ],
-    [
-      "modern invalid flags",
-      {
-        ...legacy,
-        PI_CLAUDE_ENTRYPOINT: "claude-reserved",
-        PI_CLAUDE_ALLOW_EXTRA_USAGE: "invalid",
-        PI_CLAUDE_CACHE_DIAGNOSTICS: "invalid",
-        PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: "",
-      },
+      "invalid flags",
+      { PI_CLAUDE_ENTRYPOINT: "claude-reserved", PI_CLAUDE_ALLOW_EXTRA_USAGE: "invalid" },
       "pi-claude",
       false,
-      "disabled",
     ],
     [
-      "second modern values",
-      {
-        ...legacy,
-        PI_CLAUDE_ENTRYPOINT: "new-s",
-        PI_CLAUDE_ALLOW_EXTRA_USAGE: "1",
-        PI_CLAUDE_CACHE_DIAGNOSTICS: "1",
-        PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: "relative.jsonl",
-      },
+      "another label",
+      { PI_CLAUDE_ENTRYPOINT: "new-s", PI_CLAUDE_ALLOW_EXTRA_USAGE: "1" },
       "new-s",
       true,
-      { file: "relative.jsonl" },
     ],
-  ] as const)(
-    "resolves entrypoint, Extra Usage and diagnostic paths with %s",
-    (_case, env, label, allowed, diagnostics) => {
-      const source = Object.freeze({ ...env });
-      expect(subscriptionEnvironment(source)).toStrictEqual({
-        ...defaults,
-        ...defaultCache,
-        ...env,
-        CLAUDE_CODE_ENTRYPOINT: label,
-      });
-      expect(extraUsageAllowed(source)).toBe(allowed);
-      expect(parseCacheDiagnosticsMode(source)).toStrictEqual(diagnostics);
-      expect(source).toStrictEqual(env);
-    },
-  );
-
-  test.each([
-    ["legacy flag alone", { PI_CLAUDE_SDK_CACHE_DIAGNOSTICS: "1" }, "enabled"],
-    ["modern flag alone", { PI_CLAUDE_CACHE_DIAGNOSTICS: "1" }, "enabled"],
-    [
-      "modern zero masking legacy on",
-      { PI_CLAUDE_CACHE_DIAGNOSTICS: "0", PI_CLAUDE_SDK_CACHE_DIAGNOSTICS: "1" },
-      "disabled",
-    ],
-    [
-      "modern on masking legacy zero",
-      { PI_CLAUDE_CACHE_DIAGNOSTICS: "1", PI_CLAUDE_SDK_CACHE_DIAGNOSTICS: "0" },
-      "enabled",
-    ],
-    [
-      "modern file masking a legacy absolute path",
-      {
-        PI_CLAUDE_CACHE_DIAGNOSTICS_FILE: "/tmp/d",
-        PI_CLAUDE_SDK_CACHE_DIAGNOSTICS_FILE: "/tmp/c",
-      },
-      { file: "/tmp/d" },
-    ],
-  ] as const)("selects cache diagnostics with %s", (_case, env, expected) => {
-    expect(parseCacheDiagnosticsMode(Object.freeze(env))).toStrictEqual(expected);
+  ] as const)("resolves entrypoint and Extra Usage with %s", (_case, env, label, allowed) => {
+    const source = Object.freeze({ ...env });
+    expect(subscriptionEnvironment(source)).toStrictEqual({
+      ...defaults,
+      ...defaultCache,
+      ...env,
+      CLAUDE_CODE_ENTRYPOINT: label,
+    });
+    expect(extraUsageAllowed(source)).toBe(allowed);
+    expect(source).toStrictEqual(env);
   });
 });

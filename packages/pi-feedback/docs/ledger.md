@@ -70,7 +70,7 @@ A report links to one group of failures in the current run if its component matc
 
 ## Where the ledger is
 
-The ledger is `harness-feedback/ledger.jsonl` in your Pi agent directory, which is `~/.pi/agent` unless you set `PI_CODING_AGENT_DIR`. It contains tool failures, call counts, reports, search outcomes, decisions, and any legacy triage outcomes. Make sure that only you can read the ledger and its backups. The extension shortens long text.
+The ledger is `harness-feedback/ledger.jsonl` in your Pi agent directory, which is `~/.pi/agent` unless you set `PI_CODING_AGENT_DIR`. It contains tool failures, call counts, reports, and decisions. Older ledgers can also include search outcomes and triage outcomes. Make sure that only you can read the ledger and its backups. The extension shortens long text.
 
 ## Compact the ledger
 

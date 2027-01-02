@@ -13,7 +13,7 @@ The following diagram shows when each extension helps:
 
 <picture>
   <source media="(max-width: 1150px)" srcset="docs/images/extensions-narrow.svg">
-  <img src="docs/images/extensions.svg" alt="Before a prompt: pi-vim, pi-skills. While Pi works: pi-claude, pi-retry, pi-coffee, pi-herdr, pi-peers, pi-feedback. Looking back: pi-scrollback, pi-search.">
+  <img src="docs/images/extensions.svg" alt="Before a prompt: pi-vim, pi-skills. While Pi works: pi-claude, pi-coffee, pi-herdr, pi-peers, pi-feedback. Looking back: pi-scrollback, pi-search.">
 </picture>
 
 **Figure 1.** The stages show where each extension is most useful, and you can turn any of them off.
@@ -46,13 +46,11 @@ The following table gives you one thing to try with each extension:
 
 | Extension | Try this first |
 | --- | --- |
-| [`pi-claude`](packages/pi-claude/README.md) | Sign in to Claude Code, and then run `/model`. |
+| [`pi-claude`](packages/pi-claude/README.md) | Sign in to Claude Code, and then run `/model`. To cancel automatic continuation after a usage limit, run `/claude resume off`. |
 | [`pi-coffee`](packages/pi-coffee/README.md) | To stop Pi from keeping macOS awake, run `/coffee off`. |
-| [`pi-continue`](packages/pi-continue/README.md) | To let Pi continue unfinished work, sign in with `/login radius`, and then run `/continue on`. |
 | [`pi-feedback`](packages/pi-feedback/README.md) | To report a problem, run `/feedback REASON`. Replace `REASON` with a short description, and leave out secrets. |
 | [`pi-herdr`](packages/pi-herdr/README.md) | Inside Herdr, ask Pi to use `codemode` to show the layout. |
 | [`pi-peers`](packages/pi-peers/README.md) | To start guided setup, run `/peers setup`. |
-| [`pi-retry`](packages/pi-retry/README.md) | To cancel a pending retry, run `/retry off`. |
 | [`pi-scrollback`](packages/pi-scrollback/README.md) | In fullscreen mode, scroll back. |
 | [`pi-search`](packages/pi-search/README.md) | To turn off history search, run `/search off`. |
 | [`pi-skills`](packages/pi-skills/README.md) | To choose skills, run `/skills`. This isn't a sandbox. |

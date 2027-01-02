@@ -13,7 +13,7 @@ import {
   resolve,
   rowAt,
   rowId,
-  searchOutcome,
+  legacySearchOutcome,
   signal,
   triage,
   user,
@@ -159,7 +159,10 @@ describe("ledger format", () => {
   });
 
   test("rejects embedded stamps, invalid scoped owners and malformed Search outcome rows", async () => {
-    const stable = searchOutcome(1, { piVersion: "21.34.56-beta.1-rc", withOtherMaterial: 1 });
+    const stable = legacySearchOutcome(1, {
+      piVersion: "21.34.56-beta.1-rc",
+      withOtherMaterial: 1,
+    });
     const later = signal(30, "valid", { owner: "@team-1/qa_tools" });
     const badStamps = [
       { id: `prefix-${rowId(2)}` },
@@ -178,7 +181,7 @@ describe("ledger format", () => {
       { piVersion: "21.34x56" },
       { piVersion: "21.34.56-/" },
       { withOtherMaterial: 2, unknown: 3 },
-    ].map((fields, i) => searchOutcome(i + 10, fields));
+    ].map((fields, i) => legacySearchOutcome(i + 10, fields));
     const input = [stable, ...badStamps, ...badOutcomes, later].map((row) => json(row)).join("\n");
     await expect(readText(input)).resolves.toStrictEqual({ events: [stable, later], skipped: 14 });
   });

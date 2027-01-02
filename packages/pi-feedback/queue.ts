@@ -1,4 +1,4 @@
-import { Order } from "effect";
+import { String as stringOrder, mapInput, min } from "effect/Order";
 import { isOneOf } from "../shared/is-one-of.ts";
 import { groupId } from "./fingerprint.ts";
 import type { LedgerEvent, RecordEvent, Report, UserReport } from "./ledger.ts";
@@ -91,7 +91,7 @@ export function isRecord(event: LedgerEvent): event is RecordEvent {
 }
 
 function canonical<Event extends LedgerEvent>(events: ReadonlyArray<Event>): ReadonlyArray<Event> {
-  const first = Order.min(Order.mapInput(Order.String, (event: Event) => JSON.stringify(event)));
+  const first = min(mapInput(stringOrder, (event: Event) => JSON.stringify(event)));
   const byId = new Map<string, Event>();
 
   for (const event of events) {

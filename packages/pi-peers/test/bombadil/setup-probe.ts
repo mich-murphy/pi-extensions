@@ -121,8 +121,7 @@ function createProbe(
   let consents = 0;
   let reports = 0;
   let pending = 0;
-  let baseline = new Map<string, string>();
-  let commands = 0;
+  let baseline: Map<string, string> | undefined;
   let settling: Settling | undefined;
 
   const text = (): string => {
@@ -154,7 +153,7 @@ function createProbe(
   };
 
   const poll = (): void => {
-    if (violation !== undefined || (settling === undefined && commands === 0)) {
+    if (violation !== undefined || baseline === undefined) {
       return;
     }
 
@@ -203,17 +202,12 @@ function createProbe(
     during: async (run: () => Promise<void>): Promise<void> => {
       poll();
 
-      if (violation === undefined) {
-        baseline = snapshot(roots);
-      }
-
-      commands++;
+      baseline ??= snapshot(roots);
 
       try {
         await run();
       } finally {
         poll();
-        commands--;
       }
     },
   };
@@ -270,6 +264,7 @@ export function probedPeers(pi: ExtensionAPI, backend: SetupBackend, description
     {
       backend,
       description,
+      tailscale: join(agentDir, "fixture-no-tailscale"),
       observe: { consented: probe.consented },
     },
   );

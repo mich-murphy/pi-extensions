@@ -5,7 +5,6 @@ import { loadConfiguration } from "../../adapter/config.js";
 import registerPeers from "../../index.js";
 import type { PeersContext, PeersEventPayloads, PeersHost } from "../../index.js";
 import { executableDigest, readManaged, setupPaths } from "../../onboarding/backend.js";
-import type { DialogContext } from "../../onboarding/dialog.js";
 import { digest } from "../../onboarding/files.js";
 import type { ManagedSetup } from "../../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
@@ -13,10 +12,13 @@ import type { LocalPlan } from "../../onboarding/plan.js";
 import { extensionFixture } from "../support/host.js";
 import { journal } from "../support/journal.js";
 import type { Sandbox } from "../support/sandbox.js";
+import { terminalMenu } from "./terminal-menu.js";
 
 export { sandbox } from "../support/sandbox.js";
 export type { Sandbox } from "../support/sandbox.js";
 export { wirePeer } from "../support/unix-gateway.js";
+
+export { terminalMenu } from "./terminal-menu.js";
 
 export { gatewayStub, tailscaleStub } from "./support-programs.js";
 
@@ -83,55 +85,8 @@ export async function seedManaged(
   return { paths, plan, config, setup };
 }
 
-type Answer = (value: string | undefined) => void;
-type DialogRequest = {
-  readonly title: string;
-  readonly options: Parameters<DialogContext["ui"]["select"]>[2];
-} & (
-  | { readonly kind: "select"; readonly choices: ReadonlyArray<string> }
-  | { readonly kind: "input"; readonly placeholder: string | undefined }
-);
-type Dialog = DialogRequest & { readonly answer: Answer };
-
-export function rpcMenu(signal?: AbortSignal) {
-  const dialogs = journal<Dialog>();
-  const ask = async (dialog: DialogRequest): Promise<string | undefined> => {
-    const reply = Promise.withResolvers<string | undefined>();
-    let answered = false;
-    dialogs.record({
-      ...dialog,
-      answer: (value) => {
-        assert(!answered, `Already answered: ${dialog.title}`);
-        if (dialog.kind === "select" && value !== undefined) {
-          assert(
-            dialog.choices.includes(value),
-            `Answer ${JSON.stringify(value)} is not offered by ${dialog.title}. Options: ${JSON.stringify(dialog.choices)}`,
-          );
-        }
-        answered = true;
-        reply.resolve(value);
-      },
-    });
-
-    return reply.promise;
-  };
-  const context: DialogContext = {
-    mode: "rpc",
-    hasUI: true,
-    signal,
-    ui: {
-      select: async (title, choices, options) => ask({ kind: "select", title, choices, options }),
-      input: async (title, placeholder, options) =>
-        ask({ kind: "input", title, placeholder, options }),
-      notify: () => undefined,
-    },
-  };
-
-  return { context, dialogs: dialogs.items, dialog: dialogs.at };
-}
-
 export type HostOptions = {
-  readonly menu?: ReturnType<typeof rpcMenu>;
+  readonly menu?: ReturnType<typeof terminalMenu>;
   readonly mode?: PeersContext["mode"];
   readonly hasUI?: boolean;
   readonly sessionId?: string;
@@ -160,10 +115,10 @@ export function extensionHost(box: Sandbox, options: HostOptions = {}) {
     },
     ...(options.activeTools === undefined ? null : { getActiveTools: options.activeTools }),
   });
-  const menu = options.menu ?? rpcMenu();
+  const menu = options.menu ?? terminalMenu(box.signal);
   let idle = true;
   let open = true;
-  const contextFor = (dialog: ReturnType<typeof rpcMenu>): PeersContext => ({
+  const contextFor = (dialog: ReturnType<typeof terminalMenu>): PeersContext => ({
     ...dialog.context,
     mode: options.mode ?? dialog.context.mode,
     hasUI: options.hasUI ?? dialog.context.hasUI,

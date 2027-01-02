@@ -26,14 +26,12 @@ export type AgentRequest = {
   readonly systemPrompt: string;
   readonly promptBlocks: ReadonlyArray<PromptBlock>;
   readonly cacheBreakpoints: ReadonlyArray<number>;
-  readonly toolDescription: string;
-  readonly toolNames: ReadonlySet<string>;
   readonly tools: ReadonlyArray<Tool>;
 };
 
 export const MAX_CACHE_BREAKPOINTS = 4;
 
-export const CACHE_LOOKBACK_BLOCKS = 20;
+const CACHE_LOOKBACK_BLOCKS = 20;
 
 const BRIDGE_INSTRUCTIONS = [
   "You are the model inside Pi Coding Agent. Pi, not the Claude Agent SDK, owns conversation lifecycle and tool execution.",
@@ -445,8 +443,6 @@ export function buildAgentRequest(context: TranscriptContext): AgentRequest {
       transcript,
       entries.map((entry) => entry.role),
     ),
-    toolDescription: JSON.stringify(tools),
     tools,
-    toolNames,
   };
 }

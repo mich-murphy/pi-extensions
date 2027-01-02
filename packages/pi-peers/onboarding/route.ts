@@ -1,9 +1,8 @@
-import type { Configuration } from "../adapter/config.js";
-import type { SetupBackend } from "./backend.js";
-import type { ManagedSetup } from "./managed.js";
-import type { Progress } from "./menu/forms.js";
-import type { Screen } from "./menu/model.js";
-import type { LocalPlan } from "./plan.js";
+import type { Configuration } from "../adapter/config.ts";
+import type { SetupBackend } from "./backend.ts";
+import type { ManagedSetup } from "./managed.ts";
+import type { Flow } from "./menu/forms.ts";
+import type { LocalPlan } from "./plan.ts";
 
 export type ActivatePlan = (
   plan: LocalPlan,
@@ -54,7 +53,7 @@ export type ActivationOptions = {
 export type UpdateOffer = {
   readonly installed: string;
   readonly pinned: string;
-  readonly screen: (progress: Progress) => Screen;
+  readonly open: Flow;
 };
 
 export type Acquisition = {
@@ -67,13 +66,8 @@ export type SetupRoute = {
   readonly value: string;
   readonly description: string;
   readonly configured: boolean;
-  readonly screen?: (progress: Progress) => Screen;
-  readonly cancelled: () => Notice;
+  readonly open: Flow;
 };
-
-export type Notice = { readonly message: string; readonly level: "info" | "warning" };
-
-export const NO_CHANGES: Notice = { message: "Cancelled. Nothing was changed.", level: "info" };
 
 export const SETUP_STEPS = [
   "Getting the verified gateway",

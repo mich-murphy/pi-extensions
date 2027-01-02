@@ -107,7 +107,6 @@
   "pi": {
     "extensions": [
       "./packages/pi-claude/index.ts",
-      "./packages/pi-retry/index.ts",
       "./packages/pi-coffee/index.ts",
       "./packages/pi-skills/index.ts",
       "./packages/pi-vim/index.ts",
@@ -116,7 +115,6 @@
       "./packages/pi-feedback/index.ts",
       "./packages/pi-search/index.ts",
       "./packages/pi-herdr/index.ts",
-      "./packages/pi-continue/index.ts",
       "./node_modules/@gotgenes/pi-subagents/src/index.ts"
     ]
   }

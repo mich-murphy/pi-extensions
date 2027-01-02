@@ -11,47 +11,46 @@ import type {
   SessionShutdownEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { isOneOf } from "../shared/is-one-of.js";
-import { setThemedStatus } from "../shared/themed-status.js";
-import type { ThemedStatusUi } from "../shared/themed-status.js";
-import { loadConfiguration, visibleText } from "./adapter/config.js";
-import type { Configuration } from "./adapter/config.js";
-import { connectLabel } from "./adapter/label.js";
-import { footerLine, footerStatus, statusSummary, statusText } from "./adapter/presentation.js";
-import type { FooterTheme, StatusState, StatusSummary } from "./adapter/presentation.js";
-import { createAdapterRuntime } from "./adapter/runtime.js";
-import type { AdapterSession } from "./adapter/session.js";
-import { registerTools } from "./adapter/tools.js";
-import type { ToolHost } from "./adapter/tools.js";
-import { freshId } from "./adapter/transport.js";
-import { hasResetTarget, readManaged, reloadManagedLauncher } from "./onboarding/backend.js";
-import type { SetupBackend } from "./onboarding/backend.js";
-import { doctor, doctorReport, doctorRowText, remoteStatus } from "./onboarding/doctor.js";
-import type { DoctorReport } from "./onboarding/doctor.js";
-import type { ManagedSetup } from "./onboarding/managed.js";
-import type { MenuModel } from "./onboarding/menu/model.js";
+import { isOneOf } from "../shared/is-one-of.ts";
+import { setThemedStatus } from "../shared/themed-status.ts";
+import type { ThemedStatusUi } from "../shared/themed-status.ts";
+import { loadConfiguration, visibleText } from "./adapter/config.ts";
+import type { Configuration } from "./adapter/config.ts";
+import { connectLabel } from "./adapter/label.ts";
+import { footerLine, footerStatus, statusSummary, statusText } from "./adapter/presentation.ts";
+import type { FooterTheme, StatusState, StatusSummary } from "./adapter/presentation.ts";
+import { createAdapterRuntime } from "./adapter/runtime.ts";
+import type { AdapterSession } from "./adapter/session.ts";
+import { registerTools } from "./adapter/tools.ts";
+import type { ToolHost } from "./adapter/tools.ts";
+import { freshId } from "./adapter/transport.ts";
+import { hasResetTarget, readManaged, reloadManagedLauncher } from "./onboarding/backend.ts";
+import type { SetupBackend } from "./onboarding/backend.ts";
+import { doctor, doctorReport, doctorRowText, remoteStatus } from "./onboarding/doctor.ts";
+import type { DoctorReport } from "./onboarding/doctor.ts";
+import type { ManagedSetup } from "./onboarding/managed.ts";
+import { dialogs, showReport } from "./onboarding/menu/dialogs.ts";
+import type { DialogUI } from "./onboarding/menu/dialogs.ts";
+import { reviewedAction } from "./onboarding/menu/forms.ts";
+import type { ActionKind, Progress } from "./onboarding/menu/forms.ts";
 import {
   outcomeLevel,
   outcomeLines,
   outcomeText,
   storedOutcome,
-} from "./onboarding/menu/progress.js";
-import type { Outcome } from "./onboarding/menu/progress.js";
-import { peersMenu } from "./onboarding/menu/root.js";
-import type { ActionKind, RootState } from "./onboarding/menu/root.js";
-import { runMenu } from "./onboarding/menu/run.js";
-import type { MenuContext } from "./onboarding/menu/run.js";
-import { NotActiveError, refusalText } from "./onboarding/outcome.js";
-import { RefusalError, SETTINGS_CHANGED } from "./onboarding/refusal.js";
-import { NO_CHANGES, NOTHING_TO_RESET } from "./onboarding/route.js";
+} from "./onboarding/menu/progress.ts";
+import type { Outcome, Step } from "./onboarding/menu/progress.ts";
+import { NotActiveError, refusalText } from "./onboarding/outcome.ts";
+import { RefusalError, SETTINGS_CHANGED } from "./onboarding/refusal.ts";
+import { NOTHING_TO_RESET } from "./onboarding/route.ts";
 import type {
   ActivatePlan,
   Reconnect,
   Restart,
   RunningGateway,
   SetupRoute,
-} from "./onboarding/route.js";
-import { prepareSetup, resetOutcome } from "./onboarding/setup.js";
+} from "./onboarding/route.ts";
+import { prepareSetup, resetOutcome } from "./onboarding/setup.ts";
 
 async function requireReviewedRecord(setup: ManagedSetup): Promise<void> {
   const agentDir = getAgentDir();
@@ -61,8 +60,6 @@ async function requireReviewedRecord(setup: ManagedSetup): Promise<void> {
     throw SETTINGS_CHANGED();
   }
 }
-
-type MenuHolder = { model?: MenuModel };
 
 const COMMANDS = [
   { value: "status", description: "Show whether peers is connected" },
@@ -127,21 +124,23 @@ function doctorLines(report: DoctorReport): Array<string> {
   ];
 }
 
-const CHECKING: SetupRoute = {
-  value: "Checking…",
-  description: "Reading the saved setup.",
-  configured: false,
-  cancelled: () => NO_CHANGES,
+export type PeersContext = Pick<ExtensionContext, "mode" | "hasUI" | "signal" | "isIdle"> & {
+  readonly ui: Pick<ExtensionContext["ui"], "notify"> &
+    Partial<DialogUI> &
+    ThemedStatusUi & {
+      readonly theme?: FooterTheme;
+    };
+  readonly sessionManager: Pick<
+    ExtensionContext["sessionManager"],
+    "getCwd" | "getSessionId" | "getSessionName" | "getHeader"
+  >;
 };
 
-export type PeersContext = MenuContext &
-  Pick<ExtensionContext, "isIdle"> & {
-    readonly ui: MenuContext["ui"] & ThemedStatusUi & { readonly theme?: FooterTheme };
-    readonly sessionManager: Pick<
-      ExtensionContext["sessionManager"],
-      "getCwd" | "getSessionId" | "getSessionName" | "getHeader"
-    >;
-  };
+function hasTerminalDialogs(ctx: PeersContext): ctx is PeersContext & { readonly ui: DialogUI } {
+  return (
+    ctx.mode === "tui" && ctx.hasUI && ctx.ui.select !== undefined && ctx.ui.input !== undefined
+  );
+}
 
 export type PeersCommand = Omit<RegisteredCommand, "name" | "sourceInfo" | "handler"> & {
   handler: (args: string, context: PeersContext) => Promise<void>;
@@ -191,10 +190,6 @@ export type PeersHost = Pick<
     };
   };
 
-function attended(ctx: PeersContext): boolean {
-  return ctx.hasUI && (ctx.mode === "tui" || ctx.mode === "rpc");
-}
-
 export default function registerCommunication(
   pi: PeersHost,
   testBackend?: {
@@ -210,19 +205,40 @@ export default function registerCommunication(
   let owned: Runtime | undefined;
   let diagnostic = NOT_ENABLED;
   let generation = 0;
+  let dialogLifetime = new AbortController();
+  let revision = 0;
+  let loading = 0;
+  let showingProgress = false;
   let wakeHeldForRetry = false;
   const isOpen = (started: number): boolean =>
     started === generation && (started === 0 || current !== undefined);
   let running = 0;
   const busy = (): boolean => running > 0;
 
-  const track = async <T>(work: Promise<T>): Promise<T> => {
+  const track = async <T>(work: () => Promise<T>): Promise<T> => {
     running += 1;
+    revision += 1;
 
     try {
-      return await work;
+      return await work();
     } finally {
       running -= 1;
+    }
+  };
+
+  const whileLoading = async <T>(ctx: PeersContext, work: () => Promise<T>): Promise<T> => {
+    const opened = generation;
+    loading += 1;
+    ctx.ui.setStatus("peers-loading", "peers ⋯ checking setup");
+    try {
+      return await work();
+    } finally {
+      if (isOpen(opened)) {
+        loading -= 1;
+        if (loading === 0) {
+          ctx.ui.setStatus("peers-loading", undefined);
+        }
+      }
     }
   };
 
@@ -328,12 +344,22 @@ export default function registerCommunication(
   });
   pi.on("session_shutdown", async (event, ctx) => {
     generation += 1;
+    dialogLifetime.abort();
+    dialogLifetime = new AbortController();
     diagnostic = NOT_ENABLED;
     wakeHeldForRetry = false;
     const previous = owned;
     owned = undefined;
     current = undefined;
     try {
+      if (loading > 0) {
+        loading = 0;
+        ctx.ui.setStatus("peers-loading", undefined);
+      }
+      if (showingProgress) {
+        showingProgress = false;
+        ctx.ui.setStatus("peers-progress", undefined);
+      }
       if (event.reason === "reload") {
         setThemedStatus(ctx.ui, "peers", () => undefined);
       }
@@ -534,21 +560,6 @@ export default function registerCommunication(
     }
   };
 
-  const report = (
-    ctx: PeersContext,
-    outcome: Outcome,
-    hidden: boolean,
-    kind: ActionKind,
-    saved: boolean,
-  ): void => {
-    footer(ctx, outcome, kind, saved);
-    pi.appendEntry?.("peers-report", outcome);
-
-    if (hidden || ctx.mode !== "tui") {
-      ctx.ui.notify(outcomeText(outcome), outcomeLevel(outcome));
-    }
-  };
-
   const reconnectGuarded = (ctx: PeersContext): Reconnect => {
     const started = generation;
 
@@ -587,116 +598,172 @@ export default function registerCommunication(
       : undefined;
   };
 
-  const load = async (ctx: PeersContext): Promise<RootState> => {
-    const agentDir = getAgentDir();
+  const checkSetup = async (ctx: PeersContext, agentDir: string): Promise<SetupRoute> =>
+    prepareSetup(agentDir, activatePlan(ctx), testBackend, reconnectGuarded(ctx), {
+      running: runningGateway,
+    });
 
-    const [setup, checks, resettable] = await Promise.all([
-      prepareSetup(agentDir, activatePlan(ctx), testBackend, reconnectGuarded(ctx), {
-        running: runningGateway,
-      }),
-      doctorReport(agentDir, { inMenu: true, liveLinks: liveLinks() }).then(doctorLines, () => [
-        "✗ Doctor could not read the setup files.",
-      ]),
-      hasResetTarget(agentDir).catch(() => true),
-    ]);
-
-    const status = statusSummary(liveStatus(), diagnostic, { inMenu: true });
-
-    return {
-      status: { value: STATE_VALUES[status.state], lines: statusText(status).split("\n") },
-      doctor: checks,
-      setup,
-      resettable,
-      busy: busy(),
-    };
-  };
-
-  const openMenu = async (ctx: PeersContext, start?: "setup" | "reset"): Promise<void> => {
+  const openMenu = async (
+    ctx: PeersContext & { readonly ui: DialogUI },
+    start?: "setup" | "reset",
+  ): Promise<void> => {
     const opened = generation;
-
-    let state: RootState = {
-      status: { value: "", lines: ["Checking…"] },
-      doctor: ["Checking…"],
-      setup: CHECKING,
-      resettable: undefined,
-      busy: busy(),
-    };
-
-    const loading = load(ctx);
-    const tui = ctx.mode === "tui" && ctx.ui.custom !== undefined;
-
-    if (!tui) {
-      state = await loading;
-      if (!isOpen(opened)) {
-        return;
-      }
+    const reviewedRevision = revision;
+    const signals = [dialogLifetime.signal, ...(ctx.signal === undefined ? [] : [ctx.signal])];
+    const dialog = dialogs(ctx.ui, AbortSignal.any(signals));
+    if (!dialog.active()) {
+      return;
     }
 
-    const holder: MenuHolder = {};
-
-    const reload = async (): Promise<void> => {
-      state = await load(ctx);
-      holder.model?.refresh();
-    };
-
-    holder.model = peersMenu(
-      {
-        state: () => ({ ...state, busy: busy() }),
-        reset: async () => resetOutcome(getAgentDir(), async () => disable(opened)),
-        reconnect: async () => reconnectOutcome(ctx),
-        started: (kind, done) => {
-          if (kind === "setup" && isOpen(opened)) {
-            setThemedStatus(ctx.ui, "peers", (theme) => footerLine("setting_up", theme));
-          }
-
-          track(done).catch(() => undefined);
-        },
-        finished: (outcome, hidden, kind) => {
-          if (generation !== opened) {
-            return;
-          }
-
-          report(ctx, outcome, hidden, kind, state.setup.configured || outcome.ok);
-
-          if (ctx.mode !== "tui") {
-            holder.model?.close();
-          }
-
-          reload().catch(() => undefined);
-        },
-        guard: { canAct: () => isOpen(opened) && !busy(), busy: BUSY },
-      },
-      testBackend?.observe,
-      tui ? undefined : start,
+    const agentDir = getAgentDir();
+    const resettable = async () => hasResetTarget(agentDir).catch(() => true);
+    const reset = reviewedAction(
+      "Turn off peers",
+      "Turning off",
+      [
+        "Turns peers off for new sessions and closes this Pi's connection. Keys and the gateway install are kept.",
+        "Other open Pi sessions stay connected until they close.",
+      ],
+      async () => resetOutcome(agentDir, async () => disable(opened)),
+      { kind: "reset" },
     );
-    const model = holder.model;
-
-    if (tui) {
-      const shown = async (): Promise<void> => {
-        state = await loading;
-
-        if (start !== undefined) {
-          model.autoOpen(start);
+    const reconnect = reviewedAction(
+      "Reconnect",
+      "Reconnecting",
+      ["Retry connecting this Pi. It never restarts a shared gateway."],
+      async () => reconnectOutcome(ctx),
+      { kind: "reconnect" },
+    );
+    const step = (message: string): void => {
+      if (isOpen(opened)) {
+        showingProgress = true;
+        ctx.ui.setStatus("peers-progress", `peers ⋯ ${visibleText(message)}`);
+      }
+    };
+    const perform = async (
+      title: string,
+      work: (report: Step) => Promise<Outcome>,
+    ): Promise<Outcome> => {
+      try {
+        step(title);
+        return await work(step);
+      } catch {
+        return { ok: false, headline: "✗ Failed: unexpected error", facts: [] };
+      } finally {
+        if (isOpen(opened)) {
+          showingProgress = false;
+          ctx.ui.setStatus("peers-progress", undefined);
+        }
+      }
+    };
+    const progress =
+      (configured: boolean): Progress =>
+      async (action, title, work, kind = "setup") => {
+        if (!dialog.active() || !isOpen(opened)) {
+          return false;
+        }
+        if (busy() || reviewedRevision !== revision) {
+          ctx.ui.notify(
+            busy()
+              ? BUSY
+              : "Peers changed while this menu was open. Reopen it to review the current settings.",
+            "warning",
+          );
+          return true;
         }
 
-        model.refresh();
+        const outcome = await track(async () => {
+          testBackend?.observe?.consented(kind === "reset" ? "Disable" : action);
+          if (kind === "setup") {
+            setThemedStatus(ctx.ui, "peers", (theme) => footerLine("setting_up", theme));
+          }
+          const result = await perform(title, work);
+          if (isOpen(opened)) {
+            footer(ctx, result, kind, configured || result.ok || result.headline.startsWith("!"));
+            pi.appendEntry?.("peers-report", result);
+          }
+          return result;
+        });
+
+        await showReport(dialog, "Result", outcomeLines(outcome), "Close");
+        return true;
       };
 
-      shown().catch(() => undefined);
+    if (start === "reset") {
+      const target = await whileLoading(ctx, resettable);
+      if (target) {
+        await reset(dialog, progress(false));
+      } else if (dialog.active()) {
+        ctx.ui.notify(NOTHING_TO_RESET, "info");
+      }
+      return;
     }
 
-    await runMenu(
-      ctx,
-      model,
-      start === "setup"
-        ? () => {
-            const notice = state.setup.cancelled();
-            if (isOpen(opened)) {
-              ctx.ui.notify(notice.message, notice.level);
-            }
-          }
-        : undefined,
-    );
+    const setup = await whileLoading(ctx, async () => checkSetup(ctx, agentDir));
+    const run = progress(setup.configured);
+    if (start === "setup") {
+      await setup.open(dialog, run);
+      return;
+    }
+
+    const target = await whileLoading(ctx, resettable);
+    const viewDoctor = async (): Promise<false> => {
+      const lines = await whileLoading(ctx, async () =>
+        doctorReport(agentDir, { inMenu: true, liveLinks: liveLinks() }).then(doctorLines, () => [
+          "✗ Doctor could not read the setup files.",
+        ]),
+      );
+      await showReport(dialog, "Doctor", lines);
+      return false;
+    };
+    const viewReset = async (): Promise<boolean> => {
+      if (target) {
+        return reset(dialog, run);
+      }
+      await showReport(dialog, "Reset", [NOTHING_TO_RESET]);
+      return false;
+    };
+    const present = async (): Promise<void> => {
+      const status = statusSummary(liveStatus(), diagnostic, { inMenu: true });
+      const reconnectOption = busy() ? "Reconnect: Busy" : "Reconnect";
+      const resetOption = target ? "Reset" : "Reset: Nothing to reset";
+      const choices = [
+        {
+          label: `Status: ${STATE_VALUES[status.state]}`,
+          open: async () => {
+            await showReport(dialog, "Status", statusText(status).split("\n"));
+            return false;
+          },
+        },
+        {
+          label: `Setup: ${busy() ? "Applying…" : setup.value}`,
+          writes: true,
+          open: async () => setup.open(dialog, run),
+        },
+        { label: "Doctor", open: viewDoctor },
+        {
+          label: setup.configured ? reconnectOption : "Reconnect: Not set up",
+          writes: true,
+          open: async () => setup.configured && reconnect(dialog, run),
+        },
+        { label: busy() ? "Reset: Busy" : resetOption, writes: true, open: viewReset },
+      ];
+      const choice = await dialog.select(
+        "Peers",
+        choices.map(({ label }) => label),
+      );
+      const selected = choices.find(({ label }) => label === choice);
+      if (selected === undefined) {
+        return;
+      }
+      if (selected.writes === true && busy()) {
+        ctx.ui.notify(BUSY, "warning");
+      } else if (await selected.open()) {
+        return;
+      }
+      await present();
+    };
+    await present();
   };
 
   const menuCommand = async (
@@ -704,32 +771,18 @@ export default function registerCommunication(
     ctx: PeersContext,
     notify: PeersContext["ui"]["notify"],
   ): Promise<void> => {
-    const opened = generation;
-    if (!attended(ctx)) {
+    if (!hasTerminalDialogs(ctx)) {
       notify(
-        action === undefined
-          ? statusText(summary())
-          : `/peers ${action} needs an interactive session.`,
+        action === undefined ? statusText(summary()) : `/peers ${action} needs Pi's terminal UI.`,
         action === undefined ? "info" : "warning",
       );
-
       return;
     }
 
     try {
       if (action !== undefined && busy()) {
         notify(BUSY, "warning");
-
-        return;
-      }
-
-      if (action === "reset" && !(await hasResetTarget(getAgentDir()).catch(() => true))) {
-        notify(NOTHING_TO_RESET, "info");
-
-        return;
-      }
-
-      if (isOpen(opened)) {
+      } else {
         await openMenu(ctx, action);
       }
     } catch (error) {
@@ -792,7 +845,7 @@ export default function registerCommunication(
           return;
         }
 
-        const outcome = await track(reconnectOutcome(ctx));
+        const outcome = await track(async () => reconnectOutcome(ctx));
         notify(outcomeText(outcome), outcomeLevel(outcome));
 
         return;

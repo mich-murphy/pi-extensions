@@ -34,8 +34,6 @@ const decodeEvent = Schema.decodeUnknownSync(
       type: Schema.String,
       method: Schema.optionalKey(Schema.String),
       id: Schema.optionalKey(Schema.String),
-      title: Schema.optionalKey(Schema.String),
-      options: Schema.optionalKey(Schema.Array(Schema.String)),
       message: Schema.optionalKey(Schema.String),
       success: Schema.optionalKey(Schema.Boolean),
     }),
@@ -69,7 +67,7 @@ function rpcClient(pi: ChildProcess) {
   });
   const rpc = jsonLines(pi.stdout);
   type Request =
-    | { id?: string; type: "extension_ui_response"; cancelled?: true; value?: string }
+    | { id: string; type: "get_state" }
     | { id: string; type: "prompt"; message: string };
   const send = (value: Request) => {
     pi.stdin?.write(`${JSON.stringify(value)}\n`);
@@ -80,27 +78,18 @@ function rpcClient(pi: ChildProcess) {
       throw new Error(`Pi closed its RPC output: ${stderr}`);
     }
     const event = decodeEvent(line.value);
-    if (event.type === "extension_error") {
+    if (
+      event.type === "extension_error" ||
+      (event.type === "extension_ui_request" &&
+        event.method !== "notify" &&
+        event.method !== "setStatus")
+    ) {
       throw new Error(line.value);
     }
     return matches(event) ? event : read(matches);
   };
   const next = async (matches: (event: RpcEvent) => boolean, label: string) =>
     bounded(read(matches), label);
-  const dialog = async (title: string) => {
-    const event = await next(({ method }) => method === "select", `${title} dialog`);
-    expect(event.title?.split("\n")[0]).toBe(title);
-    assert(event.id !== undefined);
-    return event;
-  };
-  const answer = (event: RpcEvent, value?: string) => {
-    assert(event.id !== undefined);
-    send({
-      type: "extension_ui_response",
-      id: event.id,
-      ...(value === undefined ? { cancelled: true } : { value }),
-    });
-  };
   const command = (id: string, action: string) => {
     send({ id, type: "prompt", message: `/peers ${action}` });
   };
@@ -108,7 +97,11 @@ function rpcClient(pi: ChildProcess) {
     const response = await next((event) => event.type === "response" && event.id === id, id);
     expect(response.success).toBe(true);
   };
-  return { next, dialog, answer, command, settled };
+  const ready = async () => {
+    send({ id: "ready", type: "get_state" });
+    await settled("ready");
+  };
+  return { next, command, settled, ready };
 }
 
 function readOnlyHelper({ args }: ReturnType<typeof decodeHelper>) {
@@ -120,7 +113,7 @@ function readOnlyHelper({ args }: ReturnType<typeof decodeHelper>) {
 
 describe("Pinned Pi RPC", () => {
   test(
-    "Pi RPC requires the exact current Setup reply and runs only read-only diagnosis for Doctor and Status",
+    "Pi RPC refuses Setup and Reset and runs only read-only diagnosis for Doctor and Status",
     { timeout: 60_000 },
     async () => {
       const box = await sandbox();
@@ -211,44 +204,31 @@ export default function(pi) {
         pi.stdin?.end();
         await bounded(started.exited, "Pi cleanup");
       });
-      const { next, dialog, answer, command, settled } = rpcClient(pi);
-
-      command("first", "setup");
-      const first = await dialog("Peers › Setup");
-      expect(first.options).toContain("Apply: Ready");
+      const { next, command, settled, ready } = rpcClient(pi);
+      await ready();
       const before = await inventory(box.root, ["calls", "effects"]);
-      answer(first, "Apply: Ready (not offered)");
-      answer(await dialog("Peers"));
-      await settled("first");
+
+      const refuse = async (action: "setup" | "reset") => {
+        command(action, action);
+        const refusal = await next(({ method }) => method === "notify", `${action} refusal`);
+        expect(refusal.message).toBe(`/peers ${action} needs Pi's terminal UI.`);
+        await settled(action);
+      };
+      await refuse("setup");
+      await refuse("reset");
+      command("menu", "");
+      const fallback = await next(({ method }) => method === "notify", "read-only menu fallback");
+      expect(fallback.message).toContain("not enabled");
+      await settled("menu");
       await expect(inventory(box.root, ["calls", "effects"])).resolves.toStrictEqual(before);
       await expect(readFile(effects, "utf8")).resolves.toBe("");
-      await expect(readFile(calls, "utf8")).resolves.toBe("");
-
-      command("second", "setup");
-      const second = await dialog("Peers › Setup");
-      expect(second.id).not.toBe(first.id);
-      expect(second.options).toContain("Apply: Ready");
-      answer(first, "Apply: Ready");
-      answer(second);
-      answer(await dialog("Peers"));
-      await settled("second");
-      await expect(inventory(box.root, ["calls", "effects"])).resolves.toStrictEqual(before);
-      await expect(readFile(effects, "utf8")).resolves.toBe("");
-      await expect(readFile(calls, "utf8")).resolves.toBe("");
-
-      command("valid", "setup");
-      const valid = await dialog("Peers › Setup");
-      expect(valid.id).not.toBe(second.id);
-      answer(valid, "Apply: Ready");
-      const failure = await next(({ method }) => method === "notify", "acquisition refusal");
-      expect(failure.message).toContain("Setup failed");
-      await settled("valid");
-      await expect(readFile(effects, "utf8")).resolves.toBe("acquire\n");
       await expect(readFile(calls, "utf8")).resolves.toBe("");
 
       const { config, paths } = await seedManaged(box, gatewayBinary);
       const trap = await wirePeer(box, config.socketPath);
       const configured = await inventory(box.root, ["calls", "effects"]);
+      await refuse("setup");
+      await refuse("reset");
       command("doctor", "doctor");
       const doctor = await next(({ method }) => method === "notify", "Doctor report");
       expect(doctor.message).toContain("Peers doctor (read-only)");
@@ -275,7 +255,7 @@ export default function(pi) {
       }
       expect(trap.connections).toStrictEqual([]);
       await expect(inventory(box.root, ["calls", "effects"])).resolves.toStrictEqual(configured);
-      await expect(readFile(effects, "utf8")).resolves.toBe("acquire\n");
+      await expect(readFile(effects, "utf8")).resolves.toBe("");
       pi.stdin?.end();
       await expect(bounded(started.exited, "Pi RPC EOF exit")).resolves.toStrictEqual({
         code: 0,

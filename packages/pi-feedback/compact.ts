@@ -1,6 +1,7 @@
 import { readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import type { JsonValue } from "@earendil-works/pi-ai";
-import { Option, Schema } from "effect";
+import { getOrUndefined, liftThrowable } from "effect/Option";
+import { String as SchemaString, Struct, decodeUnknownOption, optional } from "effect/Schema";
 import { errnoCode } from "../shared/errno.ts";
 import { isOneOf } from "../shared/is-one-of.ts";
 import { groupId } from "./fingerprint.ts";
@@ -16,6 +17,7 @@ import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import { linkedSignals, linkIndex } from "./links.ts";
 import { exampleOf, groupRecordHistory, isClosing, isRecord } from "./queue.ts";
 import { isEarlier } from "./rates.ts";
+import type { Stamp } from "./rates.ts";
 import { sessionCreatedAt, sessionStarts, settles } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
@@ -30,12 +32,12 @@ const RETIRED = new Set(["verdict", "same_cause", "owner"] as const);
 
 type Signal = Extract<LedgerEvent, { readonly type: "signal" }>;
 
-const RowHead = Schema.Struct({
-  type: Schema.optional(Schema.String),
-  id: Schema.optional(Schema.String),
+const RowHead = Struct({
+  type: optional(SchemaString),
+  id: optional(SchemaString),
 });
 
-const decodeHead = Schema.decodeUnknownOption(RowHead);
+const decodeHead = decodeUnknownOption(RowHead);
 
 type Row = { readonly line: string; readonly event: LedgerEvent | undefined };
 
@@ -46,8 +48,6 @@ type Compacted = {
   readonly removed: number;
   readonly shortened: number;
 };
-
-type Stamp = Pick<LedgerEvent, "at" | "id">;
 
 type GroupFacts = {
   firstRecord?: Stamp;
@@ -75,13 +75,11 @@ type Parsed = {
   readonly event: LedgerEvent | undefined;
 };
 
-const parseWellFormed = Option.liftThrowable<[string], unknown>((line) =>
-  JSON.parse(line, wellFormed),
-);
+const parseWellFormed = liftThrowable<[string], unknown>((line) => JSON.parse(line, wellFormed));
 
 function parseRow(line: string): Parsed | undefined {
-  const value = Option.getOrUndefined(parseWellFormed(line));
-  const head = Option.getOrUndefined(decodeHead(value));
+  const value = getOrUndefined(parseWellFormed(line));
+  const head = getOrUndefined(decodeHead(value));
 
   return head === undefined ? undefined : { head, event: decodeLedgerEvent(value) };
 }

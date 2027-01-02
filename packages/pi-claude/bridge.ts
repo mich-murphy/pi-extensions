@@ -17,6 +17,7 @@ import type {
 import { Result } from "effect";
 import { buildAgentRequest, endsWithPrintedToolCall } from "./agent-request";
 import type { AgentRequest } from "./agent-request";
+import type { PublishReset } from "./resume";
 import { SdkProviderDefect } from "./sdk/errors";
 import type { SdkRunError, SdkTurnFailure } from "./sdk/errors";
 import { formatSdkRunError, writeSdkFailureDiagnostic } from "./sdk/failure-diagnostics";
@@ -57,7 +58,7 @@ export type BridgeEvent =
   | { readonly type: "usage"; readonly usage: TokenUsage }
   | { readonly type: "done"; readonly reason: "stop" | "length" }
   | { readonly type: "tool_calls"; readonly calls: ReadonlyArray<DeferredCall> }
-  | { readonly type: "failed"; readonly error: SdkRunError };
+  | { readonly type: "failed"; readonly error: SdkRunError; readonly resetsAt?: number };
 
 export type AgentSdkRun = (
   request: AgentRequest,
@@ -94,6 +95,7 @@ class AssistantMessageWriter {
   constructor(
     private readonly model: Model<Api>,
     private readonly signal: AbortSignal | undefined,
+    private readonly publishReset: PublishReset | undefined,
   ) {
     this.output = initialAssistantMessage(model);
     this.stream.push({ type: "start", partial: this.output });
@@ -157,7 +159,7 @@ class AssistantMessageWriter {
       }
 
       case "failed": {
-        this.fail(event.error);
+        this.fail(event.error, event.resetsAt);
       }
     }
   }
@@ -179,7 +181,7 @@ class AssistantMessageWriter {
     }
   }
 
-  private fail(error: SdkTurnFailure): void {
+  private fail(error: SdkTurnFailure, resetsAt?: number): void {
     if (this.ended) {
       return;
     }
@@ -190,6 +192,9 @@ class AssistantMessageWriter {
     try {
       this.closeOpenBlock();
       this.output.errorMessage = formatSdkRunError(error);
+      if (resetsAt !== undefined && this.output.stopReason === "error") {
+        Result.try(() => this.publishReset?.(resetsAt, this.output));
+      }
       this.stream.push({ type: "error", reason: this.output.stopReason, error: this.output });
     } finally {
       this.stream.end(this.output);
@@ -289,6 +294,7 @@ export type AgentSdkStreamInput = {
   readonly context: TranscriptContext;
   readonly options: SimpleStreamOptions | undefined;
   readonly run: AgentSdkRun;
+  readonly publishReset?: PublishReset;
 };
 
 export function createAgentSdkStream({
@@ -296,8 +302,9 @@ export function createAgentSdkStream({
   context,
   options,
   run,
+  publishReset,
 }: AgentSdkStreamInput): AssistantMessageEventStream {
-  const writer = new AssistantMessageWriter(model, options?.signal);
+  const writer = new AssistantMessageWriter(model, options?.signal, publishReset);
   void writer.pump(() => run(buildAgentRequest(context), model, options));
 
   return writer.stream;

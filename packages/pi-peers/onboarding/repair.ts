@@ -2,8 +2,8 @@ import { randomBytes } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
-import { decodeConfiguration, parseConfigurationJson, visibleText } from "../adapter/config.js";
-import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.js";
+import { decodeConfiguration, parseConfigurationJson, visibleText } from "../adapter/config.ts";
+import { LIVE_VERSION_UNKNOWN, restartAndConnect } from "./activation.ts";
 import {
   changedSetupFiles,
   executableDigest,
@@ -12,19 +12,18 @@ import {
   savedState,
   setupPaths,
   startOver,
-} from "./backend.js";
-import type { SetupBackend } from "./backend.js";
+} from "./backend.ts";
+import type { SetupBackend } from "./backend.ts";
 import {
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
   olderGatewayVersion,
-} from "./catalog.js";
-import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.js";
-import { gatewayVersion, validateExecutable } from "./managed.js";
-import { actionForm, BLOCKED_HELP, withTechnical } from "./menu/forms.js";
-import type { Progress } from "./menu/forms.js";
-import type { Screen } from "./menu/model.js";
-import type { Outcome, Step } from "./menu/progress.js";
+} from "./catalog.ts";
+import { createPrivate, digest, durableUnlink, regularBytes, withSetupLock } from "./files.ts";
+import { gatewayVersion, validateExecutable } from "./managed.ts";
+import { BLOCKED_HELP, reviewedAction, withTechnical } from "./menu/forms.ts";
+import type { Flow } from "./menu/forms.ts";
+import type { Outcome, Step } from "./menu/progress.ts";
 import {
   failedWith,
   INCOMPLETE_NEXT,
@@ -32,10 +31,10 @@ import {
   pendingOutcome,
   refusalText,
   SAVED_NEXT,
-} from "./outcome.js";
-import { replaceOwned } from "./owned-file.js";
-import { RefusalError, SETTINGS_CHANGED, SetupUnfinishedError } from "./refusal.js";
-import type { Acquisition, GatewayControl, Reconnect, UpdateOffer } from "./route.js";
+} from "./outcome.ts";
+import { replaceOwned } from "./owned-file.ts";
+import { RefusalError, SETTINGS_CHANGED, SetupUnfinishedError } from "./refusal.ts";
+import type { Acquisition, GatewayControl, Reconnect, UpdateOffer } from "./route.ts";
 import {
   cachedSchema,
   managedSchema,
@@ -44,7 +43,7 @@ import {
   decodeGateway,
   isRetiredRemote,
   parseJson,
-} from "./schema.js";
+} from "./schema.ts";
 
 const decodeRepair = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -374,42 +373,30 @@ export async function updateRoute(
   return {
     installed,
     pinned,
-    screen: (progress) =>
-      actionForm({
-        title: "Update gateway",
-        note: `Gateway ${installed} is installed; this version of pi-peers pins ${pinned}. Update installs the verified ${pinned} and asks the shared gateway to restart once only if its machine name matches.`,
-        details: () =>
-          withTechnical(
-            [
-              `Update downloads or builds the verified gateway ${pinned} and records it as this setup's program.`,
-              "Settings and keys are kept. If the machine name changed, close the Pi sessions using this socket and reopen Pi to use the new program.",
-            ],
-            [
-              route.description,
-              `Same crash-safe install-record update as repair (repair.json ledger, no previous copy kept). Update does not delete the old program; the next gateway start removes its install folder once no setup record names it and it is over an hour old.`,
-            ],
-          ),
-        detailsDescription: "What updating downloads, changes and restarts.",
-        consent: () => ({
-          label: "Update gateway",
-          action: "Update",
-          gate:
-            backend === undefined
-              ? { kind: "blocked", reason: route.blocked ?? "no verified gateway download" }
-              : { kind: "ready", value: backend },
-          description: `Install ${pinned}, restart the gateway once if its machine name matches, and reconnect this Pi.`,
-          blockedHelp: BLOCKED_HELP,
-          run: (chosen) => {
-            progress("Updating", UPDATE_STEPS, async (step) => updateWork(update, chosen, step));
-          },
-        }),
-      }),
+    open: reviewedAction(
+      "Update",
+      "Updating",
+      withTechnical(
+        [
+          `Gateway ${installed} is installed; this version of pi-peers pins ${pinned}. Update installs the verified ${pinned} and asks the shared gateway to restart once only if its machine name matches.`,
+          `Update downloads or builds the verified gateway ${pinned} and records it as this setup's program.`,
+          "Settings and keys are kept. If the machine name changed, close the Pi sessions using this socket and reopen Pi to use the new program.",
+        ],
+        [
+          route.description,
+          "Same crash-safe install-record update as repair (repair.json ledger, no previous copy kept). Update does not delete the old program; the next gateway start removes its install folder once no setup record names it and it is over an hour old.",
+        ],
+      ),
+      async (step) => updateWork(update, requireBackend(backend), step),
+      backend === undefined
+        ? { blocked: `${route.blocked ?? "No verified gateway download"}. ${BLOCKED_HELP}` }
+        : undefined,
+    ),
   };
 }
 
 export type RepairRoute = {
-  readonly blocked: boolean;
-  readonly screen: (progress: Progress) => Screen;
+  readonly open: Flow;
 };
 
 export async function repairRoute(
@@ -435,41 +422,32 @@ export async function repairRoute(
   const { backend } = route;
 
   return {
-    blocked: backend === undefined,
-    screen: (progress) =>
-      actionForm({
-        title: "Setup",
-        note: requireRemote
-          ? "Linking a remote computer needs a newer gateway program that supports Tailscale. Repair installs a verified one first; your settings and this session are kept."
-          : "The gateway program setup installed is missing, changed or too old. Repair replaces only that program; your settings and this session are kept.",
-        details: () =>
-          withTechnical(
-            [
-              owned.ledger === undefined
-                ? "Repair downloads or builds a verified gateway for this setup."
-                : "Repair checks the saved gateway before reuse. No download is needed.",
-              "Settings and this session are kept. Nothing is restarted.",
-            ],
-            [route.description, REPAIR_TECHNICAL(owned)],
-          ),
-        detailsDescription: "What repair changes and keeps.",
-        consent: () => ({
-          label: "Repair installation",
-          action: "Repair",
-          gate:
-            backend === undefined
-              ? { kind: "blocked", reason: "no verified gateway download" }
-              : { kind: "ready", value: backend },
-          description: "Replace only the gateway program, then reconnect this Pi.",
-          blockedHelp: BLOCKED_HELP,
-          run: (chosen) => {
-            progress("Repairing", STEPS, async (step) =>
-              repairWork(agentDir, owned, chosen, reconnect, step),
-            );
-          },
-        }),
-      }),
+    open: reviewedAction(
+      "Repair",
+      "Repairing",
+      withTechnical(
+        [
+          requireRemote
+            ? "Linking a remote computer needs a newer gateway program that supports Tailscale. Repair installs a verified one first; your settings and this session are kept."
+            : "The gateway program setup installed is missing, changed or too old. Repair replaces only that program; your settings and this session are kept.",
+          owned.ledger === undefined
+            ? "Repair downloads or builds a verified gateway for this setup."
+            : "Repair checks the saved gateway before reuse. No download is needed.",
+          "Settings and this session are kept. Nothing is restarted. Repair then reconnects this Pi.",
+        ],
+        [route.description, REPAIR_TECHNICAL(owned)],
+      ),
+      async (step) => repairWork(agentDir, owned, requireBackend(backend), reconnect, step),
+      backend === undefined ? { blocked: BLOCKED_HELP } : undefined,
+    ),
   };
+}
+
+function requireBackend(backend: SetupBackend | undefined): SetupBackend {
+  if (backend === undefined) {
+    throw new Error(BLOCKED_HELP);
+  }
+  return backend;
 }
 
 async function repairLedger(

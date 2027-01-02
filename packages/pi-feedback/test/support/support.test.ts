@@ -16,12 +16,12 @@ import {
   dismiss,
   excluded,
   ledgerFaults,
+  legacySearchOutcome,
   reopen,
   report,
   resolve,
   rowAt,
   rowId,
-  searchOutcome,
   sessionId,
   signal,
   triage,
@@ -208,7 +208,7 @@ describe("shared feedback fixtures", () => {
       dismiss(7),
       reopen(8),
       triage(9),
-      searchOutcome(10),
+      legacySearchOutcome(10),
     ];
     await ledger.writeRows(fixtures);
     const raw = await ledger.readRaw();

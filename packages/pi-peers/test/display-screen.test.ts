@@ -1,248 +1,145 @@
 import { describe, expect, test } from "vitest";
-import { bottomBorderBelow, readMenu } from "../../../test-support/bombadil-menu.ts";
-import { outcomeOf, readPeers } from "./bombadil/peers-screen.ts";
+import { readPeers } from "./bombadil/peers-screen.ts";
 
 const border = "─".repeat(80);
-const rootHint = "Enter select · Esc close";
-const reportHint = "Enter close · Esc back";
+const selectHint = " ↑↓ navigate  enter select  escape/ctrl+c cancel";
+const inputHint = " enter submit  escape/ctrl+c cancel";
+
+function dialog(
+  title: string,
+  body: ReadonlyArray<string>,
+  controls: ReadonlyArray<string>,
+  hint = selectHint,
+) {
+  return [border, "", ` ${title}`, ...body, "", ...controls, "", hint, "", border];
+}
+
+const result = (headline: string, ...lines: Array<string>) =>
+  readPeers(dialog("Result", [headline, ...lines], [" → Close"]));
 
 describe("Bombadil screen facts", () => {
-  test("reads the root menu inside Pi chrome without counting transcript arrows", () => {
-    const body = [
-      "",
-      "→ Status     Not set up",
-      "Setup      Set up",
-      "Doctor",
-      "",
-      "Show whether peers is connected → details",
-    ];
-    expect(
-      readPeers(
-        [
-          "→ chat text with a cursor",
-          "Peers",
-          ...body,
-          rootHint,
-          border,
-          ">",
-          "probe:ok peers ⋯ setting up",
-        ],
-        20,
-      ),
-    ).toStrictEqual({
-      body,
+  test("reads the root selector inside Pi chrome without counting transcript arrows", () => {
+    const probe = "probe:ok peers ⋯ setting up";
+    const screen = readPeers([
+      selectHint,
+      " → chat text with a cursor",
+      ...dialog("Peers", [], [" → Status: Not set up", "   Setup: Set up", "   Doctor"]),
+      ">",
+      probe,
+    ]);
+    expect(screen.dialog).toStrictEqual({
       title: "Peers",
-      path: ["Peers"],
-      depth: 0,
-      hint: rootHint,
-      hintGroups: { keys: "Enter select", esc: "close" },
-      cursors: 1,
-      selected: "Status",
-      titleShown: true,
-      hintShown: true,
-      bottomShown: true,
-      kind: "root",
-      esc: "close",
-      rows: [
-        { label: "Status", value: "Not set up" },
-        { label: "Setup", value: "Set up" },
-        { label: "Doctor", value: "" },
-      ],
-      scrollTop: 1,
+      lines: [],
+      page: 1,
+      pages: 1,
+      options: ["Status: Not set up", "Setup: Set up", "Doctor"],
+      selected: "Status: Not set up",
+      highlights: 1,
+      input: false,
+      inputText: null,
+    });
+    expect(screen).toMatchObject({
+      result: false,
       headline: null,
       outcome: null,
-      nextFollows: null,
-      editorText: null,
-      steps: { done: 0, running: 0, pending: 0 },
-      reported: [],
-      statusOff: true,
+      statusOff: false,
       footer: "peers ⋯ setting up",
-      probe: "probe:ok peers ⋯ setting up",
+      probe,
       consent: null,
-      reports: null,
-      height: 20,
+      reports: 0,
+      working: false,
+      commandDraft: null,
     });
   });
 
   test.each([
-    {
-      view: "list",
-      kind: "list",
-      path: ["Peers", "Setup"],
-      row: "→ Mode  Local only",
-      hint: "Enter select · Esc back",
-      selected: "Mode",
-      cursors: 1,
-      editorText: null,
-    },
-    {
-      view: "editor",
-      kind: "editor",
-      path: ["Peers", "Setup", "Label"],
-      row: "> alpha",
-      hint: "Enter save · Esc back",
-      selected: null,
-      cursors: 0,
-      editorText: "alpha",
-    },
-    {
-      view: "empty editor",
-      path: ["Peers", "Setup", "Label"],
-      row: ">",
-      hint: "Enter save · Esc back",
-      selected: null,
-      cursors: 0,
-      editorText: "",
-      kind: "editor",
-    },
-    {
-      view: "editor with no input row",
-      path: ["Peers", "Setup", "Label"],
-      row: "Enter a label",
-      hint: "Enter save · Esc back",
-      selected: null,
-      cursors: 0,
-      editorText: null,
-      kind: "editor",
-    },
-    {
-      view: "toggle",
-      kind: "toggle",
-      path: ["Peers", "Setup", "Permissions"],
-      row: "→ read  On",
-      hint: "Enter toggle · Esc back",
-      selected: "read",
-      cursors: 1,
-      editorText: null,
-    },
-  ])(
-    "reads the $view using only its own body",
-    ({ kind, path, row, hint, selected, cursors, editorText }) => {
-      expect(
-        readPeers(["> other Pi text", path.join(" › "), row, hint, border, ">"], 20),
-      ).toMatchObject({
-        kind,
-        path,
-        depth: path.length - 1,
-        esc: "back",
-        selected,
-        cursors,
-        editorText,
-        body: [row],
-      });
-    },
-  );
-
-  test("counts progress steps without treating their glyphs as an outcome", () => {
+    ["Mode: Local only", "Setup"],
+    ["Discover: On", "Permissions"],
+  ])("reads the selected option %s only from the dialog controls", (selected, title) => {
     expect(
-      readPeers(
-        [
-          "Peers › Setup › Applying",
-          "✓ Check plan",
-          "… Download gateway (2s)",
-          "· Start gateway",
-          "Working… · Esc hide",
-          border,
-        ],
-        20,
-      ),
+      readPeers(dialog(title, [" → misleading title"], [` → ${selected}`])).dialog,
     ).toMatchObject({
-      kind: "progress",
-      esc: "hide",
-      depth: 2,
-      cursors: 0,
+      title,
+      lines: ["→ misleading title"],
+      selected,
+      options: [selected],
+      highlights: 1,
+      input: false,
+      inputText: null,
+    });
+  });
+
+  test.each([
+    ["editor", ["> alpha"], "alpha"],
+    ["empty editor", [">"], ""],
+    ["editor with no input row", [], ""],
+  ] as const)("reads the %s using only its own body", (_name, rows, inputText) => {
+    const title = "Label: alpha (blank keeps current)";
+    const screen = readPeers(["> other Pi text", ...dialog(title, [], rows, inputHint)]);
+    expect(screen.dialog).toMatchObject({
+      title,
+      input: true,
+      inputText,
+      selected: null,
+      highlights: 0,
+      options: [],
+    });
+  });
+
+  test.each([
+    ["peers ⋯ checking setup", true, false],
+    ["peers ⋯ setting up", false, false],
+    ["peers ⋯ Download gateway", false, true],
+  ])("does not mistake progress %s for an outcome", (footer, loading, working) => {
+    expect(readPeers(["✓ Check plan", `probe:ok ${footer}`])).toMatchObject({
+      loading,
+      working,
+      result: false,
       headline: null,
       outcome: null,
-      reported: [],
-      steps: { done: 1, running: 1, pending: 1 },
     });
   });
 
   test.each([
-    { headline: "✓ Peers set up — connected as alpha", outcome: "ok" },
-    { headline: "✗ Setup failed: unexpected error", outcome: "fail" },
-  ])("reads the result screen headed $headline", ({ headline, outcome }) => {
-    expect(
-      readPeers(["Peers › Setup › Result", headline, "Machine  alpha", reportHint, border], 20),
-    ).toMatchObject({
-      kind: "outcome",
-      esc: "back",
-      depth: 2,
+    ["✓ Peers set up — connected as alpha", "ok"],
+    ["✗ Setup failed: unexpected error", "fail"],
+  ])("reads the result screen headed %s", (headline, outcome) => {
+    expect(result(headline, "Machine: alpha")).toMatchObject({
+      dialog: { title: "Result", lines: [headline, "Machine: alpha"], selected: "Close" },
+      result: true,
       headline,
       outcome,
-      reported: [headline],
-      steps: { done: 0, running: 0, pending: 0 },
-      nextFollows: null,
-    });
-  });
-
-  test("uses the first hint after the title and counts only body cursors", () => {
-    const hint = "Enter x · Esc back";
-    expect(
-      readMenu([hint, "→ chat text with a cursor", "Title", "→ a  1", hint, border, hint], {
-        title: /^Title$/u,
-        hint: /^Enter x · Esc (?<esc>back)$/u,
-        separator: " › ",
-      }),
-    ).toStrictEqual({
-      title: "Title",
-      path: ["Title"],
-      depth: 0,
-      hint,
-      hintGroups: { esc: "back" },
-      body: ["→ a  1"],
-      cursors: 1,
-      selected: "a",
-      titleShown: true,
-      hintShown: true,
-      bottomShown: true,
     });
   });
 
   test.each([
-    { name: "ordinary chrome", row: "Notes · Esc back extra", hintShown: false, kind: null },
-    { name: "a clipped title", row: rootHint, hintShown: true, kind: "root" },
-    { name: "an unrelated hint", row: "Notes · Esc back", hintShown: true, kind: null },
-  ])(
-    "does not promote unrelated rows when the title is missing in $name",
-    ({ row, hintShown, kind }) => {
-      expect(readPeers(["→ unrelated", "probe:ok", "> prompt", row], 20)).toMatchObject({
-        title: null,
-        path: null,
-        depth: -1,
-        kind,
-        titleShown: false,
-        hintShown,
-        body: [],
-        cursors: 0,
-        selected: null,
-      });
-    },
-  );
+    ["ordinary chrome", "Notes · Esc back extra"],
+    ["unrelated hint", "Notes · Esc back"],
+    ["a missing bottom border", selectHint],
+  ])("does not promote unrelated rows with %s", (_name, hint) => {
+    expect(readPeers([" → unrelated", "probe:ok", "> prompt", hint]).dialog).toBeNull();
+  });
+
+  test("does not infer a title from a clipped selector", () => {
+    expect(readPeers([" → Setup", "", selectHint, "", border]).dialog).toMatchObject({
+      title: null,
+      selected: "Setup",
+      highlights: 1,
+    });
+  });
 
   test.each([
-    {
-      name: "editor instead of a border",
-      rows: ["Peers", "→ Status", rootHint, ">"],
-      shown: false,
-    },
-    {
-      name: "border on a later row",
-      rows: ["Peers", "→ Status", rootHint, ">", border],
-      shown: false,
-    },
-    { name: "partial rule", rows: ["Peers", "→ Status", rootHint, "────x"], shown: false },
-    {
-      name: "full rule immediately below",
-      rows: ["Peers", "→ Status", rootHint, border],
-      shown: true,
-    },
-  ])("checks the bottom edge with $name", ({ rows, shown }) => {
-    expect(readPeers(rows, rows.length).bottomShown).toBe(shown);
+    ["editor instead of a border", [">"], false],
+    ["border on a later row", [">", border], false],
+    ["partial rule", ["────x"], false],
+    ["full rule immediately below the spacer", [border], true],
+  ] as const)("checks the bottom edge with %s", (_name, rows, shown) => {
+    const view = dialog("Peers", [], [" → Status"]);
+    expect(readPeers([...view.slice(0, -1), ...rows]).dialog !== null).toBe(shown);
   });
 
   test("a rule on row zero cannot be the bottom border without a hint", () => {
-    expect(bottomBorderBelow([border], -1)).toBe(false);
+    expect(readPeers([border]).dialog).toBeNull();
   });
 
   test.each([
@@ -258,96 +155,60 @@ describe("Bombadil screen facts", () => {
     ["✗ Failed: unexpected error", "fail"],
     ["✓ Gateway updated to 1.2.3", "ok"],
     ["! Gateway update saved", "pending"],
+    ["✓ Gateway 1.2.3 installed", "ok"],
     ["✗ Update failed: unexpected error", "fail"],
     ["! Settings saved — not active yet", null],
     ["✗ Setup failed — unexpected error", null],
     ["✓ Config file: ok", null],
     ["Machine: alpha", null],
   ])("classifies headline %s as %s", (headline, outcome) => {
-    expect(outcomeOf(headline)).toBe(outcome);
+    expect(result(headline).outcome).toBe(outcome);
   });
 
   test.each([
-    {
-      name: "next before facts",
-      body: [
-        "",
-        "✓ Peers turned off",
-        "",
-        "Next: Other open Pi sessions stay connected until they close.",
-        "",
-        "Saved copy: /x/pi-peers.json.disabled-1",
-      ],
+    [
+      "next before facts",
+      ["Next: Other sessions stay connected.", "Saved copy: /x/pi-peers.json.disabled-1"],
+      true,
+    ],
+    ["fact before next", ["Machine: alpha", "Next: Choose Reconnect."], false],
+    ["no next step", [], true],
+  ] as const)("reads outcome ordering with %s", (_name, lines, nextFollows) => {
+    expect(result("✓ Peers turned off", ...lines)).toMatchObject({
       headline: "✓ Peers turned off",
       outcome: "ok",
-      nextFollows: true,
-      scrollTop: 1,
-    },
-    {
-      name: "fact before next",
-      body: ["! Settings saved but not active yet", "Machine: alpha", "Next: Choose Reconnect."],
-      headline: "! Settings saved but not active yet",
-      outcome: "pending",
-      nextFollows: false,
-      scrollTop: 1,
-    },
-    {
-      name: "no next step",
-      body: ["✓ Peers turned off"],
-      headline: "✓ Peers turned off",
-      outcome: "ok",
-      nextFollows: null,
-      scrollTop: 1,
-    },
-    {
-      name: "scrolled past headline",
-      body: ["Gateway: x", "(3–4 of 9)"],
+      nextFollows,
+    });
+  });
+
+  test("does not take a later page's first line for the result headline", () => {
+    expect(
+      readPeers(dialog("Result (3/9)", ["✓ Peers turned off"], [" → Back", "   Next page"])),
+    ).toMatchObject({
+      dialog: { title: "Result", page: 3, pages: 9 },
+      result: true,
       headline: null,
       outcome: null,
-      nextFollows: null,
-      scrollTop: 3,
-    },
-  ])(
-    "reads outcome ordering and scroll position with $name",
-    ({ body, headline, outcome, nextFollows, scrollTop }) => {
-      expect(readPeers(["Peers › Result", ...body, reportHint, border], 20)).toMatchObject({
-        kind: "outcome",
-        headline,
-        outcome,
-        nextFollows,
-        scrollTop,
-      });
-    },
-  );
+    });
+  });
 
   test("reads only list rows and takes consent counters from the probe", () => {
     const probe = "probe:ok consent:Disable#3 reports:2";
     expect(
-      readPeers(
-        [
-          "reports:9 consent:Apply#88",
-          "Peers › Setup",
-          "Nothing changes until you choose Apply.",
-          "",
-          "Mode            Local only",
-          "Review details",
-          "→ Apply         No changes",
-          "(3/5)",
-          "",
-          "Change a setting above first.",
-          "Enter select · Esc back",
-          border,
-          probe,
-        ],
-        20,
-      ),
+      readPeers([
+        "reports:9 consent:Apply#88",
+        ...dialog(
+          "Setup",
+          ["Nothing changes until you choose Apply."],
+          ["   Mode: Local only", "   Review details", " → Apply: No changes", "(3/5)"],
+        ),
+        probe,
+      ]),
     ).toMatchObject({
-      selected: "Apply",
-      rows: [
-        { label: "Mode", value: "Local only" },
-        { label: "Review details", value: "" },
-        { label: "Apply", value: "No changes" },
-      ],
+      dialog: {
+        selected: "Apply: No changes",
+        options: ["Mode: Local only", "Review details", "Apply: No changes"],
+      },
       probe,
       reports: 2,
       consent: { action: "Disable", count: 3 },
@@ -360,8 +221,12 @@ describe("Bombadil screen facts", () => {
     ["Peers is not set up", true],
     ["Connected as alpha", false],
   ])("reads status with %s and no probe counters", (status, statusOff) => {
-    expect(
-      readPeers(["Peers › Status", status, "Enter scroll · Esc back", border, "probe:ok"], 20),
-    ).toMatchObject({ kind: "report", statusOff, probe: "probe:ok", consent: null, reports: null });
+    expect(readPeers([...dialog("Status", [status], [" → Back"]), "probe:ok"])).toMatchObject({
+      dialog: { title: "Status" },
+      statusOff,
+      probe: "probe:ok",
+      consent: null,
+      reports: 0,
+    });
   });
 });

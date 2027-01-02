@@ -19,12 +19,7 @@ import { journal } from "./support/journal.js";
 
 const otherSnapshot = "d".repeat(64);
 const label = "Reviewed replacement";
-const reviewChoices = [
-  "Activate saved configuration",
-  "Review details",
-  "Back",
-  "Connect and activate: Ready",
-];
+const reviewChoices = ["Activate saved configuration", "Activate"];
 const before = (
   outcome: PeersEventPayloads["agent_before_settle"]["outcome"],
 ): PeersEventPayloads["agent_before_settle"] => ({
@@ -114,7 +109,7 @@ async function replacementHost() {
     const reviewedHash = await saveLabel(seed);
     const work = edit(host, reviewChoices);
     await work.choose;
-    const details = await work.menu.dialog(2);
+    const details = await work.menu.screen(1);
     expect(details.title).toContain(
       `expected SHA256 ${reviewedHash}. Guarded admission never uses a different generation.`,
     );
@@ -211,7 +206,7 @@ describe("Peers reviewed managed replacement", () => {
     expect(gateway.frames.map(({ frame }) => frame.op)).toStrictEqual(["register", "discover"]);
     expect(gateway.connections).toHaveLength(1);
     expect(setup.ensures.items).toStrictEqual([original.peer.runtimeNonce]);
-    expect(host.statuses.items).toStrictEqual(footers);
+    expect(host.statuses.items.filter(({ key }) => key === "peers")).toStrictEqual(footers);
     expect(host.notifications.items).toStrictEqual([]);
     expect(host.reports.items).toStrictEqual([]);
     setup.release(undefined);
@@ -228,7 +223,7 @@ describe("Peers reviewed managed replacement", () => {
       "discover",
       "register",
     ]);
-    expect(host.statuses.items).toStrictEqual(footers);
+    expect(host.statuses.items.filter(({ key }) => key === "peers")).toStrictEqual(footers);
     expect(setup.disposed.items).toStrictEqual([]);
     const identity = accept(registered, "desk");
     await work.done;
@@ -237,7 +232,9 @@ describe("Peers reviewed managed replacement", () => {
       ok: true,
       headline: "✓ Saved configuration activated",
     });
-    expect(host.statuses.items.slice(footers.length)).toStrictEqual([
+    expect(
+      host.statuses.items.filter(({ key }) => key === "peers").slice(footers.length),
+    ).toStrictEqual([
       { key: "peers", text: "peers ✓" },
       { key: "peers", text: "peers ✓" },
     ]);
@@ -294,7 +291,7 @@ describe("Peers reviewed managed replacement", () => {
       { key: "peers", text: "peers ✓" },
       { key: "peers", text: "peers ⋯ setting up" },
     ];
-    expect(host.statuses.items).toStrictEqual(footers);
+    expect(host.statuses.items.filter(({ key }) => key === "peers")).toStrictEqual(footers);
     expect(original.status().connected).toBe(true);
     expect(work.candidate.status().connected).toBe(false);
     expect(setup.disposed.items).toStrictEqual([]);
@@ -306,19 +303,15 @@ describe("Peers reviewed managed replacement", () => {
     expect(setup.disposed.items).toStrictEqual([original]);
     await expect(host.tools.run("peers_take")).resolves.toMatchObject(noOwner);
     accept(pending, "desk");
-    const abandoned = await work.menu.dialog(reviewChoices.length);
-    expect(abandoned.title).toContain(
-      "This session ended. Start a new Pi session to use the saved settings.",
-    );
-    abandoned.answer("Close");
+    expect(work.menu.screens).toHaveLength(reviewChoices.length);
     await work.done;
     expect(setup.disposed.items).toStrictEqual([original, work.candidate]);
     expect(work.candidate.client.isClosed()).toBe(true);
     await pending.connection.closed;
     work.candidate.publishStatus();
-    expect(host.statuses.items.slice(footers.length)).toStrictEqual([
-      { key: "peers", text: undefined },
-    ]);
+    expect(
+      host.statuses.items.filter(({ key }) => key === "peers").slice(footers.length),
+    ).toStrictEqual([{ key: "peers", text: undefined }]);
     expect(host.notifications.items).toStrictEqual([]);
     expect(host.reports.items).toStrictEqual([]);
     expect(host.messages.items).toStrictEqual([]);

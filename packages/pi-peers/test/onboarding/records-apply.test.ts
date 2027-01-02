@@ -14,11 +14,7 @@ import {
   setupPaths,
 } from "../../onboarding/backend.js";
 import type { SetupBackend } from "../../onboarding/backend.js";
-import { selectChoice } from "../../onboarding/dialog.js";
-import type { Progress } from "../../onboarding/menu/forms.js";
-import { MenuModel } from "../../onboarding/menu/model.js";
-import type { Screen } from "../../onboarding/menu/model.js";
-import type { Outcome } from "../../onboarding/menu/progress.js";
+import type { Flow } from "../../onboarding/menu/forms.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import type { ActivatePlan } from "../../onboarding/route.js";
 import { prepareSetup } from "../../onboarding/setup.js";
@@ -32,7 +28,6 @@ import {
   unexpected,
   backend,
   neverActivate,
-  failProgress,
   matcher,
   contains,
   matches,
@@ -43,8 +38,9 @@ import {
   extras,
   cacheOnly,
   setUp,
-  rows,
   approve,
+  drive,
+  reviewText,
   isFileSnapshot,
 } from "./records-support.js";
 import type { Tree, Paths, Stub, Box } from "./records-support.js";
@@ -91,12 +87,9 @@ async function seedPrivateSocketParents(box: Box, customParent: string, defaultP
   box.cleanup(async () => chmod(defaultParent, 0o700));
 }
 
-function reviewDetails(screen: (progress: Progress) => Screen) {
-  const details = rows(screen(failProgress)).find((row) => row.label === "Review details");
-  assert(details?.activation.kind === "open");
-  const report = details.activation.screen();
-  assert(report.kind === "report");
-  return report;
+async function reviewDetails(flow: Flow) {
+  const { prompts } = await drive(flow, ["Apply: Ready", "Back"]);
+  return reviewText(prompts).replaceAll(/\s+/gu, " ");
 }
 
 async function withTrustedFetch<T>(
@@ -339,28 +332,23 @@ describe("saved Peers setup records", () => {
       },
       description: "Sandbox gateway",
     });
-    const work = Promise.withResolvers<Outcome>();
     const steps: Array<string> = [];
     const titles = [
       "Getting the verified gateway",
       "Saving private configuration",
       "Starting the gateway and connecting",
     ];
-    assert(setup.screen);
-    const menu = new MenuModel(
-      setup.screen((_title, planned, run) => {
-        expect(planned).toStrictEqual(titles);
-        void run((step) => steps.push(step)).then(work.resolve, work.reject);
-      }),
-    );
-    menu.activate("machineId");
-    await menu.submit("reviewed-host");
-    menu.activate("permissions");
-    menu.toggle("discover");
-    menu.toggle("push");
-    menu.back();
-    menu.activate("apply");
-    const outcome = await work.promise;
+    const { prompts } = await drive(setup.open);
+    const machine = prompts[0]?.choices.find((label) => label.startsWith("Machine: "));
+    assert(machine !== undefined);
+    const outcome = await approve(setup.open, "Apply", (step) => steps.push(step), [
+      machine,
+      "reviewed-host",
+      "Permissions: 2 of 2 on",
+      "discover: On — See that this session exists",
+      "push: On — Send messages to this session (can wake the model at provider cost)",
+      "Back",
+    ]);
     expect(outcome.ok).toBe(saved);
     expect(outcome.next).toMatch(next);
     expect(steps).toStrictEqual(expectedSetupSteps(titles, saved));
@@ -382,7 +370,7 @@ describe("saved Peers setup records", () => {
       backend: { acquire: async () => stub.executable },
       description: "Sandbox gateway",
     });
-    const outcome = await approve(route.screen, "Apply");
+    const outcome = await approve(route.open, "Apply");
     expect(outcome.headline).toMatch(/settings saved but not active/iu);
     expect(outcome.next).toMatch(/choose Reconnect/iu);
     expect(outcome.technical).toContain("The gateway rejected registration");
@@ -453,18 +441,18 @@ describe("saved Peers setup records", () => {
         await host.command("setup");
         await host.command("reset");
         expect(host.notifications.items).toStrictEqual([
-          { message: "/peers setup needs an interactive session.", level: "warning" },
-          { message: "/peers reset needs an interactive session.", level: "warning" },
+          { message: "/peers setup needs Pi's terminal UI.", level: "warning" },
+          { message: "/peers reset needs Pi's terminal UI.", level: "warning" },
         ]);
       });
-      expect(host.menu.dialogs).toStrictEqual([]);
+      expect(host.menu.screens).toStrictEqual([]);
       expect(host.consents.items).toStrictEqual([]);
       expect(denied.acquire).not.toHaveBeenCalled();
       expect(old.calls()).toStrictEqual([]);
     },
   );
 
-  test("attended Setup waits for a real answer and abandonment writes nothing", async () => {
+  test("terminal Setup waits for a real answer and abandonment writes nothing", async () => {
     const box = await sandbox();
     const denied = backend();
     const runtime = vi.fn<typeof createAdapterRuntime>(unexpected);
@@ -473,42 +461,17 @@ describe("saved Peers setup records", () => {
     });
     await unchanged(box.root, async () => {
       const command = host.command("setup");
-      const open = await host.menu.dialog(0);
+      const open = await host.menu.screen(0);
       expect(open).toMatchObject({ choices: includes(["Apply: Ready"]) });
       await expect(tree(box.agentDir)).resolves.toBeUndefined();
       expect(denied.acquire).not.toHaveBeenCalled();
       open.answer(undefined);
-      const root = await host.menu.dialog(1);
-      root.answer(undefined);
       await command;
-      expect(host.notifications.items).toStrictEqual([
-        { message: "Cancelled. Nothing was changed.", level: "info" },
-      ]);
+      expect(host.notifications.items).toStrictEqual([]);
+      expect(host.reports.items).toStrictEqual([]);
     });
     expect(runtime).not.toHaveBeenCalled();
     expect(host.consents.items).toStrictEqual([]);
-  });
-
-  test("attended RPC rejects a forged setup choice before it can select Apply", async () => {
-    const box = await sandbox();
-    await unchanged(box.root, async () => {
-      await expect(
-        selectChoice(
-          {
-            mode: "rpc",
-            hasUI: true,
-            signal: box.signal,
-            ui: {
-              select: async () => "forged-option",
-              input: async () => undefined,
-              notify: ignore,
-            },
-          },
-          "Setup",
-          ["Apply: Ready", "Back"],
-        ),
-      ).resolves.toBeUndefined();
-    });
   });
 
   test("Setup does not follow or replace a dangling external adapter symlink", async () => {
@@ -543,10 +506,10 @@ describe("saved Peers setup records", () => {
       const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
         catalog: reviewedCatalog,
       });
-      const screen = route.screen;
-      assert(screen, "Setup did not open");
-      const report = reviewDetails(screen);
-      expect(report.lines().join("\n")).toContain(
+      const screen = route.open;
+      assert(screen !== undefined, "Setup did not open");
+      const report = await reviewDetails(screen);
+      expect(report).toContain(
         `Acquire 0.1.0 from reviewed native source ${reviewedCatalog.native.sourceRevision}, artifact manifest SHA256 ${reviewedCatalog.native.manifestSha256}`,
       );
       expect(fetcher).not.toHaveBeenCalled();
@@ -595,8 +558,8 @@ describe("saved Peers setup records", () => {
       const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
         catalog: { nix, native },
       });
-      assert(route.screen, "Setup did not open");
-      expect(reviewDetails(route.screen).lines().join("\n")).toContain(
+      assert(route.open !== undefined, "Setup did not open");
+      await expect(reviewDetails(route.open)).resolves.toContain(
         `Acquire 0.2.0 from reviewed nix source ${nix.sourceRevision}, source NAR hash ${nix.narHash}${clause}. Private dedicated install, no shell profile or OS service registration.`,
       );
       expect(fetcher).not.toHaveBeenCalled();
@@ -610,13 +573,13 @@ describe("saved Peers setup records", () => {
     const route = await prepareSetup(box.agentDir, activate, undefined, undefined, {
       catalog: { nix: null, native: null },
     });
-    assert(route.screen);
-    const review = reviewDetails(route.screen).lines().join("\n");
+    assert(route.open !== undefined);
+    const review = await reviewDetails(route.open);
     expect(review).toContain(`Reuse existing setup executable ${old.executable}`);
     expect(review).toContain("verified against its recorded SHA256");
     expect(review).toMatch(/config-generation-v1.*no download/iu);
     expect(activate).not.toHaveBeenCalled();
-    const result = await approve(route.screen, "Apply");
+    const result = await approve(route.open, "Apply");
     expect(result.ok).toBe(true);
     expect(activate).toHaveBeenCalledTimes(1);
     const record: unknown = JSON.parse(await readFile(paths.metadata, "utf8"));
@@ -658,16 +621,10 @@ describe("saved Peers setup records", () => {
         const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
           catalog: { nix, native },
         });
-        const screen = route.screen;
-        assert(screen);
+        const screen = route.open;
+        assert(screen !== undefined);
         const steps: Array<string> = [];
-        const outcome = await approve(
-          (run) =>
-            screen((title, plan, work) => {
-              run(title, plan, async () => work((step) => steps.push(step)));
-            }),
-          "Apply",
-        );
+        const outcome = await approve(screen, "Apply", (step) => steps.push(step));
         expect(outcome.ok).toBe(false);
         expect(outcome.next).toMatch(next);
         expect(steps).toStrictEqual([
@@ -694,16 +651,17 @@ describe("saved Peers setup records", () => {
         const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
           catalog: reviewedCatalog,
         });
+        const { prompts } = await drive(route.open, [
+          "Apply: Blocked: no verified gateway download for this platform",
+          "Back",
+        ]);
+        expect(reviewText(prompts)).toContain("See the pi-peers README for manual setup.");
         expect(
-          rows(route.screen?.(failProgress)).find((item) => item.label === "Apply"),
-        ).toMatchObject({
-          value: contains("Blocked"),
-          activation: { kind: "none" },
-        });
-        expect(route.cancelled()).toMatchObject({
-          level: "warning",
-          message: contains("Setup unavailable"),
-        });
+          prompts
+            .filter(({ title }) => title.startsWith("Review Apply"))
+            .flatMap(({ choices }) => choices),
+        ).not.toContain("Apply");
+
         expect(fetcher).not.toHaveBeenCalled();
       });
     });
@@ -722,8 +680,8 @@ describe("saved Peers setup records", () => {
         const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
           catalog: reviewedCatalog,
         });
-        assert(route.screen, "Setup did not open");
-        const result = await approve(route.screen, "Apply");
+        assert(route.open !== undefined, "Setup did not open");
+        const result = await approve(route.open, "Apply");
         expect(result).toMatchObject({
           ok: false,
           headline: `✗ Setup failed: ${box.agentDir} is writable by other users`,

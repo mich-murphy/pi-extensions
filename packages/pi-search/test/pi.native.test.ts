@@ -142,7 +142,6 @@ async function expectRootPackage(client: RpcClient) {
       "coffee",
       "feedback",
       "peers",
-      "retry",
       "scrollback",
       "search",
       "skills",

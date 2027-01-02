@@ -13,11 +13,7 @@ import {
 import type { SetupBackend } from "../../onboarding/backend.js";
 import { gatewayCatalog, pinnedGatewayVersion } from "../../onboarding/catalog.js";
 import { doctorReport } from "../../onboarding/doctor.js";
-import type { Progress } from "../../onboarding/menu/forms.js";
-import { MenuModel } from "../../onboarding/menu/model.js";
-import type { Screen } from "../../onboarding/menu/model.js";
 import { outcomeLevel } from "../../onboarding/menu/progress.js";
-import type { Outcome } from "../../onboarding/menu/progress.js";
 import { RefusalError } from "../../onboarding/refusal.js";
 import { updateRoute, repairRoute } from "../../onboarding/repair.js";
 import type { Acquisition, Reconnect, Restart } from "../../onboarding/route.js";
@@ -33,15 +29,15 @@ import {
   unexpected,
   backend,
   neverActivate,
-  failProgress,
-  contains,
+  setupReport,
   matches,
   tree,
   unchanged,
   lockCall,
   setUp,
-  rows,
   approve,
+  drive,
+  reviewText,
   substitute,
   safeVersionCalls,
   projection,
@@ -169,20 +165,6 @@ const repairLedgerEdits = [
 
 const expectedRepairLevel = (ok: boolean) => (ok ? "info" : "warning");
 
-function approveWithProgress(screen: (progress: Progress) => Screen) {
-  const finished = Promise.withResolvers<Outcome>();
-  const steps: Array<string> = [];
-  const planned: Array<string> = [];
-  const model = new MenuModel(
-    screen((_title, plan, work) => {
-      planned.push(...plan);
-      void work((step) => steps.push(step)).then(finished.resolve, finished.reject);
-    }),
-  );
-  model.activate("apply");
-  return { steps, planned, outcome: finished.promise };
-}
-
 function repairSteps(downloads: number) {
   const get = "Getting the verified gateway";
   const reconnect = "Reconnecting this Pi";
@@ -195,13 +177,6 @@ function repairReview(downloads: number) {
 
 function repairNext(ok: boolean) {
   return ok ? /settings and this session were kept.*choose Status/iu : /choose Reconnect/iu;
-}
-
-function openRepairReview(screen: Screen) {
-  const model = new MenuModel(screen);
-  model.activate("review");
-  assert(model.top.kind === "report");
-  return model.top.lines().join("\n");
 }
 
 describe("saved Peers setup records", () => {
@@ -258,23 +233,17 @@ describe("saved Peers setup records", () => {
       const route = await repairRoute(box.agentDir, acquisition, reconnect);
       assert(route, "repair not offered");
       expect(acquire).not.toHaveBeenCalled();
-      const preview = route.screen(failProgress);
-      assert(preview.kind === "list");
-      expect(preview.note).toMatch(
-        /missing, changed or too old.*settings and this session are kept/u,
-      );
-      const [review, apply] = rows(preview);
-      expect(review?.description).toMatch(/changes and keeps/u);
-      expect(apply?.description).toMatch(/replace only the gateway program.*reconnect/iu);
-      const details = openRepairReview(preview);
+      const preview = await drive(route.open);
+      const details = reviewText(preview.prompts);
+      expect(preview.prompts.at(-1)?.choices).toStrictEqual(["Back", "Repair"]);
+      expect(details).toMatch(/missing, changed or too old.*settings and this session are kept/u);
       expect(details).toMatch(repairReview(downloads));
       expect(details).toMatch(/settings and this session are kept.*nothing is restarted/iu);
       expect(details).toContain(paths.metadata);
       expect(details).toContain("repair.json");
-      const work = approveWithProgress(route.screen);
-      const result = await work.outcome;
-      expect(work.steps).toStrictEqual(repairSteps(downloads));
-      expect(work.planned).toStrictEqual(repairSteps(1).slice(1));
+      const steps: Array<string> = [];
+      const result = await approve(route.open, "Repair", (step) => steps.push(step));
+      expect(steps).toStrictEqual(repairSteps(downloads));
       expect(result.next).toMatch(repairNext(expectedOutcome.ok));
       expect(result).toMatchObject(expectedOutcome);
       expect(outcomeLevel(result)).toBe(expectedRepairLevel(expectedOutcome.ok));
@@ -350,7 +319,7 @@ describe("saved Peers setup records", () => {
       reconnect,
     );
     assert(route, "repair not offered");
-    await expect(approve(route.screen, "Repair installation")).resolves.toMatchObject({
+    await expect(approve(route.open, "Repair")).resolves.toMatchObject({
       ok: false,
       headline: "✗ Repair failed: the saved settings changed",
     });
@@ -375,7 +344,7 @@ describe("saved Peers setup records", () => {
     expect(route.value).toBe("Repair needed");
     await substitute(replacement.executable);
     await unchanged(box.agentDir, async () => {
-      const outcome = await approve(route.screen, "Repair installation");
+      const outcome = await approve(route.open, "Repair");
       expect(outcome.headline).toContain("Repair failed");
       expect(outcome.technical).toContain(
         "The new gateway program changed before it ran; it was not run",
@@ -403,7 +372,7 @@ describe("saved Peers setup records", () => {
           reconnect,
         );
         expect(blocked.value).toBe("Blocked");
-        expect(blocked.cancelled().message).toContain("Setup blocked");
+        await expect(setupReport(blocked)).resolves.toContain("Setup can't continue:");
       });
       expect(old.calls()).toStrictEqual([]);
       expect(replacement.calls()).toStrictEqual([]);
@@ -424,29 +393,17 @@ describe("saved Peers setup records", () => {
       });
       await unchanged(box.agentDir, async () => {
         const run = host.command("setup");
-        const form = await host.menu.dialog(0);
-        expect(form).toMatchObject({
-          choices: ["Review details", "Repair installation: Ready", "Back"],
-        });
+        const form = await host.menu.screen(0);
+        expect(form).toMatchObject({ choices: ["Back", "Repair"], permission: true });
         form.answer("Back");
-        const root = await host.menu.dialog(1);
-        root.answer(undefined);
         await run;
-        expect(host.notifications.items).toContainEqual({
-          message: "Cancelled. Nothing was changed.",
-          level: "info",
-        });
+        expect(host.notifications.items).toStrictEqual([]);
+        expect(host.reports.items).toStrictEqual([]);
         const noSource = await prepareSetup(box.agentDir, unexpected, undefined, undefined, noPin);
         expect(noSource.value).toBe("Repair needed");
-        expect(noSource.cancelled()).toMatchObject({
-          message: contains("Repair unavailable"),
-          level: "warning",
-        });
-        expect(
-          rows(noSource.screen?.(failProgress)).find(
-            (item) => item.label === "Repair installation",
-          ),
-        ).toMatchObject({ activation: { kind: "none" } });
+        const preview = await drive(noSource.open);
+        expect(reviewText(preview.prompts)).toContain("See the pi-peers README for manual setup.");
+        expect(preview.prompts.at(-1)?.choices).toStrictEqual(["Back"]);
       });
       expect(host.consents.items).toStrictEqual([]);
       expect(denied.acquire).not.toHaveBeenCalled();
@@ -470,9 +427,8 @@ describe("saved Peers setup records", () => {
       await expect(repairRoute(box.agentDir, discovery)).resolves.toBeUndefined();
       expect(discovery).not.toHaveBeenCalled();
       const upgrade = await repairRoute(box.agentDir, discovery, undefined, true);
-      expect(
-        rows(upgrade?.screen(failProgress)).find((item) => item.label === "Repair installation"),
-      ).toMatchObject({ value: "Ready" });
+      const preview = await drive(upgrade?.open);
+      expect(preview.prompts.at(-1)?.choices).toStrictEqual(["Back", "Repair"]);
     });
     expect(discovery).toHaveBeenCalledExactlyOnceWith(true);
     expect(acquire).not.toHaveBeenCalled();
@@ -495,11 +451,9 @@ describe("saved Peers setup records", () => {
           description: "offline",
         });
         expect(route.value).toBe("Blocked");
-        expect(route.cancelled()).toMatchObject({
-          message: contains("Setup blocked: its saved files were changed"),
-          level: "warning",
-        });
-        expect(route.screen?.(failProgress)).toMatchObject({ kind: "report" });
+        await expect(setupReport(route)).resolves.toContain(
+          "Setup can't continue: its saved files were changed.",
+        );
       });
       expect(activate).not.toHaveBeenCalled();
       expect(denied.acquire).not.toHaveBeenCalled();
@@ -531,8 +485,8 @@ describe("saved Peers setup records", () => {
       await unchanged(box.agentDir, async () => {
         const route = await prepareSetup(box.agentDir, activate, undefined, undefined, noPin);
         expect(route.value).toBe("Interrupted");
-        expect(route.cancelled().message).toBe(
-          "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
+        await expect(setupReport(route)).resolves.toContain(
+          "Next: choose Reset to turn peers off, then Setup to start again.",
         );
       });
       expect(activate).not.toHaveBeenCalled();
@@ -563,7 +517,9 @@ describe("saved Peers setup records", () => {
           { catalog },
         );
         expect(route.value).toBe(value);
-        const labels = rows(route.screen?.(failProgress)).map((row) => row.label);
+        const { prompts } = await drive(route.open);
+        assert(prompts[0] !== undefined);
+        const labels = prompts[0].choices;
         expect(labels.includes("Update gateway")).toBe(value === "Update available");
       });
       expect(denied.acquire).not.toHaveBeenCalled();
@@ -599,9 +555,8 @@ describe("saved Peers setup records", () => {
       await old.configure({ version: { release: "0.0.1" } });
       const offer = await updateRoute(box.agentDir, pinned, discovery, control, reconnect);
       expect(offer).toMatchObject({ installed: "0.0.1", pinned });
-      expect(
-        rows(offer?.screen(failProgress)).find(({ label }) => label === "Update gateway")?.value,
-      ).toBe("Ready");
+      const preview = await drive(offer?.open);
+      expect(preview.prompts.at(-1)?.choices).toStrictEqual(["Back", "Update"]);
     });
     expect(discovery).toHaveBeenCalledExactlyOnceWith(false);
     expect(denied.acquire).not.toHaveBeenCalled();
@@ -647,7 +602,7 @@ describe("saved Peers setup records", () => {
       expect(offered).toMatchObject({ installed: "0.0.1", pinned: "0.4.9" });
       assert(offered, "update not offered");
       expect(acquire).not.toHaveBeenCalled();
-      const outcome = await approve(offered.screen, "Update gateway");
+      const outcome = await approve(offered.open, "Update");
       expect(outcome.ok).toBe(ok);
       expect(outcome.next).toContain(updateNext(ok));
       await expect(readFile(paths.metadata, "utf8")).resolves.toBe(json(ledger.nextManaged));
@@ -712,27 +667,22 @@ describe("saved Peers setup records", () => {
         reconnect,
       );
       assert(offer);
-      const preview = offer.screen(failProgress);
-      assert(preview.kind === "list");
-      expect(preview.note).toMatch(/restart once only if its machine name matches/u);
-      const details = openRepairReview(preview);
-      expect(details).toMatch(/downloads or builds the verified gateway/u);
+      const preview = await drive(offer.open);
+      const details = reviewText(preview.prompts);
+      expect(details).toMatch(/restart once only if its machine name matches/u);
+      expect(details).toMatch(/installs the verified gateway|installs the verified/u);
       expect(details).toMatch(/settings and keys are kept/iu);
       expect(details).toContain("repair.json");
-      expect(rows(preview)[0]?.description).toMatch(/downloads, changes and restarts/u);
-      expect(rows(preview)[1]?.description).toMatch(
-        /restart.*once if its machine name matches.*reconnect/u,
-      );
-      const work = approveWithProgress(offer.screen);
-      const result = await work.outcome;
-      expect(work.steps).toStrictEqual([
+      expect(preview.prompts.at(-1)?.choices).toStrictEqual(["Back", "Update"]);
+      const steps: Array<string> = [];
+      const result = await approve(offer.open, "Update", (step) => steps.push(step));
+      expect(steps).toStrictEqual([
         "Getting the verified gateway",
         "Getting the verified gateway",
         "Updating the install record",
         "Checking whether to restart the gateway",
         "Reconnecting this Pi",
       ]);
-      expect(work.planned).toStrictEqual(work.steps.slice(1));
       expect(result.ok).toBe(ok);
       expect(result.headline).toContain(`Gateway ${pinned} installed`);
       expect(result.next).toMatch(next);
@@ -764,7 +714,7 @@ describe("saved Peers setup records", () => {
     );
     assert(offer);
     await unchanged(box.agentDir, async () => {
-      const result = await approve(offer.screen, "Update gateway");
+      const result = await approve(offer.open, "Update");
       expect(result.ok).toBe(false);
       expect(result.headline).toMatch(/update failed/iu);
       expect(result.next).toMatch(/settings were not changed.*try again/iu);
@@ -798,9 +748,7 @@ describe("saved Peers setup records", () => {
       reconnect,
     );
     expect(route.value).toBe("Repair needed");
-    await expect(approve(route.screen, "Repair installation")).resolves.toMatchObject(
-      repairComplete,
-    );
+    await expect(approve(route.open, "Repair")).resolves.toMatchObject(repairComplete);
     await expect(Promise.all(retained.map(async (file) => tree(file)))).resolves.toStrictEqual(
       bytes,
     );

@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, parse, resolve as absolutePath, join } from "node:path";
-import { errnoCode } from "../../shared/errno.js";
+import { errnoCode } from "../../shared/errno.ts";
 import {
   foreignFolder,
   linkedFolder,
@@ -21,8 +21,8 @@ import {
   openFolder,
   SETUP_BUSY,
   SETUP_LOCK_LOST,
-} from "./refusal.js";
-import { decodeRecord, parseJson } from "./schema.js";
+} from "./refusal.ts";
+import { decodeRecord, parseJson } from "./schema.ts";
 
 export function digest(bytes: string | Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");

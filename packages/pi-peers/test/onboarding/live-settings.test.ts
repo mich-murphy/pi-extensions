@@ -238,7 +238,13 @@ describe("live gateway workflows", () => {
     {
       verify: admittedApply,
       name: "label and grant",
-      choices: ["Label: dev-02", "Reviewed", "Permissions: 2 of 2 on", "discover: On", "Back"],
+      choices: [
+        "Label: dev-02",
+        "Reviewed",
+        "Permissions: 2 of 2 on",
+        "discover: On — See that this session exists",
+        "Back",
+      ],
       machine: "dev-02",
       scopes: ["local"],
       restarts: 1,
@@ -259,7 +265,7 @@ describe("live gateway workflows", () => {
     {
       verify: admittedApply,
       name: "grant only",
-      choices: ["Permissions: 2 of 2 on", "discover: On", "Back"],
+      choices: ["Permissions: 2 of 2 on", "discover: On — See that this session exists", "Back"],
       machine: "dev-02",
       label: "dev-02",
       scopes: ["local"],
@@ -270,7 +276,13 @@ describe("live gateway workflows", () => {
     {
       verify: admittedApply,
       name: "scope and grant",
-      choices: ["Scope: local", "reviewed-scope", "Permissions: 2 of 2 on", "discover: On", "Back"],
+      choices: [
+        "Scope: local",
+        "reviewed-scope",
+        "Permissions: 2 of 2 on",
+        "discover: On — See that this session exists",
+        "Back",
+      ],
       machine: "dev-02",
       label: "dev-02",
       scopes: ["reviewed-scope"],
@@ -287,7 +299,7 @@ describe("live gateway workflows", () => {
         "Scope: local",
         "reviewed-scope",
         "Permissions: 2 of 2 on",
-        "discover: On",
+        "discover: On — See that this session exists",
         "Back",
       ],
       machine: "dev-02",
@@ -353,7 +365,7 @@ describe("live gateway workflows", () => {
       const companionClosed = vi.fn<() => void>();
       void companion?.connection.closed.then(companionClosed);
       const before = 1 + Number(participant);
-      const apply = await action(host, [...choices, "Apply: Ready"]);
+      const apply = await action(host, [...choices, "Apply: Ready", "Apply"]);
       await verify({
         socket,
         before,
@@ -406,7 +418,7 @@ describe("live gateway workflows", () => {
         setup: { backend: { acquire }, description: "Sandbox", restart },
       });
       const old = await attach(host, socket, 0, seed);
-      const work = await action(host, ["Update gateway", "Update gateway: Ready"]);
+      const work = await action(host, ["Update gateway", "Update"]);
       const joining = await expectAdmission(socket, 1, work.done, {
         hash: seed.setup.gatewaySha256,
         nonce: old.peer.runtimeNonce,
@@ -434,7 +446,7 @@ describe("live gateway workflows", () => {
     { kind: "exact", edits: [], matches: true, verify: async () => undefined },
     {
       kind: "push only",
-      edits: ["Permissions: 2 of 2 on", "discover: On", "Back"],
+      edits: ["Permissions: 2 of 2 on", "discover: On — See that this session exists", "Back"],
       matches: false,
       verify: narrowedAdmission,
     },
@@ -462,7 +474,7 @@ describe("live gateway workflows", () => {
           runtime: runtimes.runtime,
         },
       });
-      const apply = await action(host, [...edits, "Apply: Ready"]);
+      const apply = await action(host, [...edits, "Apply: Ready", "Apply"]);
       await expect(apply.outcome()).resolves.toMatchObject({
         ok: false,
         headline: expect.stringContaining("Settings saved but not active yet") as unknown,

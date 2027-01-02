@@ -2,7 +2,7 @@ import { AbortError } from "@anthropic-ai/claude-agent-sdk";
 import { Match, Option, Schema } from "effect";
 import { errnoCode } from "../../shared/errno";
 import { UNEXPLAINED_CLAUDE_FAILURES } from "../../shared/unexplained-claude-failures";
-import { ceilMinute, formatLocalTime } from "../../shared/usage-limit";
+import { ceilMinute, formatLocalTime } from "../usage-limit";
 import { MIN_CLAUDE_CODE_VERSION } from "./claude-executable";
 import { lenientOptional } from "./lenient-schema";
 import {

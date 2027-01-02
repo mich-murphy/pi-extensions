@@ -4,17 +4,16 @@ import fs, { open, readFile, readdir, rename, stat, writeFile } from "node:fs/pr
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { activationScreen, restartAndConnect } from "../../onboarding/activation.js";
+import { activationForm, restartAndConnect } from "../../onboarding/activation.js";
 import { digest } from "../../onboarding/files.js";
 import { managedLauncher, requestManagedRestart } from "../../onboarding/managed.js";
-import { MenuModel } from "../../onboarding/menu/model.js";
-import type { Outcome } from "../../onboarding/menu/progress.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import { RefusalError } from "../../onboarding/refusal.js";
 import type { GatewayControl, Reconnect, Restart } from "../../onboarding/route.js";
 import { decodeManaged, parseJson } from "../../onboarding/schema.js";
 import { saveOwnedPlan } from "../../onboarding/update.js";
 import { manageRoute } from "../../onboarding/upgrade.js";
+import { approve } from "./records-support.ts";
 import { gatewayStub, sandbox, seedManaged, wirePeer } from "./support.js";
 
 const skipped = "No restart was sent.";
@@ -401,27 +400,17 @@ describe("reviewed gateway control", () => {
       const socket = await observedSocket(socketState, box, paths.socket);
       const restart = vi.fn<Restart>().mockResolvedValue("acknowledged");
       const reconnect = vi.fn<Reconnect>().mockResolvedValue(undefined);
-      const complete = Promise.withResolvers<Outcome>();
-      const screen = activationScreen(
-        {
-          agentDir: box.agentDir,
-          setup,
-          reconnect,
-          control: {
-            restart,
-            running: witnessFor(socketState, hash, "open", setup),
-          },
-        },
-        (_title, _steps, run) => {
-          void run(() => undefined).then(complete.resolve, complete.reject);
-        },
-      );
+      const flow = activationForm({
+        agentDir: box.agentDir,
+        setup,
+        reconnect,
+        control: { restart, running: witnessFor(socketState, hash, "open", setup) },
+      });
       const watcher = observeSetupLockLoss();
       const files = { ...paths, executable };
       const gate = loseLockAt({ path: files[file], io, visit }, fifo, watcher.lost);
       try {
-        new MenuModel(screen).activate("apply");
-        const outcome = await complete.promise;
+        const outcome = await approve(flow, "Activate");
         expect(gate.visits).toStrictEqual(Array.from({ length: total }, () => io));
         expect(gate.lost).toHaveLength(1);
         expect(restart).not.toHaveBeenCalled();
@@ -447,15 +436,15 @@ describe("reviewed gateway control", () => {
       throw new Error("Gateway refused the reviewed generation");
     });
     const restart = vi.fn<Restart>();
-    const complete = Promise.withResolvers<Outcome>();
-    const screen = activationScreen(
-      { agentDir: box.agentDir, setup, reconnect, control: { restart, running: () => undefined } },
-      (_title, _steps, run) => {
-        void run(() => undefined).then(complete.resolve, complete.reject);
-      },
+    const result = await approve(
+      activationForm({
+        agentDir: box.agentDir,
+        setup,
+        reconnect,
+        control: { restart, running: () => undefined },
+      }),
+      "Activate",
     );
-    new MenuModel(screen).activate("apply");
-    const result = await complete.promise;
     expect(result.ok).toBe(false);
     expect(result.next).toContain("Running machine ID: unknown; saved machine ID: desk");
     expect(reconnect).toHaveBeenCalledExactlyOnceWith(true, { config, setup });
@@ -591,18 +580,15 @@ describe("reviewed gateway control", () => {
       running: () => ({ machineId: "desk", gatewaySha256: setup.gatewaySha256 }),
     });
     assert(manage !== undefined);
-    const complete = Promise.withResolvers<Outcome>();
     let newer: ReadonlyArray<string> | undefined;
-    const screen = manage((_title, _steps, work) => {
-      void work((step) => {
+    const result = await approve(
+      manage,
+      "Apply",
+      (step) => {
         newer = rivalOnConnect(step, paths);
-      }).then(complete.resolve, complete.reject);
-    });
-    const model = new MenuModel(screen);
-    model.activate("label");
-    await model.submit("Relabelled");
-    model.activate("apply");
-    const result = await complete.promise;
+      },
+      ["Label: desk", "Relabelled"],
+    );
     expect(result.ok).toBe(false);
     expect(result.next).toMatch(/the saved settings changed/iu);
     expect(newer).toHaveLength(3);

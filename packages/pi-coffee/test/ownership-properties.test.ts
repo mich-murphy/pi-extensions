@@ -7,66 +7,30 @@ import { runtime } from "./support/runtime";
 const actions = [
   "start",
   "compact",
-  "idle",
-  "busy",
+  "agent_end",
   "settle",
-  "tick",
+  "shutdown",
   "off",
   "on",
   "toggle",
+  "exit",
   "late exit",
 ] as const;
 type Action = (typeof actions)[number];
+const lostWarning = [
+  "Coffee: caffeinate stopped unexpectedly (exit code 1). Sleep is allowed until the next agent run.",
+  "warning",
+];
 
 function actor() {
-  const r = runtime();
-  let enabled = true;
-  let idle = false;
-  let current: number | undefined;
-  const stops: Array<number> = [];
+  const r = runtime({ delayedExit: true });
+  const children: Array<{ live: boolean; stops: number }> = [];
   const notices: Array<Array<string>> = [];
-  const release = () => {
-    if (current === undefined) {
-      return;
-    }
-    stops[current] = 1;
-    current = undefined;
-  };
-  const acquire = () => {
-    if (current !== undefined) {
-      return;
-    }
-    current = stops.length;
-    stops.push(0);
-  };
-  const beginWork = (event: "agent_start" | "session_before_compact") => {
-    r.event(event);
-    if (enabled) {
-      acquire();
-    }
-  };
-  const markIdle = (value: boolean) => {
-    idle = value;
-    r.idle(value);
-  };
-  const releaseWhenIdle = () => {
-    if (idle) {
-      release();
-    }
-  };
-  const tickWatches = () => {
-    for (const watch of r.activeWatches()) {
-      watch.tick();
-    }
-    releaseWhenIdle();
-  };
-  const deliverRetiredExits = () => {
-    for (const child of r.children) {
-      if (child.stops > 0) {
-        child.emit({ _tag: "exited", code: 1, signal: null });
-      }
-    }
-  };
+  let enabled = true;
+  let active = false;
+  let lost = false;
+  let closed = false;
+  const exitNotice = { _tag: "exited", code: 1, signal: null } as const;
   const setPreference = (command: "" | "off" | "on") => {
     void r.command(command);
     enabled = command === "" ? !enabled : command === "on";
@@ -74,30 +38,28 @@ function actor() {
       enabled ? "Coffee is on for this session." : "Coffee is off for this session.",
       "info",
     ]);
-    if (!enabled) {
-      release();
-    } else if (!idle) {
-      acquire();
-    }
   };
   const transitions: Record<Action, () => void> = {
     start: () => {
-      beginWork("agent_start");
+      r.event("agent_start");
+      active = !closed;
+      lost = false;
     },
     compact: () => {
-      beginWork("session_before_compact");
+      r.event("session_before_compact");
     },
-    idle: () => {
-      markIdle(true);
-    },
-    busy: () => {
-      markIdle(false);
+    agent_end: () => {
+      r.event("agent_end");
     },
     settle: () => {
       r.event("agent_settled");
-      releaseWhenIdle();
+      active = false;
     },
-    tick: tickWatches,
+    shutdown: () => {
+      r.close();
+      active = false;
+      closed = true;
+    },
     off: () => {
       setPreference("off");
     },
@@ -107,19 +69,42 @@ function actor() {
     toggle: () => {
       setPreference("");
     },
-    "late exit": deliverRetiredExits,
+    exit: () => {
+      const index = children.findIndex((child) => child.live);
+      const owned = children[index];
+      if (owned === undefined) {
+        return;
+      }
+      owned.live = false;
+      if (owned.stops === 0) {
+        lost = true;
+        notices.push(lostWarning);
+      }
+      r.children[index]?.emit(exitNotice);
+    },
+    "late exit": () => {
+      for (const [index, child] of children.entries()) {
+        if (!child.live) {
+          r.children[index]?.emit(exitNotice);
+        }
+      }
+    },
   };
   const apply = (action: Action) => {
     transitions[action]();
+    const owned = children.find((child) => child.live);
+    if (active && enabled && !lost) {
+      if (owned === undefined) {
+        children.push({ live: true, stops: 0 });
+      }
+    } else if (owned !== undefined) {
+      owned.stops = 1;
+    }
   };
   const check = () => {
-    expect(r.children.map((c) => c.stops)).toStrictEqual(stops);
+    expect(r.children.map(({ live, stops }) => ({ live, stops }))).toStrictEqual(children);
     expect(r.children.map((c) => c.args)).toStrictEqual(
-      stops.map(() => ["-i", "-s", "-w", "9876"]),
-    );
-    expect(r.watches.map((w) => w.cancellations)).toStrictEqual(stops);
-    expect(r.activeWatches().map((w) => r.watches.indexOf(w))).toStrictEqual(
-      current === undefined ? [] : [current],
+      children.map(() => ["-i", "-s", "-w", "9876"]),
     );
     expect(r.notices).toStrictEqual(notices);
   };
@@ -155,7 +140,7 @@ function assertDiagnostic(
 }
 
 describe("Coffee ownership and safe diagnostics across inputs", () => {
-  test("interleaved sessions only retire their own current child and watch", () => {
+  test("interleaved sessions own at most one live child each and hand it off only to active work", () => {
     assertHegel(propertySettings(48), (tc) => {
       const steps = tc.draw(
         arrays(tuples(sampledFrom([0, 1] as const), sampledFrom(actions)), {
@@ -173,10 +158,14 @@ describe("Coffee ownership and safe diagnostics across inputs", () => {
         }
       } finally {
         for (const a of actors) {
-          a.r.close();
+          a.apply("shutdown");
+          a.apply("exit");
         }
       }
-      expect(actors.flatMap((a) => a.r.activeWatches())).toStrictEqual([]);
+      for (const a of actors) {
+        a.check();
+      }
+      expect(actors.flatMap((a) => a.r.children).filter((child) => child.live)).toStrictEqual([]);
     });
   });
 

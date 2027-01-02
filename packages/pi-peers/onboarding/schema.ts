@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { Schema } from "effect";
-import { dropRetiredPermissions } from "../adapter/config.js";
+import { dropRetiredPermissions } from "../adapter/config.ts";
 
 const text = Schema.String;
 

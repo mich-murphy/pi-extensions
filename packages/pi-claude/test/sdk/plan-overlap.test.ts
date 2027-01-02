@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { UsageLookup } from "../../sdk-usage";
 import { createPlanLimitedRunner } from "../../sdk/plan-limits";
 import { drain, requestFixture, resultMessage, sonnet } from "../fixtures";
+import { planResets } from "../runner-fixture";
 import { scriptedQuery } from "../support/sdk";
 
 function pendingLookup() {
@@ -27,19 +28,16 @@ function plan() {
     { steps: [() => resultMessage()] },
   );
   const lookup = vi.fn<UsageLookup>(() => Effect.succeed(0));
-  const notices = vi.fn<(notice: { resetsAt: number }) => void>();
   const run = createPlanLimitedRunner({
     claudeExecutable: "/offline/claude",
     sdkEnvironment: {},
     runSdkQuery: sdk.runSdkQuery,
     allowExtraUsage: () => false,
     usageLookup: lookup,
-    usageLimitObserver: notices,
   });
   return {
     sdk,
     lookup,
-    notices,
     turn: async (options?: { signal: AbortSignal }) =>
       drain(run(requestFixture(), sonnet, options)),
   };
@@ -50,13 +48,13 @@ describe("overlapping plan checks", () => {
   afterEach(() => vi.useRealTimers());
   const resetsAt = 1_797_771_600_000;
   test.each([
-    { reset: 0, sibling: done, lookups: 2, queries: 2, notices: [] },
+    { reset: 0, sibling: done, lookups: 2, queries: 2, resets: [[], []] },
     {
       reset: resetsAt,
       sibling: blocked,
       lookups: 3,
       queries: 1,
-      notices: [[{ resetsAt }], [{ resetsAt }]],
+      resets: [[resetsAt], [resetsAt]],
     },
   ])("requires a fresh result after a concurrent lookup reports reset $reset", async (expected) => {
     const stop = pendingLookup();
@@ -77,7 +75,9 @@ describe("overlapping plan checks", () => {
       await expect(sibling).resolves.toMatchObject([expected.sibling]);
       expect(fixture.lookup).toHaveBeenCalledTimes(expected.lookups);
       expect(fixture.sdk.calls).toHaveLength(expected.queries);
-      expect(fixture.notices.mock.calls).toStrictEqual(expected.notices);
+      expect([planResets(await stopping), planResets(await sibling)]).toStrictEqual(
+        expected.resets,
+      );
     } finally {
       stop.resolve(0);
       clear.resolve(0);
@@ -110,7 +110,7 @@ describe("overlapping plan checks", () => {
       clear.resolve(resetsAt);
       stop.resolve(0);
       await expect(stopping).resolves.toMatchObject([blocked]);
-      expect(fixture.notices).not.toHaveBeenCalled();
+      expect([planResets(await stopping), planResets(await sibling)]).toStrictEqual([[], []]);
       expect(fixture.sdk.calls).toHaveLength(1);
     } finally {
       stop.resolve(0);

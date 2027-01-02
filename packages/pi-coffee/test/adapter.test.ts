@@ -54,30 +54,22 @@ function registerWithAdapter(
   return r;
 }
 
-const releaseIdleHold = {
-  settlement: (r: ReturnType<typeof runtime>) => {
-    r.event("agent_settled");
-  },
-  watch: (r: ReturnType<typeof runtime>) => {
-    r.watches[0]?.tick();
-  },
-};
 const duringGrace = {
   idle: () => undefined,
   exiting: (r: ReturnType<typeof runtime>) => {
     r.close();
   },
   stale: (r: ReturnType<typeof runtime>) => {
-    r.idle(new Error("stale"));
+    r.invalidate();
   },
   headless: () => undefined,
 };
-const idleStopCases = (["settlement", "watch"] as const).flatMap((release) => [
-  { release, mode: "idle" as const, notices: [finalStopError] },
-  { release, mode: "exiting" as const, notices: [] },
-  { release, mode: "stale" as const, notices: [] },
-  { release, mode: "headless" as const, notices: [] },
-]);
+const idleStopCases = [
+  { mode: "idle" as const, notices: [finalStopError] },
+  { mode: "exiting" as const, notices: [] },
+  { mode: "stale" as const, notices: [] },
+  { mode: "headless" as const, notices: [] },
+];
 
 function observe(child: ChildDouble, grace = 1000) {
   const spawn = vi.fn<NonNullable<Parameters<typeof caffeinateSpawner>[2]>>(() => child);
@@ -309,49 +301,69 @@ describe("Caffeinate adapter and final stop reporting", () => {
     const spawn = vi.fn<() => NodeChild>().mockReturnValueOnce(first).mockReturnValueOnce(second);
     const r = registerWithAdapter(spawn, true);
     r.event("agent_start");
-    r.idle(true);
     r.event("agent_settled");
     vi.advanceTimersByTime(1000);
     expect(first.kill.mock.calls).toStrictEqual([["SIGTERM"], ["SIGKILL"]]);
     expect(r.notices).toStrictEqual([finalStopError]);
-    expect(r.activeWatches()).toStrictEqual([]);
 
-    r.idle(false);
     r.event("agent_start");
     r.event("session_before_compact");
     expect(spawn).toHaveBeenCalledTimes(1);
     first.finish(0, null);
     expect(spawn).toHaveBeenCalledTimes(2);
-    expect(r.activeWatches()).toStrictEqual([r.watches[1]]);
     expect(r.notices).toStrictEqual([finalStopError]);
 
-    r.idle(true);
     r.event("agent_settled");
     expect(second.kill.mock.calls).toStrictEqual([["SIGTERM"]]);
     second.finish(null, "SIGTERM");
     vi.runAllTimers();
     expect(spawn).toHaveBeenCalledTimes(2);
-    expect(r.activeWatches()).toStrictEqual([]);
   });
 
   test.each([
-    { name: "TERM alone denied", deny: ["SIGTERM"], mode: "valid" as const, reports: [] },
+    {
+      name: "TERM alone denied",
+      deny: ["SIGTERM"],
+      mode: "valid" as const,
+      spawns: 2,
+      reports: [],
+    },
     {
       name: "KILL alone denied",
       deny: ["SIGKILL"],
       mode: "valid" as const,
+      spawns: 2,
       reports: [finalStopError],
     },
     {
       name: "both signals denied",
       deny: ["SIGTERM", "SIGKILL"],
       mode: "valid" as const,
+      spawns: 2,
       reports: [finalStopError],
     },
-    { name: "denial from stale context", deny: ["SIGKILL"], mode: "stale" as const, reports: [] },
-    { name: "denial after shutdown", deny: ["SIGKILL"], mode: "closed" as const, reports: [] },
-    { name: "denial without UI", deny: ["SIGKILL"], mode: "headless" as const, reports: [] },
-  ])("final stop notification is isolated for $name", async ({ deny, mode, reports }) => {
+    {
+      name: "denial from stale context",
+      deny: ["SIGKILL"],
+      mode: "stale" as const,
+      spawns: 2,
+      reports: [],
+    },
+    {
+      name: "denial after shutdown",
+      deny: ["SIGKILL"],
+      mode: "closed" as const,
+      spawns: 1,
+      reports: [],
+    },
+    {
+      name: "denial without UI",
+      deny: ["SIGKILL"],
+      mode: "headless" as const,
+      spawns: 2,
+      reports: [],
+    },
+  ])("final stop notification is isolated for $name", async ({ deny, mode, spawns, reports }) => {
     const retired = double();
     const successor = double();
     for (const signal of deny) {
@@ -369,7 +381,7 @@ describe("Caffeinate adapter and final stop reporting", () => {
       valid: () => undefined,
       headless: () => undefined,
       stale: () => {
-        r.idle(new Error("stale"));
+        r.invalidate();
       },
       closed: () => {
         r.event("session_shutdown");
@@ -391,24 +403,19 @@ describe("Caffeinate adapter and final stop reporting", () => {
     retired.emit("error", systemError("ESRCH"));
     retired.finish(1, null);
     expect(r.notices).toStrictEqual([...confirmation, ...reports]);
-    const cancellations = watchesAfterExit(mode);
-    expect(spawn).toHaveBeenCalledTimes(cancellations.length);
-    expect(r.watches.map((watch) => watch.cancellations)).toStrictEqual(cancellations);
+    expect(spawn).toHaveBeenCalledTimes(spawns);
     expect(successor.kill).not.toHaveBeenCalled();
   });
 
   test.each(idleStopCases)(
-    "denied escalation after idle $release reports only to a valid UI ($mode)",
-    ({ release, mode, notices }) => {
+    "denied escalation after settlement reports only to a valid UI ($mode)",
+    ({ mode, notices }) => {
       const retired = double();
       retired.deny.add("SIGKILL");
       const spawn = vi.fn<() => NodeChild>().mockReturnValueOnce(retired);
       const r = registerWithAdapter(spawn, mode !== "headless");
       r.event("agent_start");
-      expect(r.activeWatches()).toStrictEqual([r.watches[0]]);
-      r.idle(true);
-      releaseIdleHold[release](r);
-      expect(r.watches.map((watch) => watch.cancellations)).toStrictEqual([1]);
+      r.event("agent_settled");
       expect(retired.kill.mock.calls).toStrictEqual([["SIGTERM"]]);
       duringGrace[mode](r);
       vi.advanceTimersByTime(999);
@@ -417,12 +424,7 @@ describe("Caffeinate adapter and final stop reporting", () => {
       expect(retired.kill.mock.calls).toStrictEqual([["SIGTERM"], ["SIGKILL"]]);
       expect(r.notices).toStrictEqual(notices);
       expect(spawn).toHaveBeenCalledTimes(1);
-      expect(r.activeWatches()).toStrictEqual([]);
       expect(vi.getTimerCount()).toBe(0);
     },
   );
 });
-
-function watchesAfterExit(mode: string) {
-  return mode === "closed" || mode === "stale" ? [1] : [1, 0];
-}

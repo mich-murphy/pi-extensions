@@ -5,11 +5,11 @@ import { lstat, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import type { EnsureGateway } from "../adapter/client.js";
-import { activationScreen } from "../onboarding/activation.js";
-import { MenuModel } from "../onboarding/menu/model.js";
+import { activationForm } from "../onboarding/activation.js";
 import type { Outcome } from "../onboarding/menu/progress.js";
 import { defaultChoices, localPlan } from "../onboarding/plan.js";
 import type { LiveGateway, Restart, RunningGateway } from "../onboarding/route.js";
+import { drive } from "./onboarding/records-support.ts";
 import { gatewayStub, sandbox, seedManaged } from "./onboarding/support.js";
 import { adapterSession } from "./support/adapter-session.js";
 import { testClock } from "./support/clock.js";
@@ -121,67 +121,56 @@ async function fixture(padding: number) {
   const target = vi
     .fn<() => Promise<void>>()
     .mockImplementation(async () => host.session.reconnect(true, hash));
-  const screen = activationScreen(
-    {
-      agentDir: box.agentDir,
-      setup,
-      control: {
-        running: (path) => {
-          recordLock();
-          trace.record("observe");
-          expect(path).toBe(socketPath);
-          return observations(path);
-        },
-        restart: async (reviewed, signal) => {
-          expect(stub.calls()).toStrictEqual(lockLaunch);
-          expect(reviewed).toStrictEqual(setup);
-          expect(signal.aborted).toBe(false);
-          trace.record("control");
-          return controls(reviewed, signal);
-        },
+  const flow = activationForm({
+    agentDir: box.agentDir,
+    setup,
+    control: {
+      running: (path) => {
+        recordLock();
+        trace.record("observe");
+        expect(path).toBe(socketPath);
+        return observations(path);
       },
-      reconnect: async (fresh, reviewed) => {
-        expect(fresh).toBe(true);
-        expect(reviewed).toStrictEqual({ config: seed.config, setup });
-        const previousControl = controls.mock.calls.at(-1);
-        expect(previousControl?.[1].aborted ?? true).toBe(true);
-        trace.record("reconnect:true");
-        await target();
-        return undefined;
+      restart: async (reviewed, signal) => {
+        expect(stub.calls()).toStrictEqual(lockLaunch);
+        expect(reviewed).toStrictEqual(setup);
+        expect(signal.aborted).toBe(false);
+        trace.record("control");
+        return controls(reviewed, signal);
       },
     },
-    (title, steps, run) => {
-      expect(title).toBe("Activating");
-      expect(steps).toStrictEqual([check, connect]);
-      void run((step) => {
-        atStep.get(step)?.();
-        trace.record(step);
-      }).then(finished.resolve, finished.reject);
-    },
-  );
-  const model = new MenuModel(screen, {
-    consented: (action) => {
-      trace.record(action);
+    reconnect: async (fresh, reviewed) => {
+      expect(fresh).toBe(true);
+      expect(reviewed).toStrictEqual({ config: seed.config, setup });
+      const previousControl = controls.mock.calls.at(-1);
+      expect(previousControl?.[1].aborted ?? true).toBe(true);
+      trace.record("reconnect:true");
+      await target();
+      return undefined;
     },
   });
-  const openReview = () => {
-    assert(screen.kind === "list");
-    expect(screen.rows().find(({ id: rowId }) => rowId === "apply")?.activation.kind).toBe(
-      "consent",
-    );
-    model.activate("review");
-    expect(model.title()).toBe("Activate › Details");
-    model.back();
+  const openReview = async () => {
+    const preview = await drive(flow, ["Back"]);
+    expect(preview.prompts.at(-1)?.choices).toStrictEqual(["Back", "Activate"]);
+    expect(preview.acted).toBe(false);
     expect(stub.calls()).toStrictEqual([]);
     expect(controls).not.toHaveBeenCalled();
     expect(observations).not.toHaveBeenCalled();
     expect(target).not.toHaveBeenCalled();
   };
-  const apply = () => {
-    openReview();
-    model.activate("apply");
-    return { done: finished.promise };
-  };
+  const apply = () => ({
+    done: drive(flow, ["Activate"], async (action, title, work) => {
+      expect(title).toBe("Activating");
+      trace.record(action);
+      finished.resolve(
+        await work((step) => {
+          atStep.get(step)?.();
+          trace.record(step);
+        }),
+      );
+      return true;
+    }).then(async () => finished.promise),
+  });
   return {
     ...host,
     apply,
@@ -193,7 +182,6 @@ async function fixture(padding: number) {
     hash,
     listen,
     lockLaunch,
-    model,
     observations,
     openReview,
     setup,
@@ -277,9 +265,7 @@ describe("reviewed activation wire trace", () => {
   test("backing out of Activate starts no progress, lock, control or wire work", async () => {
     const f = await fixture(1);
     const gateway = await f.listen();
-    f.openReview();
-    f.model.back();
-    expect(f.model.closed).toBe(true);
+    await f.openReview();
     expect(f.trace.items).toStrictEqual([]);
     expect(f.stub.calls()).toStrictEqual([]);
     expect(f.ensure).not.toHaveBeenCalled();

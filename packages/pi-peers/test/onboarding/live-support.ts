@@ -7,7 +7,7 @@ import { AdapterSession } from "../../adapter/session.js";
 import type { ManagedSetup } from "../../onboarding/managed.js";
 import { storedOutcome } from "../../onboarding/menu/progress.js";
 import { decodeManaged, parseJson } from "../../onboarding/schema.js";
-import { extensionHost, rpcMenu } from "./support.js";
+import { extensionHost, terminalMenu } from "./support.js";
 import type { Sandbox, seedManaged, wirePeer } from "./support.js";
 
 export type Host = ReturnType<typeof extensionHost>;
@@ -103,27 +103,19 @@ export async function inOrder<T>(
   await pending;
 }
 
-export function edit(host: Host, path: ReadonlyArray<string>, command = "setup") {
-  const menu = rpcMenu();
+export function edit(host: Host, path: ReadonlyArray<string | undefined>, command = "setup") {
+  const menu = terminalMenu();
   const done = host.command(command, menu);
   const choose = inOrder(path, async (choice, index) => {
     const dialog = await Promise.race([
-      menu.dialog(index),
+      menu.screen(index),
       done.then(() => {
-        throw new Error(`Menu closed before ${choice}`);
+        throw new Error(`Menu closed before ${choice ?? "Escape"}`);
       }),
     ]);
     dialog.answer(choice);
   });
-  return { menu, choose, done, next: async () => menu.dialog(path.length) };
-}
-
-export async function answer(
-  dialog: ReturnType<ReturnType<typeof rpcMenu>["dialog"]>,
-  choice: string | undefined,
-) {
-  const open = await dialog;
-  open.answer(choice);
+  return { menu, choose, done, next: async () => menu.screen(path.length) };
 }
 
 export async function waitFailure(work: Promise<unknown>) {
@@ -167,7 +159,7 @@ export async function recordAt({ metadata }: Seed["paths"]): Promise<ManagedSetu
   return decodeManaged(parseJson(await readFile(metadata, "utf8")));
 }
 
-export const activate = ["Activate saved configuration", "Connect and activate: Ready"];
+export const activate = ["Activate saved configuration", "Activate"];
 
 export async function expectAdmission(
   socket: Socket,

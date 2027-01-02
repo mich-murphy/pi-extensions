@@ -4,9 +4,9 @@ This page explains what guided setup changes, how to manage or turn off peers, a
 
 ## Use the setup menu
 
-To open or edit the selected row, press <kbd>Enter</kbd>. To go back one level, press <kbd>Esc</kbd>. In the **Peers** menu, <kbd>Esc</kbd> closes the menu. In an RPC client, select **Back** instead. An RPC dialog that you leave for 120 seconds also goes back.
+Run `/peers setup` in Pi's terminal UI. Choose a setting to edit it. The input dialog shows its current value in the title. Leave the input blank to keep that value, or press <kbd>Esc</kbd> to cancel the edit. Press <kbd>Esc</kbd> in a selection dialog to go back or close it.
 
-In a new setup, both permissions are on. `discover` lets other sessions find this one, and `push` lets them send it messages. To change them, open **Permissions**.
+In a new setup, both permissions are on. `discover` lets other sessions find this one, and `push` lets them send it messages that can wake a model and incur provider costs. In **Permissions**, select a permission to toggle it.
 
 If the form shows **Socket**, enter an absolute path of up to 100 bytes, outside temporary directories such as `/tmp`.
 
@@ -21,8 +21,8 @@ When you open **Peers** again, the **Setup** row shows the state:
 | State | What you can do |
 | --- | --- |
 | **Manage** | Change your settings, or use the [actions for a saved setup](#manage-a-saved-setup). |
-| **Repair needed** | Open **Setup**, and select **Repair installation**. |
-| **Update available** | Open **Setup** > **Update gateway**. Review the details, go back, and then select **Update gateway** again. |
+| **Repair needed** | Open **Setup**, review the proposed repair, and select **Repair**. |
+| **Update available** | Open **Setup** > **Update gateway**. Review the proposed update, and select **Update**. |
 | **Interrupted** | A setup, change, or reset stopped partway. [Turn off peers](#turn-off-peers), and then set up again. |
 | **Blocked** | Follow the instructions in **Setup**. |
 
@@ -45,7 +45,7 @@ Other open sessions keep their earlier settings until they restart. If they shar
 
 ## What setup changes
 
-In a new setup, nothing is saved, downloaded, or started until you select **Apply**. After you select it, <kbd>Esc</kbd> hides the progress but doesn't cancel the work. You can't run setup unattended.
+In a new setup, nothing is saved, downloaded, or started until you select **Apply** on the last review page. **Back** is the default on every approval page. After you approve the work, progress appears in the footer. You can't run setup unattended.
 
 Setup can reuse a gateway that it has already verified. Otherwise, it installs the pinned [Pi Gateway v0.4.9](https://github.com/mich-murphy/pi-extensions/releases/tag/pi-gateway-v0.4.9) on macOS arm64, Linux arm64, or Linux x64, as follows:
 
@@ -81,9 +81,9 @@ To find out what's wrong, run `/peers doctor`. The following table lists common 
 
 | Problem | What to do |
 | --- | --- |
-| Settings are saved but not active | Read any messages that you need, because activating can discard them. Then select **Setup** > **Activate saved configuration** > **Connect and activate**. |
+| Settings are saved but not active | Read any messages that you need, because activating can discard them. Then select **Setup** > **Activate saved configuration** > **Activate**. |
 | Activation is still pending, and the running gateway has a different or unknown name | [Replace the running gateway](#replace-the-running-gateway). |
-| The gateway executable is missing or changed | Select **Setup** > **Repair installation**. Setup doesn't run the broken file, and keeps your settings and keys. |
+| The gateway executable is missing or changed | Open **Setup**, review the proposed repair, and select **Repair**. Setup doesn't run the broken file, and keeps your settings and keys. |
 | The gateway doesn't start | Read [the startup logs](#read-the-startup-logs). |
 
 ### Replace the running gateway
@@ -92,7 +92,7 @@ Setup sends at most one restart request for each action, and only if the running
 
 Before you continue, read any messages that you need. Activating can discard this session's unread messages, and closing a session always does.
 
-If the new gateway is already running, select **Activate saved configuration** > **Connect and activate**. Otherwise, replace the gateway yourself:
+If the new gateway is already running, select **Activate saved configuration** > **Activate**. Otherwise, replace the gateway yourself:
 
 1. If you started the gateway by hand, stop it in its terminal.
 2. Close every Pi session that uses the socket, including this one.

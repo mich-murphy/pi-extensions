@@ -9,9 +9,9 @@ import { describe, expect, test } from "vitest";
 import { propertySettings, propertyTimeout } from "../../../../test-support/hegel-settings.js";
 import { decodeConfiguration, loadConfiguration } from "../../adapter/config.js";
 import { doctor, doctorReport } from "../../onboarding/doctor.js";
-import type { Saved } from "../../onboarding/menu/model.js";
 import { setupForm } from "../../onboarding/menu/setup-form.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
+import { drive } from "./records-support.ts";
 import { sandbox, wirePeer } from "./support.js";
 
 const base = {
@@ -51,14 +51,6 @@ function configRow(path: string, invalid: ReadonlyArray<string>) {
         level: "error",
         value: `${path} has invalid settings: ${invalid.join(", ")}. Fix them, or run /peers setup to write new ones.`,
       };
-}
-
-function applyFormResult(save: Saved, value: () => string) {
-  const error = save && "error" in save ? save.error : undefined;
-  if (save && "apply" in save) {
-    save.apply();
-  }
-  return { error, value: value() };
 }
 
 function socketFormResult(guided: boolean, socketPath: string) {
@@ -579,16 +571,15 @@ describe("Config", () => {
       const box = await sandbox();
       const choices = defaultChoices("host");
       const draft = { choices, socket: "", socketRequired: true, shared: false };
-      const form = setupForm({ draft, details: () => "", apply: () => undefined });
-      assert(form.kind === "list");
-      const field = form.rows().find(({ label }) => label === "Socket");
-      assert(field?.activation.kind === "open");
-      const screen = field.activation.screen();
-      assert(screen.kind === "text");
-      const save = await screen.save(socketPath);
-      expect(applyFormResult(save, screen.value)).toStrictEqual(
-        socketFormResult(guided, socketPath),
-      );
+      const form = setupForm({
+        draft,
+        details: () => "",
+        apply: async () => assert.fail("No apply"),
+        probe: async () => false,
+      });
+      const { inputs } = await drive(form, ["Socket: Required", socketPath]);
+      const error = inputs[1]?.split("\n").at(-1);
+      expect({ error, value: draft.socket }).toStrictEqual(socketFormResult(guided, socketPath));
       expect(throws(() => decodeConfiguration({ ...base, socketPath }))).toBe(!manual);
       await expect(lstat(box.agentDir)).rejects.toMatchObject({ code: "ENOENT" });
     },

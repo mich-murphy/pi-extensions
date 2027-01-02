@@ -3,9 +3,8 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { assert, describe, expect, test } from "vitest";
 import { createAgentSdkStream } from "../bridge";
-import type { CacheUsageMetadata } from "../cache-tracker";
 import { createClaudeAgentSdkRunner } from "../sdk/runner";
-import type { RunnerOptions } from "../sdk/runner";
+import type { QueryUsageMetadata, RunnerOptions } from "../sdk/runner";
 import {
   contextFixture,
   deliverToolUse,
@@ -209,7 +208,7 @@ describe("request accounting before Pi tool handoff", () => {
   });
 
   test("counts a repeated message ID only once without leaking it in query metadata", async () => {
-    const metadata: Array<CacheUsageMetadata | undefined> = [];
+    const metadata: Array<QueryUsageMetadata> = [];
     await withStderr(async (writes) => {
       const sdk = scriptedQuery({
         steps: [
@@ -222,7 +221,7 @@ describe("request accounting before Pi tool handoff", () => {
       await expect(
         runTurn(sdk.runSdkQuery, requestFixture(), {
           ...executable,
-          cacheDiagnostics: () => (_usage, data) => {
+          queryObserver: () => (_usage, data) => {
             metadata.push(data);
           },
         }),

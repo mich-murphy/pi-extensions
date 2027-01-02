@@ -1,12 +1,12 @@
-import { Order } from "effect";
+import { String as stringOrder, max, min } from "effect/Order";
 import type { LedgerEvent, Triage } from "./ledger.ts";
 import { groupRecords, isRecord } from "./queue.ts";
 import type { Group, GroupRecords } from "./queue.ts";
 
 export type Candidate = { readonly group: Group; readonly why: "ready" | "regressed" };
 
-const earlier = Order.min(Order.String);
-const later = Order.max(Order.String);
+const earlier = min(stringOrder);
+const later = max(stringOrder);
 
 const SUPPRESSING: ReadonlySet<Triage["outcome"]> = new Set(["recorded", "pr-opened"]);
 

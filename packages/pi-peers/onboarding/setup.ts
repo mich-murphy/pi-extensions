@@ -1,29 +1,30 @@
-import { SOCKET_PATH_MAX_BYTES, visibleText } from "../adapter/config.js";
-import type { AcquisitionPlan } from "./acquire.js";
-import { acquireGateway, discoverNixExecutable } from "./acquire.js";
-import { restartAndConnect } from "./activation.js";
+import { SOCKET_PATH_MAX_BYTES, visibleText } from "../adapter/config.ts";
+import type { AcquisitionPlan } from "./acquire.ts";
+import { acquireGateway, discoverNixExecutable } from "./acquire.ts";
+import { restartAndConnect } from "./activation.ts";
 import {
   applyLocal,
   inspectSetup,
   resetLocal,
   ResetFailureError,
   reusableExecutable,
-} from "./backend.js";
-import type { SetupBackend } from "./backend.js";
-import type { GatewayCatalog, GatewayNixPin, GatewayReleasePin } from "./catalog.js";
+} from "./backend.ts";
+import type { SetupBackend } from "./backend.ts";
+import type { GatewayCatalog, GatewayNixPin, GatewayReleasePin } from "./catalog.ts";
 import {
   discoverGateway,
   gatewayCatalog,
   GATEWAY_LOCAL_SETUP_CAPABILITIES,
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
   pinnedGatewayVersion,
-} from "./catalog.js";
-import { requestManagedRestart } from "./managed.js";
-import { report, withTechnical } from "./menu/forms.js";
-import type { Progress } from "./menu/forms.js";
-import type { Outcome, Step } from "./menu/progress.js";
-import { setupForm } from "./menu/setup-form.js";
-import type { SetupChoice, SetupDraft, SetupFormOptions } from "./menu/setup-form.js";
+} from "./catalog.ts";
+import { requestManagedRestart } from "./managed.ts";
+import { showReport } from "./menu/dialogs.ts";
+import { withTechnical } from "./menu/forms.ts";
+import type { Flow } from "./menu/forms.ts";
+import type { Outcome, Step } from "./menu/progress.ts";
+import { setupForm } from "./menu/setup-form.ts";
+import type { SetupChoice, SetupDraft } from "./menu/setup-form.ts";
 import {
   afterSave,
   failed,
@@ -32,23 +33,22 @@ import {
   INCOMPLETE_NEXT,
   REVIEW_AGAIN,
   safeReason,
-} from "./outcome.js";
-import { localReview } from "./plan.js";
-import type { LocalPlan } from "./plan.js";
-import { RefusalError, SetupUnfinishedError, UnsafeFolderError } from "./refusal.js";
-import { repairRoute, updateRoute } from "./repair.js";
+} from "./outcome.ts";
+import { localReview } from "./plan.ts";
+import type { LocalPlan } from "./plan.ts";
+import { RefusalError, SetupUnfinishedError, UnsafeFolderError } from "./refusal.ts";
+import { repairRoute, updateRoute } from "./repair.ts";
 import type {
   Acquisition,
   ActivatePlan,
   GatewayControl,
-  Notice,
   Reconnect,
   Restart,
   RunningGateway,
   SetupRoute,
-} from "./route.js";
-import { NO_CHANGES, SETUP_STEPS } from "./route.js";
-import { manageRoute } from "./upgrade.js";
+} from "./route.ts";
+import { SETUP_STEPS } from "./route.ts";
+import { manageRoute } from "./upgrade.ts";
 
 export type SetupOptions = { catalog?: GatewayCatalog; running?: RunningGateway };
 
@@ -175,33 +175,20 @@ type SetupState = Awaited<ReturnType<typeof inspectSetup>>;
 const BLOCKED = "no verified gateway download for this platform";
 const MANUAL = "See the pi-peers README for manual setup.";
 
-function blockedNotice(acquisition: Acquisition): Notice {
-  return {
-    message: `Setup unavailable: ${acquisition.blocked ?? BLOCKED}. ${MANUAL}`,
-    level: "warning",
-  };
-}
-
-function reportRoute(
-  value: string,
-  description: string,
-  lines: ReadonlyArray<string>,
-  notice: Notice,
-): SetupRoute {
+function reportRoute(value: string, description: string, lines: ReadonlyArray<string>): SetupRoute {
   return {
     value,
     description,
     configured: true,
-    screen: () => report("Setup", () => lines),
-    cancelled: () => notice,
+    open: async (dialog) => {
+      await showReport(dialog, "Setup", lines);
+      return false;
+    },
   };
 }
 
 function interruptedRoute(): SetupRoute {
-  return reportRoute("Interrupted", "A previous setup or reset was interrupted.", PENDING_LINES, {
-    message: "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
-    level: "warning",
-  });
+  return reportRoute("Interrupted", "A previous setup or reset was interrupted.", PENDING_LINES);
 }
 
 function unreadableRoute(error: Error | undefined): SetupRoute {
@@ -212,12 +199,10 @@ function unreadableRoute(error: Error | undefined): SetupRoute {
   if (error instanceof RefusalError) {
     const why = `${error.reason}.`;
 
-    return reportRoute(
-      "Blocked",
+    return reportRoute("Blocked", `Setup can't continue: ${why}`, [
       `Setup can't continue: ${why}`,
-      [`Setup can't continue: ${why}`, `Next: ${error.fix}.`],
-      { message: `Setup blocked: ${why} ${error.fix}.`, level: "warning" },
-    );
+      `Next: ${error.fix}.`,
+    ]);
   }
 
   const reason = safeReason(error);
@@ -233,10 +218,6 @@ function unreadableRoute(error: Error | undefined): SetupRoute {
       ],
       reason === "" ? [] : [reason],
     ),
-    {
-      message: `Setup blocked: its ${what}. Run /peers doctor to find the file.`,
-      level: "warning",
-    },
   );
 }
 
@@ -280,14 +261,7 @@ async function existingRoute(
       value: "Repair needed",
       description: "The installed gateway program needs repair.",
       configured: true,
-      screen: repair.screen,
-      cancelled: () =>
-        repair.blocked
-          ? {
-              message: `Repair unavailable: ${BLOCKED}. ${MANUAL}`,
-              level: "warning",
-            }
-          : NO_CHANGES,
+      open: repair.open,
     };
   }
 
@@ -309,17 +283,17 @@ async function existingRoute(
         )
       : undefined;
 
-  const screen = await manageRoute(
+  const open = await manageRoute(
     agentDir,
     activate,
     reconnect,
     control,
-    upgrade?.screen,
+    upgrade?.open,
     supplied?.tailscale,
     update,
   );
 
-  if (screen !== undefined) {
+  if (open !== undefined) {
     return {
       value: update === undefined ? "Manage" : "Update available",
       description:
@@ -327,8 +301,7 @@ async function existingRoute(
           ? "View or change the saved setup."
           : `Gateway ${update.pinned} is available; ${update.installed} is installed.`,
       configured: true,
-      screen,
-      cancelled: () => NO_CHANGES,
+      open,
     };
   }
 
@@ -336,10 +309,6 @@ async function existingRoute(
     "Managed outside setup",
     "Peers is configured by hand, so setup changes nothing.",
     EXTERNAL_LINES,
-    {
-      message: "pi-peers.json was written by hand, so setup won't change it.",
-      level: "info",
-    },
   );
 }
 
@@ -385,16 +354,12 @@ async function applyChoice(
   );
 }
 
-function freshScreen(
-  fresh: Fresh,
-  local: Acquisition,
-  progress: Progress,
-): ReturnType<typeof setupForm> {
-  const options: SetupFormOptions = {
+function freshForm(fresh: Fresh, local: Acquisition): Flow {
+  return setupForm({
     draft: fresh.draft,
+    ...(local.backend === undefined ? { blocked: BLOCKED } : null),
     probe: async (socket) => {
       const observed = await inspectSetup(fresh.agentDir, socket);
-
       return observed.sharedInstance;
     },
     details: (choice) =>
@@ -404,16 +369,8 @@ function freshScreen(
         local,
         choice.plan.adapter.socketPath,
       )}`,
-    apply: (choice) => {
-      progress("Applying", SETUP_STEPS, async (step) => applyChoice(fresh, choice, local, step));
-    },
-  };
-
-  if (local.backend === undefined) {
-    options.blocked = BLOCKED;
-  }
-
-  return setupForm(options);
+    apply: async (choice, step) => applyChoice(fresh, choice, local, step),
+  });
 }
 
 async function freshRoute(
@@ -443,14 +400,11 @@ async function freshRoute(
     control,
   };
 
-  const screen = (progress: Progress) => freshScreen(fresh, local, progress);
-
   return {
     value: "Set up",
     description: "Connect this Pi to other sessions. Nothing changes until Apply.",
     configured: false,
-    screen,
-    cancelled: () => (local.backend === undefined ? blockedNotice(local) : NO_CHANGES),
+    open: freshForm(fresh, local),
   };
 }
 

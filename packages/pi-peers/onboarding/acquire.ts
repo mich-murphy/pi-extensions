@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { errnoCode } from "../../shared/errno.js";
+import { errnoCode } from "../../shared/errno.ts";
 import {
   MAX_ARCHIVE,
   MAX_BINARY,
@@ -25,7 +25,7 @@ import {
   jsonObject,
   verifyArtifact,
   verifyManifest,
-} from "./artifact.js";
+} from "./artifact.ts";
 import {
   GATEWAY_WIRE_VERSION,
   GATEWAY_MANAGED_CAPABILITY,
@@ -33,10 +33,10 @@ import {
   gatewayTarget,
   validatePin,
   wireMismatch,
-} from "./catalog.js";
-import type { GatewayCatalog, GatewayNixPin, GatewayReleasePin } from "./catalog.js";
-import { foreignFolder, linkedFolder, openFolder, RefusalError, sharedFolder } from "./refusal.js";
-import { parseJson } from "./schema.js";
+} from "./catalog.ts";
+import type { GatewayCatalog, GatewayNixPin, GatewayReleasePin } from "./catalog.ts";
+import { foreignFolder, linkedFolder, openFolder, RefusalError, sharedFolder } from "./refusal.ts";
+import { parseJson } from "./schema.ts";
 
 export type AcquisitionPlanCommon = Readonly<{
   approved: true;
@@ -398,16 +398,13 @@ function matchesContentPin(plan: AcquisitionPlan, catalog: GatewayCatalog): bool
 }
 
 function acquisitionSignal(plan: AcquisitionPlan, externalSignal?: AbortSignal): AbortSignal {
-  if (
-    !Number.isSafeInteger(plan.deadlineMs) ||
-    plan.deadlineMs <= Date.now() ||
-    plan.deadlineMs - Date.now() > 3_600_000
-  ) {
+  const remaining = plan.deadlineMs - Date.now();
+  if (!Number.isSafeInteger(plan.deadlineMs) || remaining <= 0 || remaining > 3_600_000) {
     throw new Error("The gateway install deadline has passed or is invalid");
   }
 
   const signal = AbortSignal.any([
-    AbortSignal.timeout(plan.deadlineMs - Date.now()),
+    AbortSignal.timeout(remaining),
     ...(externalSignal ? [externalSignal] : []),
   ]);
 

@@ -9,7 +9,7 @@
 
 ## How it works
 
-When Pi starts a turn or a compaction, the extension runs the macOS `caffeinate` tool. When Pi goes idle or exits, the extension stops it, and your Mac can sleep again.
+When Pi starts an agent run, the extension runs the macOS `caffeinate` tool. It stops `caffeinate` when the run settles or the session closes, so your Mac can sleep again. Compaction does not start a hold on its own.
 
 While Pi works, your Mac doesn't go to sleep from inactivity. The display can still sleep. Don't rely on the extension to keep your Mac awake with the lid closed.
 
@@ -27,7 +27,7 @@ The following table lists the commands.
 | Command | Effect |
 | --- | --- |
 | `/coffee` | Toggles sleep prevention. |
-| `/coffee on` | Turns sleep prevention on, even in the middle of a turn. |
+| `/coffee on` | Turns sleep prevention on, even in the middle of an agent run. |
 | `/coffee off` | Turns sleep prevention off, and stops `caffeinate`. |
 
 Pi saves the setting with the session, so it survives `/reload` and reopening. New, forked, and cloned sessions start with sleep prevention on.
@@ -36,7 +36,7 @@ Pi saves the setting with the session, so it survives `/reload` and reopening. N
 
 To check that sleep prevention is active, run `pmset -g assertions` while Pi works, and look for `caffeinate`. Other apps can also run it, so check that the details under it name the process ID of Pi.
 
-If `caffeinate` stops unexpectedly while Pi works, the extension warns you and restarts it once. If it stops again or can't start, your Mac can sleep until the next turn or compaction. To try again sooner, run `/coffee on`. If macOS refuses to stop a hold, the extension warns you and won’t start another until that process exits.
+If `caffeinate` stops unexpectedly, the extension warns you once and doesn't restart it. If it stops or can't start, your Mac can sleep until the next agent run starts. If macOS refuses to stop a hold, the extension warns you and won’t start another until that process exits.
 
 ## Get help
 

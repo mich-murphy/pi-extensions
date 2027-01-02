@@ -1,4 +1,4 @@
-import { ConnectionFailureError } from "./transport.js";
+import { ConnectionFailureError } from "./transport.ts";
 
 export async function waitFor<A>(
   shared: Promise<A>,

@@ -1,6 +1,5 @@
 import process from "node:process";
 import { isOneOf } from "../../shared/is-one-of";
-import { claudeVariable } from "../environment-variables";
 
 const EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11";
 
@@ -99,16 +98,14 @@ export function subscriptionEnvironment(
   );
 
   Object.assign(environment, FORCED_VARIABLES);
-  environment.CLAUDE_CODE_ENTRYPOINT = entrypointLabel(
-    claudeVariable(source, "PI_CLAUDE_ENTRYPOINT"),
-  );
+  environment.CLAUDE_CODE_ENTRYPOINT = entrypointLabel(source.PI_CLAUDE_ENTRYPOINT);
   environment.CLAUDE_AGENT_SDK_CLIENT_APP = "pi-coding-agent-provider/0.1.0";
 
   for (const [name, value] of Object.entries(BACKGROUND_TRAFFIC_PINS)) {
     environment[name] ??= value;
   }
 
-  if (claudeVariable(source, "PI_CLAUDE_CLI_CACHE") === "1") {
+  if (source.PI_CLAUDE_CLI_CACHE === "1") {
     return environment;
   }
 
@@ -130,5 +127,5 @@ export function subscriptionEnvironment(
 export function extraUsageAllowed(
   source: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  return claudeVariable(source, "PI_CLAUDE_ALLOW_EXTRA_USAGE") === "1";
+  return source.PI_CLAUDE_ALLOW_EXTRA_USAGE === "1";
 }

@@ -1,5 +1,5 @@
 import type { Types } from "effect";
-import type { LinkFrame } from "./transport.js";
+import type { LinkFrame } from "./transport.ts";
 
 export type LinkState = {
   readonly machineId: string;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { watch } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Effect } from "effect";
 import { z } from "zod";
@@ -30,7 +30,6 @@ const envKeys = [
   "CLAUDE_CONFIG_DIR",
   "DISABLE_PROMPT_CACHING",
   "PI_CLAUDE_CLI_CACHE",
-  "PI_CLAUDE_SDK_CLI_CACHE",
 ];
 
 const stubOptions = {
@@ -58,30 +57,39 @@ const stubOptions = {
   ],
 } satisfies ClaudeStubOptions;
 
+function watchSignal(path: string) {
+  const seen = Promise.withResolvers<undefined>();
+  const watcher = watch(path, () => {
+    seen.resolve(undefined);
+  });
+  watcher.once("error", seen.reject);
+  return {
+    seen: seen.promise,
+    close: () => {
+      watcher.close();
+    },
+  };
+}
+
 async function waitForQuit(
-  root: string,
+  waitingPath: string,
+  releasePath: string,
   startUsage: () => Promise<void>,
   quit: () => Promise<void>,
 ) {
-  const waiting = Promise.withResolvers<undefined>();
-  const watcher = watch(root, (_event, file) => {
-    if (file === "usage-waiting") {
-      waiting.resolve(undefined);
-    }
-  });
-  watcher.once("error", waiting.reject);
+  const waiting = watchSignal(waitingPath);
   const report = startUsage();
   try {
     await Promise.race([
-      waiting.promise,
+      waiting.seen,
       report.then(() => assert.fail("usage returned before the stand-in held its request")),
     ]);
   } finally {
-    watcher.close();
+    waiting.close();
     try {
       await quit();
     } finally {
-      await writeFile(join(root, "release-usage"), "release\n");
+      await appendFile(releasePath, "release\n");
       await report;
     }
   }
@@ -108,6 +116,8 @@ function registeredTurn(host: Parameters<Parameters<typeof withClaudeHost>[1]>[0
       models?.some((model) => model.id === id),
       true,
     );
+    host.fire("agent_start", { type: "agent_start" });
+    host.fire("turn_start", { type: "turn_start" });
     const events = await drain(
       streamSimple(
         modelFixture({ id }),
@@ -118,11 +128,36 @@ function registeredTurn(host: Parameters<Parameters<typeof withClaudeHost>[1]>[0
         { cacheRetention: "long" },
       ),
     );
+    host.fire("turn_end", { type: "turn_end" });
     const observed: Array<object> = [];
     for (const event of events) {
       if (event.type === "done") {
         observed.push({ type: "done", reason: event.reason, content: event.message.content });
       } else if (event.type === "error") {
+        const sourceEntry = {
+          type: "message" as const,
+          id: "fixture",
+          parentId: null,
+          timestamp: "",
+          message: event.error,
+        };
+        host.fire(
+          "agent_before_settle",
+          {
+            type: "agent_before_settle",
+            entries: [],
+            continue: false,
+            outcome: "error",
+            context: {
+              contextEntries: [{ sourceEntry, messages: [event.error] }],
+              contextMessages: [event.error],
+              llmMessages: [event.error],
+              pendingMessages: [],
+              canContinue: false,
+            },
+          },
+          { mode: "json" },
+        );
         observed.push({
           type: "error",
           reason: event.reason,
@@ -133,6 +168,7 @@ function registeredTurn(host: Parameters<Parameters<typeof withClaudeHost>[1]>[0
         observed.push({ type: "toolcall_end", content: [event.toolCall] });
       }
     }
+    host.fire("agent_settled", { type: "agent_settled", aborted: false });
     return observed;
   };
   return { command, turn };
@@ -183,25 +219,25 @@ async function holdVersionProbe(executable: string, marker: string) {
 }
 
 async function duringVersionProbe<T>(
-  root: string,
+  waitingPath: string,
   runStatus: () => Promise<void>,
   run: () => Promise<T>,
 ) {
-  const waiting = Promise.withResolvers<undefined>();
-  const watcher = watch(root, (_event, file) => {
-    if (file === "version-waiting") {
-      waiting.resolve(undefined);
-    }
-  });
-  watcher.once("error", waiting.reject);
+  const waiting = watchSignal(waitingPath);
   const start = performance.now();
   const status = runStatus().then(() => performance.now() - start);
   try {
-    await Promise.race([waiting.promise, status]);
-    const result = await run();
+    await Promise.race([
+      waiting.seen,
+      status.then(() => assert.fail("status finished before the stand-in held its version probe")),
+    ]);
+    const result = await Promise.race([
+      run(),
+      status.then(() => assert.fail("turn did not finish while the version probe was held")),
+    ]);
     return { result, probeMs: await status };
   } finally {
-    watcher.close();
+    waiting.close();
     await status;
   }
 }
@@ -236,14 +272,16 @@ async function registrationJourney(ws: Workspace) {
         resultMessage({ is_error: true, terminal_reason: "blocking_limit" }),
       ],
     });
-    await holdVersionProbe(executable, join(ws.root, "version-waiting"));
+    const versionWaiting = join(ws.root, "version-waiting");
+    await writeFile(versionWaiting, "", { flag: "wx" });
+    await holdVersionProbe(executable, versionWaiting);
     const timeout: typeof host.notices = [];
     const statusContext: typeof host.ctx = {
       ...host.ctx,
       ui: { notify: (text, level) => timeout.push({ text, level }) },
     };
     const { result: limited, probeMs } = await duringVersionProbe(
-      ws.root,
+      versionWaiting,
       async () => command.handler("status", statusContext),
       turn,
     );
@@ -263,6 +301,10 @@ async function registrationJourney(ws: Workspace) {
     host.notices.splice(0);
     const familyScoped = { blocked: await turn(), allowed: await turn("claude-sonnet-5-6") };
 
+    const usageWaiting = join(ws.root, "usage-waiting");
+    const releaseUsage = join(ws.root, "release-usage");
+    await writeFile(usageWaiting, "", { flag: "wx" });
+    await writeFile(releaseUsage, "", { flag: "wx" });
     const branch = '    if (row.type === "control_request"';
     assert(script.includes(branch));
     await writeFile(
@@ -270,20 +312,19 @@ async function registrationJourney(ws: Workspace) {
       script.replace(
         branch,
         `    if (row.type === "control_request" && row.request.subtype === "get_usage") {
-      const watcher = require("node:fs").watch(${JSON.stringify(ws.root)}, (_event, file) => {
-        if (file === "release-usage") {
-          watcher.close();
-          send({ type: "control_response", response: { subtype: "success", request_id: row.request_id, response: usage } });
-        }
+      const watcher = require("node:fs").watch(${JSON.stringify(releaseUsage)}, () => {
+        watcher.close();
+        send({ type: "control_response", response: { subtype: "success", request_id: row.request_id, response: usage } });
       }).unref();
-      appendFileSync(${JSON.stringify(join(ws.root, "usage-waiting"))}, "waiting\\n");
+      appendFileSync(${JSON.stringify(usageWaiting)}, "waiting\\n");
       continue;
     }
 ${branch}`,
       ),
     );
     await waitForQuit(
-      ws.root,
+      usageWaiting,
+      releaseUsage,
       async () => command.handler("usage", host.ctx),
       async () => host.fire("session_shutdown", { type: "session_shutdown", reason: "quit" }),
     );
@@ -300,7 +341,7 @@ ${branch}`,
       afterQuit,
       timeout,
       probeMs,
-      events: host.events,
+      entries: host.appended,
     };
   });
 }
@@ -320,9 +361,6 @@ async function main() {
   const result = await registrationJourney(ws);
 
   process.env.PI_CLAUDE_ALLOW_EXTRA_USAGE = "1";
-  Reflect.deleteProperty(process.env, "PI_CLAUDE_CLI_CACHE");
-  process.env.PI_CLAUDE_SDK_CLI_CACHE = "1";
-  Reflect.deleteProperty(process.env, "PI_CLAUDE_CACHE_DIAGNOSTICS_FILE");
   await stageStub(ws, stubOptions);
   const seededOn = await withClaudeHost(ws, async (host) => {
     const { command, turn } = registeredTurn(host);

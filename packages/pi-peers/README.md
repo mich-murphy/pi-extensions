@@ -27,8 +27,8 @@ The following diagram shows a message that arrives on another computer:
 1. [Install the Pi extensions](../../README.md#get-started).
 2. In Pi's terminal UI, run `/peers setup`.
 3. If you see **Socket**, [enter a socket path](docs/setup.md#use-the-setup-menu).
-4. Select **Review details**, and check the plan. To go back, press <kbd>Esc</kbd>.
-5. Select **Apply**, and then follow the `Next:` step in the result.
+4. Select **Apply** to review the plan. Use **Next page** if the review spans multiple pages, or press <kbd>Esc</kbd> to go back.
+5. Select **Apply** on the last page to approve the work. Follow the `Next:` step in the result.
 
 If **Apply** is blocked because your platform has no verified gateway, [run the gateway by hand](docs/setup.md#run-the-gateway-by-hand).
 

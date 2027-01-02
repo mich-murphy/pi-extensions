@@ -2,7 +2,6 @@ import { isOneOf } from "../shared/is-one-of.ts";
 import { compactLedger } from "./compact.ts";
 import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
-import { OUTCOMES_USAGE, outcomesCommand } from "./outcomes-command.ts";
 import { writeSkipped } from "./output.ts";
 import { UNATTRIBUTED } from "./owner.ts";
 import { deriveGroups, groupRecords, isClosed, listReports } from "./queue.ts";
@@ -24,8 +23,7 @@ const USAGE = `Usage:
   pi-feedback resolve <group> <commit> <${LAYERS.join("|")}>
   pi-feedback dismiss <group> <reason>
   pi-feedback reopen <group> <reason>
-  pi-feedback compact
-${OUTCOMES_USAGE}`;
+  pi-feedback compact`;
 
 const HEADER = [
   "READY",
@@ -291,7 +289,6 @@ const COMMANDS = new Map(
     dismiss: changeStatus.bind(undefined, "dismiss"),
     reopen: changeStatus.bind(undefined, "reopen"),
     compact,
-    outcomes: outcomesCommand,
   }),
 );
 

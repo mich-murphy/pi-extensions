@@ -6,9 +6,9 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Schema } from "effect";
-import type { PeerRef } from "../protocol/schema.js";
-import { visibleText } from "./config.js";
-import type { LinkState } from "./links.js";
+import type { PeerRef } from "../protocol/schema.ts";
+import { visibleText } from "./config.ts";
+import type { LinkState } from "./links.ts";
 
 const UNCERTAIN =
   "UNKNOWN — Delivery uncertain; may already be in peer inbox. Do not resend as new.";
@@ -41,10 +41,6 @@ function isArray(value: Schema.Json | undefined): value is Schema.JsonArray {
 
 function fields(value: Schema.Json | undefined): Schema.JsonObject {
   return typeof value === "object" && value !== null && !isArray(value) ? value : {};
-}
-
-function items(value: Schema.Json | undefined): ReadonlyArray<Schema.Json> {
-  return isArray(value) ? value : [];
 }
 
 function text(value: Schema.Json | undefined, fallback: string): string {
@@ -239,6 +235,10 @@ function takeMetadata(taken: Schema.JsonObject): string {
   ].join(" · ");
 }
 
+function moreHint(label: string, theme: PresentationTheme, context: RenderContext): string {
+  return `  ${theme.fg("muted", `... (${label},`)} ${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+}
+
 function takeHiddenHint(
   lines: ReadonlyArray<string>,
   theme: PresentationTheme,
@@ -247,9 +247,7 @@ function takeHiddenHint(
   const extra = lines.length - 1;
 
   if (extra > 0) {
-    const noun = extra === 1 ? "line" : "lines";
-
-    return `  ${theme.fg("muted", `... (${extra} more ${noun},`)} ${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+    return moreHint(`${extra} more ${extra === 1 ? "line" : "lines"}`, theme, context);
   }
 
   return `  ${theme.fg("dim", context.keyHint("app.tools.expand", "to expand"))}`;
@@ -288,38 +286,6 @@ function renderTakenMessage(
   ];
 }
 
-function renderTakeResult(
-  value: Schema.JsonObject,
-  expanded: boolean,
-  theme: PresentationTheme,
-  context: RenderContext,
-): RenderedResult {
-  if (!Array.isArray(value.messages)) {
-    return { lines: [theme.fg("toolOutput", "Inbox result unavailable")], primary: "" };
-  }
-
-  const messages = items(value.messages);
-  const count = `${messages.length} ${messages.length === 1 ? "message" : "messages"}`;
-  const visible = expanded ? messages : messages.slice(0, 3);
-  const extra = messages.length - visible.length;
-
-  const overflow =
-    extra > 0
-      ? [
-          `  ${theme.fg("muted", `... (${extra} more ${extra === 1 ? "message" : "messages"},`)} ${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
-        ]
-      : [];
-
-  return {
-    lines: [
-      theme.fg("muted", count),
-      ...visible.flatMap((entry) => renderTakenMessage(entry, expanded, theme, context)),
-      ...overflow,
-    ],
-    primary: count,
-  };
-}
-
 function renderListedPeer(entry: Schema.Json, theme: PresentationTheme): string {
   const listed = fields(entry);
   const tag = cleanTag(listed.label);
@@ -340,36 +306,40 @@ function renderListedPeer(entry: Schema.Json, theme: PresentationTheme): string 
   return `  ${primary}${markText}${metaText}`;
 }
 
-function renderListResult(
+function renderCollection(
   value: Schema.JsonObject,
+  key: "messages" | "peers",
   expanded: boolean,
   theme: PresentationTheme,
   context: RenderContext,
 ): RenderedResult {
-  if (!Array.isArray(value.peers)) {
-    return { lines: [theme.fg("toolOutput", "Discovery result unavailable")], primary: "" };
+  const entries = value[key];
+  const inbox = key === "messages";
+
+  if (!isArray(entries)) {
+    return {
+      lines: [theme.fg("toolOutput", `${inbox ? "Inbox" : "Discovery"} result unavailable`)],
+      primary: "",
+    };
   }
 
-  const peers = items(value.peers);
-  const count = `${peers.length} ${peers.length === 1 ? "peer" : "peers"}`;
-  const visible = expanded ? peers : peers.slice(0, 3);
-  const extra = peers.length - visible.length;
+  const count = inbox
+    ? plural(entries.length, "message", "messages")
+    : plural(entries.length, "peer", "peers");
+  const visible = expanded ? entries : entries.slice(0, 3);
+  const extra = entries.length - visible.length;
+  const messageSuffix = extra === 1 ? " message" : " messages";
+  const overflowLabel = `${extra} more${inbox ? messageSuffix : ""}`;
+  const overflow = extra > 0 ? [moreHint(overflowLabel, theme, context)] : [];
+  const title = theme.fg("muted", count);
+  const header = inbox
+    ? title
+    : `${title} ${theme.fg("dim", "· presence only · labels are self-reported")}`;
+  const rows = inbox
+    ? visible.flatMap((entry) => renderTakenMessage(entry, expanded, theme, context))
+    : visible.map((entry) => renderListedPeer(entry, theme));
 
-  const overflow =
-    extra > 0
-      ? [
-          `  ${theme.fg("muted", `... (${extra} more,`)} ${context.keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
-        ]
-      : [];
-
-  return {
-    lines: [
-      `${theme.fg("muted", count)} ${theme.fg("dim", "· presence only · labels are self-reported")}`,
-      ...visible.map((entry) => renderListedPeer(entry, theme)),
-      ...overflow,
-    ],
-    primary: count,
-  };
+  return { lines: [header, ...rows, ...overflow], primary: count };
 }
 
 function fallbackResultLines(
@@ -407,12 +377,14 @@ function renderStructuredResult(
 
   const value = result.tag === "ok" ? fields(result.value) : result;
 
-  if (name === "peers_take") {
-    return renderTakeResult(value, expanded, theme, context);
-  }
-
-  if (name === "peers_list") {
-    return renderListResult(value, expanded, theme, context);
+  if (name === "peers_take" || name === "peers_list") {
+    return renderCollection(
+      value,
+      name === "peers_take" ? "messages" : "peers",
+      expanded,
+      theme,
+      context,
+    );
   }
 
   return { lines: [theme.fg("toolOutput", "Result unavailable")], primary: "" };

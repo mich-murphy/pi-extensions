@@ -79,7 +79,7 @@ export function toggleNote(
     customType: TOGGLE_NOTE_TYPE,
     content: renderToggleNote(changes, reader),
     display: false,
-    details: { version: 1, visible: [...desired].toSorted(compareText) },
+    details: { version: 1, visible: [...desired].toSorted(Order.String) },
   };
 }
 
@@ -151,8 +151,6 @@ function byKind(
 
 function sortResources(resources: ReadonlyArray<PromptResource>): ReadonlyArray<PromptResource> {
   return resources.toSorted(
-    (left, right) => compareText(left.name, right.name) || compareText(left.id, right.id),
+    (left, right) => Order.String(left.name, right.name) || Order.String(left.id, right.id),
   );
 }
-
-export const compareText = Order.String;

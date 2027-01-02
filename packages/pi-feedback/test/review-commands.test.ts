@@ -23,8 +23,7 @@ const USAGE = `Usage:
   pi-feedback resolve <group> <commit> <architecture|types|lint|test|docs>
   pi-feedback dismiss <group> <reason>
   pi-feedback reopen <group> <reason>
-  pi-feedback compact
-  pi-feedback outcomes [ledger.jsonl | --fingerprint /absolute/path/to/pi-search/index.ts]`;
+  pi-feedback compact`;
 const WARNING = "Skipped 1 unreadable ledger lines.\n";
 const OWNED = [signal(1, "a"), signal(2, "b")];
 const MCP = signal(3, "mcp", {
@@ -93,6 +92,7 @@ describe("ledger arguments", () => {
     [
       ["unknown"],
       ["triage"],
+      ["outcomes"],
       ["constructor"],
       ["toString"],
       ["resolve", G, "abc1234"],

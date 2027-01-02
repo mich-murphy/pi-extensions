@@ -6,7 +6,6 @@ import type {
   ExtensionUIContext,
   InputEvent,
   InputSource,
-  MessageEndEvent,
   NewSessionOptions,
   ResourcesDiscoverEvent,
   SessionEntry,
@@ -183,10 +182,7 @@ export class FakeHost implements Disposable {
   }
 
   record(message: Parameters<typeof this.manager.appendMessage>[0]): string {
-    const id = this.manager.appendMessage(message);
-    const event: MessageEndEvent = { type: "message_end", message };
-    this.handlers.message_end?.(event, { sessionManager: this.manager });
-    return id;
+    return this.manager.appendMessage(message);
   }
 
   async call(toolName: string, input: CustomToolCallEvent["input"], parentToolCallId?: string) {

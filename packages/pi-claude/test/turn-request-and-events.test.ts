@@ -303,7 +303,7 @@ describe("SDK prompt wire and cache", () => {
           textBlock("Continue from the final conversation entry above."),
         ],
         cacheBreakpoints: [0, 1],
-        toolNames: new Set(),
+        tools: [],
       });
       const frames = await withWorkspace(async ({ root }) => {
         const { prompt } = await capturedParameters(
@@ -491,8 +491,6 @@ describe("Claude payload observer edits", () => {
       expect(applied).toStrictEqual({
         ...expected,
         systemPrompt: "stable system prompt",
-        toolDescription: "stable tools",
-        toolNames: new Set(["read"]),
         tools: [
           {
             name: "read",

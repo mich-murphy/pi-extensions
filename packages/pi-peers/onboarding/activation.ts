@@ -1,20 +1,19 @@
-import type { Configuration } from "../adapter/config.js";
-import { withReviewedSetup } from "./backend.js";
-import { digest, regularBytes } from "./files.js";
-import { socketAbsent } from "./managed.js";
-import { actionForm, withTechnical } from "./menu/forms.js";
-import type { Progress } from "./menu/forms.js";
-import type { Screen } from "./menu/model.js";
-import type { Outcome, Step } from "./menu/progress.js";
+import type { Configuration } from "../adapter/config.ts";
+import { withReviewedSetup } from "./backend.ts";
+import { digest, regularBytes } from "./files.ts";
+import { socketAbsent } from "./managed.ts";
+import { reviewedAction, withTechnical } from "./menu/forms.ts";
+import type { Flow } from "./menu/forms.ts";
+import type { Outcome, Step } from "./menu/progress.ts";
 import {
   activationIds,
   attempt,
   NotActiveError,
   pendingOutcome,
   WAIT_FOR_GATEWAY,
-} from "./outcome.js";
-import { RefusalError, SETTINGS_CHANGED } from "./refusal.js";
-import type { ActivationOptions, LiveGateway, ReviewedRestart } from "./route.js";
+} from "./outcome.ts";
+import { RefusalError, SETTINGS_CHANGED } from "./refusal.ts";
+import type { ActivationOptions, LiveGateway, ReviewedRestart } from "./route.ts";
 
 const STEPS = [
   "Checking whether to restart the gateway",
@@ -173,34 +172,23 @@ async function activateSaved(
   }
 }
 
-export function activationScreen(activation: ActivationOptions, progress: Progress): Screen {
-  return actionForm({
-    title: "Activate",
-    note: "Connects this Pi with the saved settings. If a gateway with the same machine name needs to load them, it is asked to restart once.",
-    details: () =>
-      withTechnical(
-        [
-          "If this Pi needs a new identity to use the saved settings, it keeps its current inbox until the new connection succeeds.",
-          "Setup sends no request if the running machine name is different or unknown. A gateway with a different name refuses the request if it rebinds during setup.",
-        ],
-        [
-          `Saved configuration ${activation.setup.gatewayPath}, expected SHA256 ${activation.setup.gatewaySha256}. Guarded admission never uses a different generation. Keys and settings are unchanged; nothing is resent.`,
-        ],
+export function activationForm(activation: ActivationOptions): Flow {
+  return reviewedAction(
+    "Activate",
+    "Activating",
+    withTechnical(
+      [
+        "Connects this Pi with the saved settings. If a gateway with the same machine name needs to load them, it is asked to restart once.",
+        "If this Pi needs a new identity to use the saved settings, it keeps its current inbox until the new connection succeeds.",
+        "Setup sends no request if the running machine name is different or unknown. A gateway with a different name refuses the request if it rebinds during setup.",
+      ],
+      [
+        `Saved configuration ${activation.setup.gatewayPath}, expected SHA256 ${activation.setup.gatewaySha256}. Guarded admission never uses a different generation. Keys and settings are unchanged; nothing is resent.`,
+      ],
+    ),
+    async (step) =>
+      attempt("Activation failed", "Your settings are saved.", async () =>
+        activateSaved(activation, step),
       ),
-    detailsDescription: "What activating changes and keeps.",
-    consent: () => ({
-      label: "Connect and activate",
-      action: "Activate",
-      gate: { kind: "ready", value: undefined },
-      description:
-        "Connect this Pi with the saved settings, restarting only if it can verify the same machine name and the saved generation is not live.",
-      run: () => {
-        progress("Activating", STEPS, async (step) =>
-          attempt("Activation failed", "Your settings are saved.", async () =>
-            activateSaved(activation, step),
-          ),
-        );
-      },
-    }),
-  });
+  );
 }

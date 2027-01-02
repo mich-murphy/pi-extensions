@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { themedUi } from "../../../test-support/themed-ui.js";
 import { AdapterSession } from "../adapter/session.js";
-import { extensionHost, rpcMenu, sandbox } from "./onboarding/support.js";
+import { extensionHost, terminalMenu, sandbox } from "./onboarding/support.js";
 import { config, peer } from "./support/frames.js";
 
 describe("Peers footer colours", () => {
@@ -28,7 +28,7 @@ describe("Peers footer colours", () => {
     await mkdir(box.agentDir, { recursive: true });
     await writeFile(join(box.agentDir, "pi-peers.json"), "invalid", { mode: 0o600 });
     const themed = themedUi();
-    const menu = rpcMenu();
+    const menu = terminalMenu();
     const ui = { ...menu.context.ui, theme: themed.ui.theme, setWidget: themed.ui.setWidget };
     const host = extensionHost(box, { menu: { ...menu, context: { ...menu.context, ui } } });
     await host.start();

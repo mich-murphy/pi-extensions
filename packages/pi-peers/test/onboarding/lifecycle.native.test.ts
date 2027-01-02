@@ -29,8 +29,9 @@ import { requestManagedRestart } from "../../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import { decodeGateway, parseJson } from "../../onboarding/schema.js";
 import { saveOwnedPlan } from "../../onboarding/update.js";
-import { extensionHost, rpcMenu, sandbox, seedManaged } from "./support.js";
+import { extensionHost, terminalMenu, sandbox, seedManaged } from "./support.js";
 import { bounded, gatewayBinary, trackChildren } from "./support.native.js";
+import type { MenuScreen } from "./terminal-menu.js";
 
 const execGateway = `exec '${gatewayBinary.replaceAll("'", `'"'"'`)}' "$@"`;
 
@@ -71,17 +72,16 @@ async function identity(path: string) {
 }
 
 async function reset(host: ReturnType<typeof extensionHost>) {
-  const menu = rpcMenu();
-  const cursor = host.notifications.items.length;
+  const menu = terminalMenu();
   const command = host.command("reset", menu);
-  const dialog = await bounded(menu.dialog(0), "Reset form");
+  const dialog = await bounded(menu.screen(0), "Reset form");
   dialog.answer("Turn off peers");
   await bounded(command, "Reset completion");
-  const result = await host.notifications.at(cursor);
-  return result.message;
+  const result = await menu.screen(1);
+  return result.title;
 }
 
-function choice(dialog: Awaited<ReturnType<ReturnType<typeof rpcMenu>["dialog"]>>, prefix: string) {
+function choice(dialog: MenuScreen, prefix: string) {
   assert(dialog.kind === "select");
   const found = dialog.choices.find((label) => label.startsWith(prefix));
   assert(found !== undefined);
@@ -89,14 +89,15 @@ function choice(dialog: Awaited<ReturnType<ReturnType<typeof rpcMenu>["dialog"]>
 }
 
 async function apply(host: ReturnType<typeof extensionHost>) {
-  const menu = rpcMenu();
-  const cursor = host.notifications.items.length;
+  const menu = terminalMenu();
   const command = host.command("setup", menu);
-  const dialog = await bounded(menu.dialog(0), "Fresh Setup form");
+  const dialog = await bounded(menu.screen(0), "Fresh Setup form");
   dialog.answer("Apply: Ready");
+  const review = await bounded(menu.screen(1), "Fresh Apply review");
+  review.answer("Apply");
   await bounded(command, "Fresh Apply completion");
-  const result = await host.notifications.at(cursor);
-  expect(result.message).toContain("Peers set up — connected as");
+  const result = await menu.screen(2);
+  expect(result.title).toContain("Peers set up — connected as");
 }
 
 async function expectPrivate(paths: ReadonlyArray<string>, mode: number) {
@@ -321,15 +322,11 @@ describe("Native managed gateway lifecycle", () => {
       const beforeRepair = a.status();
       await unlink(previous);
       const repairing = left.host.command("setup");
-      const repair = await bounded(left.host.menu.dialog(0), "Repair form");
-      repair.answer("Repair installation: Ready");
-      const repaired = await bounded(
-        left.host.notifications.matching(({ message }) =>
-          message.includes("Installation repaired"),
-        ),
-        "repair result",
-      );
-      expect(repaired.message).toContain("settings and this session were kept");
+      const repair = await bounded(left.host.menu.screen(0), "Repair form");
+      repair.answer("Repair");
+      const repaired = await bounded(left.host.menu.screen(1), "repair result");
+      expect(repaired.title).toContain("Installation repaired");
+      expect(repaired.title).toContain("settings and this session were kept");
       await bounded(repairing, "Repair command completion");
       expect(left.sessions).toStrictEqual([a]);
       expect(a.peer).toBe(peer);
@@ -523,12 +520,12 @@ describe("Native managed gateway lifecycle", () => {
         const peer = { ...chosen.session.peer };
         box.setEnv("PI_CODING_AGENT_DIR", chosen.agentDir);
         const command = chosen.host.command("setup");
-        const manage = await bounded(chosen.host.menu.dialog(0), `${chosen.machine} Manage dialog`);
+        const manage = await bounded(chosen.host.menu.screen(0), `${chosen.machine} Manage dialog`);
         manage.answer(choice(manage, "Update gateway"));
-        const reviewed = await bounded(chosen.host.menu.dialog(1), "Update review");
-        reviewed.answer("Update gateway: Ready");
-        const result = await bounded(chosen.host.notifications.at(0), "Update result");
-        expect(result.message).toMatch(/✓ Gateway .* installed/u);
+        const reviewed = await bounded(chosen.host.menu.screen(1), "Update review");
+        reviewed.answer("Update");
+        const result = await bounded(chosen.host.menu.screen(2), "Update result");
+        expect(result.title).toMatch(/✓ Gateway .* installed/u);
         const report = await chosen.host.reports.at(0);
         expect(report.data).toHaveProperty(
           "technical.0",

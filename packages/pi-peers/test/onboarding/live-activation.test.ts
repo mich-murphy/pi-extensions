@@ -3,7 +3,7 @@ import { readdir } from "node:fs/promises";
 import { describe, expect, test, vi } from "vitest";
 import type { EnsureGateway } from "../../adapter/client.js";
 import type { AdapterSession } from "../../adapter/session.js";
-import { activationScreen, restartAndConnect } from "../../onboarding/activation.js";
+import { activationForm, restartAndConnect } from "../../onboarding/activation.js";
 import { setupPaths } from "../../onboarding/backend.js";
 import type { ManagedSetup } from "../../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
@@ -20,7 +20,6 @@ import {
   status,
   inOrder,
   edit,
-  answer,
   waitFailure,
   required,
   action,
@@ -29,7 +28,7 @@ import {
   expectAdmission,
 } from "./live-support.js";
 import type { Host, Socket, Registration, Seed } from "./live-support.js";
-import { approve, rows } from "./records-support.js";
+import { approve, drive, reviewText } from "./records-support.js";
 import { gatewayStub, sandbox, seedManaged, wirePeer } from "./support.js";
 import type { Sandbox } from "./support.js";
 
@@ -138,21 +137,12 @@ describe("live gateway workflows", () => {
       reconnect: undefined,
       control: { running: undefined, restart },
     };
-    const screen = activationScreen(options, vi.fn());
-    assert(screen.kind === "list");
-    expect(screen.note).toMatch(/same machine name.*restart once/u);
-    const [review, apply] = rows(screen);
-    assert(review?.activation.kind === "open");
-    expect(review.description).toMatch(/changes and keeps/u);
-    const details = review.activation.screen();
-    assert(details.kind === "report");
-    expect(details.lines().join("\n")).toMatch(
-      /keeps its current inbox until the new connection succeeds/u,
-    );
-    expect(details.lines().join("\n")).toMatch(
-      /no request if the running machine name is different or unknown/u,
-    );
-    expect(apply?.description).toMatch(/same machine name and the saved generation is not live/u);
+    const preview = await drive(activationForm(options), ["Back"]);
+    const details = reviewText(preview.prompts);
+    expect(details).toMatch(/same machine name.*restart once/u);
+    expect(details).toMatch(/keeps its current inbox until the new connection succeeds/u);
+    expect(details).toMatch(/no request if the running machine name is different or unknown/u);
+    expect(preview.prompts.at(-1)?.choices).toStrictEqual(["Back", "Activate"]);
     expect(restart).not.toHaveBeenCalled();
     await expect(settingsBytes(paths)).resolves.toStrictEqual(before);
   });
@@ -164,17 +154,13 @@ describe("live gateway workflows", () => {
     const before = await settingsBytes(paths);
     const restart = vi.fn<Restart>();
     const result = await approve(
-      (progress) =>
-        activationScreen(
-          {
-            agentDir: box.agentDir,
-            setup,
-            reconnect: undefined,
-            control: { running: undefined, restart },
-          },
-          progress,
-        ),
-      "Connect and activate",
+      activationForm({
+        agentDir: box.agentDir,
+        setup,
+        reconnect: undefined,
+        control: { running: undefined, restart },
+      }),
+      "Activate",
     );
     expect(result.headline).toContain("Settings saved but not active yet");
     expect(result.next).toMatch(/open a new Pi session to use the saved settings/iu);
@@ -270,9 +256,12 @@ describe("live gateway workflows", () => {
     });
     expect(runtimes.disposed).toStrictEqual([next]);
     await expect(status(host)).resolves.toBe(originalStatus);
-    expect(host.statuses.items.slice(statusIndex).map(({ text }) => text)).toStrictEqual([
-      host.statuses.items.at(-1)?.text,
-    ]);
+    expect(
+      host.statuses.items
+        .slice(statusIndex)
+        .filter(({ key }) => key === "peers")
+        .map(({ text }) => text),
+    ).toStrictEqual([host.statuses.items.at(-1)?.text]);
     expect(before.status()).toMatchObject({
       peer: old.peer,
       inboxMessages: 1,
@@ -435,7 +424,7 @@ describe("live gateway workflows", () => {
       setup: { backend: { acquire: offline }, description: "Sandbox", restart },
     });
     const old = await attach(host, socket, 0, seed);
-    const work = edit(host, ["Activate saved configuration", "Review details"]);
+    const work = edit(host, ["Activate saved configuration"]);
     await work.choose;
     const review = await work.next();
     expect(review.title).toContain(seed.setup.gatewaySha256);
@@ -447,10 +436,9 @@ describe("live gateway workflows", () => {
     );
     expect(rival.gatewaySha256).toBe(seed.setup.gatewaySha256);
     const bytes = await settingsBytes(seed.paths);
-    review.answer("Back");
-    await answer(work.menu.dialog(3), "Connect and activate: Ready");
+    review.answer("Activate");
     await work.done;
-    expect(host.notifications.items.at(-1)?.message).toMatch(/the saved settings changed/iu);
+    expect(work.menu.screens.at(-1)?.title).toMatch(/the saved settings changed/iu);
     await expect(settingsBytes(seed.paths)).resolves.toStrictEqual(bytes);
     expect(restart).not.toHaveBeenCalled();
     expect(socket.frames).toHaveLength(1);
@@ -477,15 +465,8 @@ describe("live gateway workflows", () => {
     const before = await settingsBytes(seed.paths);
     const contents = await readdir(seed.paths.directory);
     const names = contents.toSorted();
-    const cancel = edit(host, [
-      "Activate saved configuration",
-      "Review details",
-      "Back",
-      "Back",
-      "Back",
-    ]);
+    const cancel = edit(host, ["Activate saved configuration", "Back", undefined]);
     await cancel.choose;
-    await answer(cancel.next(), undefined);
     await cancel.done;
     expect(host.consents.items).toStrictEqual([]);
     await expect(settingsBytes(seed.paths)).resolves.toStrictEqual(before);

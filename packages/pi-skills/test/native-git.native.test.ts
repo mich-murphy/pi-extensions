@@ -41,7 +41,6 @@ function locations(base: string) {
       root: relative(base, locator.worktreeRoot(dir) ?? base),
       path: location?.path,
       commonDir: relative(base, location?.repository ?? base),
-      main: location?.main,
     };
   });
 }
@@ -80,9 +79,9 @@ describe("Git repository fixture parity", () => {
       );
       git(join(generated, "separate"), "worktree", "add", "--detach", join(generated, "linked"));
       const expected = [
-        { root: "main", path: "nested/AGENTS.md", commonDir: "main/.git", main: true },
-        { root: "separate", path: "nested/AGENTS.md", commonDir: "common", main: true },
-        { root: "linked", path: "nested/AGENTS.md", commonDir: "common", main: false },
+        { root: "main", path: "nested/AGENTS.md", commonDir: "main/.git" },
+        { root: "separate", path: "nested/AGENTS.md", commonDir: "common" },
+        { root: "linked", path: "nested/AGENTS.md", commonDir: "common" },
       ];
       expect(locations(fake)).toStrictEqual(expected);
       expect(locations(generated)).toStrictEqual(expected);

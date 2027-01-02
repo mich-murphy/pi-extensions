@@ -3,9 +3,8 @@ import { join } from "node:path";
 import process from "node:process";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { assert, describe, expect, test, vi } from "vitest";
-import type { CacheUsageMetadata } from "../../cache-tracker";
 import { createClaudeAgentSdkRunner } from "../../sdk/runner";
-import type { RunSdkQuery } from "../../sdk/runner";
+import type { ModelObservation, QueryUsageMetadata, RunSdkQuery } from "../../sdk/runner";
 import { drain, requestFixture, resultMessage, sonnet, streamEvent } from "../fixtures";
 import { capturedParameters, failureOf, runTurn } from "../runner-fixture";
 import { scriptedQuery } from "../support/sdk";
@@ -64,14 +63,14 @@ describe("SDK query admission", () => {
 
   test("reports an iterator-open failure and aborts the SDK transport", async () => {
     const signals: Array<AbortSignal | undefined> = [];
-    const records: Array<CacheUsageMetadata | undefined> = [];
+    const records: Array<QueryUsageMetadata> = [];
     const query: RunSdkQuery = ({ options }) => {
       signals.push(options?.abortController?.signal);
       return iteratorThatCannotOpen();
     };
     const events = await runTurn(query, requestFixture(), {
       sdkEnvironment: {},
-      cacheDiagnostics: () => (_usage, data) => void records.push(data),
+      queryObserver: () => (_usage, data) => void records.push(data),
     });
     expect(events).toMatchObject([
       { type: "failed", error: { operation: "iterate", reason: { _tag: "Unclassified" } } },
@@ -137,7 +136,7 @@ describe("SDK query admission", () => {
     expect(options.options?.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe(expected);
   });
 
-  test("reports the canonical observed model in terminal cache diagnostics", async () => {
+  test("reports the canonical observed model from the SDK", async () => {
     const sdk = scriptedQuery({
       steps: [
         () =>
@@ -148,12 +147,12 @@ describe("SDK query admission", () => {
         () => resultMessage(),
       ],
     });
-    const report = vi.fn<(usage: unknown, data: CacheUsageMetadata | undefined) => void>();
+    const report = vi.fn<(model: ModelObservation) => void>();
     const events = await runTurn(sdk.runSdkQuery, requestFixture(), {
       sdkEnvironment: {},
-      cacheDiagnostics: () => report,
+      modelObserver: report,
     });
     expect(events.at(-1)).toStrictEqual({ type: "done", reason: "stop" });
-    expect(report.mock.calls[0]?.[1]).toMatchObject({ observedModel: "claude-sonnet-5-6" });
+    expect(report.mock.calls[0]?.[0]).toMatchObject({ canonicalModel: "claude-sonnet-5-6" });
   });
 });

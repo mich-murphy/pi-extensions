@@ -9,15 +9,33 @@ const LAYOUT_NODE = Symbol.for("@earendil-works/pi-tui/layout-node");
 
 type RenderComponent = Pick<Component, "render">;
 
-const Render = Schema.declare<Component["render"]>((value): value is Component["render"] =>
-  Predicate.isFunction(value),
-);
+function callable<T extends (...args: Array<never>) => void>() {
+  return Schema.declare<T>((value): value is T => Predicate.isFunction(value));
+}
 
-const RenderableComponent = Schema.Struct({ render: Render });
+const RenderableComponent = Schema.Struct({ render: callable<Component["render"]>() });
 const isComponent = Schema.is(RenderableComponent);
 const decodeHost = Schema.decodeUnknownOption(
   Schema.Struct({ layoutRoot: Schema.declare<RenderComponent>(isComponent) }),
 );
+
+const stackEntry = {
+  shrink: Schema.Literal(1),
+  minSize: Schema.Literal(1),
+  maxSize: Schema.optional(Schema.Undefined),
+  visible: Schema.optional(Schema.Undefined),
+};
+
+const Scroll = Schema.Struct({
+  ...RenderableComponent.fields,
+  primary: Schema.Literal(true),
+  isFollowingEnd: Schema.Boolean,
+  scrollTop: Schema.Number,
+  getContentWidth: callable<ScrollView["getContentWidth"]>(),
+  scrollTo: callable<ScrollView["scrollTo"]>(),
+  updateLayout: callable<ScrollView["updateLayout"]>(),
+  children: Schema.Array(Schema.Unknown),
+});
 
 const isNativeStack = Schema.is(
   Schema.Struct({
@@ -26,42 +44,18 @@ const isNativeStack = Schema.is(
     align: Schema.Literal("stretch"),
     entries: Schema.Tuple([
       Schema.Struct({
-        component: RenderableComponent,
+        ...stackEntry,
+        component: Scroll,
         basis: Schema.Literal(0),
         grow: Schema.Literal(1),
-        shrink: Schema.Literal(1),
-        minSize: Schema.Literal(1),
-        maxSize: Schema.optional(Schema.Undefined),
-        visible: Schema.optional(Schema.Undefined),
       }),
       Schema.Struct({
+        ...stackEntry,
         component: RenderableComponent,
         basis: Schema.Literal("auto"),
         grow: Schema.Literal(0),
-        shrink: Schema.Literal(1),
-        minSize: Schema.Literal(1),
-        maxSize: Schema.optional(Schema.Undefined),
-        visible: Schema.optional(Schema.Undefined),
       }),
     ]),
-  }),
-);
-
-const isNativeScroll = Schema.is(
-  Schema.Struct({
-    primary: Schema.Literal(true),
-    isFollowingEnd: Schema.Boolean,
-    scrollTop: Schema.Number,
-    getContentWidth: Schema.declare<ScrollView["getContentWidth"]>(
-      (value): value is ScrollView["getContentWidth"] => Predicate.isFunction(value),
-    ),
-    scrollTo: Schema.declare<ScrollView["scrollTo"]>((value): value is ScrollView["scrollTo"] =>
-      Predicate.isFunction(value),
-    ),
-    updateLayout: Schema.declare<ScrollView["updateLayout"]>(
-      (value): value is ScrollView["updateLayout"] => Predicate.isFunction(value),
-    ),
-    children: Schema.Array(Schema.Unknown),
   }),
 );
 
@@ -86,15 +80,13 @@ function* userComponents(component: RenderComponent): Generator<RenderComponent>
   }
 }
 
-type UserRecord = {
-  readonly component: RenderComponent;
-  readonly block: ReadonlyArray<string>;
+type UserBlock = { readonly component: RenderComponent; readonly block: ReadonlyArray<string> };
+
+type UserRecord = UserBlock & {
   readonly start: number;
   readonly source: string | undefined;
   readonly text: string;
 };
-
-type UserBlock = { readonly component: RenderComponent; readonly block: ReadonlyArray<string> };
 
 type PromptState = {
   readonly document: RenderComponent;
@@ -242,7 +234,7 @@ function nativeLayout(node: unknown) {
   }
 
   const [{ component: scroll }, { component: dock }] = node.entries;
-  return isNativeScroll(scroll) ? { node, scroll, dock } : undefined;
+  return { node, scroll, dock };
 }
 
 function inheritedLayout(root: RenderComponent): PropertyDescriptor | undefined {
@@ -472,7 +464,7 @@ export function createHostAdapter(
       return;
     }
     releaseStale();
-    const root = currentRoot();
+    const root = lease === undefined ? currentRoot() : undefined;
     if (root === undefined || lease !== undefined) {
       return;
     }

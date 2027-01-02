@@ -139,7 +139,11 @@ describe("Claude catalog registration", () => {
     expect(query).toHaveBeenCalledTimes(1);
     const options = query.mock.calls[0]?.[0].options;
     expect(request.tools.map(({ name }) => name)).toStrictEqual(["a.b", "read", "a_b"]);
-    expect(request.toolNames).toStrictEqual(new Set(["a.b", "read", "a_b"]));
+    expect(request.tools).toStrictEqual([
+      { ...probe, name: "a.b" },
+      read,
+      { ...probe, name: "a_b" },
+    ]);
     expect(factory).toHaveBeenCalledExactlyOnceWith({
       name: "pi",
       version: "0.1.0",

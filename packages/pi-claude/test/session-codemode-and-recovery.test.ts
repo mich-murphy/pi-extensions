@@ -412,8 +412,8 @@ describe("durable recovery through Pi", () => {
           advertised.push(config.tools?.map(({ name }) => name));
           return createSdkMcpServer(config);
         },
-        cacheDiagnostics: () => (_usage, metadata) => {
-          requests.push(metadata?.query?.modelRequests);
+        queryObserver: () => (_usage, metadata) => {
+          requests.push(metadata.query.modelRequests);
         },
       });
       const lastRequests: Array<Awaited<ReturnType<typeof transcript>>> = [];
@@ -711,7 +711,7 @@ describe("conditional Bash recovery guidance", () => {
     await withWorkspace(async (ws) =>
       withClaudeHost(ws, async (host) => {
         const options = { sections: { fixture: "Keep the other extension's instructions." } };
-        host.fire("before_agent_start", { systemPromptOptions: options });
+        host.fire("before_agent_start", { messageType: "user", systemPromptOptions: options });
         expect(host.promptSections).toStrictEqual([
           {
             fixture: "Keep the other extension's instructions.",

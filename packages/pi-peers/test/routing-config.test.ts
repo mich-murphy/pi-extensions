@@ -14,6 +14,7 @@ import {
 import { stateLocations } from "../adapter/locations.js";
 import { setupForm } from "../onboarding/menu/setup-form.js";
 import { decodeGateway } from "../onboarding/schema.js";
+import { drive } from "./onboarding/records-support.ts";
 import { sandbox } from "./support/sandbox.js";
 
 const base = {
@@ -126,37 +127,41 @@ describe("Routing config", () => {
   });
 
   test("the label editor and adapter agree on byte limits and reject controls, bidi marks and malformed text", async () => {
+    const draft = {
+      choices: { ...policy, label: "label", permissions: ["push"] as const },
+      socket: "/run/peers.sock",
+      socketRequired: true,
+      shared: false,
+    };
     const form = setupForm({
-      draft: {
-        choices: { ...policy, label: "label", permissions: ["push"] },
-        socket: "/run/peers.sock",
-        socketRequired: true,
-        shared: false,
-      },
+      draft,
       details: () => "",
-      apply: () => undefined,
+      apply: async () => assert.fail("Unexpected approval"),
+      probe: async () => false,
     });
-    assert(form.kind === "list");
-    const field = form.rows().find(({ label }) => label === "Label");
-    assert(field?.activation.kind === "open");
-    const editor = field.activation.screen();
-    assert(editor.kind === "text");
     const atLimit = "é".repeat(64);
-    await expect(Promise.resolve(editor.save(atLimit))).resolves.toBeUndefined();
+    await drive(form, ["Label: label", atLimit]);
+    expect(draft.choices.label).toBe(atLimit);
     expect(decodeConfiguration({ ...base, label: atLimit }).label).toBe(atLimit);
-    for (const label of [
-      "",
+    const blank = await drive(form, [`Label: ${atLimit}`, ""]);
+    expect(blank.inputs).toHaveLength(1);
+    expect(draft.choices.label).toBe(atLimit);
+    expect(() => decodeConfiguration({ ...base, label: "" })).toThrow(/label/u);
+    const invalid = [
       "  ",
       "\ud800",
       `${atLimit}x`,
       ...[...controls, ...bidi].map((code) => `a${String.fromCodePoint(code)}b`),
-    ]) {
+    ];
+    for (const label of invalid) {
       expect(isLabel(label)).toBe(false);
-      await expect(Promise.resolve(editor.save(label))).resolves.toStrictEqual({
-        error: "Use 1–128 bytes of visible text.",
-      });
       expect(() => decodeConfiguration({ ...base, label })).toThrow(/label/u);
     }
+    const rejected = await drive(form, [`Label: ${atLimit}`, ...invalid]);
+    expect(rejected.inputs.slice(1).map((title) => title.split("\n").at(-1))).toStrictEqual(
+      invalid.map(() => "Use 1–128 bytes of visible text."),
+    );
+    expect(draft.choices.label).toBe(atLimit);
   });
 
   test("loading preserves live permissions from an upgraded file without rewriting it", async () => {
