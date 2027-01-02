@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { acquireGateway } from "../../onboarding/acquire.js";
 import {
   alternateRevision,
   clock,
@@ -58,6 +59,17 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
       f.build({ narHash: `sha256-${Buffer.alloc(32).toString("base64")}` }),
     ).rejects.toThrow(mismatch);
     expect(inspect).not.toHaveBeenCalled();
+    await f.unchanged();
+  });
+
+  test("requires a NAR pin even when the supplied catalog also omits it", async () => {
+    const f = await fixture();
+    const missingPin = { ...nix };
+    Reflect.deleteProperty(missingPin, "narHash");
+    const plan = { ...f.plan, ...missingPin, method: "nix" as const };
+    await expect(
+      acquireGateway(plan, { seams: f.seams, catalog: { ...f.catalog, nix: missingPin } }),
+    ).rejects.toThrow(/does not match the trusted release/iu);
     await f.unchanged();
   });
 
@@ -230,6 +242,117 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
     },
   );
 
+  test.runIf(process.getuid?.() !== 0)(
+    "refuses a root-owned install folder even though root-owned ancestors are allowed",
+    async () => {
+      const f = await fixture();
+      await mkdir(f.installRoot, { recursive: true, mode: 0o700 });
+      fakeAncestorOwnership(f, f.installRoot, 0);
+      await expect(f.run()).rejects.toMatchObject({
+        folder: f.installRoot,
+        message: `${f.installRoot} belongs to another user`,
+      });
+      await f.rejectedAttempt(0, 0);
+    },
+  );
+
+  test.runIf(process.getuid?.() !== 0).each([
+    [0, 0o777],
+    [process.getuid?.(), 0o1777],
+  ])(
+    "does not trust a shared ancestor with uid %i and mode %i without both root ownership and the sticky bit",
+    async (uid, mode) => {
+      const f = await fixture();
+      const shared = join(f.box.home, "shared");
+      await mkdir(shared, { mode: 0o700 });
+      await chmod(shared, mode);
+      assert(uid !== undefined);
+      fakeAncestorOwnership(f, shared, uid);
+      await expect(f.run({ installRoot: join(shared, "install") })).rejects.toMatchObject({
+        folder: shared,
+        message: `${shared} is writable by other users`,
+      });
+      expect(f.fetcher).not.toHaveBeenCalled();
+      expect(f.exec).not.toHaveBeenCalled();
+      await expect(readdir(shared)).resolves.toStrictEqual([]);
+    },
+  );
+
+  test("allows a root-owned sticky shared ancestor", async () => {
+    const f = await fixture();
+    const shared = join(f.box.home, "shared");
+    await mkdir(shared, { mode: 0o700 });
+    await chmod(shared, 0o1777);
+    fakeAncestorOwnership(f, shared, 0);
+    const installRoot = join(shared, "install");
+    const installed = await f.run({ installRoot });
+    expect(dirname(dirname(installed.executable))).toBe(installRoot);
+  });
+
+  test("does not create install folders below a regular file", async () => {
+    const f = await fixture();
+    const ancestor = join(f.box.home, "not-a-directory");
+    await writeFile(ancestor, "kept");
+    await expect(f.run({ installRoot: join(ancestor, "install") })).rejects.toMatchObject({
+      folder: ancestor,
+      message: `${ancestor} is a link, not a folder`,
+    });
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.exec).not.toHaveBeenCalled();
+    await expect(readFile(ancestor, "utf8")).resolves.toBe("kept");
+  });
+
+  test("checks pin syntax even when a supplied catalog agrees", async () => {
+    const f = await fixture();
+    const sourceRevision = "not-a-revision";
+    await expect(
+      f.run({ sourceRevision }, undefined, {
+        ...f.catalog,
+        native: { ...f.data.pin, sourceRevision },
+      }),
+    ).rejects.toThrow(/pin.*invalid/iu);
+    await f.unchanged();
+  });
+
+  test("cancellation while creating the staging directory prevents any download", async () => {
+    const f = await fixture();
+    const abort = new AbortController();
+    const reason = new Error("stopped after staging was created");
+    const create = f.seams.fs.mkdtemp;
+    f.seams.fs.mkdtemp = new Proxy(create, {
+      apply: async (original, _this, args: Parameters<typeof create>) => {
+        const folder = await original(...args);
+        abort.abort(reason);
+        return folder;
+      },
+    });
+    await expect(f.run({}, abort.signal)).rejects.toBe(reason);
+    await f.rejectedAttempt(0, 0);
+  });
+
+  test("cancellation after staging the authenticated bytes prevents probing", async () => {
+    const f = await fixture();
+    const abort = new AbortController();
+    const reason = new Error("stopped before probing");
+    f.seams.fs.writeFile = async (path, data, options) => {
+      await writeFile(path, data, options);
+      abortAfterManifest(path, abort, reason);
+    };
+    await expect(f.run({}, abort.signal)).rejects.toBe(reason);
+    await f.rejectedAttempt(2, 0);
+  });
+
+  test("cleanup tolerates a missing attempt and preserves the original failure", async () => {
+    const f = await fixture();
+    const reason = new Error("probe failed after staging disappeared");
+    f.exec.mockImplementationOnce(async (file) => {
+      await f.seams.fs.rm(dirname(file), { recursive: true });
+      throw reason;
+    });
+    await expect(f.run()).rejects.toBe(reason);
+    await f.rejectedAttempt(2, 1);
+  });
+
   test.each([
     ["(absent)", {}],
     ...["", "nix", "/home/dev/bin/nix", "/nix/store/../usr/bin/nix"].map(
@@ -321,6 +444,12 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
         executable,
       });
       await expect(readFile(join(interrupted, "unfinished"), "utf8")).resolves.toBe("kept");
+      expect(result.recoveryEffects).toHaveLength(1);
+      expect(result.recoveryEffects[0]).toMatch(/gc root.*no default profile changed/iu);
+      expect(f.progress.mock.calls.map(([message]) => message)).toStrictEqual([
+        expect.stringMatching(/preparing.*private/iu),
+        expect.stringMatching(/building.*nix/iu),
+      ]);
       expect(f.fetcher).not.toHaveBeenCalled();
       expect(f.exec).toHaveBeenCalledTimes(2);
     },
@@ -342,6 +471,8 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
 
   test("follows three allowed redirects manually with no credentials and cancels their bodies", async () => {
     const f = await fixture();
+    const inspect = vi.fn<(path: string) => void>();
+    f.seams.fs.lstat = tracedStat(inspect);
     const locations = [
       "https://release-assets.githubusercontent.com/first",
       "https://objects.githubusercontent.com/second",
@@ -360,6 +491,7 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
       ...locations,
       f.data.archiveUrl,
     ]);
+    expect(inspect).not.toHaveBeenCalledWith("/");
     for (const [, init] of f.fetcher.mock.calls) {
       expect(init).toMatchObject({ redirect: "manual", credentials: "omit" });
     }
@@ -400,6 +532,37 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
       await f.rejectedAttempt(1, 0);
     },
   );
+
+  test("rejects an empty redirect location instead of retrying the same URL", async () => {
+    const f = await fixture();
+    const cancel = vi.fn<() => void>();
+    f.fetcher.mockResolvedValueOnce(redirect(302, "", cancel));
+    await expect(f.run()).rejects.toThrow("did not redirect to a download");
+    expect(cancel).toHaveBeenCalledOnce();
+    await f.rejectedAttempt(1, 0);
+  });
+
+  test("cancels a manifest stream before requesting another chunk after abort", async () => {
+    const f = await fixture();
+    const abort = new AbortController();
+    const reason = new Error("stopped while receiving the manifest");
+    const cancel = vi.fn<() => void>();
+    const pull = vi.fn<(controller: ReadableStreamDefaultController<Uint8Array>) => void>();
+    pull.mockImplementationOnce((controller) => {
+      controller.enqueue(Uint8Array.of(123));
+      abort.abort(reason);
+    });
+    pull.mockImplementationOnce((controller) => {
+      controller.close();
+    });
+    f.fetcher.mockResolvedValueOnce(
+      new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 })),
+    );
+    await expect(f.run({}, abort.signal)).rejects.toBe(reason);
+    expect(pull).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    await f.rejectedAttempt(1, 0);
+  });
 
   test("cancels the fourth redirect without following it", async () => {
     const f = await fixture();
@@ -583,4 +746,23 @@ function prepareOverflow(f: Fixture, limit: number, cancel: () => void) {
 function requestSignal(init: RequestInit): AbortSignal {
   assert(init.signal !== undefined && init.signal !== null);
   return init.signal;
+}
+
+function fakeAncestorOwnership(f: Fixture, folder: string, uid: number) {
+  f.seams.fs.lstat = new Proxy(lstat, {
+    apply: async (inspect, _this, args: Parameters<typeof lstat>) => {
+      const stat = await inspect(...args);
+      return args[0] === folder ? Object.assign(stat, { uid }) : stat;
+    },
+  });
+}
+
+function abortAfterManifest(
+  path: Parameters<typeof writeFile>[0],
+  abort: AbortController,
+  reason: Error,
+) {
+  if (typeof path === "string" && basename(path) === "manifest.json") {
+    abort.abort(reason);
+  }
 }
