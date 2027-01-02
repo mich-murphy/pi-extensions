@@ -15,6 +15,8 @@ describe("opt-in and continuation", () => {
       steps: [UNFINISHED, UNFINISHED, FINISHED, UNFINISHED],
       answers: positive(),
     });
+    const command = h.session.extensionRunner.getCommand("continue");
+    expect(command?.description).toMatch(/automatic continue.*(?:on or off).*session/iu);
     await h.session.prompt("Fix the parser");
     expect(h.requests).toHaveLength(1);
     expect(h.asks).not.toHaveBeenCalled();
@@ -154,6 +156,31 @@ function withUnresolvedCall(cwd: string) {
   return manager;
 }
 
+function withOverCapHistory(cwd: string): SessionManager {
+  const manager = SessionManager.inMemory(cwd);
+  manager.appendMessage({ role: "user", content: "Fix the parser", timestamp: EPOCH });
+  for (const i of [1, 2, 3, 4]) {
+    manager.appendMessage(assistant(OPUS, [{ type: "text", text: UNFINISHED }], "stop"));
+    manager.appendCustomMessageEntry("pi-continue", NUDGE, true);
+    manager.appendMessage(
+      assistant(
+        OPUS,
+        [{ type: "toolCall", id: `probe-${i}`, name: "probe", arguments: {} }],
+        "toolUse",
+      ),
+    );
+    manager.appendMessage({
+      role: "toolResult",
+      toolName: "probe",
+      toolCallId: `probe-${i}`,
+      content: [{ type: "text", text: "Checked the parser" }],
+      isError: false,
+      timestamp: EPOCH,
+    });
+  }
+  return manager;
+}
+
 describe("continuation limits within a user prompt", () => {
   test("keeps a low-score decision in history but out of the next model request", async () => {
     const h = await sessionWith({
@@ -267,6 +294,24 @@ describe("continuation limits within a user prompt", () => {
     expect(h.asks).toHaveBeenCalledTimes(8);
     expect(h.nudges()).toHaveLength(4);
     expect(h.sent(8)?.slice(-3)).toStrictEqual(["Keep going", UNFINISHED, NUDGE]);
+  });
+
+  test("does not resume a historical prompt whose recorded nudges exceed the cap", async () => {
+    const h = await sessionWith({
+      manager: withOverCapHistory,
+      steps: [UNFINISHED],
+      answers: positive(),
+    });
+    await h.session.prompt("/continue on");
+    await h.session.sendCustomMessage(
+      { customType: "wake", content: "Wake up", display: true },
+      { triggerTurn: true },
+    );
+    expect(h.requests).toHaveLength(1);
+    expect(h.sent(0)?.at(-1)).toBe("Wake up");
+    expect(h.asks).not.toHaveBeenCalled();
+    expect(h.nudges()).toHaveLength(4);
+    expect(h.decisions()).toHaveLength(0);
   });
 
   test.each(["waiting_other_work", "waiting"])(

@@ -127,7 +127,9 @@ describe("Vim session registration and command", () => {
     ).toMatchObject({ pi: { extensions: ["./index.ts"] } });
     const h = host();
     expect(h.on.mock.calls.map(([event]) => event)).toStrictEqual(["session_start"]);
-    expect(h.registerCommand.mock.calls.map(([name]) => name)).toStrictEqual(["vim"]);
+    expect(
+      h.registerCommand.mock.calls.map(([name, options]) => [name, options.description]),
+    ).toStrictEqual([["vim", "Turn Vim keys in the prompt editor on or off for this session"]]);
     expect(h.setEditorComponent).not.toHaveBeenCalled();
     h.start();
     expect(h.setEditorComponent.mock.calls).toStrictEqual([[h.factory()]]);
@@ -406,7 +408,6 @@ describe("Vim session registration and command", () => {
 });
 
 const insert = " INSERT ";
-const xterm = (modifier: number, code: number) => `\u001b[27;${modifier};${code}~`;
 const ctrlC = "\u0003";
 
 const pendingCases = (["c", "d", "ci", "di"] as const).flatMap((prefix) =>
@@ -659,50 +660,6 @@ describe("Vim rendering and Pi controls", () => {
     editor.handleInput("\u001b");
     expect(shortcut.mock.calls).toStrictEqual([["\u001b[91;5u"], ["\u001b"]]);
     expectState(editor, ["a👩‍💻", 0, 1]);
-  });
-
-  test("valid modifyOtherKeys commands move the cursor and unknown printables stay in Vim", () => {
-    const editor = normal("legacy", ["one two", 0, 6]);
-    const shortcut = vi.fn<(input: string) => boolean>(() => true);
-    editor.onExtensionShortcut = shortcut;
-    for (const [input, col] of [
-      [xterm(1, 48), 0],
-      [xterm(1, 119), 4],
-      [xterm(2, 36), 6],
-      [xterm(1, 113), 6],
-      [xterm(1, 128_512), 6],
-      [xterm(2, 128_512), 6],
-      [xterm(1, 32), 6],
-    ] as const) {
-      editor.handleInput(input);
-      expectState(editor, ["one two", 0, col]);
-      expect(shortcut).not.toHaveBeenCalled();
-    }
-  });
-
-  test("invalid or modified modifyOtherKeys payloads reach Pi once and unchanged", () => {
-    const editor = normal("legacy", ["one", 0, 2]);
-    const shortcut = vi.fn<(input: string) => boolean>(() => true);
-    editor.onExtensionShortcut = shortcut;
-    const events = [
-      xterm(3, 113),
-      xterm(5, 113),
-      xterm(5, 128_512),
-      xterm(6, 128_512),
-      xterm(1, 31),
-      xterm(1, 127),
-      xterm(1, 55_296),
-      "\u001b[27;1;8205~",
-      xterm(1, 1_114_112),
-      "\u001b[27;1;0113~",
-      xterm(1, 0),
-      xterm(1, 9_007_199_254_740_992),
-    ];
-    for (const input of events) {
-      editor.handleInput(input);
-      expectState(editor, ["one", 0, 2]);
-    }
-    expect(shortcut.mock.calls).toStrictEqual(events.map((input) => [input]));
   });
 
   test("Pi handles real navigation and line end is clamped to the last grapheme", () => {

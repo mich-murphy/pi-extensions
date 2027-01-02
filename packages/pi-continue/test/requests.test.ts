@@ -19,6 +19,20 @@ const reasons = [
   "other",
 ];
 
+const reasonCues = {
+  announced_not_started: /announc.*without starting/u,
+  gave_up_early: /unfinished.*could have carried on/u,
+  needless_question: /already settled.*routine choice/u,
+  question_other_work: /question.*work could go ahead without the answer/u,
+  waiting_other_work: /waiting.*work could go ahead meanwhile/u,
+  blocked_on_user: /everything.*needs the user/iu,
+  waiting: /everything.*(?:already running|due later)/iu,
+  told_to_stop: /user told.*(?:stop|pause)/u,
+  finished: /ordered.*(?:done|answered)/u,
+  not_ordered: /(?:own suggestion|not ordered)/u,
+  other: /\bnone\b/iu,
+};
+
 const input = {
   transcript: "Full packet and tool result",
   conversation: "Only conversation",
@@ -68,6 +82,10 @@ describe("classifier request contract", () => {
     assert(brief !== undefined);
     expect(Object.keys(full)).toStrictEqual(["push", "reason", "step", "blocked"]);
     expect(Object.keys(brief)).toStrictEqual(["reason", "step", "blocked"]);
+    assert(full.reason?.type === "choice");
+    assert(brief.reason?.type === "choice");
+    expect(full.reason.instructions).toMatch(/`rules`.*`packet`/u);
+    expect(brief.reason.instructions).toMatch(/`final_message`.*ordered.*`conversation`/u);
     expect(full.push).toStrictEqual({
       type: "bool",
       instructions: "Applying `rules` to `packet`, should the agent be sent back to work?",
@@ -79,6 +97,9 @@ describe("classifier request contract", () => {
     for (const questions of [full, brief]) {
       assert(questions.reason?.type === "choice");
       expect(Object.keys(questions.reason.criteria)).toStrictEqual(reasons);
+      for (const [reason, cue] of Object.entries(reasonCues)) {
+        expect(questions.reason.criteria[reason]).toMatch(cue);
+      }
       expect(questions?.step).toStrictEqual({
         type: "bool",
         instructions:

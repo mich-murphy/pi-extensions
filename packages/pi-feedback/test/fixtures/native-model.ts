@@ -29,6 +29,14 @@ export default function model(pi: ExtensionAPI) {
       isError: true,
     }),
   });
+  pi.registerTool({
+    name: "feedback_fixture_script_only",
+    label: "Script-only fixture",
+    description: "Succeed when a script calls it",
+    exposure: "codemode",
+    parameters: Type.Object({}),
+    execute: async () => ({ content: [{ type: "text", text: "Ran" }], details: {} }),
+  });
   const marker = join(agent, "fail-next-append");
   const ledger = join(agent, "harness-feedback", "ledger.jsonl");
   const open = fs.open;

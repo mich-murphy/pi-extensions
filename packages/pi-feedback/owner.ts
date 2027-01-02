@@ -36,6 +36,13 @@ function isQuarantineNotice(text: string, structuredContent: unknown): boolean {
   );
 }
 
+function refusedByPiBeforeRunning(toolName: string, error: string): boolean {
+  return (
+    error === `Tool ${toolName} not found` ||
+    error.startsWith(`Tool ${toolName} is not available as a direct tool call: `)
+  );
+}
+
 const TRAILING_PUNCTUATION = /(?<![.:])[.:]+$/u;
 
 export type InstalledPackage = { readonly name: string; readonly dir: string };
@@ -155,6 +162,10 @@ export function createAttribution(
   const forSignal = (toolName: string, error: string, structuredContent?: unknown): Attribution => {
     if (toolName === CLAUDE_REJECTED_CALL && own.has(CLAUDE)) {
       return { owner: CLAUDE };
+    }
+
+    if (refusedByPiBeforeRunning(toolName, error)) {
+      return { owner: UNATTRIBUTED };
     }
 
     const tool = toolNamed(toolName);
