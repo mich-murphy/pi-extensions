@@ -122,7 +122,6 @@ class JsonEvidence {
   private scalar(): void {
     const remainder = this.text.slice(this.position);
     const token = /^(?:true|false|0|[1-9][0-9]*)/u.exec(remainder)?.[0];
-    requireValid(token !== undefined);
 
     if (token === undefined) {
       throw new ProtocolError();
@@ -163,11 +162,15 @@ class JsonEvidence {
   }
 }
 
+export function scanJson(text: string, onObject?: ObjectBytesVisitor): void {
+  new JsonEvidence(text, onObject).check();
+}
+
 export function decodeJson(bytes: Uint8Array, onObject?: ObjectBytesVisitor): ScannedJson {
   try {
     requireValid(bytes.length > 0 && bytes.length <= MAX_BODY_BYTES);
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    new JsonEvidence(text, onObject).check();
+    scanJson(text, onObject);
 
     return decodeObject(JSON.parse(text));
   } catch {
