@@ -110,6 +110,9 @@ describe("Scrollback session commands and lifecycle", () => {
     const view = viewport();
     const session = registration(theme, view.root);
     expect([...session.commands.keys()]).toStrictEqual(["scrollback"]);
+    expect(present(session.commands.get("scrollback")).description).toMatch(
+      /prompt row.*on or off/u,
+    );
     session.start();
     view.frame();
     view.scroll.scrollTo(6);

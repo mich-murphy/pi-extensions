@@ -29,8 +29,9 @@ const output = await tools.herdr.pane_read({ pane_id });
 text(JSON.stringify({ docsLength: docs.length,
   splitHelp: docs.includes("pane_split") && docs.includes("direction"),
   promptHelp: docs.includes("agent_prompt") && docs.includes("target"),
-  paneType: docs.includes("type PaneInfo ="), snapshotHelp: snapDoc.includes("snapshot") && !snapDoc.includes("No matching tools"),
-  splitDescription: splitDoc.split("\\n").find(line => line.includes("Split a pane right or down")),
+  namedResultTypes: ["WorkspaceInfo", "TabInfo", "PaneInfo", "AgentInfo", "LayoutRect", "PaneLayout", "PaneReadResult"].filter(name => docs.includes("type " + name + " =")), snapshotHelp: snapDoc.includes("snapshot") && !snapDoc.includes("No matching tools"),
+  splitDirectionHelp: /right or down/.test(splitDoc),
+  splitDefaultsHelp: ["caller pane", "cwd", "focus=false"].every(value => splitDoc.includes(value)),
   caller: initial.caller.pane_id, split: pane_id, text: output.read.text }));`;
 
 const responses = new Map<string, unknown>([
@@ -223,9 +224,18 @@ describe("Pi CLI integration", () => {
     expect(decodeOutput(result.value).docsLength).toBeGreaterThan(1000);
     expect(result.value).toMatchObject({
       splitHelp: true,
-      splitDescription: "// Split a pane right or down (defaults: caller pane, cwd, focus=false).",
+      splitDirectionHelp: true,
+      splitDefaultsHelp: true,
       promptHelp: true,
-      paneType: true,
+      namedResultTypes: [
+        "WorkspaceInfo",
+        "TabInfo",
+        "PaneInfo",
+        "AgentInfo",
+        "LayoutRect",
+        "PaneLayout",
+        "PaneReadResult",
+      ],
       snapshotHelp: true,
       caller: "w1:p1",
       split: "w1:p2",

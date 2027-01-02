@@ -7,6 +7,7 @@ import { LAYOUT_NODE } from "../../../../node_modules/@earendil-works/pi-tui/dis
 import { renderLayoutFrame } from "../../../../node_modules/@earendil-works/pi-tui/dist/layout.js";
 import type { LayoutRenderCache } from "../../../../node_modules/@earendil-works/pi-tui/dist/layout.js";
 import { testTui } from "../../../../test-support/pi-tui";
+import { createHostAdapter } from "../../host";
 
 export { LAYOUT_NODE };
 
@@ -88,4 +89,19 @@ export function present<T>(value: T | undefined): T {
     throw new Error("Expected a fixture value to be present");
   }
   return value;
+}
+
+export function stickySampler(view: ReturnType<typeof viewport>) {
+  const adapter = createHostAdapter(host(view.root).tui, (line) => line);
+  const entry = present(view.root[LAYOUT_NODE]().entries[0]);
+  return {
+    adapter,
+    measure(width: number) {
+      view.scroll.updateLayout(view.document.render(width).length, 3, view.repaint);
+    },
+    at(top: number, width = 40): ReadonlyArray<string> {
+      view.scroll.scrollTo(top);
+      return entry.visible?.({ width, height: 4 }) === true ? entry.component.render(80) : [];
+    },
+  };
 }

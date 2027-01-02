@@ -300,6 +300,39 @@ describe("redact", () => {
     },
   );
 
+  test.each([
+    ["less inside a word", "lesson_token=q", "lesson_token=<secret>"],
+    ["name before the credential word", "user_name_password=q", "user_name_password=<secret>"],
+    ["key_id before the credential word", "key_id_secret=q", "key_id_secret=<secret>"],
+    ["public after another word", "non_public_token=q", "non_public_token=<secret>"],
+    ["a value ending in a placeholder word", "password=my-example", "password=<secret>"],
+    [
+      "a curl password that looks like a safe name",
+      "curl -u bob:author x",
+      "curl -u bob:<secret> x",
+    ],
+    [
+      "two spaces after an inline Bearer",
+      "got Bearer  abcdef123456 now",
+      "got Bearer  <secret> now",
+    ],
+    ["two spaces after a standalone Bearer", "Bearer  Z", "Bearer  <secret>"],
+    [
+      "a URL with a longer username after a path with a colon",
+      "http://host:path/https://user:p@db",
+      "http://host:path/https://user:<secret>@db",
+    ],
+  ])("masks a credential that resembles a safe case: %s", (_name, input, expected) => {
+    expect(redact(input)).toBe(expected);
+  });
+
+  test.each(["secret=****", "secret=xxxx", "this API accepts Bearer tokens"])(
+    "keeps the longer placeholder or prose %j",
+    (safe) => {
+      expect(redact(safe)).toBe(safe);
+    },
+  );
+
   test("does not swallow an independent URL before another URL's credential", () => {
     expect(redact("https://example.test:443/https://u:p@host")).toBe(
       "https://example.test:443/https://u:<secret>@host",

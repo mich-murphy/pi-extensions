@@ -13,7 +13,8 @@ export type SuspiciousOutputKind = "binary" | "base64";
 const MIN_SUSPICIOUS_CHARACTERS = 4096;
 const BASE64_ALPHABET = /^[A-Za-z0-9+/]+={0,2}$/u;
 
-const OUTSIDE_BASE64_TEXT = /[^A-Za-z0-9+/=\s]/u;
+const CSI_PARAMETER_INTERMEDIATE_AND_FINAL_BYTES = /[0-?]*[ -/]*[@-~]/uy;
+const CHARSET_TARGET = /[0-9A-Za-z]/u;
 
 const BASH_STATUS_SUFFIX =
   /(?:^|\n\n)(?<status>Command (?:exited with code \d{1,10}|timed out after [\d.]{1,20} seconds(?:\. The shell exited with code (?:\d{1,10}|null) after [\d.]{1,20} seconds, but background processes it started kept writing output until the timeout\.)?|aborted|terminated without an exit code))$/u;
@@ -45,12 +46,6 @@ const BashStructuredOutput = Schema.Struct({
 type BashStructuredOutput = typeof BashStructuredOutput.Type;
 const decodeBashStructuredOutput = Schema.decodeUnknownOption(BashStructuredOutput);
 
-type QuarantineStatus = {
-  readonly exitCode?: number;
-  readonly wallTimeSeconds?: number;
-  readonly suffix?: string | undefined;
-};
-
 function isControlUnit(code: number): boolean {
   if (code < 32) {
     return code !== TAB && code !== LINE_FEED && code !== CARRIAGE_RETURN;
@@ -59,50 +54,28 @@ function isControlUnit(code: number): boolean {
   return code === REPLACEMENT_CHARACTER;
 }
 
-function isAsciiAlnum(code: number): boolean {
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function advanceWhileInRange(text: string, start: number, min: number, max: number): number {
-  let index = start;
-
-  while (index < text.length) {
-    const code = text.codePointAt(index);
-
-    if (code === undefined || code < min || code > max) {
-      return index;
-    }
-
-    index += 1;
-  }
-
-  return index;
-}
-
 function csiEscapeEnd(text: string, start: number): number | undefined {
-  const afterParams = advanceWhileInRange(text, start + 2, 48, 63);
-  const afterIntermediates = advanceWhileInRange(text, afterParams, 32, 47);
-  const finalCode = text.codePointAt(afterIntermediates);
+  CSI_PARAMETER_INTERMEDIATE_AND_FINAL_BYTES.lastIndex = start + 2;
 
-  return finalCode !== undefined && finalCode >= 64 && finalCode <= 126
-    ? afterIntermediates + 1
+  return CSI_PARAMETER_INTERMEDIATE_AND_FINAL_BYTES.test(text)
+    ? CSI_PARAMETER_INTERMEDIATE_AND_FINAL_BYTES.lastIndex
     : undefined;
 }
 
+const OSC_TERMINATOR_START = new RegExp(`[${String.fromCodePoint(BEL, ESCAPE_CODE)}]`, "gu");
+
 function oscEscapeEnd(text: string, start: number): number | undefined {
-  for (let index = start + 2; index < text.length; index += 1) {
-    const code = text.codePointAt(index) ?? 0;
+  OSC_TERMINATOR_START.lastIndex = start + 2;
+  OSC_TERMINATOR_START.test(text);
+  const end = OSC_TERMINATOR_START.lastIndex;
 
-    if (code === BEL) {
-      return index + 1;
-    }
+  const terminator = text.codePointAt(end - 1);
 
-    if (code === ESCAPE_CODE) {
-      return text.codePointAt(index + 1) === BACKSLASH ? index + 2 : undefined;
-    }
+  if (terminator === BEL) {
+    return end;
   }
 
-  return undefined;
+  return terminator === ESCAPE_CODE && text.codePointAt(end) === BACKSLASH ? end + 1 : undefined;
 }
 
 function ansiEscapeEnd(text: string, start: number): number | undefined {
@@ -121,44 +94,36 @@ function ansiEscapeEnd(text: string, start: number): number | undefined {
   }
 
   if (CHARSET_DESIGNATORS.has(next)) {
-    const target = text.codePointAt(start + 2);
-
-    return target !== undefined && isAsciiAlnum(target) ? start + 3 : undefined;
+    return CHARSET_TARGET.test(text.charAt(start + 2)) ? start + 3 : undefined;
   }
 
   return SINGLE_BYTE_ESCAPES.has(next) ? start + 2 : undefined;
 }
 
 function stripAnsiEscapes(text: string): string {
-  if (!text.includes(ESCAPE)) {
-    return text;
-  }
-
   let output = "";
   let sliceStart = 0;
+  let index = text.indexOf(ESCAPE);
 
-  for (let index = 0; index < text.length; index += 1) {
-    if (text.codePointAt(index) !== ESCAPE_CODE) {
-      continue;
-    }
-
+  while (index !== -1) {
     const end = ansiEscapeEnd(text, index);
 
     if (end !== undefined) {
       output += text.slice(sliceStart, index);
       sliceStart = end;
-      index = end - 1;
     }
+
+    index = text.indexOf(ESCAPE, end ?? index + 1);
   }
 
-  return sliceStart === 0 ? text : output + text.slice(sliceStart);
+  return output + text.slice(sliceStart);
 }
 
 function controlCharacterCount(text: string): number {
   let count = 0;
 
-  for (let index = 0; index < text.length; index += 1) {
-    if (isControlUnit(text.codePointAt(index) ?? TAB)) {
+  for (const character of text) {
+    if (isControlUnit(character.codePointAt(0) ?? TAB)) {
       count += 1;
     }
   }
@@ -174,19 +139,14 @@ function suspiciousOutputKind(text: string): SuspiciousOutputKind | undefined {
   const plain = stripAnsiEscapes(text);
   const controlCharacters = controlCharacterCount(plain);
 
-  if (controlCharacters >= 8 && controlCharacters / text.length >= 0.002) {
+  if (controlCharacters / text.length >= 0.002) {
     return "binary";
-  }
-
-  if (OUTSIDE_BASE64_TEXT.test(plain)) {
-    return undefined;
   }
 
   const compact = plain.replaceAll(/\s/gu, "");
 
   if (
     compact.length >= 8192 &&
-    plain.length > 0 &&
     compact.length / plain.length >= 0.95 &&
     BASE64_ALPHABET.test(compact)
   ) {
@@ -203,7 +163,8 @@ function trailingBashStatus(text: string): string | undefined {
 function quarantineNotice(
   kind: SuspiciousOutputKind,
   characters: number,
-  status?: QuarantineStatus,
+  structured: BashStructuredOutput | undefined,
+  suffix: string | undefined,
 ): string {
   const label = kind === "binary" ? "Binary-like" : "Base64-like";
 
@@ -214,15 +175,13 @@ function quarantineNotice(
 
   const count = `${characters.toLocaleString("en-US")} characters`;
 
-  if (status?.exitCode !== undefined) {
-    const timing = status.wallTimeSeconds === undefined ? "" : ` (${status.wallTimeSeconds}s)`;
-
-    return `[${label} bash output quarantined by pi-claude and kept out of context (${count}; exit code ${status.exitCode}${timing}). ${advice}]`;
+  if (structured !== undefined) {
+    return `[${label} bash output quarantined by pi-claude and kept out of context (${count}; exit code ${structured.exit_code} (${structured.wall_time_seconds}s)). ${advice}]`;
   }
 
   const notice = `[${label} bash output quarantined by pi-claude and kept out of context (${count}). ${advice}]`;
 
-  return status?.suffix === undefined ? notice : `${notice}\n\n${status.suffix}`;
+  return suffix === undefined ? notice : `${notice}\n\n${suffix}`;
 }
 
 function combineText(content: ReadonlyArray<TextContent | ImageContent>): string {
@@ -270,10 +229,7 @@ export function sanitizeBashToolResult(
   content: ReadonlyArray<TextContent | ImageContent>,
   structuredContent?: JsonValue,
 ): SanitizedBashToolResult {
-  const structured =
-    structuredContent === undefined
-      ? undefined
-      : Option.getOrUndefined(decodeBashStructuredOutput(structuredContent));
+  const structured = Option.getOrUndefined(decodeBashStructuredOutput(structuredContent));
 
   const combinedText = combineText(content);
   const displayStatus = trailingBashStatus(combinedText);
@@ -282,32 +238,28 @@ export function sanitizeBashToolResult(
     .slice(0, combinedText.length - (displayStatus?.length ?? 0))
     .replace(BASH_TRUNCATION_NOTICE, "");
 
-  const contentKind =
-    suspiciousOutputKind(combinedText) ??
-    (commandOutput === combinedText ? undefined : suspiciousOutputKind(commandOutput));
+  let detected: SuspiciousOutputKind | undefined;
 
-  const structuredKind =
-    contentKind === undefined && structured !== undefined
-      ? suspiciousOutputKind(structured.output)
-      : undefined;
+  for (const text of new Set([combinedText, commandOutput])) {
+    detected = suspiciousOutputKind(text);
 
-  const detected = contentKind ?? structuredKind;
+    if (detected !== undefined) {
+      break;
+    }
+  }
+
+  let characters = combinedText.length;
+
+  if (detected === undefined && structured !== undefined) {
+    detected = suspiciousOutputKind(structured.output);
+    characters = structured.output.length;
+  }
 
   if (detected === undefined) {
     return { content: [...content], detected: undefined };
   }
 
-  const characters =
-    contentKind !== undefined || structured === undefined
-      ? combinedText.length
-      : structured.output.length;
-
-  const status: QuarantineStatus =
-    structured === undefined
-      ? { suffix: displayStatus }
-      : { exitCode: structured.exit_code, wallTimeSeconds: structured.wall_time_seconds };
-
-  const notice = quarantineNotice(detected, characters, status);
+  const notice = quarantineNotice(detected, characters, structured, displayStatus);
   const contentBlocks: Array<TextContent | ImageContent> = [{ type: "text", text: notice }];
 
   if (structured === undefined) {

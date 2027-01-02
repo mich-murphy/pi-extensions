@@ -9,7 +9,7 @@ export class CaffeinateProcessError extends Error {
   constructor(
     readonly operation: "start" | "stop",
     readonly code: string,
-    override readonly cause: unknown,
+    cause: unknown,
   ) {
     super(
       operation === "start" && code === "ENOENT"
@@ -65,13 +65,12 @@ export type CoffeeRegistration = {
 };
 
 const IDLE_CHECK_INTERVAL_MS = 1000;
-const UNEXPECTED_EXIT_RESTARTS = 1;
 
-function readIdle(ctx: CoffeeContext): boolean | undefined {
+function readIdle(ctx: CoffeeContext): boolean | "stale" {
   try {
     return ctx.isIdle();
   } catch {
-    return undefined;
+    return "stale";
   }
 }
 
@@ -92,7 +91,7 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
   let current: Hold | undefined;
   let closed = false;
 
-  const hold = (ctx: CoffeeContext, restartsLeft: number): void => {
+  const hold = (ctx: CoffeeContext, mayRestart: boolean): void => {
     const child = dependencies.spawnCaffeinate([
       "-i",
       "-s",
@@ -100,7 +99,7 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       String(dependencies.processIdCaffeinateExitsWith),
     ]);
     const reportStopFailure = (error: Readonly<CaffeinateProcessError>): void => {
-      if (!closed && readIdle(ctx) !== undefined) {
+      if (!closed && readIdle(ctx) !== "stale") {
         notify(ctx, `Coffee: ${error.message}`, "error");
       }
     };
@@ -118,7 +117,7 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
     };
     const { every } = dependencies;
     const cancelCheck = every(IDLE_CHECK_INTERVAL_MS, () => {
-      if (current === owned && !owned.stopping && readIdle(ctx) !== false) {
+      if (readIdle(ctx) !== false) {
         owned.release();
       }
     });
@@ -137,13 +136,13 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       current = undefined;
       if (owned.stopping) {
         const { next } = owned;
-        if (!closed && next !== undefined && readIdle(next) === false) {
-          hold(next, UNEXPECTED_EXIT_RESTARTS);
+        if (next !== undefined && readIdle(next) === false) {
+          hold(next, true);
         }
       } else {
         cancelCheck();
-        if (shouldRestart(ctx, notice, restartsLeft)) {
-          hold(ctx, restartsLeft - 1);
+        if (shouldRestart(ctx, notice, mayRestart)) {
+          hold(ctx, false);
         }
       }
     });
@@ -154,8 +153,8 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       return;
     }
     if (current === undefined) {
-      hold(ctx, UNEXPECTED_EXIT_RESTARTS);
-    } else if (current.stopping) {
+      hold(ctx, true);
+    } else {
       current.next = ctx;
     }
   };
@@ -176,7 +175,7 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       const idle = readIdle(ctx);
       if (idle === false) {
         holdOnce(ctx);
-      } else if (idle === undefined) {
+      } else if (idle === "stale") {
         current?.release();
       }
     },
@@ -190,7 +189,7 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
   }
 
   const start = (_event: unknown, ctx: CoffeeContext): void => {
-    if (readIdle(ctx) !== undefined && toggle.enabled(ctx.sessionManager)) {
+    if (readIdle(ctx) !== "stale" && toggle.enabled(ctx.sessionManager)) {
       holdOnce(ctx);
     }
   };
@@ -207,13 +206,9 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
   });
 }
 
-function shouldRestart(
-  ctx: CoffeeContext,
-  notice: CaffeinateNotice,
-  restartsLeft: number,
-): boolean {
+function shouldRestart(ctx: CoffeeContext, notice: CaffeinateNotice, mayRestart: boolean): boolean {
   const idle = readIdle(ctx);
-  if (idle === undefined) {
+  if (idle === "stale") {
     return false;
   }
   if (notice._tag === "failed") {
@@ -227,13 +222,12 @@ function shouldRestart(
   const outcome = notice.signal
     ? `signal ${notice.signal}`
     : `exit code ${notice.code ?? "unknown"}`;
-  const restart = restartsLeft > 0;
   notify(
     ctx,
-    restart
+    mayRestart
       ? `Coffee: caffeinate stopped unexpectedly (${outcome}). Restarting it.`
       : `Coffee: caffeinate stopped again (${outcome}). Sleep is allowed until the next agent run.`,
     "warning",
   );
-  return restart;
+  return mayRestart;
 }

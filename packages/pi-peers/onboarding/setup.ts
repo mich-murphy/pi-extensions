@@ -614,7 +614,7 @@ export async function resetOutcome(
   }
 }
 
-export function acquisitionDescription(
+function acquisitionDescription(
   pin: ({ method: "nix" } & GatewayNixPin) | ({ method: "native" } & GatewayReleasePin),
   fallback: GatewayReleasePin | null,
 ): string {
