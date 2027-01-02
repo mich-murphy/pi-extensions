@@ -26,8 +26,15 @@ export function capture(initial: Array<string> = [], hasCodemode = false, mode?:
     },
     getSettings: () => (mode === undefined ? {} : { codemode: { mode } }),
   };
+  function definition(name: string) {
+    const tool = tools.get(`herdr__${name}`);
+    assert.ok(tool, `Missing tool ${name}`);
+    return tool;
+  }
+
   return {
     pi,
+    definition,
     tools,
     hooks,
     changes,
@@ -41,14 +48,12 @@ export function capture(initial: Array<string> = [], hasCodemode = false, mode?:
       params: unknown,
       { cwd = "/work/repo", signal }: { cwd?: string; signal?: AbortSignal | undefined } = {},
     ) {
-      const tool = tools.get(`herdr__${name}`);
-      assert.ok(tool, `Missing tool ${name}`);
+      const tool = definition(name);
       expect(Value.Check(tool.parameters, params)).toBe(true);
       return tool.execute("test-call", params, signal, undefined, { cwd });
     },
     output(name: string): TSchema {
-      const tool = tools.get(`herdr__${name}`);
-      assert.ok(tool, `Missing tool ${name}`);
+      const tool = definition(name);
       return tool.outputSchema;
     },
   };

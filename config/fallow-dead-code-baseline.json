@@ -35,15 +35,7 @@
     "unused_class_members": [],
     "unused_store_members": [],
     "unused_namespace_members": [],
-    "test_only_exports": [
-      "test-only-export:packages/pi-feedback/fingerprint.ts:normalizeErrorText",
-      "test-only-export:packages/pi-feedback/ledger.ts:parseLedger",
-      "test-only-export:packages/pi-peers/adapter/label.ts:composeLabel",
-      "test-only-export:packages/pi-peers/onboarding/doctor.ts:invalidFields",
-      "test-only-export:packages/pi-peers/onboarding/managed.ts:pruneStartupLogs",
-      "test-only-export:packages/pi-peers/onboarding/setup.ts:acquisitionDescription",
-      "test-only-export:packages/pi-scrollback/host.ts:promptIndexCache"
-    ],
+    "test_only_exports": [],
     "unprovided_injects": [],
     "unrendered_components": [],
     "unused_component_props": [],

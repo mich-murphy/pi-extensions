@@ -2,7 +2,6 @@ import { describe, expect, test } from "vitest";
 import { compactLedger } from "../compact.ts";
 import { groupId } from "../fingerprint.ts";
 import { createFooter } from "../footer.ts";
-import { parseLedger } from "../ledger.ts";
 import type { LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import { selectCandidate, sessionCreatedAt } from "../triage-select.ts";
@@ -741,16 +740,18 @@ describe("compaction retention", () => {
     expect(choice(events)).toBeNull();
   });
 
-  test("reads needs-human and cannot-reproduce decisions without accepting unknown decisions", () => {
+  test("reads needs-human and cannot-reproduce decisions without accepting unknown decisions", async () => {
+    const ledger = await createLedger();
     const historical = [
       triage(1, G, { verdict: { decision: "needs-human", question: "Which restart?" } }),
       triage(2, G, {
         verdict: { decision: "cannot-reproduce", tried: "ran the tests", missing: "the restart" },
       }),
     ];
-    expect(
-      parseLedger(lines([...historical, { ...triage(3), verdict: { decision: "unknown" } }])),
-    ).toStrictEqual({ events: historical, skipped: 1 });
+    await ledger.writeRaw(
+      lines([...historical, { ...triage(3), verdict: { decision: "unknown" } }]),
+    );
+    await expect(ledger.read()).resolves.toStrictEqual({ events: historical, skipped: 1 });
   });
 
   test("legacy outcomes keep the same CLI queue and footer dot after byte-identical compaction", async () => {

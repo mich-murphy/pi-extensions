@@ -38,13 +38,9 @@ function hasRole(entry: SessionEntry, role: "user" | "assistant" | "toolResult")
 function priorContinuationsIfEligible(branch: ReadonlyArray<SessionEntry>): number | undefined {
   const prompt = branch.findLastIndex((entry) => hasRole(entry, "user"));
 
-  if (prompt === -1) {
-    return undefined;
-  }
-
   const sincePrompt = branch.slice(prompt + 1);
 
-  if (sincePrompt.some((entry) => isCancellation(entry)) || openSubagents(branch) > 0) {
+  if (sincePrompt.some((entry) => isCancellation(entry)) || openSubagents(branch) !== 0) {
     return undefined;
   }
 
@@ -101,7 +97,7 @@ async function decide(
   }
 }
 
-function resultOf(decision: Decision, entries: BoundaryResult["entries"] = []): BoundaryResult {
+function resultOf(decision: Decision, entries: AgentBeforeSettleEvent["entries"]): BoundaryResult {
   const decided: BoundaryResult["entries"] = [
     ...entries,
     { type: "custom", customType: DECISION_TYPE, data: decision },
@@ -164,7 +160,7 @@ export default function registerContinue(
     if (
       modelId === undefined ||
       !supportsModel(modelId) ||
-      event.context.pendingMessages.length > 0 ||
+      event.context.pendingMessages.length !== 0 ||
       !ctx.hasUI ||
       !applies(modelId, ctx)
     ) {
@@ -204,16 +200,14 @@ export default function registerContinue(
   pi.on("context", ({ messages }, ctx) => {
     const cancelled = cancelledContinuationTimes(ctx.sessionManager.getBranch());
 
-    return cancelled.size === 0
-      ? undefined
-      : {
-          messages: messages.filter(
-            (message) =>
-              message.role !== "custom" ||
-              message.customType !== MESSAGE_TYPE ||
-              !cancelled.has(message.timestamp),
-          ),
-        };
+    return {
+      messages: messages.filter(
+        (message) =>
+          message.role !== "custom" ||
+          message.customType !== MESSAGE_TYPE ||
+          !cancelled.has(message.timestamp),
+      ),
+    };
   });
 
   pi.registerCommand("continue", toggle.command);

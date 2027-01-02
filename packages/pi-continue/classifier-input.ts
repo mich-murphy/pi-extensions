@@ -50,7 +50,7 @@ export function clip(text: string, head: number, tail: number): string {
 function textOf(content: string | ReadonlyArray<{ type: string; text?: string }>): string {
   return typeof content === "string"
     ? content
-    : content.flatMap(({ type, text }) => (type === "text" ? [text ?? ""] : [])).join("\n");
+    : content.flatMap(({ type, text }) => (type === "text" ? [text] : [])).join("\n");
 }
 
 function isUser(entry: SessionEntry): boolean {
@@ -196,11 +196,14 @@ export function buildClassifierInput(
 ): ClassifierInput | undefined {
   const end = branch.findLastIndex((entry) => isStop(entry));
   const stop = branch[end];
-  const edited = new Set(
-    [...branch, ...drafts].flatMap((entry) =>
-      entry.type === "context_edit" ? [entry.targetId] : [],
-    ),
-  );
+  const edited = new Set<string>();
+
+  for (const entry of [...branch, ...drafts]) {
+    if (entry.type === "context_edit") {
+      edited.add(entry.targetId);
+    }
+  }
+
   const entries = branch.slice(0, Math.max(end, 0)).filter(({ id }) => !edited.has(id));
   const request = entries.findLastIndex((entry) => isUser(entry));
 
@@ -220,13 +223,16 @@ export function buildClassifierInput(
   }
 
   const messages = entries.flatMap((entry): Array<ConversationMessage> => {
-    if (entry.type !== "message" || !(isUser(entry) || isStop(entry))) {
+    if (entry.type !== "message") {
       return [];
     }
 
     const { message } = entry;
 
-    if (message.role !== "user" && message.role !== "assistant") {
+    if (
+      message.role !== "user" &&
+      !(message.role === "assistant" && message.stopReason === "stop")
+    ) {
       return [];
     }
 
@@ -237,19 +243,20 @@ export function buildClassifierInput(
 
   const { calls, unanswered } = toolCalls(entries);
   const previousStop = entries.findLastIndex((entry) => isStop(entry));
-  const since = calls.filter(({ index }) => index > request);
+  const afterRequest = request + 1;
+  const since = calls.filter(({ index }) => index >= afterRequest);
+  const turnEntries = entries.slice(afterRequest);
   const recent = (since.length === 0 ? calls : since).slice(-14);
 
   const facts = {
     calls_since_request: since.length,
     calls_since_last_stop: calls.filter(({ index }) => index > previousStop).length,
-    calls_not_executed: unanswered.filter((index) => index > request).length,
+    calls_not_executed: unanswered.filter((index) => index >= afterRequest).length,
     last_call_error: calls.at(-1)?.isError ?? null,
-    stops_since_request: entries.slice(request).filter((entry) => isStop(entry)).length,
-    ends_with_question: /\?[\W_]*$/u.test(final.trim()),
+    stops_since_request: turnEntries.filter((entry) => isStop(entry)).length,
+    ends_with_question: /\?[\W_]*$/u.test(final),
     subagents_without_result: openSubagents(entries),
-    notices_since_request: entries
-      .slice(request)
+    notices_since_request: turnEntries
       .flatMap((entry) => (entry.type === "custom_message" ? [entry.customType] : []))
       .slice(-20),
   };

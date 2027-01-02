@@ -281,10 +281,10 @@ describe("Herdr tool cancellation and connection failure", () => {
     });
     reply(exchange, { type: "pane_list", panes: [] });
     await expect(pending).rejects.toStrictEqual(new HerdrAbortedError({ method: "pane.list" }));
-    await expect(pending).rejects.toHaveProperty(
-      "message",
-      "Herdr request pane.list was cancelled",
-    );
+    await expect(pending).rejects.toMatchObject({
+      _tag: "HerdrAbortedError",
+      message: "Herdr request pane.list was cancelled",
+    });
     await exchange.closed;
     expect(controller.signal.aborted).toBe(aborted);
     expect(peer.exchanges.map(({ request }) => request)).toStrictEqual([
@@ -352,7 +352,7 @@ describe("Herdr tool cancellation and connection failure", () => {
     });
     const pending = fake.invoke("agent_list", {});
     await expect(pending).rejects.toBeInstanceOf(HerdrConnectionError);
-    await expect(pending).rejects.toHaveProperty("endpoint", endpoint);
+    await expect(pending).rejects.toMatchObject({ _tag: "HerdrConnectionError", endpoint });
     await expect(pending).rejects.toHaveProperty(
       "message",
       `Herdr socket error (${endpoint}): connect ENOENT ${endpoint}`,

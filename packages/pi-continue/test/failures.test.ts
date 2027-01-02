@@ -71,6 +71,20 @@ describe("classifier failures and recovery", () => {
     expect(h.requests).toHaveLength(1);
   });
 
+  test("records and shows a non-Error rejection from the classifier", async () => {
+    const h = await sessionWith({ steps: [UNFINISHED], answers: negative });
+    h.asks.mockReset().mockRejectedValue("Offline classifier unavailable");
+    await h.session.prompt("/continue on");
+    h.notices.mockClear();
+    await h.session.prompt("Fix the parser");
+    expect(h.asks).toHaveBeenCalledTimes(2);
+    expect(h.decisions()).toStrictEqual([{ push: false, error: "Offline classifier unavailable" }]);
+    expect(h.notices.mock.calls).toStrictEqual([
+      ["Automatic continue couldn't check this turn: Offline classifier unavailable", "warning"],
+    ]);
+    expect(h.nudges()).toHaveLength(0);
+  });
+
   test.each([
     [
       "malformed answer",

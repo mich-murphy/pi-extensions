@@ -246,7 +246,7 @@ export function managedLauncher(
     startupDemand(deadline, signal);
     await privateDirectory(dirname(current.gatewayPath));
     startupDemand(deadline, signal);
-    await pruneStartupLogs(dirname(current.gatewayPath));
+    await pruneStartupLogs(dirname(current.gatewayPath)).catch(() => undefined);
     startupDemand(deadline, signal);
     await pruneSupersededInstalls(dirname(current.gatewayPath), [current.executable]);
     startupDemand(deadline, signal);
@@ -308,28 +308,22 @@ async function startupLog(directory: string, file: string): Promise<StartupLog |
   }
 }
 
-export async function pruneStartupLogs(directory: string, now = Date.now()): Promise<number> {
-  try {
-    const entries = await readdir(directory);
-    const files = entries.filter((file) => STARTUP_LOG.test(file));
-    const found = await Promise.all(files.map(async (file) => startupLog(directory, file)));
+async function pruneStartupLogs(directory: string): Promise<void> {
+  const now = Date.now();
+  const entries = await readdir(directory);
+  const files = entries.filter((file) => STARTUP_LOG.test(file));
+  const found = await Promise.all(files.map(async (file) => startupLog(directory, file)));
 
-    const newestFirst = found
-      .filter((log): log is StartupLog => log !== undefined)
-      .toSorted((a, b) => b.modified - a.modified);
+  const newestFirst = found
+    .filter((log): log is StartupLog => log !== undefined)
+    .toSorted((a, b) => b.modified - a.modified);
 
-    const stale = newestFirst.filter(
-      (log, index) =>
-        index >= STARTUP_LOGS_KEPT - 1 ||
-        (index > 0 && now - log.modified > STARTUP_LOG_MAX_AGE_MS),
-    );
+  const stale = newestFirst.filter(
+    (log, index) =>
+      index >= STARTUP_LOGS_KEPT - 1 || (index > 0 && now - log.modified > STARTUP_LOG_MAX_AGE_MS),
+  );
 
-    await Promise.all(stale.map(async (log) => rm(log.path, { force: true })));
-
-    return stale.length;
-  } catch {
-    return 0;
-  }
+  await Promise.all(stale.map(async (log) => rm(log.path, { force: true })));
 }
 
 function startupDemand(deadline: number, signal: AbortSignal): void {
