@@ -1,7 +1,7 @@
 import type { State } from "@antithesishq/bombadil/terminal";
 import { hasProperty, isString } from "effect/Predicate";
 
-export function screenRows(state: State): Array<string> {
+export function screenRows(state: Pick<State, "grid">): Array<string> {
   const rows: Array<string> = [];
 
   for (let index = 0; index < state.grid.size.rows; index++) {
@@ -11,7 +11,7 @@ export function screenRows(state: State): Array<string> {
   return rows;
 }
 
-export function typedText(state: State): string | null {
+export function typedText(state: Pick<State, "lastAction">): string | null {
   const action: unknown = state.lastAction;
 
   if (!hasProperty(action, "TypeText")) {

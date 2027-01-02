@@ -6,6 +6,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import registerCommunication from "../../index.js";
 import type { PeersHost } from "../../index.js";
 import type { SetupBackend } from "../../onboarding/backend.js";
+import { showHandledInput } from "./handled-input.ts";
 
 const STATUS = "bombadil-probe";
 const POLL_MS = 50;
@@ -250,6 +251,7 @@ export function probedPeers(pi: ExtensionAPI, backend: SetupBackend, description
     };
 
     status(probe.text());
+    showHandledInput(ctx);
   });
   registerCommunication(
     {

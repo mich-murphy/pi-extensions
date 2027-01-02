@@ -2,8 +2,8 @@ import { always, eventually } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { actions, extract } from "@antithesishq/bombadil/terminal";
 import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
-import { readScreen } from "./peers-screen.ts";
 import type { Screen } from "./peers-screen.ts";
+import { settledScreen } from "./peers-screen.ts";
 import {
   choose,
   ENTER,
@@ -114,7 +114,7 @@ function captureOutcome(screen: Screen): void {
 }
 
 const rename = extract((sample: State) => {
-  const screen = readScreen(sample);
+  const { screen } = settledScreen(sample);
   captureDraft(screen);
   captureOutcome(screen);
   return { ...state, text: screen.text };

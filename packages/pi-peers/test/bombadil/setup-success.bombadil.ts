@@ -2,9 +2,8 @@ import { always, eventually } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
-import { typedText } from "../../../../test-support/bombadil-screen.ts";
-import { readScreen } from "./peers-screen.ts";
 import type { Screen } from "./peers-screen.ts";
+import { settledScreen } from "./peers-screen.ts";
 import { setupEdits, setupEditsDone } from "./setup-edits.ts";
 import {
   compact,
@@ -42,6 +41,7 @@ export {
   escapeClosesRoot,
   escapeGoesBack,
   footerAgrees,
+  inputIsHandled,
   menuFits,
   noUnreviewedChange,
   noUnreviewedWrite,
@@ -90,13 +90,13 @@ function noteReset(screen: Screen): void {
 let previous: Screen | undefined;
 
 const memory = extract((state: State) => {
-  const screen = readScreen(state);
+  const { screen, pressed } = settledScreen(state);
   sticky.succeeded ||= screen.outcome === "ok" && screen.headline?.startsWith(SET_UP) === true;
   sticky.statusSeen ||= sticky.succeeded && screen.connectedShown;
   sticky.repair ||= screen.consent?.action === "Repair" && REPAIRED.test(screen.headline ?? "");
   noteReset(screen);
   sticky.resetCancelled ||=
-    typedText(state) === ESCAPE &&
+    pressed === ESCAPE &&
     previous?.dialog?.title === RESET_REVIEW &&
     screen.dialog?.title === "Peers" &&
     previous.consent?.count === screen.consent?.count;

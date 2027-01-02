@@ -22,6 +22,7 @@ export {
   escapeClosesRoot,
   escapeGoesBack,
   footerAgrees,
+  inputIsHandled,
   menuFits,
   noUnreviewedChange,
   noUnreviewedWrite,
