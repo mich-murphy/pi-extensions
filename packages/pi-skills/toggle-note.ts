@@ -155,7 +155,7 @@ function sortResources(resources: ReadonlyArray<PromptResource>): ReadonlyArray<
   );
 }
 
-export function compareText(left: string, right: string): number {
+function compareText(left: string, right: string): number {
   if (left === right) {
     return 0;
   }

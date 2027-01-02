@@ -12,15 +12,13 @@ import type {
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Result, Schema } from "effect";
 import { isOneOf } from "../shared/is-one-of";
-import { cacheDebugSink, runRecord, usageRecord } from "./cache-debug";
-import type { DebugSink } from "./cache-debug";
 import { diagnosticText } from "./diagnostic-text";
 import { disabledResourceMatcher, INSTRUCTION_FILE_NAMES, pathOpenedByRead } from "./guard";
 import { readInstructionHeading } from "./instruction-heading";
 import { createContextMenu } from "./menu";
 import { discoverProjectSkillPaths } from "./project-skill-paths";
 import { planPrompt, promptSnapshot } from "./prompt-epoch";
-import type { ModelRef, SessionProjection, TranscriptMessage } from "./prompt-epoch";
+import type { ModelRef, SessionProjection } from "./prompt-epoch";
 import { hideResources } from "./prompt-filter";
 import type { PromptFilterEvent } from "./prompt-filter";
 import { canRefreshSkills, promptResources } from "./prompt-view";
@@ -69,7 +67,6 @@ export type PromptContext = UiContext & {
   readonly model: ModelRef | undefined;
   readonly sessionManager: SessionIdentity & {
     readonly buildSessionProjection: () => SessionProjection;
-    readonly getSessionId: () => string;
   };
 };
 
@@ -93,10 +90,6 @@ export type ToggleHandlers = {
     event: { readonly text: string; readonly source: InputSource },
     ctx: GuardContext,
   ) => void;
-  readonly message_end: (
-    event: { readonly message: TranscriptMessage },
-    ctx: { readonly sessionManager: Pick<PromptContext["sessionManager"], "getSessionId"> },
-  ) => void;
   readonly session_start: (
     event: SessionStartEvent,
     ctx: { readonly sessionManager: SessionIdentity },
@@ -110,7 +103,6 @@ export type ToggleRegistration = Pick<ExtensionAPI, "getCommands" | "exec"> & {
     (name: "before_agent_start", handler: ToggleHandlers["before_agent_start"]): void;
     (name: "tool_call", handler: ToggleHandlers["tool_call"]): void;
     (name: "input", handler: ToggleHandlers["input"]): void;
-    (name: "message_end", handler: ToggleHandlers["message_end"]): void;
     (name: "session_start", handler: ToggleHandlers["session_start"]): void;
     (name: "session_shutdown", handler: ToggleHandlers["session_shutdown"]): void;
   };
@@ -127,12 +119,8 @@ export default function piSkills(pi: ToggleRegistration): void {
   registerPiSkills(pi, new ToggleStateFile());
 }
 
-export function registerPiSkills(
-  pi: ToggleRegistration,
-  store: ToggleStateStore,
-  debug: DebugSink | undefined = cacheDebugSink(),
-): void {
-  const extension = new PiSkills(store, pi, debug);
+export function registerPiSkills(pi: ToggleRegistration, store: ToggleStateStore): void {
+  const extension = new PiSkills(store, pi);
   pi.registerCommand("skills", {
     description: "Enable or disable user-managed instructions and skills",
     handler: async (args, ctx) => extension.openMenu(args, ctx),
@@ -149,16 +137,6 @@ export function registerPiSkills(
   pi.on("input", (event, ctx) => {
     extension.recordManualSkill(event, ctx);
   });
-
-  if (debug !== undefined) {
-    pi.on("message_end", (event, ctx) => {
-      const record = usageRecord(event.message, ctx.sessionManager.getSessionId());
-
-      if (record !== undefined) {
-        debug(record);
-      }
-    });
-  }
 }
 
 function isSubagentSession(ctx: Pick<GuardContext, "sessionManager">): boolean {
@@ -219,25 +197,9 @@ class PiSkills {
   constructor(
     private readonly store: ToggleStateStore,
     private readonly pi: Readonly<Pick<ExtensionAPI, "getCommands" | "exec">>,
-    private readonly debug: DebugSink | undefined,
   ) {}
 
   async discover(
-    ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
-  ): Promise<{ skillPaths: Array<string> } | undefined> {
-    const started = performance.now();
-    const result = await this.contributeProjectSkills(ctx);
-    this.debug?.({
-      type: "discover",
-      cwd: ctx.cwd,
-      contributed: result?.skillPaths.length ?? 0,
-      durationMs: performance.now() - started,
-    });
-
-    return result;
-  }
-
-  async contributeProjectSkills(
     ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
   ): Promise<{ skillPaths: Array<string> } | undefined> {
     if (!ctx.isProjectTrusted()) {
@@ -294,7 +256,6 @@ class PiSkills {
   }
 
   filterPrompt(event: PromptFilterEvent, ctx: PromptContext): PromptFilterResult {
-    const started = performance.now();
     this.learnSession(ctx.sessionManager);
     const options = event.systemPromptOptions;
     const resources = toggleResources(options, this.contributedSkills);
@@ -318,19 +279,6 @@ class PiSkills {
     if (plan.hidden.size > 0) {
       hideResources(options, (path) => plan.hidden.has(resourcePathId(path, options.cwd)));
     }
-
-    this.debug?.(
-      runRecord({
-        sessionId: ctx.sessionManager.getSessionId(),
-        model: ctx.model,
-        snapshot,
-        plan,
-        resources: editable,
-        desiredHidden: hidden,
-        options,
-        durationMs: performance.now() - started,
-      }),
-    );
 
     return plan.note === undefined ? undefined : { message: plan.note };
   }

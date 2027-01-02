@@ -130,7 +130,7 @@ describe("Session-local skill access and ancestry", () => {
     },
   );
 
-  test("filters prompts and guards reads without a session ID when cache debugging is off", async () => {
+  test("filters prompts and guards reads without a session ID", async () => {
     using w = workspace();
     using hosts = fakeHosts();
     const host = hosts.create(w.cwd, { store: new MemoryStore() });

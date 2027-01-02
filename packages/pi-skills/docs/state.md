@@ -1,8 +1,8 @@
-# Saved choices and diagnostics
+# Saved choices
 
 ## Where choices are saved
 
-The extension saves choices in `pi-skills.json` in your Pi agent directory, which is `~/.pi/agent` by default. If that file is missing, the extension reads the older `pi-skill-toggle.json`, and doesn't change it.
+The extension saves choices in `pi-skills.json` in your Pi agent directory, which is `~/.pi/agent` by default. It reads version 7. If you still have `pi-skill-toggle.json` or a version 4–6 file, back it up and save a choice with the previous extension before upgrading. Check that `pi-skills.json` now says `"version": 7`.
 
 Choices for project files in a Git repository apply to every worktree. Other choices use absolute paths.
 
@@ -30,10 +30,7 @@ The extension tries the file again at the next prompt or `read` call, so you don
 
 ### Reset your choices
 
-1. Back up `pi-skills.json` and `pi-skill-toggle.json`, if they exist.
-2. Choose what to go back to:
-   - **The defaults:** remove both files.
-   - **The older choices:** if you have a valid `pi-skill-toggle.json`, remove only `pi-skills.json`.
+Back up `pi-skills.json`, then remove it to restore the defaults.
 
 ## Change a choice during a session
 
@@ -43,19 +40,3 @@ The extension doesn't rewrite earlier messages. It tells the model about a chang
 - If the prompt still doesn't match your choices, it adds a note to the conversation.
 
 If Pi changes the available tools after the extension prepares a note, the note might not reflect that change until the next turn.
-
-## Log cache diagnostics
-
-The log grows without limit. It doesn't include the text of your files, but it includes file paths, session IDs, and model names. Review it before you share it.
-
-To turn on the log, set `PI_SKILLS_CACHE_DEBUG` before you start Pi. The following table lists the values:
-
-| Value | Effect |
-| --- | --- |
-| `1` | Appends to `pi-skills-cache-debug.jsonl` in your Pi agent directory. |
-| `0` or empty | Turns the log off. |
-| Any other value | Uses the value as a file path, and appends to that file. |
-
-If `PI_SKILLS_CACHE_DEBUG` isn't set, the extension uses the older `PI_SKILL_TOGGLE_CACHE_DEBUG`.
-
-The extension omits the usage record for a turn if the provider supplies a non-finite token count.

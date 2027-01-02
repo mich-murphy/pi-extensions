@@ -136,7 +136,7 @@ describe("Context menu persistence", () => {
     await after.close();
   });
 
-  test("alternates the shared deploy choice with Space and rewrites legacy worktree entries as v7", async () => {
+  test("alternates the saved deploy choice across worktrees with Space", async () => {
     using w = workspace();
     using hosts = fakeHosts();
     const common = mainCheckout(w.cwd);
@@ -148,8 +148,9 @@ describe("Context menu persistence", () => {
     const path = writeFile(
       join(w.agentDir, "pi-skills.json"),
       JSON.stringify({
-        version: 6,
-        overrides: { [mainSkill.filePath]: "enabled", [linkedSkill.filePath]: "enabled" },
+        version: 7,
+        files: {},
+        repositories: { [common]: { [relative]: "enabled" } },
       }),
     );
     const mainHost = hosts.create(w.cwd);

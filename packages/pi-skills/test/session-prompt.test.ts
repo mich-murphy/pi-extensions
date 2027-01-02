@@ -255,13 +255,17 @@ describe("Session prompt visibility and state recovery", () => {
     expect(store.writes).toStrictEqual([]);
   });
 
-  test("reads version-six choices from the agent directory rather than the project", () => {
+  test("reads saved choices from the agent directory rather than the project", () => {
     using w = workspace();
     using hosts = fakeHosts();
     const research = writeSkill(join(w.agentDir, "skills", "research", "SKILL.md"), {
       sourceInfo: { scope: "user" },
     });
-    const bytes = `${JSON.stringify({ version: 6, overrides: { [research.filePath]: "disabled" } })}\n`;
+    const bytes = `${JSON.stringify({
+      version: 7,
+      files: { [research.filePath]: "disabled" },
+      repositories: {},
+    })}\n`;
     const settings = writeFile(join(w.agentDir, "pi-skills.json"), bytes);
     const decoy = writeFile(join(w.cwd, "pi-skills.json"), bytes);
     const saved = hosts.create(w.cwd);

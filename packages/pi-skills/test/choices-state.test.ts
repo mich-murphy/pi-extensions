@@ -32,45 +32,6 @@ function failure(result: ToggleStateResult, fields: object) {
   return error;
 }
 
-function legacyFixture(root: string, current: string, legacy: string) {
-  const kept = writeFile(join(root, "kept", "SKILL.md"), "kept");
-  const added = writeFile(join(root, "added", "SKILL.md"), "added");
-  const raw = `{"version":7,"files":{${JSON.stringify(kept)}:"disabled"},"repositories":{}}\n`;
-  writeFile(legacy, raw);
-  return { current, legacy, raw, kept, added };
-}
-
-function expectMigration(
-  store: ToggleStateFile,
-  fresh: () => ToggleStateFile,
-  fixture: ReturnType<typeof legacyFixture>,
-) {
-  const { current, legacy, raw, kept, added } = fixture;
-  expect(Result.getOrThrow(store.load())).toStrictEqual({
-    files: new Map([[kept, "disabled"]]),
-    repositories: new Map(),
-  });
-  expect(existsSync(current)).toBe(false);
-  const committed = {
-    files: new Map([
-      [kept, "disabled"],
-      [added, "enabled"],
-    ]),
-    repositories: new Map(),
-  };
-  expect(Result.getOrThrow(store.set(resourcePathId(added, "/"), "enabled"))).toStrictEqual(
-    committed,
-  );
-  expect(Result.getOrThrow(fresh().load())).toStrictEqual(committed);
-  expect(readFileSync(current, "utf8")).toBe(
-    `{\n  "version": 7,\n  "files": {\n    ${JSON.stringify(added)}: "enabled",\n    ${JSON.stringify(kept)}: "disabled"\n  },\n  "repositories": {}\n}\n`,
-  );
-  expect(readFileSync(legacy, "utf8")).toBe(raw);
-  writeFile(current, emptyV7);
-  expect(Result.getOrThrow(fresh().load())).toStrictEqual(empty);
-  expect(readFileSync(legacy, "utf8")).toBe(raw);
-}
-
 function syncFsSpy(scope: DisposableStack, spy: { mockRestore: () => void }): void {
   scope.defer(() => {
     spy.mockRestore();
@@ -195,37 +156,69 @@ function replacementFixture(w: Workspace) {
 }
 
 describe("Saving choices on disk", () => {
-  test("reads the default legacy file without moving it and commits both choices to the current file", () => {
+  test("ignores the retired state filename and leaves its choices untouched on save", () => {
     using w = workspace();
     const current = join(w.agentDir, "pi-skills.json");
-    const legacy = join(w.agentDir, "pi-skill-toggle.json");
-    expect(Result.getOrThrow(new ToggleStateFile().load())).toStrictEqual(empty);
-    expect(readdirSync(w.agentDir)).toStrictEqual([]);
-    expectMigration(
-      new ToggleStateFile(),
-      () => new ToggleStateFile(),
-      legacyFixture(w.root, current, legacy),
+    const kept = writeFile(join(w.root, "kept", "SKILL.md"), "kept");
+    const added = writeFile(join(w.root, "added", "SKILL.md"), "added");
+    const raw = `{"version":7,"files":{${JSON.stringify(kept)}:"disabled"},"repositories":{}}\n`;
+    const legacy = writeFile(join(w.agentDir, "pi-skill-toggle.json"), raw);
+    const store = new ToggleStateFile();
+    expect(Result.getOrThrow(store.load())).toStrictEqual(empty);
+    expect(readdirSync(w.agentDir)).toStrictEqual(["pi-skill-toggle.json"]);
+    const committed = { files: new Map([[added, "enabled"]]), repositories: new Map() };
+    expect(Result.getOrThrow(store.set(resourcePathId(added, "/"), "enabled"))).toStrictEqual(
+      committed,
     );
+    expect(Result.getOrThrow(new ToggleStateFile().load())).toStrictEqual(committed);
+    expect(readFileSync(current, "utf8")).toBe(
+      `{\n  "version": 7,\n  "files": {\n    ${JSON.stringify(added)}: "enabled"\n  },\n  "repositories": {}\n}\n`,
+    );
+    expect(readFileSync(legacy, "utf8")).toBe(raw);
+    expect(readdirSync(w.agentDir).toSorted()).toStrictEqual([
+      "pi-skill-toggle.json",
+      "pi-skills.json",
+    ]);
   });
 
-  test("uses the same precedence for explicit current and legacy paths", () => {
+  test("uses an explicit state path without creating its directory on load", () => {
     using w = workspace();
     const current = join(w.root, "custom", "current.json");
-    const legacy = join(w.root, "old", "legacy.json");
-    const fresh = () => new ToggleStateFile(current, legacy);
-    expect(Result.getOrThrow(fresh().load())).toStrictEqual(empty);
+    const store = new ToggleStateFile(current);
+    expect(Result.getOrThrow(store.load())).toStrictEqual(empty);
     expect(existsSync(dirname(current))).toBe(false);
-    expectMigration(fresh(), fresh, legacyFixture(w.root, current, legacy));
+    const kept = writeFile(join(w.root, "kept", "SKILL.md"), "kept");
+    const added = writeFile(join(w.root, "added", "SKILL.md"), "added");
+    writeFile(
+      current,
+      `{"version":7,"files":{${JSON.stringify(kept)}:"disabled"},"repositories":{}}\n`,
+    );
+    expect(Result.getOrThrow(store.load())).toStrictEqual({
+      files: new Map([[kept, "disabled"]]),
+      repositories: new Map(),
+    });
+    const committed = {
+      files: new Map([
+        [kept, "disabled"],
+        [added, "enabled"],
+      ]),
+      repositories: new Map(),
+    };
+    expect(Result.getOrThrow(store.set(resourcePathId(added, "/"), "enabled"))).toStrictEqual(
+      committed,
+    );
+    expect(Result.getOrThrow(new ToggleStateFile(current).load())).toStrictEqual(committed);
+    expect(readFileSync(current, "utf8")).toBe(
+      `{\n  "version": 7,\n  "files": {\n    ${JSON.stringify(added)}: "enabled",\n    ${JSON.stringify(kept)}: "disabled"\n  },\n  "repositories": {}\n}\n`,
+    );
+    expect(readdirSync(w.agentDir)).toStrictEqual([]);
   });
 
-  test("rejects load and save when current state is unreadable even with valid legacy choices", () => {
+  test("rejects load and save when the state file is unreadable", () => {
     using w = workspace();
     const current = writeFile(join(w.agentDir, "pi-skills.json"), emptyV7);
-    const { legacy, raw, added } = legacyFixture(
-      w.root,
-      current,
-      join(w.agentDir, "pi-skill-toggle.json"),
-    );
+    const legacy = writeFile(join(w.agentDir, "pi-skill-toggle.json"), emptyV7);
+    const added = writeFile(join(w.root, "added", "SKILL.md"), "added");
     const store = new ToggleStateFile();
     const injected = Object.assign(new Error("cannot open current state"), {
       code: "EACCES",
@@ -251,7 +244,7 @@ describe("Saving choices on disk", () => {
       expect(reads.mock.calls.map(([path]) => path)).not.toContain(legacy);
     }
     expect(readFileSync(current, "utf8")).toBe(emptyV7);
-    expect(readFileSync(legacy, "utf8")).toBe(raw);
+    expect(readFileSync(legacy, "utf8")).toBe(emptyV7);
     expect(readdirSync(w.agentDir).toSorted()).toStrictEqual([
       "pi-skill-toggle.json",
       "pi-skills.json",
@@ -544,12 +537,12 @@ describe("Saving choices on disk", () => {
       "the file system reported ELOOP. Check the file, its folder permissions and free disk space.",
       makeLoop,
     ],
-  ] as const)("refuses to fall back to legacy with %s", (_, code, reason, prepare) => {
+  ] as const)("rejects load and save with %s", (_, code, reason, prepare) => {
     using w = workspace();
     const path = join(w.root, "target", "deeper", "state.json");
-    const { legacy, raw, added } = legacyFixture(w.root, path, join(w.agentDir, "legacy.json"));
+    const added = writeFile(join(w.root, "added", "SKILL.md"), "added");
     const verify = prepare(path);
-    const store = new ToggleStateFile(path, legacy);
+    const store = new ToggleStateFile(path);
     failure(store.load(), {
       _tag: "ToggleStateUnavailable",
       operation: "load",
@@ -564,7 +557,7 @@ describe("Saving choices on disk", () => {
       code,
       message: `Could not update pi-skills state at ${path}: ${reason}`,
     });
-    expect(readFileSync(legacy, "utf8")).toBe(raw);
+    expect(readdirSync(w.agentDir)).toStrictEqual([]);
     verify();
   });
 

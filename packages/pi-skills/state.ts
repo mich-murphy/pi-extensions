@@ -114,10 +114,7 @@ export type ToggleStateStore = {
 };
 
 export class ToggleStateFile implements ToggleStateStore {
-  constructor(
-    private readonly path = join(getAgentDir(), "pi-skills.json"),
-    private readonly legacyPath: string | undefined = join(dirname(path), "pi-skill-toggle.json"),
-  ) {}
+  constructor(private readonly path = join(getAgentDir(), "pi-skills.json")) {}
 
   load(): ToggleStateResult {
     return this.read("load");
@@ -186,16 +183,15 @@ export class ToggleStateFile implements ToggleStateStore {
   }
 
   private read(operation: ToggleStateUnavailable["operation"]): ToggleStateResult {
-    const current = readStateFile(operation, this.path);
+    const content = fileSystem(operation, this.path, () => readFileSync(this.path, "utf8"));
 
-    if (current !== undefined) {
-      return current;
+    if (Result.isSuccess(content)) {
+      return parseState(this.path, content.success);
     }
 
-    const legacy =
-      this.legacyPath === undefined ? undefined : readStateFile(operation, this.legacyPath);
-
-    return legacy ?? Result.succeed(emptyOverrides());
+    return content.failure.code === "ENOENT"
+      ? Result.succeed(emptyOverrides())
+      : Result.fail(content.failure);
   }
 
   private write(overrides: ToggleOverrides): void {
@@ -220,19 +216,6 @@ export class ToggleStateFile implements ToggleStateStore {
       throw error;
     }
   }
-}
-
-function readStateFile(
-  operation: ToggleStateUnavailable["operation"],
-  path: string,
-): ToggleStateResult | undefined {
-  const content = fileSystem(operation, path, () => readFileSync(path, "utf8"));
-
-  if (Result.isSuccess(content)) {
-    return parseState(path, content.success);
-  }
-
-  return content.failure.code === "ENOENT" ? undefined : Result.fail(content.failure);
 }
 
 function fileSystem<A>(
@@ -298,70 +281,11 @@ function parseState(path: string, content: string): ToggleStateResult {
     return Result.fail(new ToggleStateTooNew(path, state.version));
   }
 
-  if (Number.isInteger(state.version) && state.version < 4) {
-    return Result.succeed(emptyOverrides());
-  }
-
-  if (state.version === 7) {
-    return parsePolicy(path, state);
-  }
-
-  if (state.version !== 4 && state.version !== 5 && state.version !== 6) {
+  if (state.version !== STATE_VERSION) {
     return Result.fail(new ToggleStateMalformed(path, undefined));
   }
 
-  return migrateLegacyState(
-    path,
-    state.version,
-    state.version === 6 ? state.overrides : state.resources,
-  );
-}
-
-function migrateLegacyState(
-  path: string,
-  version: number,
-  entries: StateValue | undefined,
-): ToggleStateResult {
-  if (!isStateRecord(entries)) {
-    return Result.fail(new ToggleStateMalformed(path, undefined));
-  }
-
-  const files = new Map<ResourcePath, ToggleValue>();
-  const repositories = new Map<string, Map<string, ToggleValue>>();
-
-  for (const [key, entry] of Object.entries(entries).toSorted(([a], [b]) => a.localeCompare(b))) {
-    const id = parseResourcePath(key);
-    const value = version === 6 ? entry : migrateEnabledResource(entry);
-
-    if (id === undefined || !isToggleValue(value)) {
-      return Result.fail(new ToggleStateMalformed(path, key));
-    }
-
-    const location = repositoryLocation(id);
-
-    if (location === undefined) {
-      files.set(id, value);
-      continue;
-    }
-
-    const repository = repositories.get(location.repository) ?? new Map<string, ToggleValue>();
-
-    if (location.main || !repository.has(location.path)) {
-      repository.set(location.path, value);
-    }
-
-    repositories.set(location.repository, repository);
-  }
-
-  return Result.succeed({ files, repositories });
-}
-
-function migrateEnabledResource(entry: StateValue): ToggleValue | undefined {
-  if (!isStateRecord(entry) || typeof entry.enabled !== "boolean") {
-    return undefined;
-  }
-
-  return entry.enabled ? "enabled" : "disabled";
+  return parsePolicy(path, state);
 }
 
 function parsePolicy(path: string, state: StateRecord): ToggleStateResult {

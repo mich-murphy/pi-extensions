@@ -27,28 +27,12 @@ const instruction = (path: string): ToggleResource => ({
   editability: "editable",
 });
 
-const otherValue = (value: ToggleValue): ToggleValue =>
-  value === "enabled" ? "disabled" : "enabled";
-
 function destinationLabel(path: string, value: ToggleValue): string | undefined {
   return value === "disabled" ? path : undefined;
 }
 
 function reorder<T>(rows: ReadonlyArray<T>, reverse: boolean) {
   return reverse ? rows.toReversed() : rows;
-}
-
-function legacyBytes(version: number, rows: ReadonlyArray<readonly [string, ToggleValue]>) {
-  return JSON.stringify(
-    version === 6
-      ? { version, overrides: Object.fromEntries(rows) }
-      : {
-          version,
-          resources: Object.fromEntries(
-            rows.map(([path, value]) => [path, { enabled: value === "enabled" }]),
-          ),
-        },
-  );
 }
 
 describe("Repository identity and saved choices", () => {
@@ -69,27 +53,24 @@ describe("Repository identity and saved choices", () => {
     const locator = new RepositoryLocator();
     const dir = join(main, "nested");
     const file = writeFile(join(dir, "AGENTS.md"), "main");
-    expect(locator.locate(main)).toStrictEqual({ repository: upper, path: "main", main: true });
+    expect(locator.locate(main)).toStrictEqual({ repository: upper, path: "main" });
     expect(locator.locate(file)).toStrictEqual({
       repository: common,
       path: "nested/AGENTS.md",
-      main: true,
     });
     expect(locator.worktreeRoot(dir)).toBe(main);
     expect(locator.locate(join(w.cwd, "AGENTS.md"))).toStrictEqual({
       repository: upper,
       path: "AGENTS.md",
-      main: true,
     });
     const linkFile = writeFile(join(linked, "nested", "AGENTS.md"), "linked");
     expect(locator.locate(linkFile)).toStrictEqual({
       repository: common,
       path: "nested/AGENTS.md",
-      main: false,
     });
     expect(locator.worktreeRoot(dirname(linkFile))).toBe(linked);
     const separateFile = writeFile(join(separate, "nested", "AGENTS.md"), "separate");
-    const expected = { repository: separateDir, path: "nested/AGENTS.md", main: true };
+    const expected = { repository: separateDir, path: "nested/AGENTS.md" };
     expect(locator.locate(separateFile)).toStrictEqual(expected);
     writeFile(join(separateDir, "commondir"), " \n");
     expect(locator.locate(separateFile)).toStrictEqual(expected);
@@ -109,12 +90,10 @@ describe("Repository identity and saved choices", () => {
     expect(locator.locate(mainFile)).toStrictEqual({
       repository: common,
       path: suffix,
-      main: true,
     });
     expect(locator.locate(linkedFile)).toStrictEqual({
       repository: common,
       path: suffix,
-      main: false,
     });
     const store = new ToggleStateFile();
     Result.getOrThrow(store.set(mainFile, "disabled"));
@@ -153,7 +132,6 @@ describe("Repository identity and saved choices", () => {
     expect(locator.locate(join(malformed, "AGENTS.md"))).toStrictEqual({
       repository: upper,
       path: "malformed/AGENTS.md",
-      main: true,
     });
     expect(locator.worktreeRoot(malformed)).toBe(w.cwd);
     expect(
@@ -162,54 +140,19 @@ describe("Repository identity and saved choices", () => {
     expect(locator.locate(join(unresolved, "AGENTS.md"))).toStrictEqual({
       repository: join(w.root, "missing-common"),
       path: "AGENTS.md",
-      main: false,
     });
   });
 
   test.each([
-    ["a before Z", false],
-    ["Z before a", true],
-  ] as const)("picks the locale-first linked choice with %s in legacy JSON", (_, reverse) => {
-    using w = workspace();
-    const common = mainCheckout(w.cwd);
-    const a = join(w.root, "a");
-    const z = join(w.root, "Z");
-    linkedWorktree(a, common);
-    linkedWorktree(z, common);
-    const suffix = "AGENTS.md";
-    const first = writeFile(join(a, suffix), "first");
-    const second = writeFile(join(z, suffix), "second");
-    const main = writeFile(join(w.cwd, suffix), "main");
-    const rows = [
-      [first, "disabled"],
-      [second, "enabled"],
-    ] as const;
-    const original = legacyBytes(6, reorder(rows, reverse));
-    const path = writeFile(join(w.agentDir, "pi-skills.json"), original);
-    const loaded = Result.getOrThrow(new ToggleStateFile(path).load());
-    expect(loaded).toStrictEqual({
-      files: new Map(),
-      repositories: new Map([[common, new Map([[suffix, "disabled"]])]]),
-    });
-    const policy = new ResourcePolicy(loaded);
-    expect([main, first, second].map((file) => policy.value(instruction(file)))).toStrictEqual([
-      "disabled",
-      "disabled",
-      "disabled",
-    ]);
-    expect(readFileSync(path, "utf8")).toBe(original);
-  });
-
-  test.each([
-    [4, "enabled", "disabled", false],
-    [4, "disabled", "enabled", true],
-    [5, "enabled", "disabled", true],
-    [5, "disabled", "enabled", false],
-    [6, "enabled", "disabled", false],
-    [6, "disabled", "enabled", true],
+    ["enabled", "disabled", false],
+    ["disabled", "enabled", true],
+    ["enabled", "disabled", true],
+    ["disabled", "enabled", false],
+    ["enabled", "enabled", false],
+    ["disabled", "disabled", true],
   ] as const)(
-    "migrates version %i with main %s and lexical link winner %s",
-    (version, mainWins, childWins, reverse) => {
+    "loads and preserves mixed v7 choices across worktrees (nested %s, other %s, reversed order %s)",
+    (nestedChoice, otherChoice, reverse) => {
       using w = workspace();
       const main = join(w.root, "z-main");
       const child = join(w.root, "child");
@@ -229,28 +172,13 @@ describe("Repository identity and saved choices", () => {
       const other = "other/AGENTS.md";
       const global = writeFile(join(w.agentDir, "skills", "global", "SKILL.md"), "global");
       const movedFile = writeFile(join(moved, note), "moved");
-      const mainFile = writeFile(join(main, nested), "main");
-      const childFile = writeFile(join(child, nested), "child");
-      const secondFile = writeFile(join(second, nested), "second");
-      const lexFirst = writeFile(join(child, other), "child");
-      const lexSecond = writeFile(join(second, other), "second");
-      const healthy = writeFile(join(second, note), "healthy");
-      const unrelatedFile = writeFile(join(unrelated, note), "unrelated");
-      const rows = [
-        [lexSecond, otherValue(childWins)],
-        [childFile, otherValue(mainWins)],
-        [secondFile, otherValue(mainWins)],
-        [movedFile, "disabled"],
-        [mainFile, mainWins],
-        [global, "enabled"],
-        [lexFirst, childWins],
-        [healthy, "enabled"],
-        [unrelatedFile, "disabled"],
-      ] as const;
-      const original = legacyBytes(version, reorder(rows, reverse));
-      const path = writeFile(join(w.agentDir, "pi-skills.json"), original);
-      const store = new ToggleStateFile(path);
-      const loaded = Result.getOrThrow(store.load());
+      writeFile(join(main, nested), "main");
+      writeFile(join(child, nested), "child");
+      writeFile(join(second, nested), "second");
+      writeFile(join(child, other), "child");
+      writeFile(join(second, other), "second");
+      writeFile(join(second, note), "healthy");
+      writeFile(join(unrelated, note), "unrelated");
       const files = new Map([
         [movedFile, "disabled"],
         [global, "enabled"],
@@ -260,12 +188,25 @@ describe("Repository identity and saved choices", () => {
           common,
           new Map([
             [note, "enabled"],
-            [nested, mainWins],
-            [other, childWins],
+            [nested, nestedChoice],
+            [other, otherChoice],
           ]),
         ],
         [unrelatedCommon, new Map([[note, "disabled"]])],
       ]);
+      const original = JSON.stringify({
+        version: 7,
+        files: Object.fromEntries(reorder([...files], reverse)),
+        repositories: Object.fromEntries(
+          reorder([...repositories], reverse).map(([repo, entries]) => [
+            repo,
+            Object.fromEntries(reorder([...entries], reverse)),
+          ]),
+        ),
+      });
+      const path = writeFile(join(w.agentDir, "pi-skills.json"), original);
+      const store = new ToggleStateFile(path);
+      const loaded = Result.getOrThrow(store.load());
       expect(loaded).toStrictEqual({ files, repositories });
       expect(readFileSync(path, "utf8")).toBe(original);
       const policy = new ResourcePolicy(loaded);
@@ -273,13 +214,13 @@ describe("Repository identity and saved choices", () => {
       for (const checkout of [main, child, second]) {
         const paths = [join(checkout, nested), join(checkout, other), join(checkout, note)];
         expect(paths.map((file) => policy.value(instruction(file)))).toStrictEqual([
-          mainWins,
-          childWins,
+          nestedChoice,
+          otherChoice,
           "enabled",
         ]);
         expect(paths.map((file) => matcher.match(file))).toStrictEqual([
-          destinationLabel(nested, mainWins),
-          destinationLabel(other, childWins),
+          destinationLabel(nested, nestedChoice),
+          destinationLabel(other, otherChoice),
           undefined,
         ]);
       }
@@ -330,10 +271,11 @@ describe("Repository identity and saved choices", () => {
       const independentFile = writeFile(join(independent, suffix), "independent");
       const path = writeFile(
         join(w.agentDir, "pi-skills.json"),
-        legacyBytes(6, [
-          [global, "disabled"],
-          [dotAgents, "enabled"],
-        ]),
+        JSON.stringify({
+          version: 7,
+          files: { [global]: "disabled", [dotAgents]: "enabled" },
+          repositories: {},
+        }),
       );
       const store = new ToggleStateFile(path);
       const globals = {

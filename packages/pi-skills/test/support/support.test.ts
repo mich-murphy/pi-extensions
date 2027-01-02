@@ -33,9 +33,9 @@ describe("Shared pi-skills fixtures", () => {
       expect(
         [main, separate, child].map((dir) => locate.locate(join(dir, "AGENTS.md"))),
       ).toStrictEqual([
-        { repository: join(main, ".git"), main: true, path: "AGENTS.md" },
-        { repository: join(root, "gitdir"), main: true, path: "AGENTS.md" },
-        { repository: join(root, "gitdir"), main: false, path: "AGENTS.md" },
+        { repository: join(main, ".git"), path: "AGENTS.md" },
+        { repository: join(root, "gitdir"), path: "AGENTS.md" },
+        { repository: join(root, "gitdir"), path: "AGENTS.md" },
       ]);
       return root;
     });

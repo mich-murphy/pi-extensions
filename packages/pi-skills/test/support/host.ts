@@ -6,7 +6,6 @@ import type {
   ExtensionUIContext,
   InputEvent,
   InputSource,
-  MessageEndEvent,
   NewSessionOptions,
   ResourcesDiscoverEvent,
   SessionEntry,
@@ -17,7 +16,6 @@ import {
   buildSystemPrompt,
   normalizeBuildSystemPromptOptions,
 } from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
-import type { DebugSink } from "../../cache-debug.ts";
 import piSkills, { registerPiSkills } from "../../index.ts";
 import type { ToggleCommandContext, ToggleHandlers, ToggleRegistration } from "../../index.ts";
 import type { ModelRef } from "../../prompt-epoch.ts";
@@ -35,7 +33,6 @@ export type Notice = Parameters<ExtensionUIContext["notify"]>;
 export type ExecCall = Parameters<ExtensionAPI["exec"]>;
 export type HostOptions = {
   store?: ToggleStateStore;
-  debug?: DebugSink;
   exec?: ExtensionAPI["exec"];
 };
 export type HostSessionOptions = NewSessionOptions & {
@@ -86,7 +83,7 @@ export class FakeHost implements Disposable {
       },
     };
     if (config.store) {
-      registerPiSkills(capture, config.store, config.debug);
+      registerPiSkills(capture, config.store);
     } else {
       piSkills(capture);
     }
@@ -164,10 +161,7 @@ export class FakeHost implements Disposable {
   }
 
   record(message: Parameters<typeof this.manager.appendMessage>[0]): string {
-    const id = this.manager.appendMessage(message);
-    const event: MessageEndEvent = { type: "message_end", message };
-    this.handlers.message_end?.(event, { sessionManager: this.manager });
-    return id;
+    return this.manager.appendMessage(message);
   }
 
   async call(toolName: string, input: CustomToolCallEvent["input"], parentToolCallId?: string) {

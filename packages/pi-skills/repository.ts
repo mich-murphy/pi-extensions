@@ -4,10 +4,9 @@ import { dirname, join, relative, resolve } from "node:path";
 export type RepositoryLocation = {
   readonly repository: string;
   readonly path: string;
-  readonly main: boolean;
 };
 
-type Worktree = { readonly root: string; readonly repository: string; readonly main: boolean };
+type Worktree = { readonly root: string; readonly repository: string };
 
 export class RepositoryLocator {
   locate(path: string): RepositoryLocation | undefined {
@@ -18,7 +17,6 @@ export class RepositoryLocator {
       : {
           repository: worktree.repository,
           path: relative(worktree.root, path),
-          main: worktree.main,
         };
   }
 
@@ -46,7 +44,7 @@ function gitWorktreeAt(directory: string): Worktree | undefined {
   const kind = entryKind(entry);
 
   if (kind === "directory") {
-    return { root: directory, repository: canonical(entry), main: true };
+    return { root: directory, repository: canonical(entry) };
   }
 
   if (kind !== "file") {
@@ -69,12 +67,7 @@ function gitWorktreeAt(directory: string): Worktree | undefined {
 
   return {
     root: directory,
-    main: commonDirectory === undefined || commonDirectory === "",
-    repository: canonical(
-      commonDirectory === undefined || commonDirectory === ""
-        ? worktreeGitDirectory
-        : resolve(worktreeGitDirectory, commonDirectory),
-    ),
+    repository: canonical(resolve(worktreeGitDirectory, commonDirectory ?? "")),
   };
 }
 
