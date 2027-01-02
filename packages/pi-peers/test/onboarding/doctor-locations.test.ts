@@ -101,6 +101,42 @@ async function unchanged(
 const present = ({ config: hasConfig, state }: Shape) => hasConfig || state !== "absent";
 const id = (directory: string) => createHash("sha256").update(directory).digest("hex").slice(0, 16);
 
+function savedFilesText(legacy: boolean, ignored: boolean): RegExp {
+  if (legacy) {
+    return /older.*keep working/u;
+  }
+  return ignored ? /present but ignored/u : /^Current/u;
+}
+
+async function checkDoctorFiles(
+  agent: string,
+  configPath: string,
+  directory: string,
+  oldConfig: string,
+  oldDirectory: string,
+  { useLegacy, both, hasConfig }: { useLegacy: boolean; both: boolean; hasConfig: boolean },
+) {
+  const report = await doctorReport(agent);
+  expect(report.technical[0]).toBe(`User-agent config: ${configPath}`);
+  expect(report.technical[1]).toMatch(useLegacy ? /^State set: legacy/u : /^State set: current/u);
+  const saved = report.rows.find(({ label }) => label === "Saved files");
+  expect(saved?.level).toBe(useLegacy || both ? "warn" : "ok");
+  expect(saved?.value).toMatch(savedFilesText(useLegacy, both));
+  expect(report.technical[1]).toContain(useLegacy ? directory : "pi-peers/");
+  expect(report.technical.some((line) => line.startsWith("To migrate:"))).toBe(useLegacy);
+  const legacyWarning = report.technical.find((line) => line.startsWith("Warning: legacy state"));
+  expect(legacyWarning).toBe(
+    both
+      ? `Warning: legacy state (${join(agent, oldConfig)}, ${oldDirectory}) is present but ignored because current state exists; the two sets are never mixed.`
+      : undefined,
+  );
+  expect(report.rows.find(({ label }) => label === "Config file")).toMatchObject({
+    level: hasConfig ? "ok" : "warn",
+  });
+  expect(report.rows.find(({ label }) => label === "Config file")?.value).toContain(configPath);
+  expect(JSON.stringify(report)).not.toContain("private-label");
+}
+
 async function checkProfile(
   real: string,
   agent: string,
@@ -137,21 +173,11 @@ async function checkProfile(
   expect(setupPaths(real)).toStrictEqual({ ...paths, adapter: join(real, selected.file) });
   const loaded = await loadConfiguration(agent);
   expect(loaded?.machineId).toBe(selected.shape.config ? selected.machine : undefined);
-  const report = await doctorReport(agent);
-  expect(report.technical[0]).toBe(`User-agent config: ${configPath}`);
-  expect(report.technical[1]).toMatch(useLegacy ? /^State set: legacy/u : /^State set: current/u);
-  expect(report.technical.some((line) => line.startsWith("To migrate:"))).toBe(useLegacy);
-  const legacyWarning = report.technical.find((line) => line.startsWith("Warning: legacy state"));
-  expect(legacyWarning).toBe(
-    both
-      ? `Warning: legacy state (${join(agent, old.file)}, ${join(canonical, old.directory)}) is present but ignored because current state exists; the two sets are never mixed.`
-      : undefined,
-  );
-  expect(report.rows.find(({ label }) => label === "Config file")).toMatchObject({
-    level: selected.shape.config ? "ok" : "warn",
+  await checkDoctorFiles(agent, configPath, directory, old.file, join(canonical, old.directory), {
+    useLegacy,
+    both,
+    hasConfig: selected.shape.config,
   });
-  expect(report.rows.find(({ label }) => label === "Config file")?.value).toContain(configPath);
-  expect(JSON.stringify(report)).not.toContain("private-label");
   return {
     expectedSocket,
     machine:

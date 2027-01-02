@@ -303,13 +303,17 @@ describe("startup log retention", () => {
       startup(dir, 2, epoch - 56 * day),
     ]);
     const other = ["startup-x.log", `${log(5)}.previous`];
+    const operator = join(dir, `operator-${log(6)}`);
     await Promise.all(other.map(async (name) => writeFile(join(dir, name), "keep")));
+    await writeFile(operator, "operator-owned");
+    await utimes(operator, 0, 0);
     await mkdir(join(dir, log(3)));
     await symlink("gateway.json", join(dir, log(4)));
     const gateway = await readFile(join(dir, "gateway.json"), "utf8");
     await expect(launch()).resolves.toStrictEqual(
       [...other, newest.name, log(3), log(4)].toSorted(),
     );
+    await expect(readFile(operator, "utf8")).resolves.toBe("operator-owned");
     await expect(readlink(join(dir, log(4)))).resolves.toBe("gateway.json");
     await expect(readFile(join(dir, "gateway.json"), "utf8")).resolves.toBe(gateway);
   });

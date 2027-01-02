@@ -3,9 +3,11 @@ import { readdir } from "node:fs/promises";
 import { describe, expect, test, vi } from "vitest";
 import type { EnsureGateway } from "../../adapter/client.js";
 import type { AdapterSession } from "../../adapter/session.js";
+import { activationScreen, restartAndConnect } from "../../onboarding/activation.js";
 import { setupPaths } from "../../onboarding/backend.js";
 import type { ManagedSetup } from "../../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
+import { SETTINGS_CHANGED } from "../../onboarding/refusal.js";
 import type { Restart } from "../../onboarding/route.js";
 import { saveOwnedPlan } from "../../onboarding/update.js";
 import { wireDelivery } from "../support/frames.js";
@@ -27,6 +29,7 @@ import {
   expectAdmission,
 } from "./live-support.js";
 import type { Host, Socket, Registration, Seed } from "./live-support.js";
+import { approve, rows } from "./records-support.js";
 import { gatewayStub, sandbox, seedManaged, wirePeer } from "./support.js";
 import type { Sandbox } from "./support.js";
 
@@ -123,6 +126,86 @@ async function overloadAdmission(reg: Registration) {
 }
 
 describe("live gateway workflows", () => {
+  test("Activation review explains the guarded restart and what happens to the inbox", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { setup, paths } = await seedManaged(box, stub.executable);
+    const before = await settingsBytes(paths);
+    const restart = vi.fn<Restart>();
+    const options = {
+      agentDir: box.agentDir,
+      setup,
+      reconnect: undefined,
+      control: { running: undefined, restart },
+    };
+    const screen = activationScreen(options, vi.fn());
+    assert(screen.kind === "list");
+    expect(screen.note).toMatch(/same machine name.*restart once/u);
+    const [review, apply] = rows(screen);
+    assert(review?.activation.kind === "open");
+    expect(review.description).toMatch(/changes and keeps/u);
+    const details = review.activation.screen();
+    assert(details.kind === "report");
+    expect(details.lines().join("\n")).toMatch(
+      /keeps its current inbox until the new connection succeeds/u,
+    );
+    expect(details.lines().join("\n")).toMatch(
+      /no request if the running machine name is different or unknown/u,
+    );
+    expect(apply?.description).toMatch(/same machine name and the saved generation is not live/u);
+    expect(restart).not.toHaveBeenCalled();
+    await expect(settingsBytes(paths)).resolves.toStrictEqual(before);
+  });
+
+  test("Activate without a reconnect facility keeps settings and tells the user to reopen Pi", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { setup, paths } = await seedManaged(box, stub.executable);
+    const before = await settingsBytes(paths);
+    const restart = vi.fn<Restart>();
+    const result = await approve(
+      (progress) =>
+        activationScreen(
+          {
+            agentDir: box.agentDir,
+            setup,
+            reconnect: undefined,
+            control: { running: undefined, restart },
+          },
+          progress,
+        ),
+      "Connect and activate",
+    );
+    expect(result.headline).toContain("Settings saved but not active yet");
+    expect(result.next).toMatch(/open a new Pi session to use the saved settings/iu);
+    expect(restart).not.toHaveBeenCalled();
+    await expect(settingsBytes(paths)).resolves.toStrictEqual(before);
+  });
+
+  test("An uncertain restart cannot hide a refusal to use changes made since review", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { setup, paths } = await seedManaged(box, stub.executable);
+    await wirePeer(box, paths.socket);
+    const before = await settingsBytes(paths);
+    const restart = vi.fn<Restart>(async () => "uncertain");
+    const reason = SETTINGS_CHANGED();
+    await expect(
+      restartAndConnect(
+        {
+          agentDir: box.agentDir,
+          setup,
+          control: { running: () => ({ machineId: "desk", gatewaySha256: undefined }), restart },
+        },
+        async () => {
+          throw reason;
+        },
+      ),
+    ).rejects.toBe(reason);
+    expect(restart).toHaveBeenCalledTimes(1);
+    await expect(settingsBytes(paths)).resolves.toStrictEqual(before);
+  });
+
   type ReplacementContext = {
     candidate: Registration;
     work: Awaited<ReturnType<typeof action>>;

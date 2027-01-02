@@ -160,6 +160,24 @@ describe("independent decoded and serialized byte limits", () => {
     expect(() => decodeFrame(rawReply(513), role)).toThrow(ProtocolError);
   });
 
+  test.each(envelopes)(
+    "does not charge surrounding JSON to the $title descriptor",
+    ({ before, after, value }) => {
+      const padding = " ".repeat(513);
+      const outside = before.replaceAll("{", `{${padding}`);
+      expect(
+        decodeFrame(frameBytes(`${outside}${paddedDescriptor(512)}${after}`), role),
+      ).toStrictEqual(value(tiny));
+    },
+  );
+
+  test("does not apply the raw descriptor budget to a delivery peer or message", () => {
+    const frame = sendFrame({ message: message({ content: "work".repeat(150) }) });
+    const paddedPeer = JSON.stringify(frame.to).replace("{", `{${" ".repeat(513)}`);
+    const raw = JSON.stringify(frame).replace(JSON.stringify(frame.to), paddedPeer);
+    expect(decodeFrame(frameBytes(raw), role)).toStrictEqual(frame);
+  });
+
   test.each([1, 3])("counts individual content in UTF-8 bytes for width %i", (width) => {
     expectAccepted(sendFrame({ message: message({ content: authored(24_576, width) }) }));
     expectRejected(sendFrame({ message: message({ content: authored(24_577, width) }) }));

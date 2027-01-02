@@ -8,6 +8,7 @@ import {
   admitted as sendAdmitted,
   config,
   frameBytes,
+  hexId,
   message,
   peer,
   remotePeer,
@@ -120,6 +121,118 @@ function admitRetry(): NonNullable<Parameters<typeof wirePeer>[2]> {
 }
 
 describe("connection fencing", () => {
+  test.each([
+    { condition: "cancelled", budget: 1000, signal: AbortSignal.abort(), code: "cancelled" },
+    {
+      condition: "less than one millisecond left",
+      budget: 0.5,
+      signal: new AbortController().signal,
+      code: "unavailable",
+    },
+  ])(
+    "does not launch background recovery when a tool is $condition",
+    async ({ budget, signal, code }) => {
+      const ensure = vi.fn<EnsureGateway>().mockResolvedValue({ gatewaySha256: A });
+      const { session, clock, gateway } = await fixture(ensure);
+      const rejected = vi.fn<(error: unknown) => void>();
+      void session.client
+        .recoverForTool({ deadline: clock.now() + budget, signal })
+        .catch(rejected);
+      await clock.advance(0);
+      expect(rejected).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code, possible: false }),
+      );
+      expect(ensure).not.toHaveBeenCalled();
+      expect(gateway.frames).toStrictEqual([]);
+      expect(session.status().operations).toBe(0);
+    },
+  );
+
+  test("a connected client does not start tool recovery, even with a cancelled caller", async () => {
+    const ensure = vi.fn<EnsureGateway>().mockResolvedValue({ gatewaySha256: A });
+    const { session, clock, gateway } = await fixture(ensure);
+    const pending = observe(session.reconnect()).done;
+    const first = await gateway.registration(0);
+    first.reply(admission());
+    await pending;
+    await expect(
+      session.client.recoverForTool({ deadline: clock.now(), signal: AbortSignal.abort() }),
+    ).resolves.toBeUndefined();
+    expect(ensure).toHaveBeenCalledOnce();
+    expect(session.client.connectionWitness()?.()).toBe(true);
+    expectTrace(gateway, ["register"], [A]);
+  });
+
+  test("shares one recovery episode with 23 tool waiters and releases a cancelled waiter's slot", async () => {
+    const held = Promise.withResolvers<{ gatewaySha256: string }>();
+    const ensure = vi.fn<EnsureGateway>().mockReturnValue(held.promise);
+    const { session, clock, gateway } = await fixture(ensure);
+    const caller = new AbortController();
+    const deadline = clock.now() + 5000;
+    const first = observe(session.client.recoverForTool({ deadline, signal: caller.signal })).done;
+    const remaining = Array.from(
+      { length: 22 },
+      async () => observe(session.client.recoverForTool({ deadline })).done,
+    );
+    const overloaded = vi.fn<(error: unknown) => void>();
+    void session.client.recoverForTool({ deadline }).catch(overloaded);
+    await clock.advance(0);
+    expect(overloaded).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: "overloaded", possible: false }),
+    );
+    expect(session.status().operations).toBe(1);
+    expect(ensure).toHaveBeenCalledOnce();
+    caller.abort();
+    await expect(first).rejects.toMatchObject(cancelled);
+    const replacement = observe(session.client.recoverForTool({ deadline })).done;
+    held.resolve({ gatewaySha256: A });
+    const registration = await gateway.registration(0);
+    registration.reply(admission());
+    await expect(Promise.all([...remaining, replacement])).resolves.toHaveLength(23);
+    expect(session.status().operations).toBe(0);
+    expect(ensure).toHaveBeenCalledOnce();
+    expectTrace(gateway, ["register"], [A]);
+  });
+
+  test("queued sends and active discovery share the recovery budget and close without writing", async () => {
+    const held = Promise.withResolvers<{ gatewaySha256: string }>();
+    const { session, clock, gateway } = await fixture(async () => held.promise);
+    const deadline = clock.now() + 5000;
+    const client = session.client;
+    const recovering = observe(client.recoverForTool({ deadline })).done;
+    const running = Array.from({ length: 7 }, async () => observe(client.discover(["team"])).done);
+    const waiting = Array.from({ length: 16 }, async (_, index) =>
+      client.send(beta, "team", message({ id: hexId(index + 1) })),
+    );
+    const overDiscovery = vi.fn<(error: unknown) => void>();
+    const overRecovery = vi.fn<(error: unknown) => void>();
+    void client.discover(["team"]).catch(overDiscovery);
+    void client.recoverForTool({ deadline }).catch(overRecovery);
+    await clock.advance(0);
+    expect(client.status().operations).toBe(8);
+    for (const observeOverload of [overDiscovery, overRecovery]) {
+      expect(observeOverload).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: "overloaded", possible: false }),
+      );
+    }
+    client.close();
+    held.resolve({ gatewaySha256: A });
+    await Promise.all(
+      [recovering, ...running].map(async (operation) =>
+        expect(operation).rejects.toMatchObject(cancelled),
+      ),
+    );
+    await expect(Promise.all(waiting)).resolves.toStrictEqual(
+      Array.from({ length: 16 }, (_, index) => ({
+        tag: "not_admitted",
+        code: "cancelled",
+        messageId: hexId(index + 1),
+      })),
+    );
+    expect(client.status().operations).toBe(0);
+    expect(gateway.frames).toStrictEqual([]);
+  });
+
   test("a live fresh fence drops the witness immediately, preserves the inbox and never replays a written send", async () => {
     const held = Promise.withResolvers<{ gatewaySha256: string }>();
     const ensure = vi

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import {
   chmod,
   mkdir,
@@ -217,9 +218,19 @@ describe("Peers menu routes", () => {
     const route = await prepareSetup(box.agentDir, activate, supplied);
     expect(route.value).toBe("Managed outside setup");
     expect(route.cancelled().message).toContain("pi-peers.json was written by hand");
+    const outside = new MenuModel(openSetup(route, vi.fn<Progress>()));
+    expect(lines(outside).join("\n")).toMatch(/written by hand.*won't change it/su);
+    expect(lines(outside).join("\n")).toMatch(/edit the file yourself.*choose Reconnect/su);
+    expect(lines(outside).join("\n")).toMatch(
+      /external and linked configurations are never overwritten/u,
+    );
     box.setEnv("HOME", join(box.root, "missing-home"));
     const missing = await prepareSetup(box.agentDir, activate, supplied);
     expect(missing.value).toBe("Blocked");
+    const blocked = new MenuModel(openSetup(missing, vi.fn<Progress>()));
+    expect(missing.description).toMatch(/can't continue.*your home folder/u);
+    expect(lines(blocked)[0]).toMatch(/can't continue.*your home folder/u);
+    expect(lines(blocked)[1]).toMatch(/^Next:.*HOME.*reopen Pi/u);
     expect(missing.cancelled().message).toContain(
       "your home folder can't be found. Check that HOME names a folder that you can open, then reopen Pi.",
     );
@@ -842,6 +853,8 @@ async function expectInterruptedRoute(
   const { activate, acquire, supplied } = effects();
   const route = await prepareSetup(box.agentDir, activate, supplied);
   expect(route.value).toBe("Interrupted");
+  expect(route.configured).toBe(true);
+  expect(route.description).toMatch(/interrupted/u);
   expect(route.cancelled().message).toBe(
     "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
   );
@@ -851,6 +864,10 @@ async function expectInterruptedRoute(
   expect(screen?.kind === "report" && screen.lines()[0]).toContain(
     "A previous setup or reset did not finish",
   );
+  expect(screen?.title).toBe("Setup");
+  assert(screen?.kind === "report");
+  expect(screen.lines().join("\n")).toMatch(/keys were kept.*choose Reset/su);
+  expect(screen.lines().join("\n")).toMatch(/interrupted setup record exists/u);
   expect(start).not.toHaveBeenCalled();
   expect(acquire).not.toHaveBeenCalled();
   expect(activate).not.toHaveBeenCalled();

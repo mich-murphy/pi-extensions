@@ -118,6 +118,39 @@ async function shutDownDuringStart(
 }
 
 describe("Peers ownership during startup", () => {
+  test("a rejected startup does not overwrite the footer of the next generation", async () => {
+    const box = await sandbox();
+    const socket = await wirePeer(box);
+    await configure(box, socket);
+    const entered = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const host = hostFor(box, {
+      setup: {
+        backend: { acquire: offline },
+        description: "Offline gateway",
+        runtime: async () => {
+          entered.resolve(undefined);
+          await release.promise;
+          throw new Error("old startup failed");
+        },
+      },
+    });
+    const starting = host.start();
+    await entered.promise;
+    await host.shutdown("reload");
+    await writeFile(join(box.agentDir, "pi-peers.json"), "invalid");
+    await host.start();
+    const footer = [...host.statuses.items];
+    expect(footer).toStrictEqual([
+      { key: "peers", text: undefined },
+      { key: "peers", text: "peers ✕ setup failed" },
+    ]);
+    release.resolve(undefined);
+    await starting;
+    expect(host.statuses.items).toStrictEqual(footer);
+    expect(socket.frames).toStrictEqual([]);
+  });
+
   test("shutdown disposes a pending reconnect runtime when Pi had no prior owner", async () => {
     const box = await sandbox();
     const socket = await wirePeer(box);

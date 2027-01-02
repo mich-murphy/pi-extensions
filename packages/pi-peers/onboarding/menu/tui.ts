@@ -190,9 +190,7 @@ export class PeersMenu implements Component, Focusable {
     }
 
     if (screen.kind === "toggle") {
-      return screen
-        .items()
-        .map((item) => ({ id: item.id, label: item.label, value: item.on ? "On" : "Off" }));
+      return screen.items().map((item) => ({ ...item, value: item.on ? "On" : "Off" }));
     }
 
     return [];

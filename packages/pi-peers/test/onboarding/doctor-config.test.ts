@@ -509,7 +509,13 @@ describe("Config", () => {
     expect(stopped.rows[3]?.value).toBe(
       "Not running. Run /peers reconnect to start it; if you run the gateway yourself, start it first.",
     );
+    expect(stopped.rows[2]?.value).toBe("local, work, lab");
     expect(stopped.rows[4]?.value).toContain("in work, lab. That may be intended");
+    expect(stopped.rows[4]?.value).toContain("run /peers setup to change them");
+    expect(stopped.technical).toContain("Requested scopes: local, work, lab");
+    expect(stopped.technical).toContainEqual(
+      expect.stringMatching(/valid.*on disk.*earlier copy/u),
+    );
     expect(stopped.technical).toContain(
       "Socket entry: absent or inaccessible. Start a self-run gateway first, then run /peers reconnect.",
     );
@@ -525,6 +531,9 @@ describe("Config", () => {
       value:
         "Something other than the gateway is at its socket path. Move that file aside yourself, then run /peers reconnect.",
     });
+    expect(blocked.technical).toContainEqual(
+      expect.stringMatching(/not a Unix socket.*never deletes/u),
+    );
     await expect(readFile(socketPath, "utf8")).resolves.toBe("not a socket");
     await expect(readFile(path, "utf8")).resolves.toBe(raw);
     await rename(socketPath, `${socketPath}.aside`);
@@ -543,6 +552,11 @@ describe("Config", () => {
       value: "All actions allowed on this machine",
     });
     expect(present.technical).not.toContain(limitedActions);
+    expect(present.technical).toContainEqual(
+      expect.stringMatching(/Socket entry: present.*does not prove/u),
+    );
+    expect(present.next).toMatch(/run \/peers status.*live connection/iu);
+    await expect(doctor(box.agentDir)).resolves.toMatch(/^Peers doctor \(read-only\)/u);
     expect(peer.connections).toStrictEqual([]);
     await expect(readFile(path, "utf8")).resolves.toBe(fixed);
     await expect(readdir(dirname(socketPath))).resolves.toContain("s.aside");

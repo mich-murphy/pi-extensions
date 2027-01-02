@@ -201,8 +201,8 @@ describe("Private waits on shared connection setup", () => {
     expect(onAbort).not.toHaveBeenCalled();
     expect(onLive).not.toHaveBeenCalled();
     await clock.advance(1);
-    await expectConnectionFailure(short, "unavailable");
     expect(timeout.remove).toHaveBeenCalledExactlyOnceWith("abort", timeout.add.mock.calls[0]?.[1]);
+    await expectConnectionFailure(short, "unavailable");
     expect(clock.timerCount()).toBe(2);
     abort.controller.abort();
     await expectConnectionFailure(cancelled, "cancelled");
@@ -216,6 +216,32 @@ describe("Private waits on shared connection setup", () => {
     expect(onTimeout).toHaveBeenCalledOnce();
     expect(onAbort).toHaveBeenCalledOnce();
     expectClean(live, clock);
+    expectClean(timeout, clock);
+    expectClean(abort, clock);
+  });
+
+  test("rejects readiness observed after the monotonic deadline even before the timer fires", async () => {
+    const clock = testClock();
+    const watcher = watchedSignal();
+    const producer = Promise.withResolvers<string>();
+    const pending = waitFor(producer.promise, 1100, watcher.signal);
+    clock.jumpMonotonic(101);
+    expect(clock.timerCount()).toBe(1);
+    producer.resolve("late readiness");
+    await expectConnectionFailure(pending, "unavailable");
+    expectClean(watcher, clock);
+  });
+
+  test("does not repeat cleanup when shared setup rejects after private cancellation", async () => {
+    const clock = testClock();
+    const watcher = watchedSignal();
+    const producer = Promise.withResolvers<string>();
+    const pending = waitFor(producer.promise, 1100, watcher.signal);
+    watcher.controller.abort();
+    await expectConnectionFailure(pending, "cancelled");
+    producer.reject(new Error("late setup failure"));
+    await expect(producer.promise).rejects.toThrow("late setup failure");
+    expectClean(watcher, clock);
   });
 
   test("keeps the original producer error object and cleans up the wait", async () => {
