@@ -53,15 +53,9 @@ export type CoffeeHandlers = {
   ) => void | Promise<void>;
 };
 
-export type CoffeeRegistration = {
+export type CoffeeRegistration = SettingHost & {
   readonly registerCommand: (name: string, options: OnOffCommand<CoffeeContext>) => void;
-  readonly appendEntry: SettingHost["appendEntry"];
-  readonly on: {
-    (name: "agent_start", handler: CoffeeHandlers["agent_start"]): void;
-    (name: "agent_settled", handler: CoffeeHandlers["agent_settled"]): void;
-    (name: "session_before_compact", handler: CoffeeHandlers["session_before_compact"]): void;
-    (name: "session_shutdown", handler: CoffeeHandlers["session_shutdown"]): void;
-  };
+  readonly on: <K extends keyof CoffeeHandlers>(name: K, handler: CoffeeHandlers[K]) => void;
 };
 
 const IDLE_CHECK_INTERVAL_MS = 1000;
@@ -91,7 +85,15 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
   let current: Hold | undefined;
   let closed = false;
 
-  const hold = (ctx: CoffeeContext, mayRestart: boolean): void => {
+  const hold = (ctx: CoffeeContext, mayRestart = true): void => {
+    if (closed) {
+      return;
+    }
+    if (current !== undefined) {
+      current.next = ctx;
+      return;
+    }
+
     const child = dependencies.spawnCaffeinate([
       "-i",
       "-s",
@@ -134,29 +136,16 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
         return;
       }
       current = undefined;
-      if (owned.stopping) {
-        const { next } = owned;
-        if (next !== undefined && readIdle(next) === false) {
-          hold(next, true);
-        }
-      } else {
+      const { next } = owned;
+      if (!owned.stopping) {
         cancelCheck();
         if (shouldRestart(ctx, notice, mayRestart)) {
           hold(ctx, false);
         }
+      } else if (next !== undefined && readIdle(next) === false) {
+        hold(next);
       }
     });
-  };
-
-  const holdOnce = (ctx: CoffeeContext): void => {
-    if (closed) {
-      return;
-    }
-    if (current === undefined) {
-      hold(ctx, true);
-    } else {
-      current.next = ctx;
-    }
   };
 
   const settings: SettingHost = supported ? pi : { appendEntry: () => undefined };
@@ -174,7 +163,7 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       }
       const idle = readIdle(ctx);
       if (idle === false) {
-        holdOnce(ctx);
+        hold(ctx);
       } else if (idle === "stale") {
         current?.release();
       }
@@ -190,7 +179,7 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
 
   const start = (_event: unknown, ctx: CoffeeContext): void => {
     if (readIdle(ctx) !== "stale" && toggle.enabled(ctx.sessionManager)) {
-      holdOnce(ctx);
+      hold(ctx);
     }
   };
   pi.on("agent_start", start);
