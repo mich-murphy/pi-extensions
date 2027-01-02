@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { Option } from "effect";
 
 const SOURCES = [
   "index.ts",
@@ -34,33 +35,30 @@ export function add(counts: Counts, next: Counts): Counts {
   };
 }
 
-export function searchBuild(entry: string): string | undefined {
-  if (!isAbsolute(entry)) {
+const fingerprint = Option.liftThrowable((entry: string): string | undefined => {
+  const canonical = realpathSync(entry);
+  const dir = dirname(canonical);
+
+  if (basename(canonical) !== "index.ts" || basename(dir) !== "pi-search") {
     return undefined;
   }
 
-  try {
-    const canonical = realpathSync(entry);
-    const dir = dirname(canonical);
+  const hashes: Array<string> = [];
+  for (const source of SOURCES) {
+    const file = resolve(dir, source);
 
-    if (basename(canonical) !== "index.ts" || basename(dir) !== "pi-search") {
+    if (realpathSync(file) !== file || !statSync(file).isFile()) {
       return undefined;
     }
 
-    const hashes = SOURCES.map((source) => {
-      const file = resolve(dir, source);
-
-      if (realpathSync(file) !== file || !statSync(file).isFile()) {
-        throw new Error("Unexpected source layout");
-      }
-
-      return createHash("sha256").update(readFileSync(file)).digest("hex");
-    });
-
-    return createHash("sha256")
-      .update(JSON.stringify(["pi-search-v1", ...hashes]))
-      .digest("hex");
-  } catch {
-    return undefined;
+    hashes.push(createHash("sha256").update(readFileSync(file)).digest("hex"));
   }
+
+  return createHash("sha256")
+    .update(JSON.stringify(["pi-search-v1", ...hashes]))
+    .digest("hex");
+});
+
+export function searchBuild(entry: string): string | undefined {
+  return isAbsolute(entry) ? Option.getOrUndefined(fingerprint(entry)) : undefined;
 }

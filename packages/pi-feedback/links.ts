@@ -1,5 +1,6 @@
 import { groupId } from "./fingerprint.ts";
 import type { LedgerEvent, Report, Signal, UserReport } from "./ledger.ts";
+import { compareText } from "./rates.ts";
 
 export type LinkedGroup = {
   readonly id: string;
@@ -46,5 +47,5 @@ export function linkedGroups(
     found.set(id, { id, owner, fingerprint });
   }
 
-  return [...found.values()].toSorted((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
+  return [...found.values()].toSorted((a, b) => compareText(a.id, b.id));
 }

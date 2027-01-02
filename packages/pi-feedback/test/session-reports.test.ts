@@ -85,6 +85,39 @@ describe("Model reports and file faults", () => {
         ],
       },
     ]);
+    const definition = host.feedbackTool();
+    expect(definition.description).toMatch(/harness.*not for bugs in the user's project/iu);
+    expect(definition.promptSnippet).toMatch(/report.*pi.+tools/iu);
+  });
+
+  test("tells the model what evidence goes in the input and how to interpret the output", async () => {
+    const host = createHost(await createLedger());
+    const { parameters, outputSchema } = host.feedbackTool();
+    for (const [name, meaning] of [
+      ["kind", /went wrong/iu],
+      ["area", /pi.*built-in.*mcp:<server>.*instructions.*environment/iu],
+      ["component", /specific tool.*command/iu],
+      ["summary", /one line/iu],
+      ["expected", /expected to happen/iu],
+      ["actual", /error.*output/iu],
+      ["workaround", /did instead/iu],
+      ["impact", /stopped.*slowed/iu],
+    ] as const) {
+      expect(parameters).toHaveProperty(
+        ["properties", name, "description"],
+        expect.stringMatching(meaning),
+      );
+    }
+    for (const [name, meaning] of [
+      ["status", /happened.*report/iu],
+      ["group", /group.*joined.*recorded/iu],
+      ["owner", /owner.*recorded/iu],
+    ] as const) {
+      expect(outputSchema).toHaveProperty(
+        ["properties", name, "description"],
+        expect.stringMatching(meaning),
+      );
+    }
   });
 
   test("Pi validates every text boundary in code points, required fields, and closed choices", async () => {
@@ -239,16 +272,25 @@ describe("Model reports and file faults", () => {
     })),
     { label: "missing header", header: null, parent: {} },
     { label: "mismatched header", header: { id: "old-session", parentSession: uuid }, parent: {} },
-    ...[
-      `${location}/${filename}.extra`,
-      "/private/renamed-session.jsonl",
-      "/private/other_file.jsonl",
-      "/private/2026-12-01T04-12-21-030Z_sk-ant-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl",
-      "not-a-uuid",
-      "",
-      42,
-    ].map((parentSession) => ({
-      label: `invalid parent ${JSON.stringify(parentSession)}`,
+    ...(
+      [
+        ["extra filename suffix", `${location}/${filename}.extra`],
+        ["extra filename prefix", `${location}/prefix-${filename}`],
+        ["extra UUID prefix", `prefix-${uuid}`],
+        ["extra UUID suffix", `${uuid}-suffix`],
+        ["UUID followed by newline", `${uuid}\n`],
+        ["renamed file", "/private/renamed-session.jsonl"],
+        ["other file", "/private/other_file.jsonl"],
+        [
+          "secret-shaped file ID",
+          "/private/2026-12-01T04-12-21-030Z_sk-ant-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl",
+        ],
+        ["non-UUID string", "not-a-uuid"],
+        ["empty ID", ""],
+        ["non-string ID", 42],
+      ] as const
+    ).map(([label, parentSession]) => ({
+      label: `invalid ${label}`,
       header: parentHeader(parentSession),
       parent: {},
     })),
@@ -391,6 +433,21 @@ describe("Model reports and file faults", () => {
     ]);
   });
 
+  test("keeps distinct Unicode reports even when their uppercase summaries would collide", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger);
+    await expect(host.submit({ ...params, summary: "Straße is missing" })).resolves.toMatchObject({
+      details: { status: "recorded" },
+    });
+    await expect(host.submit({ ...params, summary: "STRASSE is missing" })).resolves.toMatchObject({
+      details: { status: "recorded" },
+    });
+    await expect(ledger.read()).resolves.toMatchObject({
+      events: [{ summary: "Straße is missing" }, { summary: "STRASSE is missing" }],
+      skipped: 0,
+    });
+  });
+
   test("two warmed registrations and a reopened one see newly saved keys, not local history", async () => {
     const ledger = await createLedger();
     const a = createHost(ledger);
@@ -460,6 +517,25 @@ describe("Model reports and file faults", () => {
       { session: "session-a", summary: "four" },
     ]);
     expect(events.at(-1)).toStrictEqual({ ...record("four", 3), piVersion: "1.10.0" });
+  });
+
+  test("preserves a non-Error I/O failure in both filing routes", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger);
+    const fail = vi.fn<() => Promise<void>>().mockRejectedValue("synthetic write refusal");
+    const fault = ledgerFaults(ledger.file, [{ operation: "write", times: 2, before: fail }]);
+    await expect(host.submit(params)).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: "Could not record the feedback: synthetic write refusal" }],
+      details: { status: "failed" },
+    });
+    await host.command("cannot file a report");
+    expect(host.notices).toStrictEqual([
+      { level: "warning", text: "Could not record the feedback: synthetic write refusal" },
+    ]);
+    fault.restore();
+    expect(notes(host)).toStrictEqual([]);
+    await expect(ledger.read()).resolves.toStrictEqual({ events: [], skipped: 0 });
   });
 
   test("an unwritable ledger does not reserve a report and a saved duplicate never appends", async () => {
@@ -569,6 +645,79 @@ describe("Model reports and file faults", () => {
         summary: "Rejected password=<secret>",
       },
     ]);
+  });
+
+  test("acknowledges the linked group when a session ID is cleaned for the ledger", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger, { session: createSession("password=synthetic-only") });
+    await host.failure("read", "read-1", "ENOENT");
+    await host.command("the read failed");
+    const { events, skipped } = await ledger.read();
+    expect(skipped).toBe(0);
+    expect(events).toMatchObject([
+      { type: "signal", session: "password=<secret>", toolCallId: "read-1" },
+      { type: "user", session: "password=<secret>", toolCallIds: ["read-1"] },
+    ]);
+    const output = await ledger.cli(["reports", "--json"]);
+    expect(output).toMatchObject({ code: 0, stderr: "" });
+    const expected = { linkedGroups: ["0a8f78059d57"] };
+    expect(JSON.parse(output.stdout)).toMatchObject([expected]);
+    expect(host.notices[0]?.text).toContain(
+      "group 0a8f78059d57, with the failed tool calls of this run",
+    );
+  });
+
+  test("acknowledges a user report's saved link with an oversized session ID", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger, { session: createSession("x".repeat(3000)) });
+    await host.start();
+    await host.failure("read", "read-1", "ENOENT");
+    await host.command("the read failed");
+    const { events, skipped } = await ledger.read();
+    expect(skipped).toBe(0);
+    const saved = `${"x".repeat(1679)}…${"x".repeat(320)}`;
+    expect(events).toMatchObject([
+      { type: "signal", session: saved, toolCallId: "read-1" },
+      { type: "user", session: saved, toolCallIds: ["read-1"] },
+    ]);
+    expect(host.notices[0]?.text).toBe(
+      "Feedback recorded in group 0a8f78059d57, with the failed tool calls of this run.",
+    );
+  });
+
+  test("returns the linked group to the model with an oversized session ID", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger, { session: createSession("x".repeat(3000)) });
+    await host.start();
+    await host.failure("read", "read-1", "ENOENT");
+    const result = await host.dispatch({ ...params, area: "pi", component: "read" });
+    const { events, skipped } = await ledger.read();
+    expect(skipped).toBe(0);
+    const saved = `${"x".repeat(1679)}…${"x".repeat(320)}`;
+    expect(events).toMatchObject([
+      { type: "signal", session: saved, toolCallId: "read-1" },
+      { type: "report", session: saved, toolCallIds: ["read-1"] },
+    ]);
+    expect(result.structuredContent).toStrictEqual({
+      status: "recorded",
+      group: "0a8f78059d57",
+      owner: "unattributed",
+    });
+    expect(result.content[0]?.text).toContain("Recorded in group 0a8f78059d57");
+    expect(notes(host)).toMatchObject([{ group: "0a8f78059d57" }]);
+  });
+
+  test("does not link a user report to a failure with an unrecordable call ID", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger);
+    await host.failure("read", "invalid call id", "ENOENT");
+    await host.command("the read failed");
+    const { events, skipped } = await ledger.read();
+    expect(skipped).toBe(0);
+    expect(events).toMatchObject([{ type: "signal" }, { type: "user" }]);
+    expect(events[0]).not.toHaveProperty("toolCallId");
+    expect(events[1]).not.toHaveProperty("toolCallIds");
+    expect(host.notices[0]?.text).toContain("No failed tool calls in this run to link it to");
   });
 
   test("a failed user note does not undo the ledger acknowledgement", async () => {

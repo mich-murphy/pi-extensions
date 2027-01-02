@@ -1,4 +1,4 @@
-import { appendFile, rename } from "node:fs/promises";
+import { appendFile, rename, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { compactLedger } from "../compact.ts";
@@ -44,6 +44,41 @@ function freeze(at: string) {
     vi.useRealTimers();
   });
 }
+
+describe("queue display boundaries", () => {
+  test("renders excluded-only groups without an example or closing timestamp", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([BATCH]);
+    const output = await ledger.cli(["queue", "--all", "--json"]);
+    expect(output).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(output.stdout)).toMatchObject([
+      { status: "open", records: 0, excluded: 1, rank: 0, ready: false, lastAt: "", example: "" },
+    ]);
+  });
+
+  test("preserves U+FFFF at the example cut and recognizes only MCP-prefixed ledger names", async () => {
+    const ledger = await createLedger();
+    const head = `${"a".repeat(78)}\uFFFF`;
+    await ledger.writeRows([
+      signal(1, "foreign", {
+        tool: "other_mcp__docs__find",
+        fingerprint: "foreign",
+        error: `${head}xx`,
+      }),
+      signal(2, "mcp", { tool: "mcp__docs__find", fingerprint: "mcp" }),
+      signal(3, "invalid", { tool: "mcp__docs__find\nextra", fingerprint: "invalid" }),
+    ]);
+    const output = await ledger.cli(["queue", "--all", "--json"]);
+    expect(output).toMatchObject({ code: 0, stderr: WARNING });
+    expect(JSON.parse(output.stdout)).toMatchObject([
+      { fingerprint: "mcp", area: "mcp:docs" },
+      { fingerprint: "foreign", example: `${head}…` },
+    ]);
+    expect(JSON.parse(output.stdout)).not.toContainEqual(
+      expect.objectContaining({ fingerprint: "foreign", area: "mcp:docs" }),
+    );
+  });
+});
 
 describe("ledger arguments", () => {
   test.each([
@@ -406,7 +441,7 @@ describe("ledger views", () => {
     const latest = report(4, "a", {
       at: rowAt(3),
       fingerprint: "read: ENOENT",
-      summary: "Newest\nreport",
+      summary: " \tNewest\r\nreport\u0007 ",
       impact: "blocked",
     });
     await ledger.writeRows([...OWNED, original, latest, resolve(5), signal(6, "c")]);
@@ -423,6 +458,7 @@ describe("ledger views", () => {
     });
     const text = await ledger.cli(["reports", ...files]);
     expect(text).toMatchObject({ code: 0, stderr: WARNING });
+    expect(text.stdout).not.toMatch(/[ \t]+\n/u);
     expect(
       text.stdout
         .trimEnd()
@@ -564,6 +600,23 @@ describe("ledger writes", () => {
     expect(raw.endsWith("\n")).toBe(true);
   });
 
+  test("resolves just the requested group when several groups exist and hides it from default review", async () => {
+    const ledger = await createLedger();
+    await ledger.writeRows([...OWNED, MCP]);
+    await expect(ledger.cli(["resolve", G, "abc1234", "types"])).resolves.toStrictEqual(
+      success(`Resolved ${G} with abc1234 (types).\n`),
+    );
+    await expect(ledger.cli(["queue", "--json"])).resolves.toStrictEqual(success("[]\n"));
+    const full = await ledger.cli(["queue", "--all", "--json"]);
+    expect(full).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(full.stdout)).toStrictEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: G, status: "resolved" }),
+        expect.objectContaining({ id: "7845e3ac192b", status: "open" }),
+      ]),
+    );
+  });
+
   test("appends dismiss and reopen reasons with fresh stamps and preserves interior spaces", async () => {
     const ledger = await createLedger();
     await ledger.writeRows(OWNED);
@@ -621,6 +674,9 @@ describe("ledger writes", () => {
   test("forces compaction now and keeps both distinct rows", async () => {
     const ledger = await createLedger();
     await ledger.writeRows([...OWNED, signal(1, "a")]);
+    await writeFile(`${ledger.file}.compacted`, "");
+    const now = new Date(rowAt(10));
+    await utimes(`${ledger.file}.compacted`, now, now);
     freeze(rowAt(10));
     await expect(ledger.cli(["compact"])).resolves.toStrictEqual(
       success("Kept 2 rows, removed 1, shortened 0.\n"),

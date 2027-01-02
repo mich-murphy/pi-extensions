@@ -269,6 +269,30 @@ describe("links filed by model reports", () => {
     ]);
   });
 
+  test("links and acknowledges the current group when another session reused its call ID", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger);
+    await host.start();
+    await host.startRun();
+    await host.failure("bash", "read-1", "shell refused access");
+    await host.switchSession(createSession("different"));
+    await host.failure(...fail);
+    await expect(host.submit(input)).resolves.toMatchObject({
+      details: { status: "recorded", group: readGroup, owner: "unattributed" },
+    });
+    const { events, skipped } = await ledger.read();
+    expect(skipped).toBe(0);
+    expect(reportLinks(events)).toStrictEqual([
+      {
+        area: "pi",
+        component: " Read ",
+        owner: "unattributed",
+        fingerprint: "pi: read/tool_error",
+        toolCallIds: ["read-1"],
+      },
+    ]);
+  });
+
   test("does not link another session's failure even when it is still in the run", async () => {
     const ledger = await createLedger();
     const host = createHost(ledger);

@@ -14,7 +14,8 @@ import {
 } from "./ledger.ts";
 import type { LedgerEvent, RecordEvent } from "./ledger.ts";
 import { linkedSignals, linkIndex } from "./links.ts";
-import { exampleOf, groupRecords, isClosing, isRecord } from "./queue.ts";
+import { exampleOf, groupRecordHistory, isClosing, isRecord } from "./queue.ts";
+import { isEarlier } from "./rates.ts";
 import { sessionCreatedAt, sessionStarts, settles } from "./triage-select.ts";
 import { isExcluded } from "./verdict.ts";
 
@@ -60,8 +61,6 @@ export type CompactResult = {
   readonly shortened: number;
 };
 
-const earlier = (a: Stamp, b: Stamp): boolean => a.at < b.at || (a.at === b.at && a.id < b.id);
-
 const wellFormed = (_key: string, value: JsonValue): JsonValue =>
   typeof value === "string" ? value.toWellFormed() : value;
 
@@ -76,15 +75,12 @@ type Parsed = {
   readonly event: LedgerEvent | undefined;
 };
 
+const parseWellFormed = Option.liftThrowable<[string], unknown>((line) =>
+  JSON.parse(line, wellFormed),
+);
+
 function parseRow(line: string): Parsed | undefined {
-  let value: unknown;
-
-  try {
-    value = JSON.parse(line, wellFormed);
-  } catch {
-    return undefined;
-  }
-
+  const value = Option.getOrUndefined(parseWellFormed(line));
   const head = Option.getOrUndefined(decodeHead(value));
 
   return head === undefined ? undefined : { head, event: decodeLedgerEvent(value) };
@@ -126,12 +122,8 @@ function readRows(text: string): ReadRows {
   return { rows, removed };
 }
 
-function newest<T extends Stamp>(current: T | undefined, next: T): T {
-  return current === undefined || earlier(current, next) ? next : current;
-}
-
 function oldest<T extends Stamp>(current: T | undefined, next: T): T {
-  return current === undefined || earlier(next, current) ? next : current;
+  return current === undefined || isEarlier(next, current) ? next : current;
 }
 
 function groupFacts(
@@ -155,7 +147,7 @@ function groupFacts(
     if (isClosing(event)) {
       const known = facts.get(event.group);
 
-      if (known?.firstRecord !== undefined && earlier(known.firstRecord, event)) {
+      if (known?.firstRecord !== undefined && isEarlier(known.firstRecord, event)) {
         known.firstResolve = oldest(known.firstResolve, event);
       }
     }
@@ -164,21 +156,14 @@ function groupFacts(
   return facts;
 }
 
-function liveKeys(record: RecordEvent): ReadonlyArray<string> {
-  const keys = isExcluded(record) ? ["excluded"] : [];
-
-  return record.type !== "user" && record.ownerDir !== undefined ? [...keys, "owner dir"] : keys;
-}
-
 function protectedIds(
   records: ReadonlyArray<RecordEvent>,
   facts: ReadonlyMap<string, GroupFacts>,
 ): ReadonlySet<string> {
   const first = new Map<string, RecordEvent>();
-  const chosen = new Map<string, RecordEvent>();
-  const keep = (key: string, record: RecordEvent): void => {
-    chosen.set(key, newest(chosen.get(key), record));
-  };
+  const beforeClose = new Map<string, RecordEvent>();
+  const excluded = new Map<string, RecordEvent>();
+  const withOwnerDir = new Map<string, RecordEvent>();
 
   for (const record of records) {
     const group = groupId(record.owner, record.fingerprint);
@@ -188,16 +173,24 @@ function protectedIds(
       first.set(group, oldest(first.get(group), record));
     }
 
-    if (firstResolve !== undefined && earlier(record, firstResolve)) {
-      keep(`${group}\nbefore resolve`, record);
+    if (firstResolve !== undefined && isEarlier(record, firstResolve)) {
+      beforeClose.set(group, record);
     }
 
-    for (const key of liveKeys(record)) {
-      keep(`${group}\n${key}`, record);
+    if (isExcluded(record)) {
+      excluded.set(group, record);
+    }
+
+    if (record.type !== "user" && record.ownerDir !== undefined) {
+      withOwnerDir.set(group, record);
     }
   }
 
-  return new Set([...first.values(), ...chosen.values()].map((record) => record.id));
+  return new Set(
+    [first, beforeClose, excluded, withOwnerDir].flatMap((rows) =>
+      [...rows.values()].map((record) => record.id),
+    ),
+  );
 }
 
 function sessionFirstIds(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<string> {
@@ -227,11 +220,7 @@ function latestStartIds(
     const start = starts.get(record.session) ?? record.at;
     const known = chosen.get(group);
 
-    if (
-      known === undefined ||
-      known.start < start ||
-      (known.start === start && earlier(known.record, record))
-    ) {
+    if (known === undefined || known.start <= start) {
       chosen.set(group, { start, record });
     }
   }
@@ -239,42 +228,54 @@ function latestStartIds(
   return [...chosen.values()].map(({ record }) => record.id);
 }
 
-function settledLinkIds(events: ReadonlyArray<LedgerEvent>): ReadonlyArray<string> {
-  const settled = new Set(
-    events.flatMap((event) => (isClosing(event) || settles(event) ? [event.group] : [])),
-  );
-  const links = linkIndex(events);
+function settledLinkIds(events: ReadonlyArray<LedgerEvent>): ReadonlySet<string> {
+  const settled = new Set<string>();
+  for (const event of events) {
+    if (isClosing(event) || settles(event)) {
+      settled.add(event.group);
+    }
+  }
 
-  return events.flatMap((event) => {
+  const ids = new Set<string>();
+  const links = linkIndex(events);
+  for (const event of events) {
     if (event.type !== "report" && event.type !== "user") {
-      return [];
+      continue;
     }
 
     const signals = linkedSignals(event, links);
     const involved = [event, ...signals].some(({ owner, fingerprint }) =>
       settled.has(groupId(owner, fingerprint)),
     );
+    if (involved) {
+      for (const { id } of signals) {
+        ids.add(id);
+      }
+    }
+  }
 
-    return involved ? signals.map(({ id }) => id) : [];
-  });
+  return ids;
 }
 
 function shortError(signal: Signal): string | undefined {
   const error = keepEnds(signal.error, SHORT_ERROR, SHORT_ERROR_TAIL);
+  if (error === signal.error) {
+    return undefined;
+  }
 
   const short = { ...signal, error };
   const same = isExcluded(short) === isExcluded(signal) && exampleOf(short) === exampleOf(signal);
 
-  return error.length < signal.error.length && same ? error : undefined;
+  return same ? error : undefined;
 }
 
-type Decision = { readonly line: string | undefined; readonly shortened: boolean };
+type KeptRow = { readonly line: string; readonly shortened: boolean };
 
 function isOldExcluded(event: LedgerEvent, now: number): boolean {
   return event.type === "signal" && now - Date.parse(event.at) > DROP_AFTER && isExcluded(event);
 }
 
-function decide(row: Row, kept: ReadonlySet<string>, now: number): Decision {
+function decide(row: Row, kept: ReadonlySet<string>, now: number): KeptRow | undefined {
   const { line, event } = row;
 
   if (event?.type !== "signal") {
@@ -282,7 +283,7 @@ function decide(row: Row, kept: ReadonlySet<string>, now: number): Decision {
   }
 
   if (isOldExcluded(event, now) && !kept.has(event.id)) {
-    return { line: undefined, shortened: false };
+    return undefined;
   }
 
   const error = now - Date.parse(event.at) > SHORTEN_AFTER ? shortError(event) : undefined;
@@ -295,7 +296,7 @@ function decide(row: Row, kept: ReadonlySet<string>, now: number): Decision {
 function compactText(text: string, now: number): Compacted {
   const { rows, removed: unreadable } = readRows(text);
   const events = rows.flatMap((row) => row.event ?? []);
-  const records = groupRecords(events).flatMap(({ all }) => all);
+  const records = groupRecordHistory(events);
   const facts = groupFacts(events, records);
   const kept = new Set([
     ...protectedIds(records, facts),
@@ -310,7 +311,7 @@ function compactText(text: string, now: number): Compacted {
   for (const row of rows) {
     const decision = decide(row, kept, now);
 
-    if (decision.line === undefined) {
+    if (decision === undefined) {
       removed += 1;
     } else {
       out.push(decision.line);

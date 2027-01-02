@@ -52,6 +52,12 @@ describe("review selection", () => {
     expect(awaitsReview([unowned, user(10, "b")])).toBe(false);
   });
 
+  test("selects a group without working out its failure rates", () => {
+    const rows = [...READY, calls(3, "a")];
+    expect(deriveGroups(rows)).toMatchObject([{ id: G, rate: { calls: 1 } }]);
+    expect(selectCandidate(rows)).toMatchObject({ group: { id: G, rate: null } });
+  });
+
   test.each([resolve(3), dismiss(3)])("requires two new counted sessions after $type", (close) => {
     const single = [...READY, close, signal(4, "a"), signal(5, "a")];
     expect(selectCandidate(single, G)).toBeUndefined();

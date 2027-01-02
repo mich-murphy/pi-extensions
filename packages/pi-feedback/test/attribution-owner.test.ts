@@ -1,4 +1,6 @@
 import { readdirSync } from "node:fs";
+import { join, relative } from "node:path";
+import { cwd } from "node:process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { createAttribution } from "../owner.ts";
@@ -67,6 +69,42 @@ describe("owner attribution", () => {
       owner: offline,
     });
     expect(enabled.forSignal("Exact", "make: *** [all] Error 2")).toStrictEqual(unowned);
+  });
+
+  test("rejects relative tool provenance even when it resolves inside a known package", () => {
+    const packagesDir = join(cwd(), "packages");
+    const path = relative(cwd(), join(packagesDir, "pi-skills", "index.ts"));
+    const sources = {
+      getAllTools: () => [{ name: "relative", sourceInfo: { path, source: "extension" } }],
+    };
+    const resolver = createAttribution(sources, { ...settings, packagesDir });
+    expect(resolver.forSignal("relative", "Tool execution failed")).toStrictEqual(unowned);
+  });
+
+  test("does not claim a sibling directory even if its relative prefix is allowlisted", () => {
+    const sources = {
+      getAllTools: () => [
+        { name: "foreign", sourceInfo: { path: "/fixture/neighbor/tool.ts", source: "extension" } },
+      ],
+    };
+    const resolver = createAttribution(sources, { ...settings, ownPackages: [".."] });
+    expect(resolver.forSignal("foreign", "Tool execution failed")).toStrictEqual(unowned);
+  });
+
+  test("does not claim a package of the same name in a folder beside ours", () => {
+    const path = "/fixture/neighbor/pi-skills/index.ts";
+    const sources = {
+      getAllTools: () => [{ name: "foreign", sourceInfo: { path, source: "extension" } }],
+    };
+    const resolver = createAttribution(sources, settings);
+    expect(resolver.forSignal("foreign", "Tool execution failed")).toStrictEqual(unowned);
+  });
+
+  test("does not treat half of a Unicode character as the configured Claude project prefix", () => {
+    const resolver = createAttribution(builtins, { ...settings, home: "/home/\uD83D" });
+    expect(resolver.forSignal("bash", "EACCES: /private/projects/-home-😀/tool.ts")).toStrictEqual(
+      unowned,
+    );
   });
 
   test("recognizes rejected Claude calls without child registration only when allowlisted", () => {
@@ -175,6 +213,12 @@ describe("owner attribution", () => {
     [
       "uppercase transcript",
       "EACCES: /tmp/pi-claude-501/ABCDEF0123456789abcdef0123456789/tmux.sock",
+      unowned,
+      unowned,
+    ],
+    [
+      "transcript ID followed by another character",
+      "EACCES: /tmp/pi-claude-1000/0123456789abcdef0123456789abcdefx",
       unowned,
       unowned,
     ],
@@ -288,6 +332,35 @@ describe("owner attribution", () => {
       claude,
     ],
     [
+      "four plain count digits and signed fractional scientific notation",
+      "bash",
+      "[Base64-like bash output quarantined and kept out of context (1234 characters; exit code -123.456e+78 (-98.765e-43s)).]",
+      undefined,
+      claude,
+    ],
+    [
+      "large positive exponent in elapsed time",
+      "bash",
+      "[Binary-like bash output quarantined by pi-claude and kept out of context (5,000 characters; exit code 0 (1e+21s)).]",
+      undefined,
+      claude,
+    ],
+    [
+      "two comma groups and integer duration",
+      "bash",
+      "[Binary-like bash output quarantined and kept out of context (1,234,567 characters; exit code 14 (26s)).]",
+      undefined,
+      claude,
+    ],
+    [
+      "exit status without an elapsed time",
+      "bash",
+      "[Binary-like bash output quarantined by pi-claude and kept out of context (5,000 characters; exit code NaN).]",
+      undefined,
+      claude,
+    ],
+    ["partial notice", "bash", `Comment quoting ${notice}`, undefined, unowned],
+    [
       "punctuation instead of numbers",
       "bash",
       "[Binary-like bash output quarantined by pi-claude and kept out of context (, characters; exit code 1 (e+s)).]",
@@ -394,6 +467,8 @@ describe("owner attribution", () => {
       ["/home/u/.pi/agent/sessions/x", "/home/u/.pi/agent/sessions/y"],
     ],
     ["ENOENT: /home/u/.pi/agent/sessions/x.jsonl.", ["/home/u/.pi/agent/sessions/x.jsonl"]],
+    ["ENOENT: /home/u/.pi/agent/sessions/x.jsonl...", ["/home/u/.pi/agent/sessions/x.jsonl"]],
+    ["ENOENT: --home-u-=/tmp/item;--", []],
     [
       "ls: cannot access '~/.pi/agent/sessions/x': Permission denied",
       ["/home/u/.pi/agent/sessions/x"],
@@ -411,6 +486,8 @@ describe("owner attribution", () => {
       ["/home/u/.pi/agent/sessions/x", "/home/u/.pi/agent/sessions/--home-u-dev-x--"],
     ],
     ["ls /home/u/.pi/agent/sessions", ["/home/u/.pi/agent/sessions"]],
+    ["ENOENT: /home/u/.pi/agent/sessions/..x/y", ["/home/u/.pi/agent/sessions/..x/y"]],
+    ["ENOENT: /home/u/.pi/agent/sessions/../y", []],
     ["make: *** [all] Error 2", []],
   ] as const)("extracts only bounded Pi session paths from %s", (text, paths) => {
     expect(owner.piPathsIn(text)).toStrictEqual(paths);
@@ -432,6 +509,8 @@ describe("owner attribution", () => {
   test("does not read a home path as an agent folder outside home", () => {
     const outside = createAttribution(builtins, { ...settings, agentDir: "/srv/agent" });
     expect(outside.piPathsIn("ENOENT: ~/srv/agent/sessions/x.jsonl")).toStrictEqual([]);
+    expect(outside.piPathsIn("ENOENT: fallow/item")).toStrictEqual([]);
+    expect(outside.piPathsIn("ENOENT: ~ent/sessions/x.jsonl")).toStrictEqual([]);
     expect(outside.piPathsIn("ENOENT: /srv/agent/sessions/x.jsonl")).toStrictEqual([
       "/srv/agent/sessions/x.jsonl",
     ]);
@@ -448,6 +527,13 @@ describe("owner attribution", () => {
     ]);
     expect(literal.forSignal("bash", "invalid option '-home-u.+-project'")).toStrictEqual(claude);
     expect(literal.forSignal("bash", "invalid option '-home-uXXX-project'")).toStrictEqual(unowned);
+  });
+
+  test("keeps interior separators when encoding a relative home", () => {
+    const resolver = createAttribution(builtins, { ...settings, home: "users/team" });
+    expect(resolver.piPathsIn("Read failed '--users-team-project--'")).toStrictEqual([
+      "/home/u/.pi/agent/sessions/--users-team-project--",
+    ]);
   });
 
   test("limits Pi-path evidence to builtin tool failures and Pi reports", () => {

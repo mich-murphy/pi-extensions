@@ -22,14 +22,14 @@ export function isReadOnlyTool(tool: ToolSource | undefined): boolean {
   );
 }
 
-function stringsIn(value: JsonValue): Array<string> {
+function* stringsIn(value: JsonValue): Generator<string> {
   if (typeof value === "string") {
-    return [value];
+    yield value;
+  } else if (typeof value === "object" && value !== null) {
+    for (const item of Object.values<JsonValue>(value)) {
+      yield* stringsIn(item);
+    }
   }
-
-  return typeof value === "object" && value !== null
-    ? Object.values<JsonValue>(value).flatMap((item) => stringsIn(item))
-    : [];
 }
 
 function pathsIn(texts: ReadonlyArray<string>): Array<string> {
@@ -52,9 +52,9 @@ export function isParallelBatch(
     return false;
   }
 
-  const writers = batch.flatMap((call) =>
-    call.id !== failing.id && !readOnly(call.name) ? [stringsIn(call.args).join("\n")] : [],
-  );
+  const writers = batch
+    .filter((call) => call.id !== failing.id && !readOnly(call.name))
+    .flatMap((call) => [...stringsIn(call.args)]);
 
   return pathsIn([error, ...stringsIn(failing.args)]).some((path) => {
     const directory = dirname(path);

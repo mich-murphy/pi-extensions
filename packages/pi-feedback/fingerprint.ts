@@ -22,17 +22,22 @@ function normalizeErrorText(text: string): string {
   return current.trim();
 }
 
-export function signalFingerprint(tool: string, error: string): string {
-  const message =
-    tool === "peers_send" ? error.replace(/\nid m-[0-9a-f]{4,}(?:\/\d+)?$/u, "") : error;
+function fingerprintText(message: string): string {
   const normalized = normalizeErrorText(message);
   const splitsPair = (normalized.codePointAt(SIGNAL_TEXT_LIMIT - 1) ?? 0) > 0xff_ff;
 
-  return `${tool}: ${normalized.slice(0, SIGNAL_TEXT_LIMIT - Number(splitsPair)).trimEnd()}`;
+  return normalized.slice(0, SIGNAL_TEXT_LIMIT - Number(splitsPair)).trimEnd();
+}
+
+export function signalFingerprint(tool: string, error: string): string {
+  const message =
+    tool === "peers_send" ? error.replace(/\nid m-[0-9a-f]{4,}(?:\/\d+)?$/u, "") : error;
+
+  return `${tool}: ${fingerprintText(message)}`;
 }
 
 export function userFingerprint(reason: string): string {
-  return signalFingerprint("user", reason.toLowerCase()).replace(/^user: /u, "user/");
+  return `user/${fingerprintText(reason.toLowerCase())}`;
 }
 
 export function reportFingerprint(area: string, component: string, kind: string): string {

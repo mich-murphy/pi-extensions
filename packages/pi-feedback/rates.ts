@@ -19,7 +19,12 @@ export type CallRow = Stamp & {
 
 export type CallIndex = ReadonlyMap<string, ReadonlyArray<CallRow>>;
 
-const earlier = (a: Stamp, b: Stamp): boolean => a.at < b.at || (a.at === b.at && a.id < b.id);
+export const compareText = (a: string, b: string): number => Number(a > b) - Number(a < b);
+
+export const byTime = (a: Stamp, b: Stamp): number =>
+  compareText(a.at, b.at) || compareText(a.id, b.id);
+
+export const isEarlier = (a: Stamp, b: Stamp): boolean => byTime(a, b) < 0;
 
 function addRows(index: Map<string, Array<CallRow>>, event: Calls): void {
   for (const [tool, counts] of Object.entries(event.tools)) {
@@ -43,8 +48,8 @@ export function callIndex(events: ReadonlyArray<LedgerEvent>): CallIndex {
 
 function inside(row: Stamp, window: Window): boolean {
   return (
-    (window.after === undefined || earlier(window.after, row)) &&
-    (window.until === undefined || !earlier(window.until, row))
+    (window.after === undefined || isEarlier(window.after, row)) &&
+    (window.until === undefined || !isEarlier(window.until, row))
   );
 }
 
