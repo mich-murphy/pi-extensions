@@ -96,6 +96,8 @@ describe("Session-local skill access and ancestry", () => {
       host.input(`show me /skill:${other}`, source);
       await expectReads(host, paths, bothBlocked);
       host.input(` /skill:${first} inspect `, source);
+      await expectReads(host, paths, bothBlocked);
+      host.input(`/skill:${first} inspect `, source);
       host.input(`/skill:${other} inspect`, "extension");
       await expectReads(host, paths, [undefined, bothBlocked[1]]);
       expect(host.prompt().options.skills).toStrictEqual([]);
