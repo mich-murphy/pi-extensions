@@ -39,6 +39,28 @@ describe("Peers menu results", () => {
     ]);
   });
 
+  test("Result notifications trim padded text without dropping punctuation inside the headline", async () => {
+    await sandbox();
+    const report = {
+      ok: false,
+      headline: " \t! Check failed at step ! three \n",
+      facts: [],
+      notice: "  Nothing changed.  ",
+      next: "  Choose Reconnect.  ",
+    };
+    expect(outcomeText({ ...report, headline: "Stopped at step ! three" })).toMatch(
+      /^Stopped at step ! three\./u,
+    );
+    expect(outcomeText(report)).toBe(
+      "Check failed at step ! three. Nothing changed. Choose Reconnect.",
+    );
+    expect(outcomeLines(report)).toStrictEqual([
+      "! Check failed at step ! three",
+      "Nothing changed.",
+      "Next: Choose Reconnect.",
+    ]);
+  });
+
   test.each([
     { name: "plain Error", error: new Error("Key file missing"), detail: ["Key file missing"] },
     {
