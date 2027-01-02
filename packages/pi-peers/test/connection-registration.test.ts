@@ -109,6 +109,8 @@ describe("registration and retry policy", () => {
     ["missing hash", { gatewaySha256: undefined }],
     ["uppercase", { gatewaySha256: "A".repeat(64) }],
     ["short", { gatewaySha256: "a".repeat(63) }],
+    ["overlong prefix", { gatewaySha256: `x${A}` }],
+    ["overlong suffix", { gatewaySha256: `${A}x` }],
     ["numeric", { gatewaySha256: 123 }],
   ] as const)("refuses %s managed metadata before opening a socket", async (_label, snapshot) => {
     const ensure = vi.fn<EnsureGateway>().mockResolvedValue(snapshot);

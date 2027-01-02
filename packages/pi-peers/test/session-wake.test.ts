@@ -140,6 +140,36 @@ describe("Peers session wake", () => {
     },
   );
 
+  test("coalesces two deferred wake requests and cancels the wake when the session closes", async () => {
+    const clock = testClock();
+    const host = memoryAdapterSession();
+    await host.register();
+    host.deliver(wireDelivery(1));
+    host.session.afterCompaction();
+    host.session.afterCompaction();
+    expect(clock.timerCount()).toBe(1);
+    host.session.close();
+    expect(clock.timerCount()).toBe(0);
+    host.session.afterCompaction();
+    expect(clock.timerCount()).toBe(0);
+    await clock.advance(1);
+    expect(host.notices.items).toStrictEqual([]);
+  });
+
+  test("a successful take before a scheduled wake does not request an empty turn", async () => {
+    const clock = testClock();
+    const host = memoryAdapterSession();
+    await host.register();
+    host.deliver(wireDelivery(1));
+    host.session.afterCompaction();
+    expect(host.session.take(1).messages.map(({ message: body }) => body.id)).toStrictEqual([
+      hexId(1),
+    ]);
+    expect(host.session.beforeSettle({ entries: [] })).toBeUndefined();
+    await clock.advance(1);
+    expect(host.notices.items).toStrictEqual([]);
+  });
+
   test("emptying the inbox does not acknowledge a submitted notice", async () => {
     const host = memoryAdapterSession();
     await host.register();

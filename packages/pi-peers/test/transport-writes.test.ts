@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { sendWithRetries } from "../adapter/send.js";
 import { memoryAdapterSession } from "./support/adapter-session.js";
 import { testClock } from "./support/clock.js";
@@ -162,6 +162,47 @@ describe("transport write progress and byte reservations", () => {
     await expect(second).rejects.toMatchObject(UNAVAILABLE);
     socket.complete(1, new Error("late failure"));
     expect(disconnected.items).toStrictEqual(["unavailable"]);
+    expect(clock.timerCount()).toBe(0);
+  });
+
+  test("completing a blocked control reply releases its reservation for the next one", async () => {
+    const { connection, socket, disconnected } = await open();
+    const fit = Math.floor(32_768 / CONTROL_BYTES);
+    for (let index = 0; index < fit; index += 1) {
+      socket.send(CONTROL);
+    }
+    socket.complete(0);
+    socket.send(CONTROL);
+    expect(connection.isOpen()).toBe(true);
+    expect(socket.writes.items).toHaveLength(fit + 1);
+    expect(disconnected.items).toStrictEqual([]);
+  });
+
+  test.each([5000, 5001])(
+    "observes the next write's expired monotonic deadline after %i ms",
+    async (elapsed) => {
+      const { clock, connection, socket, disconnected } = await open();
+      socket.send(CONTROL);
+      socket.send(CONTROL);
+      clock.jumpMonotonic(elapsed);
+      socket.complete(0);
+      expect(disconnected.items).toStrictEqual(["unavailable"]);
+      expect(connection.isOpen()).toBe(false);
+      expect(clock.timerCount()).toBe(0);
+    },
+  );
+
+  test("a synchronous socket write error disconnects and leaves delivery uncertain", async () => {
+    const { clock, connection, socket, disconnected } = await open();
+    vi.spyOn(socket, "write").mockImplementationOnce(() => {
+      throw new Error("closed during write");
+    });
+    const pending = connection.request(sendFrame(), 16_000);
+    void pending.catch(() => undefined);
+    expect(disconnected.items).toStrictEqual(["unavailable"]);
+    await expect(pending).rejects.toMatchObject({ ...UNAVAILABLE, peerClosed: false });
+    expect(socket.destroyed).toBe(true);
+    expect(connection.pendingCount()).toBe(0);
     expect(clock.timerCount()).toBe(0);
   });
 

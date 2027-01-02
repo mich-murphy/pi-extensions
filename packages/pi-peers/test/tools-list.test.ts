@@ -128,6 +128,26 @@ describe("Peers tool declarations and discovery", () => {
     expect(tools.get("peers_send")?.exposure).toBe("model-only");
   });
 
+  test("advertises discovery as read-only and sending as a non-idempotent external action", () => {
+    const { tools } = toolSession();
+    const list = tools.get("peers_list");
+    const send = tools.get("peers_send");
+    const take = tools.get("peers_take");
+    expect(list?.label).toMatch(/session.*peers/iu);
+    expect(list?.annotations).toMatchObject({ readOnlyHint: true, idempotentHint: true });
+    expect(send?.label).toMatch(/send.*message/iu);
+    expect(send?.annotations).toMatchObject({ idempotentHint: false, openWorldHint: true });
+    expect(send?.description).toMatch(/may have arrived.*replyTo.*peers_take/u);
+    expect(take?.label).toMatch(/take.*messages/iu);
+  });
+
+  test("a non-Error recovery rejection stays private and is reported as unavailable", async () => {
+    const fixture = toolSession();
+    fixture.client.recoverForTool.mockRejectedValueOnce("private initialization diagnostic");
+    expectListError(fixture, await fixture.run("peers_list"), "unavailable", RECOVERY);
+    expect(fixture.client.discover).not.toHaveBeenCalled();
+  });
+
   test.each(["peers_send", "peers_take"])(
     "%s appends one direct-call warning only for exact codemode",
     (name) => {

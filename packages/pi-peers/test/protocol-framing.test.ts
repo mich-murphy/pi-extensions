@@ -87,6 +87,40 @@ describe("framing and strict JSON", () => {
     ).toThrow(ProtocolError);
   });
 
+  test("reports zero-based paths and exact raw object bytes despite separators with whitespace", () => {
+    const first = '{ "é" \t: [ \r ] }';
+    const second = "{ \n }";
+    const body = `{ "rows" \t: [ ${first} \n, ${second} \r ] \t, "ok" : true }`;
+    const visited: Array<{ path: ReadonlyArray<string | number>; bytes: number }> = [];
+    expect(
+      decodeJson(Buffer.from(body), (path, bytes) => visited.push({ path, bytes })),
+    ).toStrictEqual({
+      rows: [{ é: [] }, {}],
+      ok: true,
+    });
+    expect(visited).toStrictEqual([
+      { path: ["rows", 0], bytes: Buffer.byteLength(first) },
+      { path: ["rows", 1], bytes: Buffer.byteLength(second) },
+      { path: [], bytes: Buffer.byteLength(body) },
+    ]);
+  });
+
+  test("reports an oversized body as a protocol error without visiting it", () => {
+    const bodies: Array<number> = [];
+    expect(() =>
+      decodeJson(Buffer.from("{}".padEnd(32_765)), (_path, bytes) => bodies.push(bytes)),
+    ).toThrow(expect.objectContaining({ name: "ProtocolError" }));
+    expect(bodies).toStrictEqual([]);
+  });
+
+  test("does not visit a root array or an object with a noncanonical scalar", () => {
+    const paths: Array<ReadonlyArray<string | number>> = [];
+    for (const raw of ["[{}]", '{"n":-1,"tail":{}}']) {
+      expect(() => decodeJson(Buffer.from(raw), (path) => paths.push(path))).toThrow(ProtocolError);
+    }
+    expect(paths).toStrictEqual([]);
+  });
+
   test.each([
     ["a key", "high", String.raw`{"\ud800":1}`],
     ["a key", "low", String.raw`{"\udc00":1}`],

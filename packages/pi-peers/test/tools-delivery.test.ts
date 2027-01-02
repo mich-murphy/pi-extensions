@@ -216,6 +216,13 @@ describe("Sending within the original delivery budget", () => {
     ],
     ["a refusal after a definite miss", [miss, denied], [1017, 1120], [100], forbidden],
     ["admission after a loss", [lost, sent], [1017, 1120], [100], admitted],
+    [
+      "an explicit unknown reply after a loss",
+      [lost, (rid: string) => result("send", rid, unknownProtocol)],
+      [1017, 1120],
+      [100],
+      unknownProtocol,
+    ],
     ["three losses", [lost, lost, lost], [1017, 1120, 1623], [100, 500], unknownUnavailable],
     ["terminal cancellation", [cancelled], [1017], [], unknownCancelled],
     ["cancellation after loss", [lost, cancelled], [1017, 1120], [100], unknownCancelled],
@@ -333,6 +340,41 @@ describe("Sending within the original delivery budget", () => {
     await expect(sending).resolves.toStrictEqual(unknownCancelled);
     expectAttempts(options.request, 1, 16_000);
     expect(clock.timerCount()).toBe(0);
+  });
+
+  test("cancels the real backoff rather than leaving the timer subscribed", async () => {
+    const clock = testClock();
+    const controller = new AbortController();
+    const subscribed = vi.spyOn(controller.signal, "addEventListener");
+    const removed = vi.spyOn(controller.signal, "removeEventListener");
+    const options = sendOptions({ signal: controller.signal });
+    options.request.mockRejectedValue(lost);
+    const sending = sendWithRetries(options);
+    await clock.advance(0);
+    controller.abort();
+    await expect(sending).resolves.toStrictEqual(unknownCancelled);
+    expect(subscribed).toHaveBeenCalledExactlyOnceWith(
+      "abort",
+      expect.any(Function),
+      expect.anything(),
+    );
+    expect(removed).toHaveBeenCalledExactlyOnceWith("abort", subscribed.mock.calls[0]?.[1]);
+    expectAttempts(options.request, 1, 16_000);
+  });
+
+  test("checks cancellation again when request preparation aborts synchronously", async () => {
+    testClock();
+    const controller = new AbortController();
+    const options = sendOptions({ signal: controller.signal });
+    options.prepare.mockImplementation(() => {
+      controller.abort();
+      return undefined;
+    });
+    await expect(sendWithRetries(options)).resolves.toStrictEqual({
+      ...unknownCancelled,
+      tag: "not_admitted",
+    });
+    expect(options.request).not.toHaveBeenCalled();
   });
 
   test.each([
