@@ -29,15 +29,13 @@ export function caffeinateSpawner(
     let child: ChildProcess;
 
     try {
-      child = startChild(command, [...args], { stdio: "ignore" });
+      child = startChild(command, args, { stdio: "ignore" });
     } catch (error) {
       const end = nodeSystemErrorAsFailureOrRethrow("start", error);
 
       return {
         onNotice: (listener) => {
-          queueMicrotask(() => {
-            listener(end);
-          });
+          queueMicrotask(listener.bind(undefined, end));
         },
         stop: () => undefined,
       };
