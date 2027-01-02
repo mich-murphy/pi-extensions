@@ -7,9 +7,12 @@
     "unused-optional-dependency": "error",
     "type-only-dependency": "error",
     "test-only-dependency": "error",
+    "test-only-branch": "error",
     "dev-dependency-in-production": "error",
     "unresolved-import": "error",
     "re-export-cycle": "error",
+    "invalid-suppression-marker": "error",
+    "invalid-threshold-override": "error",
     "stale-suppression": "error",
     "missing-suppression-reason": "error",
     "private-type-leak": "error",
@@ -27,6 +30,7 @@
     "unproduced-catch-tag": "error",
     "unlisted-binary": "error",
     "misconfigured-dependency-override": "error",
+    "unused-return-key": "error",
     "constant-parameter": "error",
     "low-signal-test": "error",
     "coverage-gaps": "error",
@@ -34,9 +38,28 @@
     "high-cognitive-complexity": "error",
     "high-crap-score": "error",
     "long-file": "error",
+    "policy-violation": "error",
     "boundary-violation": "error",
     "diverged-clone-sibling": "warn"
   },
+  "rulePacks": [
+    {
+      "version": 1,
+      "name": "peers-review",
+      "rules": [
+        {
+          "id": "no-host-io",
+          "kind": "banned-call",
+          "files": [
+            "packages/pi-peers/onboarding/menu/**/*.ts",
+            "packages/pi-peers/onboarding/plan.ts"
+          ],
+          "callees": ["fs.*", "fs/promises.*", "child_process.*", "net.*", "tls.*", "fetch"],
+          "message": "Keep review and planning free of direct I/O. Pass operations from the owning route."
+        }
+      ]
+    }
+  ],
   "boundaries": {
     "zones": [
       { "name": "tests", "patterns": ["packages/*/test/**", "test-support/**"] },
@@ -51,10 +74,27 @@
     { "file": "packages/*/test/bombadil/*.ts", "exports": ["*"] },
     { "file": "packages/*/test/fixtures/*.ts", "exports": ["default"] }
   ],
-  "overrides": [{ "files": ["test-support/**"], "rules": { "test-only-export": "off" } }],
+  "overrides": [
+    { "files": ["test-support/**"], "rules": { "test-only-export": "off" } },
+    { "files": ["packages/**/*.ts"], "rules": { "test-only-file": "error" } }
+  ],
   "failOnParseError": true,
-  "lowSignalTests": { "categories": ["duplicate-table-case"] },
-  "audit": { "failOnWeakening": ["threshold-lowered"] },
+  "lowSignalTests": {
+    "categories": [
+      "duplicate-table-case",
+      "empty-test-body",
+      "discarded-test-result",
+      "real-timer-wait",
+      "wall-clock-perf",
+      "mock-call-mirror"
+    ]
+  },
+  "audit": {
+    "gateTestFiles": true,
+    "worsened": "error",
+    "failOnFindings": true,
+    "failOnWeakening": ["threshold-lowered", "suppression-added", "policy-relaxed"]
+  },
   "usedClassMembers": [{ "extends": "Error", "members": ["_tag"] }],
   "typeAware": {
     "enabled": true,

@@ -68,48 +68,27 @@ async function activationScenario(
   let hasCompaction = false;
   let enabled = true;
   for (const action of sequence) {
-    switch (action) {
-      case "start": {
-        driver.emit("session_start");
-        break;
-      }
-      case "compact": {
-        compacted = manager.appendCompaction("summary", plain, 50);
-        hasCompaction = true;
-        driver.emit("session_compact");
-        break;
-      }
-      case "tree plain": {
-        manager.branch(plain);
-        hasCompaction = false;
-        driver.emit("session_tree");
-        break;
-      }
-      case "tree compacted": {
-        manager.branch(compacted);
-        hasCompaction = true;
-        driver.emit("session_tree");
-        break;
-      }
-      case "off": {
-        enabled = false;
-        await driver.command(" off ");
-        break;
-      }
-      case "on": {
-        enabled = true;
-        await driver.command(" on ");
-        break;
-      }
-      case "toggle": {
-        enabled = !enabled;
-        await driver.command(" \t ");
-        break;
-      }
-      case "invalid": {
-        await driver.command("ON");
-        break;
-      }
+    if (action === "start") {
+      driver.emit("session_start");
+    } else if (action === "compact") {
+      compacted = manager.appendCompaction("summary", plain, 50);
+      hasCompaction = true;
+      driver.emit("session_compact");
+    } else if (action === "tree plain" || action === "tree compacted") {
+      const toCompacted = action === "tree compacted";
+      manager.branch(toCompacted ? compacted : plain);
+      hasCompaction = toCompacted;
+      driver.emit("session_tree");
+    } else {
+      const commands: Record<typeof action, readonly [string, boolean]> = {
+        off: [" off ", false],
+        on: [" on ", true],
+        toggle: [" \t ", !enabled],
+        invalid: ["ON", enabled],
+      };
+      const [arg, nextEnabled] = commands[action];
+      enabled = nextEnabled;
+      await driver.command(arg);
     }
     report(action);
     assert.deepEqual(
