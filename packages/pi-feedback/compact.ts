@@ -64,14 +64,15 @@ export type CompactResult = {
 const wellFormed = (_key: string, value: JsonValue): JsonValue =>
   typeof value === "string" ? value.toWellFormed() : value;
 
-function rewrite(line: string, error?: string): string {
+function rewrite(line: string, error: string): string {
   const row: unknown = JSON.parse(line, wellFormed);
 
-  return JSON.stringify(typeof row === "object" && error !== undefined ? { ...row, error } : row);
+  return JSON.stringify(typeof row === "object" ? { ...row, error } : row);
 }
 
 type Parsed = {
   readonly head: typeof RowHead.Type;
+  readonly value: unknown;
   readonly event: LedgerEvent | undefined;
 };
 
@@ -81,7 +82,7 @@ function parseRow(line: string): Parsed | undefined {
   const value = getOrUndefined(parseWellFormed(line));
   const head = getOrUndefined(decodeHead(value));
 
-  return head === undefined ? undefined : { head, event: decodeLedgerEvent(value) };
+  return head === undefined ? undefined : { head, value, event: decodeLedgerEvent(value) };
 }
 
 function readRows(text: string): ReadRows {
@@ -101,8 +102,8 @@ function readRows(text: string): ReadRows {
       continue;
     }
 
-    const { event, head } = parsed;
-    const kept = rewrite(line);
+    const { event, head, value } = parsed;
+    const kept = JSON.stringify(value);
     const key = event?.id ?? (head.id === undefined ? undefined : kept);
 
     if (key !== undefined) {

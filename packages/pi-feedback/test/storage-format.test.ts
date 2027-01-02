@@ -381,6 +381,16 @@ describe("ledger format", () => {
     ]);
   });
 
+  test("rejects a retired calls draft before creating the ledger", async () => {
+    const ledger = await createLedger();
+    const draft = signal(1, "s");
+    Object.assign(draft, calls(1, "s"));
+    await expect(appendEvent(ledger.file, draft, ledger.clock)).rejects.toThrow(
+      new TypeError("Not a valid calls event for the feedback ledger."),
+    );
+    await expect(stat(ledger.file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   test("reads all calls-map keys and rejects invalid counts without losing valid batches", async () => {
     const keys = ["_lookup", "__proto__", "constructor", "", "工具🔎", "x".repeat(129)];
     const tools = Object.fromEntries(keys.map((key) => [key, { calls: 1, failures: 0 }]));
