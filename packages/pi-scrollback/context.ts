@@ -10,18 +10,17 @@ export type PromptSpan = {
   readonly text: string;
 };
 
-export type PromptIndex = ReadonlyArray<{
-  readonly start: number;
-  readonly lastText: number;
-  readonly text: string;
-}>;
+export type PromptIndex = ReadonlyArray<Pick<PromptSpan, "start" | "lastText" | "text">>;
 
 export function promptSpans(lines: ReadonlyArray<string>, from = 0): Array<PromptSpan> {
   const spans: Array<PromptSpan> = [];
   let open: { start: number; lastText: number; parts: Array<string> } | undefined;
 
-  for (const [offset, line] of lines.slice(from).entries()) {
-    const index = from + offset;
+  for (let index = from; ; index++) {
+    const line = lines[index];
+    if (line === undefined) {
+      break;
+    }
 
     if (line.startsWith(ZONE_START) && line !== ZONE_START) {
       open = { start: index, lastText: -1, parts: [] };
