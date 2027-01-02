@@ -762,7 +762,7 @@ describe("ledger filesystem", () => {
     });
   });
 
-  test("reads the first valid occurrence across stages and live without double-counting retried batches", async () => {
+  test("reads the first valid occurrence across stages and live without duplicating legacy batches", async () => {
     const ledger = await createLedger();
     const first = calls(1, "a", { tools: { read: { calls: 2, failures: 1 } } });
     const next = calls(2, "a");
@@ -772,9 +772,7 @@ describe("ledger filesystem", () => {
     await writeFile(oldStage(ledger.file), [first, row].map((item) => line(item)).join(""));
     const read = await ledger.read();
     expect(read).toStrictEqual({ events: [first, row, sameContent, next], skipped: 0 });
-    expect(deriveGroups(read.events)).toMatchObject([
-      { records: 2, rate: { calls: 3, records: 1, rate: 1 / 3 } },
-    ]);
+    expect(deriveGroups(read.events)).toMatchObject([{ records: 2, tool: "read" }]);
   });
 
   test("reads several stages without live and reclaims only the eligible stages in one compaction", async () => {

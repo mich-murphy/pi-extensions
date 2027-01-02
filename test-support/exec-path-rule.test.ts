@@ -24,16 +24,18 @@ tester.run("no-process-exec-path", plugin.rules["no-process-exec-path"], {
     "const { env, pid } = process;\nconst path = env.PATH;\nconst id = pid;",
     'const runtime = { execPath: "node" };\nconst { execPath } = runtime;',
     'import { env } from "node:process";\nconst path = env.PATH;',
+  ],
+  invalid: [
     {
       filename: "packages/shared/node-runtime.ts",
       code: 'export function nodeEvenWhenPiIsBunCompiled(): string {\n  return process.versions.bun === undefined ? process.execPath : "node";\n}',
+      errors: [execPathError],
     },
     {
       filename: "/repo/packages/shared/node-runtime.ts",
       code: 'export function nodeEvenWhenPiIsBunCompiled(): string {\n  return process.versions.bun === undefined ? process.execPath : "node";\n}',
+      errors: [execPathError],
     },
-  ],
-  invalid: [
     {
       code: "const bin = process.execPath;",
       errors: [execPathError],

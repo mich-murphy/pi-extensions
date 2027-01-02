@@ -1,5 +1,5 @@
 import process from "node:process";
-import { isOneOf } from "../../shared/is-one-of";
+import { isOneOf } from "../../shared/is-one-of.ts";
 
 const EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11";
 

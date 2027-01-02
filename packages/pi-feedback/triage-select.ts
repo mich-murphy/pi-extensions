@@ -72,7 +72,7 @@ export function selectCandidate(
   only?: string,
 ): Candidate | undefined {
   const isSuppressed = suppressionCheck(events);
-  const group = groupRecords(events, { includeRates: false }).find(
+  const group = groupRecords(events).find(
     (known) =>
       known.group.ready && (only === undefined || known.group.id === only) && !isSuppressed(known),
   )?.group;

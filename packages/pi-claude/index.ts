@@ -16,7 +16,7 @@ import type {
   ContextEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { Effect, Layer, Option } from "effect";
-import { isOneOf } from "../shared/is-one-of";
+import { isOneOf } from "../shared/is-one-of.ts";
 import { createAgentSdkStream } from "./bridge";
 import type { AgentSdkRun } from "./bridge";
 import { createCommandRunner } from "./command-runtime";

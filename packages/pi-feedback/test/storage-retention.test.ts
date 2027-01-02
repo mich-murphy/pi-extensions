@@ -607,7 +607,7 @@ describe("compaction retention", () => {
     },
   );
 
-  test("keeps the first excluded failure for a future earlier close and its original rate", async () => {
+  test("keeps the first excluded failure for a future earlier close", async () => {
     const rows = [
       calls(0, "s", { tools: { webfetch: { calls: 10, failures: 0 } } }),
       excluded(1, "s"),
@@ -617,7 +617,7 @@ describe("compaction retention", () => {
     ];
     const events = await expectRetention(rows, rows, { merge: [resolve(2)] });
     expect(deriveGroups(events)).toMatchObject([
-      { status: "resolved", rateBeforeResolve: { calls: 0, records: 0, rate: null } },
+      { id: G, status: "resolved", records: 0, excluded: 1 },
     ]);
   });
 

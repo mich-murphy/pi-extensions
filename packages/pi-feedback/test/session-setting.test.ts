@@ -243,9 +243,7 @@ describe("Feedback command and session setting", () => {
     expect(skipped).toBe(0);
     expect(events).toMatchObject([
       { type: "signal", toolCallId: "prior" },
-      { type: "calls", tools: { read: { failures: 1, calls: 1 } } },
       { type: "signal", toolCallId: "after-on" },
-      { type: "calls", tools: { read: { failures: 1, calls: 1 } } },
     ]);
     expect(settings(host)).toStrictEqual([saved(false), saved(true), saved(true)]);
   });
@@ -517,15 +515,9 @@ describe("Feedback command and session setting", () => {
         session: "session-a",
         parentOrSelf: "session-a",
       },
-      {
-        type: "calls",
-        piVersion: VERSION,
-        session: "session-a",
-        tools: { sdk_tool: { calls: 1, failures: 1 } },
-      },
     ]);
     expect(events[1]).not.toHaveProperty("ownerDir");
-    expect(new Set(events.map(({ id }) => id)).size).toBe(3);
+    expect(new Set(events.map(({ id }) => id)).size).toBe(2);
   });
 
   test("uses the operating system home when the caller supplies no profile or home", () => {

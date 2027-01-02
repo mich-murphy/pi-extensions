@@ -7,7 +7,6 @@ type AssignmentExpression = Parameters<NonNullable<Visitor["AssignmentExpression
 type ImportDeclaration = Parameters<NonNullable<Visitor["ImportDeclaration"]>>[0];
 type MemberExpression = Parameters<NonNullable<Visitor["MemberExpression"]>>[0];
 type VariableDeclarator = Parameters<NonNullable<Visitor["VariableDeclarator"]>>[0];
-type ASTNode = MemberExpression["parent"];
 type Expression = MemberExpression["object"];
 type DestructuringTarget = VariableDeclarator["id"] | AssignmentExpression["left"];
 type ObjectPattern = Extract<DestructuringTarget, { type: "ObjectPattern" }>;
@@ -33,8 +32,6 @@ type DestructuringCheck = {
   readonly source: Expression;
 };
 
-const ALLOWED_RELATIVE_PATH = "packages/shared/node-runtime.ts";
-const ALLOWED_FUNCTION_NAME = "nodeEvenWhenPiIsBunCompiled";
 const WRAPPER_EXPRESSION_TYPES = new Set([
   "ChainExpression",
   "ParenthesizedExpression",
@@ -49,36 +46,6 @@ const message =
 
 function isProcessModule(source: string): boolean {
   return source === "node:process" || source === "process";
-}
-
-function isAllowedFile(filename: string): boolean {
-  const normalized = filename.replaceAll("\\", "/");
-
-  return normalized === ALLOWED_RELATIVE_PATH || normalized.endsWith(`/${ALLOWED_RELATIVE_PATH}`);
-}
-
-function isAllowedHelperFunction(node: ASTNode, body: ASTNode): boolean {
-  return (
-    (node.type === "FunctionDeclaration" || node.type === "FunctionExpression") &&
-    node.id?.name === ALLOWED_FUNCTION_NAME &&
-    node.body === body
-  );
-}
-
-function isInsideAllowedHelperBody(node: ASTNode): boolean {
-  let child: ASTNode = node;
-  let current: ASTNode | null = node.parent;
-
-  while (current !== null) {
-    if (isAllowedHelperFunction(current, child)) {
-      return true;
-    }
-
-    child = current;
-    current = current.parent;
-  }
-
-  return false;
 }
 
 function isWrapperExpression(node: Expression | PropertyNode["key"]): node is WrapperExpression {
@@ -244,45 +211,25 @@ function isExecPathImport(specifier: ImportSpecifier): boolean {
   return importedName === "execPath";
 }
 
-function collectProcessImports(
-  node: ImportDeclaration,
-  processBindings: Set<string>,
-  execPathImports: Array<ASTNode>,
-): void {
-  if (!isProcessModule(node.source.value) || node.importKind === "type") {
-    return;
-  }
-
-  for (const specifier of node.specifiers) {
-    if (specifier.type !== "ImportSpecifier") {
-      processBindings.add(specifier.local.name);
-      continue;
-    }
-
-    if (isExecPathImport(specifier)) {
-      execPathImports.push(specifier);
-    }
-  }
-}
-
 const noProcessExecPath = {
   meta: { type: "problem" },
   create(context) {
-    const allowedFile = isAllowedFile(context.filename);
     const processBindings = new Set<string>(["process"]);
-    const execPathImports: Array<ASTNode> = [];
     const memberExpressions: Array<MemberExpression> = [];
     const destructurings: Array<DestructuringCheck> = [];
 
-    function reportIfDisallowed(node: ASTNode): void {
-      if (!allowedFile || !isInsideAllowedHelperBody(node)) {
-        context.report({ node, message });
-      }
-    }
-
     return {
       ImportDeclaration(node) {
-        collectProcessImports(node, processBindings, execPathImports);
+        if (!isProcessModule(node.source.value) || node.importKind === "type") {
+          return;
+        }
+        for (const specifier of node.specifiers) {
+          if (specifier.type !== "ImportSpecifier") {
+            processBindings.add(specifier.local.name);
+          } else if (isExecPathImport(specifier)) {
+            context.report({ node: specifier, message });
+          }
+        }
       },
       MemberExpression(node) {
         if (memberPropertyName(node) === "execPath") {
@@ -305,19 +252,15 @@ const noProcessExecPath = {
         }
       },
       "Program:exit"() {
-        for (const imported of execPathImports) {
-          reportIfDisallowed(imported);
-        }
-
         for (const member of memberExpressions) {
           if (isProcessExpression(member.object, processBindings)) {
-            reportIfDisallowed(member);
+            context.report({ node: member, message });
           }
         }
 
         for (const { target, source } of destructurings) {
           for (const property of findDestructuredExecPath(target, source, processBindings)) {
-            reportIfDisallowed(property);
+            context.report({ node: property, message });
           }
         }
       },

@@ -3,9 +3,9 @@ import type {
   SessionShutdownEvent,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import type { OnOffCommand, OnOffContext } from "../shared/on-off-command";
-import type { SettingHost, SettingSession } from "../shared/session-setting";
-import { sessionToggle } from "../shared/session-toggle";
+import type { OnOffCommand, OnOffContext } from "../shared/on-off-command.ts";
+import type { SettingHost, SettingSession } from "../shared/session-setting.ts";
+import { sessionToggle } from "../shared/session-toggle.ts";
 import { createHostAdapter } from "./host";
 
 const WIDGET = "scrollback";

@@ -4,7 +4,7 @@ import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { Tool } from "@earendil-works/pi-ai";
 import { Result } from "effect";
 import { z } from "zod";
-import { isOneOf } from "../../shared/is-one-of";
+import { isOneOf } from "../../shared/is-one-of.ts";
 import type { DeferredCall, RejectedToolIdentity } from "../bridge";
 import { VALIDATION_ERROR_TOOL } from "../validation-recovery";
 import type { CatalogTool } from "./tool-catalog";

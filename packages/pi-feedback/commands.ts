@@ -6,7 +6,7 @@ import { writeSkipped } from "./output.ts";
 import { UNATTRIBUTED } from "./owner.ts";
 import { deriveGroups, groupRecords, isClosed, listReports } from "./queue.ts";
 import type { Group, GroupRecords } from "./queue.ts";
-import { byTime } from "./rates.ts";
+import { byTime } from "./stamps.ts";
 import { suppressionCheck } from "./triage-select.ts";
 
 export type CliIo = {

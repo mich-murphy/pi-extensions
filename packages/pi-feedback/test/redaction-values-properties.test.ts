@@ -1,7 +1,7 @@
 import { sampledFrom, text } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings.ts";
-import { redact } from "../../shared/redact.ts";
+import { redact } from "../redact.ts";
 
 const keywords = sampledFrom([
   "APIKEY",

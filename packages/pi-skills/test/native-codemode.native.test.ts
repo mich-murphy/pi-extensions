@@ -91,7 +91,7 @@ function done(events: ReadonlyArray<WireRow>) {
 }
 
 function patchRows(request: WireRequest | undefined) {
-  return request?.messages.slice(1).filter(({ role }) => role === "system");
+  return (request?.messages ?? []).slice(1).filter(({ role }) => role === "system");
 }
 
 async function switchTo(
@@ -155,7 +155,7 @@ describe("Pi codemode with saved skills choices", () => {
   });
 
   test(
-    "only mode keeps the first listing frozen, guards main reads and leaves child Bash alone",
+    "only mode patches the listing, guards main reads and leaves child Bash alone",
     rpcTestOptions,
     async () => {
       using w = workspace();
@@ -163,7 +163,7 @@ describe("Pi codemode with saved skills choices", () => {
       await using rpc = await scriptedRpc(w, {
         timeout: rpcWaitMs,
         codemode: "only",
-        sessionFile: sessionFile(w, "frozen"),
+        sessionFile: sessionFile(w, "live-listing"),
       });
       await rpc.prompt("First question.");
       save(false);
@@ -184,10 +184,8 @@ describe("Pi codemode with saved skills choices", () => {
       expect(firstSystem).not.toMatch(
         /Use the read tool to load a skill's file|hidden-skill|proj-secret|Do not leak this instruction\./u,
       );
-      expect(patchRows(requests[1])).toStrictEqual([]);
-      const expectedNote = [
-        "This note supersedes earlier /skills notes and overrides the skills and project instructions listed in the system prompt.",
-        "Enabled skills:",
+      const expectedListing = [
+        "<skills>",
         "The following skills provide specialized instructions for specific tasks.",
         indirect,
         "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
@@ -198,13 +196,27 @@ describe("Pi codemode with saved skills choices", () => {
         "    <description>Fixture for hidden-skill</description>",
         `    <location>${hidden.filePath}</location>`,
         "  </skill>",
+        "  <skill>",
+        "    <name>visible-skill</name>",
+        "    <description>Fixture for visible-skill</description>",
+        `    <location>${join(w.agentDir, "skills/visible-skill/SKILL.md")}</location>`,
+        "  </skill>",
         "</available_skills>",
+        "</skills>",
       ].join("\n");
+      expect(patchRows(requests[1]).map(({ sections }) => sections)).toStrictEqual([
+        { skills: expectedListing },
+      ]);
+      expect(requests[1]?.messages.slice(0, first?.messages.length)).toStrictEqual(first?.messages);
       expect(requests[1]?.messages.slice(first?.messages.length)).toMatchObject([
         { role: "assistant" },
+        { role: "system" },
         { role: "user", content: [{ type: "text", text: "Second question." }] },
-        { role: "user", content: [{ type: "text", text: expectedNote }] },
       ]);
+      expect(system(requests[1])).toContain(expectedListing);
+      expect(system(requests[1])).not.toMatch(
+        /Use the read tool to load a skill's file|proj-secret|Do not leak this instruction\./u,
+      );
 
       save(true);
       await switchTo(rpc, sessionFile(w, "main"), w, [codemodeCalls(hidden.filePath, false)]);

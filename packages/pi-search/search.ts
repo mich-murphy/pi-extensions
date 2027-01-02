@@ -142,9 +142,13 @@ function backgroundWarmer(scheduler: Scheduler) {
           return;
         }
 
-        const deadline = scheduler.now() + WARM_SLICE_MS;
+        let deadline: number | undefined;
+        const hasTime = (): boolean => {
+          deadline ??= scheduler.now() + WARM_SLICE_MS;
+          return scheduler.now() < deadline;
+        };
 
-        if (!warmIndex(ctx.sessionManager.getBranch(), () => scheduler.now() < deadline)) {
+        if (!warmIndex(ctx.sessionManager.getBranch(), hasTime)) {
           scheduler.defer(slice);
         }
       };

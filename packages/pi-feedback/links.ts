@@ -1,6 +1,6 @@
 import { groupId } from "./fingerprint.ts";
 import type { LedgerEvent, Report, Signal, UserReport } from "./ledger.ts";
-import { compareText } from "./rates.ts";
+import { compareText } from "./stamps.ts";
 
 export type LinkedGroup = {
   readonly id: string;

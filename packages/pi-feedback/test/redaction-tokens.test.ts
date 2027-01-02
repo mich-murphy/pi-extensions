@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { redact } from "../../shared/redact.ts";
+import { redact } from "../redact.ts";
 
 const tokens = [
   { family: "OpenAI", prefix: "sk-", body: "a_0123456789-AbcdefG", invalid: "+" },

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { redact } from "../../shared/redact.ts";
+import { redact } from "../redact.ts";
 
 describe("Long redaction inputs", () => {
   test("keeps four long near misses and still masks the credential after each one", () => {

@@ -377,6 +377,18 @@ describe("history tools registered with Pi", () => {
     ]);
   });
 
+  test("warm-up makes progress even when each branch read takes longer than a slice", () => {
+    const { manager } = session("before");
+    manager.appendCompaction("summary", null, 50);
+    const driver = host(manager);
+    registerSearch(driver.pi, { defer: driver.scheduler.defer, now: () => driver.reads() * 9 });
+
+    driver.emit("session_start");
+    driver.step();
+    expect(driver.reads()).toBe(2);
+    expect(driver.queue).toHaveLength(0);
+  });
+
   test("warm-up stops at or past its deadline and discards replaced or cancelled work", () => {
     const { manager } = session(...Array.from({ length: 12 }, (_, i) => `entry ${i}`));
     manager.appendCompaction("summary", null, 50);

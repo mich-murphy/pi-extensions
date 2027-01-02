@@ -29,19 +29,18 @@ function sessionFor(names: ReadonlyMap<number, string>, index: number): string {
 }
 
 describe("queue replay and ranking", () => {
-  test("omits both rates when requested without changing the group selection fields", () => {
+  test("uses the same replay and ranking fields with or without legacy call rows", () => {
     const rows = [signal(1, "a"), calls(2, "a"), resolve(3), signal(4, "b"), calls(5, "b")];
-    const [full] = groupRecords(rows);
-    expect(full?.group).toMatchObject({ rate: { calls: 1 }, rateBeforeResolve: { calls: 1 } });
-    expect(groupRecords(rows, { includeRates: false })).toMatchObject([
+    expect(groupRecords(rows)).toStrictEqual(
+      groupRecords(rows.filter((row) => row.type !== "calls")),
+    );
+    expect(groupRecords(rows)).toMatchObject([
       {
         group: {
           id: G,
           status: "reopened",
           ready: false,
           rank: 1,
-          rate: null,
-          rateBeforeResolve: null,
         },
       },
     ]);

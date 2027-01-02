@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import process from "node:process";
 import { promisify } from "node:util";
 import { Context, Effect, Layer, Predicate, Schema } from "effect";
-import { errnoCode } from "../shared/errno";
+import { errnoCode } from "../shared/errno.ts";
 import {
   isBelowMinimumClaudeCode,
   MIN_CLAUDE_CODE_VERSION,

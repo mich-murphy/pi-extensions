@@ -18,7 +18,9 @@ The following diagram shows what Pi includes by default, and what you can change
 
 **Figure 1.** Project skills start off. You can't turn off global instructions.
 
-If you turn off a resource, Pi leaves it out of the initial prompt. The extension also blocks `read` calls for it in the main session and in subagents. Subagents follow their parent's choices.
+Turning off a resource removes it from the current system prompt on the next turn. The extension also blocks `read` calls for it in the main session and in subagents. Subagents follow their parent's choices.
+
+Pi lists enabled skills when `read` or `bash` is selected, including when another tool provides indirect access to the reader. Instructions don't require a reader.
 
 Nested instructions are Git-tracked instruction files that Pi hasn't loaded. Their toggles only control reads.
 

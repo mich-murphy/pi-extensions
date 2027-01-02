@@ -1,26 +1,27 @@
 import { basename, isAbsolute, relative } from "node:path";
 import type {
+  BeforeAgentStartEvent,
+  BeforeAgentStartEventResult,
+  ContextWithSystemEvent,
+  ContextEventResult,
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
   ExtensionUIContext,
   InputSource,
   ResourcesDiscoverEvent,
+  SessionManager,
   SessionStartEvent,
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Result, Schema } from "effect";
-import { isOneOf } from "../shared/is-one-of";
+import { isOneOf } from "../shared/is-one-of.ts";
 import { diagnosticText } from "./diagnostic-text";
 import { disabledResourceMatcher, INSTRUCTION_FILE_NAMES, pathOpenedByRead } from "./guard";
 import { readInstructionHeading } from "./instruction-heading";
 import { createContextMenu } from "./menu";
 import { discoverProjectSkillPaths } from "./project-skill-paths";
-import { planPrompt, promptSnapshot } from "./prompt-epoch";
-import type { ModelRef, SessionProjection } from "./prompt-epoch";
 import { hideResources } from "./prompt-filter";
-import type { PromptFilterEvent } from "./prompt-filter";
-import { canRefreshSkills, promptResources } from "./prompt-view";
 import { RepositoryLocator } from "./repository";
 import { resourcePathId } from "./resource-path";
 import type { ResourcePath } from "./resource-path";
@@ -30,7 +31,6 @@ import { registerSession, sessionPolicy, unregisterSession } from "./session-reg
 import type { SessionPolicy, SessionResource } from "./session-registry";
 import { ToggleStateFile } from "./state";
 import type { ToggleStateResult, ToggleStateStore } from "./state";
-import type { ToggleNote } from "./toggle-note";
 
 export type ToggleDialogFactory = (
   tui: Parameters<Parameters<ExtensionUIContext["custom"]>[0]>[0],
@@ -62,15 +62,6 @@ export type GuardContext = UiContext & {
   };
 };
 
-export type PromptContext = UiContext & {
-  readonly model: ModelRef | undefined;
-  readonly sessionManager: SessionIdentity & {
-    readonly buildSessionProjection: () => SessionProjection;
-  };
-};
-
-export type PromptFilterResult = { message: ToggleNote } | undefined;
-
 export type GuardedToolCall = Readonly<Pick<ToolCallEvent, "toolName" | "input" | "toolCallId">>;
 
 const isReadInput = Schema.is(Schema.Struct({ path: Schema.String }));
@@ -80,7 +71,11 @@ export type ToggleHandlers = {
     event: ResourcesDiscoverEvent,
     ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
   ) => Promise<{ skillPaths: Array<string> } | undefined>;
-  readonly before_agent_start: (event: PromptFilterEvent, ctx: PromptContext) => PromptFilterResult;
+  readonly before_agent_start: (
+    event: Pick<BeforeAgentStartEvent, "systemPromptOptions">,
+    ctx: UiContext & { readonly sessionManager: SessionIdentity },
+  ) => BeforeAgentStartEventResult | undefined;
+  readonly context_with_system: (event: ContextWithSystemEvent) => ContextEventResult | undefined;
   readonly tool_call: (
     event: GuardedToolCall,
     ctx: GuardContext,
@@ -91,7 +86,7 @@ export type ToggleHandlers = {
   ) => void;
   readonly session_start: (
     event: SessionStartEvent,
-    ctx: { readonly sessionManager: SessionIdentity },
+    ctx: { readonly sessionManager: SessionIdentity & Pick<SessionManager, "getEntries"> },
   ) => void;
   readonly session_shutdown: () => void;
 };
@@ -100,6 +95,7 @@ export type ToggleRegistration = Pick<ExtensionAPI, "getCommands" | "exec"> & {
   readonly on: {
     (name: "resources_discover", handler: ToggleHandlers["resources_discover"]): void;
     (name: "before_agent_start", handler: ToggleHandlers["before_agent_start"]): void;
+    (name: "context_with_system", handler: ToggleHandlers["context_with_system"]): () => void;
     (name: "tool_call", handler: ToggleHandlers["tool_call"]): void;
     (name: "input", handler: ToggleHandlers["input"]): void;
     (name: "session_start", handler: ToggleHandlers["session_start"]): void;
@@ -120,18 +116,45 @@ export default function piSkills(pi: ToggleRegistration): void {
     description: "Enable or disable user-managed instructions and skills",
     handler: async (args, ctx) => extension.openMenu(args, ctx),
   });
+  let stopOmittingNotes: (() => void) | undefined;
   pi.on("session_start", (_event, ctx) => {
     extension.learnSession(ctx.sessionManager);
+    stopOmittingNotes?.();
+    const hasObsoleteNotes = ctx.sessionManager.getEntries().some((entry) => {
+      if (entry.type === "custom_message") {
+        return isObsoleteNote(entry.customType);
+      }
+      return entry.type === "message" && isObsoleteMessage(entry.message);
+    });
+    stopOmittingNotes = hasObsoleteNotes
+      ? pi.on("context_with_system", ({ messages }) => {
+          const kept = messages.filter((message) => !isObsoleteMessage(message));
+          return kept.length === messages.length ? undefined : { messages: kept };
+        })
+      : undefined;
   });
   pi.on("session_shutdown", () => {
+    stopOmittingNotes?.();
+    stopOmittingNotes = undefined;
     extension.forgetSession();
   });
   pi.on("resources_discover", async (_event, ctx) => extension.discover(ctx));
-  pi.on("before_agent_start", (event, ctx) => extension.filterPrompt(event, ctx));
+  pi.on("before_agent_start", ({ systemPromptOptions }, ctx) => {
+    extension.filterPrompt(systemPromptOptions, ctx);
+    return undefined;
+  });
   pi.on("tool_call", async (event, ctx) => extension.guardToolCall(event, ctx));
   pi.on("input", (event, ctx) => {
     extension.recordManualSkill(event, ctx);
   });
+}
+
+function isObsoleteNote(customType: string): boolean {
+  return customType === "skills" || customType === "pi-skill-toggle";
+}
+
+function isObsoleteMessage(message: ContextWithSystemEvent["messages"][number]): boolean {
+  return message.role === "custom" && isObsoleteNote(message.customType);
 }
 
 function parentSessionId(sessionManager: SessionIdentity): string | undefined {
@@ -146,7 +169,7 @@ function parentSessionId(sessionManager: SessionIdentity): string | undefined {
 }
 
 const STATE_FAILURE_CONSEQUENCE = {
-  load: "Until the file is fixed, saved choices may not apply and reads of managed files may be blocked.",
+  load: "Managed resources are omitted from the prompt, and reads may be blocked until the file is fixed.",
   update: "The toggle was not saved.",
 } as const;
 
@@ -246,30 +269,21 @@ class PiSkills {
     }
   }
 
-  filterPrompt(event: PromptFilterEvent, ctx: PromptContext): PromptFilterResult {
+  filterPrompt(
+    options: BeforeAgentStartEvent["systemPromptOptions"],
+    ctx: UiContext & { readonly sessionManager: SessionIdentity },
+  ): void {
     this.learnSession(ctx.sessionManager);
-    const options = event.systemPromptOptions;
     const resources = toggleResources(options, this.contributedSkills);
     this.resources = resources;
     const loaded = this.overridesFrom("load", this.store.load(), ctx);
 
     const hidden =
-      loaded === undefined ? undefined : this.desiredHidden(disabledIds(loaded, resources));
+      loaded === undefined
+        ? new Set(resources.map(({ id }) => id))
+        : this.desiredHidden(disabledIds(loaded, resources));
 
-    const editable = promptResources(options, resources);
-    const snapshot = promptSnapshot(ctx.sessionManager.buildSessionProjection(), editable);
-
-    const plan = planPrompt({
-      ...snapshot,
-      refreshSkills: canRefreshSkills(ctx.model, options),
-      resources: editable,
-      desiredHidden: hidden,
-      options,
-    });
-
-    hideResources(options, (path) => plan.hidden.has(resourcePathId(path, options.cwd)));
-
-    return plan.note === undefined ? undefined : { message: plan.note };
+    hideResources(options, (path) => hidden.has(resourcePathId(path, options.cwd)));
   }
 
   async guardToolCall(

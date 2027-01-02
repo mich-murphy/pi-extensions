@@ -9,7 +9,7 @@ import { compactLedger } from "../compact.ts";
 import { groupId, signalFingerprint } from "../fingerprint.ts";
 import type { LedgerEvent, Signal } from "../ledger.ts";
 import { deriveGroups, isRecord } from "../queue.ts";
-import { byTime } from "../rates.ts";
+import { byTime } from "../stamps.ts";
 import { selectCandidate, sessionCreatedAt } from "../triage-select.ts";
 import { isExcluded } from "../verdict.ts";
 import {

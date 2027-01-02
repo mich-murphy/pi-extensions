@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { errnoCode } from "../../../shared/errno.js";
+import { errnoCode } from "../../../shared/errno.ts";
 import { loadConfiguration } from "../../adapter/config.js";
 import { applyLocal, hasResetTarget, resetLocal, setupPaths } from "../../onboarding/backend.js";
 import { doctorReport } from "../../onboarding/doctor.js";

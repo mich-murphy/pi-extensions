@@ -4,8 +4,8 @@ import type { AgentSession, ExtensionFactory } from "@earendil-works/pi-coding-a
 import { assert, describe, expect, test } from "vitest";
 import { registerClaudeResume } from "../../../pi-claude/resume.ts";
 import { fakePi } from "../../../pi-claude/test/support/resume-host.ts";
-import peers from "../../../pi-peers/index.js";
-import { offlinePeersSession } from "../../../pi-peers/test/support/sdk-session.js";
+import peers from "../../../pi-peers/index.ts";
+import { offlinePeersSession } from "../../../pi-peers/test/support/sdk-session.ts";
 
 const failure = () =>
   fauxAssistantMessage([], { stopReason: "error", errorMessage: "Monthly usage limit reached" });

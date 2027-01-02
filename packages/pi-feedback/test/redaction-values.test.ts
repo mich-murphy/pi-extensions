@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { redact } from "../../shared/redact.ts";
+import { redact } from "../redact.ts";
 
 describe("Credential values", () => {
   test.each([

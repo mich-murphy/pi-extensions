@@ -10,9 +10,9 @@ import {
   TUI_KEYBINDINGS,
   truncateToWidth,
 } from "@earendil-works/pi-tui";
-import type { OnOffCommand } from "../shared/on-off-command";
-import type { SettingHost, SettingSession } from "../shared/session-setting";
-import { sessionToggle } from "../shared/session-toggle";
+import type { OnOffCommand } from "../shared/on-off-command.ts";
+import type { SettingHost, SettingSession } from "../shared/session-setting.ts";
+import { sessionToggle } from "../shared/session-toggle.ts";
 
 type View = {
   readonly line: number;

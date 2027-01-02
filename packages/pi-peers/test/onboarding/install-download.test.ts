@@ -605,23 +605,43 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
         return Buffer.concat([bytes, Buffer.alloc(65_536 - bytes.length, 32)]);
       },
     });
+    const manifest = async () =>
+      new Response(Uint8Array.from(f.data.bytes), { headers: { "content-length": "65536" } });
+    const archive = async () =>
+      new Response(Uint8Array.from(f.data.archive), {
+        headers: { "content-length": String(maximumArchive) },
+      });
     f.fetcher
-      .mockResolvedValueOnce(
-        new Response(Uint8Array.from(f.data.bytes), { headers: { "content-length": "65536" } }),
-      )
-      .mockResolvedValueOnce(
-        new Response(Uint8Array.from(f.data.archive), {
-          headers: { "content-length": String(maximumArchive) },
-        }),
+      .mockImplementationOnce(manifest)
+      .mockImplementationOnce(archive)
+      .mockImplementationOnce(manifest)
+      .mockImplementationOnce(archive);
+    const first = await f.run();
+    expect(f.exec).toHaveBeenCalledExactlyOnceWith(
+      first.executable,
+      ["--version", "--json"],
+      expect.any(AbortSignal),
+    );
+    const second = await f.run();
+    expect(second.executable).not.toBe(first.executable);
+    expect(f.exec).toHaveBeenNthCalledWith(
+      2,
+      second.executable,
+      ["--version", "--json"],
+      expect.any(AbortSignal),
+    );
+    for (const { executable } of [first, second]) {
+      await expect(readFile(join(dirname(executable), "manifest.json"))).resolves.toStrictEqual(
+        f.data.bytes,
       );
-    const result = await f.run();
-    await expect(
-      readFile(join(dirname(result.executable), "manifest.json")),
-    ).resolves.toStrictEqual(f.data.bytes);
-    expect(f.exec).toHaveBeenCalledTimes(1);
-    f.fetcher.mockClear();
-    await expect(f.run()).resolves.toStrictEqual(result);
-    expect(f.fetcher).not.toHaveBeenCalled();
+      await expect(readFile(executable)).resolves.toStrictEqual(f.data.binary);
+    }
+    expect(f.fetcher.mock.calls.map(([url]) => url)).toStrictEqual([
+      manifestUrl,
+      f.data.archiveUrl,
+      manifestUrl,
+      f.data.archiveUrl,
+    ]);
     expect(f.exec).toHaveBeenCalledTimes(2);
   });
 

@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { OnOffCommand } from "../shared/on-off-command";
-import type { SettingHost, SettingSession } from "../shared/session-setting";
-import { sessionToggle } from "../shared/session-toggle";
+import type { OnOffCommand } from "../shared/on-off-command.ts";
+import type { SettingHost, SettingSession } from "../shared/session-setting.ts";
+import { sessionToggle } from "../shared/session-toggle.ts";
 
 export class CaffeinateProcessError extends Error {
   readonly _tag = "CaffeinateProcessError" as const;
