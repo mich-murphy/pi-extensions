@@ -356,7 +356,10 @@ describe("saved Peers setup records", () => {
       });
       await expect(resetOutcome(box.agentDir, dispose)).resolves.toMatchObject({
         ok: true,
+        headline: "✓ Peers turned off",
         facts: [["Saved copy", entries[0]?.backup]],
+        next: contains("Other open Pi sessions stay connected until they close"),
+        technical: ["The gateway exits after the last session closes. Keys were kept."],
       });
       expect(dispose).toHaveBeenCalledOnce();
       await expect(Promise.all(entries.map(async ({ path }) => tree(path)))).resolves.toStrictEqual(

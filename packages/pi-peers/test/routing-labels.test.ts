@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { sessionHandle } from "../adapter/handles.js";
 import { connectLabel } from "../adapter/label.js";
 import { config } from "./support/frames.js";
 import { sandbox } from "./support/sandbox.js";
@@ -26,7 +27,7 @@ async function label({
   const answer = join(box.home, "answer");
   box.setEnv("PATH", box.home);
   if (worktree !== undefined) {
-    await writeFile(`${answer}--show-toplevel`, `/work/${worktree}\n`);
+    await writeFile(`${answer}--show-toplevel`, worktree === "" ? "\n" : `/work/${worktree}\n`);
   }
   if (branch !== undefined) {
     await writeFile(`${answer}--abbrev-ref`, `${branch}\n`);
@@ -110,6 +111,21 @@ describe("Routing labels", () => {
       name: "lineage after the final underscore",
       facts: { parentSession: "/secret/dir/t_old_abc.jsonl" },
       label: "pi-extensions · Pi · derived from s-2971",
+    },
+    {
+      name: "historical parent at the first separator",
+      facts: { parentSession: "/secret/_abc.jsonl" },
+      label: "pi-extensions · Pi · derived from s-2971",
+    },
+    {
+      name: "internal jsonl text in a renamed parent file",
+      facts: { parentSession: "/secret/t_abc.jsonl.backup.jsonl" },
+      label: `pi-extensions · Pi · derived from ${sessionHandle("alpha", "abc.jsonl.backup")}`,
+    },
+    {
+      name: "blank or detached git output falls back without publishing a branch",
+      facts: { worktree: "", branch: "HEAD" },
+      label: "pi-extensions · Pi",
     },
     {
       name: "no parent identifier without a separator",

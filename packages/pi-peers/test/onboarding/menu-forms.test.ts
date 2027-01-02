@@ -5,12 +5,13 @@ import {
   propertySettings,
   propertyTimeout,
 } from "../../../../test-support/hegel-settings.js";
+import { actionForm, withTechnical } from "../../onboarding/menu/forms.js";
 import { MenuModel } from "../../onboarding/menu/model.js";
 import type { Screen } from "../../onboarding/menu/model.js";
 import { remoteDraft, remoteGate, remoteRows } from "../../onboarding/menu/remote-form.js";
 import { manageForm, setupForm } from "../../onboarding/menu/setup-form.js";
 import type { SetupChoice, SetupDraft } from "../../onboarding/menu/setup-form.js";
-import { defaultChoices, localPlan, localReview } from "../../onboarding/plan.js";
+import { defaultChoices, localPlan, localReview, savedChoices } from "../../onboarding/plan.js";
 import { linkedPlan, remoteReview } from "../../onboarding/remote.js";
 import { sandbox } from "./support.js";
 
@@ -22,11 +23,13 @@ function fresh(
     required?: boolean;
     blocked?: string;
     probe?: (path: string) => Promise<boolean>;
+    choices?: SetupDraft["choices"];
+    socket?: string;
   } = {},
 ) {
   const draft: SetupDraft = {
-    choices: initial,
-    socket: options.required === true ? "" : socket,
+    choices: options.choices ?? initial,
+    socket: options.socket ?? (options.required === true ? "" : socket),
     socketRequired: options.required ?? false,
     shared: false,
   };
@@ -37,7 +40,7 @@ function fresh(
   const form = setupForm({
     draft,
     apply,
-    details: () => "Reviewed choices",
+    details: ({ plan, shared }) => `Reviewed ${plan.adapter.machineId}\nShared: ${String(shared)}`,
     ...(options.blocked === undefined ? null : { blocked: options.blocked }),
     ...(options.probe === undefined ? null : { probe: options.probe }),
   });
@@ -140,20 +143,52 @@ describe("Peers menu forms", () => {
   test("Machine suggestions normalize hostnames and set local defaults", async () => {
     await sandbox();
     expect(
-      ["Menu Host", "!", "1st", `${"x".repeat(31)} .tail`, "X".repeat(33)].map((hostname) =>
-        defaultChoices(hostname),
+      ["Menu Host", "  MENU--- HOST!!!", "!", "1st", `${"x".repeat(31)} .tail`, "X".repeat(33)].map(
+        (hostname) => defaultChoices(hostname),
       ),
     ).toStrictEqual(
-      ["menu-host", "machine", "m-1st", "x".repeat(31), "x".repeat(32)].map((machineId) => ({
-        machineId,
-        scopeId: "local",
-        label: machineId,
-        permissions: ["discover", "push"],
-      })),
+      ["menu-host", "menu-host", "machine", "m-1st", "x".repeat(31), "x".repeat(32)].map(
+        (machineId) => ({
+          machineId,
+          scopeId: "local",
+          label: machineId,
+          permissions: ["discover", "push"],
+        }),
+      ),
     );
     expect(localPlan({ ...initial, permissions: [] }, socket).gateway.policies).toStrictEqual([]);
     expect(() => localPlan({ ...initial, permissions: ["push", "push"] }, socket)).toThrow(
       "A permission is listed twice",
+    );
+  });
+
+  test("Review names an explicitly empty grant list rather than omitting the answer", async () => {
+    await sandbox();
+    const plan = localPlan({ ...initial, permissions: [] }, socket);
+    expect(localReview(plan)).toContain("Same-machine grants: none");
+  });
+
+  test("Manage restores only grants for this machine and its first scope", async () => {
+    await sandbox();
+    const { adapter } = localPlan(initial, socket);
+    expect(
+      savedChoices({
+        ...adapter,
+        scopeIds: ["local", "other"],
+        policies: [
+          { machineId: "remote", scopeId: "local", permissions: ["push"] },
+          { machineId: adapter.machineId, scopeId: "other", permissions: ["push"] },
+          { machineId: adapter.machineId, scopeId: "local", permissions: ["discover"] },
+        ],
+      }),
+    ).toMatchObject({ scopeId: "local", permissions: ["discover"] });
+  });
+
+  test("Cannot reconstruct Manage choices from an adapter snapshot with no scope", async () => {
+    await sandbox();
+    const { adapter } = localPlan(initial, socket);
+    expect(() => savedChoices({ ...adapter, scopeIds: [] })).toThrow(
+      /pi-peers.json lists no scope/u,
     );
   });
 
@@ -215,6 +250,7 @@ describe("Peers menu forms", () => {
     const maximum = `/run/${"é".repeat(47)}s`;
     model.activate("socket");
     for (const path of [
+      "/tmp",
       "/tmp/s",
       "/private/tmp/s",
       "/var/folders/s",
@@ -242,6 +278,125 @@ describe("Peers menu forms", () => {
     expect(trace).toStrictEqual([]);
   });
 
+  test.each([
+    { options: { required: true }, gate: "Missing: Socket", review: [] },
+    {
+      options: { choices: { ...initial, machineId: "INVALID" } },
+      gate: "Invalid: check Machine",
+      review: [],
+    },
+    { options: { socket: "not-a-socket" }, gate: "Invalid: check the settings above", review: [] },
+    {
+      options: { blocked: "No trusted installer" },
+      gate: "Blocked: No trusted installer",
+      review: ["Reviewed render-host", "Shared: false"],
+    },
+  ])("Setup explains $gate before authorizing work", async ({ options, gate, review }) => {
+    await sandbox();
+    const { model, apply } = fresh(options);
+    expect(row(model, "apply").value).toBe(gate);
+    expect(row(model, "review").description).toMatch(/download, write and start/u);
+    model.activate("apply");
+    expect(apply).not.toHaveBeenCalled();
+    model.activate("review");
+    expect(modelReport(model)).toStrictEqual([`Apply is not ready: ${gate}`, ...review]);
+  });
+
+  test("A blocked setup points users at manual installation without requesting consent", async () => {
+    await sandbox();
+    const { model, apply } = fresh({ blocked: "No trusted installer" });
+    model.activate("apply");
+    expect(model.error).toMatch(/README for manual setup/u);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  test("Stale rows cannot authorize work on a report or a closed menu", async () => {
+    await sandbox();
+    const { model, apply } = fresh();
+    const offered = row(model, "apply");
+    model.activate("review");
+    model.activateRow(offered);
+    expect(apply).not.toHaveBeenCalled();
+    model.back();
+    model.close();
+    model.activateRow(offered);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  test("Setup accepts a private socket whose parent resembles temporary storage", async () => {
+    await sandbox();
+    const { model, apply, draft } = fresh({ required: true });
+    expect(row(model, "socket").description).toMatch(/default is too long/u);
+    await edit(model, "socket", "/home/dev/tmp/s");
+    expect(row(model, "apply").description).toMatch(/reviewed changes and turns peers on/u);
+    model.activate("apply");
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ shared: false }));
+    expect(draft.socket).toBe("/home/dev/tmp/s");
+    await edit(model, "socket", "/tmp-cache/s");
+    expect(draft.socket).toBe("/tmp-cache/s");
+  });
+
+  test("A blocked action form explains the reason and keeps technical details in the review", async () => {
+    await sandbox();
+    const run = vi.fn<() => void>();
+    const gate = { kind: "blocked", reason: "Cannot check the gateway" } as const;
+    const model = underRoot(
+      actionForm({
+        title: "Check",
+        details: () => withTechnical(["No changes"], ["Gateway unavailable"]),
+        consent: () => ({
+          label: "Apply",
+          action: "Apply",
+          gate,
+          description: "Apply changes",
+          run,
+        }),
+      }),
+      [],
+    );
+    model.activate("setup");
+    model.activate("apply");
+    expect(model.error).toMatch(/can't run here.*reason is shown/u);
+    model.activate("review");
+    expect(modelReport(model)).toStrictEqual([
+      "No changes",
+      "Technical details:",
+      "  Gateway unavailable",
+    ]);
+    expect(withTechnical(["No changes"], [])).toStrictEqual(["No changes"]);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  test("Manage offers local reconnection for a machine-only edit and keeps rebuild failures disabled", async () => {
+    await sandbox();
+    const model = underRoot(
+      manageForm({
+        saved: initial,
+        note: "Manage",
+        shared: () => false,
+        rebuild: rebuildLocalMachine,
+        details: managedMachineDetails,
+        apply: vi.fn<() => void>(),
+        actions: () => [],
+      }),
+      [],
+    );
+    model.activate("setup");
+    model.activate("apply");
+    expect(model.error).toMatch(/Change a setting/u);
+    await edit(model, "machineId", "office");
+    expect(row(model, "apply").description).toMatch(/reconnects this Pi/u);
+    expect(row(model, "review").description).toMatch(/What Apply will change/u);
+    model.activate("review");
+    expect(modelReport(model)).toContain("office");
+    expect(modelReport(model)).toHaveLength(2);
+    model.back();
+    await edit(model, "machineId", "offline");
+    expect(row(model, "apply").value).toBe("Invalid: check the settings above");
+    model.activate("apply");
+    expect(model.error).toMatch(/Fix the setting/u);
+  });
+
   test("A pending Socket save ignores another submit and accepts a new save once settled", async () => {
     await sandbox();
     const check = Promise.withResolvers<boolean>();
@@ -265,6 +420,9 @@ describe("Peers menu forms", () => {
     await model.submit("/private/owned/second");
     expect(probe).toHaveBeenNthCalledWith(2, "/private/owned/second");
     expect(draft).toMatchObject({ socket: "/private/owned/second", shared: true });
+    expect(row(model, "apply").description).toMatch(
+      /restarts.*machine name can be verified and matches/u,
+    );
   });
 
   test.each(["escape", "keep open", "check failed"] as const)(
@@ -283,6 +441,50 @@ describe("Peers menu forms", () => {
       await expectManageGates(linked, remote);
     },
   );
+
+  test.each(["junk:[fd7a:115c:a1e0::2]:7443", "[fd7a:115c:a1e0::2]:7443 trailing"])(
+    "An unparseable saved endpoint is not offered as a host: %s",
+    async (address) => {
+      await sandbox();
+      expect(remoteDraft({ mode: "connect", address })).toStrictEqual({
+        mode: "connect",
+        host: "",
+        port: "7443",
+      });
+    },
+  );
+
+  test("Link requires a host only when connecting and distinguishes missing from invalid ports", async () => {
+    await sandbox();
+    const draft = remoteDraft();
+    const model = new MenuModel({ kind: "list", title: "Link", rows: () => remoteRows(draft) });
+    expect(row(model, "port").description).toMatch(/default is 7443/u);
+    expect(row(model, "host").description).toMatch(/Required to connect; optional when listening/u);
+    await edit(model, "host", "not a host");
+    expect(model.error).toMatch(/MagicDNS/u);
+    await model.submit("  ");
+    expect(model.title()).toBe("Link");
+    expect(row(model, "host").value).toBe("Optional");
+    model.activate("connection");
+    model.activate("host");
+    expect(model.top).toMatchObject({ placeholder: "MagicDNS name or tailnet IP" });
+    await model.submit("  ");
+    expect(model.error).toMatch(/MagicDNS/u);
+    await model.submit("dev-01");
+    expect(model.title()).toBe("Link");
+    draft.port = "";
+    expect(remoteGate(draft)).toStrictEqual({ kind: "missing", reason: "Port" });
+    draft.port = "0";
+    expect(remoteGate(draft)).toStrictEqual({
+      kind: "invalid",
+      reason: "use a port number from 1 to 65535, like 7443",
+    });
+    draft.host = "not a host";
+    expect(remoteGate(draft)).toMatchObject({
+      kind: "invalid",
+      reason: expect.stringMatching(/100\.101\.102\.103$/u) as unknown,
+    });
+  });
 
   test("Link editors validate addresses and ports before producing the reviewed connect intent", async () => {
     await expectLinkFields();
@@ -614,6 +816,7 @@ async function expectLinkFields() {
     await model.submit(port);
     expect(model.title()).toBe("Link");
     expect(remoteGate(draft)).toMatchObject({ kind: "ready", value: { port: Number(port) } });
+    expect(row(model, "port").value).toBe(port.trim());
   }
   expect(remoteGate(draft)).toStrictEqual({
     kind: "ready",
@@ -636,7 +839,22 @@ async function expectLinkFields() {
   });
 }
 
+function modelReport(model: MenuModel) {
+  if (model.top.kind !== "report") {
+    throw new Error(`Expected a report at ${model.title()}`);
+  }
+  return model.top.lines();
+}
+
 async function edit(target: MenuModel, id: string, value: string) {
   target.activate(id);
   await target.submit(value);
+}
+
+function rebuildLocalMachine(choices: typeof initial) {
+  return localPlan(choices, choices.machineId === "offline" ? "bad-path" : socket);
+}
+
+function managedMachineDetails(plan: ReturnType<typeof localPlan> | undefined) {
+  return plan === undefined ? [] : [plan.adapter.machineId];
 }

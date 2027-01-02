@@ -37,6 +37,32 @@ function row(id: string, alias: string, content: string) {
 }
 
 describe("Peers session inbox", () => {
+  test("a full outgoing relation ledger still retries known IDs but does not write the next new request", async () => {
+    const host = memoryAdapterSession();
+    await host.register();
+    const attempts = Array.from({ length: 256 }, (_, index) =>
+      message({ id: hexId(index + 1), kind: "request" }),
+    );
+    for (const authored of attempts) {
+      await expect(host.session.send(remotePeer(), "team", authored)).resolves.toMatchObject(
+        accepted(authored.id),
+      );
+    }
+    const newest = message({ id: hexId(257), kind: "request" });
+    await expect(host.session.send(remotePeer(), "team", newest)).resolves.toStrictEqual({
+      tag: "not_admitted",
+      messageId: newest.id,
+      code: "overloaded",
+      resource: "relations",
+    });
+    expect(host.requests.items.filter(({ op }) => op === "send")).toHaveLength(256);
+    const repeated = message({ id: hexId(1), kind: "request" });
+    await expect(host.session.send(remotePeer(), "team", repeated)).resolves.toMatchObject(
+      accepted(repeated.id),
+    );
+    expect(host.requests.items.filter(({ op }) => op === "send")).toHaveLength(257);
+  });
+
   test("the sixty-fourth delivery fits, and a refused delivery can be retried after an offline take", async () => {
     const host = memoryAdapterSession();
     await host.register();

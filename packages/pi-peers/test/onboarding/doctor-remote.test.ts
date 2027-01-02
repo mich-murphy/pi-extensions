@@ -125,6 +125,23 @@ async function expectPrivateRemote(
   );
 }
 
+function corruptPeer<T extends { name: string; stableId: string; tags: ReadonlyArray<string> }>(
+  peer: T,
+  field: "name" | "stableId" | "tag",
+  prefix: string,
+  suffix: string,
+) {
+  const wrap = (value: string) => `${prefix}${value}${suffix}`;
+  return {
+    ...peer,
+    ...{
+      name: { name: wrap(peer.name) },
+      stableId: { stableId: wrap(peer.stableId) },
+      tag: { tags: peer.tags.map(wrap) },
+    }[field],
+  };
+}
+
 describe("Remote", () => {
   test.each(privateCases)(
     "$kind saved files do not disclose remote details or trust a $state live link",
@@ -194,6 +211,55 @@ describe("Remote", () => {
     await expect(Promise.all(files.map(async (path) => readFile(path)))).resolves.toStrictEqual(
       before,
     );
+  });
+
+  test.each(["name", "stableId", "tag"] as const)(
+    "Doctor rejects a configured snapshot with junk before or after a valid %s",
+    async (field) => {
+      const box = await sandbox();
+      const stub = await gatewayStub(box);
+      const { paths } = await seedManaged(box, stub.executable);
+      const bytes = await readFile(paths.gateway);
+      for (const [before, after] of [
+        ["!", ""],
+        ["", "!"],
+      ] as const) {
+        const peer = corruptPeer(configured.peer, field, before, after);
+        await stub.configure({
+          diagnose: { stdout: JSON.stringify({ version: 1, remote: { ...configured, peer } }) },
+        });
+        const report = await doctorReport(box.agentDir);
+        expect(report.rows.find(({ label }) => label === "Remote link")).toMatchObject({
+          level: "warn",
+          value: unavailable,
+        });
+        expect(JSON.stringify(report)).not.toContain("StableID");
+      }
+      await expect(readFile(paths.gateway)).resolves.toStrictEqual(bytes);
+    },
+  );
+
+  test("Doctor distinguishes two live peers and labels an omitted self name unknown", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box, {
+      diagnose: {
+        stdout: JSON.stringify({
+          version: 1,
+          remote: { ...configured, self: undefined, peer: undefined },
+        }),
+      },
+    });
+    await seedManaged(box, stub.executable);
+    const report = await doctorReport(box.agentDir, {
+      liveLinks: [
+        { machineId: "desk", state: "up" },
+        { machineId: "laptop", state: "down" },
+      ],
+    });
+    const remote = report.rows.find(({ label }) => label === "Remote link");
+    expect(remote?.level).toBe("warn");
+    expect(remote?.value).toContain("this computer is unknown");
+    expect(remote?.value).toContain("Live link: desk up, laptop down (from this session)");
   });
 
   type PrivateConfig = Awaited<ReturnType<typeof privateGateway>>["gateway"];

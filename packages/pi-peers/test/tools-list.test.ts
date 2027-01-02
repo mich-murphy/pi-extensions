@@ -93,6 +93,31 @@ const off = {
 const offList = { ...off, structuredContent: { ok: false, code: "unavailable", note: OFF } };
 
 describe("Peers tool declarations and discovery", () => {
+  test("relisting a session preserves a retained runtime and gives two newcomers distinct slots", async () => {
+    const fixture = toolSession();
+    const old = descriptor(beta, "Old instance");
+    const withNonce = (nonce: string) => ({ ...beta, runtimeNonce: nonce.repeat(32) });
+    const retained = descriptor(withNonce("3"), "Retained instance");
+    offer(fixture, [old, retained]);
+    const [first, second] = handles(await fixture.run("peers_list"));
+    assert(first !== undefined);
+    assert(second !== undefined);
+    offer(fixture, [
+      descriptor(withNonce("4"), "New instance"),
+      retained,
+      descriptor(withNonce("5"), "Another new instance"),
+    ]);
+    const { structuredContent: listed } = await fixture.run("peers_list");
+    expect(listed).toMatchObject({
+      ok: true,
+      peers: [
+        { handle: first, label: "New instance", restarted: true },
+        { handle: second, label: "Retained instance", restarted: false },
+        { handle: `${first}/3`, label: "Another new instance", restarted: false },
+      ],
+    });
+  });
+
   test("registers only list as a scriptable Peers tool and directs the model to safe peer names", () => {
     const { tools } = toolSession();
     expect(new Set(tools.keys())).toStrictEqual(
@@ -126,6 +151,26 @@ describe("Peers tool declarations and discovery", () => {
     );
     expect(take.exposure).toBe("model-only");
     expect(tools.get("peers_send")?.exposure).toBe("model-only");
+  });
+
+  test("advertises discovery as read-only and sending as a non-idempotent external action", () => {
+    const { tools } = toolSession();
+    const list = tools.get("peers_list");
+    const send = tools.get("peers_send");
+    const take = tools.get("peers_take");
+    expect(list?.label).toMatch(/session.*peers/iu);
+    expect(list?.annotations).toMatchObject({ readOnlyHint: true, idempotentHint: true });
+    expect(send?.label).toMatch(/send.*message/iu);
+    expect(send?.annotations).toMatchObject({ idempotentHint: false, openWorldHint: true });
+    expect(send?.description).toMatch(/may have arrived.*replyTo.*peers_take/u);
+    expect(take?.label).toMatch(/take.*messages/iu);
+  });
+
+  test("a non-Error recovery rejection stays private and is reported as unavailable", async () => {
+    const fixture = toolSession();
+    fixture.client.recoverForTool.mockRejectedValueOnce("private initialization diagnostic");
+    expectListError(fixture, await fixture.run("peers_list"), "unavailable", RECOVERY);
+    expect(fixture.client.discover).not.toHaveBeenCalled();
   });
 
   test.each(["peers_send", "peers_take"])(

@@ -49,6 +49,115 @@ async function open() {
 }
 
 describe("transport framing and request slots", () => {
+  test.each([
+    [-10, 1],
+    [0, 1],
+    [250, 250],
+    [50_000, 5000],
+  ])("bounds a silent socket handshake with %i ms left to %i ms", async (remaining, wait) => {
+    const clock = testClock();
+    const transport = memoryTransport();
+    const opening = transport.open(clock.now() + remaining);
+    const rejected = vi.fn<(error: unknown) => void>();
+    void opening.catch(rejected);
+    const socket = await transport.sockets.at(0);
+    const detached = vi.spyOn(socket, "off");
+    const connectListener = socket.listeners("connect").at(-1);
+    const setupErrorListener = socket.listeners("error").at(-1);
+    await clock.advance(wait - 1);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(socket.destroyed).toBe(false);
+    await clock.advance(1);
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: "unavailable", possible: false, peerClosed: false }),
+    );
+    expect(socket.destroyed).toBe(true);
+    expect(detached).toHaveBeenCalledWith("connect", connectListener);
+    expect(detached).toHaveBeenCalledWith("error", setupErrorListener);
+    expect(transport.disconnected.items).toStrictEqual([]);
+    expect(clock.timerCount()).toBe(0);
+  });
+
+  test.each([
+    {
+      order: "before",
+      preopen: (caller: AbortController) => {
+        caller.abort();
+      },
+    },
+    { order: "after", preopen: (_caller: AbortController) => undefined },
+  ])("cancels a handshake $order dialing", async ({ preopen }) => {
+    const clock = testClock();
+    const transport = memoryTransport();
+    const caller = new AbortController();
+    preopen(caller);
+    const opening = transport.open(2000, caller.signal);
+    const rejected = vi.fn<(error: unknown) => void>();
+    void opening.catch(rejected);
+    const socket = await transport.sockets.at(0);
+    caller.abort();
+    await clock.advance(0);
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: "cancelled", possible: false, peerClosed: false }),
+    );
+    expect(socket.destroyed).toBe(true);
+    expect(transport.disconnected.items).toStrictEqual([]);
+    expect(clock.timerCount()).toBe(0);
+  });
+
+  test.each(["error", "close"])(
+    "a socket %s clears the assembly deadline and fails a write as peer-closed",
+    async (event) => {
+      const { clock, connection, socket, disconnected } = await open();
+      const pending = connection.request(CLOSE, 2000);
+      const rejected = vi.fn<(error: unknown) => void>();
+      void pending.catch(rejected);
+      socket.feed(frameBytes(REMOVE).subarray(0, 2));
+      expect(clock.timerCount()).toBe(2);
+      socket.emit(event, new Error("socket dropped"));
+      await clock.advance(0);
+      expect(rejected).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: "unavailable", possible: true, peerClosed: true }),
+      );
+      expect(disconnected.items).toStrictEqual(["unavailable"]);
+      expect(socket.destroyed).toBe(true);
+      expect(clock.timerCount()).toBe(0);
+    },
+  );
+
+  test("rejects a link frame if the connection has no link consumer", async () => {
+    const { clock, connection, socket, disconnected } = await open();
+    const pending = connection.request(CLOSE, 2000);
+    const rejected = vi.fn<(error: unknown) => void>();
+    void pending.catch(rejected);
+    socket.send({ v: 2, op: "link.state", rid: ID, machineId: "beta", state: "down", since: 10 });
+    await clock.advance(0);
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: "protocol_error", possible: true, peerClosed: false }),
+    );
+    expect(disconnected.items).toStrictEqual(["protocol_error"]);
+  });
+
+  test("cleans up the request listener both on a reply and on a write rejected before dispatch", async () => {
+    const { clock, connection, socket } = await open();
+    const controller = new AbortController();
+    const add = vi.spyOn(controller.signal, "addEventListener");
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const reply = result("close", ID, { tag: "ok", value: {} });
+    const pending = connection.request(CLOSE, 2000, controller.signal);
+    socket.send(reply);
+    await expect(pending).resolves.toStrictEqual(reply);
+    expect(remove).toHaveBeenNthCalledWith(1, "abort", add.mock.calls[0]?.[1]);
+    await expect(
+      connection.request({ ...CLOSE, rid: "not-an-id" }, 2000, controller.signal),
+    ).rejects.toMatchObject({ code: "protocol_error", possible: false, peerClosed: false });
+    expect(remove).toHaveBeenNthCalledWith(2, "abort", add.mock.calls[1]?.[1]);
+    expect(controller.signal.aborted).toBe(false);
+    expect(clock.timerCount()).toBe(0);
+    expect(connection.pendingCount()).toBe(0);
+    expect(socket.writes.items).toHaveLength(1);
+  });
+
   test("eight discovery slots fill, a ninth request cannot write, and abort frees all slots", async () => {
     const { connection, socket, disconnected } = await open();
     const abort = new AbortController();
@@ -97,8 +206,13 @@ describe("transport framing and request slots", () => {
       code: "unavailable",
       possible: false,
     });
+    const atDeadline = connection.request(CLOSE, clock.now());
+    void atDeadline.catch(() => undefined);
     expect(socket.writes.items).toHaveLength(0);
-    const pending = connection.request(CLOSE, 1010);
+    await expect(atDeadline).rejects.toMatchObject({ code: "unavailable", possible: false });
+    const caller = new AbortController();
+    const remove = vi.spyOn(caller.signal, "removeEventListener");
+    const pending = connection.request(CLOSE, 1010, caller.signal);
     const settled = vi.fn<(outcome: unknown) => void>();
     void pending.then(settled, settled);
     expect(socket.writes.items.map(({ frame }) => frame)).toStrictEqual([
@@ -109,6 +223,7 @@ describe("transport framing and request slots", () => {
     expect(connection.pendingCount()).toBe(1);
     await clock.advance(1);
     await expect(pending).rejects.toMatchObject({ code: "unavailable", possible: true });
+    expect(remove).toHaveBeenCalledExactlyOnceWith("abort", expect.any(Function));
     expect(connection.pendingCount()).toBe(0);
     socket.send(result("close", ID, { tag: "ok", value: {} }));
     expect(connection.isOpen()).toBe(true);

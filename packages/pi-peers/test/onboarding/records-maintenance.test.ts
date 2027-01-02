@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, symlink, unlink } from "node:fs/promises";
+import { chmod, readFile, rename, symlink, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { loadConfiguration } from "../../adapter/config.js";
@@ -13,7 +13,12 @@ import {
 import type { SetupBackend } from "../../onboarding/backend.js";
 import { gatewayCatalog, pinnedGatewayVersion } from "../../onboarding/catalog.js";
 import { doctorReport } from "../../onboarding/doctor.js";
+import type { Progress } from "../../onboarding/menu/forms.js";
+import { MenuModel } from "../../onboarding/menu/model.js";
+import type { Screen } from "../../onboarding/menu/model.js";
 import { outcomeLevel } from "../../onboarding/menu/progress.js";
+import type { Outcome } from "../../onboarding/menu/progress.js";
+import { RefusalError } from "../../onboarding/refusal.js";
 import { updateRoute, repairRoute } from "../../onboarding/repair.js";
 import type { Acquisition, Reconnect, Restart } from "../../onboarding/route.js";
 import { prepareSetup } from "../../onboarding/setup.js";
@@ -164,6 +169,41 @@ const repairLedgerEdits = [
 
 const expectedRepairLevel = (ok: boolean) => (ok ? "info" : "warning");
 
+function approveWithProgress(screen: (progress: Progress) => Screen) {
+  const finished = Promise.withResolvers<Outcome>();
+  const steps: Array<string> = [];
+  const planned: Array<string> = [];
+  const model = new MenuModel(
+    screen((_title, plan, work) => {
+      planned.push(...plan);
+      void work((step) => steps.push(step)).then(finished.resolve, finished.reject);
+    }),
+  );
+  model.activate("apply");
+  return { steps, planned, outcome: finished.promise };
+}
+
+function repairSteps(downloads: number) {
+  const get = "Getting the verified gateway";
+  const reconnect = "Reconnecting this Pi";
+  return downloads === 0 ? [get, reconnect] : [get, get, "Updating the install record", reconnect];
+}
+
+function repairReview(downloads: number) {
+  return downloads === 0 ? /no download is needed/iu : /downloads or builds a verified gateway/u;
+}
+
+function repairNext(ok: boolean) {
+  return ok ? /settings and this session were kept.*choose Status/iu : /choose Reconnect/iu;
+}
+
+function openRepairReview(screen: Screen) {
+  const model = new MenuModel(screen);
+  model.activate("review");
+  assert(model.top.kind === "report");
+  return model.top.lines().join("\n");
+}
+
 describe("saved Peers setup records", () => {
   test.each([
     { stage: "fresh", count: -1, outcome: repairComplete, downloads: 1 },
@@ -200,7 +240,11 @@ describe("saved Peers setup records", () => {
         await verifyCommit();
         rejectReconnect(expectedOutcome.ok);
       });
-      const acquire = vi.fn<SetupBackend["acquire"]>(async () => replacement.executable);
+      const acquire = vi.fn<SetupBackend["acquire"]>(async (_root, progress) => {
+        progress("Acquiring the reviewed release");
+        progress("Verifying the downloaded program");
+        return replacement.executable;
+      });
       const acquisition = vi.fn<(remote: boolean) => Promise<Acquisition>>(async () => ({
         backend: { acquire },
         description: "replacement",
@@ -214,7 +258,24 @@ describe("saved Peers setup records", () => {
       const route = await repairRoute(box.agentDir, acquisition, reconnect);
       assert(route, "repair not offered");
       expect(acquire).not.toHaveBeenCalled();
-      const result = await approve(route.screen, "Repair installation");
+      const preview = route.screen(failProgress);
+      assert(preview.kind === "list");
+      expect(preview.note).toMatch(
+        /missing, changed or too old.*settings and this session are kept/u,
+      );
+      const [review, apply] = rows(preview);
+      expect(review?.description).toMatch(/changes and keeps/u);
+      expect(apply?.description).toMatch(/replace only the gateway program.*reconnect/iu);
+      const details = openRepairReview(preview);
+      expect(details).toMatch(repairReview(downloads));
+      expect(details).toMatch(/settings and this session are kept.*nothing is restarted/iu);
+      expect(details).toContain(paths.metadata);
+      expect(details).toContain("repair.json");
+      const work = approveWithProgress(route.screen);
+      const result = await work.outcome;
+      expect(work.steps).toStrictEqual(repairSteps(downloads));
+      expect(work.planned).toStrictEqual(repairSteps(1).slice(1));
+      expect(result.next).toMatch(repairNext(expectedOutcome.ok));
       expect(result).toMatchObject(expectedOutcome);
       expect(outcomeLevel(result)).toBe(expectedRepairLevel(expectedOutcome.ok));
       await verifyCommit();
@@ -230,6 +291,49 @@ describe("saved Peers setup records", () => {
       expect(replacement.calls().slice(-2)).toStrictEqual([versionCall, lockCall(paths)]);
     },
   );
+
+  test.each([
+    { name: "readable by other users", edit: async (path: string) => chmod(path, 0o755) },
+    {
+      name: "a link to a moved directory",
+      edit: async (path: string) => {
+        await rename(path, `${path}.moved`);
+        await symlink(`${path}.moved`, path);
+      },
+    },
+  ])("Repair refuses a setup folder that is $name before probing any helper", async ({ edit }) => {
+    const { box, paths, old, replacement } = await repairFixture();
+    await edit(paths.directory);
+    const acquire = vi.fn<() => Promise<Acquisition>>(unexpected);
+    await unchanged(box.agentDir, async () => {
+      await expect(repairRoute(box.agentDir, acquire)).rejects.toMatchObject({
+        message: matches(/folder is not private.*repair stopped/u),
+      });
+    });
+    expect(acquire).not.toHaveBeenCalled();
+    expect(old.calls()).toStrictEqual([]);
+    expect(replacement.calls()).toStrictEqual([]);
+  });
+
+  test.each([
+    { field: "program path", changes: { executable: "/different-gateway" } },
+    { field: "program hash", changes: { sha256: "f".repeat(64) } },
+  ])("Repair blocks when installed.json disagrees about the $field", async ({ changes }) => {
+    const { box, paths, old, setup, replacement } = await repairFixture();
+    await privateFile(
+      paths.installed,
+      json({ executable: setup.executable, sha256: setup.executableSha256, ...changes }),
+    );
+    const acquire = vi.fn<() => Promise<Acquisition>>(unexpected);
+    await unchanged(box.agentDir, async () => {
+      await expect(repairRoute(box.agentDir, acquire)).rejects.toMatchObject({
+        message: matches(/records disagree about the gateway program.*files were kept/u),
+      });
+    });
+    expect(acquire).not.toHaveBeenCalled();
+    expect(old.calls()).toStrictEqual([]);
+    expect(replacement.calls()).toStrictEqual([]);
+  });
 
   test("repair stops on a concurrent metadata edit made during acquisition", async () => {
     const { box, old, replacement, paths, repair } = await repairFixture();
@@ -562,6 +666,115 @@ describe("saved Peers setup records", () => {
       expect(socket.frames).toStrictEqual([]);
     },
   );
+
+  test.each([
+    {
+      name: "connected",
+      ok: true,
+      reconnect: async () => undefined,
+      next: /this Pi is connected/iu,
+    },
+    {
+      name: "no reconnect facility",
+      ok: false,
+      reconnect: undefined,
+      next: /open a new Pi session/iu,
+    },
+    {
+      name: "reconnect refused",
+      ok: false,
+      reconnect: async () => {
+        throw new RefusalError("saved settings require review", "Open /peers again");
+      },
+      next: /saved settings require review.*open \/peers again/iu,
+    },
+  ])(
+    "Update reports installation separately from connecting ($name)",
+    async ({ ok, reconnect, next }) => {
+      const { box, paths, ledger, replacement, repair } = await repairFixture(localCaps);
+      const adapter = await readFile(paths.adapter);
+      const gateway = await readFile(paths.gateway);
+      const restart = vi.fn<Restart>(unexpected);
+      const offer = await updateRoute(
+        box.agentDir,
+        pinned,
+        async () => ({
+          description: "Verified release",
+          backend: {
+            acquire: async (_root, progress) => {
+              progress("Acquiring the revised release");
+              progress("Verifying the download");
+              return replacement.executable;
+            },
+          },
+        }),
+        { running: undefined, restart },
+        reconnect,
+      );
+      assert(offer);
+      const preview = offer.screen(failProgress);
+      assert(preview.kind === "list");
+      expect(preview.note).toMatch(/restart once only if its machine name matches/u);
+      const details = openRepairReview(preview);
+      expect(details).toMatch(/downloads or builds the verified gateway/u);
+      expect(details).toMatch(/settings and keys are kept/iu);
+      expect(details).toContain("repair.json");
+      expect(rows(preview)[0]?.description).toMatch(/downloads, changes and restarts/u);
+      expect(rows(preview)[1]?.description).toMatch(
+        /restart.*once if its machine name matches.*reconnect/u,
+      );
+      const work = approveWithProgress(offer.screen);
+      const result = await work.outcome;
+      expect(work.steps).toStrictEqual([
+        "Getting the verified gateway",
+        "Getting the verified gateway",
+        "Updating the install record",
+        "Checking whether to restart the gateway",
+        "Reconnecting this Pi",
+      ]);
+      expect(work.planned).toStrictEqual(work.steps.slice(1));
+      expect(result.ok).toBe(ok);
+      expect(result.headline).toContain(`Gateway ${pinned} installed`);
+      expect(result.next).toMatch(next);
+      await expect(readFile(paths.adapter)).resolves.toStrictEqual(adapter);
+      await expect(readFile(paths.gateway)).resolves.toStrictEqual(gateway);
+      await expect(readFile(paths.metadata, "utf8")).resolves.toBe(json(ledger.nextManaged));
+      await expect(tree(repair)).resolves.toBeUndefined();
+      expect(restart).not.toHaveBeenCalled();
+    },
+  );
+
+  test("Update failure before the install record is written gives retry advice and no reconnect", async () => {
+    const { box, paths, replacement } = await repairFixture(localCaps);
+    const restart = vi.fn<Restart>(unexpected);
+    const reconnect = vi.fn<Reconnect>(unexpected);
+    const offer = await updateRoute(
+      box.agentDir,
+      pinned,
+      async () => ({
+        description: "Verified release",
+        backend: {
+          acquire: async () => {
+            throw new Error("Download unavailable");
+          },
+        },
+      }),
+      { running: undefined, restart },
+      reconnect,
+    );
+    assert(offer);
+    await unchanged(box.agentDir, async () => {
+      const result = await approve(offer.screen, "Update gateway");
+      expect(result.ok).toBe(false);
+      expect(result.headline).toMatch(/update failed/iu);
+      expect(result.next).toMatch(/settings were not changed.*try again/iu);
+      expect(result.technical).toContain("Download unavailable");
+      await expect(tree(paths.journal)).resolves.toBeUndefined();
+    });
+    expect(restart).not.toHaveBeenCalled();
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(replacement.calls()).toStrictEqual([]);
+  });
 
   test("approved repair never executes a replaced old gateway and keeps the reviewed pairing and key floor", async () => {
     const {

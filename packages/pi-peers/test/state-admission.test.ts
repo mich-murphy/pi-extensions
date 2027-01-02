@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, expect, test } from "vitest";
-import type { Message, PeerRef } from "../protocol/schema.js";
+import { ProtocolError } from "../protocol/json.js";
+import type { Message, PeerRef, WorkRef } from "../protocol/schema.js";
 import { createState } from "../state/core.js";
 import type {
   AdmissionOutcome,
@@ -754,5 +755,109 @@ describe("receiving state operation guards", () => {
       receipts: 1,
       relations: 1,
     });
+  });
+});
+
+describe("receiving state configuration", () => {
+  test.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects an invalid inbox message limit of %s and identifies the field",
+    (inboxMessages) => {
+      expect(() => fixture({ inboxMessages })).toThrow(
+        new TypeError("Invalid state limit: inboxMessages"),
+      );
+    },
+  );
+
+  test.each([
+    { limits: { receiptTtlMs: 599_999 } },
+    { limits: { relationTtlMs: 86_400_001 } },
+    { limits: { recipientsPerWork: 9 } },
+  ])("rejects $limits independently of the other limits", ({ limits }) => {
+    expect(() => fixture(limits)).toThrow(/v1 retention or fanout/u);
+  });
+
+  test("keeps a retired delivery until the longer configured receipt lifetime elapses", () => {
+    const { core, controls, offers } = fixture({ receiptTtlMs: 600_001 });
+    expect(core.admit(request)).toStrictEqual(accepted(request.message.id));
+    expect(core.retire(key(request))).toBe(true);
+    controls.now = 600_000;
+    expect(core.admit(request)).toStrictEqual(accepted(request.message.id));
+    expect(offers).toHaveLength(1);
+    controls.now = 600_001;
+    expect(core.admit(request)).toStrictEqual(accepted(request.message.id));
+    expect(offers).toHaveLength(2);
+  });
+});
+
+function workOwnedBy(kind: WorkRef["kind"], owner: PeerRef): WorkRef {
+  return kind === "request"
+    ? { kind, origin: owner, requestId: hexId(0) }
+    : { kind, publisher: owner, key: hexId(0) };
+}
+
+describe("relation isolation", () => {
+  test("verifies a reply when one of several recipients for the same request matches", () => {
+    const { core } = fixture();
+    const otherRecipient = requester(4);
+    expect(
+      core.rememberOutgoing({ to: otherRecipient, scopeId: "team", message: request.message }),
+    ).toMatchObject({ tag: "ok" });
+    expect(
+      core.rememberOutgoing({ to: from, scopeId: "team", message: request.message }),
+    ).toMatchObject({ tag: "ok" });
+    const input = update(2, { message: replyMessage(hexId(2)) });
+    expect(core.admit(input)).toStrictEqual(accepted(hexId(2), "verified"));
+  });
+
+  test("does not treat an incoming self-addressed request as an outgoing request", () => {
+    const { core } = fixture();
+    const incoming = { ...request, from: to };
+    expect(core.admit(incoming)).toStrictEqual(accepted(request.message.id));
+    const input = update(2, { from: to, message: replyMessage(hexId(2)) });
+    expect(core.admit(input)).toStrictEqual(accepted(hexId(2), "unresolved"));
+  });
+
+  test("does not spend an incoming fanout slot on an outgoing relation", () => {
+    const { core } = fixture({ recipientsPerWork: 1 });
+    const incoming = rootedRequest(3, from, "team");
+    const outgoing = { to: from, scopeId: "team", message: { ...incoming.message, id: hexId(4) } };
+    expect(core.rememberOutgoing(outgoing)).toMatchObject({ tag: "ok" });
+    expect(core.admit(incoming)).toStrictEqual(accepted(hexId(3)));
+  });
+
+  test.each(["request", "publication"] as const)(
+    "isolates fanout by the full owner of a %s root",
+    (kind) => {
+      const { core } = fixture({ recipientsPerWork: 1 });
+      const firstOwner = to;
+      const secondOwner = { ...to, runtimeNonce: "c".repeat(32) };
+      const first = update(4, {
+        message: message({ id: hexId(4), kind: "request", work: workOwnedBy(kind, firstOwner) }),
+      });
+      const blocked = update(5, {
+        from: requester(4),
+        message: { ...first.message, id: hexId(5) },
+      });
+      const independent = {
+        ...blocked,
+        message: { ...blocked.message, work: workOwnedBy(kind, secondOwner) },
+      };
+      expect(core.admit(first)).toStrictEqual(accepted(hexId(4)));
+      expectAtomicRefusal(core, blocked, overloaded(hexId(5), "relations"));
+      expect(core.admit(independent)).toStrictEqual(accepted(hexId(5)));
+    },
+  );
+
+  test("does not record an oversized outgoing request or correlate its later reply", () => {
+    const { core } = fixture();
+    const outgoing = {
+      to: from,
+      scopeId: "team",
+      message: { ...request.message, content: "\u0001".repeat(6000) },
+    };
+    expect(() => core.rememberOutgoing(outgoing)).toThrow(ProtocolError);
+    expect(core.stats()).toStrictEqual(zero);
+    const input = update(2, { message: replyMessage(hexId(2)) });
+    expect(core.admit(input)).toStrictEqual(accepted(hexId(2), "unresolved"));
   });
 });

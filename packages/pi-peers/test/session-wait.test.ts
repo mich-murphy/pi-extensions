@@ -109,6 +109,18 @@ describe("Peers session wait", () => {
     },
   );
 
+  test("clears the waiting footer immediately on cancellation", async () => {
+    testClock();
+    const host = memoryAdapterSession();
+    await host.register();
+    const controller = new AbortController();
+    const waiting = host.session.waitForMessage(3, controller.signal);
+    expect(host.statuses.items.at(-1)).toContain("waiting");
+    controller.abort();
+    await expect(waiting).resolves.toBe("cancelled");
+    expect(host.statuses.items.at(-1)).toBe("peers ✓");
+  });
+
   test("aborting a completed wait leaves the unread delivery takeable", async () => {
     const clock = testClock();
     const host = memoryAdapterSession();
