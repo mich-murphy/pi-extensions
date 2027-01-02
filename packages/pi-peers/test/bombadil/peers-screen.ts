@@ -1,5 +1,6 @@
 import type { State } from "@antithesishq/bombadil/terminal";
 import { screenRows } from "../../../../test-support/bombadil-screen.ts";
+import { settledScreens } from "./settled-screen.ts";
 
 const SELECT_HINT = /^↑↓ navigate\s+\S+ select\s+\S+ cancel$/u;
 const INPUT_HINT = /^\S+ submit\s+\S+ cancel$/u;
@@ -158,7 +159,7 @@ export function readPeers(screen: ReadonlyArray<string>) {
   };
 }
 
-export function readScreen(state: State) {
+export function readScreen(state: Pick<State, "grid">) {
   const rows = screenRows(state);
   return {
     ...readPeers(rows),
@@ -168,3 +169,5 @@ export function readScreen(state: State) {
 }
 
 export type Screen = ReturnType<typeof readScreen>;
+
+export const settledScreen = settledScreens(readScreen);

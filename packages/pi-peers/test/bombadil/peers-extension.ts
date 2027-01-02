@@ -4,6 +4,7 @@ import type { Api, AssistantMessage, Model, TranscriptContext } from "@earendil-
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Option, Schema } from "effect";
+import { showHandledInput } from "./handled-input.ts";
 
 const directory = process.env.BOMBADIL_INBOX ?? "";
 const admissionFile = join(directory, "admitted");
@@ -66,6 +67,7 @@ function registerProbe(pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     show(ctx);
+    showHandledInput(ctx);
     watchFile(admissionFile, { interval: 50, persistent: false }, () => {
       show(ctx);
     });

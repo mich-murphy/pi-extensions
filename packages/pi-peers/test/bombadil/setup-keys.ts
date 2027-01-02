@@ -5,9 +5,9 @@ import type { ActionGenerator } from "@antithesishq/bombadil/actions";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
 import { CharSets, typeFromSet } from "@antithesishq/bombadil/terminal/defaults/actions";
-import { typedText } from "../../../../test-support/bombadil-screen.ts";
-import { readScreen } from "./peers-screen.ts";
 import type { Screen } from "./peers-screen.ts";
+import { settledScreen } from "./peers-screen.ts";
+import { KEYS_PI_SCROLLS_WITH_BEFORE_EXTENSIONS_SEE_THEM } from "./settled-screen.ts";
 
 export const ESCAPE = "\u001B";
 export const ENTER = "\r";
@@ -23,9 +23,10 @@ const ROOT_OUTCOMES = new Map([
   ["Disable", /^(?:✓ Peers turned off|✗ Reset failed: |✗ Failed: )/u],
 ]);
 
-export const ui = extract(readScreen);
+export const ui = extract((state: State) => settledScreen(state).screen);
+const settled = extract((state: State) => settledScreen(state).settled);
 const exitStatus = extract((state: State) => state.exitStatus);
-export const lastKey = extract(typedText);
+export const lastKey = extract((state: State) => settledScreen(state).pressed);
 export const idle = (): boolean => {
   const view = ui.current;
   return (
@@ -66,7 +67,13 @@ export function commands(weights: {
 }
 
 const ANSWER = String.raw`127\.0\.0\.1:[0-9]{1,5}|\[::1\]:[0-9]{2,5}|[a-z][a-z0-9-]{0,12}|/[a-z]{1,8}(/[a-z.]{1,8}){0,2}|[0-9a-f]{64}|[A-Za-z ]{0,20}`;
-const NAVIGATE = CharSet.fromLiterals(UP, DOWN, "j", "k", "\u001B[5~", "\u001B[6~");
+const NAVIGATE = CharSet.fromLiterals(
+  UP,
+  DOWN,
+  "j",
+  "k",
+  ...KEYS_PI_SCROLLS_WITH_BEFORE_EXTENSIONS_SEE_THEM,
+);
 const editing = () => ui.current?.dialog?.input === true;
 
 export function dialogKeys(escape: number) {
@@ -149,15 +156,13 @@ let probeSeenOnce = false;
 let previous: Screen | undefined;
 
 const visits = extract((sample: State) => {
-  const current = readScreen(sample);
+  const { screen: current, pressed } = settledScreen(sample);
   rootReachedOnce ||= current.dialog?.title === "Peers";
   setupReachedOnce ||=
     current.dialog?.title === "Setup" &&
     current.dialog.options.some((option) => option.startsWith("Apply:"));
   backTakenOnce ||=
-    typedText(sample) === ESCAPE &&
-    previous?.dialog?.title === "Status" &&
-    current.dialog?.title === "Peers";
+    pressed === ESCAPE && previous?.dialog?.title === "Status" && current.dialog?.title === "Peers";
   outcomeSeenOnce ||= current.outcome !== null;
   probeSeenOnce ||= current.probe !== null;
   previous = current;
@@ -177,12 +182,16 @@ const openingKeys = actions(() => {
 
 export function withRootAndBack(walk: ActionGenerator<ActionTemplate>) {
   return weighted([
-    [1, openingKeys.when(() => !visits.current?.backTakenOnce)],
-    [1, walk.when(() => visits.current?.backTakenOnce ?? false)],
+    [1, openingKeys.when(() => settled.current && !visits.current.backTakenOnce)],
+    [1, walk.when(() => settled.current && visits.current.backTakenOnce)],
+    [1, actions(() => [wait]).when(() => !settled.current)],
   ]);
 }
 
 export const piKeepsRunning: Formula = always(() => exitStatus.current === null);
+export const inputIsHandled: Formula = always(() =>
+  eventually(() => settled.current).within(20, "seconds"),
+);
 export const probeAppears: Formula = eventually(
   () => visits.current?.probeSeenOnce ?? false,
 ).within(20, "seconds");
@@ -229,10 +238,9 @@ let submitted = "";
 let previousScreen: Screen | undefined;
 let reviewParent: string | null | undefined;
 const origin = extract((sample: State) => {
-  const screen = readScreen(sample);
+  const { screen, pressed } = settledScreen(sample);
   const before = previousScreen?.dialog?.title;
   const title = screen.dialog?.title;
-  const pressed = typedText(sample);
   if (pressed === ENTER && previousScreen !== undefined && previousScreen.commandDraft !== null) {
     submitted = previousScreen.commandDraft;
   }

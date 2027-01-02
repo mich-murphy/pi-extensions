@@ -2,9 +2,8 @@ import { always, eventually, next } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { actions, extract } from "@antithesishq/bombadil/terminal";
 import type { State } from "@antithesishq/bombadil/terminal";
-import { typedText } from "../../../../test-support/bombadil-screen.ts";
-import { readScreen } from "./peers-screen.ts";
 import type { Screen } from "./peers-screen.ts";
+import { settledScreen } from "./peers-screen.ts";
 import {
   approve,
   choose,
@@ -28,7 +27,7 @@ const READY = "Apply: Ready";
 const seen = { invalid: false, machine: "", permission: false, cancelled: false };
 let previous: Screen | undefined;
 
-function recordPermissions(view: Screen, pressed: ReturnType<typeof typedText>) {
+function recordPermissions(view: Screen, pressed: string | null) {
   seen.permission ||=
     previous?.dialog?.selected?.startsWith("push: On") === true &&
     pressed === ENTER &&
@@ -43,8 +42,7 @@ function recordPermissions(view: Screen, pressed: ReturnType<typeof typedText>) 
 }
 
 const edits = extract((sample: State) => {
-  const view = readScreen(sample);
-  const pressed = typedText(sample);
+  const { screen: view, pressed } = settledScreen(sample);
   const typed = previous?.dialog?.inputText ?? "";
   seen.invalid ||= view.dialog?.input === true && INVALID_MACHINE.test(view.text);
   if (
