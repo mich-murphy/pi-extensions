@@ -216,12 +216,26 @@ const openingKeys = actions(() => {
   return [openRootKey(shown)];
 });
 
-const openedAndBack = () => opening.current?.openingFinished;
+const openedAndBack = (): boolean => opening.current?.openingFinished ?? false;
+
+let progressEscapeSent = false;
+
+const progressEscapePending = extract((state: State) => {
+  progressEscapeSent =
+    readScreen(state).kind === "progress" && (progressEscapeSent || typedText(state) === ESCAPE);
+
+  return progressEscapeSent;
+});
+
+const nextKeyCouldMergeWithUnreadEscape = (): boolean => progressEscapePending.current ?? false;
+
+const waitForEscape = actions(() => [{ Resize: { columns: 100, rows: 40 } }]);
 
 export function withRootAndBack(walk: ActionGenerator<ActionTemplate>) {
   return weighted([
     [1, openingKeys.when(() => !openedAndBack())],
-    [1, walk.when(openedAndBack)],
+    [1, walk.when(() => openedAndBack() && !nextKeyCouldMergeWithUnreadEscape())],
+    [1, waitForEscape.when(nextKeyCouldMergeWithUnreadEscape)],
   ]);
 }
 
@@ -257,14 +271,19 @@ const LOADING = "Checking…";
 const SCREEN_COMMANDS = new Set(["\u0015/peers setup", "\u0015/peers reset"]);
 let commandArmed = false;
 let commandUntouched = false;
+let menuShownBeforeKey = false;
 
 const untouchedCommand = extract((state: State) => {
   const typed = typedText(state);
 
   if (typed !== null) {
-    commandUntouched = commandArmed && typed === ENTER;
+    const enterMissedTheMenu = commandUntouched && !menuShownBeforeKey;
+    commandUntouched = typed === ENTER && (commandArmed || enterMissedTheMenu);
     commandArmed = SCREEN_COMMANDS.has(typed);
   }
+
+  const { titleShown, hintShown } = readScreen(state);
+  menuShownBeforeKey = titleShown || hintShown;
 
   return commandUntouched;
 });
@@ -281,10 +300,13 @@ function backFrom(before: Screen): ReadonlyArray<string | null> | undefined {
   return before.kind === "outcome" ? ["Peers"] : [before.path.slice(0, -1).join(" › ")];
 }
 
+const SAMPLES_A_PAUSED_PI_MAY_KEEP_SHOWING_PROGRESS = 10;
+
 export const escapeGoesBack: Formula = escapeLandsOn(
   () => ui.current,
   () => lastKey.current,
   backFrom,
+  (before) => (before.kind === "progress" ? SAMPLES_A_PAUSED_PI_MAY_KEEP_SHOWING_PROGRESS : 0),
 );
 
 const FIRST_ESCAPE_MAY_ARRIVE_AFTER_THE_COMMAND_SCREEN_OPENED = [null, "Peers"];

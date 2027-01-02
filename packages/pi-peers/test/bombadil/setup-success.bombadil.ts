@@ -112,6 +112,16 @@ const memory = extract((state: State): Facts => {
 
 const facts = (): Facts | undefined => memory.current;
 
+const turnedOffBeforeStatusSeen = (): boolean => {
+  const seen = facts();
+
+  return (
+    seen !== undefined && !seen.statusSeen && seen.turnedOff > 0 && ui.current?.footer !== "peers ✓"
+  );
+};
+
+const needsSetup = (): boolean => facts()?.succeeded !== true || turnedOffBeforeStatusSeen();
+
 function choose(selected: string | null, row: string): ActionTemplate {
   return key(selected === row ? ENTER : UP);
 }
@@ -125,7 +135,7 @@ function successMenuKey(view: Screen | undefined, rootRow: string): ActionTempla
     return choose(view.selected, rootRow);
   }
 
-  return view?.kind === "list" && view.path?.[1] === "Reset"
+  return rootRow === "Reset" && view?.kind === "list" && view.path?.[1] === "Reset"
     ? choose(view.selected, RESET_ROW)
     : key(ESCAPE);
 }
@@ -155,9 +165,9 @@ export const successKeys = withRootAndBack(
       ),
     ],
     [30, menuKeys(4).when(() => facts()?.succeeded !== true || renameWalkDone())],
-    [25, towardApply.when(() => facts()?.succeeded !== true)],
+    [25, towardApply.when(needsSetup)],
     [25, renameKeys.when(() => facts()?.succeeded === true && !renameWalkDone())],
-    [25, afterSuccess.when(renameWalkDone)],
+    [25, afterSuccess.when(() => renameWalkDone() && !turnedOffBeforeStatusSeen())],
     [1, resize.when(renameWalkDone)],
   ]),
 );

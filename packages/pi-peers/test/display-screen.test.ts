@@ -256,12 +256,15 @@ describe("Bombadil screen facts", () => {
     ["✗ Setup failed: no verified gateway download for this platform", "fail"],
     ["✗ Reset failed: pi-peers.json was edited by hand", "fail"],
     ["✗ Failed: unexpected error", "fail"],
-    ["✓ Gateway updated to 1.2.3", "ok"],
+    ["✓ Gateway 1.2.3 installed", "ok"],
+    ["✓ Connected with the saved settings", "ok"],
+    ["✓ Linked over Tailscale — 100.64.0.1:4747", "ok"],
     ["! Gateway update saved", "pending"],
     ["✗ Update failed: unexpected error", "fail"],
     ["! Settings saved — not active yet", null],
     ["✗ Setup failed — unexpected error", null],
     ["✓ Config file: ok", null],
+    ["✓ Gateway: Socket found. Run /peers status to see the live connection.", null],
     ["Machine: alpha", null],
   ])("classifies headline %s as %s", (headline, outcome) => {
     expect(outcomeOf(headline)).toBe(outcome);
