@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Hegel } from "@hegeldev/hegel";
 import type { TestCase } from "@hegeldev/hegel";
 import { arrays, integers, sampledFrom, tuples } from "@hegeldev/hegel/generators";
 import { describe, expect, test } from "vitest";
@@ -6,8 +7,9 @@ import { assertHegel, propertySettings } from "../../../test-support/hegel-setti
 import { MessageAliases } from "../adapter/aliases.js";
 import { Handles } from "../adapter/handles.js";
 import type { Bound } from "../adapter/handles.js";
-import { composeLabel } from "../adapter/label.js";
-import { remotePeer } from "./support/frames.js";
+import { connectLabel } from "../adapter/label.js";
+import { config, remotePeer } from "./support/frames.js";
+import { sandbox } from "./support/sandbox.js";
 
 const sessions = ["same", "other"] as const;
 const identities = sessions.flatMap((sessionId) =>
@@ -156,24 +158,17 @@ const toClean = (glyphs: Array<string>) =>
     .replaceAll(/ +/gu, " ");
 const fits = (value: string) => Buffer.byteLength(value, "utf8") <= 128;
 
-function assertLabelPrefix(tc: TestCase) {
-  const [location, session, configured, branch] = tc.draw(
+async function labelWithExpected(tc: TestCase) {
+  const [location, session, configured] = tc.draw(
     tuples(
       arrays(parts, { maxSize: 100 }),
       arrays(parts, { maxSize: 70 }),
       arrays(parts, { maxSize: 35 }),
-      arrays(parts, { minSize: 1, maxSize: 35 }),
     ),
     "label parts",
   );
-  const cleanBranch = toClean(branch);
   const ordered = [
-    ...new Set([
-      toClean(location) || "cwd",
-      toClean(session),
-      toClean(configured),
-      `branch ${cleanBranch} at connect`.replaceAll(/ +/gu, " "),
-    ]),
+    ...new Set([toClean(location), toClean(session), toClean(configured), "derived from s-2971"]),
   ].filter((part) => part !== "");
   const intact = ordered
     .map((_part, index) => ordered.slice(0, index + 1).join(" · "))
@@ -182,16 +177,19 @@ function assertLabelPrefix(tc: TestCase) {
   const clipped = leading
     .map((_glyph, index) => `${leading.slice(0, index + 1).join("")}…`)
     .findLast((prefix) => fits(prefix));
-  expect(
-    composeLabel({
-      machineId: "alpha",
-      cwd: "/work/cwd",
-      worktree: location.join(""),
-      sessionName: session.join(""),
-      configured: configured.join(""),
-      branch: branch.join(""),
+  const cwd = `/${location.join("")}`;
+  const label = await connectLabel(config({ label: configured.join("") }), {
+    getCwd: () => cwd,
+    getSessionName: () => session.join(""),
+    getHeader: () => ({
+      type: "session",
+      id: "child",
+      timestamp: "2025-01-01T00:00:00.000Z",
+      cwd,
+      parentSession: "/sessions/t_abc.jsonl",
     }),
-  ).toBe(intact ?? clipped);
+  });
+  return { label, expected: intact ?? clipped };
 }
 
 describe("Generated routing histories", () => {
@@ -203,7 +201,14 @@ describe("Generated routing histories", () => {
     assertHegel(propertySettings(70), assertAliasHistory);
   });
 
-  test("retains the longest fitting prefix of mixed Unicode label parts", () => {
-    assertHegel(propertySettings(70), assertLabelPrefix);
+  test("retains the longest fitting prefix of mixed Unicode label parts", async () => {
+    const box = await sandbox();
+    box.setEnv("PATH", box.home);
+    await new Hegel(async (tc) => {
+      const { label, expected } = await labelWithExpected(tc);
+      expect(label).toBe(expected);
+    })
+      .settings(propertySettings(70))
+      .run();
   });
 });

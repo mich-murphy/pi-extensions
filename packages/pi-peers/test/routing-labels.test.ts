@@ -1,11 +1,59 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { composeLabel } from "../adapter/label.js";
-import type { LabelFacts } from "../adapter/label.js";
+import { connectLabel } from "../adapter/label.js";
+import { config } from "./support/frames.js";
+import { sandbox } from "./support/sandbox.js";
 
-const defaults = { machineId: "alpha", cwd: "/work/pi-extensions", configured: "Pi" };
+type Facts = {
+  readonly cwd?: string;
+  readonly configured?: string;
+  readonly worktree?: string;
+  readonly sessionName?: string;
+  readonly parentSession?: string;
+  readonly branch?: string;
+};
+
+async function label({
+  cwd = "/work/pi-extensions",
+  configured = "Pi",
+  worktree,
+  sessionName,
+  parentSession,
+  branch,
+}: Facts) {
+  const box = await sandbox();
+  const answer = join(box.home, "answer");
+  box.setEnv("PATH", box.home);
+  if (worktree !== undefined) {
+    await writeFile(`${answer}--show-toplevel`, `/work/${worktree}\n`);
+  }
+  if (branch !== undefined) {
+    await writeFile(`${answer}--abbrev-ref`, `${branch}\n`);
+  }
+  if (worktree !== undefined || branch !== undefined) {
+    await writeFile(join(box.home, "git"), `#!/bin/sh\nexec /bin/cat "${answer}$4"\n`, {
+      mode: 0o700,
+    });
+  }
+  return connectLabel(config({ label: configured, shareBranch: true }), {
+    getCwd: () => cwd,
+    getSessionName: () => sessionName,
+    getHeader: () =>
+      parentSession === undefined
+        ? null
+        : {
+            type: "session",
+            id: "child",
+            timestamp: "2025-01-01T00:00:00.000Z",
+            cwd,
+            parentSession,
+          },
+  });
+}
 
 describe("Routing labels", () => {
-  test.each<{ name: string; facts: Partial<LabelFacts>; label: string }>([
+  test.each<{ name: string; facts: Facts; label: string }>([
     { name: "cwd fallback", facts: {}, label: "pi-extensions · Pi" },
     {
       name: "worktree override with name, lineage and branch",
@@ -89,8 +137,8 @@ describe("Routing labels", () => {
       },
       label: "界 repo · � 😀 · C é · branch f x at connect",
     },
-  ])("composes a label with $name", ({ facts, label }) => {
-    expect(composeLabel({ ...defaults, ...facts })).toBe(label);
+  ])("composes a label with $name", async ({ facts, label: expected }) => {
+    await expect(label(facts)).resolves.toBe(expected);
   });
 
   test.each([
@@ -104,7 +152,7 @@ describe("Routing labels", () => {
     ["three-byte text one byte over cap", `${"界".repeat(42)}abc`, `${"界".repeat(41)}…`],
     ["astral text at cap", "😀".repeat(32), "😀".repeat(32)],
     ["astral text one byte over cap", `${"😀".repeat(32)}a`, `${"😀".repeat(31)}…`],
-  ])("uses a whole-code-point prefix for %s", (_name, input, label) => {
-    expect(composeLabel({ ...defaults, worktree: input })).toBe(label);
+  ])("uses a whole-code-point prefix for %s", async (_name, input, expected) => {
+    await expect(label({ cwd: `/work/${input}` })).resolves.toBe(expected);
   });
 });
