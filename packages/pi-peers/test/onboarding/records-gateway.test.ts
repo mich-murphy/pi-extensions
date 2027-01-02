@@ -451,12 +451,9 @@ describe("saved Peers setup records", () => {
         const route = await prepareSetup(box.agentDir, activate, undefined, undefined, noPin);
         const apply = rows(route.screen?.(failProgress)).find((item) => item.label === "Apply");
         expect(apply).toMatchObject({
-          value: contains("Blocked"),
+          value: contains("Blocked: no verified gateway download"),
+          description: contains("See the pi-peers README for manual setup."),
           activation: { kind: "none" },
-        });
-        expect(route.cancelled()).toMatchObject({
-          message: contains("Setup unavailable"),
-          level: "warning",
         });
       });
       expect(activate).not.toHaveBeenCalled();

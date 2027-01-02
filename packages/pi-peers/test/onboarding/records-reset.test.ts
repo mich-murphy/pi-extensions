@@ -25,6 +25,7 @@ import {
   lockCall,
   cacheOnly,
   setUp,
+  setupReport,
   projection,
   isDirectorySnapshot,
 } from "./records-support.js";
@@ -283,11 +284,9 @@ describe("saved Peers setup records", () => {
         description: "offline",
       });
       expect(route.value).toBe("Interrupted");
-      expect(route.cancelled()).toMatchObject({
-        message:
-          "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
-        level: "warning",
-      });
+      expect(setupReport(route)).toContain(
+        "Next: choose Reset to turn peers off, then Setup to start again.",
+      );
       await expect(applyLocal(box.agentDir, plan, denied, ignore)).rejects.toThrow(
         "a setup did not finish",
       );
@@ -348,7 +347,9 @@ describe("saved Peers setup records", () => {
       await unchanged(box.agentDir, async () => {
         const route = await prepareSetup(box.agentDir, unexpected, undefined, undefined, noPin);
         expect(route.value).toBe("Interrupted");
-        expect(route.cancelled().message).toContain("Choose Reset in /peers");
+        expect(setupReport(route)).toContain(
+          "Next: choose Reset to turn peers off, then Setup to start again.",
+        );
       });
       const dispose = vi.fn<() => Promise<void>>(async () => {
         await expect(tree(paths.adapter)).resolves.toBeUndefined();
@@ -459,7 +460,7 @@ describe("saved Peers setup records", () => {
         expect(host.notifications.items).toStrictEqual([
           { message: "Nothing to reset: peers is not set up.", level: "info" },
         ]);
-        expect(host.menu.dialogs).toStrictEqual([]);
+        expect(host.menu.screens).toStrictEqual([]);
       });
       expect(denied.acquire).not.toHaveBeenCalled();
       expect(host.consents.items).toStrictEqual([]);
@@ -488,16 +489,14 @@ describe("saved Peers setup records", () => {
     await privateFile(reset, '{"path": /Users/secret-owner/private}');
     await unchanged(box.agentDir, async () => {
       const command = host.command("reset");
-      const confirm = await host.menu.dialog(0);
+      const confirm = await host.menu.screen(0);
       confirm.answer("Turn off peers");
       await command;
-      const warning = await host.notifications.matching(({ message }) =>
-        message.startsWith("Reset failed:"),
+      const warning = await host.menu.screen(1);
+      expect(warning.title).toContain(
+        `Reset failed: the record of an earlier reset is damaged\nNext: Nothing was turned off. Move ${reset} aside`,
       );
-      expect(warning.message).toContain(
-        `Reset failed: the record of an earlier reset is damaged. Nothing was turned off. Move ${reset} aside`,
-      );
-      expect(warning.message).not.toMatch(/secret-owner|\{"path"/u);
+      expect(warning.title).not.toMatch(/secret-owner|\{"path"/u);
       const statusIndex = host.notifications.items.length;
       await host.command("status");
       const status = await host.notifications.at(statusIndex);
@@ -614,7 +613,7 @@ describe("saved Peers setup records", () => {
       "other-peer",
     ]);
     const reset = initiator.command("reset");
-    const consent = await initiator.menu.dialog(0);
+    const consent = await initiator.menu.screen(0);
     consent.answer("Turn off peers");
     await reset;
     await first.connection.closed;

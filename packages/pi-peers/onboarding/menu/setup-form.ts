@@ -119,7 +119,6 @@ function localRows(
       id: field,
       label: labels[field],
       description: descriptions[field],
-      placeholder: choices()[field],
       get: () => choices()[field],
       save: validated(
         (value) => validateField(field, value),
@@ -174,7 +173,6 @@ function socketRow(draft: SetupDraft, probe: SetupFormOptions["probe"]): Array<R
       id: "socket",
       label: "Socket",
       description: "A short private path for the gateway socket; the default is too long here.",
-      placeholder: "/persistent/private/path/s",
       get: () => draft.socket,
       save: async (value) => {
         const error = validateSocket(value);

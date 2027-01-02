@@ -408,7 +408,6 @@ export async function updateRoute(
 }
 
 export type RepairRoute = {
-  readonly blocked: boolean;
   readonly screen: (progress: Progress) => Screen;
 };
 
@@ -435,7 +434,6 @@ export async function repairRoute(
   const { backend } = route;
 
   return {
-    blocked: backend === undefined,
     screen: (progress) =>
       actionForm({
         title: "Setup",

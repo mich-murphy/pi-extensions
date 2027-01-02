@@ -34,6 +34,7 @@ import { repairRoute, updateRoute } from "../../onboarding/repair.js";
 import type { ActivatePlan, SetupRoute } from "../../onboarding/route.js";
 import { prepareSetup } from "../../onboarding/setup.js";
 import { manageRoute } from "../../onboarding/upgrade.js";
+import { setupReport } from "./records-support.js";
 import { gatewayStub, sandbox, seedManaged, wirePeer } from "./support.js";
 
 function effects(description = "Verified gateway pin 0.4.9 and native fallback pin 0.4.9") {
@@ -216,12 +217,12 @@ describe("Peers menu routes", () => {
     await writeFile(paths.adapter, bytes, { mode: 0o600 });
     const route = await prepareSetup(box.agentDir, activate, supplied);
     expect(route.value).toBe("Managed outside setup");
-    expect(route.cancelled().message).toContain("pi-peers.json was written by hand");
+    expect(setupReport(route)).toContain("pi-peers.json was written by hand");
     box.setEnv("HOME", join(box.root, "missing-home"));
     const missing = await prepareSetup(box.agentDir, activate, supplied);
     expect(missing.value).toBe("Blocked");
-    expect(missing.cancelled().message).toContain(
-      "your home folder can't be found. Check that HOME names a folder that you can open, then reopen Pi.",
+    expect(setupReport(missing)).toContain(
+      "your home folder can't be found.\nNext: Check that HOME names a folder that you can open, then reopen Pi.",
     );
     await expect(readFile(paths.adapter, "utf8")).resolves.toBe(bytes);
     expect(acquire).not.toHaveBeenCalled();
@@ -238,7 +239,7 @@ describe("Peers menu routes", () => {
     const route = await prepareSetup(box.agentDir, activate, undefined, undefined, {
       catalog: { nix: null, native: null },
     });
-    const text = route.cancelled().message;
+    const text = setupReport(route);
     expect(route.value).toBe("Blocked");
     expect(text).toContain("the record of the installed gateway program is damaged");
     expect(text).toContain(paths.directory);
@@ -516,7 +517,6 @@ async function expectRootConsent(action: "reconnect" | "reset") {
           value: "Manage",
           description: "",
           configured: true,
-          cancelled: () => ({ message: "Cancelled", level: "info" }),
         },
       }),
       started: vi.fn<() => never>(),
@@ -765,8 +765,8 @@ async function expectSocketChanged(when: "appears" | "disappears") {
       finished: (result) => trace.push(`finish:${result.headline}`),
     },
     { consented: (action) => trace.push(`consent:${action}`) },
-    "setup",
   );
+  model.autoOpen("setup");
   model.activate("review");
   expect(lines(model).join("\n")).toContain(
     when === "appears"
@@ -842,8 +842,8 @@ async function expectInterruptedRoute(
   const { activate, acquire, supplied } = effects();
   const route = await prepareSetup(box.agentDir, activate, supplied);
   expect(route.value).toBe("Interrupted");
-  expect(route.cancelled().message).toBe(
-    "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
+  expect(setupReport(route)).toContain(
+    "Next: choose Reset to turn peers off, then Setup to start again.",
   );
   const start = vi.fn<() => never>();
   const screen = route.screen?.(start);

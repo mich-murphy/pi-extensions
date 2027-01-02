@@ -6,7 +6,13 @@ import { AdapterSession } from "../adapter/session.js";
 import type { PeersEventPayloads } from "../index.js";
 import type { Frame, PeerRef } from "../protocol/schema.js";
 import { accept } from "./onboarding/live-support.js";
-import { extensionHost, gatewayStub, rpcMenu, sandbox, seedManaged } from "./onboarding/support.js";
+import {
+  extensionHost,
+  gatewayStub,
+  terminalMenu,
+  sandbox,
+  seedManaged,
+} from "./onboarding/support.js";
 import { config, hexId, message, remotePeer, result, wireDelivery } from "./support/frames.js";
 import { journal } from "./support/journal.js";
 import { wirePeer } from "./support/unix-gateway.js";
@@ -195,7 +201,7 @@ describe("Peers session lifecycle", () => {
 
   test("menu open failures do not expose an unexpected error's private path", async () => {
     const box = await sandbox();
-    const menu = rpcMenu();
+    const menu = terminalMenu();
     const error = Object.assign(
       new Error("EACCES: permission denied, open '/private/secret/pi-peers.json'"),
       { code: "EACCES" },
@@ -207,7 +213,7 @@ describe("Peers session lifecycle", () => {
           ...menu.context,
           ui: {
             ...menu.context.ui,
-            select: async () => {
+            custom: async () => {
               throw error;
             },
           },

@@ -8,7 +8,14 @@ import { setupPaths } from "../../onboarding/backend.js";
 import { storedOutcome } from "../../onboarding/menu/progress.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import { wireDelivery } from "../support/frames.js";
-import { extensionHost, gatewayStub, rpcMenu, sandbox, seedManaged, wirePeer } from "./support.js";
+import {
+  extensionHost,
+  gatewayStub,
+  terminalMenu,
+  sandbox,
+  seedManaged,
+  wirePeer,
+} from "./support.js";
 
 type RuntimeFactory = typeof createAdapterRuntime;
 type RuntimeParts = Parameters<RuntimeFactory>;
@@ -46,8 +53,12 @@ function offline() {
   };
 }
 
-async function answer(menu: ReturnType<typeof rpcMenu>, index: number, value: string | undefined) {
-  const dialog = await menu.dialog(index);
+async function answer(
+  menu: ReturnType<typeof terminalMenu>,
+  index: number,
+  value: string | undefined,
+) {
+  const dialog = await menu.screen(index);
   dialog.answer(value);
   return dialog;
 }
@@ -124,7 +135,7 @@ describe("Peers menu host", () => {
       { message: expect.stringContaining("not enabled") as unknown, level: "info" },
     ]);
     expect(host.statuses.items).toStrictEqual([]);
-    expect(host.menu.dialogs).toStrictEqual([]);
+    expect(host.menu.screens).toStrictEqual([]);
     await absent(box.agentDir);
   });
 
@@ -157,7 +168,10 @@ describe("Peers menu host", () => {
       disposing.resolve(undefined);
       await release.promise;
     });
-    const host = extensionHost(box, { setup: { ...offline(), runtime } });
+    const host = extensionHost(box, {
+      menu: terminalMenu(box.signal, { keepResult: true }),
+      setup: { ...offline(), runtime },
+    });
     await host.start();
     const command = host.command("setup");
     await answer(host.menu, 0, "Label: desk");
@@ -188,6 +202,7 @@ describe("Peers menu host", () => {
       await release.promise;
     });
     const host = extensionHost(box, {
+      menu: terminalMenu(box.signal, { keepResult: true }),
       setup: { ...offline(), runtime: holdOriginalDisposal(hold) },
     });
     await host.start();
@@ -211,6 +226,7 @@ describe("Peers menu host", () => {
     const { paths } = await seedManaged(box, stub.executable);
     const disposed: Array<string> = [];
     const host = extensionHost(box, {
+      menu: terminalMenu(box.signal, { keepResult: true }),
       setup: {
         ...offline(),
         runtime: async (...args) =>
@@ -241,7 +257,7 @@ describe("Peers menu host", () => {
     }
   });
 
-  test.each(["print", "json"] as const)(
+  test.each(["print", "json", "rpc"] as const)(
     "Setup and Reset refuse to open in %s mode",
     async (mode) => {
       const box = await sandbox();
@@ -251,17 +267,17 @@ describe("Peers menu host", () => {
       await host.command("setup");
       await host.command("reset");
       expect(host.notifications.items).toStrictEqual([
-        { message: "/peers setup needs an interactive session.", level: "warning" },
-        { message: "/peers reset needs an interactive session.", level: "warning" },
+        { message: "/peers setup needs Pi's terminal UI.", level: "warning" },
+        { message: "/peers reset needs Pi's terminal UI.", level: "warning" },
       ]);
-      expect(host.menu.dialogs).toStrictEqual([]);
+      expect(host.menu.screens).toStrictEqual([]);
       expect(host.consents.items).toStrictEqual([]);
       expect(setup.backend.acquire).not.toHaveBeenCalled();
       await absent(box.agentDir);
     },
   );
 
-  test("Attended setup cancelled without Apply reports that nothing changed", async () => {
+  test("Closing terminal setup without Apply changes nothing", async () => {
     const box = await sandbox();
     const setup = offline();
     const host = extensionHost(box, { setup });
@@ -272,9 +288,8 @@ describe("Peers menu host", () => {
     expect(form).toMatchObject({ choices: expect.arrayContaining(["Apply: Ready"]) as unknown });
     await answer(host.menu, 1, undefined);
     await command;
-    expect(host.notifications.items).toStrictEqual([
-      { level: "info", message: "Cancelled. Nothing was changed." },
-    ]);
+    expect(host.notifications.items).toStrictEqual([]);
+    expect(host.reports.items).toStrictEqual([]);
     expect(host.consents.items).toStrictEqual([]);
     expect(setup.backend.acquire).not.toHaveBeenCalled();
     await absent(box.agentDir);
@@ -302,7 +317,7 @@ describe("Peers menu host", () => {
       /generation|bounded|replayed|accounting/u,
     );
     expect(host.consents.items).toStrictEqual([]);
-    expect(host.menu.dialogs).toStrictEqual([]);
+    expect(host.menu.screens).toStrictEqual([]);
     await absent(box.agentDir);
   });
 
@@ -387,16 +402,21 @@ describe("Peers menu host", () => {
     });
     await host.start();
     const losing = host.command("");
-    const stale = await host.menu.dialog(0);
-    const winner = rpcMenu();
+    const stale = await host.menu.screen(0);
+    const winner = terminalMenu();
     const winning = host.command("reset", winner);
-    const reset = await winner.dialog(0);
+    const reset = await winner.screen(0);
     expect(trace).toStrictEqual([]);
     reset.answer("Turn off peers");
     await entered.promise;
     stale.answer("Reconnect");
     const remaining = await answer(host.menu, 1, undefined);
-    expect(remaining.title).toBe(`Peers\n${busy}`);
+    expect(remaining.title).toBe(
+      "Peers\nRetry connecting this Pi. It never restarts a shared gateway.",
+    );
+    expect(remaining).toMatchObject({
+      choices: expect.arrayContaining(["Reconnect: Busy"]) as unknown,
+    });
     await losing;
     expect(trace).toStrictEqual(["consent:Disable", "start:Disable"]);
     release.resolve(undefined);
@@ -453,7 +473,7 @@ describe("Peers menu host", () => {
     ]);
     expect(host.messages.items).toHaveLength(1);
     expect(host.consents.items).toStrictEqual([]);
-    expect(host.menu.dialogs).toStrictEqual([]);
+    expect(host.menu.screens).toStrictEqual([]);
     expect(restart).not.toHaveBeenCalled();
     expect(setup.backend.acquire).not.toHaveBeenCalled();
     await expect(readFile(paths.adapter)).resolves.toStrictEqual(original);
@@ -494,7 +514,7 @@ async function expectNoResetTarget(state: string) {
     { message: "Nothing to reset: peers is not set up.", level: "info" },
     { message: expect.stringContaining("not enabled") as unknown, level: "info" },
   ]);
-  expect(host.menu.dialogs).toStrictEqual([]);
+  expect(host.menu.screens).toStrictEqual([]);
   expect(host.consents.items).toStrictEqual([]);
   expect(host.reports.items).toStrictEqual([]);
   expect(setup.backend.acquire).not.toHaveBeenCalled();
@@ -612,15 +632,19 @@ async function expectHeldConsent(staleChoice: "Apply: Ready" | "Reconnect" | "Tu
     await answer(host.menu, index++, "Label: desk");
     await answer(host.menu, index++, "Renamed");
   }
-  const stale = await host.menu.dialog(index++);
+  const stale = await host.menu.screen(index++);
   expect(stale).toMatchObject({ choices: expect.arrayContaining([staleChoice]) as unknown });
-  const winner = rpcMenu();
+  const winner = terminalMenu();
   const winning = host.command("", winner);
   await answer(winner, 0, "Reconnect");
   await entered.promise;
   stale.answer(staleChoice);
-  const again = await host.menu.dialog(index++);
-  expect(again.title).toContain(busy);
+  const again = await host.menu.screen(index++);
+  expect(again.title).toContain(
+    staleChoice === "Reconnect"
+      ? "Retry connecting this Pi. It never restarts a shared gateway."
+      : busy,
+  );
   expect(again.title.split("\n")[0]).toBe(stale.title.split("\n")[0]);
   expect(again).toMatchObject({
     choices: expect.arrayContaining([
@@ -694,7 +718,7 @@ async function expectBusyMenus(host: ReturnType<typeof extensionHost>, trace: Ar
   expect(host.notifications.items).toStrictEqual(
     Array.from({ length: 3 }, () => ({ level: "warning", message: busy })),
   );
-  const visitor = rpcMenu();
+  const visitor = terminalMenu();
   const viewing = host.command("", visitor);
   const root = await answer(visitor, 0, "Setup: Applying…");
   expect(root).toMatchObject({
@@ -757,7 +781,7 @@ async function expectNoClaimAfterShutdown(
   disposed: () => void,
   count: number,
 ) {
-  const pending = await answer(host.menu, 1, "Close");
+  const pending = await host.menu.screen(1);
   expect(pending.title).toContain("! Settings saved but not active yet");
   expect(pending.title).toContain("This session ended");
   await command;

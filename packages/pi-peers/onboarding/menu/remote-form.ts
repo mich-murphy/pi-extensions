@@ -50,7 +50,6 @@ export function remoteRows(draft: RemoteDraft): Array<Row> {
       id: "host",
       label: "Other computer",
       description: HOST_HELP,
-      placeholder: "MagicDNS name or tailnet IP",
       empty: draft.mode === "connect" ? "Required" : "Optional",
       get: () => draft.host,
       save: validated(
@@ -64,7 +63,6 @@ export function remoteRows(draft: RemoteDraft): Array<Row> {
       id: "port",
       label: "Port",
       description: PORT_HELP,
-      placeholder: String(DEFAULT_PORT),
       get: () => draft.port,
       save: validated(portError, (value) => {
         draft.port = value.trim();

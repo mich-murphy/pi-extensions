@@ -45,7 +45,7 @@ export class PeersMenu implements Component, Focusable {
   private clock: ReturnType<typeof setInterval> | undefined;
 
   constructor(
-    private readonly model: MenuModel,
+    readonly model: MenuModel,
     private readonly host: MenuHost,
   ) {
     model.onRefresh = () => {
@@ -214,7 +214,7 @@ export class PeersMenu implements Component, Focusable {
     }
   }
 
-  private cursor(screen: Screen, count: number): number {
+  cursor(screen: Screen, count: number): number {
     return Math.min(Math.max(0, this.cursors.get(screen) ?? 0), Math.max(0, count - 1));
   }
 
@@ -258,7 +258,7 @@ export class PeersMenu implements Component, Focusable {
     }
 
     const input = new Input();
-    input.handleInput(`\u001b[200~${screen.value()}\u001b[201~`);
+    input.setValue(screen.value());
     input.focused = this.hasFocus;
     this.editor = { screen, input };
 

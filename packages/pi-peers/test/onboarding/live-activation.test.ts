@@ -365,9 +365,9 @@ describe("live gateway workflows", () => {
     expect(rival.gatewaySha256).toBe(seed.setup.gatewaySha256);
     const bytes = await settingsBytes(seed.paths);
     review.answer("Back");
-    await answer(work.menu.dialog(3), "Connect and activate: Ready");
+    await answer(work.menu.screen(3), "Connect and activate: Ready");
     await work.done;
-    expect(host.notifications.items.at(-1)?.message).toMatch(/the saved settings changed/iu);
+    expect(work.menu.screens.at(-1)?.title).toMatch(/the saved settings changed/iu);
     await expect(settingsBytes(seed.paths)).resolves.toStrictEqual(bytes);
     expect(restart).not.toHaveBeenCalled();
     expect(socket.frames).toHaveLength(1);

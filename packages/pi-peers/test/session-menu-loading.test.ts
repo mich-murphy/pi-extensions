@@ -13,7 +13,7 @@ import {
 import type { PeersContext } from "../index.js";
 import { setupPaths } from "../onboarding/backend.js";
 import { PeersMenu } from "../onboarding/menu/tui.js";
-import { extensionHost, rpcMenu, sandbox } from "./onboarding/support.js";
+import { extensionHost, terminalMenu, sandbox } from "./onboarding/support.js";
 import type { HostOptions, Sandbox } from "./onboarding/support.js";
 import { journal } from "./support/journal.js";
 
@@ -75,7 +75,7 @@ function terminalHost(box: Sandbox, setup?: HostOptions["setup"]) {
     }
     rows.mockRestore();
   });
-  const menu = rpcMenu(box.signal);
+  const menu = terminalMenu(box.signal);
   const custom: NonNullable<PeersContext["ui"]["custom"]> = async (factory) => {
     const done = Promise.withResolvers<Parameters<Parameters<typeof factory>[3]>[0]>();
     const view = await factory(tui, theme, keybindings, done.resolve);

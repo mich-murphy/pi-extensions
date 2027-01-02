@@ -72,11 +72,7 @@ function resetScreen(state: RootState, progress: Progress, reset: RootOptions["r
   };
 }
 
-export function peersMenu(
-  options: RootOptions,
-  observe?: Consent,
-  start?: "setup" | "reset",
-): MenuModel {
+export function peersMenu(options: RootOptions, observe?: Consent): MenuModel {
   const progress =
     (base: ActionKind): Progress =>
     (title, planned, work, result, override) => {
@@ -196,10 +192,6 @@ export function peersMenu(
     observe,
     options.guard,
   );
-
-  if (start !== undefined) {
-    model.activate(start);
-  }
 
   return model;
 }

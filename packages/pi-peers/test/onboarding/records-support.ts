@@ -9,7 +9,7 @@ import type { Progress } from "../../onboarding/menu/forms.js";
 import type { Screen } from "../../onboarding/menu/model.js";
 import type { Outcome } from "../../onboarding/menu/progress.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
-import type { ActivatePlan } from "../../onboarding/route.js";
+import type { ActivatePlan, SetupRoute } from "../../onboarding/route.js";
 import { gatewayStub, sandbox, seedManaged } from "./support.js";
 
 export const versionCall = ["--version", "--json"];
@@ -154,6 +154,12 @@ export async function setUp(
   });
   await privateFile(seeded.paths.lock, "");
   return { box, old, ...seeded, ...extras(seeded.paths) };
+}
+
+export function setupReport(route: SetupRoute): string {
+  const view = route.screen?.(failProgress);
+  assert(view?.kind === "report", "Expected a read-only setup report");
+  return view.lines().join("\n");
 }
 
 export function rows(screen: Screen | undefined) {

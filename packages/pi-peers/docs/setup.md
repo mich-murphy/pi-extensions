@@ -4,7 +4,7 @@ This page explains what guided setup changes, how to manage or turn off peers, a
 
 ## Use the setup menu
 
-To open or edit the selected row, press <kbd>Enter</kbd>. To go back one level, press <kbd>Esc</kbd>. In the **Peers** menu, <kbd>Esc</kbd> closes the menu. In an RPC client, select **Back** instead. An RPC dialog that you leave for 120 seconds also goes back.
+Run `/peers setup` in Pi's terminal UI. To open or edit the selected row, press <kbd>Enter</kbd>. To go back one level, press <kbd>Esc</kbd>. In the **Peers** menu, <kbd>Esc</kbd> closes the menu.
 
 In a new setup, both permissions are on. `discover` lets other sessions find this one, and `push` lets them send it messages. To change them, open **Permissions**.
 

@@ -10,12 +10,13 @@ import { decodeManaged, parseJson } from "../../onboarding/schema.js";
 import {
   extensionHost,
   gatewayStub,
-  rpcMenu,
+  terminalMenu,
   sandbox,
   seedManaged,
   tailscaleStub,
   wirePeer,
 } from "./support.js";
+import type { MenuScreen } from "./terminal-menu.js";
 
 const status = ["status", "--json", "--peers=false"];
 const whois = (ip: string) => ["whois", "--json", ip];
@@ -143,12 +144,12 @@ async function fixture(options: FixtureOptions = {}) {
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 function setupMenu(f: Fixture) {
-  const menu = rpcMenu(f.box.signal);
+  const menu = terminalMenu(f.box.signal);
   const done = f.host.command("setup", menu);
   let index = 0;
   const dialog = async () =>
     Promise.race([
-      menu.dialog(index++),
+      menu.screen(index++),
       done.then(() => {
         throw new Error("Setup closed before showing the expected dialog");
       }),
@@ -158,10 +159,10 @@ function setupMenu(f: Fixture) {
     shown.answer(label);
   };
 
-  return { done, dialog, choose };
+  return { done, dialog, choose, result: () => menu.screens.at(-1)?.title };
 }
 
-function selectOptions(dialog: Awaited<ReturnType<ReturnType<typeof rpcMenu>["dialog"]>>) {
+function selectOptions(dialog: MenuScreen) {
   return dialog.kind === "select" ? dialog.choices : [];
 }
 
@@ -211,13 +212,13 @@ async function linkForm(
 }
 
 async function reviewedLink(f: Fixture, options: Parameters<typeof linkForm>[1]) {
-  const { form, choose, dialog, done } = await linkForm(f, options);
+  const { form, dialog, ...menu } = await linkForm(f, options);
   form.answer("Review details");
   const review = await dialog();
   expect(review.title).toContain("Your tailnet policy decides what it may do here");
   review.answer("Back");
 
-  return { choose, done };
+  return menu;
 }
 
 async function register(
@@ -271,19 +272,18 @@ function expectNotice(
 function reportContains(
   f: Fixture,
   index: number,
+  immediate: string | undefined,
   headline: string,
   advice: string,
   grant: object,
   notice?: string,
 ): void {
-  const immediate = f.host.notifications.items[index];
-  expect(immediate?.level).toBe("info");
-  expect(immediate?.message).toContain(headline);
-  expect(immediate?.message).toContain(advice);
-  expect(immediate?.message).toContain(next);
+  expect(immediate).toContain(headline);
+  expect(immediate).toContain(advice);
+  expect(immediate).toContain(next);
   const restored = storedOutcome(parseJson(JSON.stringify(f.host.reports.items[index]?.data)));
   expect(restored).toMatchObject({ ok: true, headline, next: `${advice} ${next}` });
-  const shown = immediate?.message.split("\n").find((line) => line.startsWith("{"));
+  const shown = immediate?.split("\n").find((line) => line.startsWith("{"));
   expect(shown).toBeDefined();
   if (restored === undefined || shown === undefined) {
     throw new Error("Expected a printable grant and a restored report");
@@ -295,7 +295,7 @@ function reportContains(
     grant,
   );
   if (notice !== undefined) {
-    expectNotice(notice, immediate?.message, lines);
+    expectNotice(notice, immediate, lines);
   }
 }
 
@@ -400,7 +400,7 @@ async function successfulLink(row: (typeof successCases)[number]) {
     },
   });
   const before = await f.snapshot();
-  const { choose, done } = await reviewedLink(f, { mode, host, port });
+  const { choose, done, result } = await reviewedLink(f, { mode, host, port });
   await expect(f.snapshot()).resolves.toStrictEqual(before);
   expect(f.tailscale.calls()).toStrictEqual([]);
   expect(f.runtime).not.toHaveBeenCalled();
@@ -429,6 +429,7 @@ async function successfulLink(row: (typeof successCases)[number]) {
   reportContains(
     f,
     0,
+    result(),
     `✓ Linked over Tailscale — ${where}`,
     advice,
     expectedGrant(machine, other, scope, mode === "listen" ? (port ?? 7443) : undefined),
@@ -671,7 +672,7 @@ describe("link setup", () => {
       },
     });
     const before = await f.snapshot();
-    const { choose, done } = await reviewedLink(f, row);
+    const { choose, done, result } = await reviewedLink(f, row);
     expect(f.tailscale.calls()).toStrictEqual([]);
     await expect(f.snapshot()).resolves.toStrictEqual(before);
     await choose("Link: Ready");
@@ -682,8 +683,8 @@ describe("link setup", () => {
     expect(report?.ok).toBe(false);
     expect(report?.headline).toMatch(/^✗ Linking failed:/u);
     expect(report?.grant).toBeUndefined();
-    expect(f.host.notifications.items[0]?.message).toContain(row.text);
-    expect(f.host.notifications.items[0]?.level).toBe("error");
+    expect(result()).toContain("✗ Linking failed:");
+    expect(result()).toContain(row.text.replace(". ", "\nNext: "));
     await expect(f.snapshot()).resolves.toStrictEqual(before);
     expect(
       f.gateway.calls().every(([flag]) => ["--version", "--diagnose"].includes(flag ?? "")),
@@ -736,7 +737,7 @@ describe("link setup", () => {
     const advice = "Add the grant to your tailnet policy so dev-01 may use sessions here.";
     const grant = expectedGrant("dev-02", "dev-01", "local");
     const headline = "✓ Linked over Tailscale — connecting to 100.64.0.2:7443";
-    reportContains(f, 0, headline, advice, grant, "No second request was sent.");
+    reportContains(f, 0, first.result(), headline, advice, grant, "No second request was sent.");
     await expect(f.saved()).resolves.toMatchObject({
       gateway: {
         remote: {
@@ -767,7 +768,7 @@ describe("link setup", () => {
       "register",
     ]);
     expect(f.host.consents.items).toStrictEqual(["Link", "Link"]);
-    reportContains(f, 1, headline, advice, grant, "No second request was sent.");
+    reportContains(f, 1, second.result(), headline, advice, grant, "No second request was sent.");
     await f.host.shutdown();
   });
 
@@ -834,7 +835,6 @@ describe("link setup", () => {
     expect(f.runtime).not.toHaveBeenCalled();
     expect(f.gateway.calls().filter(([flag]) => flag === "--diagnose")).toStrictEqual([]);
     const migrate = await reviewedLink(f, { mode: "listen" });
-    const noticeCount = f.host.notifications.items.length;
     await migrate.choose("Link: Ready");
     const socket = await Promise.race([
       f.socketReady,
@@ -844,9 +844,7 @@ describe("link setup", () => {
     ]);
     const active = await register(f, socket, 0, await savedHash(f), migrate.done);
     await migrate.done;
-    expect(f.host.notifications.items[noticeCount]?.message).toContain(
-      "✓ Linked over Tailscale — listening on 100.64.0.1:7443",
-    );
+    expect(migrate.result()).toContain("✓ Linked over Tailscale — listening on 100.64.0.1:7443");
     await expect(f.saved()).resolves.toStrictEqual({
       adapter: f.local.adapter,
       gateway: {

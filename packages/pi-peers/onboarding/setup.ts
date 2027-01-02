@@ -41,13 +41,12 @@ import type {
   Acquisition,
   ActivatePlan,
   GatewayControl,
-  Notice,
   Reconnect,
   Restart,
   RunningGateway,
   SetupRoute,
 } from "./route.ts";
-import { NO_CHANGES, SETUP_STEPS } from "./route.ts";
+import { SETUP_STEPS } from "./route.ts";
 import { manageRoute } from "./upgrade.ts";
 
 export type SetupOptions = { catalog?: GatewayCatalog; running?: RunningGateway };
@@ -175,33 +174,17 @@ type SetupState = Awaited<ReturnType<typeof inspectSetup>>;
 const BLOCKED = "no verified gateway download for this platform";
 const MANUAL = "See the pi-peers README for manual setup.";
 
-function blockedNotice(acquisition: Acquisition): Notice {
-  return {
-    message: `Setup unavailable: ${acquisition.blocked ?? BLOCKED}. ${MANUAL}`,
-    level: "warning",
-  };
-}
-
-function reportRoute(
-  value: string,
-  description: string,
-  lines: ReadonlyArray<string>,
-  notice: Notice,
-): SetupRoute {
+function reportRoute(value: string, description: string, lines: ReadonlyArray<string>): SetupRoute {
   return {
     value,
     description,
     configured: true,
     screen: () => report("Setup", () => lines),
-    cancelled: () => notice,
   };
 }
 
 function interruptedRoute(): SetupRoute {
-  return reportRoute("Interrupted", "A previous setup or reset was interrupted.", PENDING_LINES, {
-    message: "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
-    level: "warning",
-  });
+  return reportRoute("Interrupted", "A previous setup or reset was interrupted.", PENDING_LINES);
 }
 
 function unreadableRoute(error: Error | undefined): SetupRoute {
@@ -212,12 +195,10 @@ function unreadableRoute(error: Error | undefined): SetupRoute {
   if (error instanceof RefusalError) {
     const why = `${error.reason}.`;
 
-    return reportRoute(
-      "Blocked",
+    return reportRoute("Blocked", `Setup can't continue: ${why}`, [
       `Setup can't continue: ${why}`,
-      [`Setup can't continue: ${why}`, `Next: ${error.fix}.`],
-      { message: `Setup blocked: ${why} ${error.fix}.`, level: "warning" },
-    );
+      `Next: ${error.fix}.`,
+    ]);
   }
 
   const reason = safeReason(error);
@@ -233,10 +214,6 @@ function unreadableRoute(error: Error | undefined): SetupRoute {
       ],
       reason === "" ? [] : [reason],
     ),
-    {
-      message: `Setup blocked: its ${what}. Run /peers doctor to find the file.`,
-      level: "warning",
-    },
   );
 }
 
@@ -281,13 +258,6 @@ async function existingRoute(
       description: "The installed gateway program needs repair.",
       configured: true,
       screen: repair.screen,
-      cancelled: () =>
-        repair.blocked
-          ? {
-              message: `Repair unavailable: ${BLOCKED}. ${MANUAL}`,
-              level: "warning",
-            }
-          : NO_CHANGES,
     };
   }
 
@@ -328,7 +298,6 @@ async function existingRoute(
           : `Gateway ${update.pinned} is available; ${update.installed} is installed.`,
       configured: true,
       screen,
-      cancelled: () => NO_CHANGES,
     };
   }
 
@@ -336,10 +305,6 @@ async function existingRoute(
     "Managed outside setup",
     "Peers is configured by hand, so setup changes nothing.",
     EXTERNAL_LINES,
-    {
-      message: "pi-peers.json was written by hand, so setup won't change it.",
-      level: "info",
-    },
   );
 }
 
@@ -450,7 +415,6 @@ async function freshRoute(
     description: "Connect this Pi to other sessions. Nothing changes until Apply.",
     configured: false,
     screen,
-    cancelled: () => (local.backend === undefined ? blockedNotice(local) : NO_CHANGES),
   };
 }
 

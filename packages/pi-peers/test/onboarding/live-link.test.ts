@@ -37,7 +37,6 @@ describe("live gateway workflows", () => {
 
   async function linkBlocked({
     opening,
-    host,
     tailscale,
     seed,
     before,
@@ -47,7 +46,7 @@ describe("live gateway workflows", () => {
     calls,
   }: LinkContext) {
     await opening.done;
-    const notice = host.notifications.items.at(-1)?.message;
+    const notice = opening.menu.screens.at(-1)?.title;
     for (const expected of notices) {
       assert(notice?.includes(expected) === true);
     }
@@ -216,7 +215,7 @@ describe("live gateway workflows", () => {
       await expect(settingsBytes(seed.paths)).resolves.toStrictEqual(before);
       expect(restart).not.toHaveBeenCalled();
       review.answer("Back");
-      await answer(opening.menu.dialog(6), "Link: Ready");
+      await answer(opening.menu.screen(6), "Link: Ready");
       await verify({
         opening,
         host,

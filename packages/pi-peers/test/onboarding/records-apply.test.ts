@@ -14,7 +14,6 @@ import {
   setupPaths,
 } from "../../onboarding/backend.js";
 import type { SetupBackend } from "../../onboarding/backend.js";
-import { selectChoice } from "../../onboarding/dialog.js";
 import type { Progress } from "../../onboarding/menu/forms.js";
 import type { Screen } from "../../onboarding/menu/model.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
@@ -347,18 +346,18 @@ describe("saved Peers setup records", () => {
         await host.command("setup");
         await host.command("reset");
         expect(host.notifications.items).toStrictEqual([
-          { message: "/peers setup needs an interactive session.", level: "warning" },
-          { message: "/peers reset needs an interactive session.", level: "warning" },
+          { message: "/peers setup needs Pi's terminal UI.", level: "warning" },
+          { message: "/peers reset needs Pi's terminal UI.", level: "warning" },
         ]);
       });
-      expect(host.menu.dialogs).toStrictEqual([]);
+      expect(host.menu.screens).toStrictEqual([]);
       expect(host.consents.items).toStrictEqual([]);
       expect(denied.acquire).not.toHaveBeenCalled();
       expect(old.calls()).toStrictEqual([]);
     },
   );
 
-  test("attended Setup waits for a real answer and abandonment writes nothing", async () => {
+  test("terminal Setup waits for a real answer and abandonment writes nothing", async () => {
     const box = await sandbox();
     const denied = backend();
     const runtime = vi.fn<typeof createAdapterRuntime>(unexpected);
@@ -367,42 +366,19 @@ describe("saved Peers setup records", () => {
     });
     await unchanged(box.root, async () => {
       const command = host.command("setup");
-      const open = await host.menu.dialog(0);
+      const open = await host.menu.screen(0);
       expect(open).toMatchObject({ choices: includes(["Apply: Ready"]) });
       await expect(tree(box.agentDir)).resolves.toBeUndefined();
       expect(denied.acquire).not.toHaveBeenCalled();
       open.answer(undefined);
-      const root = await host.menu.dialog(1);
+      const root = await host.menu.screen(1);
       root.answer(undefined);
       await command;
-      expect(host.notifications.items).toStrictEqual([
-        { message: "Cancelled. Nothing was changed.", level: "info" },
-      ]);
+      expect(host.notifications.items).toStrictEqual([]);
+      expect(host.reports.items).toStrictEqual([]);
     });
     expect(runtime).not.toHaveBeenCalled();
     expect(host.consents.items).toStrictEqual([]);
-  });
-
-  test("attended RPC rejects a forged setup choice before it can select Apply", async () => {
-    const box = await sandbox();
-    await unchanged(box.root, async () => {
-      await expect(
-        selectChoice(
-          {
-            mode: "rpc",
-            hasUI: true,
-            signal: box.signal,
-            ui: {
-              select: async () => "forged-option",
-              input: async () => undefined,
-              notify: ignore,
-            },
-          },
-          "Setup",
-          ["Apply: Ready", "Back"],
-        ),
-      ).resolves.toBeUndefined();
-    });
   });
 
   test("Setup does not follow or replace a dangling external adapter symlink", async () => {
@@ -509,13 +485,11 @@ describe("saved Peers setup records", () => {
         expect(
           rows(route.screen?.(failProgress)).find((item) => item.label === "Apply"),
         ).toMatchObject({
-          value: contains("Blocked"),
+          value: contains("Blocked: no verified gateway download"),
+          description: contains("See the pi-peers README for manual setup."),
           activation: { kind: "none" },
         });
-        expect(route.cancelled()).toMatchObject({
-          level: "warning",
-          message: contains("Setup unavailable"),
-        });
+
         expect(fetcher).not.toHaveBeenCalled();
       });
     });

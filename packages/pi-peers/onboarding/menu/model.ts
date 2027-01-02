@@ -37,7 +37,6 @@ export type Screen =
       readonly title: string;
       readonly description?: string;
       readonly value: () => string;
-      readonly placeholder: string;
       readonly save: (value: string) => Saved | Promise<Saved>;
     }
   | {
@@ -63,7 +62,6 @@ export class MenuModel {
   private readonly stack: Array<Screen>;
   private lifecycle: "open" | "closed" | "detached" = "open";
   error: string | undefined;
-  acted = false;
   touched = false;
   busy = false;
   onRefresh: (() => void) | undefined;
@@ -149,7 +147,7 @@ export class MenuModel {
     }
   }
 
-  activateRow(row: Row): void {
+  private activateRow(row: Row): void {
     if (this.top.kind !== "list" || this.closed) {
       return;
     }
@@ -176,7 +174,6 @@ export class MenuModel {
         }
 
         this.observe?.consented(activation.action);
-        this.acted = true;
         activation.run();
         break;
       }

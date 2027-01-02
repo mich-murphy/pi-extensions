@@ -7,8 +7,9 @@ import { AdapterSession } from "../../adapter/session.js";
 import type { ManagedSetup } from "../../onboarding/managed.js";
 import { storedOutcome } from "../../onboarding/menu/progress.js";
 import { decodeManaged, parseJson } from "../../onboarding/schema.js";
-import { extensionHost, rpcMenu } from "./support.js";
+import { extensionHost, terminalMenu } from "./support.js";
 import type { Sandbox, seedManaged, wirePeer } from "./support.js";
+import type { MenuScreen } from "./terminal-menu.js";
 
 export type Host = ReturnType<typeof extensionHost>;
 
@@ -104,24 +105,21 @@ export async function inOrder<T>(
 }
 
 export function edit(host: Host, path: ReadonlyArray<string>, command = "setup") {
-  const menu = rpcMenu();
+  const menu = terminalMenu();
   const done = host.command(command, menu);
   const choose = inOrder(path, async (choice, index) => {
     const dialog = await Promise.race([
-      menu.dialog(index),
+      menu.screen(index),
       done.then(() => {
         throw new Error(`Menu closed before ${choice}`);
       }),
     ]);
     dialog.answer(choice);
   });
-  return { menu, choose, done, next: async () => menu.dialog(path.length) };
+  return { menu, choose, done, next: async () => menu.screen(path.length) };
 }
 
-export async function answer(
-  dialog: ReturnType<ReturnType<typeof rpcMenu>["dialog"]>,
-  choice: string | undefined,
-) {
+export async function answer(dialog: Promise<MenuScreen>, choice: string | undefined) {
   const open = await dialog;
   open.answer(choice);
 }

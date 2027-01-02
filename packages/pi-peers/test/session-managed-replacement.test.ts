@@ -114,7 +114,7 @@ async function replacementHost() {
     const reviewedHash = await saveLabel(seed);
     const work = edit(host, reviewChoices);
     await work.choose;
-    const details = await work.menu.dialog(2);
+    const details = await work.menu.screen(2);
     expect(details.title).toContain(
       `expected SHA256 ${reviewedHash}. Guarded admission never uses a different generation.`,
     );
@@ -306,11 +306,10 @@ describe("Peers reviewed managed replacement", () => {
     expect(setup.disposed.items).toStrictEqual([original]);
     await expect(host.tools.run("peers_take")).resolves.toMatchObject(noOwner);
     accept(pending, "desk");
-    const abandoned = await work.menu.dialog(reviewChoices.length);
+    const abandoned = await work.menu.screen(reviewChoices.length);
     expect(abandoned.title).toContain(
       "This session ended. Start a new Pi session to use the saved settings.",
     );
-    abandoned.answer("Close");
     await work.done;
     expect(setup.disposed.items).toStrictEqual([original, work.candidate]);
     expect(work.candidate.client.isClosed()).toBe(true);

@@ -68,12 +68,7 @@ export type SetupRoute = {
   readonly description: string;
   readonly configured: boolean;
   readonly screen?: (progress: Progress) => Screen;
-  readonly cancelled: () => Notice;
 };
-
-export type Notice = { readonly message: string; readonly level: "info" | "warning" };
-
-export const NO_CHANGES: Notice = { message: "Cancelled. Nothing was changed.", level: "info" };
 
 export const SETUP_STEPS = [
   "Getting the verified gateway",

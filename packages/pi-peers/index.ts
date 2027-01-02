@@ -27,7 +27,6 @@ import type { SetupBackend } from "./onboarding/backend.ts";
 import { doctor, doctorReport, doctorRowText, remoteStatus } from "./onboarding/doctor.ts";
 import type { DoctorReport } from "./onboarding/doctor.ts";
 import type { ManagedSetup } from "./onboarding/managed.ts";
-import type { MenuModel } from "./onboarding/menu/model.ts";
 import {
   outcomeLevel,
   outcomeLines,
@@ -37,11 +36,11 @@ import {
 import type { Outcome } from "./onboarding/menu/progress.ts";
 import { peersMenu } from "./onboarding/menu/root.ts";
 import type { ActionKind, RootState } from "./onboarding/menu/root.ts";
-import { runMenu } from "./onboarding/menu/run.ts";
-import type { MenuContext } from "./onboarding/menu/run.ts";
+import { hasTerminalMenu, runMenu } from "./onboarding/menu/run.ts";
+import type { MenuContext, TuiContext } from "./onboarding/menu/run.ts";
 import { NotActiveError, refusalText } from "./onboarding/outcome.ts";
 import { RefusalError, SETTINGS_CHANGED } from "./onboarding/refusal.ts";
-import { NO_CHANGES, NOTHING_TO_RESET } from "./onboarding/route.ts";
+import { NOTHING_TO_RESET } from "./onboarding/route.ts";
 import type {
   ActivatePlan,
   Reconnect,
@@ -59,8 +58,6 @@ async function requireReviewedRecord(setup: ManagedSetup): Promise<void> {
     throw SETTINGS_CHANGED();
   }
 }
-
-type MenuHolder = { model?: MenuModel };
 
 const COMMANDS = [
   { value: "status", description: "Show whether peers is connected" },
@@ -129,7 +126,6 @@ const CHECKING: SetupRoute = {
   value: "Checking…",
   description: "Reading the saved setup.",
   configured: false,
-  cancelled: () => NO_CHANGES,
 };
 
 export type PeersContext = MenuContext &
@@ -189,10 +185,6 @@ export type PeersHost = Pick<
       (name: "session_compact_failed", handler: PeersEvents["session_compact_failed"]): void;
     };
   };
-
-function attended(ctx: PeersContext): boolean {
-  return ctx.hasUI && (ctx.mode === "tui" || ctx.mode === "rpc");
-}
 
 export default function registerCommunication(
   pi: PeersHost,
@@ -547,7 +539,7 @@ export default function registerCommunication(
     footer(ctx, outcome, kind, saved);
     pi.appendEntry?.("peers-report", outcome);
 
-    if (hidden || ctx.mode !== "tui") {
+    if (hidden) {
       ctx.ui.notify(outcomeText(outcome), outcomeLevel(outcome));
     }
   };
@@ -614,7 +606,10 @@ export default function registerCommunication(
     };
   };
 
-  const openMenu = async (ctx: PeersContext, start?: "setup" | "reset"): Promise<void> => {
+  const openMenu = async (
+    ctx: PeersContext & TuiContext,
+    start?: "setup" | "reset",
+  ): Promise<void> => {
     const opened = generation;
 
     let state: RootState = {
@@ -625,24 +620,17 @@ export default function registerCommunication(
       busy: busy(),
     };
 
-    const loading = load(ctx);
-    const tui = ctx.mode === "tui" && ctx.ui.custom !== undefined;
-
-    if (!tui) {
-      state = await loading;
-      if (!isOpen(opened)) {
-        return;
-      }
-    }
-
-    const holder: MenuHolder = {};
-
-    const reload = async (): Promise<void> => {
+    const refresh = async (initial?: "setup" | "reset"): Promise<void> => {
       state = await load(ctx);
-      holder.model?.refresh();
+
+      if (initial !== undefined && isOpen(opened)) {
+        model.autoOpen(initial);
+      }
+
+      model.refresh();
     };
 
-    holder.model = peersMenu(
+    const model = peersMenu(
       {
         state: () => ({ ...state, busy: busy() }),
         reset: async () => resetOutcome(getAgentDir(), async () => disable(opened)),
@@ -660,46 +648,17 @@ export default function registerCommunication(
           }
 
           report(ctx, outcome, hidden, kind, state.setup.configured || outcome.ok);
-
-          if (ctx.mode !== "tui") {
-            holder.model?.close();
-          }
-
-          reload().catch(() => undefined);
+          refresh().catch(() => undefined);
         },
         guard: { canAct: () => isOpen(opened) && !busy(), busy: BUSY },
       },
       testBackend?.observe,
-      tui ? undefined : start,
     );
-    const model = holder.model;
 
-    if (tui) {
-      const shown = async (): Promise<void> => {
-        state = await loading;
-
-        if (start !== undefined) {
-          model.autoOpen(start);
-        }
-
-        model.refresh();
-      };
-
-      shown().catch(() => undefined);
+    if (ctx.signal?.aborted !== true) {
+      refresh(start).catch(() => undefined);
+      await runMenu(ctx, model);
     }
-
-    await runMenu(
-      ctx,
-      model,
-      start === "setup"
-        ? () => {
-            const notice = state.setup.cancelled();
-            if (isOpen(opened)) {
-              ctx.ui.notify(notice.message, notice.level);
-            }
-          }
-        : undefined,
-    );
   };
 
   const menuCommand = async (
@@ -708,11 +667,9 @@ export default function registerCommunication(
     notify: PeersContext["ui"]["notify"],
   ): Promise<void> => {
     const opened = generation;
-    if (!attended(ctx)) {
+    if (!hasTerminalMenu(ctx)) {
       notify(
-        action === undefined
-          ? statusText(summary())
-          : `/peers ${action} needs an interactive session.`,
+        action === undefined ? statusText(summary()) : `/peers ${action} needs Pi's terminal UI.`,
         action === undefined ? "info" : "warning",
       );
 

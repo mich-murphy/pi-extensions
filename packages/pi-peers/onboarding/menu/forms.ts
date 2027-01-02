@@ -56,7 +56,6 @@ export type TextField = {
   readonly id: string;
   readonly label: string;
   readonly description: string;
-  readonly placeholder: string;
   readonly empty?: string;
   readonly get: () => string;
   readonly save: (value: string) => Saved | Promise<Saved>;
@@ -77,7 +76,6 @@ export function textField(field: TextField): Row {
         title: field.label,
         description: field.description,
         value: field.get,
-        placeholder: field.placeholder,
         save: field.save,
       }),
     },

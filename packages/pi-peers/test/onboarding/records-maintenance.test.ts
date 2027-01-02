@@ -29,6 +29,7 @@ import {
   backend,
   neverActivate,
   failProgress,
+  setupReport,
   contains,
   matches,
   tree,
@@ -299,7 +300,7 @@ describe("saved Peers setup records", () => {
           reconnect,
         );
         expect(blocked.value).toBe("Blocked");
-        expect(blocked.cancelled().message).toContain("Setup blocked");
+        expect(setupReport(blocked)).toContain("Setup can't continue:");
       });
       expect(old.calls()).toStrictEqual([]);
       expect(replacement.calls()).toStrictEqual([]);
@@ -320,29 +321,27 @@ describe("saved Peers setup records", () => {
       });
       await unchanged(box.agentDir, async () => {
         const run = host.command("setup");
-        const form = await host.menu.dialog(0);
+        const form = await host.menu.screen(0);
         expect(form).toMatchObject({
           choices: ["Review details", "Repair installation: Ready", "Back"],
         });
         form.answer("Back");
-        const root = await host.menu.dialog(1);
+        const root = await host.menu.screen(1);
         root.answer(undefined);
         await run;
-        expect(host.notifications.items).toContainEqual({
-          message: "Cancelled. Nothing was changed.",
-          level: "info",
-        });
+        expect(host.notifications.items).toStrictEqual([]);
+        expect(host.reports.items).toStrictEqual([]);
         const noSource = await prepareSetup(box.agentDir, unexpected, undefined, undefined, noPin);
         expect(noSource.value).toBe("Repair needed");
-        expect(noSource.cancelled()).toMatchObject({
-          message: contains("Repair unavailable"),
-          level: "warning",
-        });
         expect(
           rows(noSource.screen?.(failProgress)).find(
             (item) => item.label === "Repair installation",
           ),
-        ).toMatchObject({ activation: { kind: "none" } });
+        ).toMatchObject({
+          description: contains("See the pi-peers README for manual setup."),
+          value: contains("Blocked: no verified gateway download"),
+          activation: { kind: "none" },
+        });
       });
       expect(host.consents.items).toStrictEqual([]);
       expect(denied.acquire).not.toHaveBeenCalled();
@@ -391,11 +390,7 @@ describe("saved Peers setup records", () => {
           description: "offline",
         });
         expect(route.value).toBe("Blocked");
-        expect(route.cancelled()).toMatchObject({
-          message: contains("Setup blocked: its saved files were changed"),
-          level: "warning",
-        });
-        expect(route.screen?.(failProgress)).toMatchObject({ kind: "report" });
+        expect(setupReport(route)).toContain("Setup can't continue: its saved files were changed.");
       });
       expect(activate).not.toHaveBeenCalled();
       expect(denied.acquire).not.toHaveBeenCalled();
@@ -427,8 +422,8 @@ describe("saved Peers setup records", () => {
       await unchanged(box.agentDir, async () => {
         const route = await prepareSetup(box.agentDir, activate, undefined, undefined, noPin);
         expect(route.value).toBe("Interrupted");
-        expect(route.cancelled().message).toBe(
-          "A previous setup or reset did not finish. Choose Reset in /peers, then Setup again.",
+        expect(setupReport(route)).toContain(
+          "Next: choose Reset to turn peers off, then Setup to start again.",
         );
       });
       expect(activate).not.toHaveBeenCalled();
