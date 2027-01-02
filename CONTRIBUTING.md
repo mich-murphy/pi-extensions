@@ -41,9 +41,9 @@ The weekly tests audit lists tests with no unique detection. _Candidate_ means t
 To clear a test with planted faults, break each behaviour it guards, one at a time, and run the package's tests. The test is cleared if other tests catch every fault it catches.
 
 ```sh
-npm run mutation -- packages/pi-retry --kill-matrix --format json --quiet > .fallow/reports/pi-retry.json
+npm run mutation -- packages/pi-coffee --kill-matrix --format json --quiet > .fallow/reports/pi-coffee.json
 # Remove the tests the rule allows. Then:
-npm run mutation -- packages/pi-retry --kill-matrix --format json --quiet --compare /reports/pi-retry.json --fail-on-regression
+npm run mutation -- packages/pi-coffee --kill-matrix --format json --quiet --compare /reports/pi-coffee.json --fail-on-regression
 npm run test:coverage
 ```
 
@@ -71,7 +71,7 @@ To check a new property, break the code it guards and confirm that the run fails
 
 Run the helper for what you changed.
 
-- [verify-pi-retry](.agents/skills/verify-pi-retry/SKILL.md): resume or retry behaviour.
+- [verify-claude-resume](.agents/skills/verify-claude-resume/SKILL.md): automatic continuation after a Claude usage limit.
 
 ## Dependencies
 

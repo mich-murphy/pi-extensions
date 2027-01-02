@@ -1,10 +1,12 @@
 import { normalize } from "node:path";
-import { isLabel, isSocketPath, SOCKET_PATH_MAX_BYTES, visibleText } from "../../adapter/config.ts";
+import { isLabel, isSocketPath, SOCKET_PATH_MAX_BYTES } from "../../adapter/config.ts";
 import { localPlan, permissions } from "../plan.ts";
 import type { LocalChoices, LocalPlan } from "../plan.ts";
-import { BLOCKED_HELP, consentRow, detailsRow, gateText, textField, validated } from "./forms.ts";
-import type { Gate } from "./forms.ts";
-import type { Row, Screen } from "./model.ts";
+import { displayValue, showReport } from "./dialogs.ts";
+import type { Dialogs } from "./dialogs.ts";
+import { BLOCKED_HELP, editText, gateText, review } from "./forms.ts";
+import type { Flow, Gate, Progress } from "./forms.ts";
+import type { Outcome, Step } from "./progress.ts";
 
 export type SetupDraft = {
   choices: LocalChoices;
@@ -16,14 +18,6 @@ export type SetupDraft = {
 export type SetupChoice = {
   readonly plan: LocalPlan;
   readonly shared: boolean;
-};
-
-export type SetupFormOptions = {
-  readonly draft: SetupDraft;
-  blocked?: string;
-  readonly details: (choice: SetupChoice) => string;
-  readonly apply: (choice: SetupChoice) => void;
-  readonly probe?: (socket: string) => Promise<boolean>;
 };
 
 type Field = "machineId" | "scopeId" | "label";
@@ -97,11 +91,7 @@ function localGate(
   }
 }
 
-function applyState(draft: SetupDraft, blocked?: string): Gate<SetupChoice> {
-  if (blocked !== undefined) {
-    return { kind: "blocked", reason: blocked };
-  }
-
+function applyState(draft: SetupDraft): Gate<SetupChoice> {
   const local = localGate(draft.choices, draft.socket, draft.socketRequired);
 
   return local.kind === "ready"
@@ -109,154 +99,16 @@ function applyState(draft: SetupDraft, blocked?: string): Gate<SetupChoice> {
     : local;
 }
 
-function localRows(
-  choices: () => LocalChoices,
-  set: (next: LocalChoices) => void,
-  fields: ReadonlyArray<Field> = ["machineId", "scopeId", "label"],
-): Array<Row> {
-  return fields.map((field) =>
-    textField({
-      id: field,
-      label: labels[field],
-      description: descriptions[field],
-      get: () => choices()[field],
-      save: validated(
-        (value) => validateField(field, value),
-        (value) => {
-          set({ ...choices(), [field]: value });
-        },
-      ),
-    }),
-  );
-}
-
-const PERMISSIONS_HELP = "What other sessions on this account may do with this one.";
-
-function permissionsRow(choices: () => LocalChoices, set: (next: LocalChoices) => void): Row {
-  return {
-    id: "permissions",
-    label: "Permissions",
-    value: `${choices().permissions.length} of ${permissions.length} on`,
-    description: PERMISSIONS_HELP,
-    activation: {
-      kind: "open",
-      screen: () => ({
-        kind: "toggle",
-        title: "Permissions",
-        items: () =>
-          permissions.map((id) => ({
-            id,
-            label: id,
-            on: choices().permissions.includes(id),
-            description: PERMISSION_TEXT[id],
-          })),
-        toggle: (id) => {
-          const current = choices().permissions;
-
-          set({
-            ...choices(),
-            permissions: permissions.filter((item) => current.includes(item) !== (item === id)),
-          });
-        },
-      }),
-    },
-  };
-}
-
-function socketRow(draft: SetupDraft, probe: SetupFormOptions["probe"]): Array<Row> {
-  if (!draft.socketRequired) {
-    return [];
-  }
-
-  return [
-    textField({
-      id: "socket",
-      label: "Socket",
-      description: "A short private path for the gateway socket; the default is too long here.",
-      get: () => draft.socket,
-      save: async (value) => {
-        const error = validateSocket(value);
-
-        if (error !== undefined) {
-          return { error };
-        }
-
-        const shared = (await probe?.(value)) ?? false;
-
-        return {
-          apply: () => {
-            draft.shared = shared;
-            draft.socket = value;
-          },
-        };
-      },
-    }),
-  ];
-}
-
-function applyRows(options: Readonly<SetupFormOptions>): Array<Row> {
-  const { draft } = options;
-  const state = applyState(draft, options.blocked);
-
-  const details = (): Array<string> => {
-    if (state.kind === "ready") {
-      return options.details(state.value).split("\n");
-    }
-
-    const local = localGate(draft.choices, draft.socket, draft.socketRequired);
-
-    return [
-      `Apply is not ready: ${gateText(state)}`,
-      ...(local.kind === "ready"
-        ? options.details({ plan: local.value, shared: draft.shared }).split("\n")
-        : []),
-    ];
-  };
-
-  return [
-    detailsRow(details),
-    consentRow({
-      label: "Apply",
-      action: "Apply",
-      gate: state,
-      description: draft.shared
-        ? "Saves the settings and restarts a running gateway only if its machine name can be verified and matches."
-        : "Performs the reviewed changes and turns peers on.",
-      blockedHelp: BLOCKED_HELP,
-      run: (choice) => {
-        options.apply(choice);
-      },
-    }),
-  ];
-}
-
-export function setupForm(options: Readonly<SetupFormOptions>): Screen {
-  const { draft } = options;
-  const choices = (): LocalChoices => draft.choices;
-
-  const set = (next: LocalChoices): void => {
-    draft.choices = next;
-  };
-
-  return {
-    kind: "list",
-    title: "Setup",
-    note: "Nothing changes until you choose Apply.",
-    rows: () => [
-      ...localRows(choices, set),
-      permissionsRow(choices, set),
-      ...socketRow(draft, options.probe),
-      ...applyRows(options),
-    ],
-  };
-}
-
 function sameChoices(left: LocalChoices, right: LocalChoices): boolean {
   return (
     left.machineId === right.machineId &&
     left.scopeId === right.scopeId &&
     left.label === right.label &&
-    left.permissions.join() === right.permissions.join()
+    left.permissions.length === right.permissions.length &&
+    permissions.every(
+      (permission) =>
+        left.permissions.includes(permission) === right.permissions.includes(permission),
+    )
   );
 }
 
@@ -289,82 +141,202 @@ function editState(
   }
 }
 
+const localFields = ["machineId", "scopeId", "label"] as const;
+const PERMISSIONS_HELP = "What other sessions on this account may do with this one.";
 const LABEL_ONLY_RESTART =
   "Label-only edits skip restart if the saved gateway settings are already live.";
+const IDENTITY = "Linked identity (fixed)";
+const BACK = "Back";
 
-const FIXED_SCOPE =
-  "Can't change here: your tailnet policy grants name this scope. Remove the remote link to change it.";
+type ChoicesDraft = { choices: LocalChoices };
+
+function permissionLabel(choices: LocalChoices): string {
+  return `Permissions: ${choices.permissions.length} of ${permissions.length} on`;
+}
+
+function choiceLabels({ choices }: ChoicesDraft, fixedIdentity?: string): Array<string> {
+  const fields = fixedIdentity === undefined ? localFields : (["label"] as const);
+  return fields.map((field) => `${labels[field]}: ${displayValue(choices[field])}`);
+}
+
+async function editPermissions(dialog: Dialogs, draft: ChoicesDraft): Promise<void> {
+  const current = draft.choices.permissions;
+  const options = permissions.map(
+    (id) => `${id}: ${current.includes(id) ? "On" : "Off"} — ${PERMISSION_TEXT[id]}`,
+  );
+  const answer = await dialog.select(
+    `Permissions\n${PERMISSIONS_HELP}\nSelect a permission to toggle it.`,
+    [BACK, ...options],
+  );
+  const changed = answer === undefined ? undefined : permissions[options.indexOf(answer)];
+  if (changed !== undefined) {
+    draft.choices = {
+      ...draft.choices,
+      permissions: permissions.filter((id) => current.includes(id) !== (id === changed)),
+    };
+    await editPermissions(dialog, draft);
+  }
+}
+
+async function editChoice(
+  dialog: Dialogs,
+  draft: ChoicesDraft,
+  answer: string,
+  fixedIdentity?: string,
+): Promise<void> {
+  if (answer === permissionLabel(draft.choices)) {
+    await editPermissions(dialog, draft);
+    return;
+  }
+
+  if (answer === IDENTITY && fixedIdentity !== undefined) {
+    await showReport(dialog, IDENTITY, [fixedIdentity]);
+    return;
+  }
+  const field =
+    fixedIdentity === undefined ? localFields[choiceLabels(draft).indexOf(answer)] : "label";
+  if (field === undefined) {
+    return;
+  }
+  const value = await editText(dialog, {
+    label: labels[field],
+    current: draft.choices[field],
+    description: descriptions[field],
+    validate: (input) => validateField(field, input),
+  });
+  if (value !== undefined) {
+    draft.choices = { ...draft.choices, [field]: value };
+  }
+}
+
+async function editSocket(
+  dialog: Dialogs,
+  draft: SetupDraft,
+  probe: (socket: string) => Promise<boolean>,
+  description = "A short private path for the gateway socket; the default is too long here.",
+): Promise<void> {
+  const socket = await editText(dialog, {
+    label: "Socket",
+    current: draft.socket,
+    description,
+    validate: validateSocket,
+  });
+  if (socket === undefined) {
+    return;
+  }
+  try {
+    const shared = await probe(socket);
+    if (dialog.active()) {
+      draft.socket = socket;
+      draft.shared = shared;
+    }
+  } catch {
+    await editSocket(
+      dialog,
+      draft,
+      probe,
+      "The socket could not be checked. Enter another private path or go back.",
+    );
+  }
+}
+
+type SetupFormOptions = Parameters<typeof setupForm>[0];
+
+async function reviewSetup(
+  dialog: Dialogs,
+  run: Progress,
+  state: Gate<SetupChoice>,
+  options: SetupFormOptions,
+): Promise<boolean> {
+  const details = state.kind === "ready" ? [options.details(state.value)] : [];
+  const reason = state.kind === "ready" ? undefined : `Apply is not ready: ${gateText(state)}`;
+  const blocked = options.blocked === undefined ? reason : BLOCKED_HELP;
+  return (
+    (await review(dialog, "Apply", details, blocked)) &&
+    state.kind === "ready" &&
+    run("Apply", "Applying", async (step) => options.apply(state.value, step))
+  );
+}
+
+export function setupForm(options: {
+  readonly draft: SetupDraft;
+  readonly blocked?: string;
+  readonly details: (choice: SetupChoice) => string;
+  readonly apply: (choice: SetupChoice, step: Step) => Promise<Outcome>;
+  readonly probe: (socket: string) => Promise<boolean>;
+}): Flow {
+  const { draft } = options;
+  const present: Flow = async (dialog, run) => {
+    const state = applyState(draft);
+    const blocked = options.blocked === undefined ? undefined : BLOCKED_HELP;
+    const apply = `Apply: ${blocked === undefined ? gateText(state) : `Blocked: ${options.blocked ?? ""}`}`;
+    const socket = `Socket: ${draft.socket === "" ? "Required" : displayValue(draft.socket)}`;
+    const answer = await dialog.select("Setup\nNothing changes until you approve Apply.", [
+      ...choiceLabels(draft),
+      permissionLabel(draft.choices),
+      ...(draft.socketRequired ? [socket] : []),
+      apply,
+      BACK,
+    ]);
+    if (answer === undefined || answer === BACK) {
+      return false;
+    }
+    if (answer === apply) {
+      if (await reviewSetup(dialog, run, state, options)) {
+        return true;
+      }
+    } else if (answer === socket) {
+      await editSocket(dialog, draft, options.probe);
+    } else {
+      await editChoice(dialog, draft, answer);
+    }
+    return present(dialog, run);
+  };
+  return present;
+}
 
 export type ManageFormOptions = {
+  readonly fixedIdentity?: string;
   readonly saved: LocalChoices;
-  readonly note: string;
-  fixedMachine?: string;
-  linked?: boolean;
-  rebuild?: (choices: LocalChoices) => LocalPlan;
-  readonly shared: () => boolean;
+  readonly rebuild?: (choices: LocalChoices) => LocalPlan;
   readonly details: (plan: LocalPlan | undefined) => ReadonlyArray<string>;
-  readonly apply: (plan: LocalPlan) => void;
-  readonly actions: () => ReadonlyArray<Row>;
+  readonly apply: (plan: LocalPlan, step: Step) => Promise<Outcome>;
+  readonly actions: ReadonlyArray<{ readonly label: string; readonly open: Flow }>;
 };
 
-export function manageForm(options: Readonly<ManageFormOptions>): Screen {
+export function manageForm(options: ManageFormOptions): Flow {
   const draft = { choices: options.saved };
-  const choices = (): LocalChoices => draft.choices;
-
-  const set = (next: LocalChoices): void => {
-    draft.choices = next;
+  const present: Flow = async (dialog, run) => {
+    const state = editState(options.saved, draft.choices, options.rebuild);
+    const apply = `Apply: ${gateText(state)}`;
+    const answer = await dialog.select("Setup", [
+      ...(options.fixedIdentity === undefined ? [] : [IDENTITY]),
+      ...choiceLabels(draft, options.fixedIdentity),
+      permissionLabel(draft.choices),
+      apply,
+      ...options.actions.map(({ label }) => label),
+    ]);
+    if (answer === undefined) {
+      return false;
+    }
+    if (answer === apply) {
+      const plan = state.kind === "ready" ? state.value : undefined;
+      const reason = plan === undefined ? `Apply is not ready: ${gateText(state)}` : undefined;
+      if (
+        (await review(dialog, "Apply", [LABEL_ONLY_RESTART, ...options.details(plan)], reason)) &&
+        plan !== undefined
+      ) {
+        return run("Apply", "Applying", async (step) => options.apply(plan, step));
+      }
+    } else {
+      const action = options.actions.find(({ label }) => label === answer);
+      if (action === undefined) {
+        await editChoice(dialog, draft, answer, options.fixedIdentity);
+      } else if (await action.open(dialog, run)) {
+        return true;
+      }
+    }
+    return present(dialog, run);
   };
-
-  const { fixedMachine, linked } = options;
-
-  const fixed = (field: Field, reason: string | undefined): Array<Row> =>
-    reason === undefined
-      ? localRows(choices, set, [field])
-      : [
-          {
-            id: field,
-            label: labels[field],
-            value: visibleText(draft.choices[field]),
-            description: reason,
-            activation: { kind: "none" },
-          },
-        ];
-
-  return {
-    kind: "list",
-    title: "Setup",
-    note: options.note,
-    rows: () => {
-      const state = editState(options.saved, draft.choices, options.rebuild);
-
-      return [
-        ...fixed("machineId", fixedMachine),
-        ...fixed("scopeId", linked === true ? FIXED_SCOPE : undefined),
-        ...localRows(choices, set, ["label"]),
-        permissionsRow(choices, set),
-        detailsRow(
-          () => [
-            ...(state.kind === "ready" ? [] : [`Apply is not ready: ${gateText(state)}`]),
-            LABEL_ONLY_RESTART,
-            ...options.details(state.kind === "ready" ? state.value : undefined),
-          ],
-          "What Apply will change.",
-        ),
-        consentRow({
-          label: "Apply",
-          action: "Apply",
-          gate: state,
-          description: `${
-            options.shared()
-              ? "Saves the changes. Restarts the shared gateway once only if its machine name is unchanged and verified."
-              : "Saves the changes and reconnects this Pi with them."
-          } ${LABEL_ONLY_RESTART}`,
-          run: (plan) => {
-            options.apply(plan);
-          },
-        }),
-        ...options.actions(),
-      ];
-    },
-  };
+  return present;
 }

@@ -3,6 +3,7 @@ import { fstatSync, lstatSync, readdirSync } from "node:fs";
 import fs, { mkdir, open, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import net from "node:net";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { errnoCode } from "../../../shared/errno.js";
@@ -11,6 +12,9 @@ import { digest } from "../../onboarding/files.js";
 import {
   gatewayEnvironment,
   managedLauncher,
+  managedSnapshot,
+  requestManagedRestart,
+  socketAbsent,
   validateExecutable,
 } from "../../onboarding/managed.js";
 import type { ManagedSetup } from "../../onboarding/managed.js";
@@ -145,10 +149,12 @@ function openedLog(handle: FileHandle) {
 }
 
 type OpenedLog = ReturnType<typeof openedLog>;
+type LogStat = Awaited<ReturnType<FileHandle["stat"]>>;
 
 function observeLateStartup(
   fixture: StartupFixture,
   atPhase: (phase: StartupPhase) => Promise<void>,
+  changeLogStat: (stat: LogStat) => void = () => undefined,
 ) {
   const { paths, staleLog, recentLog, staleInstall } = fixture;
   const phases: Array<StartupPhase> = [];
@@ -187,6 +193,7 @@ function observeLateStartup(
       const statSpy = vi.spyOn(handle, "stat").mockImplementation(async (options) => {
         const result = await originalStat(options);
         await record("startup log validated");
+        changeLogStat(result);
         return result;
       });
       restores.push(() => {
@@ -309,6 +316,12 @@ async function expectSpawnError(
 
 async function expectNoManagedCall(fixture: StartupFixture) {
   expect(fixture.stub.calls()).toStrictEqual([["--version", "--json"]]);
+}
+
+function abortDuringConnect(duringConnect: boolean, controller: AbortController) {
+  if (duringConnect) {
+    controller.abort();
+  }
 }
 
 const finishModes = [
@@ -534,6 +547,140 @@ describe("managed startup", () => {
       await observed.restore();
       vi.useRealTimers();
     }
+  });
+
+  test.each([
+    {
+      name: "not a regular file",
+      change: (log: LogStat) => {
+        log.isFile = () => false;
+      },
+    },
+    {
+      name: "wrong owner",
+      change: (log: LogStat) => {
+        log.uid = -1;
+      },
+    },
+    {
+      name: "group-readable",
+      change: (log: LogStat) => {
+        log.mode = Number(log.mode) | 0o040;
+      },
+    },
+  ])("a log that is $name is closed without starting the gateway", async ({ change }) => {
+    const fixture = await lateStartupFixture();
+    const observed = observeLateStartup(fixture, async () => undefined, change);
+    vi.useFakeTimers({ now: 2_000_000_000_000, toFake: ["Date"] });
+    try {
+      await expect(managedLauncher(fixture.setup)(Infinity, fixture.box.signal)).rejects.toThrow(
+        /startup log is not private/u,
+      );
+      await expectClosedLog(observed.logs);
+      expect(fixture.stub.calls()).toStrictEqual([["--version", "--json"]]);
+    } finally {
+      await observed.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  test.each([false, true])(
+    "a blocked socket probe closes before reporting cancellation (during connect: %s)",
+    async (duringConnect) => {
+      const box = await sandbox();
+      const stub = await gatewayStub(box);
+      const { setup, paths } = await seedManaged(box, stub.executable);
+      const probe = new net.Socket();
+      const controller = new AbortController();
+      const connect = vi.spyOn(net, "createConnection").mockImplementation(() => {
+        abortDuringConnect(duringConnect, controller);
+        return probe;
+      });
+      syncBuiltinESMExports();
+      try {
+        const starting = managedLauncher(setup)(Infinity, controller.signal);
+        void starting.catch(() => undefined);
+        controller.abort();
+        const closedOnAbort = probe.destroyed;
+        probe.emit("error", new Error("test ended the probe"));
+        await expect(starting).rejects.toThrow(startupRefusal);
+        expect(closedOnAbort).toBe(true);
+        expect(connect).toHaveBeenCalledExactlyOnceWith(paths.socket);
+        expect(stub.calls()).toStrictEqual([]);
+        await expect(startupLogs(paths.directory)).resolves.toStrictEqual([]);
+      } finally {
+        probe.destroy();
+        connect.mockRestore();
+        syncBuiltinESMExports();
+      }
+    },
+  );
+
+  test("a blocked socket probe reaches its own deadline, closes, and checks the program before launch", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box, { version: { name: "not-a-gateway" } });
+    const { setup, paths } = await seedManaged(box, stub.executable);
+    const probe = new net.Socket();
+    const timer = vi.spyOn(probe, "setTimeout");
+    const connect = vi.spyOn(net, "createConnection").mockReturnValue(probe);
+    syncBuiltinESMExports();
+    try {
+      const starting = managedLauncher(setup)(Infinity, box.signal);
+      probe.emit("timeout");
+      const closedOnTimeout = probe.destroyed;
+      probe.emit("error", new Error("test ended the probe"));
+      await expect(starting).rejects.toMatchObject({
+        reason: "the gateway program is out of date",
+      });
+      expect(timer).toHaveBeenCalledExactlyOnceWith(150, expect.any(Function));
+      expect(closedOnTimeout).toBe(true);
+      expect(stub.calls()).toStrictEqual([["--version", "--json"]]);
+      await expect(startupLogs(paths.directory)).resolves.toStrictEqual([]);
+    } finally {
+      probe.destroy();
+      connect.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  test("an overdue launch does not probe or start a gateway; ENOTDIR is not an absent socket", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { setup, paths } = await seedManaged(box, stub.executable);
+    await expect(socketAbsent(join(paths.gateway, "socket"))).resolves.toBe(false);
+    await expect(managedLauncher(setup)(-1, box.signal)).rejects.toThrow(startupRefusal);
+    expect(stub.calls()).toStrictEqual([]);
+    await expect(startupLogs(paths.directory)).resolves.toStrictEqual([]);
+  });
+
+  test("gateway probe, restart and launch do not inherit unrelated environment, and launch starts at root", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { setup, paths } = await seedManaged(box, stub.executable);
+    const settings = `${stub.executable}.settings`;
+    const original = await readFile(settings, "utf8");
+    const launchDirectory = join(box.root, "launch-directory");
+    await writeFile(
+      settings,
+      `case "$1" in
+  --managed)
+    if [ -n "\${PEERS_TEST_PRIVATE-}" ]; then
+      printf 'inherited unrelated environment\n' > "${launchDirectory}"
+    else
+      pwd > "${launchDirectory}"
+    fi ;;
+  *) test -z "\${PEERS_TEST_PRIVATE-}" || exit 68 ;;
+esac
+${original}`,
+    );
+    box.setEnv("PEERS_TEST_PRIVATE", "must stay in parent");
+    await expect(managedSnapshot(setup)).resolves.toMatchObject({ state: "disabled" });
+    await expect(requestManagedRestart(setup, box.signal)).resolves.toBe("acknowledged");
+    await expect(managedLauncher(setup)(Infinity, box.signal)).resolves.toStrictEqual({
+      gatewaySha256: setup.gatewaySha256,
+    });
+    await expect(stub.called(3)).resolves.toStrictEqual(["--managed", "--config", paths.gateway]);
+    await expect(readFile(launchDirectory, "utf8")).resolves.toBe("/\n");
   });
 
   test("startup prunes a stale install before opening the log and keeps the reloaded executable", async () => {

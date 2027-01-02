@@ -1,8 +1,9 @@
 import { DEFAULT_PORT, hostError, portError } from "../remote.ts";
 import type { Endpoint, RemoteIntent } from "../remote.ts";
-import { cycleField, textField, validated } from "./forms.ts";
+import { displayValue } from "./dialogs.ts";
+import type { Dialogs } from "./dialogs.ts";
+import { editText } from "./forms.ts";
 import type { Gate } from "./forms.ts";
-import type { Row } from "./model.ts";
 
 export type RemoteDraft = {
   mode: "connect" | "listen";
@@ -31,44 +32,53 @@ const HOST_HELP =
 
 const PORT_HELP = `The TCP port the listening computer uses. The default is ${String(DEFAULT_PORT)}.`;
 
-export function remoteRows(draft: RemoteDraft): Array<Row> {
+const LISTEN = "Listen on this computer";
+const CONNECT = "Connect to another computer";
+const CLEAR_HOST = "Clear other computer";
+
+export function remoteOptions(draft: RemoteDraft): Array<string> {
+  const empty = draft.mode === "connect" ? "Required" : "Optional";
   return [
-    cycleField({
-      id: "connection",
-      label: "Connection",
-      description: CONNECTION_HELP,
-      options: [
-        ["listen", "Listen on this computer"],
-        ["connect", "Connect to another computer"],
-      ],
-      get: () => draft.mode,
-      set: (value) => {
-        draft.mode = value;
-      },
-    }),
-    textField({
-      id: "host",
-      label: "Other computer",
-      description: HOST_HELP,
-      empty: draft.mode === "connect" ? "Required" : "Optional",
-      get: () => draft.host,
-      save: validated(
-        (value) => (draft.mode === "listen" && value.trim() === "" ? undefined : hostError(value)),
-        (value) => {
-          draft.host = value.trim();
-        },
-      ),
-    }),
-    textField({
-      id: "port",
-      label: "Port",
-      description: PORT_HELP,
-      get: () => draft.port,
-      save: validated(portError, (value) => {
-        draft.port = value.trim();
-      }),
-    }),
+    `Connection: ${draft.mode === "listen" ? LISTEN : CONNECT}`,
+    `Other computer: ${draft.host === "" ? empty : displayValue(draft.host)}`,
+    ...(draft.mode === "listen" && draft.host !== "" ? [CLEAR_HOST] : []),
+    `Port: ${displayValue(draft.port)}`,
   ];
+}
+
+export async function editRemote(
+  dialog: Dialogs,
+  draft: RemoteDraft,
+  answer: string,
+): Promise<void> {
+  if (answer.startsWith("Connection:")) {
+    const mode = await dialog.select(CONNECTION_HELP, ["Back", LISTEN, CONNECT]);
+    if (mode === LISTEN || mode === CONNECT) {
+      draft.mode = mode === LISTEN ? "listen" : "connect";
+    }
+  } else if (answer === CLEAR_HOST) {
+    draft.host = "";
+  } else if (answer.startsWith("Other computer:")) {
+    const host = await editText(dialog, {
+      label: "Other computer",
+      current: draft.host,
+      description: HOST_HELP,
+      validate: (value) => (draft.mode === "listen" && value === "" ? undefined : hostError(value)),
+    });
+    if (host !== undefined) {
+      draft.host = host.trim();
+    }
+  } else if (answer.startsWith("Port:")) {
+    const port = await editText(dialog, {
+      label: "Port",
+      current: draft.port,
+      description: PORT_HELP,
+      validate: portError,
+    });
+    if (port !== undefined) {
+      draft.port = port.trim();
+    }
+  }
 }
 
 export function remoteGate(draft: RemoteDraft): Gate<RemoteIntent> {

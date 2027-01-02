@@ -171,7 +171,13 @@ async function linkForm(
   input: { mode: "listen" | "connect"; host?: string | undefined; port?: number | undefined },
 ) {
   const menu = setupMenu(f);
-  await menu.choose("Link a remote computer");
+  const setup = await menu.dialog();
+  if (selectOptions(setup).includes("Continue")) {
+    setup.answer("Continue");
+    await menu.choose("Link a remote computer");
+  } else {
+    setup.answer("Link a remote computer");
+  }
   const current = await menu.dialog();
   expect(current.kind).toBe("select");
   if (current.kind !== "select") {
@@ -185,6 +191,7 @@ async function linkForm(
   let form = current;
   if (connection !== expected) {
     current.answer(connection);
+    await menu.choose(expected.slice("Connection: ".length));
     const changed = await menu.dialog();
     if (changed.kind !== "select") {
       throw new Error("Expected the edited Link form");
@@ -213,7 +220,7 @@ async function linkForm(
 
 async function reviewedLink(f: Fixture, options: Parameters<typeof linkForm>[1]) {
   const { form, dialog, ...menu } = await linkForm(f, options);
-  form.answer("Review details");
+  form.answer("Link: Ready");
   const review = await dialog();
   expect(review.title).toContain("Your tailnet policy decides what it may do here");
   review.answer("Back");
@@ -405,6 +412,7 @@ async function successfulLink(row: (typeof successCases)[number]) {
   expect(f.tailscale.calls()).toStrictEqual([]);
   expect(f.runtime).not.toHaveBeenCalled();
   await choose("Link: Ready");
+  await choose("Link");
   const socket = await Promise.race([
     f.socketReady,
     done.then(() => {
@@ -464,7 +472,6 @@ describe("link setup", () => {
     expect(selectOptions(ready)).toContain("Port: 65535");
     expect(selectOptions(ready)).toContain("Link: Ready");
     ready.answer("Back");
-    await menu.choose("Back");
     await menu.choose(undefined);
     await menu.done;
     expect(f.tailscale.calls()).toStrictEqual([]);
@@ -502,7 +509,7 @@ describe("link setup", () => {
     expect(f.tailscale.calls()).toStrictEqual([]);
     expect(f.acquire).not.toHaveBeenCalled();
     await expect(f.saved()).resolves.toStrictEqual(before);
-    review.answer("Repair installation: Ready");
+    review.answer("Repair");
     await menu.done;
     expect(f.host.consents.items).toStrictEqual(["Repair"]);
     expect(storedOutcome(f.host.reports.items[0]?.data)).toMatchObject({
@@ -529,7 +536,7 @@ describe("link setup", () => {
     expect(form.choices).toContain("Link: Missing: Other computer");
     form.answer("Link: Missing: Other computer");
     const disabled = await dialog();
-    expect(disabled.title).toContain("Fill in Other computer above first.");
+    expect(disabled.title).toContain("Link is not ready: Missing: Other computer");
     disabled.answer("Back");
     await choose("Back");
     await choose(undefined);
@@ -676,6 +683,7 @@ describe("link setup", () => {
     expect(f.tailscale.calls()).toStrictEqual([]);
     await expect(f.snapshot()).resolves.toStrictEqual(before);
     await choose("Link: Ready");
+    await choose("Link");
     await done;
     expect(f.tailscale.calls()).toStrictEqual(row.calls);
     expect(f.host.reports.items).toHaveLength(1);
@@ -721,6 +729,7 @@ describe("link setup", () => {
     const first = await reviewedLink(f, { mode: "connect", host: "dev-01" });
     expect(restartCalls()).toStrictEqual([]);
     await first.choose("Link: Ready");
+    await first.choose("Link");
     const firstFrame = await Promise.race([
       socket.registration(1),
       first.done.then(() => {
@@ -752,6 +761,7 @@ describe("link setup", () => {
     const second = await reviewedLink(f, { mode: "connect" });
     expect(restartCalls()).toHaveLength(1);
     await second.choose("Link: Ready");
+    await second.choose("Link");
     const secondFrame = await register(f, socket, 2, hash, second.done);
     await second.done;
     await firstFrame.connection.closed;
@@ -817,16 +827,16 @@ describe("link setup", () => {
     expect(setup.title).toContain(
       "are no longer used and can be deleted. Setup never deletes them.",
     );
-    setup.answer("Link a remote computer");
+    setup.answer("Continue");
+    await cancel.choose("Link a remote computer");
     const link = await cancel.dialog();
     expect(selectOptions(link)).toContain("Connection: Listen on this computer");
     expect(selectOptions(link)).toContain("Other computer: Optional");
     expect(selectOptions(link)).toContain("Port: 7443");
-    link.answer("Review details");
+    link.answer("Link: Ready");
     const review = await cancel.dialog();
     expect(review.title).toContain("Old certificate folders");
     review.answer("Back");
-    await cancel.choose("Back");
     await cancel.choose("Back");
     await cancel.choose(undefined);
     await cancel.done;
@@ -836,6 +846,7 @@ describe("link setup", () => {
     expect(f.gateway.calls().filter(([flag]) => flag === "--diagnose")).toStrictEqual([]);
     const migrate = await reviewedLink(f, { mode: "listen" });
     await migrate.choose("Link: Ready");
+    await migrate.choose("Link");
     const socket = await Promise.race([
       f.socketReady,
       migrate.done.then(() => {
@@ -858,11 +869,9 @@ describe("link setup", () => {
     expect(f.tailscale.calls()).toStrictEqual([status]);
     const remove = setupMenu(f);
     await remove.choose("Remove the remote link");
-    await remove.choose("Review details");
     const unlinkReview = await remove.dialog();
     expect(unlinkReview.title).toContain("Your tailnet policy is not changed.");
-    unlinkReview.answer("Back");
-    await remove.choose("Remove link: Ready");
+    unlinkReview.answer("Remove link");
     const replacement = await Promise.race([
       socket.registration(1),
       remove.done.then(() => {
@@ -885,7 +894,7 @@ describe("link setup", () => {
     await expect(readFile(join(f.paths.directory, "pairing.json"), "utf8")).resolves.toBe(
       "owned pairing bytes",
     );
-    expect(f.host.consents.items).toStrictEqual(["Link", "Remove"]);
+    expect(f.host.consents.items).toStrictEqual(["Link", "Remove link"]);
     await f.host.shutdown();
   });
 });

@@ -10,6 +10,7 @@ import {
 import type {
   CreateAgentSessionOptions,
   CreateAgentSessionResult,
+  ExtensionContext,
   ExtensionFactory,
   ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
@@ -21,6 +22,7 @@ export type OfflineSessionOptions = Pick<
   CreateAgentSessionOptions,
   "model" | "tools" | "sessionManager"
 > & {
+  readonly mode?: ExtensionContext["mode"];
   readonly streamSimple: NonNullable<ProviderConfig["streamSimple"]>;
   readonly settings?: Parameters<typeof SettingsManager.inMemory>[0];
   readonly extensions?: Array<ExtensionFactory>;
@@ -30,6 +32,7 @@ export async function withOfflineSession<T>(
   workspace: Workspace,
   {
     sessionManager,
+    mode,
     streamSimple,
     settings,
     extensions = [],
@@ -92,7 +95,7 @@ export async function withOfflineSession<T>(
       if (model !== session.model) {
         await session.setModel(model);
       }
-      await session.bindExtensions({});
+      await session.bindExtensions(mode === undefined ? {} : { mode });
       return await run(session);
     } finally {
       try {

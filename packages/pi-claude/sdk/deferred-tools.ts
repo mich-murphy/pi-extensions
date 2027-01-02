@@ -2,6 +2,7 @@ import { BUILTIN_TOOL_NAMES } from "@anthropic-ai/claude-agent-sdk";
 import type { HookCallback, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { Tool } from "@earendil-works/pi-ai";
+import { Result } from "effect";
 import { z } from "zod";
 import { isOneOf } from "../../shared/is-one-of";
 import type { DeferredCall, RejectedToolIdentity } from "../bridge";
@@ -28,22 +29,22 @@ function isBuiltin(toolName: string): boolean {
 }
 
 function piArguments(tool: CatalogTool, id: string, input: unknown) {
-  try {
-    const args = cleanToolArguments.parse(
-      validateToolArguments(tool.declaration, {
-        type: "toolCall",
-        id,
-        name: tool.declaration.name,
-        arguments: cleanToolArguments.parse(input),
-      }),
-    );
+  return Result.getOrUndefined(
+    Result.try(() => {
+      const args = cleanToolArguments.parse(
+        validateToolArguments(tool.declaration, {
+          type: "toolCall",
+          id,
+          name: tool.declaration.name,
+          arguments: cleanToolArguments.parse(input),
+        }),
+      );
 
-    tool.schema.parse(args);
+      tool.schema.parse(args);
 
-    return args;
-  } catch {
-    return undefined;
-  }
+      return args;
+    }),
+  );
 }
 
 function parametersLine(parameters: Tool["parameters"]): string {

@@ -2,12 +2,26 @@ import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+  gatewayCatalog,
+  GATEWAY_LOCAL_SETUP_CAPABILITIES,
   GATEWAY_MANAGED_CAPABILITY,
   GATEWAY_REMOTE_SETUP_CAPABILITIES,
+  pinnedGatewayVersion,
 } from "../../onboarding/catalog.js";
 import { probedPeers } from "./setup-probe.ts";
 
+const previousGateway = {
+  version: "0.0.1",
+  capabilities: GATEWAY_REMOTE_SETUP_CAPABILITIES,
+};
+
+const currentGatewayWithoutRemoteCapability = {
+  version: pinnedGatewayVersion(gatewayCatalog),
+  capabilities: GATEWAY_LOCAL_SETUP_CAPABILITIES,
+};
+
 export default function bombadilSuccessHarness(pi: ExtensionAPI): void {
+  const editions = [previousGateway, currentGatewayWithoutRemoteCapability];
   probedPeers(
     pi,
     {
@@ -24,16 +38,17 @@ export default function bombadilSuccessHarness(pi: ExtensionAPI): void {
         await chmod(copyKeepsRecordedSha256WhenCargoRebuilds, 0o500);
         progress("Copied the local debug gateway");
 
-        if (directory.split("/").at(-1)?.startsWith("repair-install-") === true) {
+        const edition = editions.shift();
+        if (edition === undefined) {
           return copyKeepsRecordedSha256WhenCargoRebuilds;
         }
 
         const old = join(directory, "previous-gateway");
         const version = JSON.stringify({
           name: "pi-gateway",
-          version: "0.0.1",
+          version: edition.version,
           wireVersions: [2],
-          capabilities: [GATEWAY_MANAGED_CAPABILITY, ...GATEWAY_REMOTE_SETUP_CAPABILITIES],
+          capabilities: [GATEWAY_MANAGED_CAPABILITY, ...edition.capabilities],
         });
         await writeFile(
           old,

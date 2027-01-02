@@ -288,9 +288,9 @@ describe("The registered Claude provider and command", () => {
           ],
         },
         afterQuit: [],
-        events: [
-          { channel: "usage-limit", data: { provider: "claude", resetsAt: 1_792_548_000_000 } },
-          { channel: "usage-limit", data: { provider: "claude", resetsAt: Date.UTC(2030, 0, 1) } },
+        entries: [
+          { customType: "claude-resume", data: { resetsAt: 1_792_548_000_000 } },
+          { customType: "claude-resume", data: { resetsAt: Date.UTC(2030, 0, 1) } },
         ],
       });
       expect(probeMs).toBeGreaterThanOrEqual(2950);

@@ -12,11 +12,12 @@ import type {
   SessionStartEvent,
   SlashCommandInfo,
 } from "@earendil-works/pi-coding-agent";
+import { vi } from "vitest";
 import {
   buildSystemPrompt,
   normalizeBuildSystemPromptOptions,
 } from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
-import piSkills, { registerPiSkills } from "../../index.ts";
+import piSkills from "../../index.ts";
 import type { ToggleCommandContext, ToggleHandlers, ToggleRegistration } from "../../index.ts";
 import type { ModelRef } from "../../prompt-epoch.ts";
 import type { ToggleStateStore } from "../../state.ts";
@@ -51,6 +52,19 @@ function required<T>(value: T | undefined, label: string): T {
   return value;
 }
 
+const state = await import("../../state.ts");
+
+function replaceStateFile(store: ToggleStateStore) {
+  const StateFile = state.ToggleStateFile;
+  function createStateFile() {
+    return Object.assign(new StateFile(), {
+      load: () => store.load(),
+      set: (...args: Parameters<ToggleStateStore["set"]>) => store.set(...args),
+    });
+  }
+  return vi.spyOn(state, "ToggleStateFile").mockImplementation(createStateFile);
+}
+
 export class FakeHost implements Disposable {
   readonly handlers: Partial<ToggleHandlers> = {};
   readonly commands = new Map<string, HostCommand>();
@@ -82,10 +96,15 @@ export class FakeHost implements Disposable {
           : { stdout: "", stderr: "", code: 0, killed: false, truncated: false };
       },
     };
-    if (config.store) {
-      registerPiSkills(capture, config.store);
-    } else {
+    if (config.store === undefined) {
       piSkills(capture);
+    } else {
+      const stateFile = replaceStateFile(config.store);
+      try {
+        piSkills(capture);
+      } finally {
+        stateFile.mockRestore();
+      }
     }
   }
 
@@ -141,8 +160,10 @@ export class FakeHost implements Disposable {
     });
   }
 
-  prompt(prompt = "Fixture prompt.") {
-    const systemPromptOptions = normalizeBuildSystemPromptOptions(this.options);
+  prompt(
+    prompt = "Fixture prompt.",
+    systemPromptOptions = normalizeBuildSystemPromptOptions(this.options),
+  ) {
     const event: BeforeAgentStartEvent = {
       type: "before_agent_start",
       messageType: "user",

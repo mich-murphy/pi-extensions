@@ -1,4 +1,4 @@
-import type { Calls, RecordEvent } from "./ledger.ts";
+import type { Calls, LedgerEvent, RecordEvent } from "./ledger.ts";
 import { isExcluded } from "./verdict.ts";
 
 export type Stamp = { readonly at: string; readonly id: string };
@@ -20,8 +20,12 @@ export type CallHistory = {
 
 export type CallIndex = Map<string, CallHistory>;
 
-export const earlier = (a: Stamp, b: Stamp): boolean =>
-  a.at < b.at || (a.at === b.at && a.id < b.id);
+export const compareText = (a: string, b: string): number => Number(a > b) - Number(a < b);
+
+export const byTime = (a: Stamp, b: Stamp): number =>
+  compareText(a.at, b.at) || compareText(a.id, b.id);
+
+export const isEarlier = (a: Stamp, b: Stamp): boolean => byTime(a, b) < 0;
 
 function append(rows: CountSeries | undefined, { at, id }: Stamp, amount: number): CountSeries {
   const row = { at, id, amount, total: (rows?.at(-1)?.total ?? 0) + amount };
@@ -35,7 +39,7 @@ function append(rows: CountSeries | undefined, { at, id }: Stamp, amount: number
   return rows;
 }
 
-export function appendCalls(index: CallIndex, event: Calls): void {
+function appendCalls(index: CallIndex, event: Calls): void {
   for (const [tool, { calls, failures }] of Object.entries(event.tools)) {
     const history: CallHistory = index.get(tool) ?? { calls: [], failures: new Map() };
     append(history.calls, event, calls);
@@ -49,6 +53,16 @@ export function appendCalls(index: CallIndex, event: Calls): void {
   }
 }
 
+export function callIndex(events: ReadonlyArray<LedgerEvent>): CallIndex {
+  const index: CallIndex = new Map();
+  for (const event of events) {
+    if (event.type === "calls") {
+      appendCalls(index, event);
+    }
+  }
+  return index;
+}
+
 function through(rows: CountSeries, end: Stamp): number {
   let low = 0;
   let high = rows.length;
@@ -57,7 +71,7 @@ function through(rows: CountSeries, end: Stamp): number {
     const mid = Math.floor((low + high) / 2);
     const row = rows[mid];
 
-    if (row !== undefined && earlier(end, row)) {
+    if (row !== undefined && isEarlier(end, row)) {
       high = mid;
     } else {
       low = mid + 1;

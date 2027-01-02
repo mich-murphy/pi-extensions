@@ -7,6 +7,7 @@ import {
   alpha,
   alphaPath,
   alphaSkill,
+  answer,
   answered,
   beta,
   betaPath,
@@ -268,6 +269,18 @@ describe("Projected transcript", () => {
       [select("p", "other"), malformedSelection, answered, select("p", "m"), malformedSelection],
       "model-change",
     ],
+    [
+      "non-model entry with model fields before the answer",
+      [head],
+      [entry({ type: "custom", provider: "q", modelId: "m" }), answered, select("q", "m")],
+      "model-change",
+    ],
+    [
+      "non-message entry carrying an assistant-shaped payload",
+      [head],
+      [answered, select("q", "m"), entry({ type: "custom", message: answer })],
+      "model-change",
+    ],
     ["checkpoint followed by an answer", [head], [checkpoint, answered], "frozen"],
     [
       "checkpoint, answer and genuine switch",
@@ -337,6 +350,22 @@ describe("Projected transcript", () => {
     check([head, allowBeta, systemMessage({ project_context: null })], { skills: nativeAlpha }, [
       betaPath,
     ]);
+  });
+
+  test("keeps a later whole-catalog note after replaying earlier native sections", () => {
+    const allowBeta = customMessage("skills", { visible: [betaPath] });
+    const snapshot = promptSnapshot(
+      { messages: [head, allowBeta, userMessage("Continue.")], entries: [] },
+      [alpha, beta, rules],
+    );
+    expect([...snapshot.view]).toStrictEqual([betaPath]);
+  });
+
+  test("replays advice at the first position of a compacted conversation", () => {
+    const allowBeta = customMessage("skills", { visible: [betaPath] });
+    const snapshot = promptSnapshot({ messages: [allowBeta], entries: [] }, [alpha, beta]);
+    expect([...snapshot.view]).toStrictEqual([betaPath]);
+    expect(snapshot.epoch).toBe("initial");
   });
 
   test("the newest standalone note wins in branch resource order, including an empty override", () => {

@@ -62,7 +62,7 @@ describe("Claude test support", () => {
     await withWorkspace(async (workspace) =>
       withClaudeHost(workspace, async (host) => {
         const sections: Record<string, string> = { fixture: "Keep this." };
-        host.fire("before_agent_start", { systemPromptOptions: { sections } });
+        host.fire("before_agent_start", { messageType: "user", systemPromptOptions: { sections } });
         expect(sections.fixture).toBe("Keep this.");
         expect(sections["bash-output-safety"]).toContain("never cat an executable");
         expect(host.promptSections).toStrictEqual([sections]);

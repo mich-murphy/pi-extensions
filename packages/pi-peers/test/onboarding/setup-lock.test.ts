@@ -127,9 +127,12 @@ describe("Setup lock helper replies", () => {
     const box = await sandbox();
     const executable = await lockHelper(box.root, replyScript(reply));
     const run = vi.fn<() => Promise<string>>(async () => "saved");
-    await expect(withSetupLock(join(box.root, "apply.lock"), executable, run)).rejects.toThrow(
-      busy,
-    );
+    await expect(
+      withSetupLock(join(box.root, "apply.lock"), executable, run),
+    ).rejects.toMatchObject({
+      message: busy,
+      fix: expect.stringMatching(/wait for it to finish, then try again/iu) as unknown,
+    });
     expect(run).not.toHaveBeenCalled();
     await expectExited(executable, terminalEvent(reply));
   });

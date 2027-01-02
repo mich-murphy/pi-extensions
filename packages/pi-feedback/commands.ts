@@ -2,9 +2,11 @@ import { isOneOf } from "../shared/is-one-of.ts";
 import { compactLedger } from "./compact.ts";
 import { appendEvent, LAYERS, readLedger } from "./ledger.ts";
 import type { LedgerRead } from "./ledger.ts";
+import { writeSkipped } from "./output.ts";
 import { UNATTRIBUTED } from "./owner.ts";
-import { byTime, deriveGroups, groupRecords, isClosed, listReports } from "./queue.ts";
+import { deriveGroups, groupRecords, isClosed, listReports } from "./queue.ts";
 import type { Group, GroupRecords } from "./queue.ts";
+import { byTime } from "./rates.ts";
 import { suppressionCheck } from "./triage-select.ts";
 
 export type CliIo = {
@@ -56,7 +58,7 @@ function lineageCount(group: Group): string {
     return "?";
   }
 
-  const prefix = group.parentOrSelfRecords < group.records ? ">=" : "";
+  const prefix = group.parentOrSelfRecords === group.records ? "" : ">=";
 
   return `${prefix}${group.parentOrSelfSessions}`;
 }
@@ -65,31 +67,31 @@ type QueueRow = Group & { readonly area: string | undefined };
 
 function queueRow({ group, live, linked }: GroupRecords): QueueRow {
   const reported = [...linked, ...live]
-    .toSorted((a, b) => byTime(a, b))
+    .toSorted(byTime)
     .flatMap((event) => (event.type === "report" ? (event.area ?? []) : []));
-  const server = /^mcp__(?<server>.+?)__.+$/u.exec(group.tool ?? "")?.groups?.server;
+  const server =
+    group.tool === null ? undefined : /^mcp__(?<server>.+?)__./u.exec(group.tool)?.groups?.server;
   const area = reported.at(-1) ?? (server === undefined ? undefined : `mcp:${server}`);
 
   return { ...group, area };
 }
 
 function forReview({ group, live }: GroupRecords): boolean {
-  if (isClosed(group.status)) {
-    return false;
-  }
-
-  if (
-    group.status === "reopened" ||
-    group.linkedReports.length > 0 ||
-    group.userReports.length > 0
-  ) {
+  if (group.status === "reopened") {
     return true;
   }
 
-  return (
-    group.records > 0 &&
-    (group.owner !== UNATTRIBUTED || group.piCore || live.some((event) => event.type === "report"))
-  );
+  if (group.linkedReports.length === 0 && group.userReports.length === 0) {
+    if (group.records === 0) {
+      return false;
+    }
+
+    return (
+      group.owner !== UNATTRIBUTED || group.piCore || live.some((event) => event.type === "report")
+    );
+  }
+
+  return true;
 }
 
 function row(group: QueueRow): Array<string> {
@@ -183,9 +185,7 @@ async function readView(view: View, args: ReadonlyArray<string>, io: CliIo): Pro
   const files = args.filter((arg) => !arg.startsWith("--"));
   const { events, skipped } = await readAll(files.length > 0 ? files : [io.ledger]);
 
-  if (skipped > 0) {
-    io.err(`Skipped ${skipped} unreadable ledger lines.\n`);
-  }
+  writeSkipped(skipped, io.err);
 
   if (view === "reports") {
     const reports = listReports(events);

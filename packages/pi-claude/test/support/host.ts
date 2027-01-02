@@ -1,3 +1,4 @@
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import registerClaudeProvider from "../../index";
 import type { ClaudeContext, ClaudeEvents, ClaudeHandlers, ClaudeRegistration } from "../../index";
@@ -7,22 +8,29 @@ import type { Workspace } from "./workspace";
 function claudeHost() {
   const providers = new Map<string, ProviderConfig>();
   const commands = new Map<string, Parameters<ClaudeRegistration["registerCommand"]>[1]>();
-  const hooks: Partial<ClaudeHandlers> = {};
+  const hooks: { [K in keyof ClaudeHandlers]?: Array<ClaudeHandlers[K]> } = {};
   const toolNames: Array<string> = [];
   const promptSections: Array<Readonly<Record<string, string>>> = [];
-  const events: Array<{ channel: string; data: unknown }> = [];
+  const appended: Array<{ customType: string; data: unknown }> = [];
+  const sessionManager = SessionManager.inMemory();
   const notices: Array<{ text: string; level: Parameters<ClaudeContext["ui"]["notify"]>[1] }> = [];
   const ctx: ClaudeContext = {
     hasUI: true,
+    sessionManager,
     ui: { notify: (text, level) => notices.push({ text, level }) },
   };
   registerClaudeProvider({
     registerProvider: (name, config) => void providers.set(name, config),
     registerCommand: (name, command) => void commands.set(name, command),
     registerTool: (tool) => void toolNames.push(tool.name),
-    events: { emit: (channel, data) => events.push({ channel, data }) },
+    appendEntry: (customType, data) => {
+      sessionManager.appendCustomEntry(customType, data);
+      appended.push({ customType, data });
+    },
+    sendMessage: () => undefined,
+    registerMessageRenderer: () => undefined,
     on<K extends keyof ClaudeHandlers>(name: K, handler: ClaudeHandlers[K]) {
-      hooks[name] = handler;
+      Object.assign(hooks, { [name]: [...(hooks[name] ?? []), handler] });
     },
   });
   return {
@@ -31,23 +39,43 @@ function claudeHost() {
     hooks,
     toolNames,
     promptSections,
-    events,
+    appended,
     notices,
     ctx,
     fire<K extends keyof ClaudeEvents>(
       name: K,
       event: ClaudeEvents[K],
-      overrides?: Partial<Parameters<ClaudeHandlers[keyof ClaudeHandlers]>[1]>,
+      overrides?: Omit<
+        Partial<Parameters<ClaudeHandlers[keyof ClaudeHandlers]>[1]>,
+        "sessionManager"
+      > & {
+        readonly sessionManager?: Pick<SessionManager, "getBranch">;
+      },
     ) {
-      const handler = hooks[name];
-      if (handler === undefined) {
+      const list = hooks[name];
+      if (list === undefined) {
         throw new Error(`test setup: no registered ${name} hook`);
       }
-      const result = handler(event, { ...ctx, ...overrides });
+      const { sessionManager: manager = sessionManager, ...other } = overrides ?? {};
+      const results = list.map((handler) =>
+        handler(event, {
+          ...ctx,
+          mode: "tui",
+          isIdle: () => true,
+          hasPendingMessages: () => false,
+          ui: { ...ctx.ui, setWidget: () => undefined },
+          ...other,
+          sessionManager: {
+            getEntries: () => sessionManager.getEntries(),
+            getSessionId: () => sessionManager.getSessionId(),
+            getBranch: () => manager.getBranch(),
+          },
+        }),
+      );
       if (name === "before_agent_start" && "systemPromptOptions" in event) {
         promptSections.push({ ...event.systemPromptOptions.sections });
       }
-      return result;
+      return results.findLast((result) => result !== undefined);
     },
   };
 }

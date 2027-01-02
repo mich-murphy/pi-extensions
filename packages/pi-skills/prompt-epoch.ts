@@ -57,25 +57,25 @@ export function promptSnapshot(
   };
 }
 
-function latestNote(messages: ReadonlyArray<TranscriptMessage>) {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message === undefined) {
-      continue;
-    }
-
-    const visible = noteView(message);
-    if (visible === undefined) {
-      continue;
-    }
-    const text = "content" in message ? message.content : undefined;
-    const content = typeof text === "string" ? currentNoteText(text) : null;
-
-    const details = "details" in message ? message.details : undefined;
-    const previews = hasPreviews(details) ? details.previewIds : undefined;
-    return { index, visible, content, previews };
+function readNote(message: TranscriptMessage, index: number) {
+  const visible = noteView(message);
+  if (visible === undefined) {
+    return undefined;
   }
-  return undefined;
+  const text = "content" in message ? message.content : undefined;
+  const content = typeof text === "string" ? currentNoteText(text) : null;
+  const details = "details" in message ? message.details : undefined;
+  const previews = hasPreviews(details) ? details.previewIds : undefined;
+  return { index, visible, content, previews };
+}
+
+function latestNote(messages: ReadonlyArray<TranscriptMessage>) {
+  let note: ReturnType<typeof readNote>;
+  messages.findLast((message, index) => {
+    note = readNote(message, index);
+    return note !== undefined;
+  });
+  return note;
 }
 
 function laterEpoch(entries: ReadonlyArray<ProjectedEntry>): Epoch {
@@ -85,7 +85,7 @@ function laterEpoch(entries: ReadonlyArray<ProjectedEntry>): Epoch {
     return "frozen";
   }
 
-  const selected = latestSelection(entries, answer + 1);
+  const selected = latestSelection(entries, answer);
   if (selected === undefined) {
     return "frozen";
   }
@@ -150,18 +150,16 @@ function modelView(
       return undefined;
     }
 
-    for (let i = note.index + 1; i < messages.length; i += 1) {
-      const message = messages[i];
-      if (
-        message?.role === "system" &&
-        "sections" in message &&
-        Schema.is(Schema.ObjectKeyword)(message.sections) &&
-        Object.hasOwn(message.sections, section)
-      ) {
-        return undefined;
-      }
-    }
-    return note.visible;
+    const replaced = messages
+      .slice(note.index + 1)
+      .some(
+        (message) =>
+          message.role === "system" &&
+          "sections" in message &&
+          Schema.is(Schema.ObjectKeyword)(message.sections) &&
+          Object.hasOwn(message.sections, section),
+      );
+    return replaced ? undefined : note.visible;
   };
   const overrides = {
     skill: override(RESOURCE_SECTIONS.skill),

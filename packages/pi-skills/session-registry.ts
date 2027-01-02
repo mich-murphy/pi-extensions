@@ -70,17 +70,15 @@ export function unregisterSession(id: string, policy: SessionPolicy): boolean {
   }
 }
 
-export function sessionPolicy(id: string): SessionPolicy | undefined {
-  try {
-    const decoded = decodePolicy(sessions(false)?.get(id));
+const readPolicy = Option.liftThrowable((id: string) => decodePolicy(sessions(false)?.get(id)));
 
-    return Option.isSome(decoded) ? safePolicy(decoded.value) : undefined;
-  } catch {
-    return undefined;
-  }
+export function sessionPolicy(id: string): SessionPolicy | undefined {
+  const decoded = Option.flatten(readPolicy(id));
+  return Option.isSome(decoded) ? safePolicy(decoded.value) : undefined;
 }
 
 function safePolicy({ match, desiredVisible }: SessionPolicy): SessionPolicy {
+  const readVisibility = Option.liftThrowable(desiredVisible);
   return {
     version: 1,
     match: (path) => {
@@ -93,13 +91,8 @@ function safePolicy({ match, desiredVisible }: SessionPolicy): SessionPolicy {
       }
     },
     desiredVisible: (resource) => {
-      try {
-        const result = desiredVisible(resource);
-
-        return typeof result === "boolean" ? result : undefined;
-      } catch {
-        return undefined;
-      }
+      const result = Option.getOrUndefined(readVisibility(resource));
+      return typeof result === "boolean" ? result : undefined;
     },
   };
 }

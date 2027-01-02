@@ -17,18 +17,20 @@ export type NestedEnd = {
   readonly batch: ReadonlyArray<BatchCall> | undefined;
 };
 
-const decodeArgs = Schema.decodeUnknownOption(Schema.JsonObject);
+function rememberError(errors: Set<string>, error: string, name: string): void {
+  if (errors.size === MAX_CALLS) {
+    return;
+  }
 
-function overlapped(failing: Tracked, sibling: Tracked): boolean {
-  const failingEnded = failing.ended ?? Number.POSITIVE_INFINITY;
-  const siblingEnded = sibling.ended ?? Number.POSITIVE_INFINITY;
-
-  return sibling.started < failingEnded && siblingEnded > failing.started;
+  const diagnostic = error.trim();
+  errors.add(diagnostic === "" ? `Tool "${name}" failed` : diagnostic);
 }
+
+const decodeArgs = Schema.decodeUnknownOption(Schema.JsonObject);
 
 export function createNestedTracker() {
   const scopes = new Map<string, Scope>();
-  let tick = 0;
+  let ends = 0;
 
   const scopeOf = (parent: string): Scope => {
     const existing = scopes.get(parent);
@@ -51,26 +53,26 @@ export function createNestedTracker() {
   const start = (
     event: Pick<ToolExecutionStartEvent, "toolCallId" | "toolName" | "args" | "parentToolCallId">,
   ): void => {
-    tick += 1;
-
     if (event.parentToolCallId === undefined) {
       return;
     }
 
     const scope = scopeOf(event.parentToolCallId);
 
-    if (scope.calls.size < MAX_CALLS) {
-      const args = Option.getOrElse(decodeArgs(event.args), () => ({}));
-      const call: BatchCall = { id: event.toolCallId, name: event.toolName, args };
-      scope.calls.set(event.toolCallId, { call, started: tick, ended: undefined });
+    if (scope.calls.size === MAX_CALLS) {
+      return;
     }
+
+    const args = Option.getOrElse(decodeArgs(event.args), () => ({}));
+    const call: BatchCall = { id: event.toolCallId, name: event.toolName, args };
+    scope.calls.set(event.toolCallId, { call, started: ends, ended: undefined });
   };
 
   const end = (
     event: Pick<ToolExecutionEndEvent, "toolCallId" | "toolName" | "isError" | "parentToolCallId">,
     error: string,
   ): NestedEnd => {
-    tick += 1;
+    ends += 1;
     const errors = scopes.get(event.toolCallId)?.errors ?? new Set<string>();
     const suppressed = event.isError && [...errors].some((child) => error.includes(child));
     scopes.delete(event.toolCallId);
@@ -80,8 +82,8 @@ export function createNestedTracker() {
     }
 
     const scope = scopeOf(event.parentToolCallId);
-    if (event.isError && scope.errors.size < MAX_CALLS) {
-      scope.errors.add(error.trim() === "" ? `Tool "${event.toolName}" failed` : error.trim());
+    if (event.isError) {
+      rememberError(scope.errors, error, event.toolName);
     }
     const failing = scope.calls.get(event.toolCallId);
 
@@ -89,10 +91,10 @@ export function createNestedTracker() {
       return { suppressed, batch: [] };
     }
 
-    failing.ended = tick;
+    failing.ended = ends;
 
     const batch = [...scope.calls.values()].flatMap((sibling) =>
-      overlapped(failing, sibling) ? [sibling.call] : [],
+      sibling.ended === undefined || sibling.ended > failing.started ? [sibling.call] : [],
     );
 
     return { suppressed, batch };

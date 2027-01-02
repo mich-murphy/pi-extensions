@@ -110,6 +110,17 @@ async function enqueue(
 function peerBinding(me: PeerRef) {
   return { ...me, machineId: "beta", sessionId: "sender", runtimeNonce: "2".repeat(32) };
 }
+async function endRetryHold(
+  host: Awaited<ReturnType<typeof connected>>,
+  boundary: "session_tree" | "agent_settled",
+) {
+  if (boundary === "session_tree") {
+    await host.event(boundary, { type: boundary });
+  } else {
+    await host.event(boundary, { ...settled, aborted: true });
+  }
+}
+
 describe("Peers session lifecycle", () => {
   test("an unconfigured Pi completes command names and ignores offline lifecycle events", async () => {
     const box = await sandbox();
@@ -119,6 +130,18 @@ describe("Peers session lifecycle", () => {
     expect(completions).toStrictEqual([
       { value: "reconnect", label: "reconnect", description: "Retry connecting this Pi" },
       { value: "reset", label: "reset", description: "Disable peers for this agent directory" },
+    ]);
+    const complete = host.commands.get("peers")?.getArgumentCompletions;
+    assert(complete);
+    expect(complete("missing")).toBeNull();
+    expect(complete("st")).toMatchObject([
+      { value: "status", description: expect.stringMatching(/connected/u) as unknown },
+    ]);
+    expect(complete("se")).toMatchObject([
+      { value: "setup", description: expect.stringMatching(/manage/u) as unknown },
+    ]);
+    expect(complete("do")).toMatchObject([
+      { value: "doctor", description: expect.stringMatching(/read-only/u) as unknown },
     ]);
     expect(host.notifications.items).toStrictEqual([]);
     await host.event("message_end", {
@@ -144,6 +167,28 @@ describe("Peers session lifecycle", () => {
     await host.shutdown();
     expect(host.statuses.items).toStrictEqual([]);
     expect(host.messages.items).toStrictEqual([]);
+  });
+
+  test("a headless command trims its arguments and recommends setup when nothing can reconnect", async () => {
+    const box = await sandbox();
+    const host = extensionHost(box, { mode: "print", hasUI: false });
+    await host.start();
+    await host.command(" \t");
+    await host.command("  setup ");
+    await host.command("  reconnect ");
+    expect(host.notifications.items).toMatchObject([
+      { level: "info", message: expect.stringMatching(/not set up/u) as unknown },
+      {
+        level: "warning",
+        message: expect.stringMatching(/setup needs Pi's terminal UI/u) as unknown,
+      },
+      {
+        level: "error",
+        message: expect.stringMatching(/Reconnect failed.*Run \/peers setup/u) as unknown,
+      },
+    ]);
+    expect(host.menu.screens).toStrictEqual([]);
+    expect(host.statuses.items).toStrictEqual([]);
   });
 
   test("invalid saved JSON fails startup and a later session without settings starts quietly", async () => {
@@ -213,7 +258,7 @@ describe("Peers session lifecycle", () => {
           ...menu.context,
           ui: {
             ...menu.context.ui,
-            custom: async () => {
+            select: async () => {
               throw error;
             },
           },
@@ -657,6 +702,55 @@ describe("Peers session lifecycle", () => {
     });
     await expect(host.event("agent_before_settle", before())).resolves.toBeUndefined();
     expect(stub.calls()).toStrictEqual([]);
+  });
+
+  test.each(["session_tree", "agent_settled"] as const)(
+    "%s releases a failed-turn hold without waking for the old batch",
+    async (boundary) => {
+      const host = await connected();
+      host.setIdle(false);
+      await enqueue(host, "a");
+      await host.event("agent_before_settle", before("error"));
+      await host.event("agent_settled", settled);
+      await host.command("status");
+      expect(host.notifications.items.at(-1)?.message).toContain("last turn failed");
+      await endRetryHold(host, boundary);
+      host.setIdle(true);
+      await host.event("session_compact", compact);
+      await immediate();
+      expect(host.messages.items).toStrictEqual([]);
+      await host.command("status");
+      expect(host.notifications.items.at(-1)?.message).not.toContain("last turn failed");
+      await enqueue(host, "b");
+      const [notice, delivery] = await host.messages.at(0);
+      expect(notice).toMatchObject({ customType: "peers-wake", display: false });
+      expect(delivery).toMatchObject({ triggerTurn: true });
+    },
+  );
+
+  test("an aborted turn still allows pending messages to be taken without waking the model", async () => {
+    const host = await connected();
+    host.setIdle(false);
+    await enqueue(host, "c");
+    await expect(host.event("agent_before_settle", before("aborted"))).resolves.toBeUndefined();
+    host.setIdle(true);
+    await host.event("session_compact", compact);
+    await immediate();
+    expect(host.messages.items).toStrictEqual([]);
+    await expect(host.tools.run("peers_take")).resolves.toMatchObject({
+      details: { value: { messages: [{ kind: "update" }] } },
+    });
+  });
+
+  test("a non-aborted compaction failure gives waiting mail its idle wake", async () => {
+    const host = await connected();
+    host.setIdle(false);
+    await enqueue(host, "d");
+    host.setIdle(true);
+    await host.event("session_compact_failed", { ...compactFailed, aborted: false });
+    await immediate();
+    expect(host.messages.items).toHaveLength(1);
+    expect(host.messages.items[0]?.[0]).toMatchObject({ customType: "peers-wake", display: false });
   });
 
   test("a JSON error does not enter the interactive retry hold", async () => {

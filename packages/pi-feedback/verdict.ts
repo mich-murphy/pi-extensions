@@ -22,7 +22,6 @@ export type PiCoreCandidate = {
   readonly owner: string;
   readonly live: ReadonlyArray<RecordEvent>;
   readonly excluded: ReadonlyArray<RecordEvent>;
-  readonly sessions: number;
 };
 
 function isBatchOrdered(record: RecordEvent): boolean {
@@ -61,12 +60,11 @@ export function isPiCore(candidate: PiCoreCandidate): boolean {
 
   return (
     candidate.owner === UNATTRIBUTED &&
-    live.length > 0 &&
+    new Set(live.map((record) => record.session)).size >= PI_CORE_MIN_SESSIONS &&
     live.every(
       (record) =>
         record.type === "signal" && record.evidence === "pi-path" && record.pathExisted === true,
     ) &&
-    ![...live, ...excluded].some((record) => isExcluded(record)) &&
-    candidate.sessions >= PI_CORE_MIN_SESSIONS
+    ![...live, ...excluded].some((record) => isExcluded(record))
   );
 }

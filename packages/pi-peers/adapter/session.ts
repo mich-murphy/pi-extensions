@@ -1,10 +1,8 @@
-import type {
-  AgentBeforeSettleEvent,
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Schema } from "effect";
 import type { Types } from "effect";
+import { setThemedStatus } from "../../shared/themed-status.ts";
+import type { ThemedStatusUi } from "../../shared/themed-status.ts";
 import { samePeer } from "../protocol/identity.ts";
 import { retiredOps } from "../protocol/schema.ts";
 import type { Message, PeerRef } from "../protocol/schema.ts";
@@ -27,7 +25,7 @@ import type { Reply, Request } from "./transport.ts";
 export type AdapterContext = (publisher?: AdapterSession) =>
   | {
       isIdle: () => boolean;
-      ui: Pick<ExtensionContext["ui"], "setStatus"> & { readonly theme?: FooterTheme };
+      ui: ThemedStatusUi & { readonly theme?: FooterTheme };
     }
   | undefined;
 
@@ -153,7 +151,13 @@ export class AdapterSession {
     }
 
     const host = this.context(this);
-    host?.ui.setStatus("peers", footerStatus(this.status(), true, host.ui.theme));
+
+    if (host === undefined) {
+      return;
+    }
+
+    const status = this.status();
+    setThemedStatus(host.ui, "peers", (theme) => footerStatus(status, true, theme));
   }
   private incoming(request: Request): Reply {
     if (request.op === "deliver") {

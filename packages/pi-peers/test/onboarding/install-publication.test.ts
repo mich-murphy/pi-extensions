@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { acquireGateway, AcquisitionSeams } from "../../onboarding/acquire.js";
 import { executableDigest } from "../../onboarding/backend.js";
 import { pruneSupersededInstalls } from "../../onboarding/installs.js";
@@ -80,7 +80,12 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
       ownedPaths: [f.destination, payload],
       version,
       sourceRevision: revision,
+      recoveryEffects: [],
     });
+    expect(f.progress.mock.calls.map(([message]) => message)).toStrictEqual([
+      expect.stringMatching(/preparing.*private/iu),
+      expect.stringMatching(/downloading.*authenticating/iu),
+    ]);
     await expect(executableDigest(result.executable)).resolves.toBe(checksum(f.data.binary));
     expect(syncObservations.at(-1)).toStrictEqual([f.installRoot, 1]);
     const layout = [
@@ -184,7 +189,12 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
       const f = await fixture();
       const { executable, ownedPaths } = await seedLayout(f, layout);
       const prior = await lstat(executable);
+      f.progress.mockClear();
       const first = await f.run();
+      expect(f.progress.mock.calls.map(([message]) => message)).toStrictEqual([
+        expect.stringMatching(/preparing.*private/iu),
+        expect.stringMatching(/reauthenticating.*existing/iu),
+      ]);
       await expect(f.run()).resolves.toStrictEqual(first);
       expect(first).toMatchObject({ executable, ownedPaths });
       await expect(lstat(executable)).resolves.toMatchObject({ ino: prior.ino });
@@ -242,6 +252,134 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
       await expect(readlink(f.destination)).resolves.toBe(basename(dirname(executable)));
     },
   );
+
+  test.each([
+    ["revision", { sourceRevision: "b".repeat(40) }, /does not match its record/iu],
+    ["version", { version: "99.0.0" }, /does not match its record/iu],
+    ["executable type", { executable: ["pi-gateway"] }, /invalid completion marker/iu],
+  ] as const)("does not run an install with a wrong marker %s", async (_kind, change, message) => {
+    const f = await fixture();
+    const { executable } = await seedLayout(f, "legacy directory");
+    const marker = join(dirname(executable), "installed.json");
+    const bytes = json({ version, sourceRevision: revision, executable, ...change });
+    await chmod(marker, 0o600);
+    await writeFile(marker, bytes);
+    await expect(f.run()).rejects.toThrow(message);
+    expect(f.exec).not.toHaveBeenCalled();
+    expect(f.fetcher).not.toHaveBeenCalled();
+    await expect(readFile(marker)).resolves.toStrictEqual(bytes);
+  });
+
+  test.each([
+    ["is not a file", { isFile: () => false }, /not a private regular file/iu],
+    ["belongs to another user", { uid: -1 }, /not a private regular file/iu],
+    ["grew during read", { size: undefined }, /changed while it was checked/iu],
+  ] as const)("keeps and closes a saved marker that %s", async (_kind, fields, message) => {
+    const f = await fixture();
+    const { executable } = await seedLayout(f, "legacy directory");
+    const marker = join(dirname(executable), "installed.json");
+    const original = await readFile(marker);
+    const closed = vi.fn<() => void>();
+    f.seams.fs.open = openObserved((file, _flags, handle) => {
+      expect(file).toBe(marker);
+      observeClose(handle, closed);
+      overrideHandleStat(handle, fields);
+    });
+    await expect(f.run()).rejects.toThrow(message);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(f.exec).not.toHaveBeenCalled();
+    expect(f.fetcher).not.toHaveBeenCalled();
+    await expect(readFile(marker)).resolves.toStrictEqual(original);
+  });
+
+  test("closes all files checked while reusing a saved installation", async () => {
+    const f = await fixture();
+    await seedLayout(f, "legacy directory");
+    const closed = vi.fn<(file: string) => void>();
+    f.seams.fs.open = openObserved((file, _flags, handle) => {
+      observeClose(handle, () => {
+        closed(basename(file));
+      });
+    });
+    await f.run();
+    expect(closed.mock.calls.flat()).toStrictEqual([
+      "installed.json",
+      "manifest.json",
+      "pi-gateway",
+    ]);
+  });
+
+  test("requires the recorded program length even when the bytes match the pinned digest", async () => {
+    const f = await fixture({ record: { binarySize: 105 } });
+    const { executable } = await seedLayout(f, "legacy directory");
+    await expect(f.run()).rejects.toThrow(/does not match the release checksum/iu);
+    expect(f.exec).not.toHaveBeenCalled();
+    expect(f.fetcher).not.toHaveBeenCalled();
+    await expect(readFile(executable)).resolves.toStrictEqual(f.data.binary);
+  });
+
+  test("cancellation during reauthentication prevents running saved bytes", async () => {
+    const f = await fixture();
+    const { executable } = await seedLayout(f, "legacy directory");
+    const abort = new AbortController();
+    const reason = new Error("stopped during reauthentication");
+    f.seams.fs.open = openObserved((file) => {
+      abortBeforeRunningSavedProgram(file, executable, abort, reason);
+    });
+    await expect(f.run({}, abort.signal)).rejects.toBe(reason);
+    expect(f.exec).not.toHaveBeenCalled();
+    expect(f.fetcher).not.toHaveBeenCalled();
+    await expect(readFile(executable)).resolves.toStrictEqual(f.data.binary);
+  });
+
+  test.each(["!aaaaaa", "aaaaaa!", "zzzzz", "zzzzz_"])(
+    "rejects a saved publication with a noncanonical attempt suffix %s",
+    async (suffix) => {
+      const f = await fixture();
+      await mkdir(f.installRoot, { recursive: true, mode: 0o700 });
+      const target = `${f.payloadPrefix}${suffix}`;
+      await mkdir(join(f.installRoot, target), { mode: 0o700 });
+      await symlink(target, f.destination);
+      await expect(f.run()).rejects.toThrow(/points somewhere unexpected/iu);
+      await expect(readlink(f.destination)).resolves.toBe(target);
+      expect(f.fetcher).not.toHaveBeenCalled();
+      expect(f.exec).not.toHaveBeenCalled();
+    },
+  );
+
+  test("preserves the missing-payload diagnostic", async () => {
+    const f = await fixture();
+    await mkdir(f.installRoot, { recursive: true, mode: 0o700 });
+    const target = `${f.payloadPrefix}zzzzzz`;
+    await symlink(target, f.destination);
+    await expect(f.run()).rejects.toMatchObject({
+      message: expect.stringMatching(/lost its gateway files/iu) as unknown,
+      cause: expect.objectContaining({
+        code: "ENOENT",
+        path: join(f.installRoot, target),
+      }) as unknown,
+    });
+    await expect(readlink(f.destination)).resolves.toBe(target);
+  });
+
+  test("refuses a regular file at the legacy install location before opening a marker", async () => {
+    const f = await fixture();
+    await mkdir(f.installRoot, { recursive: true, mode: 0o700 });
+    await writeFile(f.destination, "not an install", { mode: 0o600 });
+    await expect(f.run()).rejects.toThrow(/not a private folder you own/iu);
+    await expect(readFile(f.destination, "utf8")).resolves.toBe("not an install");
+    expect(f.exec).not.toHaveBeenCalled();
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
+
+  test("refuses an otherwise complete saved directory owned by another user", async () => {
+    const f = await fixture();
+    await seedLayout(f, "legacy directory");
+    setForeignDestinationOwner(f);
+    await expect(f.run()).rejects.toThrow(/not a private folder you own/iu);
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.exec).not.toHaveBeenCalled();
+  });
 
   test("refuses saved bytes that no longer provide the reviewed capabilities", async () => {
     const f = await fixture();
@@ -306,9 +444,12 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
         before.resolve(await lstat(destination));
         await symlink(name, destination);
       };
-      await expect(f.run()).rejects.toThrow(
-        "Another gateway install has the same name; nothing was replaced",
-      );
+      await expect(f.run()).rejects.toMatchObject({
+        message: expect.stringContaining("Another gateway install has the same name") as unknown,
+        cause: expect.objectContaining({
+          message: expect.stringContaining("The existing gateway install") as unknown,
+        }) as unknown,
+      });
       await expect(f.run()).rejects.toThrow("The existing gateway install");
       const stat = await before.promise;
       await expect(lstat(f.destination)).resolves.toMatchObject({
@@ -348,6 +489,53 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
       expect(f.seams.fs.rename).not.toHaveBeenCalled();
     },
   );
+
+  test("adopts the authenticated winner even if the losing attempt disappeared", async () => {
+    const f = await fixture();
+    const first = arrangePublicationRace(f, false, true);
+    const winner = f.run();
+    await first.promise;
+    const loser = f.run();
+    const [installed, adopted] = await Promise.all([winner, loser]);
+    expect(adopted).toStrictEqual(installed);
+    expect(f.exec).toHaveBeenCalledTimes(3);
+    await expect(readFile(installed.executable)).resolves.toStrictEqual(f.data.binary);
+    await expect(readdir(f.installRoot)).resolves.toStrictEqual(
+      installed.ownedPaths.map((file) => basename(file)).toSorted(),
+    );
+  });
+
+  test("does not publish a staging directory whose name cannot be reauthenticated", async () => {
+    const f = await fixture();
+    f.seams.fs.mkdtemp = new Proxy(f.seams.fs.mkdtemp, {
+      apply: async () => {
+        const name = join(f.installRoot, "invalid-stage");
+        await mkdir(name, { mode: 0o700 });
+        return name;
+      },
+    });
+    const link = vi.fn<typeof symlink>(symlink);
+    f.seams.fs.symlink = link;
+    await expect(f.run()).rejects.toThrow(/staging folder has an unexpected name/iu);
+    expect(link).not.toHaveBeenCalled();
+    await f.rejectedAttempt(2, 1);
+  });
+
+  test.each([
+    ["not a directory", { isDirectory: () => false }],
+    ["group readable", { mode: constants.S_IFDIR | 0o750 }],
+    ["wrong owner", { uid: -1 }],
+  ] as const)("does not publish when the staging directory is %s", async (_kind, fields) => {
+    const f = await fixture();
+    const link = vi.fn<typeof symlink>(symlink);
+    f.seams.fs.symlink = link;
+    f.seams.fs.open = openObserved((file, _flags, handle) => {
+      overrideStagingStat(file, handle, f.payloadPrefix, fields);
+    });
+    await expect(f.run()).rejects.toThrow(/staged gateway directory has the wrong type or owner/iu);
+    expect(link).not.toHaveBeenCalled();
+    await f.rejectedAttempt(2, 1);
+  });
 
   test("aborting while the staged marker is opened prevents publication", async () => {
     const f = await fixture();
@@ -391,7 +579,10 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
     async (kind) => {
       const f = await fixture();
       const message = failAfterPublication(f, kind);
-      await expect(f.run()).rejects.toThrow(message);
+      await expect(f.run()).rejects.toMatchObject({
+        message: expect.stringContaining(message) as unknown,
+        cause: expect.objectContaining({ code: "EIO" }) as unknown,
+      });
       const target = await readlink(f.destination);
       const payload = join(f.installRoot, target);
       await expect(readdir(f.installRoot)).resolves.toStrictEqual(
@@ -415,7 +606,14 @@ describe.runIf(host !== undefined)("pinned acquisition", () => {
       await writeFile(f.installRoot, "owned sentinel", { flag: "wx", mode: 0o600 });
       throw errno("EIO");
     };
-    await expect(f.run()).rejects.toThrow("could not be confirmed; it was kept");
+    await expect(f.run()).rejects.toMatchObject({
+      message: expect.stringContaining("could not be confirmed; it was kept") as unknown,
+      cause: expect.objectContaining({ code: "ENOTDIR" }) as unknown,
+      errors: [
+        expect.objectContaining({ code: "EIO" }),
+        expect.objectContaining({ code: "ENOTDIR" }),
+      ],
+    });
     await expect(readFile(f.installRoot, "utf8")).resolves.toBe("owned sentinel");
     const [payload] = await readdir(moved);
     assert(payload !== undefined);
@@ -549,7 +747,7 @@ async function readForeignEntry(kind: ForeignEntry, destination: string): Promis
   return kind === "symlink" ? readlink(destination) : readFile(destination, "utf8");
 }
 
-function arrangePublicationRace(f: Fixture, tampered: boolean) {
+function arrangePublicationRace(f: Fixture, tampered: boolean, removeLoser = false) {
   const arrived = Promise.withResolvers<undefined>();
   const linked = Promise.withResolvers<undefined>();
   const first = Promise.withResolvers<undefined>();
@@ -559,6 +757,9 @@ function arrangePublicationRace(f: Fixture, tampered: boolean) {
     if (publishing) {
       arrived.resolve(undefined);
       await linked.promise;
+      if (removeLoser) {
+        await f.seams.fs.rm(join(f.installRoot, name), { recursive: true });
+      }
       await symlink(name, destination);
       return;
     }
@@ -646,4 +847,62 @@ async function buildWithStoreLink(f: Fixture, installRoot: string, store: string
     })
     .mockResolvedValueOnce(JSON.stringify({ ...probe, version: nix.version }));
   await f.build({ installRoot, nixExecutable: "/usr/bin/nix" });
+}
+
+function observeClose(handle: FileHandle, closed: () => void) {
+  const close = handle.close.bind(handle);
+  onTestFinished(close);
+  handle.close = async () => {
+    await close();
+    closed();
+  };
+}
+
+function overrideHandleStat(
+  handle: FileHandle,
+  fields: {
+    uid?: number;
+    mode?: number;
+    size?: undefined;
+    isFile?: () => boolean;
+    isDirectory?: () => boolean;
+  },
+) {
+  handle.stat = new Proxy(handle.stat.bind(handle), {
+    apply: async (inspect, _this, args: Parameters<FileHandle["stat"]>) => {
+      const entry = await inspect(...args);
+      return Object.assign(entry, "size" in fields ? { size: Number(entry.size) - 1 } : fields);
+    },
+  });
+}
+
+function overrideStagingStat(
+  file: string,
+  handle: FileHandle,
+  prefix: string,
+  fields: Parameters<typeof overrideHandleStat>[1],
+) {
+  if (basename(file).startsWith(prefix)) {
+    overrideHandleStat(handle, fields);
+  }
+}
+
+function abortBeforeRunningSavedProgram(
+  file: string,
+  executable: string,
+  abort: AbortController,
+  reason: Error,
+) {
+  if (file === executable) {
+    abort.abort(reason);
+  }
+}
+
+function setForeignDestinationOwner(f: Fixture) {
+  f.seams.fs.lstat = new Proxy(lstat, {
+    apply: async (inspect, _this, args: Parameters<typeof lstat>) => {
+      const stat = await inspect(...args);
+      return args[0] === f.destination ? Object.assign(stat, { uid: -1 }) : stat;
+    },
+  });
 }

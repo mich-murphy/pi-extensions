@@ -17,15 +17,15 @@ First, set up the listener:
 
 1. Run `/peers`, and select **Setup** > **Link a remote computer**.
 2. Set **Connection** to **Listen on this computer**. The default port is 7443.
-3. Optional: In **Other computer**, enter the MagicDNS name or tailnet IP address of the connector. Setup then names it in the grant.
-4. Select **Review details**, check the changes, and go back. Then select **Link**. Setup shows a grant that lets the connector connect, and find and message sessions on the listener.
+3. Optional: In **Other computer**, enter the MagicDNS name or tailnet IP address of the connector. Setup then names it in the grant. To remove a saved name, select **Clear other computer**.
+4. Select **Link** to review the changes, then select **Link** on the last review page. Setup shows a grant that lets the connector connect, and find and message sessions on the listener.
 5. [Check the names in the grant](#check-the-names-in-a-grant), and add it to your tailnet policy.
 
 Next, set up the connector:
 
 1. Open the same form, and set **Connection** to **Connect to another computer**.
 2. In **Other computer** and **Port**, enter the address and port of the listener.
-3. Review the details, go back, and then select **Link**. Setup shows a grant for the other direction.
+3. Select **Link**, review the changes, then select **Link** on the last review page. Setup shows a grant for the other direction.
 4. Choose what the listener can do on the connector. Before you add a grant, [check its names](#check-the-names-in-a-grant) again.
    - **Find sessions and start conversations:** add the grant that setup shows.
    - **Answer messages, but not start conversations:** add [this grant](#example-let-the-listener-answer) instead. To stop the listener from finding sessions too, leave out `discover`.
@@ -46,7 +46,7 @@ To revoke access, remove every grant that allows it from your tailnet policy. A 
 To remove the connection, do the following on each computer:
 
 1. Select **Setup** > **Remove the remote link**.
-2. Review the details, go back, and then select **Remove link**. This discards the current session's unread messages, and doesn't change your tailnet policy.
+2. Review the details, then select **Remove link**. This discards the current session's unread messages, and doesn't change your tailnet policy.
 
 ## Grants
 

@@ -14,9 +14,10 @@ import type {
   ThinkingContent,
   TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { absurd } from "effect/Function";
+import { Result } from "effect";
 import { buildAgentRequest, endsWithPrintedToolCall } from "./agent-request";
 import type { AgentRequest } from "./agent-request";
+import type { PublishReset } from "./resume";
 import { SdkProviderDefect } from "./sdk/errors";
 import type { SdkRunError, SdkTurnFailure } from "./sdk/errors";
 import { formatSdkRunError, writeSdkFailureDiagnostic } from "./sdk/failure-diagnostics";
@@ -57,7 +58,7 @@ export type BridgeEvent =
   | { readonly type: "usage"; readonly usage: TokenUsage }
   | { readonly type: "done"; readonly reason: "stop" | "length" }
   | { readonly type: "tool_calls"; readonly calls: ReadonlyArray<DeferredCall> }
-  | { readonly type: "failed"; readonly error: SdkRunError };
+  | { readonly type: "failed"; readonly error: SdkRunError; readonly resetsAt?: number };
 
 export type AgentSdkRun = (
   request: AgentRequest,
@@ -94,41 +95,40 @@ class AssistantMessageWriter {
   constructor(
     private readonly model: Model<Api>,
     private readonly signal: AbortSignal | undefined,
+    private readonly publishReset: PublishReset | undefined,
   ) {
     this.output = initialAssistantMessage(model);
     this.stream.push({ type: "start", partial: this.output });
   }
 
-  write(event: BridgeEvent): boolean {
+  private write(event: BridgeEvent): void {
     switch (event.type) {
       case "text_delta": {
         this.append("text", event.text);
 
-        return false;
+        return;
       }
 
       case "thinking_delta": {
         this.append("thinking", event.text);
 
-        return false;
+        return;
       }
 
       case "usage": {
         const { input, output, cacheRead, cacheWrite, cacheWrite1h } = event.usage;
         const totalTokens = input + output + cacheRead + cacheWrite;
-        Object.assign(
-          this.output.usage,
-          { input, output, cacheRead, cacheWrite, totalTokens },
-          cacheWrite1h === undefined ? {} : { cacheWrite1h },
-        );
+        Object.assign(this.output.usage, { input, output, cacheRead, cacheWrite, totalTokens });
 
         if (cacheWrite1h === undefined) {
           delete this.output.usage.cacheWrite1h;
+        } else {
+          this.output.usage.cacheWrite1h = cacheWrite1h;
         }
 
         calculateCost(this.model, this.output.usage);
 
-        return false;
+        return;
       }
 
       case "done": {
@@ -140,12 +140,12 @@ class AssistantMessageWriter {
           });
           this.finish("toolUse");
 
-          return true;
+          return;
         }
 
         this.finish(event.reason);
 
-        return true;
+        return;
       }
 
       case "tool_calls": {
@@ -155,17 +155,11 @@ class AssistantMessageWriter {
 
         this.finish("toolUse");
 
-        return true;
+        return;
       }
 
       case "failed": {
-        this.fail(event.error);
-
-        return true;
-      }
-
-      default: {
-        return absurd(event);
+        this.fail(event.error, event.resetsAt);
       }
     }
   }
@@ -173,22 +167,21 @@ class AssistantMessageWriter {
   async pump(events: () => AsyncIterable<BridgeEvent>): Promise<void> {
     try {
       for await (const event of events()) {
-        if (this.write(event)) {
+        this.write(event);
+        if (this.ended) {
           return;
         }
       }
 
       this.fail(new SdkProviderDefect({ reason: "no-terminal-event" }));
     } catch (error) {
-      this.abandon(error);
+      Result.try(() => {
+        this.fail(new SdkProviderDefect({ reason: "run-rejected", cause: error }));
+      });
     }
   }
 
-  abandon(cause: unknown): void {
-    this.fail(new SdkProviderDefect({ reason: "run-rejected", cause }));
-  }
-
-  private fail(error: SdkTurnFailure): void {
+  private fail(error: SdkTurnFailure, resetsAt?: number): void {
     if (this.ended) {
       return;
     }
@@ -199,18 +192,17 @@ class AssistantMessageWriter {
     try {
       this.closeOpenBlock();
       this.output.errorMessage = formatSdkRunError(error);
+      if (resetsAt !== undefined && this.output.stopReason === "error") {
+        Result.try(() => this.publishReset?.(resetsAt, this.output));
+      }
       this.stream.push({ type: "error", reason: this.output.stopReason, error: this.output });
     } finally {
       this.stream.end(this.output);
     }
 
-    try {
+    Result.try(() => {
       writeSdkFailureDiagnostic(error);
-    } catch {
-      return undefined;
-    }
-
-    return undefined;
+    });
   }
 
   private endsWithPrintedCall(): boolean {
@@ -302,6 +294,7 @@ export type AgentSdkStreamInput = {
   readonly context: TranscriptContext;
   readonly options: SimpleStreamOptions | undefined;
   readonly run: AgentSdkRun;
+  readonly publishReset?: PublishReset;
 };
 
 export function createAgentSdkStream({
@@ -309,11 +302,10 @@ export function createAgentSdkStream({
   context,
   options,
   run,
+  publishReset,
 }: AgentSdkStreamInput): AssistantMessageEventStream {
-  const writer = new AssistantMessageWriter(model, options?.signal);
-  writer
-    .pump(() => run(buildAgentRequest(context), model, options))
-    .catch(writer.abandon.bind(writer));
+  const writer = new AssistantMessageWriter(model, options?.signal, publishReset);
+  void writer.pump(() => run(buildAgentRequest(context), model, options));
 
   return writer.stream;
 }

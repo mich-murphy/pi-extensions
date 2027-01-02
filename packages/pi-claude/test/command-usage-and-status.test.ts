@@ -582,9 +582,6 @@ The installed Claude Code is newer. Update the pinned Agent SDK and npmDepsHash.
         sdkEnvironment: {},
         allowExtraUsage: () => false,
         usageLookup: () => Effect.die(new Error("unexpected plan usage lookup")),
-        usageLimitObserver: () => {
-          throw new Error("unexpected plan limit");
-        },
         modelObserver: (observation) => {
           observations.push(observation);
         },
@@ -744,6 +741,7 @@ describe("Claude executable selection and admission", () => {
         file(secondExe, 0o644),
         file(secondCmd, 0o644),
         file(join(first, "claude.bat"), 0o644),
+        file(join(first, "claude"), 0o644),
         mkdir(join(third, "claude.exe")),
       ]);
       const last = join(cwd, "cmd-only");
@@ -764,6 +762,7 @@ describe("Claude executable selection and admission", () => {
         [{ PATH: last, PATHEXT: ".COM;.EXE;.BAT" }, undefined],
         [{ PATH: path, PI_CLAUDE_PATH: com }, com],
         [{ PATH: path, PATHEXT: "" }, undefined],
+        [{ PATH: first, PATHEXT: ";.EXE;" }, exe],
       ] as const;
       for (const [source, expected] of rows) {
         const env = Object.freeze({ ...source });

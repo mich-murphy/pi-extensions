@@ -107,7 +107,6 @@
   "pi": {
     "extensions": [
       "./packages/pi-claude/index.ts",
-      "./packages/pi-retry/index.ts",
       "./packages/pi-coffee/index.ts",
       "./packages/pi-skills/index.ts",
       "./packages/pi-vim/index.ts",

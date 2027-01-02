@@ -1,7 +1,6 @@
 import { flow, Option, Schema } from "effect";
 import type { Types } from "effect";
 import { visibleText } from "../../adapter/config.ts";
-import type { MenuModel } from "./model.ts";
 
 const MAX_FACTS = 12;
 const MAX_TEXT = 160;
@@ -117,78 +116,3 @@ export const storedOutcome = flow(
   Option.map(restoreOutcome),
   Option.getOrUndefined,
 );
-
-type Running = { readonly text: string; readonly started: number; ended?: number };
-
-async function settle(work: (step: Step) => Promise<Outcome>, step: Step): Promise<Outcome> {
-  try {
-    return await work(step);
-  } catch {
-    return { ok: false, headline: "✗ Failed: unexpected error", facts: [] };
-  }
-}
-
-function ignoreReportFailureAfterUiIsGone(): undefined {
-  return undefined;
-}
-
-export async function runWithProgress(
-  model: MenuModel,
-  title: string,
-  planned: ReadonlyArray<string>,
-  work: (step: Step) => Promise<Outcome>,
-  finished: (outcome: Outcome, hidden: boolean) => void,
-  result = "Result",
-): Promise<void> {
-  const steps: Array<Running> = [];
-
-  const step: Step = (text) => {
-    const last = steps.at(-1);
-
-    if (last?.text === text && last.ended === undefined) {
-      return;
-    }
-
-    const now = Date.now();
-
-    if (last !== undefined && last.ended === undefined) {
-      last.ended = now;
-    }
-
-    steps.push({ text, started: now });
-    model.refresh();
-  };
-
-  const lines = (): Array<string> => [
-    ...steps.map((item) =>
-      item.ended === undefined
-        ? `… ${clean(item.text)} (${Math.round((Date.now() - item.started) / 1000)}s)`
-        : `✓ ${clean(item.text)}`,
-    ),
-    ...planned.flatMap((text) =>
-      steps.some((item) => item.text === text) ? [] : [`· ${clean(text)}`],
-    ),
-  ];
-
-  const done = (async () => {
-    const outcome = await settle(work, step);
-
-    if (model.detached) {
-      return;
-    }
-
-    const hidden = model.closed;
-    model.replace({ kind: "outcome", title: result, lines: () => outcomeLines(outcome) });
-
-    try {
-      finished(outcome, hidden);
-    } finally {
-      model.refresh();
-    }
-  })().catch(ignoreReportFailureAfterUiIsGone);
-
-  model.push({ kind: "progress", title, lines, done });
-  model.refresh();
-
-  return done;
-}

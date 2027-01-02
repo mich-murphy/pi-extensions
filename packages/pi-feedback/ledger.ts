@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, open, readdir, readFile, stat } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import type { Option } from "effect/Option";
 import { flatMap, getOrUndefined, liftThrowable } from "effect/Option";
 import {
   Array as SchemaArray,
@@ -143,9 +144,7 @@ const Count = Int.pipe(check(isGreaterThanOrEqualTo(0)));
 
 const ToolCounts = Struct({ calls: Count, failures: Count }).pipe(
   check(
-    makeFilter((counts: { calls: number; failures: number }) => counts.failures <= counts.calls, {
-      description: "no more failures than calls",
-    }),
+    makeFilter((counts: { calls: number; failures: number }) => counts.failures <= counts.calls),
   ),
 );
 
@@ -168,13 +167,7 @@ const LegacySearchOutcomeEvent = Struct({
   successes: Count,
   unknown: Count,
   withOtherMaterial: Count,
-}).pipe(
-  check(
-    makeFilter((row) => row.withOtherMaterial <= row.failures + row.successes, {
-      description: "other material only in classifiable outcomes",
-    }),
-  ),
-);
+}).pipe(check(makeFilter((row) => row.withOtherMaterial <= row.failures + row.successes)));
 
 const ResolveEvent = Struct({
   type: Literal("resolve"),
@@ -318,6 +311,19 @@ export type Clock = { readonly now: () => Date; readonly id: () => string };
 const systemClock: Clock = { now: () => new Date(), id: randomUUID };
 const decodeEvent = decodeUnknownOption(LedgerEvent);
 
+type DraftType = EventDraft["type"];
+type Saved<Type extends DraftType> = Extract<LedgerEvent, { type: Type }>;
+
+const decodeDraft: { [Type in DraftType]: (value: unknown) => Option<Saved<Type>> } = {
+  report: decodeUnknownOption(ReportEvent),
+  user: decodeUnknownOption(UserEvent),
+  signal: decodeUnknownOption(SignalEvent),
+  calls: decodeUnknownOption(CallsEvent),
+  resolve: decodeUnknownOption(ResolveEvent),
+  dismiss: decodeUnknownOption(DismissEvent),
+  reopen: decodeUnknownOption(ReopenEvent),
+};
+
 export function ledgerPath(agentDir: string): string {
   return join(agentDir, "harness-feedback", "ledger.jsonl");
 }
@@ -368,14 +374,17 @@ function withRecordableLinks(draft: EventDraft): EventDraft {
   return draft;
 }
 
-export function stampEvent(draft: EventDraft, clock: Clock = systemClock): LedgerEvent {
+export function stampEvent<Type extends EventDraft["type"]>(
+  draft: EventDraft & { readonly type: Type },
+  clock: Clock = systemClock,
+): Extract<LedgerEvent, { type: Type }> {
   const stamped = { ...withRecordableLinks(draft), id: clock.id(), at: clock.now().toISOString() };
 
   const cleaned = Object.fromEntries(
     Object.entries<LedgerField>(stamped).map(([key, value]) => [key, clean(value)]),
   );
 
-  const event = getOrUndefined(decodeEvent(cleaned));
+  const event = getOrUndefined(decodeDraft[draft.type](cleaned));
 
   if (event === undefined) {
     throw new TypeError(`Not a valid ${draft.type} event for the feedback ledger.`);
@@ -389,12 +398,12 @@ export async function writeEvent(file: string, event: LedgerEvent): Promise<void
   await appendRows(file, [JSON.stringify(event)]);
 }
 
-export async function appendEvent(
+export async function appendEvent<Type extends EventDraft["type"]>(
   file: string,
-  draft: EventDraft,
+  draft: EventDraft & { readonly type: Type },
   clock: Clock = systemClock,
-): Promise<LedgerEvent> {
-  const event = stampEvent(draft, clock);
+): Promise<Extract<LedgerEvent, { type: Type }>> {
+  const event = stampEvent<Type>(draft, clock);
   await writeEvent(file, event);
 
   return event;
@@ -443,7 +452,7 @@ async function needsSeparatorAt(
     return false;
   }
 
-  if (attempt >= READ_ATTEMPTS) {
+  if (attempt === READ_ATTEMPTS) {
     return true;
   }
 
@@ -474,18 +483,9 @@ async function writeChunks(
 }
 
 async function isLive(file: string, handle: FileHandle): Promise<boolean> {
-  const [written, current] = await Promise.all([
-    handle.stat(),
-    stat(file).catch((error: unknown) => {
-      if (errnoCode(error) === "ENOENT") {
-        return undefined;
-      }
+  const [written, current] = await Promise.all([handle.stat(), pathIdentity(file)]);
 
-      throw error;
-    }),
-  ]);
-
-  return current !== undefined && current.ino === written.ino && current.dev === written.dev;
+  return current === identity(written);
 }
 
 async function appendOnce(
@@ -508,23 +508,29 @@ async function appendOnce(
   }
 }
 
-export async function appendRows(
+async function appendPending(
   file: string,
-  rows: ReadonlyArray<string>,
-  durable = false,
-  attempt = 1,
+  pending: ReadonlyArray<string>,
+  durable: boolean,
+  attempt: number,
 ): Promise<void> {
-  const pending = chunks(rows);
-
   if (pending.length === 0 || (await appendOnce(file, pending, durable))) {
     return;
   }
 
-  if (attempt >= APPEND_ATTEMPTS) {
+  if (attempt === APPEND_ATTEMPTS) {
     throw new Error("The feedback ledger kept moving while rows were written to it.");
   }
 
-  await appendRows(file, rows, durable, attempt + 1);
+  await appendPending(file, pending, durable, attempt + 1);
+}
+
+export async function appendRows(
+  file: string,
+  rows: ReadonlyArray<string>,
+  durable = false,
+): Promise<void> {
+  await appendPending(file, chunks(rows), durable, 1);
 }
 
 export function decodeLedgerEvent(value: unknown): LedgerEvent | undefined {
@@ -613,14 +619,16 @@ async function openLive(file: string): Promise<FileHandle | undefined> {
   }
 }
 
-async function pathIdentity(file: string): Promise<string> {
-  try {
-    const live = await stat(file);
+function identity({ dev, ino }: { readonly dev: number; readonly ino: number }): string {
+  return `${dev}:${ino}`;
+}
 
-    return `${live.dev}:${live.ino}`;
+async function pathIdentity(file: string): Promise<string | undefined> {
+  try {
+    return identity(await stat(file));
   } catch (error) {
     if (errnoCode(error) === "ENOENT") {
-      return "";
+      return undefined;
     }
 
     throw error;
@@ -629,7 +637,7 @@ async function pathIdentity(file: string): Promise<string> {
 
 async function stillLive(file: string, handle: FileHandle | undefined): Promise<boolean> {
   const held = handle === undefined ? undefined : await handle.stat();
-  const expected = held === undefined ? "" : `${held.dev}:${held.ino}`;
+  const expected = held === undefined ? undefined : identity(held);
 
   return (await pathIdentity(file)) === expected;
 }
@@ -640,7 +648,7 @@ async function readHeld(file: string, handle: FileHandle | undefined, attempt: n
   const live = handle === undefined ? "" : await handle.readFile("utf8");
   const after = await stagedFiles(file);
   const late = await readAll(after.filter((path) => !before.includes(path)));
-  const settled = attempt >= READ_ATTEMPTS || (await stillLive(file, handle));
+  const settled = attempt === READ_ATTEMPTS || (await stillLive(file, handle));
 
   return { texts: [...staged, live, ...late], settled };
 }

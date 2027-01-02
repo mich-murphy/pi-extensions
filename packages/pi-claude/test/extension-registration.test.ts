@@ -31,7 +31,10 @@ const extraUsageBlocked = {
   text: "Extra Usage blocked: turns stop when the plan limit is hit. `/claude extra-usage on` allows them.",
   level: "info",
 };
-const malformed = { text: "Usage: /claude [status|usage|extra-usage [on|off]]", level: "warning" };
+const malformed = {
+  text: "Usage: /claude [status|usage|extra-usage [on|off]|resume [on|off]]",
+  level: "warning",
+};
 const missingClaude = {
   text: "Claude Code (`claude`) was not found. Install it or set `PI_CLAUDE_PATH`.",
   level: "error",
@@ -74,6 +77,32 @@ describe("Registered Claude command", () => {
       );
     },
   );
+
+  test("shows and changes the saved resume setting without invoking the SDK or changing Extra Usage", async () => {
+    await withCommandWorkspace(async (ws) =>
+      withClaudeHost(ws, async (host) => {
+        const command = host.commands.get("claude");
+        assert(command);
+        for (const args of ["resume", " resume\t off ", "resume", "resume on", "extra-usage"]) {
+          await command.handler(args, host.ctx);
+        }
+        const states = ["on", "off", "off", "on"];
+        expect(host.notices).toStrictEqual([
+          ...states.map((on) => ({
+            text: `Claude resume is ${on} for this session.`,
+            level: "info",
+          })),
+          extraUsageBlocked,
+        ]);
+        expect(host.appended).toStrictEqual(
+          [false, true].map((enabled) => ({
+            customType: "pi-claude-resume-toggle",
+            data: { version: 1, enabled, sessionId: host.ctx.sessionManager.getSessionId() },
+          })),
+        );
+      }),
+    );
+  });
 
   test.each([
     ["absent", {}, extraUsageBlocked],
@@ -155,6 +184,9 @@ describe("Registered Claude command", () => {
           "extra-usage on off",
           "extra-usageon",
           "extra-usage off\u200bon",
+          "resume ON",
+          "resume on extra",
+          "resume later",
           "unknown",
         ];
         for (const action of rejects) {
@@ -212,7 +244,19 @@ describe("Registered Claude command", () => {
         const extra = { value: "extra-usage", label: "extra-usage" };
         const on = { value: "extra-usage on", label: "extra-usage on" };
         const off = { value: "extra-usage off", label: "extra-usage off" };
-        expect(complete("")).toStrictEqual([status, usage, extra, on, off]);
+        const resume = { value: "resume", label: "resume" };
+        const resumeOn = { value: "resume on", label: "resume on" };
+        const resumeOff = { value: "resume off", label: "resume off" };
+        expect(complete("")).toStrictEqual([
+          status,
+          usage,
+          extra,
+          on,
+          off,
+          resume,
+          resumeOn,
+          resumeOff,
+        ]);
         const groups = [
           [["s", "st", "sta", "stat", "statu", "status"], [status]],
           [["u", "us", "usa", "usag", "usage"], [usage]],
@@ -238,6 +282,15 @@ describe("Registered Claude command", () => {
           ],
           [["extra-usage on"], [on]],
           [["extra-usage of", "extra-usage off"], [off]],
+          [
+            ["r", "resume"],
+            [resume, resumeOn, resumeOff],
+          ],
+          [
+            ["resume ", "resume o"],
+            [resumeOn, resumeOff],
+          ],
+          [["resume of"], [resumeOff]],
           [
             [
               "S",
@@ -686,7 +739,7 @@ describe("Registered Bash safety hooks", () => {
         expect(result).toStrictEqual({
           messages: [user, { ...metadata, content: [textBlock(binaryNotice("40,000"))] }],
         });
-        expect(result.messages?.[0]).toBe(user);
+        expect(result?.messages?.[0]).toBe(user);
         expect(JSON.stringify(result)).not.toContain("payload");
         expect(history).toStrictEqual([user, { ...metadata, content: [textBlock(output)] }]);
         expect(host.notices).toStrictEqual([]);
@@ -702,7 +755,9 @@ describe("Registered Bash safety hooks", () => {
           name: "before_agent_start",
           event: ClaudeEvents["before_agent_start"],
         ) => BeforeAgentStartEventResult | undefined = host.fire.bind(host);
-        expect(fire("before_agent_start", { systemPromptOptions: { sections } })).toBeUndefined();
+        expect(
+          fire("before_agent_start", { messageType: "user", systemPromptOptions: { sections } }),
+        ).toBeUndefined();
         expect(sections).toStrictEqual({
           "mm-mode": "Router.",
           "bash-output-safety":

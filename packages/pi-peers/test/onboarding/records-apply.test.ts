@@ -14,10 +14,10 @@ import {
   setupPaths,
 } from "../../onboarding/backend.js";
 import type { SetupBackend } from "../../onboarding/backend.js";
-import type { Progress } from "../../onboarding/menu/forms.js";
-import type { Screen } from "../../onboarding/menu/model.js";
+import type { Flow } from "../../onboarding/menu/forms.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
-import type { prepareSetup } from "../../onboarding/setup.js";
+import type { ActivatePlan } from "../../onboarding/route.js";
+import { prepareSetup } from "../../onboarding/setup.js";
 import {
   versionCall,
   ignore,
@@ -28,7 +28,6 @@ import {
   unexpected,
   backend,
   neverActivate,
-  failProgress,
   matcher,
   contains,
   matches,
@@ -39,8 +38,9 @@ import {
   extras,
   cacheOnly,
   setUp,
-  rows,
   approve,
+  drive,
+  reviewText,
   isFileSnapshot,
 } from "./records-support.js";
 import type { Tree, Paths, Stub, Box } from "./records-support.js";
@@ -87,12 +87,9 @@ async function seedPrivateSocketParents(box: Box, customParent: string, defaultP
   box.cleanup(async () => chmod(defaultParent, 0o700));
 }
 
-function reviewDetails(screen: (progress: Progress) => Screen) {
-  const details = rows(screen(failProgress)).find((row) => row.label === "Review details");
-  assert(details?.activation.kind === "open");
-  const report = details.activation.screen();
-  assert(report.kind === "report");
-  return report;
+async function reviewDetails(flow: Flow) {
+  const { prompts } = await drive(flow, ["Apply: Ready", "Back"]);
+  return reviewText(prompts).replaceAll(/\s+/gu, " ");
 }
 
 async function withTrustedFetch<T>(
@@ -162,6 +159,25 @@ function independentPrefix<Key extends string>(
   owned: Readonly<Record<Key, string>>,
 ) {
   return names.map((key) => ({ key, bytes: published.includes(key) ? owned[key] : undefined }));
+}
+
+function expectedSetupSteps(titles: ReadonlyArray<string>, saved: boolean) {
+  const [get, write, connect] = titles;
+  return saved
+    ? [get, "Waiting for the verified artifact", write, connect]
+    : [get, "Waiting for the verified artifact"];
+}
+
+function savedSetupFacts(paths: Paths, saved: boolean, testedMachine: string) {
+  return saved
+    ? [
+        ["Machine", testedMachine],
+        ["Scope", "local"],
+        ["Permissions", "none"],
+        ["Config file", paths.adapter],
+        ["Gateway socket", paths.socket],
+      ]
+    : [];
 }
 
 describe("saved Peers setup records", () => {
@@ -287,6 +303,85 @@ describe("saved Peers setup records", () => {
     });
   });
 
+  test.each([
+    {
+      name: "success",
+      acquire: async (file: string) => file,
+      saved: true,
+      next: /open another Pi session/iu,
+    },
+    {
+      name: "offline",
+      acquire: unexpected,
+      saved: false,
+      next: /settings were not changed.*try again/iu,
+    },
+  ])("Setup reports actual progress and persistence on $name", async ({ acquire, saved, next }) => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const paths = setupPaths(box.agentDir);
+    const activated = vi.fn<() => Promise<void>>(async () => {
+      await expect(readFile(paths.adapter)).resolves.toBeInstanceOf(Buffer);
+    });
+    const setup = await prepareSetup(box.agentDir, activated, {
+      backend: {
+        acquire: async (_install, progress) => {
+          progress("Waiting for the verified artifact");
+          return acquire(stub.executable);
+        },
+      },
+      description: "Sandbox gateway",
+    });
+    const steps: Array<string> = [];
+    const titles = [
+      "Getting the verified gateway",
+      "Saving private configuration",
+      "Starting the gateway and connecting",
+    ];
+    const { prompts } = await drive(setup.open);
+    const machine = prompts[0]?.choices.find((label) => label.startsWith("Machine: "));
+    assert(machine !== undefined);
+    const outcome = await approve(setup.open, "Apply", (step) => steps.push(step), [
+      machine,
+      "reviewed-host",
+      "Permissions: 2 of 2 on",
+      "discover: On — See that this session exists",
+      "push: On — Send messages to this session (can wake the model at provider cost)",
+      "Back",
+    ]);
+    expect(outcome.ok).toBe(saved);
+    expect(outcome.next).toMatch(next);
+    expect(steps).toStrictEqual(expectedSetupSteps(titles, saved));
+    expect(activated).toHaveBeenCalledTimes(Number(saved));
+    expect((await loadConfiguration(box.agentDir)) !== undefined).toBe(saved);
+    await expect(tree(paths.journal)).resolves.toBeUndefined();
+    expect(outcome.facts).toStrictEqual(savedSetupFacts(paths, saved, "reviewed-host"));
+  });
+
+  test("refused activation leaves the reviewed settings on disk and does not imply rollback", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const paths = setupPaths(box.agentDir);
+    const activate = vi.fn<ActivatePlan>(async (plan) => {
+      expect(plan.adapter).toMatchObject({ socketPath: paths.socket, scopeIds: ["local"] });
+      throw new Error("The gateway rejected registration");
+    });
+    const route = await prepareSetup(box.agentDir, activate, {
+      backend: { acquire: async () => stub.executable },
+      description: "Sandbox gateway",
+    });
+    const outcome = await approve(route.open, "Apply");
+    expect(outcome.headline).toMatch(/settings saved but not active/iu);
+    expect(outcome.next).toMatch(/choose Reconnect/iu);
+    expect(outcome.technical).toContain("The gateway rejected registration");
+    expect(outcome.technical).toContainEqual(expect.stringMatching(/nothing was sent twice/iu));
+    expect(activate).toHaveBeenCalledTimes(1);
+    await expect(loadConfiguration(box.agentDir)).resolves.toMatchObject({
+      socketPath: paths.socket,
+    });
+    await expect(tree(paths.journal)).resolves.toBeUndefined();
+  });
+
   test("offline acquisition leaves no configuration or journal and a clean retry can commit", async () => {
     const { box, old, paths, plan } = await cacheOnly();
     await unlink(paths.installed);
@@ -371,8 +466,6 @@ describe("saved Peers setup records", () => {
       await expect(tree(box.agentDir)).resolves.toBeUndefined();
       expect(denied.acquire).not.toHaveBeenCalled();
       open.answer(undefined);
-      const root = await host.menu.screen(1);
-      root.answer(undefined);
       await command;
       expect(host.notifications.items).toStrictEqual([]);
       expect(host.reports.items).toStrictEqual([]);
@@ -413,10 +506,10 @@ describe("saved Peers setup records", () => {
       const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
         catalog: reviewedCatalog,
       });
-      const screen = route.screen;
-      assert(screen, "Setup did not open");
-      const report = reviewDetails(screen);
-      expect(report.lines().join("\n")).toContain(
+      const screen = route.open;
+      assert(screen !== undefined, "Setup did not open");
+      const report = await reviewDetails(screen);
+      expect(report).toContain(
         `Acquire 0.1.0 from reviewed native source ${reviewedCatalog.native.sourceRevision}, artifact manifest SHA256 ${reviewedCatalog.native.manifestSha256}`,
       );
       expect(fetcher).not.toHaveBeenCalled();
@@ -465,14 +558,90 @@ describe("saved Peers setup records", () => {
       const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
         catalog: { nix, native },
       });
-      assert(route.screen, "Setup did not open");
-      expect(reviewDetails(route.screen).lines().join("\n")).toContain(
+      assert(route.open !== undefined, "Setup did not open");
+      await expect(reviewDetails(route.open)).resolves.toContain(
         `Acquire 0.2.0 from reviewed nix source ${nix.sourceRevision}, source NAR hash ${nix.narHash}${clause}. Private dedicated install, no shell profile or OS service registration.`,
       );
       expect(fetcher).not.toHaveBeenCalled();
     });
     expect(activate).not.toHaveBeenCalled();
   });
+
+  test("Setup can review and reuse a verified cached program with no published release", async () => {
+    const { box, paths, old, descriptor } = await cacheOnly();
+    const activate = vi.fn<ActivatePlan>(async () => undefined);
+    const route = await prepareSetup(box.agentDir, activate, undefined, undefined, {
+      catalog: { nix: null, native: null },
+    });
+    assert(route.open !== undefined);
+    const review = await reviewDetails(route.open);
+    expect(review).toContain(`Reuse existing setup executable ${old.executable}`);
+    expect(review).toContain("verified against its recorded SHA256");
+    expect(review).toMatch(/config-generation-v1.*no download/iu);
+    expect(activate).not.toHaveBeenCalled();
+    const result = await approve(route.open, "Apply");
+    expect(result.ok).toBe(true);
+    expect(activate).toHaveBeenCalledTimes(1);
+    const record: unknown = JSON.parse(await readFile(paths.metadata, "utf8"));
+    expect(record).toMatchObject({
+      executable: old.executable,
+      executableSha256: descriptor.sha256,
+    });
+    await expect(tree(paths.journal)).resolves.toBeUndefined();
+  });
+
+  test.each([
+    {
+      name: "a separately reviewed native fallback",
+      native: reviewedCatalog.native,
+      download: 1,
+      progress: ["Using the verified download instead"],
+      next: /check your internet connection/iu,
+    },
+    {
+      name: "no fallback",
+      native: null,
+      download: 0,
+      progress: [],
+      next: /settings were not changed/iu,
+    },
+  ])(
+    "Apply with unusable Nix tries only $name",
+    async ({ native, download, progress: fallback, next }) => {
+      const box = await sandbox();
+      await installStubNix(box);
+      const paths = setupPaths(box.agentDir);
+      const activate = neverActivate();
+      const nix = {
+        version: "0.2.0",
+        sourceRevision: "b".repeat(40),
+        narHash: `sha256-${Buffer.alloc(32).toString("base64")}`,
+      };
+      await withTrustedFetch("arm64", async (module, fetcher) => {
+        const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
+          catalog: { nix, native },
+        });
+        const screen = route.open;
+        assert(screen !== undefined);
+        const steps: Array<string> = [];
+        const outcome = await approve(screen, "Apply", (step) => steps.push(step));
+        expect(outcome.ok).toBe(false);
+        expect(outcome.next).toMatch(next);
+        expect(steps).toStrictEqual([
+          "Getting the verified gateway",
+          "Getting the verified gateway",
+          ...fallback,
+        ]);
+        expect(fetcher).toHaveBeenCalledTimes(download);
+      });
+      expect(activate).not.toHaveBeenCalled();
+      await expect(tree(paths.adapter)).resolves.toBeUndefined();
+      await expect(tree(paths.journal)).resolves.toBeUndefined();
+      const roots = await readdir(paths.directory);
+      expect(roots).toStrictEqual([matches(/^install-[a-f0-9]{24}$/u)]);
+      await expect(readdir(join(paths.directory, String(roots[0])))).resolves.toStrictEqual([]);
+    },
+  );
 
   test("unsupported architecture has no ready Apply, no fetch and no setup state", async () => {
     const box = await sandbox();
@@ -482,13 +651,16 @@ describe("saved Peers setup records", () => {
         const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
           catalog: reviewedCatalog,
         });
+        const { prompts } = await drive(route.open, [
+          "Apply: Blocked: no verified gateway download for this platform",
+          "Back",
+        ]);
+        expect(reviewText(prompts)).toContain("See the pi-peers README for manual setup.");
         expect(
-          rows(route.screen?.(failProgress)).find((item) => item.label === "Apply"),
-        ).toMatchObject({
-          value: contains("Blocked: no verified gateway download"),
-          description: contains("See the pi-peers README for manual setup."),
-          activation: { kind: "none" },
-        });
+          prompts
+            .filter(({ title }) => title.startsWith("Review Apply"))
+            .flatMap(({ choices }) => choices),
+        ).not.toContain("Apply");
 
         expect(fetcher).not.toHaveBeenCalled();
       });
@@ -508,8 +680,8 @@ describe("saved Peers setup records", () => {
         const route = await module.prepareSetup(box.agentDir, activate, undefined, undefined, {
           catalog: reviewedCatalog,
         });
-        assert(route.screen, "Setup did not open");
-        const result = await approve(route.screen, "Apply");
+        assert(route.open !== undefined, "Setup did not open");
+        const result = await approve(route.open, "Apply");
         expect(result).toMatchObject({
           ok: false,
           headline: `✗ Setup failed: ${box.agentDir} is writable by other users`,

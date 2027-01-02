@@ -5,81 +5,48 @@ import type { ActionGenerator } from "@antithesishq/bombadil/actions";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
 import { CharSets, typeFromSet } from "@antithesishq/bombadil/terminal/defaults/actions";
-import {
-  escapeGoesBack as escapeLandsOn,
-  menuFits as fitsFrom,
-  oneHighlight,
-} from "../../../../test-support/bombadil-menu-properties.ts";
-import { screenRows, typedText } from "../../../../test-support/bombadil-screen.ts";
-import { readPeers } from "./peers-screen.ts";
-import type { ListRow, PeersView } from "./peers-screen.ts";
+import { typedText } from "../../../../test-support/bombadil-screen.ts";
+import { readScreen } from "./peers-screen.ts";
+import type { Screen } from "./peers-screen.ts";
 
 export const ESCAPE = "\u001B";
 export const ENTER = "\r";
-export const UP = "\u001B[A";
-export const DOWN = "\u001B[B";
+const UP = "\u001B[A";
+const DOWN = "\u001B[B";
 const SETTING_UP = "peers ⋯ setting up";
 const CONNECTED = "peers ✓";
-
-const CONSENT_ROWS = new Set([
-  "Apply",
-  "Connect and activate",
-  "Update gateway",
-  "Repair installation",
-  "Link",
-  "Remove link",
-  "Turn off peers",
-]);
-
-const NOT_READY = /^(?:No changes|Missing: |Invalid: |Blocked: )/u;
-
 const ROOT_OUTCOMES = new Map([
-  ["Peers › Reconnect › Result", /^(?:✓ Reconnected — |✗ Reconnect failed: |✗ Failed: )/u],
-  ["Peers › Reset › Result", /^(?:✓ Peers turned off|✗ Reset failed: |✗ Failed: )/u],
+  [
+    "Reconnect",
+    /^(?:✓ Reconnected|✓ Connected with the saved settings|✗ Reconnect failed: |✗ Failed: )/u,
+  ],
+  ["Disable", /^(?:✓ Peers turned off|✗ Reset failed: |✗ Failed: )/u],
 ]);
 
-export type Screen = PeersView & {
-  connectedShown: boolean;
-};
-
-export function readScreen(state: State): Screen {
-  const rows = screenRows(state).map((row) => row.trim());
-
-  return {
-    ...readPeers(rows, state.grid.size.rows),
-    connectedShown: rows.some((row) => row.includes("Connected as ")),
-  };
-}
-
-export const ui = extract((state: State) => readScreen(state));
-const screenNow = (): Screen | undefined => ui.current;
+export const ui = extract(readScreen);
 const exitStatus = extract((state: State) => state.exitStatus);
-export const lastKey = extract((state: State) => typedText(state));
-
-export const menuOpen = (): boolean =>
-  screenNow()?.titleShown === true || screenNow()?.hintShown === true;
-
-export const idle = (): boolean => !menuOpen();
-const editing = (): boolean => ui.current?.kind === "editor";
-const working = (): boolean => ui.current?.kind === "progress";
-let outcomeSeenOnce = false;
-
-const outcomeSeen = extract((state: State) => {
-  outcomeSeenOnce ||= readScreen(state).outcome !== null;
-
-  return outcomeSeenOnce;
-});
-
-const PROGRESS_ESCAPE = 3;
-const hideable = (): boolean => working() && (outcomeSeen.current ?? false);
+export const lastKey = extract(typedText);
+export const idle = (): boolean => {
+  const view = ui.current;
+  return (
+    view !== undefined &&
+    view.probe !== null &&
+    view.dialog === null &&
+    !view.loading &&
+    !view.working
+  );
+};
 
 export const key = (text: string): ActionTemplate => ({
   TypeText: { CharSet: CharSet.fromLiterals(text) },
 });
-
-export const command = (suffix: string): ActionTemplate => ({
+const command = (suffix: string): ActionTemplate => ({
   TypeText: { Regexp: `${String.raw`\x15/peers`}${suffix}` },
 });
+
+export function issue(suffix = ""): ActionTemplate {
+  return ui.current?.commandDraft === `/peers${suffix}` ? key(ENTER) : command(suffix);
+}
 
 export function commands(weights: {
   bare: number;
@@ -100,251 +67,255 @@ export function commands(weights: {
 
 const ANSWER = String.raw`127\.0\.0\.1:[0-9]{1,5}|\[::1\]:[0-9]{2,5}|[a-z][a-z0-9-]{0,12}|/[a-z]{1,8}(/[a-z.]{1,8}){0,2}|[0-9a-f]{64}|[A-Za-z ]{0,20}`;
 const NAVIGATE = CharSet.fromLiterals(UP, DOWN, "j", "k", "\u001B[5~", "\u001B[6~");
+const editing = () => ui.current?.dialog?.input === true;
 
-export function menuKeys(escape: number) {
+export function dialogKeys(escape: number) {
   return weighted([
     [30, typeFromSet(NAVIGATE)],
     [20, key(ENTER)],
-    [escape, actions(() => (working() ? [] : [key(ESCAPE)]))],
-    [PROGRESS_ESCAPE, actions(() => (hideable() ? [key(ESCAPE)] : []))],
+    [escape, key(ESCAPE)],
     [4, key(" ")],
     [14, actions(() => (editing() ? [{ TypeText: { Regexp: ANSWER } }] : []))],
-    [
-      4,
-      actions(() =>
-        editing()
-          ? [
-              {
-                TypeText: { CharSet: CharSet.fromLiterals("\u007F", "\u0015") },
-              },
-            ]
-          : [],
-      ),
-    ],
-    [3, actions(() => (editing() ? [{ TypeText: { CharSet: CharSets.UNICODE_SAFE } }] : []))],
-  ]).when(menuOpen);
+    [4, typeFromSet(CharSet.fromLiterals("\u007F", "\u0015")).when(editing)],
+    [3, typeFromSet(CharSets.UNICODE_SAFE).when(editing)],
+  ]).when(() => (ui.current?.dialog ?? null) !== null);
 }
 
-export const resize = actions(() => [
-  { Resize: { columns: 80, rows: 20 } },
-  { Resize: { columns: 140, rows: 50 } },
-]);
+export const compact: ActionTemplate = { Resize: { columns: 80, rows: 20 } };
+export const wide: ActionTemplate = { Resize: { columns: 140, rows: 50 } };
+export const resize = actions(() => [compact, wide]);
+export const wait: ActionTemplate = { Wait: {} };
 
-export const towardApply = actions((): Array<ActionTemplate> => {
-  const shown = screenNow();
-
-  if (shown?.titleShown !== true) {
+export function choose(view: Screen, prefix: string): Array<ActionTemplate> {
+  const dialog = view.dialog;
+  if (dialog === null) {
     return [];
   }
-
-  if (shown.kind === "root") {
-    return [key(shown.selected === "Setup" ? ENTER : DOWN)];
+  const target = dialog.options.findIndex((option) => option.startsWith(prefix));
+  const selected = dialog.options.indexOf(dialog.selected ?? "");
+  if (target < 0 || selected < 0) {
+    return [wide];
   }
+  if (target === selected) {
+    return [key(ENTER)];
+  }
+  return [key(target < selected ? UP : DOWN)];
+}
 
-  return shown.kind === "list" ? towardConsent(shown.rows, shown.selected) : [];
+export function approve(view: Screen): Array<ActionTemplate> {
+  const action = view.dialog?.options.find((option) => option !== "Back");
+  return action === undefined ? [key(ESCAPE)] : choose(view, action);
+}
+
+export function reviewAtCompactHeight(view: Screen): Array<ActionTemplate> {
+  return view.height === 20 ? approve(view) : [compact];
+}
+
+export function readResult(view: Screen): Array<ActionTemplate> {
+  return choose(view, view.dialog?.options.includes("Next page") === true ? "Next page" : "Close");
+}
+
+const CONSENT =
+  /^(?:Apply|Link): Ready$|^(?:Repair|Update|Turn off peers|Activate|Reconnect|Remove link)$/u;
+const isReview = (title: string | null | undefined) => title?.startsWith("Review ") === true;
+
+export const towardApply = actions(() => {
+  const view = ui.current;
+  if (view === undefined) {
+    return [];
+  }
+  if (view.dialog?.title === "Peers") {
+    return choose(view, "Setup:");
+  }
+  if (view.result) {
+    return readResult(view);
+  }
+  if (
+    isReview(view.dialog?.title) ||
+    (view.dialog?.options[0] === "Back" &&
+      view.dialog.options.some((option) => CONSENT.test(option)))
+  ) {
+    return approve(view);
+  }
+  const target = view.dialog?.options.find((option) => CONSENT.test(option));
+  return target === undefined ? [] : choose(view, target);
 });
 
-function readyConsent(rows: ReadonlyArray<ListRow>): string | undefined {
-  return rows.find((row) => CONSENT_ROWS.has(row.label) && !NOT_READY.test(row.value))?.label;
-}
+let rootReachedOnce = false;
+let setupReachedOnce = false;
+let backTakenOnce = false;
+let outcomeSeenOnce = false;
+let probeSeenOnce = false;
+let previous: Screen | undefined;
 
-function towardConsent(
-  rows: ReadonlyArray<ListRow>,
-  selected: string | null,
-): Array<ActionTemplate> {
-  const target = readyConsent(rows);
-
-  if (target !== undefined) {
-    return [stepToward(rows, selected, target)];
-  }
-
-  if (rows.some((row) => row.label === MODE && row.value === REMOTE_MODE)) {
-    return [stepToward(rows, selected, MODE)];
-  }
-
-  return rows.some((row) => CONSENT_ROWS.has(row.label)) ? [] : [key(UP)];
-}
-
-const MODE = "Mode";
-const REMOTE_MODE = "One remote peer";
-
-export function stepToward(
-  rows: ReadonlyArray<ListRow>,
-  selected: string | null,
-  target: string,
-): ActionTemplate {
-  if (selected === target) {
-    return key(ENTER);
-  }
-
-  const labels = rows.map((row) => row.label);
-
-  return key(labels.indexOf(target) < labels.indexOf(selected ?? "") ? UP : DOWN);
-}
-
-const OPEN_ROOT = "\u0015/peers";
-let rootSubmitted = false;
-let openingFinished = false;
-
-const opening = extract((state: State) => {
-  const typed = typedText(state);
-  rootSubmitted ||= typed === ENTER;
-  openingFinished ||= typed === ESCAPE;
-
-  return { rootSubmitted, openingFinished };
+const visits = extract((sample: State) => {
+  const current = readScreen(sample);
+  rootReachedOnce ||= current.dialog?.title === "Peers";
+  setupReachedOnce ||=
+    current.dialog?.title === "Setup" &&
+    current.dialog.options.some((option) => option.startsWith("Apply:"));
+  backTakenOnce ||=
+    typedText(sample) === ESCAPE &&
+    previous?.dialog?.title === "Status" &&
+    current.dialog?.title === "Peers";
+  outcomeSeenOnce ||= current.outcome !== null;
+  probeSeenOnce ||= current.probe !== null;
+  previous = current;
+  return { rootReachedOnce, setupReachedOnce, backTakenOnce, outcomeSeenOnce, probeSeenOnce };
 });
-
-function openRootKey(shown: Screen | undefined): ActionTemplate {
-  if ((shown?.probe ?? null) === null || opening.current?.rootSubmitted) {
-    return { Resize: { columns: 100, rows: 40 } };
-  }
-
-  return key(lastKey.current === OPEN_ROOT ? ENTER : OPEN_ROOT);
-}
 
 const openingKeys = actions(() => {
-  const shown = screenNow();
-
-  if (shown?.kind === "root") {
-    return [stepToward(shown.rows, shown.selected, "Status")];
+  const view = ui.current;
+  if (view?.dialog?.title === "Peers") {
+    return choose(view, "Status:");
   }
-
-  if (shown?.title === "Peers › Status") {
+  if (view?.dialog?.title === "Status") {
     return [key(ESCAPE)];
   }
-
-  return [openRootKey(shown)];
+  return idle() ? [issue()] : [wait];
 });
-
-const openedAndBack = () => opening.current?.openingFinished;
 
 export function withRootAndBack(walk: ActionGenerator<ActionTemplate>) {
   return weighted([
-    [1, openingKeys.when(() => !openedAndBack())],
-    [1, walk.when(openedAndBack)],
+    [1, openingKeys.when(() => !visits.current?.backTakenOnce)],
+    [1, walk.when(() => visits.current?.backTakenOnce ?? false)],
   ]);
 }
 
 export const piKeepsRunning: Formula = always(() => exitStatus.current === null);
-
-let probeSeenOnce = false;
-
-const probeSeen = extract((state: State) => {
-  probeSeenOnce ||= readScreen(state).probe !== null;
-
-  return probeSeenOnce;
-});
-
-export const probeAppears: Formula = eventually(() => probeSeen.current ?? false).within(
-  20,
-  "seconds",
-);
-
+export const probeAppears: Formula = eventually(
+  () => visits.current?.probeSeenOnce ?? false,
+).within(20, "seconds");
 export const probeShown: Formula = always(
-  () => !(probeSeen.current ?? false) || (ui.current?.probe ?? null) !== null,
+  () => !visits.current?.probeSeenOnce || (ui.current?.probe ?? null) !== null,
 );
-
 export const noUnreviewedWrite: Formula = always(
   () => !(ui.current?.probe ?? "").startsWith("probe:UNREVIEWED-WRITE"),
 );
-
 export const noUnreviewedChange: Formula = always(
   () => !(ui.current?.probe ?? "").startsWith("probe:UNREVIEWED-CHANGE"),
 );
 
-const LOADING = "Checking…";
-
-const SCREEN_COMMANDS = new Set(["\u0015/peers setup", "\u0015/peers reset"]);
-let commandArmed = false;
-let commandUntouched = false;
-
-const untouchedCommand = extract((state: State) => {
-  const typed = typedText(state);
-
-  if (typed !== null) {
-    commandUntouched = commandArmed && typed === ENTER;
-    commandArmed = SCREEN_COMMANDS.has(typed);
-  }
-
-  return commandUntouched;
-});
-
-function backFrom(before: Screen): ReadonlyArray<string | null> | undefined {
-  if (before.kind === null || before.path === null || before.depth === 0) {
-    return undefined;
-  }
-
-  if (before.kind === "progress") {
-    return [null, "Peers"];
-  }
-
-  return before.kind === "outcome" ? ["Peers"] : [before.path.slice(0, -1).join(" › ")];
-}
-
-export const escapeGoesBack: Formula = escapeLandsOn(
-  () => ui.current,
-  () => lastKey.current,
-  backFrom,
+export const escapeClosesRoot: Formula = always(
+  () =>
+    ui.current?.dialog?.title !== "Peers" ||
+    next(() => lastKey.current !== ESCAPE || ui.current?.dialog === null),
 );
 
-const FIRST_ESCAPE_MAY_ARRIVE_AFTER_THE_COMMAND_SCREEN_OPENED = [null, "Peers"];
-
-export const escapeClosesRoot: Formula = escapeLandsOn(
-  () => ui.current,
-  () => lastKey.current,
-  (before) => {
-    if (before.kind !== "root") {
+function escapeParent(
+  title: string | null | undefined,
+  direct: boolean,
+): string | null | undefined {
+  switch (title ?? "") {
+    case "Status":
+    case "Doctor":
+    case "Reset": {
+      return "Peers";
+    }
+    case "Setup": {
+      return direct ? null : "Peers";
+    }
+    case "Permissions":
+    case "Link": {
+      return "Setup";
+    }
+    default: {
       return undefined;
     }
-
-    return (untouchedCommand.current ?? false) && before.rows.some((row) => row.value === LOADING)
-      ? FIRST_ESCAPE_MAY_ARRIVE_AFTER_THE_COMMAND_SCREEN_OPENED
-      : [null];
-  },
-);
-
-export const hintMatchesDepth: Formula = always(() => {
-  const shown = screenNow();
-
-  if (shown?.titleShown !== true || !shown.hintShown) {
-    return true;
   }
+}
 
-  return shown.kind !== null && (shown.depth === 0) === (shown.esc === "close");
+let submitted = "";
+let previousScreen: Screen | undefined;
+let reviewParent: string | null | undefined;
+const origin = extract((sample: State) => {
+  const screen = readScreen(sample);
+  const before = previousScreen?.dialog?.title;
+  const title = screen.dialog?.title;
+  const pressed = typedText(sample);
+  if (pressed === ENTER && previousScreen !== undefined && previousScreen.commandDraft !== null) {
+    submitted = previousScreen.commandDraft;
+  }
+  if (isReview(title) && before !== title && pressed === ENTER) {
+    reviewParent = before ?? null;
+  }
+  previousScreen = screen;
+  return { directSetup: submitted === "/peers setup", reviewParent: reviewParent ?? null };
 });
 
-export const menuFits: Formula = fitsFrom(() => ui.current, 20);
-
-export const oneSelected: Formula = oneHighlight(
-  () => ui.current,
-  (view) => view.kind === "root" || view.kind === "list" || view.kind === "toggle",
-);
-
-export const noCursorInViews: Formula = always(() => {
+export const escapeGoesBack: Formula = always(() => {
   const view = ui.current;
-
+  const title = view?.dialog?.title;
+  let expected = escapeParent(title, origin.current?.directSetup ?? false);
+  if (view?.dialog?.input ?? false) {
+    expected = inputParent(title);
+  } else if (isReview(title)) {
+    expected = origin.current?.reviewParent;
+  } else if (view?.result) {
+    expected = null;
+  }
   return (
-    !(view?.kind === "report" || view?.kind === "progress" || view?.kind === "outcome") ||
-    view.cursors === 0
+    expected === undefined ||
+    next(
+      () =>
+        lastKey.current !== ESCAPE ||
+        (expected === null ? ui.current?.dialog === null : ui.current?.dialog?.title === expected),
+    )
   );
 });
 
-export const outcomeReadable: Formula = always(() => {
-  const view = ui.current;
-
-  if (view?.kind !== "outcome" || view.headline === null) {
-    return true;
+function inputParent(title: string | null | undefined): string | undefined {
+  if (/^(?:Machine|Scope|Label|Socket)(?::|$)/u.test(title ?? "")) {
+    return "Setup";
   }
+  return /^(?:Other computer|Port)(?::|$)/u.test(title ?? "") ? "Link" : undefined;
+}
 
-  return view.outcome !== null && view.nextFollows !== false;
+export const consentRequiresApproval: Formula = always(() => {
+  const before = ui.current;
+  const count = before?.consent?.count ?? 0;
+  const approval = before?.dialog?.selected;
+  const review = before?.dialog?.title;
+  return next(() => {
+    const consent = ui.current?.consent;
+    if (consent === undefined || consent === null || consent.count <= count) {
+      return true;
+    }
+    const label = consent.action === "Disable" ? "Turn off peers" : consent.action;
+    return (
+      lastKey.current === ENTER &&
+      approval === label &&
+      review === `Review ${label}` &&
+      before?.dialog?.page === before?.dialog?.pages
+    );
+  });
 });
 
+export const menuFits: Formula = always(() => {
+  const view = ui.current;
+  return (
+    view === undefined ||
+    view.height < 20 ||
+    !view.dialogHintShown ||
+    (view.dialog !== null && view.dialog.title !== null)
+  );
+});
+
+export const oneSelected: Formula = always(() => {
+  const dialog = ui.current?.dialog;
+  return dialog === undefined || dialog === null || dialog.input || dialog.highlights === 1;
+});
+export const outcomeReadable: Formula = always(
+  () =>
+    ui.current === undefined ||
+    ui.current.headline === null ||
+    (ui.current.outcome !== null && ui.current.nextFollows),
+);
 export const rootOutcomesMatch: Formula = always(() => {
   const view = ui.current;
-  const expected = ROOT_OUTCOMES.get(view?.title ?? "");
-
+  const expected = ROOT_OUTCOMES.get(view?.consent?.action ?? "");
   return (
-    view?.kind !== "outcome" ||
+    view === undefined ||
     view.headline === null ||
     expected === undefined ||
     expected.test(view.headline)
@@ -353,64 +324,42 @@ export const rootOutcomesMatch: Formula = always(() => {
 
 export const applyHasOutcome: Formula = always(() => {
   const view = ui.current;
-
-  if (view?.kind !== "progress") {
+  if (view === undefined || (!view.working && view.footer !== SETTING_UP)) {
     return true;
   }
-
-  const before = view.reports ?? 0;
-
-  return eventually(
-    () => ui.current?.kind === "outcome" || (ui.current?.reports ?? 0) > before,
-  ).within(60, "seconds");
+  const before = view.reports;
+  return eventually(() => ui.current?.result || (ui.current?.reports ?? 0) > before).within(
+    60,
+    "seconds",
+  );
 });
 
 export const footerAgrees: Formula = always(() => {
   const view = ui.current;
-
-  if (view?.kind === "progress") {
-    return next(
-      () =>
-        lastKey.current !== ESCAPE ||
-        menuOpen() ||
-        eventually(() => ui.current?.footer !== SETTING_UP).within(60, "seconds"),
-    );
+  if (view?.footer === SETTING_UP) {
+    return eventually(() => ui.current?.footer !== SETTING_UP).within(60, "seconds");
   }
-
-  if (view?.kind !== "outcome" || view.headline === null) {
+  if (view === undefined || view.headline === null) {
     return true;
   }
-
   const connected = view.headline.startsWith("✓ Peers set up");
-
   return eventually(() =>
     connected ? ui.current?.footer === CONNECTED : ui.current?.footer !== SETTING_UP,
   ).within(10, "seconds");
 });
 
-export const rootReached: Formula = eventually(() => ui.current?.kind === "root").within(
-  20,
+export const rootReached: Formula = eventually(
+  () => visits.current?.rootReachedOnce ?? false,
+).within(20, "seconds");
+export const submenuReached: Formula = eventually(
+  () => visits.current?.setupReachedOnce ?? false,
+).within(45, "seconds");
+export const backTaken: Formula = eventually(() => visits.current?.backTakenOnce ?? false).within(
+  60,
   "seconds",
 );
-
-export const submenuReached: Formula = eventually(() => (ui.current?.depth ?? -1) >= 2).within(
-  45,
-  "seconds",
-);
-
-export const backTaken: Formula = eventually(() => {
-  const shown = screenNow();
-  const depth = shown?.titleShown === true ? shown.depth : -1;
-
-  return depth >= 1
-    ? next(() => lastKey.current === ESCAPE && ui.current?.depth === depth - 1)
-    : false;
-}).within(60, "seconds");
-
 export const applyReached: Formula = eventually(
-  () => ui.current?.kind === "progress" || ui.current?.kind === "outcome",
+  () => (ui.current?.working || ui.current?.result) ?? false,
 ).within(90, "seconds");
-
-export const outcomeShown: Formula = eventually(
-  () => (ui.current?.outcome ?? null) !== null,
-).within(100, "seconds");
+export const outcomeSeen = (): boolean => visits.current?.outcomeSeenOnce ?? false;
+export const outcomeShown: Formula = eventually(outcomeSeen).within(100, "seconds");

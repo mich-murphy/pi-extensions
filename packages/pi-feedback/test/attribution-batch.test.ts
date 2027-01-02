@@ -71,13 +71,30 @@ describe("parallel batch attribution", () => {
     },
   );
 
+  test("ignores trailing prose ellipses in a missing-file diagnostic", () => {
+    const target = { id: "target", name: "read", args: {} };
+    expect(
+      isParallelBatch(target, `Cannot find ${file}...`, [target, peer(file)], () => false),
+    ).toBe(true);
+  });
+
+  test("matches a writer path at the start of an independent argument", () => {
+    const target = failing();
+    const writer = {
+      id: "writer",
+      name: "write",
+      args: { label: "output", file, contents: "payload" },
+    };
+    expect(isParallelBatch(target, missing, [target, writer], () => false)).toBe(true);
+  });
+
   test("matches a very long failed path", { timeout: 2000 }, () => {
     const long = `${file}${".".repeat(100_000)}a`;
     const calls = [failing(long), peer(long)];
     expect(isParallelBatch(failing(long), missing, calls, () => false)).toBe(true);
   });
 
-  test("checks long joined paths without rescanning them", { timeout: 2000 }, () => {
+  test("checks long repeated paths without rescanning them", { timeout: 2000 }, () => {
     const calls = [failing(), peer(file.repeat(8000))];
     expect(isParallelBatch(failing(), missing, calls, () => false)).toBe(false);
   });
@@ -139,6 +156,16 @@ describe("nested call tracking", () => {
     expect(tracker.end({ ...late, toolCallId: "untracked", isError: false }, "")).toStrictEqual({
       suppressed: false,
       batch: [],
+    });
+  });
+
+  test("does not suppress an unrelated parent error after a blank child error", () => {
+    const tracker = createNestedTracker();
+    tracker.start({ ...child, args: {} });
+    tracker.end({ ...child, isError: true }, " \n\t");
+    expect(tracker.end(rootEnd, "independent parent failure")).toStrictEqual({
+      suppressed: false,
+      batch: undefined,
     });
   });
 

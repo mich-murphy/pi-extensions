@@ -14,6 +14,7 @@ import {
 import { stateLocations } from "../adapter/locations.js";
 import { setupForm } from "../onboarding/menu/setup-form.js";
 import { decodeGateway } from "../onboarding/schema.js";
+import { drive } from "./onboarding/records-support.ts";
 import { sandbox } from "./support/sandbox.js";
 
 const base = {
@@ -57,6 +58,51 @@ describe("Routing config", () => {
     );
   });
 
+  test("retired permissions are no excuse to discard malformed policy entries", () => {
+    const policies = [null, { ...policy, permissions: "read" }];
+    const saved = { ...base, policies };
+    expect(dropRetiredPermissions(saved)).toStrictEqual(saved);
+    expect(() => decodeConfiguration(saved)).toThrow(/policies/u);
+  });
+
+  test("loading rejects invalid UTF-8 and a BOM rather than repairing a configuration", async () => {
+    const { agentDir } = await sandbox();
+    await mkdir(agentDir);
+    const path = join(agentDir, "pi-peers.json");
+    const withBadLabel = Buffer.from(JSON.stringify({ ...base, label: "a" }).replace('"a"', '"�"'));
+    const broken = Buffer.concat([
+      withBadLabel.subarray(0, withBadLabel.indexOf(Buffer.from("�"))),
+      Buffer.from([0xff]),
+      withBadLabel.subarray(withBadLabel.indexOf(Buffer.from("�")) + 3),
+    ]);
+    for (const raw of [broken, Buffer.from(`\ufeff${JSON.stringify(base)}`)]) {
+      await writeFile(path, raw);
+      await expect(loadConfiguration(agentDir)).rejects.toThrow(/^pi-peers.json is not valid$/u);
+    }
+  });
+
+  test("reports an oversized configuration as a read failure with the size reason", async () => {
+    const { agentDir } = await sandbox();
+    await mkdir(agentDir);
+    const path = join(agentDir, "pi-peers.json");
+    const boundary = JSON.stringify(base).padEnd(32_768);
+    await writeFile(path, boundary);
+    await expect(loadConfiguration(agentDir)).resolves.toStrictEqual(base);
+    await writeFile(path, `${boundary} `);
+    await expect(loadConfiguration(agentDir)).rejects.toMatchObject({
+      message: "Peers configuration could not be loaded",
+      cause: { message: expect.stringMatching(/too large/u) as unknown },
+    });
+  });
+
+  test("a policy naming a different machine cannot grant local push", () => {
+    const config = decodeConfiguration({
+      ...base,
+      policies: [{ ...policy, machineId: "beta", permissions: ["push"] }],
+    });
+    expect(permits(config, "alpha", "team", "push")).toBe(false);
+  });
+
   test("configuration accepts exact scope and policy count limits and refuses one more", () => {
     const policies = Array.from({ length: 256 }, () => ({
       machineId: "beta",
@@ -81,37 +127,41 @@ describe("Routing config", () => {
   });
 
   test("the label editor and adapter agree on byte limits and reject controls, bidi marks and malformed text", async () => {
+    const draft = {
+      choices: { ...policy, label: "label", permissions: ["push"] as const },
+      socket: "/run/peers.sock",
+      socketRequired: true,
+      shared: false,
+    };
     const form = setupForm({
-      draft: {
-        choices: { ...policy, label: "label", permissions: ["push"] },
-        socket: "/run/peers.sock",
-        socketRequired: true,
-        shared: false,
-      },
+      draft,
       details: () => "",
-      apply: () => undefined,
+      apply: async () => assert.fail("Unexpected approval"),
+      probe: async () => false,
     });
-    assert(form.kind === "list");
-    const field = form.rows().find(({ label }) => label === "Label");
-    assert(field?.activation.kind === "open");
-    const editor = field.activation.screen();
-    assert(editor.kind === "text");
     const atLimit = "é".repeat(64);
-    await expect(Promise.resolve(editor.save(atLimit))).resolves.toBeUndefined();
+    await drive(form, ["Label: label", atLimit]);
+    expect(draft.choices.label).toBe(atLimit);
     expect(decodeConfiguration({ ...base, label: atLimit }).label).toBe(atLimit);
-    for (const label of [
-      "",
+    const blank = await drive(form, [`Label: ${atLimit}`, ""]);
+    expect(blank.inputs).toHaveLength(1);
+    expect(draft.choices.label).toBe(atLimit);
+    expect(() => decodeConfiguration({ ...base, label: "" })).toThrow(/label/u);
+    const invalid = [
       "  ",
       "\ud800",
       `${atLimit}x`,
       ...[...controls, ...bidi].map((code) => `a${String.fromCodePoint(code)}b`),
-    ]) {
+    ];
+    for (const label of invalid) {
       expect(isLabel(label)).toBe(false);
-      await expect(Promise.resolve(editor.save(label))).resolves.toStrictEqual({
-        error: "Use 1–128 bytes of visible text.",
-      });
       expect(() => decodeConfiguration({ ...base, label })).toThrow(/label/u);
     }
+    const rejected = await drive(form, [`Label: ${atLimit}`, ...invalid]);
+    expect(rejected.inputs.slice(1).map((title) => title.split("\n").at(-1))).toStrictEqual(
+      invalid.map(() => "Use 1–128 bytes of visible text."),
+    );
+    expect(draft.choices.label).toBe(atLimit);
   });
 
   test("loading preserves live permissions from an upgraded file without rewriting it", async () => {

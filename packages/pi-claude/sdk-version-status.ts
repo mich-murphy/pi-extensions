@@ -12,7 +12,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-const SEMANTIC_VERSION = /(?:^|\D)(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:\D|$)/u;
+const SEMANTIC_VERSION = /(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)/u;
 
 const decodeSdkPackageMetadata = Schema.decodeUnknownEffect(
   Schema.fromJsonString(

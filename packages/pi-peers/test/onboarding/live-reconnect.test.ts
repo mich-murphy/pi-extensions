@@ -55,7 +55,7 @@ async function commandReconnect(host: Host) {
 }
 
 async function menuReconnect(host: Host, next: string) {
-  const work = edit(host, ["Reconnect"], "");
+  const work = edit(host, ["Reconnect", "Reconnect"], "");
   await work.choose;
   await work.done;
   const result = required(storedOutcome(host.reports.items.at(-1)?.data));
@@ -145,7 +145,7 @@ describe("live gateway workflows", () => {
     const host = hostFor(box, { setup });
     const old = await attach(host, socket, 0, seed);
     const before = await settingsBytes(seed.paths);
-    const keep = ["Keep and reconnect"];
+    const keep = ["Keep and reconnect", "Reconnect"];
     const reuse = await action(host, keep);
     await expect(reuse.outcome()).resolves.toMatchObject({
       ok: true,

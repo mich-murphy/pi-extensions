@@ -27,7 +27,7 @@ const SYSTEM_ERROR_REASONS = new Map(
   }),
 );
 
-export class ToggleStateUnavailable extends Error {
+class ToggleStateUnavailable extends Error {
   readonly _tag = "ToggleStateUnavailable" as const;
 
   constructor(
@@ -40,9 +40,7 @@ export class ToggleStateUnavailable extends Error {
       SYSTEM_ERROR_REASONS.get(code) ??
       `the file system reported ${diagnosticText(code)}. Check the file, its folder permissions and free disk space.`;
 
-    super(`Could not ${operation} pi-skills state at ${diagnosticText(path)}: ${reason}`, {
-      cause,
-    });
+    super(`Could not ${operation} pi-skills state at ${diagnosticText(path)}: ${reason}`);
     this.name = "ToggleStateUnavailable";
   }
 }
@@ -54,9 +52,7 @@ class ToggleStateInvalidJson extends Error {
     readonly path: string,
     override readonly cause: unknown,
   ) {
-    super(`pi-skills state at ${diagnosticText(path)} is not valid JSON. ${RESET_ADVICE}`, {
-      cause,
-    });
+    super(`pi-skills state at ${diagnosticText(path)} is not valid JSON. ${RESET_ADVICE}`);
     this.name = "ToggleStateInvalidJson";
   }
 }
@@ -75,7 +71,7 @@ class ToggleStateTooNew extends Error {
   }
 }
 
-export class ToggleStateMalformed extends Error {
+class ToggleStateMalformed extends Error {
   readonly _tag = "ToggleStateMalformed" as const;
 
   constructor(
@@ -92,7 +88,13 @@ export class ToggleStateMalformed extends Error {
 }
 
 export type ToggleStateError =
-  | ToggleStateUnavailable
+  | (Error & {
+      readonly _tag: "ToggleStateUnavailable";
+      readonly operation: "load" | "update";
+      readonly path: string;
+      readonly code: string;
+      readonly cause: unknown;
+    })
   | (Error & {
       readonly _tag: "ToggleStateInvalidJson";
       readonly path: string;
@@ -103,7 +105,11 @@ export type ToggleStateError =
       readonly path: string;
       readonly version: number;
     })
-  | ToggleStateMalformed;
+  | (Error & {
+      readonly _tag: "ToggleStateMalformed";
+      readonly path: string;
+      readonly entry: string | undefined;
+    });
 
 export type ToggleStateResult = Result.Result<ToggleOverrides, ToggleStateError>;
 
@@ -248,7 +254,8 @@ function release(unlock: () => void): void {
 
 function resourceExistsOrIsUnverifiable(path: ResourcePath): boolean {
   try {
-    return statSync(path, { throwIfNoEntry: false }) !== undefined;
+    statSync(path);
+    return true;
   } catch (error) {
     const code = errnoCode(error);
 
@@ -377,7 +384,6 @@ function parseRelativeOverrides(
 
 function validRelativePath(path: string): boolean {
   return (
-    path !== "" &&
     path !== "." &&
     !isAbsolute(path) &&
     !path.includes("\0") &&

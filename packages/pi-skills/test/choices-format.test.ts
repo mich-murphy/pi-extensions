@@ -107,7 +107,7 @@ describe("Reading the saved choice formats", () => {
   test("normalizes absolute keys and only strips trailing slashes from valid relative keys", () => {
     using w = workspace();
     const raw =
-      '{"version":7,"files":{"/global-5.md":"disabled","/a//b":"enabled","/a/../b":"disabled","/":"enabled","/__proto__":"disabled"},"repositories":{"/repo-5/.git/":{"café/SKILL.md":"enabled","web/AGENTS.md":"disabled","x/":"enabled","__proto__":"disabled"}}}';
+      '{"version":7,"files":{"/global-5.md":"disabled","/a//b":"enabled","/a/../b":"disabled","/":"enabled","/__proto__":"disabled"},"repositories":{"/repo-5/.git/":{"café/SKILL.md":"enabled","web/AGENTS.md":"disabled","x///":"enabled","__proto__":"disabled"}}}';
     const path = writeFile(join(w.agentDir, "pi-skills.json"), raw);
     expect(Result.getOrThrow(new ToggleStateFile(path).load())).toStrictEqual({
       files: new Map([
@@ -131,6 +131,18 @@ describe("Reading the saved choice formats", () => {
     });
     expect(readFileSync(path, "utf8")).toBe(raw);
   });
+
+  test.each(["", "/", "///", "dir/../file", "../AGENTS.md", ".."])(
+    "rejects repository-relative key %j outside the normalized nonempty domain",
+    (key) => {
+      const raw = JSON.stringify({
+        version: 7,
+        files: {},
+        repositories: { "/repo/.git": { [key]: "disabled" } },
+      });
+      expectRejection(raw, () => ({ _tag: "ToggleStateMalformed", entry: key }));
+    },
+  );
 
   test.each([
     { version: -100_000, resources: 5, overrides: { relative: null } },

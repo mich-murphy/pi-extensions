@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname } from "node:path";
 import { onTestFinished } from "vitest";
 
-export type Operation = "write" | "tail" | "read" | "list" | "rename" | "sync";
+export type Operation = "write" | "tail" | "read" | "list" | "rename" | "sync" | "close";
 export type Hit = {
   readonly operation: Operation;
   readonly path: string;
@@ -100,6 +100,7 @@ export function ledgerFaults(file: string, rules: ReadonlyArray<LedgerFault>) {
     const read = handle.read.bind(handle);
     const readFile = handle.readFile.bind(handle);
     const sync = handle.sync.bind(handle);
+    const close = handle.close.bind(handle);
     Object.assign(handle, {
       write: async (buffer: Buffer) =>
         restored
@@ -119,6 +120,7 @@ export function ledgerFaults(file: string, rules: ReadonlyArray<LedgerFault>) {
       readFile: async (...args: Parameters<FileHandle["readFile"]>) =>
         restored ? readFile(...args) : invoke("read", path, args, async () => readFile(...args)),
       sync: async () => (restored ? sync() : invoke("sync", path, [], sync)),
+      close: async () => (restored ? close() : invoke("close", path, [], close)),
     });
   };
   Object.assign(fs, {

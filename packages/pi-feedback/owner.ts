@@ -1,6 +1,7 @@
-import { isAbsolute, join, relative, sep } from "node:path";
+import { join, sep } from "node:path";
 import { String as SchemaString, Struct, is } from "effect/Schema";
 import { isOwnerName } from "./ledger.ts";
+import { ownPackageAt } from "./packages.ts";
 import { ABSOLUTE_RUN, escapeRegExp, startsPath } from "./path-start.ts";
 
 export const UNATTRIBUTED = "unattributed";
@@ -19,12 +20,8 @@ const CLAUDE_PATH_FAULT =
 const CLAUDE_QUARANTINE_REPORT =
   /\b(?:binary|base64)-like bash output quarantined\b|\bbash output (?:quarantine|safety)\b|\bquarantined by pi-claude\b/iu;
 
-const NUMBER = String.raw`(?:-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)|NaN)`;
-
-const CLAUDE_QUARANTINE_NOTICE = new RegExp(
-  String.raw`^\[(?:Binary|Base64)-like bash output quarantined(?: by pi-claude)? and kept out of context \(\d+(?:,\d{3})* characters(?:; exit code ${NUMBER}(?: \(${NUMBER}s\))?)?\)\.[^\]\r\n]*\](?:\n\nCommand (?:exited|timed out|aborted|terminated)\b[^\r\n]*)?$`,
-  "u",
-);
+const CLAUDE_QUARANTINE_NOTICE =
+  /^\[(?:Binary|Base64)-like bash output quarantined(?: by pi-claude)? and kept out of context \(\d+(?:,\d{3})* characters(?:; exit code (?:-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)|NaN)(?: \((?:-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)|NaN)s\))?)?\)\.[^\]\r\n]*\](?:\n\nCommand (?:exited|timed out|aborted|terminated)\b[^\r\n]*)?$/u;
 
 const hasBashOutput = is(Struct({ output: SchemaString }));
 
@@ -99,20 +96,10 @@ export function createAttribution(
     ? [`~${sessionsDir.slice(settings.home.length)}`]
     : [];
 
-  const sessionPaths = [sessionsDir, ...homeSessions].map((dir) =>
-    startsPath(dir, "(?<suffix>(?:(?![:=|&<>][/~])[^\\s'\"`(),;])*)"),
-  );
-
-  const packageAt = (path: string): string | undefined => {
-    if (!isAbsolute(path)) {
-      return undefined;
-    }
-
-    const inside = relative(settings.packagesDir, path);
-    const name = inside.split(sep)[0] ?? "";
-
-    return inside.startsWith("..") || isAbsolute(inside) || !own.has(name) ? undefined : name;
-  };
+  const sessionPaths = [sessionsDir, ...homeSessions].map((dir) => ({
+    dir,
+    pattern: startsPath(dir, "(?:(?![:=|&<>][/~])[^\\s'\"`(),;])*"),
+  }));
 
   const claudePathEvidence = (text: string, errors: RegExp): boolean =>
     text
@@ -122,26 +109,32 @@ export function createAttribution(
       );
 
   const piPathsIn = (text: string): ReadonlyArray<string> => {
-    const suffixes = sessionPaths.flatMap((pattern) =>
-      [...text.matchAll(pattern)].flatMap(({ groups }) => {
-        const suffix = (groups?.suffix ?? "").replace(TRAILING_PUNCTUATION, "");
+    const suffixes = sessionPaths.flatMap(({ dir, pattern }) =>
+      [...text.matchAll(pattern)].flatMap(([path]) => {
+        const suffix = path.slice(dir.length).replace(TRAILING_PUNCTUATION, "");
 
         return suffix === "" || suffix.startsWith(sep) ? [suffix] : [];
       }),
     );
 
     const underSessions = suffixes.map((suffix) => join(sessionsDir, suffix));
-    const firstFolders = suffixes.map((suffix) => suffix.split(sep, 2)[1] ?? "");
+    const firstFolders = suffixes.flatMap((suffix) => suffix.slice(sep.length).split(sep, 1));
 
     const sessionNames = [...firstFolders, text.replaceAll(ABSOLUTE_RUN, " ")].flatMap((part) =>
       [...part.matchAll(piSessionNames)].map(([name]) => join(sessionsDir, name)),
     );
 
-    return [...new Set([...underSessions, ...sessionNames])].filter((path) => {
-      const inside = relative(sessionsDir, path);
+    return [...new Set([...underSessions, ...sessionNames])].filter((path) =>
+      join(path, sep).startsWith(join(sessionsDir, sep)),
+    );
+  };
 
-      return !inside.startsWith("..") && !isAbsolute(inside);
-    });
+  const piPathOwner = (text: string, builtIn: boolean): Attribution => {
+    if (!builtIn || piPathsIn(text).length === 0) {
+      return { owner: UNATTRIBUTED };
+    }
+
+    return { owner: UNATTRIBUTED, evidence: "pi-path" };
   };
 
   const toolNamed = (name: string): ToolSource | undefined =>
@@ -152,7 +145,7 @@ export function createAttribution(
       return undefined;
     }
 
-    const registeredBy = packageAt(tool.sourceInfo.path);
+    const registeredBy = ownPackageAt(tool.sourceInfo.path, settings.packagesDir, own);
 
     return registeredBy === undefined
       ? installedOwner(installed.toolPackage(tool))
@@ -183,9 +176,7 @@ export function createAttribution(
       return { owner: CLAUDE };
     }
 
-    return tool?.sourceInfo.source === "builtin" && piPathsIn(error).length > 0
-      ? { owner: UNATTRIBUTED, evidence: "pi-path" }
-      : { owner: UNATTRIBUTED };
+    return piPathOwner(error, tool?.sourceInfo.source === "builtin");
   };
 
   const forReport = (area: string, actual: string, builtIn: boolean): Attribution => {
@@ -206,9 +197,7 @@ export function createAttribution(
       return { owner: CLAUDE };
     }
 
-    return builtIn && piPathsIn(actual).length > 0
-      ? { owner: UNATTRIBUTED, evidence: "pi-path" }
-      : { owner: UNATTRIBUTED };
+    return piPathOwner(actual, builtIn);
   };
 
   return { forSignal, forReport, toolNamed, piPathsIn };

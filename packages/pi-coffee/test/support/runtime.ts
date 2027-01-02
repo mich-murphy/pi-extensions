@@ -1,4 +1,4 @@
-import type { CustomEntry } from "@earendil-works/pi-coding-agent";
+import type { CustomEntry, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type {
   CoffeeContext,
   CoffeeDependencies,
@@ -13,6 +13,7 @@ export function runtime({
   sessionId = "session-a",
   hasUI = true,
   appendError,
+  delayedExit = false,
   spawnCaffeinate,
 }: {
   platform?: NodeJS.Platform;
@@ -20,22 +21,26 @@ export function runtime({
   sessionId?: string;
   hasUI?: boolean;
   appendError?: Error;
+  delayedExit?: boolean;
   spawnCaffeinate?: CoffeeDependencies["spawnCaffeinate"];
 } = {}) {
   const children: Array<ReturnType<typeof childDouble>> = [];
-  const watches: Array<{ ms: number; tick: () => void; cancellations: number }> = [];
   const notices: Array<[string, string | undefined]> = [];
   const writes: Array<[string, unknown]> = [];
-  const handlers: Partial<CoffeeHandlers> = {};
+  const handlers: Partial<
+    Record<keyof CoffeeHandlers | "session_before_compact" | "agent_end", () => void>
+  > = {};
   const commands = new Map<string, Parameters<CoffeeRegistration["registerCommand"]>[1]>();
-  let idle: boolean | Error = false;
-  const ctx: CoffeeContext = {
-    hasUI,
-    isIdle: () => {
-      if (idle instanceof Error) {
-        throw idle;
+  let stale = false;
+  const ctx: CoffeeContext & Pick<ExtensionContext, "isIdle"> = {
+    get hasUI() {
+      if (stale) {
+        throw new Error("session replaced");
       }
-      return idle;
+      return hasUI;
+    },
+    isIdle: () => {
+      throw new Error("Coffee should not check whether Pi is idle");
     },
     sessionManager: { getEntries: () => rows, getSessionId: () => sessionId },
     ui: {
@@ -46,7 +51,9 @@ export function runtime({
   };
   const pi: CoffeeRegistration = {
     on: <K extends keyof CoffeeHandlers>(name: K, handler: CoffeeHandlers[K]) => {
-      handlers[name] = handler;
+      handlers[name] = () => {
+        void handler({ type: name }, ctx);
+      };
     },
     registerCommand: (name, command) => {
       commands.set(name, command);
@@ -65,16 +72,10 @@ export function runtime({
       spawnCaffeinate ??
       ((args) => {
         const child = childDouble(args);
+        child.exitOnStop = !delayedExit;
         children.push(child);
         return child;
       }),
-    every: (ms, tick) => {
-      const watch = { ms, tick, cancellations: 0 };
-      watches.push(watch);
-      return () => {
-        watch.cancellations += 1;
-      };
-    },
   };
   return {
     ctx,
@@ -85,32 +86,14 @@ export function runtime({
     notices,
     writes,
     children,
-    watches,
     register: () => {
       registerCoffee(pi, deps);
     },
-    idle: (value: boolean | Error) => {
-      idle = value;
+    invalidate: () => {
+      stale = true;
     },
-    event: (type: keyof CoffeeHandlers): void => {
-      switch (type) {
-        case "agent_start": {
-          void handlers.agent_start?.({ type }, ctx);
-          break;
-        }
-        case "agent_settled": {
-          void handlers.agent_settled?.({ type }, ctx);
-          break;
-        }
-        case "session_before_compact": {
-          void handlers.session_before_compact?.({ type }, ctx);
-          break;
-        }
-        case "session_shutdown": {
-          void handlers.session_shutdown?.({ type }, ctx);
-          break;
-        }
-      }
+    event: (type: keyof typeof handlers): void => {
+      handlers[type]?.();
     },
     command: async (args: string) => {
       const command = commands.get("coffee");
@@ -119,9 +102,8 @@ export function runtime({
       }
       return command.handler(args, ctx);
     },
-    activeWatches: () => watches.filter(({ cancellations }) => cancellations === 0),
     close: (): void => {
-      void handlers.session_shutdown?.({ type: "session_shutdown" }, ctx);
+      handlers.session_shutdown?.();
     },
   };
 }
@@ -132,11 +114,15 @@ function childDouble(args: ReadonlyArray<string>) {
   const child = {
     args,
     stops: 0,
+    live: true,
     exitOnStop: true,
     onNotice: (listener: Parameters<Child["onNotice"]>[0]) => {
       deliver = listener;
     },
     emit: (notice: Parameters<NonNullable<typeof deliver>>[0]) => {
+      if (notice._tag === "exited" || notice.error.operation === "start") {
+        child.live = false;
+      }
       deliver?.(notice);
     },
     stop: () => {

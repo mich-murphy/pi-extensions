@@ -317,6 +317,33 @@ describe("Peers status and setup reports", () => {
     },
   );
 
+  test("status bounds scopes and keeps complete graphemes in a long machine name", () => {
+    const cluster = "👩🏽‍💻";
+    const shown = `${cluster.repeat(63)}…`;
+    const report = statusSummary(
+      {
+        ...connected,
+        peer: peer({ machineId: cluster.repeat(65) }),
+        scopes: ["one", " ", "two  \t three", "four", "not shown"],
+      },
+      "",
+    );
+    expect(report.headline).toBe(`Connected as ${shown} · scopes one, two three, four`);
+    expect(report.rows).toContainEqual(["Machine", shown]);
+    expect(report.rows).toContainEqual(["Scopes", "one, two three, four"]);
+    const exact = cluster.repeat(64);
+    expect(
+      statusSummary({ ...connected, peer: peer({ machineId: exact }) }, "").rows,
+    ).toContainEqual(["Machine", exact]);
+  });
+
+  test("fallback diagnostics do not claim a connection or a timestamp", () => {
+    expect(statusSummary(undefined, "   ").technical).toContain("Diagnostic: none");
+    const missing = statusSummary({ links: [{ ...down, since: -1, nextProbe: 0 }] }, "");
+    expect(missing.technical).toContain("Runtime status: unknown");
+    expect(missing.rows.at(-1)?.[1]).toMatch(/^Down[^()]+$/u);
+  });
+
   test("places runtime identity and accounting in technical details after next steps", () => {
     const snapshot = {
       ...connected,

@@ -4,10 +4,6 @@ import { CaffeinateProcessError } from "../coffee-lifecycle";
 import coffee from "../index";
 import { runtime } from "./support/runtime";
 
-function assertNoWatches(closed: Array<ReturnType<typeof runtime>>) {
-  expect(closed.flatMap((r) => r.activeWatches())).toStrictEqual([]);
-}
-
 const { ChildProcess } = process.getBuiltinModule("node:child_process");
 const registrations: Array<ReturnType<typeof runtime>> = [];
 function setup(options?: Parameters<typeof runtime>[0]) {
@@ -22,7 +18,6 @@ const settle = "agent_settled";
 const shutdown = "session_shutdown";
 const on = ["Coffee is on for this session.", "info"];
 const off = ["Coffee is off for this session.", "info"];
-const stale = new Error("session replaced");
 const exited = (code: number | null, signal: NodeJS.Signals | null = null) => ({
   _tag: "exited" as const,
   code,
@@ -45,14 +40,36 @@ const failed = (operation: "start" | "stop", code: string) => ({
   error: new CaffeinateProcessError(operation, code, new Error("private cause")),
 });
 
-describe("Coffee command and hold ownership", () => {
-  afterEach(() => {
-    const closed = registrations.splice(0);
-    for (const r of closed) {
-      r.close();
+function cleanup() {
+  for (const r of registrations.splice(0)) {
+    r.close();
+    for (const child of r.children) {
+      if (!child.exitOnStop && child.live) {
+        child.emit(exited(null, "SIGTERM"));
+      }
     }
-    assertNoWatches(closed);
-  });
+    expect(r.children.filter((child) => child.live)).toStrictEqual([]);
+  }
+}
+
+function invalidate(r: ReturnType<typeof runtime>, invalidated: boolean) {
+  if (invalidated) {
+    r.invalidate();
+  }
+}
+
+const cancelHandoff = {
+  [settle]: (r: ReturnType<typeof runtime>) => {
+    r.event(settle);
+  },
+  [shutdown]: (r: ReturnType<typeof runtime>) => {
+    r.event(shutdown);
+  },
+  off: async (r: ReturnType<typeof runtime>) => r.command("off"),
+};
+
+describe("Coffee command and hold ownership", () => {
+  afterEach(cleanup);
 
   test.each(["linux", "win32", "freebsd"] as const)(
     "on %s only the command registers and toggles without spawning, scheduling or saving",
@@ -110,17 +127,11 @@ describe("Coffee command and hold ownership", () => {
     },
   );
 
-  test("on macOS the entry point holds caffeinate for this process until a one-second idle check", () => {
+  test("on macOS the entry point holds caffeinate for this process until settlement, with no idle timer", () => {
     const platform = process.platform;
     const r = runtime();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
-    const schedule = globalThis.setInterval;
-    const handles: Array<NodeJS.Timeout> = [];
-    vi.spyOn(globalThis, "setInterval").mockImplementation((callback, delay) => {
-      const handle = schedule(callback, delay);
-      handles.push(handle);
-      return handle;
-    });
+    const interval = vi.spyOn(globalThis, "setInterval");
     const child = new ChildProcess();
     const kill = vi.spyOn(child, "kill").mockReturnValue(true);
     const spawn = vi
@@ -134,12 +145,12 @@ describe("Coffee command and hold ownership", () => {
       expect(spawn.mock.calls).toStrictEqual([
         ["/usr/bin/caffeinate", ["-i", "-s", "-w", String(process.pid)], { stdio: "ignore" }],
       ]);
-      expect(handles.map((handle) => handle.hasRef())).toStrictEqual([false]);
-      vi.advanceTimersByTime(1000);
-      r.idle(true);
-      vi.advanceTimersByTime(999);
+      expect(interval).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(2000);
+      r.event("agent_end");
       expect(kill.mock.calls).toStrictEqual([]);
-      vi.advanceTimersByTime(1);
+      r.event(settle);
       expect(kill.mock.calls).toStrictEqual([["SIGTERM"]]);
       expect(vi.getTimerCount()).toBe(1);
       vi.advanceTimersByTime(999);
@@ -157,7 +168,7 @@ describe("Coffee command and hold ownership", () => {
 
   test("the Mac command toggles blanks, accepts trimmed settings and completes valid prefixes", async () => {
     const r = setup();
-    expect(Object.keys(r.handlers).toSorted()).toStrictEqual([settle, start, compact, shutdown]);
+    expect(Object.keys(r.handlers).toSorted()).toStrictEqual([settle, start, shutdown]);
     const command = r.commands.get("coffee");
     expect(command?.description).toBe(
       "Turn sleep prevention while Pi works on or off for this session",
@@ -178,7 +189,7 @@ describe("Coffee command and hold ownership", () => {
         { version: 1, enabled, sessionId: "session-a" },
       ]),
     );
-    expect(r.children.map((c) => c.stops)).toStrictEqual([1, 0]);
+    expect(r.children).toStrictEqual([]);
   });
 
   test("invalid arguments only warn and the next start still acquires", async () => {
@@ -191,105 +202,64 @@ describe("Coffee command and hold ownership", () => {
     expect(r.children.map((c) => c.args)).toStrictEqual([["-i", "-s", "-w", "9876"]]);
   });
 
-  test("turning off before settlement releases only its hold and idle on waits for work", async () => {
+  test("turning off releases only its own hold and idle on waits for work", async () => {
     const a = setup();
     const b = setup();
     a.event(start);
     b.event(start);
-    a.idle(true);
     await a.command("off");
     await a.command("off");
     a.event(start);
-    a.event(compact);
     a.event(settle);
     expect(a.children.map((c) => c.stops)).toStrictEqual([1]);
-    expect(a.activeWatches()).toStrictEqual([]);
     expect(b.children.map((c) => c.stops)).toStrictEqual([0]);
-    expect(b.activeWatches()).toStrictEqual([b.watches[0]]);
+    await a.command("on");
+    a.event(compact);
     await a.command("on");
     expect(a.children).toHaveLength(1);
-    a.idle(false);
-    a.event(compact);
-    await a.command("on");
     a.event(start);
-    a.event(compact);
-    a.watches[1]?.tick();
+    a.event(start);
     expect(a.children.map((c) => c.stops)).toStrictEqual([1, 0]);
-    expect(a.activeWatches()).toStrictEqual([a.watches[1]]);
     expect(a.notices).toStrictEqual([off, off, on, on]);
   });
 
-  test("standalone compaction holds through busy ticks and releases on idle without settlement", () => {
+  test("standalone compaction and enabling during it never acquire a hold", async () => {
     const r = setup();
     r.event(compact);
+    await r.command("off");
+    r.event(compact);
+    await r.command("on");
+    expect(r.children).toStrictEqual([]);
+    expect(r.notices).toStrictEqual([off, on]);
+    r.event(start);
     expect(r.children.map((c) => c.args)).toStrictEqual([["-i", "-s", "-w", "9876"]]);
-    expect(r.activeWatches().map((w) => w.ms)).toStrictEqual([1000]);
-    r.watches[0]?.tick();
-    expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
-    r.idle(true);
-    r.watches[0]?.tick();
-    r.watches[0]?.tick();
-    expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
-    expect(r.watches.map((w) => w.cancellations)).toStrictEqual([1]);
-    expect(r.notices).toStrictEqual([]);
   });
 
-  test("an idle start reports spawn failure but not ordinary exit, and a stale start never acquires", () => {
+  test("settlement always releases and clears run state, even when context is invalidated", async () => {
     const r = setup();
-    r.idle(stale);
     r.event(start);
+    r.event("agent_end");
     r.event(compact);
-    expect([r.children, r.watches]).toStrictEqual([[], []]);
-    r.idle(true);
     r.event(start);
     expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
-    expect(r.activeWatches()).toStrictEqual([r.watches[0]]);
-    r.children[0]?.emit(failed("start", "EAGAIN"));
-    expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
-    expect(r.activeWatches()).toStrictEqual([]);
-    assertStartFailureNotices(r, true);
-    r.event(start);
-    expect(r.activeWatches()).toStrictEqual([r.watches[1]]);
-    r.children[1]?.emit(exited(0));
-    expect(r.children.map((c) => c.stops)).toStrictEqual([0, 0]);
-    expect(r.watches.map((watch) => watch.cancellations)).toStrictEqual([1, 1]);
-    assertStartFailureNotices(r, true);
-  });
-
-  test.each([true, stale])("settlement ignores a busy context and releases for %s", (state) => {
-    const r = setup();
-    r.event(start);
-    expect(r.handlers).not.toHaveProperty("agent_end");
+    r.invalidate();
     r.event(settle);
-    expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
-    r.idle(state);
     r.event(settle);
     expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
-    expect(r.activeWatches()).toStrictEqual([]);
-  });
-
-  test("a stale idle check releases quietly without restarting", () => {
-    const r = setup();
-    r.event(start);
-    r.idle(stale);
-    r.watches[0]?.tick();
-    expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
-    expect(r.activeWatches()).toStrictEqual([]);
     expect(r.notices).toStrictEqual([]);
   });
 
-  test("on releases a stale hold immediately but does not stop a valid idle hold", async () => {
+  test("on acquires mid-run and duplicate on keeps the same hold", async () => {
     const r = setup();
+    await r.command("off");
+    r.event(start);
+    expect(r.children).toStrictEqual([]);
+    await r.command("on");
     await r.command("on");
     expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
-    r.idle(true);
-    await r.command("on");
-    expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
-    r.idle(stale);
-    await r.command("on");
+    r.event(settle);
     expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
-    expect(r.activeWatches()).toStrictEqual([]);
-    expect(r.notices).toStrictEqual([on, on, on]);
+    expect(r.notices).toStrictEqual([off, on, on]);
   });
 
   test("shutdown stops once and permanently disables later work and on", async () => {
@@ -297,38 +267,30 @@ describe("Coffee command and hold ownership", () => {
     r.event(start);
     r.event(shutdown);
     expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
-    expect(r.activeWatches()).toStrictEqual([]);
     r.event(compact);
     r.event(start);
     await r.command("on");
     r.event(shutdown);
     expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
-    expect(r.watches.map((w) => w.cancellations)).toStrictEqual([1]);
   });
 
   test("an idle registration can shut down with no hold", () => {
     const r = setup();
-    r.idle(true);
     r.event(shutdown);
-    expect([r.children, r.watches, r.notices]).toStrictEqual([[], [], []]);
+    expect([r.children, r.notices]).toStrictEqual([[], []]);
   });
 
-  test("a synchronous stop exit cannot restart and a cancelled tick cannot stop the successor", async () => {
+  test("a synchronous stop exit is quiet and late notices cannot stop the successor", async () => {
     const r = setup();
     r.event(start);
     await r.command("off");
     expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
-    expect(r.activeWatches()).toStrictEqual([]);
     await r.command("on");
-    r.idle(true);
-    r.watches[0]?.tick();
     r.children[0]?.emit(failed("stop", "EACCES"));
     r.children[0]?.emit(exited(1));
     expect(r.children.map((c) => c.stops)).toStrictEqual([1, 0]);
-    expect(r.activeWatches()).toStrictEqual([r.watches[1]]);
-    r.watches[1]?.tick();
+    r.event(settle);
     expect(r.children.map((c) => c.stops)).toStrictEqual([1, 1]);
-    expect(r.activeWatches()).toStrictEqual([]);
     expect(r.notices).toStrictEqual([off, on]);
   });
 
@@ -347,13 +309,10 @@ describe("Coffee command and hold ownership", () => {
       const r = setup({ hasUI });
       r.event(start);
       r.children[0]?.emit(failed("start", "EAGAIN"));
-      expect(r.activeWatches()).toStrictEqual([]);
       expect(r.children).toHaveLength(1);
       r.event(start);
       const retired = r.children[1];
-      r.idle(true);
       r.event(settle);
-      r.idle(false);
       const late = () => {
         for (const code of errors) {
           retired?.emit(failed("stop", code));
@@ -377,118 +336,146 @@ describe("Coffee command and hold ownership", () => {
       for (const action of actions[order]) {
         action();
       }
-      expect(r.activeWatches()).toStrictEqual([r.watches[2]]);
       expect(r.children.map((c) => c.stops)).toStrictEqual([0, 1, 0]);
-      r.idle(true);
       r.event(settle);
       expect(r.children.map((c) => c.stops)).toStrictEqual([0, 1, 1]);
-      expect(r.activeWatches()).toStrictEqual([]);
       assertStartFailureNotices(r, hasUI);
     },
   );
 
-  test.each([start, compact, "on"] as const)(
-    "%s can try again after a single unexpected-exit replacement",
-    async (retry) => {
+  test.each([
+    { code: 0, signal: null, outcome: "exit code 0" },
+    { code: 3, signal: null, outcome: "exit code 3" },
+    { code: null, signal: "SIGKILL" as const, outcome: "signal SIGKILL" },
+    { code: null, signal: null, outcome: "exit code unknown" },
+  ])(
+    "an unexpected $outcome warns once; only a later start acquires again",
+    async ({ code, signal, outcome }) => {
       const r = setup();
       r.event(start);
-      r.children[0]?.emit(exited(0));
-      expect(r.children.map((c) => c.stops)).toStrictEqual([0, 0]);
-      expect(r.activeWatches()).toStrictEqual([r.watches[1]]);
-      r.children[1]?.emit(exited(null, "SIGKILL"));
-      expect(r.children).toHaveLength(2);
-      expect(r.activeWatches()).toStrictEqual([]);
+      r.children[0]?.emit(exited(code, signal));
+      r.children[0]?.emit(exited(code, signal));
+      r.event(compact);
+      await r.command("on");
+      await r.command("off");
+      await r.command("on");
+      expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
       expect(r.notices).toStrictEqual([
-        ["Coffee: caffeinate stopped unexpectedly (exit code 0). Restarting it.", "warning"],
         [
-          "Coffee: caffeinate stopped again (signal SIGKILL). Sleep is allowed until the next agent run.",
+          `Coffee: caffeinate stopped unexpectedly (${outcome}). Sleep is allowed until the next agent run.`,
           "warning",
         ],
+        on,
+        off,
+        on,
       ]);
-      const retryWith = {
-        [start]: () => {
-          r.event(start);
-        },
-        [compact]: () => {
-          r.event(compact);
-        },
-        on: async () => r.command("on"),
-      };
-      await retryWith[retry]();
-      r.children[2]?.emit(exited(3));
-      expect(r.notices.at(-1)).toStrictEqual([
-        "Coffee: caffeinate stopped unexpectedly (exit code 3). Restarting it.",
-        "warning",
-      ]);
-      expect(r.children.map((c) => c.stops)).toStrictEqual([0, 0, 0, 0]);
-      expect(r.activeWatches()).toStrictEqual([r.watches[3]]);
-      r.children[3]?.emit(exited(null));
-      expect(r.notices.at(-1)).toStrictEqual([
-        "Coffee: caffeinate stopped again (exit code unknown). Sleep is allowed until the next agent run.",
-        "warning",
-      ]);
-      expect(r.activeWatches()).toStrictEqual([]);
-      expect(r.children).toHaveLength(4);
+      r.event(settle);
+      r.event(start);
+      expect(r.children.map((c) => c.stops)).toStrictEqual([0, 0]);
+      expect(r.children.map((c) => c.live)).toStrictEqual([false, true]);
     },
   );
 
-  test.each([true, stale])("unexpected exit after compaction is quiet for %s", (idle) => {
-    const r = setup();
-    r.event(compact);
-    r.idle(idle);
-    r.children[0]?.emit(exited(0));
-    expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
-    expect(r.activeWatches()).toStrictEqual([]);
-    expect(r.notices).toStrictEqual([]);
-  });
-
-  test("a start queued behind a stopping child still gets its one restart", () => {
-    const r = setup();
+  test("new work waits for a stopping child to exit and inherits no stale notices", () => {
+    const r = setup({ delayedExit: true });
     r.event(start);
     const [stopping] = r.children;
-    for (const child of r.children) {
-      child.exitOnStop = false;
-    }
-    r.idle(true);
     r.event(settle);
-    r.idle(false);
+    r.event(start);
     r.event(start);
     expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
+    expect(r.children.map((c) => c.live)).toStrictEqual([true]);
     stopping?.emit(exited(null, "SIGTERM"));
+    stopping?.emit(exited(1));
     expect(r.children.map((c) => c.stops)).toStrictEqual([1, 0]);
-    r.children[1]?.emit(exited(0));
-    expect(r.children.map((c) => c.stops)).toStrictEqual([1, 0, 0]);
-    expect(r.activeWatches()).toStrictEqual([r.watches[2]]);
-    expect(r.notices).toStrictEqual([
-      ["Coffee: caffeinate stopped unexpectedly (exit code 0). Restarting it.", "warning"],
-    ]);
-  });
-
-  test("a start failure after the session is replaced is quiet", () => {
-    const r = setup();
-    r.event(start);
-    r.idle(stale);
-    r.children[0]?.emit(failed("start", "EAGAIN"));
-    expect(r.children).toHaveLength(1);
-    expect(r.activeWatches()).toStrictEqual([]);
+    expect(r.children.map((c) => c.live)).toStrictEqual([false, true]);
     expect(r.notices).toStrictEqual([]);
   });
 
-  test("headless busy exits still restart once without notifications", () => {
+  test.each([
+    { cancel: settle, notices: [] },
+    { cancel: shutdown, notices: [] },
+    { cancel: "off", notices: [off] },
+  ] as const)("a queued handoff is cancelled by $cancel", async ({ cancel, notices }) => {
+    const r = setup({ delayedExit: true });
+    r.event(start);
+    const [stopping] = r.children;
+    r.event(settle);
+    r.event(start);
+    await cancelHandoff[cancel](r);
+    stopping?.emit(exited(null, "SIGTERM"));
+    expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
+    expect(r.children.map((c) => c.live)).toStrictEqual([false]);
+    expect(r.notices).toStrictEqual(notices);
+  });
+
+  test.each(["EAGAIN", "E2BIG", "EACCES"])(
+    "start failure %s never retries on an on command, but a later agent_start can retry",
+    async (code) => {
+      const r = setup();
+      r.event(start);
+      r.children[0]?.emit(failed("start", code));
+      r.children[0]?.emit(failed("start", code));
+      await r.command("on");
+      expect(r.children.map((c) => c.live)).toStrictEqual([false]);
+      expect(r.notices).toStrictEqual([
+        [
+          `Coffee: Could not start caffeinate (${code}). Sleep is allowed until the next agent run.`,
+          "error",
+        ],
+        on,
+      ]);
+      r.event(start);
+      expect(r.children.map((c) => c.live)).toStrictEqual([false, true]);
+    },
+  );
+
+  test("a start failure while stopping clears the way for queued work without a warning", async () => {
+    const r = setup({ delayedExit: true });
+    r.event(start);
+    await r.command("off");
+    await r.command("on");
+    expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
+    r.children[0]?.emit(failed("start", "EAGAIN"));
+    expect(r.children.map((c) => c.live)).toStrictEqual([false, true]);
+    expect(r.notices).toStrictEqual([off, on]);
+  });
+
+  test("enabling during standalone compaction cannot queue work behind a stopping child", async () => {
+    const r = setup({ delayedExit: true });
+    r.event(start);
+    r.event(settle);
+    r.event(compact);
+    await r.command("on");
+    r.children[0]?.emit(exited(null, "SIGTERM"));
+    expect(r.children.map((c) => c.stops)).toStrictEqual([1]);
+    expect(r.notices).toStrictEqual([on]);
+  });
+
+  test.each([failed("start", "EAGAIN"), exited(0)])(
+    "an asynchronous terminal notice after session replacement is quiet",
+    (notice) => {
+      const r = setup();
+      r.event(start);
+      r.invalidate();
+      r.children[0]?.emit(notice);
+      expect(r.children).toHaveLength(1);
+      expect(r.notices).toStrictEqual([]);
+    },
+  );
+
+  test("headless unexpected exit does not restart or notify", () => {
     const r = setup({ hasUI: false });
     r.event(start);
     r.children[0]?.emit(exited(0));
-    expect(r.activeWatches()).toStrictEqual([r.watches[1]]);
-    r.children[1]?.emit(exited(null, "SIGKILL"));
-    expect(r.children.map((c) => c.stops)).toStrictEqual([0, 0]);
-    expect(r.activeWatches()).toStrictEqual([]);
+    expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
     expect(r.notices).toStrictEqual([]);
   });
 
   test.each([
     {
       hasUI: true,
-      idle: false,
+      invalidated: false,
       notices: [
         [
           "Coffee: Could not stop caffeinate (EPERM). It may keep the Mac awake until Pi exits.",
@@ -496,20 +483,17 @@ describe("Coffee command and hold ownership", () => {
         ],
       ],
     },
-    { hasUI: true, idle: stale, notices: [] },
-    { hasUI: false, idle: false, notices: [] },
+    { hasUI: true, invalidated: true, notices: [] },
+    { hasUI: false, invalidated: false, notices: [] },
   ])(
-    "a stop error is not an exit and does not drop ownership (UI $hasUI, idle $idle)",
-    ({ hasUI, idle, notices }) => {
+    "a stop error is not an exit and does not drop ownership (UI $hasUI, invalidated $invalidated)",
+    ({ hasUI, invalidated, notices }) => {
       const r = setup({ hasUI });
       r.event(start);
-      r.idle(idle);
+      invalidate(r, invalidated);
       r.children[0]?.emit(failed("stop", "EPERM"));
-      expect(r.activeWatches()).toStrictEqual([r.watches[0]]);
       expect(r.notices).toStrictEqual(notices);
-      r.idle(false);
       r.event(start);
-      expect(r.activeWatches()).toStrictEqual([r.watches[0]]);
       expect(r.children.map((c) => c.stops)).toStrictEqual([0]);
     },
   );
@@ -525,38 +509,24 @@ const savedOff = {
 };
 
 describe("Coffee session persistence", () => {
-  afterEach(() => {
-    const closed = registrations.splice(0);
-    for (const r of closed) {
-      r.close();
-    }
-    assertNoWatches(closed);
-  });
+  afterEach(cleanup);
 
-  test.each([start, compact] as const)(
-    "saved off suppresses the first %s after reopening before any command",
-    async (event) => {
-      const original = setup();
-      await original.command("off");
-      expect(original.writes).toStrictEqual([
-        ["pi-coffee-toggle", { version: 1, enabled: false, sessionId: "session-a" }],
-      ]);
-      const reopened = setup({ rows: [savedOff] });
-      reopened.event(event);
-      expect([
-        reopened.children,
-        reopened.watches,
-        reopened.writes,
-        reopened.notices,
-      ]).toStrictEqual([[], [], [], []]);
-      await reopened.command("");
-      expect(reopened.children.map((c) => c.stops)).toStrictEqual([0]);
-      expect(reopened.notices).toStrictEqual([on]);
-      expect(reopened.writes).toStrictEqual([
-        ["pi-coffee-toggle", { version: 1, enabled: true, sessionId: "session-a" }],
-      ]);
-    },
-  );
+  test("saved off suppresses the first start after reopening before any command", async () => {
+    const original = setup();
+    await original.command("off");
+    expect(original.writes).toStrictEqual([
+      ["pi-coffee-toggle", { version: 1, enabled: false, sessionId: "session-a" }],
+    ]);
+    const reopened = setup({ rows: [savedOff] });
+    reopened.event(start);
+    expect([reopened.children, reopened.writes, reopened.notices]).toStrictEqual([[], [], []]);
+    await reopened.command("");
+    expect(reopened.children.map((c) => c.stops)).toStrictEqual([0]);
+    expect(reopened.notices).toStrictEqual([on]);
+    expect(reopened.writes).toStrictEqual([
+      ["pi-coffee-toggle", { version: 1, enabled: true, sessionId: "session-a" }],
+    ]);
+  });
 
   test.each([
     { name: "no saved row", rows: [] },
@@ -576,7 +546,6 @@ describe("Coffee session persistence", () => {
     await failing.command("off");
     failing.event(start);
     expect(failing.children.map((c) => c.stops)).toStrictEqual([1]);
-    expect(failing.activeWatches()).toStrictEqual([]);
     expect(failing.writes).toStrictEqual([]);
     expect(failing.notices).toStrictEqual([
       [

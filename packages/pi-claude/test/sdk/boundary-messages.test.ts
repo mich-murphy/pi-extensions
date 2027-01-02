@@ -338,6 +338,17 @@ describe("SDK message decoding", () => {
     });
   });
 
+  test("ignores a system notification without a subtype", () => {
+    expect(parse({ type: "system", message: "unclassified SDK notice" })).toStrictEqual({
+      type: "ignored",
+    });
+  });
+
+  test("reports the first invalid result field rather than replacing it with a later issue", () => {
+    const error = protocolError(terminal({ is_error: 1, stop_reason: [] }));
+    expect(error.detail).toBe("is_error: Expected boolean");
+  });
+
   test.each([
     ["unknown successful stop", { stop_reason: "future_reason" }, "unsupported stop_reason"],
     ["missing error flag", { is_error: undefined }, "is_error:"],

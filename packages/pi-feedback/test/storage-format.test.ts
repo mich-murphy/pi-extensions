@@ -2,7 +2,7 @@ import { chmod, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { describe, expect, test } from "vitest";
 import { groupId } from "../fingerprint.ts";
-import { appendEvent, ledgerPath, stampEvent } from "../ledger.ts";
+import { appendEvent, canRecordSessionId, ledgerPath, stampEvent } from "../ledger.ts";
 import type { EventDraft, LedgerEvent } from "../ledger.ts";
 import { deriveGroups } from "../queue.ts";
 import {
@@ -11,6 +11,9 @@ import {
   createLedger,
   report,
   resolve,
+  rowAt,
+  rowId,
+  legacySearchOutcome,
   signal,
   triage,
   user,
@@ -42,12 +45,19 @@ const badDrafts: ReadonlyArray<{ name: string; draft: EventDraft; id?: () => str
   },
 ];
 
+const bmpHead = `${"h".repeat(1678)}\uFFFF`;
+const bmpTail = `\uFFFF${"t".repeat(319)}`;
 const statuses = [
   "Command exited with code 1",
   "Command timed out after 10 seconds",
   "Command aborted",
 ];
 const clipping = [
+  {
+    label: "BMP noncharacters adjacent to both cuts",
+    error: `${bmpHead}${"m".repeat(318)}\uFFFF${bmpTail}`,
+    accepted: `${bmpHead}…${bmpTail}`,
+  },
   {
     label: "the lone surrogate regression",
     error: `${"x".repeat(1998)}🌱\ud800\n\nCommand exited with code 1`,
@@ -135,6 +145,73 @@ describe("ledger format", () => {
     const invalid = ["", "a".repeat(2001), "-bad", "bad_", "a b", "a/b"].map((parentOrSelf, i) =>
       signal(i + 4, "s", { parentOrSelf }),
     );
+    await expect(
+      readText([...valid, ...invalid].map((row) => json(row)).join("\n")),
+    ).resolves.toStrictEqual({
+      events: valid,
+      skipped: 6,
+    });
+  });
+
+  test("does not accept a secret-shaped string as a lineage identifier", () => {
+    expect(canRecordSessionId(secret)).toBe(false);
+    expect(canRecordSessionId(rowId(1))).toBe(true);
+  });
+
+  test("rejects embedded stamps, invalid scoped owners and malformed Search outcome rows", async () => {
+    const stable = legacySearchOutcome(1, {
+      piVersion: "21.34.56-beta.1-rc",
+      withOtherMaterial: 1,
+    });
+    const later = signal(30, "valid", { owner: "@team-1/qa_tools" });
+    const badStamps = [
+      { id: `prefix-${rowId(2)}` },
+      { id: `${rowId(3)}-trailing` },
+      { at: `prefix-${rowAt(4)}` },
+      { at: `${rowAt(5)}-trailing` },
+      { owner: "@scope//name" },
+      { owner: "not/@team/package" },
+    ].map((fields, i) => ({ ...signal(i + 2, `broken-${i}`), ...fields }));
+    const badOutcomes = [
+      { build: `prefix${stable.build}` },
+      { build: `${stable.build}extra` },
+      { piVersion: "version-21.34.56" },
+      { piVersion: "21.34.56 rc" },
+      { piVersion: "21x34.56" },
+      { piVersion: "21.34x56" },
+      { piVersion: "21.34.56-/" },
+      { withOtherMaterial: 2, unknown: 3 },
+    ].map((fields, i) => legacySearchOutcome(i + 10, fields));
+    const input = [stable, ...badStamps, ...badOutcomes, later].map((row) => json(row)).join("\n");
+    await expect(readText(input)).resolves.toStrictEqual({ events: [stable, later], skipped: 14 });
+  });
+
+  test("accepts saved legacy verdicts but rejects a fix without bounded file evidence", async () => {
+    const valid = [
+      triage(1, undefined, {
+        verdict: { decision: "not-ours", belongsTo: "user-project", reason: "Source failure" },
+      }),
+      triage(2, undefined, { verdict: { decision: "duplicate", of: "0123456789ab" } }),
+      triage(3, undefined, {
+        verdict: {
+          decision: "upstream",
+          package: "@oss/tools",
+          title: "Read fails",
+          body: "Input is missing",
+        },
+      }),
+      triage(4, undefined, { outcome: "invalid-verdict" }),
+    ];
+    const event = triage(5);
+    const fix = { decision: "fix", layer: "test", summary: "Handle missing input" };
+    const invalid = [
+      { ...event, verdict: { ...fix, files: [] } },
+      { ...event, verdict: { ...fix, files: Array.from({ length: 51 }, (_, i) => `src/${i}.ts`) } },
+      { ...event, promptVersion: `x${event.promptVersion}` },
+      { ...event, promptVersion: `${event.promptVersion}x` },
+      { ...event, ledgerDigest: `x${event.ledgerDigest}` },
+      { ...event, ledgerDigest: `${event.ledgerDigest}x` },
+    ];
     await expect(
       readText([...valid, ...invalid].map((row) => json(row)).join("\n")),
     ).resolves.toStrictEqual({

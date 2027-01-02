@@ -1,9 +1,9 @@
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
-import type { SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { AssistantMessage, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { Effect } from "effect";
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from "vitest";
 import { createAgentSdkStream } from "../bridge";
-import type { BridgeEvent } from "../bridge";
+import type { AgentSdkRun, BridgeEvent } from "../bridge";
 import { blockedUntil, ClaudeUsageQueries } from "../sdk-usage";
 import type { StartClaudeUsageQuery, UsageLookup } from "../sdk-usage";
 import { createPlanLimitedRunner } from "../sdk/plan-limits";
@@ -71,6 +71,16 @@ const cannotStart = () =>
   });
 const cannotParse = () => usage(() => ({ readUsage: async () => "PRIVATE PARSE CAUSE", close }));
 
+const invalidUtilization = (utilization: number) =>
+  usage(() => ({
+    readUsage: async () => ({
+      rate_limits_available: true,
+      subscription_type: "max",
+      rate_limits: { five_hour: { utilization, resets_at: "2026-12-21T12:00:00Z" } },
+    }),
+    close,
+  }));
+
 function plan(
   scripts: ReadonlyArray<SdkScript>,
   ...answers: ReadonlyArray<ReturnType<UsageLookup>>
@@ -84,14 +94,21 @@ function plan(
   }
   const publish = vi.fn<(notice: { resetsAt: number }) => void>();
   const state = { extra: false };
-  const run = createPlanLimitedRunner({
+  const runPlan = createPlanLimitedRunner({
     claudeExecutable: "/offline/claude",
     sdkEnvironment: {},
     runSdkQuery: sdk.runSdkQuery,
     allowExtraUsage: () => state.extra,
-    usageLimitObserver: publish,
     usageLookup: lookup,
   });
+  async function* run(...args: Parameters<AgentSdkRun>): AsyncIterable<BridgeEvent> {
+    for await (const event of runPlan(...args)) {
+      if (event.type === "failed" && event.resetsAt !== undefined) {
+        publish(report(event.resetsAt));
+      }
+      yield event;
+    }
+  }
   return {
     sdk,
     lookup,
@@ -169,6 +186,7 @@ describe("Plan-limited turns", () => {
       [report(1_797_767_879_999)],
       blocked,
     ],
+    ["no notice for a negative stale lookup", [], Effect.succeed(-1), billingStop, [], blocked],
     [
       "no notice for a rejected overage window",
       [rejected({ rateLimitType: "overage", resetsAt: 1000, overageResetsAt: 2000 })],
@@ -346,6 +364,24 @@ describe("Plan-limited turns", () => {
     expect(fixture.sdk.returns).toStrictEqual([{ query: 0, aborted: true }]);
   });
 
+  test("aborting the preflight of a blocked model prevents a second request", async () => {
+    const checking = Promise.withResolvers<undefined>();
+    const interrupted = vi.fn<() => void>();
+    const pending = Effect.callback<number>(() => {
+      checking.resolve(undefined);
+      return Effect.sync(interrupted);
+    });
+    const fixture = plan([stop, success], Effect.succeed(currentReset), pending);
+    await expect(fixture.turn()).resolves.toMatchObject([blocked]);
+    const caller = new AbortController();
+    const turn = fixture.turn(sonnet, { signal: caller.signal });
+    await checking.promise;
+    caller.abort();
+    await expect(turn).resolves.toMatchObject([cancelled]);
+    expect(interrupted).toHaveBeenCalledTimes(1);
+    expect(fixture.sdk.calls).toHaveLength(1);
+  });
+
   test("cancels a live SDK pull without waiting for the provider or doing a plan lookup", async () => {
     const pulling = Promise.withResolvers<undefined>();
     const fixture = plan([
@@ -381,28 +417,28 @@ describe("Plan-limited turns", () => {
         throw new Error("synthetic observer failure");
       },
     },
-    {
-      behavior: "rejects",
-      fail: async () => {
-        throw new Error("synthetic observer failure");
-      },
-    },
     { behavior: "returns", fail: () => undefined },
-  ])("keeps the Pi usage-limit failure when the reset observer $behavior", async ({ fail }) => {
+  ])("keeps the Pi usage-limit failure when local reset delivery $behavior", async ({ fail }) => {
     const sdk = scriptedQuery(stop, success);
-    const notices: Array<{ resetsAt: number }> = [];
+    const notices: Array<{ resetsAt: number; failed: AssistantMessage }> = [];
     const run = createPlanLimitedRunner({
       claudeExecutable: "/offline/claude",
       sdkEnvironment: {},
       runSdkQuery: sdk.runSdkQuery,
       allowExtraUsage: () => false,
       usageLookup: () => Effect.succeed(currentReset),
-      usageLimitObserver: (notice): void | Promise<void> => {
-        notices.push(notice);
-        return fail();
-      },
     });
-    const stream = () => createAgentSdkStream({ model: sonnet, context: prompt, options: {}, run });
+    const stream = () =>
+      createAgentSdkStream({
+        model: sonnet,
+        context: prompt,
+        options: {},
+        run,
+        publishReset: (resetsAt, failed) => {
+          notices.push({ resetsAt, failed });
+          fail();
+        },
+      });
     const results = await withStderr(async () => [
       await stream().result(),
       await stream().result(),
@@ -413,7 +449,9 @@ describe("Plan-limited turns", () => {
         errorMessage: "Claude usage or billing limit reached; `/claude usage` shows your limits.",
       })),
     );
-    expect(notices).toStrictEqual([report(currentReset), report(currentReset)]);
+    expect(notices.map(({ resetsAt }) => resetsAt)).toStrictEqual([currentReset, currentReset]);
+    expect(notices[0]?.failed).toBe(results[0]);
+    expect(notices[1]?.failed).toBe(results[1]);
     expect(sdk.calls).toHaveLength(1);
   });
 
@@ -596,6 +634,32 @@ describe("Plan-limited turns", () => {
         ["claude-sonnet"],
       ]);
       expect(fixture.sdk.calls).toHaveLength(2);
+    },
+  );
+
+  test.each([100.01, 101])(
+    "does not send a request when Claude reports %s percent utilisation",
+    async (utilization) => {
+      const check = invalidUtilization(utilization);
+      await expect(Effect.runPromise(check)).rejects.toMatchObject({
+        _tag: "ClaudeUsageInspectionError",
+        operation: "parse",
+      });
+      const fixture = plan([stop, success], Effect.succeed(0), check);
+      await expect(fixture.turn()).resolves.toMatchObject([blocked]);
+      await expect(fixture.turn()).resolves.toMatchObject([
+        {
+          type: "failed",
+          error: {
+            _tag: "SdkResultError",
+            category: "provider",
+            usageCheckProblem:
+              "Claude returned usage data in a format pi-claude does not recognize. No request was sent.",
+          },
+        },
+      ]);
+      expect(fixture.sdk.calls).toHaveLength(1);
+      expect(fixture.publish).not.toHaveBeenCalled();
     },
   );
 

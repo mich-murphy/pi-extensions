@@ -332,3 +332,43 @@ describe("strict wire frame schemas", () => {
     expectInvalid(down, "gateway-forward");
   });
 });
+
+describe("protocol field boundaries", () => {
+  test.each([`x${head.rid}`, `${head.rid}x`])("requires a whole random ID, not %s", (rid) => {
+    expectInvalid({ ...register, rid });
+  });
+
+  test("keeps controls out of peer identity, including the last C0 code point", () => {
+    expectInvalid({ ...register, label: "A\u001fB" });
+    expectInvalid({ ...send, to: { ...to, sessionId: "A\u001fB" } });
+  });
+
+  test("rejects signed zero without first serializing it to unsigned zero", () => {
+    expect(() => validateFrame({ ...send, budgetMs: -0 }, "local-client")).toThrow(ProtocolError);
+    expect(() =>
+      decodeFrame(
+        frameBytes(
+          JSON.stringify({ ...send, budgetMs: 0 }).replace('"budgetMs":0', '"budgetMs":-0'),
+        ),
+        "local-client",
+      ),
+    ).toThrow(ProtocolError);
+  });
+
+  test.each(["none", "verified", "unresolved"])(
+    "round-trips the %s compact correlation",
+    (correlation) => {
+      expectValid(
+        reply("deliver", { tag: "admitted", ...compactId, correlation, durable: false }),
+        "adapter-delivery",
+      );
+    },
+  );
+
+  test.each(["overflow", "policy_changed"])(
+    "round-trips roster invalidation due to %s",
+    (reason) => {
+      expectValid({ ...head, op: "roster.event", event: { tag: "invalidated", reason } });
+    },
+  );
+});

@@ -25,7 +25,11 @@ import { createSession } from "./session.ts";
 import type { TestSession } from "./session.ts";
 import type { TemporaryLedger } from "./temporary-ledger.ts";
 
-type Context = FeedbackContext & FooterContext & FeedbackCommandContext;
+type Context = FeedbackContext &
+  FooterContext &
+  FeedbackCommandContext & {
+    readonly sessionManager: TestSession;
+  };
 type Notice = { readonly text: string; readonly level: Parameters<Context["ui"]["notify"]>[1] };
 type Status = { readonly key: string; readonly text: string | undefined };
 type Command = Parameters<FeedbackRegistration["registerCommand"]>[1];
@@ -121,6 +125,7 @@ export function createHost(ledger: TemporaryLedger, options: HostOptions = {}) {
   };
   const startedCalls = new Map<string, Call>();
   const hooks: {
+    beforeStart?: () => Promise<void>;
     beforeEntry?: (type: string, data: unknown) => void;
     afterEntry?: (type: string, data: unknown) => void;
     status?: (status: Status) => void;
@@ -255,6 +260,9 @@ export function createHost(ledger: TemporaryLedger, options: HostOptions = {}) {
     previousSessionFile?: string,
   ) => {
     ensureOpen();
+    if (hooks.beforeStart !== undefined) {
+      await hooks.beforeStart();
+    }
     await emit({
       type: "session_start",
       reason,

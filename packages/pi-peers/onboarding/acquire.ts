@@ -16,7 +16,6 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { errnoCode } from "../../shared/errno.ts";
 import {
   MAX_ARCHIVE,
@@ -81,30 +80,35 @@ export type AcquisitionSeams = {
   exec: (file: string, args: Array<string>, signal: AbortSignal) => Promise<string>;
 };
 
-const execute = promisify(execFile);
-
 const production: AcquisitionSeams = {
   fs: { lstat, mkdir, mkdtemp, open, readlink, realpath, rename, rm, symlink, writeFile },
   fetch: globalThis.fetch,
-  exec: async (file, args, signal) => {
-    try {
-      const { stdout } = await execute(file, args, {
-        signal,
-        maxBuffer: 65_536,
-        timeout: 600_000,
-        windowsHide: true,
-        env: {
-          HOME: os.homedir(),
-          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-          TMPDIR: os.tmpdir(),
-          LANG: "C.UTF-8",
+  exec: async (file, args, signal) =>
+    new Promise((resolve, reject) => {
+      execFile(
+        file,
+        args,
+        {
+          signal,
+          maxBuffer: 65_536,
+          timeout: 600_000,
+          windowsHide: true,
+          env: {
+            HOME: os.homedir(),
+            PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+            TMPDIR: os.tmpdir(),
+            LANG: "C.UTF-8",
+          },
         },
-      });
-      return stdout;
-    } catch (error) {
-      throw new Error("A command run during gateway setup failed", { cause: error });
-    }
-  },
+        (error, stdout) => {
+          if (error) {
+            reject(new Error("A command run during gateway setup failed", { cause: error }));
+          } else {
+            resolve(stdout);
+          }
+        },
+      );
+    }),
 };
 
 export async function discoverNixExecutable(): Promise<string | undefined> {

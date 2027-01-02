@@ -1,8 +1,7 @@
 import type { Configuration } from "../adapter/config.ts";
 import type { SetupBackend } from "./backend.ts";
 import type { ManagedSetup } from "./managed.ts";
-import type { Progress } from "./menu/forms.ts";
-import type { Screen } from "./menu/model.ts";
+import type { Flow } from "./menu/forms.ts";
 import type { LocalPlan } from "./plan.ts";
 
 export type ActivatePlan = (
@@ -54,7 +53,7 @@ export type ActivationOptions = {
 export type UpdateOffer = {
   readonly installed: string;
   readonly pinned: string;
-  readonly screen: (progress: Progress) => Screen;
+  readonly open: Flow;
 };
 
 export type Acquisition = {
@@ -67,7 +66,7 @@ export type SetupRoute = {
   readonly value: string;
   readonly description: string;
   readonly configured: boolean;
-  readonly screen?: (progress: Progress) => Screen;
+  readonly open: Flow;
 };
 
 export const SETUP_STEPS = [

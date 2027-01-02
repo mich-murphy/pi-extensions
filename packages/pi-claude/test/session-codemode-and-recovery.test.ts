@@ -711,7 +711,7 @@ describe("conditional Bash recovery guidance", () => {
     await withWorkspace(async (ws) =>
       withClaudeHost(ws, async (host) => {
         const options = { sections: { fixture: "Keep the other extension's instructions." } };
-        host.fire("before_agent_start", { systemPromptOptions: options });
+        host.fire("before_agent_start", { messageType: "user", systemPromptOptions: options });
         expect(host.promptSections).toStrictEqual([
           {
             fixture: "Keep the other extension's instructions.",

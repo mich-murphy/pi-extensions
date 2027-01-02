@@ -38,16 +38,15 @@ export type CoffeeDependencies = {
   readonly platform: NodeJS.Platform;
   readonly processIdCaffeinateExitsWith: number;
   readonly spawnCaffeinate: (args: ReadonlyArray<string>) => CaffeinateProcess;
-  readonly every: (intervalMs: number, tick: () => void) => () => void;
 };
 
-export type CoffeeContext = Pick<ExtensionContext, "hasUI" | "isIdle"> & {
+export type CoffeeContext = Pick<ExtensionContext, "hasUI"> & {
   readonly sessionManager: SettingSession;
   readonly ui: Pick<ExtensionContext["ui"], "notify">;
 };
 
 export type CoffeeHandlers = {
-  [K in "agent_start" | "agent_settled" | "session_before_compact" | "session_shutdown"]: (
+  [K in "agent_start" | "agent_settled" | "session_shutdown"]: (
     event: { readonly type: K },
     ctx: CoffeeContext,
   ) => void | Promise<void>;
@@ -58,20 +57,14 @@ export type CoffeeRegistration = SettingHost & {
   readonly on: <K extends keyof CoffeeHandlers>(name: K, handler: CoffeeHandlers[K]) => void;
 };
 
-const IDLE_CHECK_INTERVAL_MS = 1000;
-
-function readIdle(ctx: CoffeeContext): boolean | "stale" {
-  try {
-    return ctx.isIdle();
-  } catch {
-    return "stale";
-  }
-}
-
 function notify(ctx: CoffeeContext, message: string, level: "warning" | "error"): void {
-  if (ctx.hasUI) {
-    ctx.ui.notify(message, level);
+  let ui: CoffeeContext["ui"] | undefined;
+  try {
+    ui = ctx.hasUI ? ctx.ui : undefined;
+  } catch {
+    return;
   }
+  ui?.notify(message, level);
 }
 
 type Hold = {
@@ -83,14 +76,13 @@ type Hold = {
 export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDependencies): void {
   const supported = dependencies.platform === "darwin";
   let current: Hold | undefined;
-  let closed = false;
+  let phase: "idle" | "running" | "lost" | "closed" = "idle";
 
-  const hold = (ctx: CoffeeContext, mayRestart = true): void => {
-    if (closed) {
-      return;
-    }
+  const hold = (ctx: CoffeeContext): void => {
     if (current !== undefined) {
-      current.next = ctx;
+      if (current.stopping) {
+        current.next = ctx;
+      }
       return;
     }
 
@@ -101,7 +93,7 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
       String(dependencies.processIdCaffeinateExitsWith),
     ]);
     const reportStopFailure = (error: Readonly<CaffeinateProcessError>): void => {
-      if (!closed && readIdle(ctx) !== "stale") {
+      if (current === owned && phase !== "closed") {
         notify(ctx, `Coffee: ${error.message}`, "error");
       }
     };
@@ -112,17 +104,10 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
         owned.next = undefined;
         if (!owned.stopping) {
           owned.stopping = true;
-          cancelCheck();
           child.stop(reportStopFailure);
         }
       },
     };
-    const { every } = dependencies;
-    const cancelCheck = every(IDLE_CHECK_INTERVAL_MS, () => {
-      if (readIdle(ctx) !== false) {
-        owned.release();
-      }
-    });
     current = owned;
 
     child.onNotice((notice) => {
@@ -136,15 +121,25 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
         return;
       }
       current = undefined;
-      const { next } = owned;
-      if (!owned.stopping) {
-        cancelCheck();
-        if (shouldRestart(ctx, notice, mayRestart)) {
-          hold(ctx, false);
+      if (owned.stopping) {
+        if (owned.next !== undefined) {
+          hold(owned.next);
         }
-      } else if (next !== undefined && readIdle(next) === false) {
-        hold(next);
+        return;
       }
+      phase = "lost";
+      if (notice._tag === "failed") {
+        notify(ctx, `Coffee: ${notice.error.message}`, "error");
+        return;
+      }
+      const outcome = notice.signal
+        ? `signal ${notice.signal}`
+        : `exit code ${notice.code ?? "unknown"}`;
+      notify(
+        ctx,
+        `Coffee: caffeinate stopped unexpectedly (${outcome}). Sleep is allowed until the next agent run.`,
+        "warning",
+      );
     });
   };
 
@@ -161,11 +156,8 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
         current?.release();
         return;
       }
-      const idle = readIdle(ctx);
-      if (idle === false) {
+      if (phase === "running") {
         hold(ctx);
-      } else if (idle === "stale") {
-        current?.release();
       }
     },
     note: () => (supported ? "" : " Sleep prevention is unavailable: it works on macOS only."),
@@ -177,46 +169,23 @@ export function registerCoffee(pi: CoffeeRegistration, dependencies: CoffeeDepen
     return;
   }
 
-  const start = (_event: unknown, ctx: CoffeeContext): void => {
-    if (readIdle(ctx) !== "stale" && toggle.enabled(ctx.sessionManager)) {
+  pi.on("agent_start", (_event, ctx) => {
+    if (phase === "closed") {
+      return;
+    }
+    phase = "running";
+    if (toggle.enabled(ctx.sessionManager)) {
       hold(ctx);
     }
-  };
-  pi.on("agent_start", start);
-  pi.on("session_before_compact", start);
-  pi.on("agent_settled", (_event, ctx) => {
-    if (readIdle(ctx) !== false) {
-      current?.release();
-    }
   });
-  pi.on("session_shutdown", () => {
-    closed = true;
+  pi.on("agent_settled", () => {
+    if (phase !== "closed") {
+      phase = "idle";
+    }
     current?.release();
   });
-}
-
-function shouldRestart(ctx: CoffeeContext, notice: CaffeinateNotice, mayRestart: boolean): boolean {
-  const idle = readIdle(ctx);
-  if (idle === "stale") {
-    return false;
-  }
-  if (notice._tag === "failed") {
-    notify(ctx, `Coffee: ${notice.error.message}`, "error");
-    return false;
-  }
-  if (idle) {
-    return false;
-  }
-
-  const outcome = notice.signal
-    ? `signal ${notice.signal}`
-    : `exit code ${notice.code ?? "unknown"}`;
-  notify(
-    ctx,
-    mayRestart
-      ? `Coffee: caffeinate stopped unexpectedly (${outcome}). Restarting it.`
-      : `Coffee: caffeinate stopped again (${outcome}). Sleep is allowed until the next agent run.`,
-    "warning",
-  );
-  return mayRestart;
+  pi.on("session_shutdown", () => {
+    phase = "closed";
+    current?.release();
+  });
 }

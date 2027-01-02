@@ -40,8 +40,8 @@ import {
   privateFile,
   backend,
   neverActivate,
-  failProgress,
-  contains,
+  drive,
+  reviewText,
   matches,
   tree,
   unchanged,
@@ -49,7 +49,6 @@ import {
   extras,
   cacheOnly,
   setUp,
-  rows,
   substitute,
   safeVersionCalls,
 } from "./records-support.js";
@@ -449,12 +448,14 @@ describe("saved Peers setup records", () => {
       const activate = neverActivate();
       await unchanged(box.agentDir, async () => {
         const route = await prepareSetup(box.agentDir, activate, undefined, undefined, noPin);
-        const apply = rows(route.screen?.(failProgress)).find((item) => item.label === "Apply");
-        expect(apply).toMatchObject({
-          value: contains("Blocked: no verified gateway download"),
-          description: contains("See the pi-peers README for manual setup."),
-          activation: { kind: "none" },
-        });
+        const preview = await drive(route.open, [
+          "Apply: Blocked: no verified gateway download for this platform",
+          "Back",
+        ]);
+        expect(reviewText(preview.prompts)).toContain("See the pi-peers README for manual setup.");
+        expect(
+          preview.prompts.findLast(({ title }) => title.startsWith("Review Apply"))?.choices,
+        ).toStrictEqual(["Back"]);
       });
       expect(activate).not.toHaveBeenCalled();
       await expect(tree(`${old.executable}.ran`)).resolves.toBeUndefined();

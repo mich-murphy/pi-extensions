@@ -4,12 +4,12 @@ import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
 import { Result } from "effect";
 import { describe, expect, test } from "vitest";
 import { KeybindingsManager } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js";
-import { ToggleStateUnavailable } from "../state.ts";
 import { workspace } from "./support/files.ts";
 import { fakeHosts } from "./support/host.ts";
 import type { CommandRun } from "./support/host.ts";
 import { skill } from "./support/inputs.ts";
 import type { MenuView } from "./support/menu-driver.ts";
+import { unavailableState } from "./support/state-errors.ts";
 import { MemoryStore, overrides } from "./support/store.ts";
 
 const up = "\u001b[A";
@@ -58,6 +58,9 @@ describe("The /skills command", () => {
     const host = hosts.create(w.cwd, { store });
     host.start();
     expect([...host.commands.keys()]).toStrictEqual(["skills"]);
+    expect(host.commands.get("skills")?.description).toMatch(
+      /enable.*disable.*instructions.*skills/iu,
+    );
     for (const run of [
       await host.command("unexpected"),
       await host.command("  ", { mode: "rpc" }),
@@ -73,7 +76,7 @@ describe("The /skills command", () => {
     ]);
     expect(store.reads).toBe(0);
     host.options.skills = [skill(legacy, { sourceInfo: { scope: "user" } })];
-    store.loadError = new ToggleStateUnavailable("load", "/state.json", "EACCES", undefined);
+    store.loadError = unavailableState("load", "/state.json", "EACCES", undefined);
     const denied = await host.command();
     expect(denied.menu).toBeUndefined();
     await denied.finished;
@@ -159,7 +162,7 @@ describe("The /skills command", () => {
       expect(counts(menu)).toStrictEqual(original);
       menu.press(...keys);
       expect(marks(menu)).toStrictEqual([before]);
-      store.updateError = new ToggleStateUnavailable("update", "/state.json", "EACCES", undefined);
+      store.updateError = unavailableState("update", "/state.json", "EACCES", undefined);
       menu.press(enter);
       expect(marks(menu)).toStrictEqual([before]);
       expect(store.state.files).toStrictEqual(new Map([[global, "disabled"]]));
@@ -182,7 +185,7 @@ describe("The /skills command", () => {
       expect(counts(menu)).toStrictEqual(refreshed);
       menu.press(...toResearch);
       expect(marks(menu)).toStrictEqual(["→ research Off"]);
-      store.updateError = new ToggleStateUnavailable("update", "/state.json", "EACCES", undefined);
+      store.updateError = unavailableState("update", "/state.json", "EACCES", undefined);
       menu.press(enter, enter);
       expect(marks(menu)).toStrictEqual(["→ research Off"]);
       menu.press(escape);
@@ -220,9 +223,7 @@ describe("The /skills command", () => {
       [p03, "enabled"],
     ]);
     const store = new MemoryStore(initial);
-    const failure = Result.fail(
-      new ToggleStateUnavailable("update", "/state.json", "EIO", undefined),
-    );
+    const failure = Result.fail(unavailableState("update", "/state.json", "EIO", undefined));
     const outcomes = [
       failure,
       Result.succeed(p03On),

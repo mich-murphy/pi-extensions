@@ -8,13 +8,7 @@ export type QueryLifetime = {
 };
 
 async function closeIterator(iterator: AsyncIterator<unknown> | undefined): Promise<void> {
-  try {
-    await iterator?.return?.();
-  } catch {
-    return undefined;
-  }
-
-  return undefined;
+  await iterator?.return?.();
 }
 
 export function ownQuery(
@@ -44,7 +38,7 @@ export function ownQuery(
         },
         { once: true },
       );
-      parent?.addEventListener("abort", forward, { once: true });
+      parent?.addEventListener("abort", forward);
       if (parent?.aborted === true) {
         forward();
       }
@@ -77,9 +71,8 @@ export function ownQuery(
       return {
         lease,
         close: async () => {
-          detach();
           controller.abort();
-          const closing = closeIterator(iterator);
+          const closing = closeIterator(iterator).catch(() => undefined);
           if (cancelRead === undefined) {
             await closing;
           }

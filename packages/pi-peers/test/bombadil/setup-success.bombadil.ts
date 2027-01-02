@@ -2,22 +2,27 @@ import { always, eventually } from "@antithesishq/bombadil";
 import type { Formula } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 import type { ActionTemplate, State } from "@antithesishq/bombadil/terminal";
+import { typedText } from "../../../../test-support/bombadil-screen.ts";
+import { readScreen } from "./peers-screen.ts";
+import type { Screen } from "./peers-screen.ts";
+import { setupEdits, setupEditsDone } from "./setup-edits.ts";
 import {
-  command,
+  compact,
+  choose,
   commands,
-  ENTER,
+  dialogKeys,
   ESCAPE,
   idle,
+  issue,
   key,
-  menuKeys,
-  readScreen,
+  readResult,
   resize,
+  reviewAtCompactHeight,
   towardApply,
   ui,
-  UP,
+  wait,
   withRootAndBack,
 } from "./setup-keys.ts";
-import type { Screen } from "./setup-keys.ts";
 import { renameKeys, renameWalkDone } from "./setup-rename.ts";
 
 export {
@@ -27,19 +32,17 @@ export {
   renameNamesBothIds,
   renameNeverShowsUnconfirmed,
 } from "./setup-rename.ts";
-
 export { noReplacementChars } from "@antithesishq/bombadil/terminal/defaults/properties";
-
+export { cancelledReviewDoesNotConsent, setupEditsReached } from "./setup-edits.ts";
 export {
   applyHasOutcome,
   applyReached,
   backTaken,
+  consentRequiresApproval,
   escapeClosesRoot,
   escapeGoesBack,
   footerAgrees,
-  hintMatchesDepth,
   menuFits,
-  noCursorInViews,
   noUnreviewedChange,
   noUnreviewedWrite,
   oneSelected,
@@ -49,146 +52,149 @@ export {
   probeShown,
   rootOutcomesMatch,
   rootReached,
+  submenuReached,
 } from "./setup-keys.ts";
 
-const RESET_ROW = "Turn off peers";
 const RESET_ACTION = "Disable";
 const TURNED_OFF = "✓ Peers turned off";
+const SET_UP = "✓ Peers set up";
+const RESET_REVIEW = "Review Turn off peers";
+const REPAIR_REVIEW = "Review Repair";
+const REPAIRED = /^(?:✓ |! )Installation repaired\b/u;
 
-type Facts = {
-  succeeded: boolean;
-  statusSeen: boolean;
-  resetConsent: number;
-  turnedOff: number;
-};
-
-const sticky: Facts = {
+const sticky = {
   succeeded: false,
   statusSeen: false,
+  repair: false,
+  resetReached: false,
+  resetCancelled: false,
   resetConsent: 0,
   turnedOff: 0,
 };
 
-const SET_UP = "✓ Peers set up";
-
-function setupSucceeded(screen: Screen): boolean {
-  const outcomeShown = screen.outcome === "ok" && (screen.headline ?? "").startsWith(SET_UP);
-  const transcriptKeepsTheReportAfterTheOutcomeCloses = screen.reported.some((row) =>
-    row.startsWith(SET_UP),
-  );
-
-  return outcomeShown || transcriptKeepsTheReportAfterTheOutcomeCloses;
-}
-
-function turnedOffShown(screen: Screen): boolean {
-  return (
-    (screen.headline ?? "").startsWith(TURNED_OFF) ||
-    (screen.statusOff && screen.footer !== "peers ✓")
-  );
-}
-
 function noteReset(screen: Screen): void {
   const consent = screen.consent;
-
+  sticky.resetReached ||= sticky.succeeded && screen.dialog?.title === RESET_REVIEW;
   if (consent?.action !== RESET_ACTION) {
     return;
   }
-
   sticky.resetConsent = Math.max(sticky.resetConsent, consent.count);
-
-  if (turnedOffShown(screen)) {
+  if (
+    (screen.headline?.startsWith(TURNED_OFF) === true || screen.statusOff) &&
+    screen.footer !== "peers ✓"
+  ) {
     sticky.turnedOff = Math.max(sticky.turnedOff, consent.count);
   }
 }
 
-const memory = extract((state: State): Facts => {
-  const screen = readScreen(state);
-  sticky.succeeded ||= setupSucceeded(screen);
-  sticky.statusSeen ||= sticky.succeeded && screen.connectedShown;
-  noteReset(screen);
+let previous: Screen | undefined;
 
+const memory = extract((state: State) => {
+  const screen = readScreen(state);
+  sticky.succeeded ||= screen.outcome === "ok" && screen.headline?.startsWith(SET_UP) === true;
+  sticky.statusSeen ||= sticky.succeeded && screen.connectedShown;
+  sticky.repair ||= screen.consent?.action === "Repair" && REPAIRED.test(screen.headline ?? "");
+  noteReset(screen);
+  sticky.resetCancelled ||=
+    typedText(state) === ESCAPE &&
+    previous?.dialog?.title === RESET_REVIEW &&
+    screen.dialog?.title === "Peers" &&
+    previous.consent?.count === screen.consent?.count;
+  previous = screen;
   return { ...sticky };
 });
 
-const facts = (): Facts | undefined => memory.current;
+const succeeded = () => memory.current?.succeeded ?? false;
+const resetDone = () => (memory.current?.turnedOff ?? 0) > 0;
 
-function choose(selected: string | null, row: string): ActionTemplate {
-  return key(selected === row ? ENTER : UP);
+function resetReview(view: Screen) {
+  if (view.height !== 20) {
+    return [compact];
+  }
+  return memory.current?.resetCancelled ? reviewAtCompactHeight(view) : [key(ESCAPE)];
 }
 
-function successMenuKey(view: Screen | undefined, rootRow: string): ActionTemplate {
-  if (view?.kind === "outcome") {
-    return key(ENTER);
-  }
-
-  if (view?.kind === "root") {
-    return choose(view.selected, rootRow);
-  }
-
-  return view?.kind === "list" && view.path?.[1] === "Reset"
-    ? choose(view.selected, RESET_ROW)
-    : key(ESCAPE);
+function openNextMenu() {
+  const setup = memory.current?.statusSeen && !memory.current.repair;
+  return idle() ? [issue(setup ? " setup" : "")] : [wait];
 }
 
 const afterSuccess = actions((): Array<ActionTemplate> => {
-  const seen = facts();
-
-  if (seen?.succeeded !== true) {
-    return [];
+  const view = ui.current;
+  if (view === undefined) {
+    return [wait];
   }
-
-  if (idle()) {
-    return [command(seen.statusSeen ? "" : " status"), key(ENTER)];
+  if (view.result) {
+    return readResult(view);
   }
-
-  const statusBeforeReset = seen.statusSeen ? "Reset" : "Status";
-
-  return [successMenuKey(ui.current, statusBeforeReset)];
+  if (view.dialog === null) {
+    return openNextMenu();
+  }
+  switch (view.dialog.title ?? "") {
+    case "Peers": {
+      if (!memory.current?.statusSeen) {
+        return choose(view, "Status:");
+      }
+      return choose(view, memory.current.repair ? "Reset" : "Setup:");
+    }
+    case "Setup": {
+      return memory.current?.repair ? [key(ESCAPE)] : choose(view, "Link a remote computer");
+    }
+    case RESET_REVIEW: {
+      return resetReview(view);
+    }
+    case REPAIR_REVIEW: {
+      return reviewAtCompactHeight(view);
+    }
+    default: {
+      return [key(ESCAPE)];
+    }
+  }
 });
 
 export const successKeys = withRootAndBack(
   weighted([
+    [1, setupEdits.when(() => !setupEditsDone())],
+    [1, towardApply.when(() => setupEditsDone() && !succeeded())],
+    [1, renameKeys.when(() => succeeded() && !renameWalkDone())],
+    [1, afterSuccess.when(() => renameWalkDone() && !resetDone())],
     [
-      6,
-      commands({ bare: 3, setup: 3, status: 2, reset: 1, doctor: 1 }).when(
-        () => facts()?.succeeded !== true || renameWalkDone(),
-      ),
+      1,
+      weighted([
+        [6, commands({ bare: 3, setup: 3, status: 2, reset: 1, doctor: 1 })],
+        [30, dialogKeys(4)],
+        [25, towardApply],
+        [1, resize],
+      ]).when(resetDone),
     ],
-    [30, menuKeys(4).when(() => facts()?.succeeded !== true || renameWalkDone())],
-    [25, towardApply.when(() => facts()?.succeeded !== true)],
-    [25, renameKeys.when(() => facts()?.succeeded === true && !renameWalkDone())],
-    [25, afterSuccess.when(renameWalkDone)],
-    [1, resize.when(renameWalkDone)],
+    [1, actions(() => [wait]).when(() => !idle() && ui.current?.dialog === null)],
   ]),
 );
 
-export const setupSucceeds: Formula = eventually(() => facts()?.succeeded === true).within(
-  150,
-  "seconds",
-);
-
+export const setupSucceeds: Formula = eventually(succeeded).within(150, "seconds");
 export const footerConnected: Formula = eventually(
-  () => facts()?.succeeded === true && ui.current?.footer === "peers ✓",
+  () => succeeded() && ui.current?.footer === "peers ✓",
 ).within(160, "seconds");
-
-export const statusConnected: Formula = eventually(() => facts()?.statusSeen === true).within(
-  200,
+export const statusConnected: Formula = eventually(
+  () => memory.current?.statusSeen ?? false,
+).within(200, "seconds");
+export const repairReplacesGateway: Formula = eventually(
+  () => memory.current?.repair ?? false,
+).within(220, "seconds");
+export const resetReached: Formula = eventually(() => memory.current?.resetReached ?? false).within(
+  220,
   "seconds",
 );
-
-export const resetReached: Formula = eventually(
-  () => facts()?.succeeded === true && ui.current?.path?.[1] === "Reset",
+export const resetReviewCanBeCancelled: Formula = eventually(
+  () => memory.current?.resetCancelled ?? false,
 ).within(220, "seconds");
-
 export const resetDisconnects: Formula = always(() => {
-  const consent = facts()?.resetConsent ?? 0;
-
+  const consent = memory.current?.resetConsent ?? 0;
   return (
-    consent === 0 || eventually(() => (facts()?.turnedOff ?? 0) >= consent).within(30, "seconds")
+    consent === 0 ||
+    eventually(() => (memory.current?.turnedOff ?? 0) >= consent).within(30, "seconds")
   );
 });
-
-export const resetConsented: Formula = eventually(() => (facts()?.resetConsent ?? 0) > 0).within(
-  225,
-  "seconds",
-);
+export const resetConsented: Formula = eventually(
+  () => (memory.current?.resetConsent ?? 0) > 0,
+).within(225, "seconds");

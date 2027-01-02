@@ -13,43 +13,20 @@ const extension = `
 import coffee from ${JSON.stringify(coffeeIndex)};
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 export default function (pi) {
-  let manualTick;
-  const coffeeApi = {
-    ...pi,
-    on(name, handler) {
-      if (name !== 'session_before_compact') return pi.on(name, handler);
-      return pi.on(name, (event, ctx) => {
-        if (event.reason !== 'manual') return handler(event, ctx);
-        const every = globalThis.setInterval;
-        globalThis.setInterval = (tick, ...args) => {
-          manualTick = tick;
-          return every(tick, ...args);
-        };
-        try { return handler(event, ctx); }
-        finally { globalThis.setInterval = every; }
-      });
-    },
-  };
   const platform = process.platform;
   Object.defineProperty(process, 'platform', {value: 'darwin'});
-  try { coffee(coffeeApi); }
+  try { coffee(pi); }
   finally { Object.defineProperty(process, 'platform', {value: platform}); }
   let step = 0;
   let scenario;
   let ui;
   let compacted = false;
-  pi.on('session_start', (_event, ctx) => { step = 0; compacted = false; manualTick = undefined; ui = ctx.ui; });
+  pi.on('session_start', (_event, ctx) => { step = 0; compacted = false; ui = ctx.ui; });
   pi.registerCommand('coffee-fixture', {handler: async (name, ctx) => {
     scenario = name;
     step = 0;
     compacted = false;
     ui = ctx.ui;
-  }});
-  pi.registerCommand('coffee-fixture-tick', {handler: async (_args, ctx) => {
-    if (!manualTick || !ctx.isIdle()) throw new Error('Expected a manual compaction watch and idle Pi');
-    const tick = manualTick;
-    manualTick = undefined;
-    tick();
   }});
   pi.on('session_before_compact', async (event, ctx) => {
     const title = event.reason === 'manual' ? ${JSON.stringify(manualBarrier)} : ${JSON.stringify(thresholdBarrier)};
@@ -268,37 +245,36 @@ async function coreRetryThenCompaction(rpc: RPC) {
 async function thresholdPrelude(
   rpc: RPC,
   scenario: "prelude" | "failure",
-  finish: (rpc: RPC, from: number, pid: number) => Promise<void>,
+  finish: (rpc: RPC, from: number) => Promise<void>,
 ) {
   const from = await seed(rpc, scenario, ["seed", "aborted"]);
   rpc.send({ type: "prompt", id: "prelude", message: "Begin after the aborted response" });
   const barrier = await rpc.barrier(thresholdBarrier, from);
-  const pid = assertOneHold(rpc, from);
-  expect(records(rpc, from, "agent_start")).toStrictEqual([]);
+  assertNoRunOrHold(rpc, from);
   reply(rpc, barrier, true);
   await expect(rpc.type("compaction_end", from)).resolves.toMatchObject({
     reason: "threshold",
     aborted: false,
     result: { summary: "Synthetic summary" },
   });
-  await finish(rpc, from, pid);
+  await finish(rpc, from);
+}
+
+function assertNoRunOrHold(rpc: RPC, from: number) {
+  for (const type of ["agent_start", "agent_settled", "hold", "released"]) {
+    expect(records(rpc, from, type)).toStrictEqual([]);
+  }
 }
 
 async function manualCompaction(rpc: RPC, confirmed: boolean, response: object) {
   const from = await seed(rpc, "manual", ["seed", "more-history"]);
   rpc.send({ type: "compact", id: "compact" });
   const barrier = await rpc.barrier(manualBarrier, from);
-  const pid = assertOneHold(rpc, from);
+  assertNoRunOrHold(rpc, from);
   reply(rpc, barrier, confirmed);
   await expect(rpc.response("compact", from)).resolves.toMatchObject(response);
   await assertIdle(rpc);
-  const cursor = rpc.frames.length;
-  rpc.send({ type: "prompt", id: "tick", message: "/coffee-fixture-tick" });
-  await expect(rpc.response("tick", cursor)).resolves.toMatchObject({
-    success: true,
-    data: { disposition: "handled" },
-  });
-  await assertEnd(rpc, from, pid, []);
+  assertNoRunOrHold(rpc, from);
 }
 
 function assertPreparationError(response: Frame) {
@@ -306,22 +282,22 @@ function assertPreparationError(response: Frame) {
 }
 
 describe("Coffee with pinned Pi's offline RPC lifecycle", () => {
-  test("one hold spans retry and compaction; prelude, preparation failure, and both manual outcomes release it", async (t) => {
+  test("one hold spans retry and in-run compaction, but prelude and manual compaction never start a hold", async (t) => {
     const rpc = connect(isolated(t));
     await coreRetryThenCompaction(rpc);
-    await thresholdPrelude(rpc, "prelude", async (client, from, pid) => {
+    await thresholdPrelude(rpc, "prelude", async (client, from) => {
       await expect(client.response("prelude", from)).resolves.toMatchObject({ success: true });
       const barrier = await client.barrier(runBarrier, from);
-      expect(assertOneHold(client, from)).toBe(pid);
+      const pid = assertOneHold(client, from);
       reply(client, barrier, true);
       await assertEnd(client, from, pid, ["agent_start", "agent_settled"]);
     });
-    await thresholdPrelude(rpc, "failure", async (client, from, pid) => {
+    await thresholdPrelude(rpc, "failure", async (client, from) => {
       const response = await client.response("prelude", from);
       expect(response).toMatchObject({ success: false });
       assertPreparationError(response);
       await assertIdle(client);
-      await assertEnd(client, from, pid, []);
+      assertNoRunOrHold(client, from);
     });
     await manualCompaction(rpc, true, { success: true, data: { summary: "Synthetic summary" } });
     await manualCompaction(rpc, false, { success: false, error: "Compaction cancelled" });

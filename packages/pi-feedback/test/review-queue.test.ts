@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vitest";
+import { groupId } from "../fingerprint.ts";
 import { deriveGroups, groupRecords } from "../queue.ts";
 import {
   G,
+  calls,
   dismiss,
   excluded,
   reopen,
@@ -27,6 +29,23 @@ function sessionFor(names: ReadonlyMap<number, string>, index: number): string {
 }
 
 describe("queue replay and ranking", () => {
+  test("omits both rates when requested without changing the group selection fields", () => {
+    const rows = [signal(1, "a"), calls(2, "a"), resolve(3), signal(4, "b"), calls(5, "b")];
+    const [full] = groupRecords(rows);
+    expect(full?.group).toMatchObject({ rate: { calls: 1 }, rateBeforeResolve: { calls: 1 } });
+    expect(groupRecords(rows, { includeRates: false })).toMatchObject([
+      {
+        group: {
+          id: G,
+          status: "reopened",
+          ready: false,
+          rank: 1,
+          rate: null,
+          rateBeforeResolve: null,
+        },
+      },
+    ]);
+  });
   test.each([
     [1, 2],
     [2, 1],
@@ -53,6 +72,26 @@ describe("queue replay and ranking", () => {
       ]);
     },
   );
+
+  test.each([report(1, "a"), user(1, "a")])(
+    "replays a same-time close before standalone $type evidence",
+    (record) => {
+      const id = groupId(record.owner, record.fingerprint);
+      const close = resolve(2, id, { at: record.at });
+      expect(deriveGroups([record, close])).toMatchObject([
+        { id, status: "reopened", records: 1, resolution: { at: record.at, commit: "abc1234" } },
+      ]);
+    },
+  );
+
+  test("chooses the same canonical signal when ledger copies disagree about its contents", () => {
+    const first = signal(1, "copied", { error: "Access refused" });
+    const conflicting = { ...first, error: "Write failed" };
+    const unchanged = signal(2, "other");
+    const queue = groupRecords([conflicting, first, unchanged, conflicting]);
+    expect(queue).toStrictEqual(groupRecords([first, conflicting, unchanged]));
+    expect(queue).toMatchObject([{ live: [first, unchanged], all: [first, unchanged] }]);
+  });
 
   test("ignores controls without earlier or simultaneous group evidence", () => {
     const outside = excluded(3, "a");

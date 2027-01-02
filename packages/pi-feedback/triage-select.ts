@@ -1,8 +1,12 @@
+import { String as stringOrder, max, min } from "effect/Order";
 import type { LedgerEvent, Triage } from "./ledger.ts";
 import { groupRecords, isRecord } from "./queue.ts";
 import type { Group, GroupRecords } from "./queue.ts";
 
 export type Candidate = { readonly group: Group; readonly why: "ready" | "regressed" };
+
+const earlier = min(stringOrder);
+const later = max(stringOrder);
 
 const SUPPRESSING: ReadonlySet<Triage["outcome"]> = new Set(["recorded", "pr-opened"]);
 
@@ -14,7 +18,7 @@ const LAST_FOUR_DIGIT_YEAR = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
 export function sessionCreatedAt(session: string): string | undefined {
   const groups = UUID_V7.exec(session)?.groups;
 
-  if (groups?.high === undefined || groups.low === undefined) {
+  if (groups === undefined) {
     return undefined;
   }
 
@@ -24,21 +28,15 @@ export function sessionCreatedAt(session: string): string | undefined {
 }
 
 export function sessionStarts(events: ReadonlyArray<LedgerEvent>): ReadonlyMap<string, string> {
-  const starts = new Map<string, string>();
+  const firstSeen = new Map<string, string>();
 
   for (const event of events) {
     if (isRecord(event) || event.type === "calls") {
-      const known = starts.get(event.session);
-
-      if (known === undefined) {
-        starts.set(event.session, sessionCreatedAt(event.session) ?? event.at);
-      } else if (event.at < known && sessionCreatedAt(event.session) === undefined) {
-        starts.set(event.session, event.at);
-      }
+      firstSeen.set(event.session, earlier(firstSeen.get(event.session) ?? event.at, event.at));
     }
   }
 
-  return starts;
+  return new Map([...firstSeen].map(([session, at]) => [session, sessionCreatedAt(session) ?? at]));
 }
 
 export function settles(event: LedgerEvent): event is Triage {
@@ -48,31 +46,33 @@ export function settles(event: LedgerEvent): event is Triage {
 export function suppressionCheck(events: ReadonlyArray<LedgerEvent>) {
   const verdicts = new Map<string, string>();
   for (const event of events) {
-    if (settles(event) && event.at > (verdicts.get(event.group) ?? "")) {
-      verdicts.set(event.group, event.at);
+    if (settles(event)) {
+      verdicts.set(event.group, later(verdicts.get(event.group) ?? event.at, event.at));
     }
   }
 
-  const starts = verdicts.size > 0 ? sessionStarts(events) : undefined;
+  let starts: ReadonlyMap<string, string> | undefined;
 
   return ({ group, all, reopenedAt = "" }: GroupRecords): boolean => {
     const verdictAt = verdicts.get(group.id);
 
-    return (
-      verdictAt !== undefined &&
-      reopenedAt <= verdictAt &&
-      !all.some((event) => (starts?.get(event.session) ?? event.at) > verdictAt)
-    );
+    if (verdictAt === undefined || reopenedAt > verdictAt) {
+      return false;
+    }
+
+    starts ??= sessionStarts(events);
+    const knownStarts = starts;
+
+    return !all.some((event) => (knownStarts.get(event.session) ?? event.at) > verdictAt);
   };
 }
 
 export function selectCandidate(
   events: ReadonlyArray<LedgerEvent>,
   only?: string,
-  options?: { readonly includeRates: boolean },
 ): Candidate | undefined {
   const isSuppressed = suppressionCheck(events);
-  const group = groupRecords(events, options).find(
+  const group = groupRecords(events, { includeRates: false }).find(
     (known) =>
       known.group.ready && (only === undefined || known.group.id === only) && !isSuppressed(known),
   )?.group;

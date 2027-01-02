@@ -19,11 +19,12 @@ import {
   pinnedGatewayVersion,
 } from "./catalog.ts";
 import { requestManagedRestart } from "./managed.ts";
-import { report, withTechnical } from "./menu/forms.ts";
-import type { Progress } from "./menu/forms.ts";
+import { showReport } from "./menu/dialogs.ts";
+import { withTechnical } from "./menu/forms.ts";
+import type { Flow } from "./menu/forms.ts";
 import type { Outcome, Step } from "./menu/progress.ts";
 import { setupForm } from "./menu/setup-form.ts";
-import type { SetupChoice, SetupDraft, SetupFormOptions } from "./menu/setup-form.ts";
+import type { SetupChoice, SetupDraft } from "./menu/setup-form.ts";
 import {
   afterSave,
   failed,
@@ -179,7 +180,10 @@ function reportRoute(value: string, description: string, lines: ReadonlyArray<st
     value,
     description,
     configured: true,
-    screen: () => report("Setup", () => lines),
+    open: async (dialog) => {
+      await showReport(dialog, "Setup", lines);
+      return false;
+    },
   };
 }
 
@@ -257,7 +261,7 @@ async function existingRoute(
       value: "Repair needed",
       description: "The installed gateway program needs repair.",
       configured: true,
-      screen: repair.screen,
+      open: repair.open,
     };
   }
 
@@ -279,17 +283,17 @@ async function existingRoute(
         )
       : undefined;
 
-  const screen = await manageRoute(
+  const open = await manageRoute(
     agentDir,
     activate,
     reconnect,
     control,
-    upgrade?.screen,
+    upgrade?.open,
     supplied?.tailscale,
     update,
   );
 
-  if (screen !== undefined) {
+  if (open !== undefined) {
     return {
       value: update === undefined ? "Manage" : "Update available",
       description:
@@ -297,7 +301,7 @@ async function existingRoute(
           ? "View or change the saved setup."
           : `Gateway ${update.pinned} is available; ${update.installed} is installed.`,
       configured: true,
-      screen,
+      open,
     };
   }
 
@@ -350,16 +354,12 @@ async function applyChoice(
   );
 }
 
-function freshScreen(
-  fresh: Fresh,
-  local: Acquisition,
-  progress: Progress,
-): ReturnType<typeof setupForm> {
-  const options: SetupFormOptions = {
+function freshForm(fresh: Fresh, local: Acquisition): Flow {
+  return setupForm({
     draft: fresh.draft,
+    ...(local.backend === undefined ? { blocked: BLOCKED } : null),
     probe: async (socket) => {
       const observed = await inspectSetup(fresh.agentDir, socket);
-
       return observed.sharedInstance;
     },
     details: (choice) =>
@@ -369,16 +369,8 @@ function freshScreen(
         local,
         choice.plan.adapter.socketPath,
       )}`,
-    apply: (choice) => {
-      progress("Applying", SETUP_STEPS, async (step) => applyChoice(fresh, choice, local, step));
-    },
-  };
-
-  if (local.backend === undefined) {
-    options.blocked = BLOCKED;
-  }
-
-  return setupForm(options);
+    apply: async (choice, step) => applyChoice(fresh, choice, local, step),
+  });
 }
 
 async function freshRoute(
@@ -408,13 +400,11 @@ async function freshRoute(
     control,
   };
 
-  const screen = (progress: Progress) => freshScreen(fresh, local, progress);
-
   return {
     value: "Set up",
     description: "Connect this Pi to other sessions. Nothing changes until Apply.",
     configured: false,
-    screen,
+    open: freshForm(fresh, local),
   };
 }
 

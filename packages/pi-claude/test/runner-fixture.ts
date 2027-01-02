@@ -100,3 +100,9 @@ export async function capturedParameters(
 
   return params;
 }
+
+export function planResets(events: ReadonlyArray<BridgeEvent>): Array<number> {
+  return events.flatMap((event) =>
+    event.type === "failed" && event.resetsAt !== undefined ? [event.resetsAt] : [],
+  );
+}

@@ -66,6 +66,13 @@ function card(
     .map((line) => displayed(line));
 }
 
+const fallback = (count: number) => ({
+  content: Array.from({ length: count }, (_, i) => ({
+    type: "text" as const,
+    text: `line ${i + 1}`,
+  })),
+});
+
 function value(entry: Schema.Json): RenderPayload {
   return { details: { value: entry } };
 }
@@ -193,6 +200,24 @@ describe("Peers tool cards", () => {
     expect(call(tool, args, plain, true)).toStrictEqual([expected]);
   });
 
+  test.each([
+    ["peers_list", {}, "peers_list"],
+    ["peers_send", { to: "s-4f2a" }, "peers_send → s-4f2a"],
+    ["peers_send", { to: [] }, "peers_send → …"],
+    ["peers_take", { waitSeconds: "2" }, "peers_take waiting up to 2s · limit 4"],
+    ["peers_take", { waitSeconds: "0" }, "peers_take up to 4 messages"],
+    ["peers_take", { waitSeconds: "later" }, "peers_take up to 4 messages"],
+    ["peers_take", { waitSeconds: -1 }, "peers_take up to 4 messages"],
+    ["peers_take", { waitSeconds: [2] }, "peers_take up to 4 messages"],
+    ["peers_take", { limit: "a  \t\n b" }, "peers_take up to a b messages"],
+  ] as const)("formats %s with arguments %j", (tool, args, expected) => {
+    expect(call(tool, structuredClone(args))).toStrictEqual([expected]);
+  });
+
+  test("shows only the title for an unknown tool call", () => {
+    expect(call("other", {})).toStrictEqual(["other"]);
+  });
+
   test("styles the send title when bold is available", () => {
     expect(call("peers_send", { to: "s-4f2a/2", kind: "request" }, styled)).toStrictEqual([
       "[toolTitle:{peers_send}] [muted:→] [accent:s-4f2a/2] [muted:· request]",
@@ -245,6 +270,56 @@ describe("Peers tool cards", () => {
   ])("shows the full result for $name", ({ tool, payload, expected }) => {
     expect(card(tool, payload)).toStrictEqual(expected);
     expect(card(tool, payload, { expanded: true })).toStrictEqual(expected);
+  });
+
+  test("omits missing refusal resources and does not render image attachments as text", () => {
+    expect(card("peers_take", value({ tag: "error", code: "forbidden" }))).toStrictEqual([
+      "Failed · forbidden",
+    ]);
+    expect(
+      card("peers_take", { content: [{ type: "image", data: "", mimeType: "image/png" }] }),
+    ).toStrictEqual(["Result unavailable"]);
+  });
+
+  test("expanded replay shows a placeholder, not forged sender metadata, for an incomplete entry", () => {
+    const payload = value({ messages: [{ kind: "request", fromLabel: 27, content: {} }] });
+    expect(card("peers_take", payload, { expanded: true, theme: styled })).toStrictEqual([
+      "[muted:1 message]",
+      "[muted:←] [accent:…] [muted:· request]",
+      "  [toolOutput:…]",
+    ]);
+    expect(card("peers_take", payload).slice(-1)).toStrictEqual(["  …"]);
+  });
+
+  test("take replay retains indentation on expansion but reports just one hidden line in preview", () => {
+    const payload = value({ messages: [{ ...single, content: "   first\na\tb" }] });
+    expect(card("peers_take", payload).slice(-2)).toStrictEqual([
+      "  first",
+      "  ... (1 more line, ctrl+o to expand)",
+    ]);
+    expect(card("peers_take", payload, { expanded: true })).toContain("  a  b");
+    const trailing = value({ messages: [{ ...single, content: `${"x".repeat(84)}   ` }] });
+    expect(card("peers_take", trailing).at(-1)).toBe(`  ${"x".repeat(84)}`);
+  });
+
+  test.each([0, ""])("send replay does not invent a body from %j", (content) => {
+    const payload = value({ outcome: admitted.outcome });
+    expect(card("peers_send", payload, { args: { content }, expanded: true })).toStrictEqual([
+      "Added to peer inbox",
+    ]);
+    expect(card("peers_send", payload, { args: { content } })).toStrictEqual([
+      "Added to peer inbox",
+    ]);
+  });
+
+  test("compact wrapping keeps the no-resend warning after a long body preview", () => {
+    const args = { content: "x".repeat(84) };
+    const warning = card("peers_send", value({ outcome: unknown }), { args, width: 1 });
+    expect(warning.join("").replaceAll(" ", "")).toContain("Donotresendasnew.");
+    for (const outcome of [admitted.outcome, forbidden, { tag: "bad" }]) {
+      const compact = card("peers_send", value({ outcome }), { args, width: 1 });
+      expect(compact.join("")).not.toContain(args.content);
+    }
   });
 
   test("distinguishes an in-progress result from failure and preserves text fallback", () => {
@@ -374,6 +449,17 @@ describe("Peers tool cards", () => {
       expect(card("peers_take", payload, { expanded: true })).toStrictEqual([count, ...expanded]);
     },
   );
+
+  test("takes exactly the compact line budget and explains overflow at the next line", () => {
+    const entry = { ...single, content: "a\nb" };
+    const payload = value({ messages: [entry, entry, entry, entry, entry] });
+    expect(card("peers_take", payload).at(-1)).toBe("  ... (2 more messages, ctrl+o to expand)");
+    expect(card("peers_list", fallback(11)).at(-1)).toBe("line 11");
+    const compact = card("peers_list", fallback(12));
+    expect(compact).toHaveLength(12);
+    expect(compact.at(-1)).toMatch(/expand for details/u);
+    expect(card("peers_list", fallback(12), { expanded: true }).at(-1)).toBe("line 12");
+  });
 
   test("takes the first nonempty preview and shows bodies and safe metadata on expansion", () => {
     const labeled = value({

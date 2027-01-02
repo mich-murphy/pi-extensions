@@ -94,6 +94,15 @@ describe("Context menu rendering", () => {
     expect(menu.closeCount).toBe(1);
   });
 
+  test("does not show a cursor in a submenu opened before Pi gives the menu focus", async () => {
+    using w = workspace();
+    const menu = await mount([resource(w.agentDir, "searchable")], { initiallyFocused: false });
+    menu.press(down, enter, "search");
+    expect(menu.render().join("\n")).not.toContain(CURSOR_MARKER);
+    menu.focus(true);
+    expect(menu.render().join("\n")).toContain(CURSOR_MARKER);
+  });
+
   test("labels unloaded categories and does not open an empty category", async () => {
     const menu = await mount([]);
     const expected = [
@@ -218,6 +227,46 @@ describe("Context menu rendering", () => {
     }
     expect(menu.lines(20).join("\n")).not.toContain("“");
     menu.press(escape, escape);
+  });
+
+  test("aligns state and excerpt columns across names of different widths", async () => {
+    using w = workspace();
+    const menu = await mount([
+      resource(w.agentDir, "short", { description: "Short source" }),
+      resource(w.agentDir, "longer-name", { description: "Longer source" }),
+    ]);
+    menu.press(down, enter);
+    const lines = menu.lines(90);
+    const first = lines.findIndex((line) => line.includes("Short source"));
+    const last = lines.findIndex((line) => line.includes("Longer source"));
+    expect(first).toBeGreaterThan(0);
+    expect(last).toBe(first + 1);
+    expect(lines[first - 1]).toBe("");
+    expect(lines[last + 1]).toBe("");
+    expect(lines[first]?.indexOf("On")).toBe(lines[last]?.indexOf("On"));
+    expect(lines[first]?.indexOf("“")).toBe(lines[last]?.indexOf("“"));
+    expect(menu.lines(13).join("\n")).toContain("…");
+  });
+
+  test("requests a redraw after opening a submenu through the keyboard", async () => {
+    using w = workspace();
+    const request = vi.fn<() => void>();
+    const menu = await driveMenu((tui, theme, keybindings, done) => {
+      tui.requestRender = request;
+      return createContextMenu({
+        resources: [resource(w.agentDir, "readable")],
+        policy: () => new ResourcePolicy(overrides()),
+        save: () => undefined,
+        tui,
+        theme,
+        keybindings,
+        done,
+      });
+    });
+    expect(request).not.toHaveBeenCalled();
+    menu.press(down, enter);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(text(menu)).toContain("readable On");
   });
 
   test("shows the skill name and mark without an excerpt at 41 columns", async () => {

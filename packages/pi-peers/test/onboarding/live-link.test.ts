@@ -11,7 +11,6 @@ import {
   accept,
   attach,
   edit,
-  answer,
   required,
   admission,
   settingsBytes,
@@ -105,7 +104,7 @@ describe("live gateway workflows", () => {
     const consent = await removal.next();
     expect(restart).toHaveBeenCalledTimes(1);
     expect(host.consents.items).toStrictEqual(["Link"]);
-    consent.answer("Remove link: Ready");
+    consent.answer("Remove link");
     const unlinked = await expectAdmission(socket, 2, removal.done, {
       hash: seed.setup.gatewaySha256,
       scopes: ["local"],
@@ -120,7 +119,7 @@ describe("live gateway workflows", () => {
     });
     await expect(settingsBytes(seed.paths)).resolves.toStrictEqual(before);
     expect(restart).toHaveBeenCalledTimes(2);
-    expect(host.consents.items).toStrictEqual(["Link", "Remove"]);
+    expect(host.consents.items).toStrictEqual(["Link", "Remove link"]);
     expect(socket.frames.map(({ frame }) => frame.op)).toStrictEqual([
       "register",
       "register",
@@ -204,9 +203,10 @@ describe("live gateway workflows", () => {
       const opening = edit(host, [
         "Link a remote computer",
         "Connection: Listen on this computer",
+        "Connect to another computer",
         "Other computer: Required",
         "dev-01",
-        "Review details",
+        "Link: Ready",
       ]);
       await opening.choose;
       const review = await opening.next();
@@ -214,8 +214,7 @@ describe("live gateway workflows", () => {
       expect(tailscale.calls()).toStrictEqual([]);
       await expect(settingsBytes(seed.paths)).resolves.toStrictEqual(before);
       expect(restart).not.toHaveBeenCalled();
-      review.answer("Back");
-      await answer(opening.menu.screen(6), "Link: Ready");
+      review.answer("Link");
       await verify({
         opening,
         host,

@@ -5,7 +5,7 @@ export function instructionHeading(content: string, path: string): string {
   let previous = "";
 
   for (const line of proseLines(content)) {
-    const atx = /^ {0,3}#{1,6}[\t ]+(?<heading>.+?)(?:[\t ]+#+)?[\t ]*$/u.exec(line)?.groups
+    const atx = /^ {0,3}#{1,6}[\t ]+(?<heading>.+?)(?:[\t ]#+)?[\t ]*$/u.exec(line)?.groups
       ?.heading;
 
     const setext = previous !== "" && /^ {0,3}(?:=+|-+)[\t ]*$/u.test(line);
@@ -22,7 +22,7 @@ export function instructionHeading(content: string, path: string): string {
       continue;
     }
 
-    previous = /^\S/u.test(line) ? line.trim() : "";
+    previous = /^\S/u.test(line) ? line : "";
   }
 
   return "";
@@ -39,9 +39,10 @@ function withoutFrontmatter(content: string): ReadonlyArray<string> {
     return lines;
   }
 
-  const end = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)\s*$/u.test(line));
+  const body = lines.slice(1);
+  const end = body.findIndex((line) => /^(?:---|\.\.\.)\s*$/u.test(line));
 
-  return end < 0 ? [] : lines.slice(end + 1);
+  return body.slice(end < 0 ? body.length : end + 1);
 }
 
 function* proseLines(content: string): Generator<string> {
@@ -60,7 +61,7 @@ function* proseLines(content: string): Generator<string> {
     if (marker !== undefined) {
       if (fence === "") {
         fence = marker;
-      } else if (marker.startsWith(fence.slice(0, 1)) && marker.length >= fence.length) {
+      } else if (marker.codePointAt(0) === fence.codePointAt(0) && marker.length >= fence.length) {
         fence = "";
       }
 

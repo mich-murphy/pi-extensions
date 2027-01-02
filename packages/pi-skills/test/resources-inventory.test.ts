@@ -1,5 +1,6 @@
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
+import { resourcePathId } from "../resource-path.ts";
 import { ResourcePolicy, toggleResources } from "../resources.ts";
 import type { ToggleResource } from "../resources.ts";
 import {
@@ -203,6 +204,36 @@ describe("Managed resource inventory", () => {
       expect(rows.map((row) => saved.value(row))).toStrictEqual(enabled);
     },
   );
+
+  test("keeps global instructions and only home skills independent of an enclosing Git repo", () => {
+    using w = workspace();
+    const repository = mainCheckout(w.home);
+    const global = join(w.agentDir, "AGENTS.md");
+    const homeSkill = join(w.home, ".agents/skills/tool/SKILL.md");
+    const sibling = join(w.home, ".agents/extensions/tool/SKILL.md");
+    const rows = toggleResources(
+      promptOptions(w.cwd, {
+        contextFiles: [{ path: global, content: "# Personal instructions" }],
+        skills: [
+          skill(homeSkill, { sourceInfo: { scope: "user" } }),
+          skill(sibling, { sourceInfo: { scope: "user" } }),
+        ],
+      }),
+      new Set(),
+    );
+    expect(rows.map(({ id, label }) => [id, label])).toStrictEqual([
+      [global, "AGENTS.md"],
+      [homeSkill, "tool"],
+    ]);
+    const policy = new ResourcePolicy(
+      overrides(
+        [[homeSkill, "disabled"]],
+        new Map([[repository, new Map([[".agents/extensions/tool/SKILL.md", "disabled"]])]]),
+      ),
+    );
+    expect(policy.override(resourcePathId(homeSkill, w.cwd))).toBe("disabled");
+    expect(policy.override(resourcePathId(sibling, w.cwd))).toBe("disabled");
+  });
 
   test("finds a user skill in a relative agent directory from a different session folder", () => {
     using w = workspace();

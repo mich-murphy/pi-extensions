@@ -12,10 +12,9 @@ import { writeFileSync } from 'node:fs';
 const coffee = (await createJiti(import.meta.url).import(${JSON.stringify(coffeeIndex)})).default;
 const handlers = new Map();
 let command;
-let idle = false;
 const history = [];
 const ctx = {
-  hasUI: true, isIdle: () => idle,
+  hasUI: true,
   sessionManager: { getEntries: () => [], getSessionId: () => 'native-session' },
   ui: { notify: (message, level) => send({ type: 'notice', message, level }) },
 };
@@ -49,8 +48,8 @@ for await (const chunk of process.stdin.setEncoding('utf8')) {
   const parts = (pending + chunk).split('\\n');
   pending = parts.pop();
   for (const line of parts) {
-  if (line === 'start') { idle = false; event('agent_start'); }
-  if (line === 'settle') { idle = true; event('agent_settled'); }
+  if (line === 'start') event('agent_start');
+  if (line === 'settle') event('agent_settled');
   if (line === 'off' || line === 'on') await command(line, ctx);
   if (line === 'shutdown') shutdown();
   if (line === 'timers') send({ type: 'timers', timers: history.map(([kind, ms, timer]) => [kind, ms, timer.hasRef()]) });
@@ -190,14 +189,8 @@ describe("Native caffeinate ownership and signal delivery", () => {
         {
           type: "timers",
           timers: [
-            ["setInterval", 1000, false],
-            ["clearInterval", null, false],
             ["setTimeout", 1000, false],
-            ["setInterval", 1000, false],
-            ["clearInterval", null, false],
             ["setTimeout", 1000, false],
-            ["setInterval", 1000, false],
-            ["clearInterval", null, false],
             ["setTimeout", 1000, false],
           ],
         },

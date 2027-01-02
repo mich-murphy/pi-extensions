@@ -39,6 +39,12 @@ Before you begin, install Claude Code 2.1.317 or later. Put `claude` on your `PA
 
 To see the remaining allowance and reset time for each usage window that Claude reports, run `/claude usage`.
 
+## Continue after a subscription limit
+
+In an interactive or RPC session, `pi-claude` can continue the failed turn automatically when a reported subscription limit resets. Run `/claude resume` to check whether this is on. It defaults to on and doesn't ask for confirmation.
+
+Run `/claude resume off` to cancel the wait and turn off automatic continuation for this session. Run `/claude resume on` to turn it back on. [Learn when a turn can resume](docs/behavior.md#continue-after-a-subscription-limit).
+
 ## Allow or block Extra Usage
 
 **Warning:** Extra Usage is pay-as-you-go billing.

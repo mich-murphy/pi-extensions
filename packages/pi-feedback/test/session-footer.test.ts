@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import { themedUi } from "../../../test-support/themed-ui.ts";
 import { createFooter } from "../footer.ts";
 import type { LedgerRead } from "../ledger.ts";
 import { createHost, createLedger, ledgerFaults, resolve, signal } from "./support/index.ts";
@@ -26,6 +27,37 @@ async function nextStatus(host: ReturnType<typeof createHost>) {
 }
 
 describe("Feedback footer lifecycle", () => {
+  test("does not start compaction or attach the footer when startup arrives during shutdown", async () => {
+    const ledger = await createLedger();
+    const compact = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const read = vi.fn<() => Promise<LedgerRead>>(async () => ready);
+    const host = createHost(ledger, { dependencies: { compact, read } });
+    const startupWaiting = Promise.withResolvers<undefined>();
+    const resumeStartup = Promise.withResolvers<undefined>();
+    const shutdownWaiting = Promise.withResolvers<undefined>();
+    const resumeShutdown = Promise.withResolvers<undefined>();
+    host.hooks.beforeStart = async () => {
+      startupWaiting.resolve(undefined);
+      await resumeStartup.promise;
+    };
+    host.pi.on("session_shutdown", async () => {
+      shutdownWaiting.resolve(undefined);
+      await resumeShutdown.promise;
+    });
+
+    const starting = host.start();
+    await startupWaiting.promise;
+    const stopping = host.shutdown();
+    await shutdownWaiting.promise;
+    resumeStartup.resolve(undefined);
+    await starting;
+    resumeShutdown.resolve(undefined);
+    await stopping;
+    expect(compact).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(host.statusCalls).toStrictEqual([]);
+  });
+
   test.each([
     { group: "one owned session", events: [signal(101, "first")], text: undefined },
     { group: "two owned sessions", events: ready.events, text: dot },
@@ -46,6 +78,16 @@ describe("Feedback footer lifecycle", () => {
     await host.start();
     await expect(status).resolves.toStrictEqual({ key: "feedback", text });
     expect(host.statusCalls).toStrictEqual([{ key: "feedback", text }]);
+  });
+
+  test("an idle ready footer follows a theme change", async () => {
+    const themed = themedUi();
+    const footer = createFooter("synthetic-ledger", async () => ready);
+    footer.attach({ hasUI: true, ui: themed.ui });
+    await footer.refresh(true);
+    expect(themed.statuses.get("feedback")).toBe("<dark:dim>feedback <dark:accent>●");
+    themed.switchTheme("light");
+    expect(themed.statuses.get("feedback")).toBe("<light:dim>feedback <light:accent>●");
   });
 
   test("off clears a ready footer without reading, saved off reopens clear, and on evaluates again", async () => {
@@ -213,6 +255,34 @@ describe("Feedback footer lifecycle", () => {
       ["feedback", undefined],
     ]);
     expect(read).toHaveBeenCalledTimes(5);
+  });
+
+  test("skips obsolete reads before compaction and cannot publish a detached read to a reattached UI", async () => {
+    const reclaim = Promise.withResolvers<undefined>();
+    const oldRead = Promise.withResolvers<LedgerRead>();
+    const read = vi
+      .fn<() => Promise<LedgerRead>>()
+      .mockReturnValueOnce(oldRead.promise)
+      .mockRejectedValueOnce("synthetic reader fault");
+    const footer = createFooter("synthetic-ledger", read);
+    const original = vi.fn<(key: string, text: string | undefined) => void>();
+    const reattached = vi.fn<(key: string, text: string | undefined) => void>();
+    const theme = { fg: (_color: string, text: string) => text };
+    footer.attach({ hasUI: true, ui: { theme, setStatus: original } });
+    const waiting = footer.refresh(true, reclaim.promise);
+    const reading = footer.refresh(true);
+    await Promise.resolve(undefined);
+    expect(read).toHaveBeenCalledExactlyOnceWith("synthetic-ledger");
+    footer.detach();
+    footer.attach({ hasUI: true, ui: { theme, setStatus: reattached } });
+    await footer.refresh(true);
+    oldRead.resolve(ready);
+    reclaim.resolve(undefined);
+    await Promise.all([reading, waiting]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(original).not.toHaveBeenCalled();
+    expect(reattached.mock.calls).toStrictEqual([["feedback", undefined]]);
+    expect(footer.note()).toBe(" Reading it for the footer failed: synthetic reader fault.");
   });
 
   test("a latest read failure stays in toggle diagnostics until a new visible refresh succeeds", async () => {

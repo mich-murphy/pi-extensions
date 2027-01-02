@@ -1,395 +1,180 @@
-import assert from "node:assert/strict";
-import { getEventListeners } from "node:events";
-import { stripVTControlCharacters } from "node:util";
-import type { Theme } from "@earendil-works/pi-coding-agent";
-import { ProcessTerminal, TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
-import type { Component, TUI } from "@earendil-works/pi-tui";
-import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { KeybindingsManager } from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js";
-import {
-  initTheme,
-  theme,
-} from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
-import type { Outcome } from "../../onboarding/menu/progress.js";
-import { peersMenu } from "../../onboarding/menu/root.js";
-import type { RootState } from "../../onboarding/menu/root.js";
-import { runMenu } from "../../onboarding/menu/run.js";
-import { setupForm } from "../../onboarding/menu/setup-form.js";
-import { PeersMenu } from "../../onboarding/menu/tui.js";
-import { defaultChoices } from "../../onboarding/plan.js";
-import { sandbox } from "./support.js";
+import { describe, expect, test, vi } from "vitest";
+import { dialogs, showReport } from "../../onboarding/menu/dialogs.ts";
+import { review } from "../../onboarding/menu/forms.ts";
+import { extensionHost, sandbox, terminalMenu } from "./support.js";
+import { answer } from "./terminal-menu.ts";
 
-function guided(required = false) {
-  const work = Promise.withResolvers<Outcome>();
-  const trace: Array<string> = [];
-  const finished = vi.fn<(outcome: Outcome, hidden: boolean, kind: string) => void>();
-  const draft = {
-    choices: { ...defaultChoices("render-host"), label: "local" },
-    socket: required ? "" : "/private/owned/s",
-    socketRequired: required,
-    shared: false,
-  };
-  const setup: RootState["setup"] = {
-    value: "Set up",
-    description: "Setup",
-    configured: false,
-    screen: (progress) =>
-      setupForm({
-        draft,
-        details: () =>
-          [
-            "path /x\u0007y",
-            ...Array.from({ length: 39 }, (_, i) => `Line ${i + 2} ${"界".repeat(50)}`),
-          ].join("\n"),
-        apply: () => {
-          progress("Applying", ["Saving"], async () => {
-            trace.push("start:Apply");
-            return work.promise;
-          });
-        },
-      }),
-  };
-  let state: RootState = {
-    status: { value: "", lines: [] },
-    doctor: [],
-    setup: {
-      value: "Checking…",
-      configured: false,
-      description: "Reading the saved setup.",
-    },
-    resettable: undefined,
-    busy: false,
-  };
-  const model = peersMenu(
-    {
-      state: () => state,
-      started: vi.fn<() => never>(),
-      finished: (outcome, hidden, kind) => {
-        trace.push(`finish:Apply:${String(hidden)}`);
-        finished(outcome, hidden, kind);
-      },
-      reconnect: vi.fn<() => never>(),
-      reset: vi.fn<() => never>(),
-    },
-    { consented: (action) => trace.push(`consent:${action}`) },
-  );
-  return {
-    model,
-    work,
-    draft,
-    trace,
-    finished,
-    load: () => {
-      state = { ...state, setup, resettable: true };
-    },
-  };
+const offline = {
+  description: "Verified offline gateway",
+  backend: { acquire: vi.fn<() => Promise<string>>() },
+};
+
+function offered(select: ReturnType<typeof vi.fn<Parameters<typeof dialogs>[0]["select"]>>) {
+  return dialogs({ select, input: async () => undefined });
 }
 
-const esc = "\u001b";
-
-const down = "\u001b[B";
-
-const enter = "\r";
-
-function terminal() {
-  initTheme("dark");
-  const device = new ProcessTerminal();
-  vi.spyOn(device, "columns", "get").mockReturnValue(80);
-  vi.spyOn(device, "rows", "get").mockReturnValue(20);
-  const tui = new TuiAltScreen(device);
-  const requestRender = vi.spyOn(tui, "requestRender").mockImplementation(() => undefined);
-  const keybindings = new KeybindingsManager();
-  return { tui, theme, keybindings, requestRender };
-}
-
-function visible(menu: PeersMenu, headline: string, hint: string, selected?: string) {
-  const rendered = menu.render(80);
-  const lines = rendered.map((line) => stripVTControlCharacters(line));
-  expect(rendered.every((line) => visibleWidth(line) <= 80)).toBe(true);
-  expect(lines.length).toBeLessThanOrEqual(15);
-  expect(lines[0]).toMatch(/^─+$/u);
-  expect(lines.at(-1)).toMatch(/^─+$/u);
-  expect(lines.join("\n")).toContain(headline);
-  expect(lines.join("\n")).toContain(hint);
-  const selection = lines.filter((line) => line.trimStart().startsWith("→"));
-  expect(selection).toHaveLength(selected === undefined ? 0 : 1);
-  expect(selection.join("\n")).toContain(selected ?? "");
-  return lines.join("\n");
-}
-
-describe("Peers terminal menu", () => {
-  test("Apply stays disabled until the required socket is filled in", async () => {
-    await sandbox();
-    const { model, trace, load, draft } = guided(true);
-    load();
-    model.autoOpen("setup");
-    const view = new PeersMenu(model, { ...terminal(), done: vi.fn<() => never>() });
-    view.handleInput("\u001b[A");
-    view.handleInput(enter);
-    expect(visible(view, "Peers › Setup", "Enter select · Esc back", "Apply")).toContain(
-      "Fill in Socket above first.",
-    );
-    expect(trace).toStrictEqual([]);
-    view.handleInput(down);
-    view.handleInput(down);
-    view.handleInput(down);
-    view.handleInput(enter);
-    expect(visible(view, "Peers › Setup › Label", "Enter save · Esc back")).toContain(
-      "The name other sessions see for this Pi.",
-    );
-    view.handleInput("\u0015");
-    view.handleInput(enter);
-    expect(visible(view, "Peers › Setup › Label", "Enter save · Esc back")).toContain(
-      "Use 1–128 bytes of visible text.",
-    );
-    const label = "  lab bench  01  ";
-    view.handleInput(label);
-    view.handleInput(enter);
-    view.handleInput(enter);
-    view.handleInput(enter);
-    expect(draft.choices.label).toBe(label);
-    view.handleInput(down);
-    view.handleInput(down);
-    view.handleInput(enter);
-    visible(view, "Peers › Setup › Socket", "Enter save · Esc back");
-    const socket = "/private/owned  lab/s ";
-    const submit = vi.spyOn(model, "submit");
-    view.handleInput(socket);
-    view.handleInput(enter);
-    await submit.mock.results.at(-1)?.value;
-    view.handleInput(enter);
-    view.handleInput(enter);
-    await submit.mock.results.at(-1)?.value;
-    expect(submit.mock.calls).toStrictEqual([[socket], [socket]]);
-    expect(draft.socket).toBe(socket);
-    assert(model.top.kind === "list");
-    expect(model.top.rows().find(({ id }) => id === "apply")?.value).toBe("Ready");
-    view.handleInput(esc);
-    view.handleInput(esc);
-    expect(trace).toStrictEqual([]);
-  });
-
-  test("a signal already aborted cannot open a menu", async () => {
-    const { model } = guided();
-    const custom = vi.fn<() => never>();
-    await runMenu(
-      {
-        mode: "tui",
-        hasUI: true,
-        ui: { custom, notify: vi.fn<() => never>() },
-        signal: AbortSignal.abort(),
-      },
-      model,
-    );
-    expect(custom).not.toHaveBeenCalled();
-    expect(model.closed).toBe(true);
-  });
-
-  test.each(["setup", "reset"] as const)(
-    "Loading %s auto-opens only an untouched open root",
-    async (action) => {
-      await expectAutoOpen(action);
+describe("Peers uses Pi's native dialogs", () => {
+  test.each(["forged response", "Apply ", undefined])(
+    "ignores a non-offered approval: %s",
+    async (response) => {
+      const select = vi.fn<Parameters<typeof dialogs>[0]["select"]>().mockResolvedValue(response);
+      await expect(review(offered(select), "Apply", ["No work yet"])).resolves.toBe(false);
+      expect(select).toHaveBeenCalledExactlyOnceWith(
+        "Review Apply\nNo work yet",
+        ["Back", "Apply"],
+        { blockedKind: "permission" },
+      );
     },
   );
 
-  test("An 80-by-20 terminal renders each screen, preserves selection and backs up one level", async () => {
-    await expectTerminalScreens();
-  });
-
-  test.each(["escape", "abort", "dispose"] as const)(
-    "Closing active terminal progress by %s releases the view without cancelling work",
-    async (close) => {
-      await expectTerminalClose(close);
-    },
-  );
-});
-
-async function expectAutoOpen(action: "setup" | "reset") {
-  await sandbox();
-  const term = terminal();
-  const checking = guided();
-  const moved = new PeersMenu(checking.model, { ...term, done: vi.fn<() => never>() });
-  expect(visible(moved, "Peers", "Enter select · Esc close", "Status")).toContain("Reset");
-  const reset =
-    checking.model.top.kind === "list" &&
-    checking.model.top.rows().find(({ id }) => id === "reset");
-  expect(reset).toMatchObject({ value: "Checking…", activation: { kind: "none" } });
-  checking.model.activate("reset");
-  expect(checking.model.depth).toBe(0);
-  expect(checking.trace).toStrictEqual([]);
-  moved.handleInput(down);
-  checking.load();
-  checking.model.autoOpen(action);
-  expect(checking.model.title()).toBe("Peers");
-  visible(moved, "Peers", "Enter select · Esc close", "Setup");
-  moved.dispose();
-  const closed = guided();
-  const done = vi.fn<() => never>();
-  const closedView = new PeersMenu(closed.model, { ...term, done });
-  closedView.handleInput(esc);
-  closed.load();
-  closed.model.autoOpen(action);
-  expect(closed.model.title()).toBe("Peers");
-  expect(done).toHaveBeenCalledTimes(1);
-  const untouched = guided();
-  untouched.load();
-  untouched.model.autoOpen(action);
-  untouched.model.autoOpen(action);
-  expect(untouched.model.title()).toBe(action === "setup" ? "Peers › Setup" : "Peers › Reset");
-  expect(untouched.trace).toStrictEqual([]);
-}
-
-async function expectTerminalScreens() {
-  await sandbox();
-  vi.useFakeTimers();
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-  const { model, work, trace, load } = guided();
-  const term = terminal();
-  const done = vi.fn<() => never>();
-  const view = new PeersMenu(model, { ...term, done });
-  load();
-  visible(view, "Peers", "Enter select · Esc close", "Status");
-  view.handleInput(down);
-  view.handleInput(enter);
-  visible(view, "Peers › Setup", "Enter select · Esc back", "Machine");
-  view.handleInput(enter);
-  expect(visible(view, "Peers › Setup › Machine", "Enter save · Esc back")).toContain(
-    "render-host",
-  );
-  view.handleInput("!");
-  view.handleInput(enter);
-  expect(visible(view, "Peers › Setup › Machine", "Enter save · Esc back")).toContain(
-    "Use lowercase letters, digits and dashes",
-  );
-  view.handleInput(esc);
-  visible(view, "Peers › Setup", "Enter select · Esc back", "Machine");
-  for (let index = 0; index < 3; index += 1) {
-    view.handleInput(down);
-  }
-  view.handleInput(enter);
-  visible(view, "Peers › Setup › Permissions", "Enter toggle · Esc back", "discover");
-  view.handleInput(esc);
-  visible(view, "Peers › Setup", "Enter select · Esc back", "Permissions");
-  view.handleInput(down);
-  view.handleInput(enter);
-  expect(visible(view, "Peers › Setup › Details", "↑↓ PgUp/PgDn scroll · Esc back")).toContain(
-    String.raw`path /x\u0007y`,
-  );
-  view.handleInput("\u001b[6~");
-  expect(visible(view, "Peers › Setup › Details", "↑↓ PgUp/PgDn scroll · Esc back")).not.toContain(
-    String.raw`path /x\u0007y`,
-  );
-  view.handleInput(esc);
-  visible(view, "Peers › Setup", "Enter select · Esc back", "Review details");
-  expect(trace).toStrictEqual([]);
-  view.handleInput(down);
-  view.handleInput(enter);
-  visible(view, "Peers › Setup › Applying", "Working… · Esc hide");
-  const progress = model.top;
-  expect(progress.kind).toBe("progress");
-  work.resolve({ ok: true, headline: "✓ Peers set up — connected as render-host", facts: [] });
-  if (progress.kind === "progress") {
-    await progress.done;
-  }
-  expect(visible(view, "Peers › Setup › Result", "Enter close · Esc back")).toContain(
-    "✓ Peers set up — connected as render-host",
-  );
-  expect(vi.getTimerCount()).toBe(0);
-  view.handleInput(esc);
-  visible(view, "Peers", "Enter select · Esc close", "Setup");
-  view.handleInput(esc);
-  expect(done).toHaveBeenCalledTimes(1);
-  expect(trace).toStrictEqual(["consent:Apply", "start:Apply", "finish:Apply:false"]);
-}
-
-async function expectTerminalClose(close: "escape" | "abort" | "dispose") {
-  await sandbox();
-  vi.useFakeTimers();
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-  const { model, work, trace, load, finished } = guided();
-  const term = terminal();
-  const controller = new AbortController();
-  const created = Promise.withResolvers<PeersMenu>();
-  const done = vi.fn<() => never>();
-  const ui = {
-    notify: vi.fn<() => never>(),
-    custom: async <T>(
-      factory: (
-        tui: TUI,
-        palette: Theme,
-        keys: KeybindingsManager,
-        done: (value: T) => void,
-      ) => Component | Promise<Component>,
-    ) => {
-      const result = Promise.withResolvers<T>();
-      const view = await factory(term.tui, term.theme, term.keybindings, (value) => {
-        done();
-        result.resolve(value);
+  test.each(["select", "input"] as const)(
+    "an aborted %s ignores a late answer and does not reopen",
+    async (kind) => {
+      const abort = new AbortController();
+      const late = Promise.withResolvers<string>();
+      const select = vi.fn<Parameters<typeof dialogs>[0]["select"]>().mockReturnValue(late.promise);
+      const input = vi.fn<Parameters<typeof dialogs>[0]["input"]>().mockReturnValue(late.promise);
+      const ui = dialogs({ select, input }, abort.signal);
+      const prompt = {
+        select: async () => ui.select("Action", ["Approve"]),
+        input: async () => ui.input("Host"),
+      };
+      const pending = prompt[kind]();
+      abort.abort();
+      late.resolve("Approve");
+      await expect(pending).resolves.toBeUndefined();
+      await expect(ui.select("Again", ["Approve"])).resolves.toBeUndefined();
+      await expect(ui.input("Again")).resolves.toBeUndefined();
+      expect([...select.mock.calls, ...input.mock.calls]).toHaveLength(1);
+      expect([...select.mock.calls, ...input.mock.calls][0]?.at(-1)).toStrictEqual({
+        signal: abort.signal,
       });
-      if (!isMenu(view)) {
-        throw new TypeError("Expected terminal menu");
-      }
-      created.resolve(view);
-      return result.promise;
     },
-  };
-  load();
-  model.autoOpen("setup");
-  const running = runMenu({ mode: "tui", hasUI: true, ui, signal: controller.signal }, model);
-  const view = await created.promise;
-  expect(getEventListeners(controller.signal, "abort")).toHaveLength(1);
-  vi.advanceTimersByTime(2000);
-  expect(term.requestRender).not.toHaveBeenCalled();
-  model.activate("apply");
-  const progress = model.top;
-  expect(progress.kind).toBe("progress");
-  const before = term.requestRender.mock.calls.length;
-  vi.advanceTimersByTime(999);
-  expect(term.requestRender).toHaveBeenCalledTimes(before);
-  vi.advanceTimersByTime(1);
-  expect(term.requestRender).toHaveBeenCalledTimes(before + 1);
-  vi.advanceTimersByTime(1000);
-  expect(term.requestRender).toHaveBeenCalledTimes(before + 2);
-  if (close === "escape") {
-    view.handleInput(esc);
-  } else if (close === "abort") {
-    controller.abort();
-  } else {
-    view.dispose();
-    view.dispose();
-  }
-  await running;
-  expect(getEventListeners(controller.signal, "abort")).toStrictEqual([]);
-  expect(model.onRefresh).toBeUndefined();
-  expect(vi.getTimerCount()).toBe(0);
-  vi.advanceTimersByTime(2000);
-  controller.abort();
-  view.handleInput(enter);
-  expect(trace).toStrictEqual(["consent:Apply", "start:Apply"]);
-  const failure = {
-    ok: false,
-    headline: "✗ Setup failed",
-    facts: [],
-    technical: ["Key file missing"],
-  };
-  work.resolve(failure);
-  if (progress.kind === "progress") {
-    await progress.done;
-  }
-  expect(term.requestRender).toHaveBeenCalledTimes(before + 2);
-  expect(done).toHaveBeenCalledTimes(close === "dispose" ? 0 : 1);
-  expect(finished.mock.calls).toStrictEqual(close === "dispose" ? [] : [[failure, true, "setup"]]);
-  expect(trace).toStrictEqual(
-    close === "dispose"
-      ? ["consent:Apply", "start:Apply"]
-      : ["consent:Apply", "start:Apply", "finish:Apply:true"],
   );
-}
 
-function isMenu(input: Component): input is PeersMenu {
-  return Object.getPrototypeOf(input) === PeersMenu.prototype;
-}
+  test("review pages default to Back and escape terminal controls", async () => {
+    const pages = terminalMenu(undefined, { showPages: true });
+    const lines = [
+      ...Array.from({ length: 23 }, (_, n) => `Effect ${n + 1}`),
+      "read \u001b[31m \u202e \u200f",
+    ];
+    const pending = review(dialogs(pages.context.ui), "Apply", lines);
+    const first = await pages.screen(0);
+    expect(first).toMatchObject({
+      title: expect.stringContaining("Effect 6") as unknown,
+      choices: ["Back", "Next page"],
+    });
+    first.answer("Next page");
+    const second = await pages.screen(1);
+    expect(second.title).toContain("Effect 12");
+    second.answer("Next page");
+    const third = await answer(pages, 2, "Next page");
+    expect(third.title).toContain("Effect 18");
+    const last = await pages.screen(3);
+    expect(last).toMatchObject({ choices: ["Back", "Apply"], permission: true });
+    expect(last.title).toContain(String.raw`read \u001b[31m \u202e \u200f`);
+    last.answer("Back");
+    await expect(pending).resolves.toBe(false);
+  });
+
+  test("a paginated read-only report offers no approval", async () => {
+    const pages = terminalMenu(undefined, { showPages: true });
+    const pending = showReport(
+      dialogs(pages.context.ui),
+      "Doctor",
+      Array.from({ length: 12 }, (_, n) => `Check ${n + 1}`),
+    );
+    const first = await pages.screen(0);
+    expect(first).toMatchObject({ choices: ["Back", "Next page"], permission: false });
+    first.answer("Next page");
+    const last = await pages.screen(1);
+    expect(last).toMatchObject({
+      title: expect.stringContaining("Check 12") as unknown,
+      choices: ["Back"],
+    });
+    last.answer(undefined);
+    await pending;
+  });
+
+  test("a long unbroken report value fits across native pages", async () => {
+    const menu = terminalMenu(undefined, { showPages: true });
+    const body = "x".repeat(1200);
+    const pending = showReport(dialogs(menu.context.ui), "Status", [body]);
+    const first = await answer(menu, 0, "Next page");
+    const second = await answer(menu, 1, "Next page");
+    const third = await answer(menu, 2, "Next page");
+    const last = await answer(menu, 3, "Back");
+    await pending;
+    const parts = [first, second, third, last].map(({ title }) => title.split("\n").slice(1));
+    expect(parts.map((lines) => lines.length)).toStrictEqual([6, 6, 6, 1]);
+    expect(parts.flat().join("")).toBe(body);
+  });
+
+  test("root offers read-only Status, Doctor and Reset with no targets", async () => {
+    const box = await sandbox();
+    const host = extensionHost(box, { setup: offline });
+    const pending = host.command("");
+    await answer(host.menu, 0, "Status: Not set up");
+    const status = await host.menu.screen(1);
+    expect(status.title).toContain("not enabled");
+    status.answer("Back");
+    await answer(host.menu, 2, "Doctor");
+    const doctor = await host.menu.screen(3);
+    expect(doctor.title).toMatch(/^Doctor/u);
+    doctor.answer("Back");
+    await answer(host.menu, 4, "Reset: Nothing to reset");
+    const reset = await host.menu.screen(5);
+    expect(reset.title).toContain("Nothing to reset: peers is not set up.");
+    reset.answer("Back");
+    await answer(host.menu, 6, undefined);
+    await pending;
+    expect(host.consents.items).toStrictEqual([]);
+    expect(host.reports.items).toStrictEqual([]);
+  });
+
+  test("returning to Setup from Peers preserves the draft, but Escape discards an input", async () => {
+    const box = await sandbox();
+    const host = extensionHost(box, { setup: offline });
+    const pending = host.command("");
+    await answer(host.menu, 0, "Setup: Set up");
+    await answer(host.menu, 1, "Scope: local");
+    const editing = await host.menu.screen(2);
+    expect(editing.title).toContain("Scope: local (blank keeps current)");
+    editing.answer("demo");
+    await answer(host.menu, 3, "Scope: demo");
+    await answer(host.menu, 4, undefined);
+    await answer(host.menu, 5, undefined);
+    await answer(host.menu, 6, "Setup: Set up");
+    const again = await host.menu.screen(7);
+    expect(again).toMatchObject({ choices: expect.arrayContaining(["Scope: demo"]) as unknown });
+    again.answer(undefined);
+    await answer(host.menu, 8, undefined);
+    await pending;
+    expect(host.consents.items).toStrictEqual([]);
+    expect(host.notifications.items).toStrictEqual([]);
+    expect(offline.backend.acquire).not.toHaveBeenCalled();
+  });
+
+  test("an already aborted terminal command does not open dialogs", async () => {
+    const box = await sandbox();
+    const abort = new AbortController();
+    abort.abort();
+    const menu = terminalMenu(abort.signal);
+    const host = extensionHost(box, { menu, setup: offline });
+    await host.command("setup");
+    expect(menu.screens).toStrictEqual([]);
+    expect(host.consents.items).toStrictEqual([]);
+    expect(host.notifications.items).toStrictEqual([]);
+  });
+
+  test("a terminal command without UI does not open dialogs", async () => {
+    const box = await sandbox();
+    const host = extensionHost(box, { hasUI: false, setup: offline });
+    await host.command("setup");
+    expect(host.menu.screens).toStrictEqual([]);
+    expect(host.consents.items).toStrictEqual([]);
+    expect(host.notifications.items).toStrictEqual([
+      { message: "/peers setup needs Pi's terminal UI.", level: "warning" },
+    ]);
+  });
+});

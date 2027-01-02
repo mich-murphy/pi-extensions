@@ -93,8 +93,10 @@ async function apply(host: ReturnType<typeof extensionHost>) {
   const command = host.command("setup", menu);
   const dialog = await bounded(menu.screen(0), "Fresh Setup form");
   dialog.answer("Apply: Ready");
+  const review = await bounded(menu.screen(1), "Fresh Apply review");
+  review.answer("Apply");
   await bounded(command, "Fresh Apply completion");
-  const result = await menu.screen(1);
+  const result = await menu.screen(2);
   expect(result.title).toContain("Peers set up — connected as");
 }
 
@@ -321,7 +323,7 @@ describe("Native managed gateway lifecycle", () => {
       await unlink(previous);
       const repairing = left.host.command("setup");
       const repair = await bounded(left.host.menu.screen(0), "Repair form");
-      repair.answer("Repair installation: Ready");
+      repair.answer("Repair");
       const repaired = await bounded(left.host.menu.screen(1), "repair result");
       expect(repaired.title).toContain("Installation repaired");
       expect(repaired.title).toContain("settings and this session were kept");
@@ -521,7 +523,7 @@ describe("Native managed gateway lifecycle", () => {
         const manage = await bounded(chosen.host.menu.screen(0), `${chosen.machine} Manage dialog`);
         manage.answer(choice(manage, "Update gateway"));
         const reviewed = await bounded(chosen.host.menu.screen(1), "Update review");
-        reviewed.answer("Update gateway: Ready");
+        reviewed.answer("Update");
         const result = await bounded(chosen.host.menu.screen(2), "Update result");
         expect(result.title).toMatch(/✓ Gateway .* installed/u);
         const report = await chosen.host.reports.at(0);

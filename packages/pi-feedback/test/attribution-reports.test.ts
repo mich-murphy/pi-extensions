@@ -51,6 +51,84 @@ const isFeedbackNote = (
 ) => entry.type === "custom" && entry.customType === "feedback-report";
 
 describe("registered report areas", () => {
+  test("uses the repo folder over its manifest but does not claim unowned folders or resource-only packages", async () => {
+    const ledger = await createLedger();
+    const packages = join(ledger.dir, "packages");
+    const own = await manifest(join(packages, "pi-skills"), '{"name":"@fixture/alias"}');
+    const installed = await manifest(join(ledger.dir, "installed"), '{"name":"@fixture/alias"}');
+    const foreign = await manifest(join(packages, "pi-foreign"), '{"name":"@fixture/foreign"}');
+    const resources = await manifest(
+      join(ledger.dir, "resources"),
+      '{"name":"@fixture/resources"}',
+    );
+    const host = createHost(ledger, {
+      tools: [
+        tool("own", join(own, "index.ts")),
+        tool("installed", join(installed, "index.ts")),
+        tool("foreign", join(foreign, "index.ts")),
+      ],
+      areaCommands: [
+        command(join(resources, "SKILL.md"), "skill"),
+        command(join(resources, "prompt.md"), "prompt"),
+      ],
+    });
+    await host.start();
+    expect(areaValues(host)).toStrictEqual([
+      ...fixed,
+      "@fixture/alias",
+      "@fixture/foreign",
+      "pi-feedback",
+      "pi-skills",
+    ]);
+    await expect(host.submit({ ...params, area: "@fixture/resources" })).resolves.toMatchObject({
+      details: { status: "recorded", owner: "unattributed" },
+    });
+    await expect(host.dispatch({ ...params, area: "@fixture/alias" })).resolves.toMatchObject({
+      details: { status: "recorded", owner: "@fixture/alias" },
+    });
+    await host.failure("own", "first", "own tool failed");
+    await host.failure("foreign", "second", "foreign tool failed");
+    await expect(ledger.read()).resolves.toMatchObject({
+      events: [
+        { type: "report", owner: "unattributed" },
+        { type: "report", owner: "@fixture/alias", ownerDir: installed },
+        { type: "signal", owner: "pi-skills" },
+        { type: "signal", owner: "@fixture/foreign", ownerDir: foreign },
+      ],
+    });
+  });
+
+  test("re-registers the report tool when the last area disappears", async () => {
+    const ledger = await createLedger();
+    const host = createHost(ledger);
+    const path = await manifest(join(ledger.dir, "last"), '{"name":"z-tool"}');
+    host.registerTool(tool("last", join(path, "index.ts")));
+    await host.start();
+    const areas = [...fixed, "pi-feedback"];
+    expect(areaValues(host)).toStrictEqual([...areas, "z-tool"]);
+    const count = host.registrations.length;
+    host.tools.delete("last");
+    await host.startRun();
+    expect(host.registrations).toHaveLength(count + 1);
+    expect(areaValues(host)).toStrictEqual(areas);
+    expect(() => host.validate({ ...params, area: "z-tool" })).toThrow(/area: expected one of/u);
+  });
+
+  test("keeps a registered manifest identity until a new extension instance loads it", async () => {
+    const ledger = await createLedger();
+    const path = await manifest(join(ledger.dir, "installed"), '{"name":"@fixture/before"}');
+    const host = createHost(ledger, { tools: [tool("installed", join(path, "dist", "index.ts"))] });
+    await host.start();
+    expect(areaValues(host)).toContain("@fixture/before");
+    await manifest(path, '{"name":"@fixture/after"}');
+    await host.startRun();
+    expect(areaValues(host)).toContain("@fixture/before");
+    expect(areaValues(host)).not.toContain("@fixture/after");
+    const fresh = host.reopen({ tools: [tool("installed", join(path, "dist", "index.ts"))] });
+    await fresh.start("reload");
+    expect(areaValues(fresh)).toContain("@fixture/after");
+    expect(areaValues(fresh)).not.toContain("@fixture/before");
+  });
   test("derives, validates and records the full startup enum without guessing an owner", async () => {
     const ledger = await createLedger();
     const packages = join(ledger.dir, "packages");
@@ -118,6 +196,9 @@ describe("registered report areas", () => {
         tool("package", join(named, "dist", "index.js")),
         tool("basename", "alpha.js"),
         tool("no-parent", "index.ts"),
+        tool("named-file", "relative/entry.ts"),
+        { ...tool("misleading-prefix", "prefix.ts"), namespace: { name: "other_mcp__prefixed" } },
+        { ...tool("misleading-suffix", "suffix.ts"), namespace: { name: "mcp__server\nextra" } },
         tool("spaces", "two words.ts"),
       ],
       areaCommands: [
@@ -134,7 +215,10 @@ describe("registered report areas", () => {
       ...fixed,
       "X",
       "extension:alpha",
+      "extension:entry",
       "extension:index",
+      "extension:prefix",
+      "extension:suffix",
       "mcp:docs",
       "mcp:exa",
       `mcp:${max}`,
@@ -382,6 +466,21 @@ describe("recording report provenance", () => {
       ).toStrictEqual([facts, facts]);
     },
   );
+
+  test("reports a Pi path under instructions without claiming Pi provenance", async () => {
+    const ledger = await createLedger();
+    const sessions = join(ledger.agentDir, "sessions");
+    const path = join(sessions, "thread.jsonl");
+    await mkdir(sessions, { recursive: true });
+    await writeFile(path, "{}");
+    const host = createHost(ledger);
+    await host.submit({ ...params, area: "instructions", actual: `Could not read '${path}'` });
+    const { events, skipped } = await ledger.read();
+    expect(skipped).toBe(0);
+    expect(events).toMatchObject([{ type: "report", area: "instructions", owner: "unattributed" }]);
+    expect(events[0]).not.toHaveProperty("evidence");
+    expect(events[0]).not.toHaveProperty("pathExisted");
+  });
 
   test("saves the existing tilde Pi path in a model report without treating it as a signal", async () => {
     const ledger = await createLedger();

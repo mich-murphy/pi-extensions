@@ -9,7 +9,6 @@ import { storedOutcome } from "../../onboarding/menu/progress.js";
 import { decodeManaged, parseJson } from "../../onboarding/schema.js";
 import { extensionHost, terminalMenu } from "./support.js";
 import type { Sandbox, seedManaged, wirePeer } from "./support.js";
-import type { MenuScreen } from "./terminal-menu.js";
 
 export type Host = ReturnType<typeof extensionHost>;
 
@@ -104,24 +103,19 @@ export async function inOrder<T>(
   await pending;
 }
 
-export function edit(host: Host, path: ReadonlyArray<string>, command = "setup") {
+export function edit(host: Host, path: ReadonlyArray<string | undefined>, command = "setup") {
   const menu = terminalMenu();
   const done = host.command(command, menu);
   const choose = inOrder(path, async (choice, index) => {
     const dialog = await Promise.race([
       menu.screen(index),
       done.then(() => {
-        throw new Error(`Menu closed before ${choice}`);
+        throw new Error(`Menu closed before ${choice ?? "Escape"}`);
       }),
     ]);
     dialog.answer(choice);
   });
   return { menu, choose, done, next: async () => menu.screen(path.length) };
-}
-
-export async function answer(dialog: Promise<MenuScreen>, choice: string | undefined) {
-  const open = await dialog;
-  open.answer(choice);
 }
 
 export async function waitFailure(work: Promise<unknown>) {
@@ -165,7 +159,7 @@ export async function recordAt({ metadata }: Seed["paths"]): Promise<ManagedSetu
   return decodeManaged(parseJson(await readFile(metadata, "utf8")));
 }
 
-export const activate = ["Activate saved configuration", "Connect and activate: Ready"];
+export const activate = ["Activate saved configuration", "Activate"];
 
 export async function expectAdmission(
   socket: Socket,

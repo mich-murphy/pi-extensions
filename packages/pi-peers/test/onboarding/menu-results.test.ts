@@ -1,15 +1,14 @@
 import { describe, expect, test, vi } from "vitest";
-import { MenuModel } from "../../onboarding/menu/model.js";
 import {
   outcomeLevel,
   outcomeLines,
   outcomeText,
-  runWithProgress,
   storedOutcome,
 } from "../../onboarding/menu/progress.js";
-import { failedWith, pendingOutcome } from "../../onboarding/outcome.js";
+import { afterSave, failedWith, pendingOutcome } from "../../onboarding/outcome.js";
 import { sharedFolder } from "../../onboarding/refusal.js";
-import { sandbox } from "./support.js";
+import { extensionHost, sandbox } from "./support.js";
+import { answer } from "./terminal-menu.ts";
 
 describe("Peers menu results", () => {
   test("Refusals show the action, folder and remedy without technical details", async () => {
@@ -39,6 +38,28 @@ describe("Peers menu results", () => {
     ]);
   });
 
+  test("Result notifications trim padded text without dropping punctuation inside the headline", async () => {
+    await sandbox();
+    const report = {
+      ok: false,
+      headline: " \t! Check failed at step ! three \n",
+      facts: [],
+      notice: "  Nothing changed.  ",
+      next: "  Choose Reconnect.  ",
+    };
+    expect(outcomeText({ ...report, headline: "Stopped at step ! three" })).toMatch(
+      /^Stopped at step ! three\./u,
+    );
+    expect(outcomeText(report)).toBe(
+      "Check failed at step ! three. Nothing changed. Choose Reconnect.",
+    );
+    expect(outcomeLines(report)).toStrictEqual([
+      "! Check failed at step ! three",
+      "Nothing changed.",
+      "Next: Choose Reconnect.",
+    ]);
+  });
+
   test.each([
     { name: "plain Error", error: new Error("Key file missing"), detail: ["Key file missing"] },
     {
@@ -51,6 +72,11 @@ describe("Peers menu results", () => {
       name: "trailing period",
       error: new Error("Saved settings changed; review again."),
       detail: ["Saved settings changed; review again"],
+    },
+    {
+      name: "dotted gateway version and trailing period",
+      error: new Error("Gateway 1.2.3 did not respond."),
+      detail: ["Gateway 1.2.3 did not respond"],
     },
     { name: "syntax error", error: new SyntaxError("secret token"), detail: [] },
     {
@@ -83,26 +109,48 @@ describe("Peers menu results", () => {
     });
   });
 
+  test("A saved setup with no safe error detail sends the user to reconnect without a diagnostic", async () => {
+    await sandbox();
+    const result = afterSave(new Error("Could not read /private/key"));
+    expect(result.ok).toBe(false);
+    expect(result.headline).toContain("Settings saved");
+    expect(result.next).toContain("Choose Reconnect");
+    expect(result.technical).toStrictEqual([]);
+  });
+
+  test("A refusal after saving preserves the saved-state warning and the specific remedy", async () => {
+    await sandbox();
+    const result = afterSave(sharedFolder("/home/dev/scratch"), ["Gateway was not started"]);
+    expect(result.headline).toContain("Settings saved");
+    expect(result.next).toContain("Run chmod go-w /home/dev/scratch");
+    expect(result.technical).toStrictEqual(["Gateway was not started"]);
+  });
+
   test("Stored reports reject malformed values, bound raw rows and restore safe display order", async () => {
     await expectStoredReport();
   });
 
-  test("A secret thrown by approved work is redacted even when the report receiver has closed", async () => {
-    await sandbox();
-    const model = new MenuModel({ kind: "list", title: "Peers", rows: () => [] });
-    const deferred = Promise.withResolvers<never>();
-    const finished = vi.fn<() => never>(() => {
-      throw new Error("view gone");
+  test("A secret thrown by approved work is redacted from the outcome and its native report", async () => {
+    const box = await sandbox();
+    const acquire = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValue(new SyntaxError("secret token"));
+    const host = extensionHost(box, {
+      setup: { backend: { acquire }, description: "Offline source" },
     });
-    const done = runWithProgress(model, "Applying", [], async () => deferred.promise, finished);
-    model.back();
-    expect(model.closed).toBe(true);
-    deferred.reject(new SyntaxError("secret token"));
-    await expect(done).resolves.toBeUndefined();
-    expect(finished).toHaveBeenCalledExactlyOnceWith(
-      { ok: false, headline: "✗ Failed: unexpected error", facts: [] },
-      true,
-    );
+    const done = host.command("setup");
+    await answer(host.menu, 0, "Apply: Ready");
+    await answer(host.menu, 1, "Apply");
+    await done;
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(storedOutcome(host.reports.items[0]?.data)).toMatchObject({
+      ok: false,
+      headline: "✗ Setup failed: unexpected error",
+      facts: [],
+    });
+    expect(JSON.stringify(host.reports.items)).not.toContain("secret token");
+    const report = await host.menu.screen(2);
+    expect(report.title).not.toContain("secret token");
   });
 });
 

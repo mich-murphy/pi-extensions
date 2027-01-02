@@ -42,6 +42,11 @@ describe("feedback fingerprints", () => {
     );
   });
 
+  test("keeps a BMP character at the last retained position", () => {
+    const full = `${"x".repeat(95)}\uFFFF`;
+    expect(signalFingerprint("bash", `${full}end`)).toBe(`bash: ${full}`);
+  });
+
   test.each([
     ["pi", "  PI-SKILLS  Addon ", "tool_error", "pi: pi-skills addon/tool_error"],
     ["pi", "\tpi-CLAuDE\n\tAddon", "missing_capability", "pi: pi-claude addon/missing_capability"],
@@ -88,9 +93,9 @@ describe("feedback fingerprints", () => {
       "peers_send: Not delivered. Busy.",
     ],
     [
-      "second alias with sequence",
+      "long alias with sequence",
       "peers_send",
-      "Not delivered. Busy.\nid m-abcd/23",
+      "Not delivered. Busy.\nid m-abcde/23",
       "peers_send: Not delivered. Busy.",
     ],
     [

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import fs, { readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { loadConfiguration } from "../../adapter/config.js";
-import { readManaged } from "../../onboarding/backend.js";
+import { readManaged, resetLocal } from "../../onboarding/backend.js";
 import { doctorReport } from "../../onboarding/doctor.js";
 import { replaceOwned } from "../../onboarding/owned-file.js";
 import { localPlan } from "../../onboarding/plan.js";
@@ -12,6 +13,7 @@ import {
   json,
   sha,
   listing,
+  matches,
   privateFile,
   tree,
   unchanged,
@@ -56,6 +58,16 @@ async function replaceExecutable(path: string) {
   const replacement = `${path}.replacement`;
   await writeFile(replacement, `${await readFile(path, "utf8")}\n`, { mode: 0o700 });
   await rename(replacement, path);
+}
+
+function failAdapterRename(destination: string, stop: Error) {
+  const original = fs.rename;
+  return vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+    if (to === destination) {
+      throw stop;
+    }
+    return original(from, to);
+  });
 }
 
 const notAdapter = ([name]: [string, Tree]) => name !== "pi-peers.json";
@@ -115,9 +127,9 @@ describe("saved Peers setup records", () => {
       const { box, old, paths, setup, plan } = await setUp({ legacyPairing: true });
       await privateFile(paths.metadata, json({ ...setup, [field]: value }));
       await unchanged(box.agentDir, async () => {
-        await expect(saveOwnedPlan(box.agentDir, setup, plan, true)).rejects.toThrow(
-          driftReason(field),
-        );
+        await expect(saveOwnedPlan(box.agentDir, setup, plan, true)).rejects.toMatchObject({
+          message: matches(driftReason(field)),
+        });
       });
       expect(old.calls()).toStrictEqual([lockCall(paths)]);
     },
@@ -138,9 +150,10 @@ describe("saved Peers setup records", () => {
       const { box, old, paths, setup, plan } = await setUp({ legacyPairing: edit !== "new" });
       await editProjection(paths, path, edit);
       await unchanged(box.agentDir, async () => {
-        await expect(saveOwnedPlan(box.agentDir, setup, plan, true)).rejects.toThrow(
-          "the saved settings changed",
-        );
+        await expect(saveOwnedPlan(box.agentDir, setup, plan, true)).rejects.toMatchObject({
+          message: "the saved settings changed",
+          fix: "Open /peers again to review them",
+        });
       });
       expect(old.calls()).toStrictEqual([lockCall(paths)]);
     },
@@ -199,6 +212,35 @@ describe("saved Peers setup records", () => {
       ino: previousAdapter.ino,
       bytes: Buffer.from(`${initial}\n`),
     });
+  });
+
+  test("Reset archives a reviewed gateway written before an interrupted adapter save", async () => {
+    const { box, paths, setup, plan } = await setUp();
+    const edited = localPlan({ ...plan.choices, scopeId: "reviewed" }, paths.socket);
+    const originalAdapter = await readFile(paths.adapter);
+    const originalMetadata = await readFile(paths.metadata);
+    const stop = new Error("interrupted before replacing adapter");
+    const renameAtBoundary = failAdapterRename(paths.adapter, stop);
+    syncBuiltinESMExports();
+    try {
+      await expect(saveOwnedPlan(box.agentDir, setup, edited, true)).rejects.toBe(stop);
+    } finally {
+      renameAtBoundary.mockRestore();
+      syncBuiltinESMExports();
+    }
+    await expect(readFile(paths.gateway, "utf8")).resolves.toBe(json(edited.gateway));
+    await expect(readFile(paths.adapter)).resolves.toStrictEqual(originalAdapter);
+    await expect(readFile(paths.metadata)).resolves.toStrictEqual(originalMetadata);
+    const transition: unknown = JSON.parse(await readFile(paths.journal, "utf8"));
+    expect(transition).toMatchObject({
+      phase: "reviewed-config-update",
+      previousAdapterSha256: sha(originalAdapter),
+      gatewaySha256: sha(json(edited.gateway)),
+    });
+    const backup = await resetLocal(box.agentDir);
+    await expect(readFile(backup)).resolves.toStrictEqual(originalAdapter);
+    await expect(tree(paths.journal)).resolves.toBeUndefined();
+    await expect(loadConfiguration(box.agentDir)).resolves.toBeUndefined();
   });
 
   test("maintenance normalizes retired grants and can save again using the refreshed pairing record", async () => {

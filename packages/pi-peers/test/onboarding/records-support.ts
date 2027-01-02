@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { expect, vi } from "vitest";
 import { executableDigest, setupPaths } from "../../onboarding/backend.js";
 import type { SetupBackend } from "../../onboarding/backend.js";
-import type { Progress } from "../../onboarding/menu/forms.js";
-import type { Screen } from "../../onboarding/menu/model.js";
-import type { Outcome } from "../../onboarding/menu/progress.js";
+import { dialogs } from "../../onboarding/menu/dialogs.ts";
+import type { Flow, Progress } from "../../onboarding/menu/forms.js";
+import type { Outcome, Step } from "../../onboarding/menu/progress.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
 import type { ActivatePlan, SetupRoute } from "../../onboarding/route.js";
 import { gatewayStub, sandbox, seedManaged } from "./support.js";
@@ -45,7 +45,7 @@ export const backend = () => ({ acquire: vi.fn<SetupBackend["acquire"]>(unexpect
 
 export const neverActivate = () => vi.fn<ActivatePlan>(unexpected);
 
-export const failProgress: Progress = () => assert.fail("work started without consent");
+const failProgress: Progress = () => assert.fail("work started without consent");
 
 export function matcher(value: unknown): object {
   assert(typeof value === "object" && value !== null);
@@ -156,33 +156,67 @@ export async function setUp(
   return { box, old, ...seeded, ...extras(seeded.paths) };
 }
 
-export function setupReport(route: SetupRoute): string {
-  const view = route.screen?.(failProgress);
-  assert(view?.kind === "report", "Expected a read-only setup report");
-  return view.lines().join("\n");
-}
-
-export function rows(screen: Screen | undefined) {
-  if (screen?.kind !== "list") {
-    throw new Error("Expected settings form");
-  }
-  return screen.rows();
-}
-
-export async function approve(screen: ((progress: Progress) => Screen) | undefined, label: string) {
-  assert(screen, `No form for ${label}`);
-  const work = Promise.withResolvers<Outcome>();
-  const row = rows(
-    screen((_title, _steps, run) => {
-      void run(ignore).then(work.resolve, work.reject);
+export async function drive(
+  flow: Flow | undefined,
+  choices: ReadonlyArray<string | undefined> = [],
+  progress = failProgress,
+) {
+  assert(flow !== undefined, "No dialog for the requested action");
+  const prompts: Array<{ readonly title: string; readonly choices: ReadonlyArray<string> }> = [];
+  const inputs: Array<string> = [];
+  let next = 0;
+  const acted = await flow(
+    dialogs({
+      input: async (title) => {
+        inputs.push(title);
+        return choices[next++];
+      },
+      select: async (title, options) => {
+        prompts.push({ title, choices: options });
+        if (options.includes("Next page")) {
+          return "Next page";
+        }
+        const answer = choices[next++];
+        assert(
+          answer === undefined || options.includes(answer),
+          `Cannot answer ${answer ?? ""} in ${title}: ${options.join("; ")}`,
+        );
+        return answer;
+      },
     }),
-  ).find((item) => item.label === label);
-  expect(row?.value).toBe("Ready");
-  if (row?.activation.kind !== "consent") {
-    throw new Error(`Cannot approve ${label}`);
-  }
-  row.activation.run();
-  return work.promise;
+    progress,
+  );
+  assert(next >= choices.length, `Unanswered dialog steps: ${choices.slice(next).join("; ")}`);
+  return { acted, prompts, inputs };
+}
+
+export function reviewText(prompts: Awaited<ReturnType<typeof drive>>["prompts"]): string {
+  return prompts.flatMap(({ title }) => title.split("\n").slice(1)).join("\n");
+}
+
+export async function setupReport(route: SetupRoute): Promise<string> {
+  const { prompts } = await drive(route.open);
+  return reviewText(prompts);
+}
+
+export async function approve(
+  flow: Flow | undefined,
+  label: string,
+  step: Step = ignore,
+  before: ReadonlyArray<string> = [],
+): Promise<Outcome> {
+  let result: Outcome | undefined;
+  const { acted } = await drive(
+    flow,
+    [...before, ...(label === "Apply" ? ["Apply: Ready"] : []), label],
+    async (action, _title, work) => {
+      expect(action).toBe(label);
+      result = await work(step);
+      return true;
+    },
+  );
+  assert(acted && result !== undefined, `Work did not run: ${label}`);
+  return result;
 }
 
 export async function substitute(path: string) {

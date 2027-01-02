@@ -284,7 +284,7 @@ describe("saved Peers setup records", () => {
         description: "offline",
       });
       expect(route.value).toBe("Interrupted");
-      expect(setupReport(route)).toContain(
+      await expect(setupReport(route)).resolves.toContain(
         "Next: choose Reset to turn peers off, then Setup to start again.",
       );
       await expect(applyLocal(box.agentDir, plan, denied, ignore)).rejects.toThrow(
@@ -347,7 +347,7 @@ describe("saved Peers setup records", () => {
       await unchanged(box.agentDir, async () => {
         const route = await prepareSetup(box.agentDir, unexpected, undefined, undefined, noPin);
         expect(route.value).toBe("Interrupted");
-        expect(setupReport(route)).toContain(
+        await expect(setupReport(route)).resolves.toContain(
           "Next: choose Reset to turn peers off, then Setup to start again.",
         );
       });
@@ -357,7 +357,10 @@ describe("saved Peers setup records", () => {
       });
       await expect(resetOutcome(box.agentDir, dispose)).resolves.toMatchObject({
         ok: true,
+        headline: "✓ Peers turned off",
         facts: [["Saved copy", entries[0]?.backup]],
+        next: contains("Other open Pi sessions stay connected until they close"),
+        technical: ["The gateway exits after the last session closes. Keys were kept."],
       });
       expect(dispose).toHaveBeenCalledOnce();
       await expect(Promise.all(entries.map(async ({ path }) => tree(path)))).resolves.toStrictEqual(

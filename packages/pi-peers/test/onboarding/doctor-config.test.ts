@@ -9,9 +9,9 @@ import { describe, expect, test } from "vitest";
 import { propertySettings, propertyTimeout } from "../../../../test-support/hegel-settings.js";
 import { decodeConfiguration, loadConfiguration } from "../../adapter/config.js";
 import { doctor, doctorReport } from "../../onboarding/doctor.js";
-import type { Saved } from "../../onboarding/menu/model.js";
 import { setupForm } from "../../onboarding/menu/setup-form.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
+import { drive } from "./records-support.ts";
 import { sandbox, wirePeer } from "./support.js";
 
 const base = {
@@ -51,14 +51,6 @@ function configRow(path: string, invalid: ReadonlyArray<string>) {
         level: "error",
         value: `${path} has invalid settings: ${invalid.join(", ")}. Fix them, or run /peers setup to write new ones.`,
       };
-}
-
-function applyFormResult(save: Saved, value: () => string) {
-  const error = save && "error" in save ? save.error : undefined;
-  if (save && "apply" in save) {
-    save.apply();
-  }
-  return { error, value: value() };
 }
 
 function socketFormResult(guided: boolean, socketPath: string) {
@@ -509,7 +501,13 @@ describe("Config", () => {
     expect(stopped.rows[3]?.value).toBe(
       "Not running. Run /peers reconnect to start it; if you run the gateway yourself, start it first.",
     );
+    expect(stopped.rows[2]?.value).toBe("local, work, lab");
     expect(stopped.rows[4]?.value).toContain("in work, lab. That may be intended");
+    expect(stopped.rows[4]?.value).toContain("run /peers setup to change them");
+    expect(stopped.technical).toContain("Requested scopes: local, work, lab");
+    expect(stopped.technical).toContainEqual(
+      expect.stringMatching(/valid.*on disk.*earlier copy/u),
+    );
     expect(stopped.technical).toContain(
       "Socket entry: absent or inaccessible. Start a self-run gateway first, then run /peers reconnect.",
     );
@@ -525,6 +523,9 @@ describe("Config", () => {
       value:
         "Something other than the gateway is at its socket path. Move that file aside yourself, then run /peers reconnect.",
     });
+    expect(blocked.technical).toContainEqual(
+      expect.stringMatching(/not a Unix socket.*never deletes/u),
+    );
     await expect(readFile(socketPath, "utf8")).resolves.toBe("not a socket");
     await expect(readFile(path, "utf8")).resolves.toBe(raw);
     await rename(socketPath, `${socketPath}.aside`);
@@ -543,6 +544,11 @@ describe("Config", () => {
       value: "All actions allowed on this machine",
     });
     expect(present.technical).not.toContain(limitedActions);
+    expect(present.technical).toContainEqual(
+      expect.stringMatching(/Socket entry: present.*does not prove/u),
+    );
+    expect(present.next).toMatch(/run \/peers status.*live connection/iu);
+    await expect(doctor(box.agentDir)).resolves.toMatch(/^Peers doctor \(read-only\)/u);
     expect(peer.connections).toStrictEqual([]);
     await expect(readFile(path, "utf8")).resolves.toBe(fixed);
     await expect(readdir(dirname(socketPath))).resolves.toContain("s.aside");
@@ -565,16 +571,15 @@ describe("Config", () => {
       const box = await sandbox();
       const choices = defaultChoices("host");
       const draft = { choices, socket: "", socketRequired: true, shared: false };
-      const form = setupForm({ draft, details: () => "", apply: () => undefined });
-      assert(form.kind === "list");
-      const field = form.rows().find(({ label }) => label === "Socket");
-      assert(field?.activation.kind === "open");
-      const screen = field.activation.screen();
-      assert(screen.kind === "text");
-      const save = await screen.save(socketPath);
-      expect(applyFormResult(save, screen.value)).toStrictEqual(
-        socketFormResult(guided, socketPath),
-      );
+      const form = setupForm({
+        draft,
+        details: () => "",
+        apply: async () => assert.fail("No apply"),
+        probe: async () => false,
+      });
+      const { inputs } = await drive(form, ["Socket: Required", socketPath]);
+      const error = inputs[1]?.split("\n").at(-1);
+      expect({ error, value: draft.socket }).toStrictEqual(socketFormResult(guided, socketPath));
       expect(throws(() => decodeConfiguration({ ...base, socketPath }))).toBe(!manual);
       await expect(lstat(box.agentDir)).rejects.toMatchObject({ code: "ENOENT" });
     },

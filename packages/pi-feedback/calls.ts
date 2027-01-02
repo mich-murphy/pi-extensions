@@ -1,5 +1,6 @@
 import { stampEvent, writeEvent } from "./ledger.ts";
 import type { Clock, EventDraft, LedgerEvent } from "./ledger.ts";
+import { compareText } from "./rates.ts";
 
 export type CallOrigin = {
   readonly session: string;
@@ -18,7 +19,7 @@ type CallsDraft = Extract<EventDraft, { type: "calls" }>;
 
 function draftOf(entry: Pending, piVersion: string): CallsDraft {
   const tools = Object.fromEntries(
-    [...entry.tools.entries()].toSorted(([a], [b]) => Number(a > b) - Number(a < b)),
+    [...entry.tools.entries()].toSorted(([a], [b]) => compareText(a, b)),
   );
 
   return { type: "calls", ...entry.origin, piVersion, tools };
@@ -45,7 +46,7 @@ export function createCallCounter(ledger: string, piVersion: string, clock: Cloc
   const queued = new Set<LedgerEvent>();
 
   const add = (origin: CallOrigin, tool: string, counts: Counts): void => {
-    const key = JSON.stringify([origin.session, origin.parentOrSelf ?? "", origin.model ?? ""]);
+    const key = JSON.stringify([origin.session, origin.parentOrSelf, origin.model]);
     const entry = pending.get(key) ?? { origin, tools: new Map<string, Counts>() };
     const known = entry.tools.get(tool) ?? { calls: 0, failures: 0 };
 
@@ -89,7 +90,7 @@ export function createCallCounter(ledger: string, piVersion: string, clock: Cloc
     if (closed) {
       return;
     }
-    const ready = collect().filter((event) => (attempts.get(event) ?? 0) < SHUTDOWN_ATTEMPTS);
+    const ready = collect().filter((event) => attempts.get(event) !== SHUTDOWN_ATTEMPTS);
     if (ready.length === 0) {
       return;
     }

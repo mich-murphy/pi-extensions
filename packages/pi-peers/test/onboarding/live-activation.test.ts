@@ -3,9 +3,11 @@ import { readdir } from "node:fs/promises";
 import { describe, expect, test, vi } from "vitest";
 import type { EnsureGateway } from "../../adapter/client.js";
 import type { AdapterSession } from "../../adapter/session.js";
+import { activationForm, restartAndConnect } from "../../onboarding/activation.js";
 import { setupPaths } from "../../onboarding/backend.js";
 import type { ManagedSetup } from "../../onboarding/managed.js";
 import { defaultChoices, localPlan } from "../../onboarding/plan.js";
+import { SETTINGS_CHANGED } from "../../onboarding/refusal.js";
 import type { Restart } from "../../onboarding/route.js";
 import { saveOwnedPlan } from "../../onboarding/update.js";
 import { wireDelivery } from "../support/frames.js";
@@ -18,7 +20,6 @@ import {
   status,
   inOrder,
   edit,
-  answer,
   waitFailure,
   required,
   action,
@@ -27,6 +28,7 @@ import {
   expectAdmission,
 } from "./live-support.js";
 import type { Host, Socket, Registration, Seed } from "./live-support.js";
+import { approve, drive, reviewText } from "./records-support.js";
 import { gatewayStub, sandbox, seedManaged, wirePeer } from "./support.js";
 import type { Sandbox } from "./support.js";
 
@@ -123,6 +125,73 @@ async function overloadAdmission(reg: Registration) {
 }
 
 describe("live gateway workflows", () => {
+  test("Activation review explains the guarded restart and what happens to the inbox", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { setup, paths } = await seedManaged(box, stub.executable);
+    const before = await settingsBytes(paths);
+    const restart = vi.fn<Restart>();
+    const options = {
+      agentDir: box.agentDir,
+      setup,
+      reconnect: undefined,
+      control: { running: undefined, restart },
+    };
+    const preview = await drive(activationForm(options), ["Back"]);
+    const details = reviewText(preview.prompts);
+    expect(details).toMatch(/same machine name.*restart once/u);
+    expect(details).toMatch(/keeps its current inbox until the new connection succeeds/u);
+    expect(details).toMatch(/no request if the running machine name is different or unknown/u);
+    expect(preview.prompts.at(-1)?.choices).toStrictEqual(["Back", "Activate"]);
+    expect(restart).not.toHaveBeenCalled();
+    await expect(settingsBytes(paths)).resolves.toStrictEqual(before);
+  });
+
+  test("Activate without a reconnect facility keeps settings and tells the user to reopen Pi", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { setup, paths } = await seedManaged(box, stub.executable);
+    const before = await settingsBytes(paths);
+    const restart = vi.fn<Restart>();
+    const result = await approve(
+      activationForm({
+        agentDir: box.agentDir,
+        setup,
+        reconnect: undefined,
+        control: { running: undefined, restart },
+      }),
+      "Activate",
+    );
+    expect(result.headline).toContain("Settings saved but not active yet");
+    expect(result.next).toMatch(/open a new Pi session to use the saved settings/iu);
+    expect(restart).not.toHaveBeenCalled();
+    await expect(settingsBytes(paths)).resolves.toStrictEqual(before);
+  });
+
+  test("An uncertain restart cannot hide a refusal to use changes made since review", async () => {
+    const box = await sandbox();
+    const stub = await gatewayStub(box);
+    const { setup, paths } = await seedManaged(box, stub.executable);
+    await wirePeer(box, paths.socket);
+    const before = await settingsBytes(paths);
+    const restart = vi.fn<Restart>(async () => "uncertain");
+    const reason = SETTINGS_CHANGED();
+    await expect(
+      restartAndConnect(
+        {
+          agentDir: box.agentDir,
+          setup,
+          control: { running: () => ({ machineId: "desk", gatewaySha256: undefined }), restart },
+        },
+        async () => {
+          throw reason;
+        },
+      ),
+    ).rejects.toBe(reason);
+    expect(restart).toHaveBeenCalledTimes(1);
+    await expect(settingsBytes(paths)).resolves.toStrictEqual(before);
+  });
+
   type ReplacementContext = {
     candidate: Registration;
     work: Awaited<ReturnType<typeof action>>;
@@ -187,9 +256,12 @@ describe("live gateway workflows", () => {
     });
     expect(runtimes.disposed).toStrictEqual([next]);
     await expect(status(host)).resolves.toBe(originalStatus);
-    expect(host.statuses.items.slice(statusIndex).map(({ text }) => text)).toStrictEqual([
-      host.statuses.items.at(-1)?.text,
-    ]);
+    expect(
+      host.statuses.items
+        .slice(statusIndex)
+        .filter(({ key }) => key === "peers")
+        .map(({ text }) => text),
+    ).toStrictEqual([host.statuses.items.at(-1)?.text]);
     expect(before.status()).toMatchObject({
       peer: old.peer,
       inboxMessages: 1,
@@ -352,7 +424,7 @@ describe("live gateway workflows", () => {
       setup: { backend: { acquire: offline }, description: "Sandbox", restart },
     });
     const old = await attach(host, socket, 0, seed);
-    const work = edit(host, ["Activate saved configuration", "Review details"]);
+    const work = edit(host, ["Activate saved configuration"]);
     await work.choose;
     const review = await work.next();
     expect(review.title).toContain(seed.setup.gatewaySha256);
@@ -364,8 +436,7 @@ describe("live gateway workflows", () => {
     );
     expect(rival.gatewaySha256).toBe(seed.setup.gatewaySha256);
     const bytes = await settingsBytes(seed.paths);
-    review.answer("Back");
-    await answer(work.menu.screen(3), "Connect and activate: Ready");
+    review.answer("Activate");
     await work.done;
     expect(work.menu.screens.at(-1)?.title).toMatch(/the saved settings changed/iu);
     await expect(settingsBytes(seed.paths)).resolves.toStrictEqual(bytes);
@@ -394,15 +465,8 @@ describe("live gateway workflows", () => {
     const before = await settingsBytes(seed.paths);
     const contents = await readdir(seed.paths.directory);
     const names = contents.toSorted();
-    const cancel = edit(host, [
-      "Activate saved configuration",
-      "Review details",
-      "Back",
-      "Back",
-      "Back",
-    ]);
+    const cancel = edit(host, ["Activate saved configuration", "Back", undefined]);
     await cancel.choose;
-    await answer(cancel.next(), undefined);
     await cancel.done;
     expect(host.consents.items).toStrictEqual([]);
     await expect(settingsBytes(seed.paths)).resolves.toStrictEqual(before);

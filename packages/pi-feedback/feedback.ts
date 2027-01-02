@@ -16,7 +16,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { Component } from "@earendil-works/pi-tui";
-import { Option, Schema } from "effect";
+import { Option, Result, Schema } from "effect";
 import type { Types } from "effect";
 import { Type } from "typebox";
 import type { Static } from "typebox";
@@ -153,25 +153,29 @@ export type FeedbackRegistration = {
       event: SessionStartEvent,
       ctx: ToggleSessionContext & FooterContext,
     ) => void | Promise<void>,
-  ) => void) &
-    ToggleRegistration["on"] & {
-      (name: "tool_execution_start", handler: (event: ToolExecutionStartEvent) => void): void;
-      (
-        name: "tool_execution_end",
-        handler: (event: ToolExecutionEndEvent, ctx: FeedbackContext) => Promise<void>,
-      ): void;
-      (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): void;
-      (name: "session_shutdown", handler: () => Promise<void>): void;
-      (name: "agent_end", handler: (event: Pick<AgentEndEvent, "type">) => Promise<void>): void;
-      (
-        name: "before_agent_start",
-        handler: (event: Pick<BeforeAgentStartEvent, "type">, ctx: ToggleSessionContext) => void,
-      ): void;
-      (
-        name: "session_compact",
-        handler: (event: Pick<SessionCompactEvent, "type">, ctx: ToggleSessionContext) => void,
-      ): void;
-    };
+  ) => void) & {
+    (name: "tool_execution_start", handler: (event: ToolExecutionStartEvent) => void): void;
+    (
+      name: "tool_execution_end",
+      handler: (
+        event: ToolExecutionEndEvent,
+        ctx: FeedbackContext & {
+          readonly sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch">;
+        },
+      ) => Promise<void>,
+    ): void;
+    (name: "message_end", handler: (event: Pick<MessageEndEvent, "message">) => void): void;
+    (name: "session_shutdown", handler: () => Promise<void>): void;
+    (name: "agent_end", handler: (event: Pick<AgentEndEvent, "type">) => Promise<void>): void;
+    (
+      name: "before_agent_start",
+      handler: (event: Pick<BeforeAgentStartEvent, "type">, ctx: ToggleSessionContext) => void,
+    ): void;
+    (
+      name: "session_compact",
+      handler: (event: Pick<SessionCompactEvent, "type">, ctx: ToggleSessionContext) => void,
+    ): void;
+  };
   readonly appendEntry: ToggleRegistration["appendEntry"] &
     ((customType: string, data: FeedbackNote) => void);
   readonly getAllTools: () => ReadonlyArray<ToolSource>;
@@ -247,7 +251,7 @@ async function withPathFact(
   attribution: Attribution,
   paths: ReadonlyArray<string>,
 ): Promise<Attribution> {
-  if (attribution.evidence === undefined || paths.length === 0) {
+  if (attribution.evidence === undefined) {
     return attribution;
   }
 
@@ -259,7 +263,8 @@ async function withPathFact(
 type SessionFacts = Pick<RecordEvent, "session" | "parentOrSelf">;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const SESSION_FILENAME = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_(?<id>.+)\.jsonl$/u;
+const SESSION_FILENAME =
+  /(?:^|[/\\])\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_(?<id>[^/\\]+)\.jsonl$/u;
 
 function sessionFacts(manager: FeedbackContext["sessionManager"]): SessionFacts {
   const session = manager.getSessionId();
@@ -275,8 +280,7 @@ function sessionFacts(manager: FeedbackContext["sessionManager"]): SessionFacts 
   if (parent === undefined) {
     id = session;
   } else if (typeof parent === "string") {
-    const filename = parent.split(/[/\\]/u).at(-1) ?? "";
-    const candidate = SESSION_FILENAME.exec(filename)?.groups?.id ?? parent;
+    const candidate = SESSION_FILENAME.exec(parent)?.groups?.id ?? parent;
 
     if (UUID.test(candidate)) {
       id = candidate;
@@ -357,6 +361,10 @@ function recordProvenance(
   }
 }
 
+type ReportDraft = Extract<EventDraft, { type: "report" }>;
+type UserDraft = Extract<EventDraft, { type: "user" }>;
+type SignalDraft = Extract<EventDraft, { type: "signal" }>;
+
 function reportDraft(
   ctx: FeedbackContext,
   piVersion: string,
@@ -367,9 +375,7 @@ function reportDraft(
     attribution: Attribution;
     toolCallIds: ReadonlyArray<string>;
   },
-): EventDraft {
-  type ReportDraft = Extract<EventDraft, { type: "report" }>;
-
+): ReportDraft {
   const report: Types.Mutable<ReportDraft> = {
     type: "report",
     ...record.session,
@@ -382,14 +388,11 @@ function reportDraft(
     expected: params.expected,
     actual: params.actual,
     impact: params.impact,
+    toolCallIds: record.toolCallIds,
   };
 
   if (params.workaround !== undefined) {
     report.workaround = params.workaround;
-  }
-
-  if (record.toolCallIds.length > 0) {
-    report.toolCallIds = record.toolCallIds;
   }
 
   recordProvenance(report, ctx, piVersion, record.attribution);
@@ -408,9 +411,7 @@ function signalDraft(
     ordered: boolean;
     toolCallId: string;
   },
-): EventDraft {
-  type SignalDraft = Extract<EventDraft, { type: "signal" }>;
-
+): SignalDraft {
   const { session, tool, error, ordered, toolCallId } = failure;
 
   const signal: Types.Mutable<SignalDraft> = {
@@ -438,10 +439,8 @@ function userDraft(
   piVersion: string,
   reason: string,
   record: { session: SessionFacts; toolCallIds: ReadonlyArray<string> },
-): EventDraft {
-  type UserDraft = Extract<EventDraft, { type: "user" }>;
-
-  const draft: Types.Mutable<UserDraft> = {
+): UserDraft {
+  return {
     type: "user",
     ...record.session,
     owner: UNATTRIBUTED,
@@ -449,25 +448,23 @@ function userDraft(
     reason,
     piVersion,
     ...modelOf(ctx),
+    toolCallIds: record.toolCallIds,
   };
-
-  if (record.toolCallIds.length > 0) {
-    draft.toolCallIds = record.toolCallIds;
-  }
-
-  return draft;
 }
 
 function groupsOf(
   failures: ReadonlyArray<RunFailure>,
-  saved: { readonly session: string; readonly toolCallIds?: ReadonlyArray<string> },
+  savedIds: ReadonlyArray<string> | undefined,
 ): ReadonlyArray<string> {
-  const ids = new Set(saved.toolCallIds);
-  const groups = failures.flatMap((failure) =>
-    failure.session === saved.session && ids.has(failure.toolCallId) ? [failure.group] : [],
-  );
+  const ids = new Set(savedIds);
+  const groups = new Set<string>();
+  for (const failure of failures) {
+    if (ids.has(failure.toolCallId)) {
+      groups.add(failure.group);
+    }
+  }
 
-  return [...new Set(groups)].toSorted((a, b) => Number(a > b) - Number(a < b));
+  return [...groups].toSorted();
 }
 
 function userNotice(groups: ReadonlyArray<string>, own: string, recording: boolean): string {
@@ -485,9 +482,9 @@ function toolCallsOf(message: MessageEndEvent["message"]): ReadonlyArray<BatchCa
     return undefined;
   }
 
-  return message.content.flatMap((part) =>
-    part.type === "toolCall" ? [{ id: part.id, name: part.name, args: part.arguments }] : [],
-  );
+  return message.content
+    .filter((part) => part.type === "toolCall")
+    .map(({ id, name, arguments: args }) => ({ id, name, args }));
 }
 
 function renderNote(note: FeedbackNote, theme: Pick<Theme, "fg">): Component {
@@ -525,17 +522,18 @@ function unconfirmedCallBatches(batches: number): string {
   return `${batches} tool-call count ${batches === 1 ? "batch" : "batches"} could not be confirmed`;
 }
 
+function countNote(count: number, message: (count: number) => string): string {
+  return count === 0 ? "" : ` ${message(count)}.`;
+}
+
 function writeStderr(text: string): void {
   writeSync(2, text);
 }
 
-function warnUnconfirmed(write: (text: string) => void, batches: number, ledger: string): boolean {
-  try {
+function warnUnconfirmed(write: (text: string) => void, batches: number, ledger: string): void {
+  Result.try(() => {
     write(`pi-feedback: ${unconfirmedCallBatches(batches)} in ${ledger}.\n`);
-    return true;
-  } catch {
-    return false;
-  }
+  });
 }
 
 export function registerFeedback(
@@ -596,7 +594,7 @@ export function registerFeedback(
       pi.registerTool({ ...feedbackTool, exposure: next });
     },
     note: () =>
-      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unconfirmedCalls > 0 ? ` ${unconfirmedCallBatches(unconfirmedCalls)}.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${footer.note()}`,
+      ` Ledger: ${ledger}.${countNote(unwritten, (count) => `${count} tool errors could not be written to it`)}${countNote(unconfirmedCalls, unconfirmedCallBatches)}${countNote(unnoted, (count) => `${count} feedback notes could not be added to the session`)}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${footer.note()}`,
   });
 
   const { compact } = dependencies;
@@ -612,12 +610,6 @@ export function registerFeedback(
 
   let compacting = Promise.resolve();
 
-  if (compact !== undefined) {
-    pi.on("session_start", () => {
-      compacting = runCompact(compact);
-    });
-  }
-
   const refreshAreas = (): void => {
     const next = areas.list();
 
@@ -628,13 +620,18 @@ export function registerFeedback(
     }
   };
 
-  pi.on("session_start", refreshAreas);
-
   pi.on("session_start", (_event, ctx) => {
-    if (!closing) {
-      footer.attach(ctx);
-      void footer.refresh(toggle.enabled(ctx.sessionManager), compacting);
+    if (closing) {
+      return;
     }
+
+    const { enabled } = toggle.restore(ctx.sessionManager);
+    if (compact !== undefined) {
+      compacting = runCompact(compact);
+    }
+    refreshAreas();
+    footer.attach(ctx);
+    void footer.refresh(enabled, compacting);
   });
 
   pi.on("session_compact", (_event, ctx) => {
@@ -658,9 +655,11 @@ export function registerFeedback(
       async () => compacting,
       (batches) => {
         unconfirmedCalls = batches;
-        if (batches > 0) {
-          warnUnconfirmed(dependencies.writeWarning ?? writeStderr, batches, ledger);
+        if (batches === 0) {
+          return;
         }
+
+        warnUnconfirmed(dependencies.writeWarning ?? writeStderr, batches, ledger);
       },
     );
   });
@@ -705,13 +704,9 @@ export function registerFeedback(
         clock,
       );
 
-      if (event.type !== "report") {
-        throw new TypeError("Expected a report from the feedback ledger.");
-      }
-
       const linked = failures.find(
         (failure) =>
-          failure.session === event.session &&
+          failure.session === facts.session &&
           event.toolCallIds?.includes(failure.toolCallId) === true,
       );
       const group = linked?.group ?? groupId(event.owner, event.fingerprint);
@@ -789,12 +784,8 @@ export function registerFeedback(
         clock,
       );
 
-      if (event.type !== "user") {
-        throw new TypeError("Expected a user report from the feedback ledger.");
-      }
-
       const own = groupId(event.owner, event.fingerprint);
-      const groups = groupsOf(failures, event);
+      const groups = groupsOf(failures, event.toolCallIds);
       refreshFooter(ctx);
       notePersisted({ group: groups[0] ?? own, owner: event.owner, summary: event.reason });
       notify(ctx, userNotice(groups, own, toggle.enabled(ctx.sessionManager)), "info");
@@ -848,7 +839,7 @@ export function registerFeedback(
         tool,
         area: knownTool === undefined ? undefined : areas.toolArea(knownTool),
         owner: attribution.owner,
-        group: groupId(attribution.owner, "fingerprint" in saved ? saved.fingerprint : ""),
+        group: groupId(attribution.owner, saved.fingerprint),
       };
     } catch {
       unwritten += 1;

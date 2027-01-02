@@ -1,6 +1,6 @@
 import { formatSkillsForPrompt } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
-import { Schema } from "effect";
+import { Order, Schema } from "effect";
 import type { PromptResource, SkillReader } from "./prompt-view";
 import type { ResourcePath } from "./resource-path";
 
@@ -79,7 +79,7 @@ export function toggleNote(
     customType: TOGGLE_NOTE_TYPE,
     content: renderToggleNote(changes, reader),
     display: false,
-    details: { version: 1, visible: [...desired].toSorted(compareText) },
+    details: { version: 1, visible: [...desired].toSorted(Order.String) },
   };
 }
 
@@ -151,14 +151,6 @@ function byKind(
 
 function sortResources(resources: ReadonlyArray<PromptResource>): ReadonlyArray<PromptResource> {
   return resources.toSorted(
-    (left, right) => compareText(left.name, right.name) || compareText(left.id, right.id),
+    (left, right) => Order.String(left.name, right.name) || Order.String(left.id, right.id),
   );
-}
-
-function compareText(left: string, right: string): number {
-  if (left === right) {
-    return 0;
-  }
-
-  return left < right ? -1 : 1;
 }
