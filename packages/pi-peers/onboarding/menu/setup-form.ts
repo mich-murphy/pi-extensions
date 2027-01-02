@@ -1,4 +1,5 @@
 import { normalize } from "node:path";
+import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { isLabel, isSocketPath, SOCKET_PATH_MAX_BYTES } from "../../adapter/config.ts";
 import { localPlan, permissions } from "../plan.ts";
 import type { LocalChoices, LocalPlan } from "../plan.ts";
@@ -142,6 +143,7 @@ function editState(
 }
 
 const localFields = ["machineId", "scopeId", "label"] as const;
+const CHOICE_WIDTH = 76;
 const PERMISSIONS_HELP = "What other sessions on this account may do with this one.";
 const LABEL_ONLY_RESTART =
   "Label-only edits skip restart if the saved gateway settings are already live.";
@@ -156,7 +158,10 @@ function permissionLabel(choices: LocalChoices): string {
 
 function choiceLabels({ choices }: ChoicesDraft, fixedIdentity?: string): Array<string> {
   const fields = fixedIdentity === undefined ? localFields : (["label"] as const);
-  return fields.map((field) => `${labels[field]}: ${displayValue(choices[field])}`);
+  return fields.map((field) => {
+    const text = `${labels[field]}: ${displayValue(choices[field])}`;
+    return stripTerminalSequences(truncateToWidth(text, CHOICE_WIDTH, "…"));
+  });
 }
 
 async function editPermissions(dialog: Dialogs, draft: ChoicesDraft): Promise<void> {
