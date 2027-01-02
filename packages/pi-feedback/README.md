@@ -37,7 +37,6 @@ To list the failures and reports that need a decision, [run a ledger command](do
 ## Learn more
 
 - [Review and store the ledger](docs/ledger.md)
-- [Measure search self-hits](docs/search-outcomes.md)
 
 ## Get help
 

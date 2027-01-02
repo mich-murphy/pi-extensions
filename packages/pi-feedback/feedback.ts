@@ -44,7 +44,6 @@ import { createAreas, FIXED_AREAS, PI_AREA, sameAreas } from "./report-area.ts";
 import type { AreaCommand } from "./report-area.ts";
 import { createRunFailures } from "./run-failures.ts";
 import type { RunFailure } from "./run-failures.ts";
-import { createSearchOutcomes } from "./search-outcomes.ts";
 import { registerFeedbackToggle } from "./toggle.ts";
 import type {
   FeedbackCommandContext,
@@ -104,8 +103,7 @@ export type FeedbackContext = {
   readonly sessionManager: Pick<
     ExtensionContext["sessionManager"],
     "getHeader" | "getSessionId" | "getEntries"
-  > &
-    Partial<Pick<ExtensionContext["sessionManager"], "getBranch">>;
+  >;
   readonly model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "id"> | undefined;
 };
 
@@ -559,7 +557,6 @@ export function registerFeedback(
   let unnoted = 0;
   const thisRun = createRunFailures();
   const counter = createCallCounter(ledger, piVersion, clock);
-  const outcomes = createSearchOutcomes(pi, ledger, piVersion, clock);
   let uncompacted: string | undefined;
   let exposure: FeedbackExposure | undefined;
   const footer = createFooter(ledger, dependencies.read ?? readLedger);
@@ -593,16 +590,13 @@ export function registerFeedback(
       );
       await next;
     },
-    changed: (recording) => {
-      outcomes.start(recording);
-      void footer.refresh(recording);
-    },
+    changed: (recording) => void footer.refresh(recording),
     expose: (next) => {
       exposure = next;
       pi.registerTool({ ...feedbackTool, exposure: next });
     },
     note: () =>
-      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unconfirmedCalls > 0 ? ` ${unconfirmedCallBatches(unconfirmedCalls)}.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${outcomes.note()}${footer.note()}`,
+      ` Ledger: ${ledger}.${unwritten > 0 ? ` ${unwritten} tool errors could not be written to it.` : ""}${unconfirmedCalls > 0 ? ` ${unconfirmedCallBatches(unconfirmedCalls)}.` : ""}${unnoted > 0 ? ` ${unnoted} feedback notes could not be added to the session.` : ""}${uncompacted === undefined ? "" : ` Compacting it failed: ${uncompacted}.`}${footer.note()}`,
   });
 
   const { compact } = dependencies;
@@ -634,10 +628,7 @@ export function registerFeedback(
     }
   };
 
-  pi.on("session_start", (_event, ctx) => {
-    refreshAreas();
-    outcomes.start(toggle.enabled(ctx.sessionManager));
-  });
+  pi.on("session_start", refreshAreas);
 
   pi.on("session_start", (_event, ctx) => {
     if (!closing) {
@@ -657,17 +648,14 @@ export function registerFeedback(
   });
 
   pi.on("agent_end", async () => {
-    unconfirmedCalls = await counter.flush(outcomes.flush);
+    unconfirmedCalls = await counter.flush();
   });
 
   pi.on("session_shutdown", async () => {
     closing = true;
     footer.detach();
     await counter.finish(
-      async () => {
-        await outcomes.flush();
-        await compacting;
-      },
+      async () => compacting,
       (batches) => {
         unconfirmedCalls = batches;
         if (batches > 0) {
@@ -888,7 +876,6 @@ export function registerFeedback(
     const session = sessionFacts(ctx.sessionManager);
     const failed = event.isError && !ended.suppressed;
     counter.count({ ...session, ...modelOf(ctx) }, event.toolName, failed);
-    outcomes.observe(event, () => ctx.sessionManager.getBranch?.());
 
     if (failed) {
       await thisRun.track(

@@ -137,10 +137,7 @@ export function triage(n: number, group = G, overrides?: Overrides<"triage">): R
   };
 }
 
-export function searchOutcome(
-  n: number,
-  overrides?: Overrides<"search-outcome">,
-): Row<"search-outcome"> {
+export function legacySearchOutcome(n: number): Row<"search-outcome"> {
   return {
     type: "search-outcome",
     ...stamp(n),
@@ -150,6 +147,5 @@ export function searchOutcome(
     successes: 0,
     unknown: 0,
     withOtherMaterial: 0,
-    ...overrides,
   };
 }

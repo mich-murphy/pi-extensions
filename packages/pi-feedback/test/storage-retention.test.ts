@@ -13,11 +13,11 @@ import {
   createLedger,
   dismiss,
   excluded,
+  legacySearchOutcome,
   reopen,
   report,
   resolve,
   rowAt,
-  searchOutcome,
   sessionId,
   signal,
   triage,
@@ -323,7 +323,7 @@ describe("compaction retention", () => {
     },
   );
 
-  test("keeps counted rows, reports and controls and changes only the excluded count", async () => {
+  test("keeps call counts, legacy outcomes, reports and controls and changes only the excluded count", async () => {
     const input = [
       S1,
       excluded(2, "b"),
@@ -334,7 +334,7 @@ describe("compaction retention", () => {
       excluded(7, "f"),
       user(8, "g"),
       calls(9, "d"),
-      searchOutcome(10),
+      legacySearchOutcome(10),
       dismiss(11, R),
       reopen(12, R),
       triage(13, R, { outcome: "gates-failed" }),
@@ -349,7 +349,7 @@ describe("compaction retention", () => {
       excluded(7, "f"),
       user(8, "g"),
       calls(9, "d"),
-      searchOutcome(10),
+      legacySearchOutcome(10),
       dismiss(11, R),
       reopen(12, R),
       triage(13, R, { outcome: "gates-failed" }),

@@ -38,7 +38,7 @@ async function awaitFlush(work: Promise<unknown>): Promise<void> {
 
 export function createCallCounter(ledger: string, piVersion: string, clock: Clock | undefined) {
   const pending = new Map<string, Pending>();
-  let flushing = Promise.resolve(0);
+  let flushing = Promise.resolve();
   let shutdown: Promise<void> | undefined;
   let closed = false;
   let unstamped = 0;
@@ -119,15 +119,10 @@ export function createCallCounter(ledger: string, piVersion: string, clock: Cloc
     add(origin, tool, { calls: 1, failures: Number(failed) });
   };
 
-  const flush = async (settle: () => Promise<void>): Promise<number> => {
+  const flush = async (): Promise<number> => {
     if (shutdown === undefined) {
-      flushing = flushing.then(async () => {
-        if (!closed) {
-          await send(collect());
-        }
-        return unconfirmed();
-      });
-      await awaitFlush(Promise.all([flushing, settle()]));
+      flushing = flushing.then(async () => (closed ? undefined : send(collect())));
+      await awaitFlush(flushing);
     }
     return unconfirmed();
   };

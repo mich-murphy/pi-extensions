@@ -19,7 +19,7 @@ export {
   dismiss,
   reopen,
   triage,
-  searchOutcome,
+  legacySearchOutcome,
 } from "./rows.ts";
 export { createSession } from "./session.ts";
 export { captureCli, createLedger } from "./temporary-ledger.ts";

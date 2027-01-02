@@ -159,7 +159,7 @@ const CallsEvent = Struct({
   tools: SchemaRecord(SchemaString, ToolCounts),
 });
 
-const SearchOutcomeEvent = Struct({
+const LegacySearchOutcomeEvent = Struct({
   type: Literal("search-outcome"),
   ...stamp,
   build: matching(/^[a-f0-9]{64}$/u),
@@ -283,7 +283,7 @@ const LedgerEvent = Union([
   UserEvent,
   SignalEvent,
   CallsEvent,
-  SearchOutcomeEvent,
+  LegacySearchOutcomeEvent,
   ResolveEvent,
   DismissEvent,
   ReopenEvent,
@@ -306,7 +306,10 @@ export type RecordEvent = Report | UserReport | Signal;
 
 export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-export type EventDraft = DistributiveOmit<Exclude<LedgerEvent, Triage>, "id" | "at">;
+export type EventDraft = DistributiveOmit<
+  Exclude<LedgerEvent, Triage | typeof LegacySearchOutcomeEvent.Type>,
+  "id" | "at"
+>;
 
 export type LedgerRead = { readonly events: ReadonlyArray<LedgerEvent>; readonly skipped: number };
 
