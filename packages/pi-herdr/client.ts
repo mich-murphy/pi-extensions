@@ -191,18 +191,6 @@ function decodeUtf8Strict(
   }
 }
 
-function serializeRequestPayload(
-  id: string,
-  method: string,
-  params: HerdrParams,
-): string | undefined {
-  try {
-    return `${JSON.stringify({ id, method, params })}\n`;
-  } catch {
-    return undefined;
-  }
-}
-
 export function createSocketTransport(endpoint: string): HerdrTransport {
   let sequence = 0;
 
@@ -220,12 +208,13 @@ export function createSocketTransport(endpoint: string): HerdrTransport {
           if (signal?.aborted === true) {
             resume(Effect.fail(new HerdrAbortedError({ method })));
 
-            return Effect.void;
+            return undefined;
           }
 
-          const payload = serializeRequestPayload(id, method, params);
-
-          if (payload === undefined) {
+          let payload: string;
+          try {
+            payload = `${JSON.stringify({ id, method, params })}\n`;
+          } catch {
             resume(
               Effect.fail(
                 new HerdrProtocolError({
@@ -235,7 +224,7 @@ export function createSocketTransport(endpoint: string): HerdrTransport {
               ),
             );
 
-            return Effect.void;
+            return undefined;
           }
 
           let settled = false;
@@ -252,10 +241,7 @@ export function createSocketTransport(endpoint: string): HerdrTransport {
 
             settled = true;
 
-            if (timer !== undefined) {
-              clearTimeout(timer);
-              timer = undefined;
-            }
+            clearTimeout(timer);
 
             if (signal !== undefined) {
               signal.removeEventListener("abort", onAbort);
@@ -273,7 +259,7 @@ export function createSocketTransport(endpoint: string): HerdrTransport {
           };
 
           if (signal !== undefined) {
-            signal.addEventListener("abort", onAbort, { once: true });
+            signal.addEventListener("abort", onAbort);
           }
 
           if (timeoutMs !== null) {
@@ -322,32 +308,16 @@ export function createSocketTransport(endpoint: string): HerdrTransport {
           });
 
           socket.on("end", () => {
-            if (bufferedBytes === 0) {
-              finish(
-                Effect.fail(
+            const decoded = decodeUtf8Strict(method, Buffer.concat(chunks)).pipe(
+              Effect.map((text) => text.trim()),
+              Effect.filterOrFail(
+                Boolean,
+                () =>
                   new HerdrProtocolError({
                     method,
                     reason: "connection closed before a response line arrived",
                   }),
-                ),
-              );
-
-              return;
-            }
-
-            const decoded = decodeUtf8Strict(method, Buffer.concat(chunks)).pipe(
-              Effect.flatMap((text) => {
-                const remaining = text.trim();
-
-                return remaining.length > 0
-                  ? Effect.succeed(remaining)
-                  : Effect.fail(
-                      new HerdrProtocolError({
-                        method,
-                        reason: "connection closed before a response line arrived",
-                      }),
-                    );
-              }),
+              ),
             );
             finish(decoded);
           });

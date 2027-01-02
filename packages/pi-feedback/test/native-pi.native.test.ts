@@ -483,6 +483,23 @@ describe.skipIf(process.platform === "win32")("feedback in real Pi", () => {
     normalTimeout,
   );
 
+  test("a direct call to a script-only tool is recorded without charging the tool's package", async () => {
+    const box = await sandbox();
+    const shared = await box.directory("ledger");
+    const pi = await launchPi(box, "unrouted", "on", shared);
+    const events = await pi.turn("Call a script-only tool directly", [
+      [{ name: "feedback_fixture_script_only", arguments: {} }],
+    ]);
+    const refused = end(events, "feedback_fixture_script_only");
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toContain("is not available as a direct tool call");
+    const recordedEvents = await ledgerEvents(join(shared, "ledger.jsonl"));
+    expect(recordedEvents.filter(({ type }) => type === "signal")).toMatchObject([
+      { tool: "feedback_fixture_script_only", owner: "unattributed" },
+    ]);
+    await expect(pi.finish()).resolves.toStrictEqual([0, null]);
+  });
+
   test("only mode decodes tool results and toggles the provider catalog without saving a command-only session", async () => {
     const box = await sandbox();
     const shared = await box.directory("ledger");

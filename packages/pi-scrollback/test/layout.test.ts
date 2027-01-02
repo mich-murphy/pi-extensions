@@ -291,7 +291,9 @@ describe("Native layout compatibility", () => {
     expect(updated[0]).not.toBe(prior);
     expect(updated[1]).toBe(initial.entries[0]);
     expect(updated[2]).toBe(node.entries[1]);
+    const retiredDockRender = vi.spyOn(view.dock, "render");
     expect(prior.visible?.({ width: 40, height: 7 })).toBe(false);
+    expect(retiredDockRender).not.toHaveBeenCalled();
     expect(priorPaint.render(40)).toStrictEqual([]);
   });
 
@@ -524,13 +526,50 @@ describe("Layout hook ownership", () => {
     expect(root[LAYOUT_NODE]()).toBe(node);
   });
 
+  test("A borrowed layout hook forwards the other stack to the predecessor", () => {
+    const { root } = viewport();
+    const other = viewport();
+    const native = root[LAYOUT_NODE];
+    const otherNode = other.root[LAYOUT_NODE]();
+    const nodes = new Map([
+      [root, native.call(root)],
+      [other.root, otherNode],
+    ]);
+    const predecessor = vi.fn<typeof native>(function (this: typeof root) {
+      return present(nodes.get(this));
+    });
+    setLayout(root, predecessor);
+    const adapter = createHostAdapter(host(root).tui, identity);
+    const installed = root[LAYOUT_NODE];
+    expect(installed.call(other.root)).toBe(otherNode);
+    expect(predecessor.mock.contexts).toStrictEqual([root, other.root]);
+    adapter.dispose();
+  });
+
+  test("An installed lease is not probed again on widget render", () => {
+    const { root } = viewport();
+    const native = root[LAYOUT_NODE]();
+    const predecessor = vi.fn<() => typeof native>(() => native);
+    setLayout(root, predecessor);
+    const { tui, repaint } = host(root);
+    const adapter = createHostAdapter(tui, identity);
+    const installed = root[LAYOUT_NODE];
+    expect(adapter.render(40)).toStrictEqual([]);
+    expect(adapter.render(80)).toStrictEqual([]);
+    expect(root[LAYOUT_NODE]).toBe(installed);
+    expect(predecessor).toHaveBeenCalledOnce();
+    expect(repaint).toHaveBeenCalledOnce();
+  });
+
   test("An inherited delegate forwarding through the current slot does not recurse", () => {
     const { root } = viewport();
     const control = { delta: 0, last: root[LAYOUT_NODE]() };
-    const wrapper = forwarding(root[LAYOUT_NODE], control);
+    const wrapper = vi.fn<Root[typeof LAYOUT_NODE]>(forwarding(root[LAYOUT_NODE], control));
     installPredecessor(root, { value: wrapper, configurable: true });
     const adapter = createHostAdapter(host(root).tui, identity);
+    wrapper.mockClear();
     expect(root[LAYOUT_NODE]().entries).toHaveLength(3);
+    expect(wrapper).toHaveBeenCalledOnce();
     control.delta = 1;
     for (let attempt = 0; attempt < 2; attempt++) {
       const unchanged = root[LAYOUT_NODE]();

@@ -113,41 +113,14 @@ const SAFE_NAME =
 const PLACEHOLDER =
   /^(?:<[^<>]*>|\$\{[^}]*\}?|\$[A-Za-z_]\w*|%\w+%|\{\{.*|\*{3,}|x{3,}|\.{3,}|…|\[filtered\]|redacted|null|nil|none|undefined|true|false|example|placeholder|dummy|your[-_].*|process\.env\..*|os\.environ.*|(?:os\.)?getenv\(.*)$/iu;
 
-type ValueMatch = { label: string; value: string; name: string | undefined };
-
-function groupsOf(rest: Array<unknown>): ValueMatch | undefined {
-  const groups = rest.at(-1);
-
-  if (
-    typeof groups !== "object" ||
-    groups === null ||
-    !("label" in groups) ||
-    !("value" in groups)
-  ) {
-    return undefined;
-  }
-
-  const { label, value } = groups;
-
-  if (typeof label !== "string" || typeof value !== "string") {
-    return undefined;
-  }
-
-  const name = "name" in groups && typeof groups.name === "string" ? groups.name : undefined;
-
-  return { label, value, name };
-}
-
-function keeps(match: ValueMatch): boolean {
-  return PLACEHOLDER.test(match.value) || (match.name !== undefined && SAFE_NAME.test(match.name));
-}
-
 function redactValues(text: string, pattern: RegExp): string {
-  return text.replaceAll(pattern, (whole: string, ...rest: Array<unknown>) => {
-    const match = groupsOf(rest);
+  const nameFollowsLabel = pattern.source.includes("(?<name>");
 
-    return match === undefined || keeps(match) ? whole : `${match.label}${REDACTED}`;
-  });
+  return text.replaceAll(pattern, (whole: string, label: string, name: string) =>
+    PLACEHOLDER.test(whole.slice(label.length)) || (nameFollowsLabel && SAFE_NAME.test(name))
+      ? whole
+      : `${label}${REDACTED}`,
+  );
 }
 
 export function redact(text: string): string {

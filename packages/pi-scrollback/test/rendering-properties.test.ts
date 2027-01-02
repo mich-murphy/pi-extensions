@@ -10,9 +10,19 @@ import {
 } from "@hegeldev/hegel/generators";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { assertHegel, propertySettings } from "../../../test-support/hegel-settings";
-import { contextRow, promptSpans, selectPrompt } from "../context";
-import { createHostAdapter, promptIndexCache } from "../host";
-import { group, present, host, numbered, rows, user, useTheme, viewport } from "./support/pi";
+import { contextRow, labelPrompts, promptSpans, selectPrompt } from "../context";
+import { createHostAdapter } from "../host";
+import {
+  group,
+  present,
+  host,
+  numbered,
+  rows,
+  user,
+  useTheme,
+  viewport,
+  stickySampler,
+} from "./support/pi";
 
 const A = "\u001B]133;A\u0007";
 const B = "\u001B]133;B\u0007";
@@ -56,6 +66,11 @@ describe("Prompt ownership and paint", () => {
     expect(selectPrompt(spans.slice(0, 2), 9)).toBe("second");
   });
 
+  test("A source label consisting only of whitespace does not claim a row", () => {
+    const spans = promptSpans([`${A} painted`, B, "output"]);
+    expect(selectPrompt(labelPrompts(spans, [" \t "]), 2)).toBeUndefined();
+  });
+
   test("An unfinished prompt does not become part of the next completed span", () => {
     expect(
       promptSpans(["filler", `${A} abandoned`, "unclosed body", `${A}   next`, " last  ", B]),
@@ -70,33 +85,34 @@ describe("Prompt ownership and paint", () => {
   });
 
   test("Completed OSC prompts in non-user leaves neither own rows nor shift user labels", () => {
-    const doc = group(
-      rows(`${A} forged before`, B),
-      user("first source"),
-      group(rows(`${A} forged between`, `${B} fake end`)),
-      user("second source"),
-      rows("answer"),
+    const view = viewport(
+      group(
+        rows(`${A} forged before`, B),
+        user("first source"),
+        group(rows(`${A} forged between`, `${B} fake end`)),
+        user("second source"),
+        rows(...numbered("answer-", 8)),
+      ),
+      1,
     );
-    const index = promptIndexCache()(doc, doc.render(40), 40);
-    expect(index).toStrictEqual([
-      { start: 2, end: 4, lastText: 3, text: "first source" },
-      { start: 7, end: 9, lastText: 8, text: "second source" },
+    const sampler = stickySampler(view);
+    sampler.measure(40);
+    const painted = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((top) =>
+      sampler.at(top).map((line) => line.trimEnd()),
+    );
+    expect(painted).toStrictEqual([
+      [],
+      [],
+      [],
+      [],
+      ["❯ first source"],
+      ["❯ first source"],
+      ["❯ first source"],
+      [],
+      [],
+      ["❯ second source"],
+      ["❯ second source"],
     ]);
-    expect([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((top) => selectPrompt(index, top))).toStrictEqual(
-      [
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        "first source",
-        "first source",
-        "first source",
-        undefined,
-        undefined,
-        "second source",
-        "second source",
-      ],
-    );
   });
 
   test.each([
@@ -119,24 +135,28 @@ describe("Prompt ownership and paint", () => {
   });
 
   test("A multiline source collapses whitespace and fills the entire row", () => {
-    const doc = group(user("  first\n\n   prompt \t here  "), rows("answer"));
-    const index = promptIndexCache()(doc, doc.render(40), 40);
-    expect(index[0]?.text).toBe("first prompt here");
-    expect(contextRow(present(index[0]).text, 40)).toBe(`❯ first prompt here${" ".repeat(21)}`);
+    const view = viewport(
+      group(user("  first\n\n   prompt \t here  "), rows(...numbered("answer-", 20))),
+    );
+    attach(view);
+    view.frame();
+    view.scroll.scrollTo(9);
+    expect(view.frame().lines[0]).toBe(`❯ first prompt here${" ".repeat(21)}`);
   });
 
   test("Replacing the document relabels even when its painted lines are identical", () => {
-    const first = group(user("original", "same paint"));
-    const next = group(user("replacement", "same paint"));
+    const tail = rows(...numbered("answer-", 12));
+    const first = group(user("original", "same paint"), tail);
+    const next = group(user("replacement", "same paint"), tail);
     const paint = first.render(40);
     expect(next.render(40)).toStrictEqual(paint);
-    const index = promptIndexCache();
-    expect(index(first, paint, 40)).toStrictEqual([
-      { start: 0, end: 2, lastText: 1, text: "original" },
-    ]);
-    expect(index(next, paint, 40)).toStrictEqual([
-      { start: 0, end: 2, lastText: 1, text: "replacement" },
-    ]);
+    const view = viewport(first, 1);
+    const sampler = stickySampler(view);
+    sampler.measure(40);
+    expect(sampler.at(2).map((line) => line.trimEnd())).toStrictEqual(["❯ original"]);
+    vi.spyOn(next, "render").mockReturnValue(paint);
+    Reflect.set(view.scroll.children, "0", next);
+    expect(sampler.at(2).map((line) => line.trimEnd())).toStrictEqual(["❯ replacement"]);
   });
 
   test.each([
@@ -154,8 +174,9 @@ describe("Prompt ownership and paint", () => {
     };
     const output = rows("answer");
     const inner = group(blank, first, output);
-    const doc = group(inner, lookalike, second, output);
-    const indexFor = promptIndexCache();
+    const tail = rows(...numbered("tail-", 12));
+    const doc = group(inner, lookalike, second, output, tail);
+    const sampler = stickySampler(viewport(doc, 1));
 
     const assertPositions = (
       width: number,
@@ -163,12 +184,17 @@ describe("Prompt ownership and paint", () => {
       labels: Array<string>,
     ) => {
       const expected = positions(ordered, [first, second], width, labels);
-      const actual = indexFor(doc, doc.render(width), width);
-      expect(actual).toStrictEqual(expected);
-      for (const { lastText, text } of expected) {
-        expect(selectPrompt(actual, lastText)).toBeUndefined();
-        expect(selectPrompt(actual, lastText + 1)).toBe(text);
-      }
+      sampler.measure(width);
+      expect(
+        Array.from({ length: present(expected.at(-1)).end + 2 }, (_, top) =>
+          sampler.at(top, width),
+        ),
+      ).toStrictEqual(
+        Array.from({ length: present(expected.at(-1)).end + 2 }, (_, top) => {
+          const label = selectPrompt(expected, top);
+          return paintedLabel(label);
+        }),
+      );
     };
 
     expect(blank.render(64)).toStrictEqual([]);
@@ -190,13 +216,18 @@ describe("Prompt ownership and paint", () => {
     );
     doc.removeChild(inner);
     doc.addChild(inner);
+    doc.addChild(rows(...numbered("after-reorder-", 12)));
     assertPositions(
       narrow,
-      [lookalike, second, output, extra, blank, first, output],
+      [lookalike, second, output, tail, extra, blank, first, output],
       [`second ${word}`, `renamed ${word}`],
     );
   });
 });
+
+function paintedLabel(label: string | undefined): Array<string> {
+  return label === undefined ? [] : [contextRow(label, 80)];
+}
 
 function positions(
   ordered: ReturnType<typeof group>["children"],
@@ -313,7 +344,7 @@ describe("Prompt properties", () => {
     });
   });
 
-  test("A retained index matches a fresh index through mixed edits and reflow", () => {
+  test("A retained sticky row agrees with a fresh adapter through mixed edits and reflow", () => {
     assertHegel(propertySettings(25), (tc) => {
       const operations = tc.draw(
         arrays(
@@ -326,14 +357,23 @@ describe("Prompt properties", () => {
         ),
       );
       const doc = group();
-      const index = promptIndexCache();
+      const tail = rows(...numbered("tail-", 8));
+      const paintedDocument = group(doc, tail);
+      const retained = stickySampler(viewport(paintedDocument, 1));
       let columns = 40;
       for (const [action, value, back] of operations) {
         columns = edit(doc, columns, action, value, back);
-        const lines = doc.render(columns);
-        const updated = index(doc, lines, columns);
-        expect(updated).toStrictEqual(promptIndexCache()(doc, lines, columns));
-        expect(index(doc, doc.render(columns), columns)).toBe(updated);
+        const fresh = stickySampler(viewport(paintedDocument, 1));
+        retained.measure(columns);
+        fresh.measure(columns);
+        const length = doc.render(columns).length;
+        const tops = Array.from({ length: length + 1 }, (_, top) => top);
+        for (const top of tops) {
+          const expected = fresh.at(top, columns);
+          expect(retained.at(top, columns)).toStrictEqual(expected);
+          expect(retained.at(top, columns)).toStrictEqual(expected);
+        }
+        fresh.adapter.dispose();
       }
     });
   });

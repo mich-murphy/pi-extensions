@@ -90,6 +90,30 @@ describe("owner attribution", () => {
     ).toStrictEqual(claude);
   });
 
+  test("a call Pi refused before the tool ran is not charged to the tool's package", () => {
+    const sources = {
+      getAllTools: () => [
+        {
+          name: "skills__list",
+          sourceInfo: { path: "/fixture/packages/pi-skills/index.ts", source: "extension" },
+        },
+      ],
+    };
+    const { forSignal } = createAttribution(sources, settings);
+    const refused =
+      "Tool skills__list is not available as a direct tool call: call it from a codemode script, as `await tools.skills__list(args)`";
+    expect(forSignal("skills__list", refused)).toStrictEqual(unowned);
+    expect(forSignal("skills__list", "Tool skills__list not found")).toStrictEqual(unowned);
+    for (const ownFailure of [
+      "Skill not found",
+      "Tool other not found",
+      "Tool skills__list not found in the saved list",
+      `Listing failed: ${refused}`,
+    ]) {
+      expect(forSignal("skills__list", ownFailure)).toStrictEqual({ owner: "pi-skills" });
+    }
+  });
+
   test.each([
     [
       "editing",

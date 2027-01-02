@@ -1,7 +1,7 @@
 import { CustomEditor } from "@earendil-works/pi-coding-agent";
 import type { ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent";
 import {
-  decodeKittyPrintable,
+  decodePrintableKey,
   Editor,
   getKeybindings,
   KeybindingsManager,
@@ -26,15 +26,15 @@ type Guard = (view: View) => boolean;
 type Action = { readonly input: string; readonly when: Guard; readonly repeats: boolean };
 
 const always: Guard = () => true;
-const inLine: Guard = (view) => view.col < view.text.length;
-const onLastLine: Guard = (view) => view.line >= view.lineCount - 1;
+const inLine: Guard = (view) => view.col !== view.text.length;
+const onLastLine: Guard = (view) => view.line === view.lineCount - 1;
 const onBlank: Guard = (view) => !/\S/u.test(view.text.slice(view.col, view.col + 1));
 
 const once = (input: string, when: Guard = always): Action => ({ input, when, repeats: false });
 const repeatedly = (input: string, when: Guard): Action => ({ input, when, repeats: true });
 
 const ACTIONS = {
-  left: once("\u001B[D", (view) => view.col > 0),
+  left: once("\u001B[D", (view) => view.col !== 0),
   right: once("\u001B[C", inLine),
   up: once("\u001B[A"),
   down: once("\u001B[B"),
@@ -51,9 +51,9 @@ const ACTIONS = {
   deleteWord: once("\u001B[3;3~", inLine),
   deleteToLineEnd: once("\u000B", inLine),
   joinNextLine: once("\u001B[3~", (view) => !inLine(view)),
-  joinPreviousLine: once("\u007F", (view) => view.col === 0),
+  joinPreviousLine: once("\u007F"),
   undo: once("\u001F"),
-  clamp: once("\u001B[D", (view) => view.col > 0 && !inLine(view)),
+  clamp: once("\u001B[D", (view) => view.col !== 0 && !inLine(view)),
 } satisfies Record<string, Action>;
 
 type ActionName = keyof typeof ACTIONS;
@@ -113,11 +113,8 @@ const COMMANDS: ReadonlyMap<string, Command> = new Map(
   }),
 );
 
-const PENDING_SEQUENCES: ReadonlySet<string> = new Set(
-  [...COMMANDS.keys()].flatMap((keys) =>
-    Array.from({ length: keys.length - 1 }, (_, index) => keys.slice(0, index + 1)),
-  ),
-);
+const startsCommand = (sequence: string): boolean =>
+  [...COMMANDS.keys()].some((keys) => keys.startsWith(sequence));
 
 type VimState = { readonly mode: "insert" } | { readonly mode: "normal"; readonly pending: string };
 
@@ -132,29 +129,8 @@ function modeLabel(state: VimState): string {
   return state.pending === "" ? " NORMAL " : ` NORMAL ${state.pending} `;
 }
 
-const MAX_UNICODE_CODE_POINT = 1_114_111;
-
-function decodeXtermPrintable(data: string): string | undefined {
-  const prefix = "\u001B[27;";
-
-  if (!data.startsWith(prefix)) {
-    return undefined;
-  }
-
-  const match = /^(?<modifier>1|2);(?<codePoint>[1-9]\d*)~$/u.exec(data.slice(prefix.length));
-  const codePoint = Number(match?.groups?.codePoint);
-
-  if (!match || !Number.isSafeInteger(codePoint) || codePoint > MAX_UNICODE_CODE_POINT) {
-    return undefined;
-  }
-
-  const text = String.fromCodePoint(codePoint);
-
-  return /^\P{C}$/u.test(text) ? text : undefined;
-}
-
 function printableText(data: string): string | undefined {
-  const decoded = decodeKittyPrintable(data) ?? decodeXtermPrintable(data);
+  const decoded = decodePrintableKey(data);
 
   if (decoded !== undefined) {
     return decoded;
@@ -193,7 +169,8 @@ class VimEditor extends CustomEditor {
       this.handleSequence(this.vimState.pending + text);
     } else if (text !== undefined || this.vimState.pending !== "") {
       this.vimState = NORMAL;
-    } else if (!this.passToPi(data)) {
+    } else {
+      this.passToPi(data);
       this.perform("clamp");
     }
   }
@@ -207,10 +184,10 @@ class VimEditor extends CustomEditor {
       return lines;
     }
 
-    lines[lines.length - 1] =
-      truncateToWidth(lastLine, width - label.length, "") + this.borderColor(label);
-
-    return lines;
+    return [
+      ...lines.slice(0, -1),
+      truncateToWidth(lastLine, width - label.length, "") + this.borderColor(label),
+    ];
   }
 
   private handleEscape(data: string): void {
@@ -221,10 +198,7 @@ class VimEditor extends CustomEditor {
     }
 
     if (this.vimState.mode === "insert") {
-      if (this.isShowingAutocomplete()) {
-        this.performInput("\u001B");
-      }
-
+      this.performInput("\u001B");
       this.perform("left");
     }
 
@@ -235,7 +209,7 @@ class VimEditor extends CustomEditor {
     const command = COMMANDS.get(sequence);
 
     if (command === undefined) {
-      this.vimState = { mode: "normal", pending: PENDING_SEQUENCES.has(sequence) ? sequence : "" };
+      this.vimState = { mode: "normal", pending: startsCommand(sequence) ? sequence : "" };
 
       return;
     }
@@ -259,22 +233,13 @@ class VimEditor extends CustomEditor {
     this.perform("clamp");
   }
 
-  private passToPi(data: string): boolean {
-    const hadText = this.hasText();
+  private passToPi(data: string): void {
+    const hadText = this.getText() !== "";
     super.handleInput(data);
 
-    if (hadText && !this.hasText()) {
+    if (hadText && this.getText() === "") {
       this.vimState = INSERT;
-      return true;
     }
-
-    return false;
-  }
-
-  private hasText(): boolean {
-    const lines = this.getLines();
-
-    return lines.length > 1 || (lines[0] ?? "") !== "";
   }
 
   private perform(name: ActionName): void {
@@ -307,7 +272,7 @@ class VimEditor extends CustomEditor {
     const { line, col } = this.getCursor();
     const lines = this.getLines();
 
-    return { line, col, text: lines[line] ?? "", lineCount: lines.length };
+    return { line, col, text: lines.slice(line, line + 1).join(), lineCount: lines.length };
   }
 }
 

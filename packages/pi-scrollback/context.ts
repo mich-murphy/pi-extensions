@@ -18,33 +18,34 @@ export type PromptIndex = ReadonlyArray<{
 
 export function promptSpans(lines: ReadonlyArray<string>, from = 0): Array<PromptSpan> {
   const spans: Array<PromptSpan> = [];
-  let start: number | undefined;
-  let lastText = -1;
-  let parts: Array<string> = [];
+  let open: { start: number; lastText: number; parts: Array<string> } | undefined;
 
-  for (let index = from; index < lines.length; index++) {
-    const line = lines[index] ?? "";
+  for (const [offset, line] of lines.slice(from).entries()) {
+    const index = from + offset;
 
     if (line.startsWith(ZONE_START) && line !== ZONE_START) {
-      start = index;
-      parts = [];
-      lastText = -1;
+      open = { start: index, lastText: -1, parts: [] };
     }
 
-    if (start === undefined) {
+    if (open === undefined) {
       continue;
     }
 
     const text = stripTerminalSequences(line).trim();
 
-    if (text.length > 0) {
-      parts.push(text);
-      lastText = index;
+    if (text !== "") {
+      open.parts.push(text);
+      open.lastText = index;
     }
 
     if (line.startsWith(ZONE_END) || line.startsWith(ZONE_START + ZONE_END)) {
-      spans.push({ start, end: index, lastText, text: parts.join(" ") });
-      start = undefined;
+      spans.push({
+        start: open.start,
+        end: index,
+        lastText: open.lastText,
+        text: open.parts.join(" "),
+      });
+      open = undefined;
     }
   }
 
@@ -65,7 +66,7 @@ export function selectPrompt(index: PromptIndex, scrollTop: number): string | un
   let low = 0;
   let high = index.length;
 
-  while (low < high) {
+  while (low !== high) {
     const middle = (low + high) >>> 1;
 
     if ((index[middle]?.start ?? Number.POSITIVE_INFINITY) <= scrollTop) {
@@ -85,11 +86,7 @@ export function selectPrompt(index: PromptIndex, scrollTop: number): string | un
 }
 
 export function contextRow(text: string, width: number): string {
-  const safe = Array.from(stripTerminalSequences(text), (character) => {
-    const code = character.codePointAt(0) ?? 0;
-
-    return code < 32 || (code >= 127 && code <= 159) ? " " : character;
-  }).join("");
+  const safe = stripTerminalSequences(text).replaceAll(/\p{Cc}/gu, " ");
 
   const row = stripTerminalSequences(truncateToWidth(`❯ ${safe}`, width, "…"));
 

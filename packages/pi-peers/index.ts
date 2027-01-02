@@ -11,6 +11,7 @@ import type {
   SessionShutdownEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { isOneOf } from "../shared/is-one-of.js";
 import { setThemedStatus } from "../shared/themed-status.js";
 import type { ThemedStatusUi } from "../shared/themed-status.js";
 import { loadConfiguration, visibleText } from "./adapter/config.js";
@@ -71,7 +72,7 @@ const COMMANDS = [
   { value: "reset", description: "Disable peers for this agent directory" },
 ] as const;
 
-const ACTIONS: ReadonlyArray<string> = COMMANDS.map((command) => command.value);
+const ACTIONS = COMMANDS.map((command) => command.value);
 
 const STATE_VALUES: Record<StatusState, string> = {
   off: "Not set up",
@@ -763,7 +764,7 @@ export default function registerCommunication(
       };
       const action = args.trim();
 
-      if (action !== "" && !ACTIONS.includes(action)) {
+      if (action !== "" && !isOneOf(ACTIONS, action)) {
         notify(`Unknown /peers action. Usage: /peers [${ACTIONS.join("|")}]`, "warning");
 
         return;

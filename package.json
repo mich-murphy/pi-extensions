@@ -48,8 +48,8 @@
     "test:tooling": "node --experimental-strip-types --test \"test-support/*.test.ts\""
   },
   "dependencies": {
-    "@gotgenes/pi-subagents": "27.0.0",
-    "effect": "4.2.2"
+    "@gotgenes/pi-subagents": "28.0.0",
+    "effect": "4.2.3"
   },
   "devDependencies": {
     "@antithesishq/bombadil": "0.9.0",
@@ -62,8 +62,8 @@
     "@types/node": "26.6.12",
     "@types/proper-lockfile": "4.1.4",
     "@vitest/coverage-istanbul": "5.1.2",
-    "fallow": "4.1.0",
-    "fallow-type-aware": "4.1.0",
+    "fallow": "4.2.0",
+    "fallow-type-aware": "4.2.0",
     "jiti": "2.7.0",
     "markdownlint-cli2": "0.25.0",
     "oxfmt": "0.85.0",
@@ -91,7 +91,7 @@
     "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "file:./packages/pi-claude/vendor/no-bundled-claude",
     "@anthropic-ai/claude-agent-sdk-win32-arm64": "file:./packages/pi-claude/vendor/no-bundled-claude",
     "@anthropic-ai/claude-agent-sdk-win32-x64": "file:./packages/pi-claude/vendor/no-bundled-claude",
-    "katex": "0.19.4",
+    "katex": "0.19.8",
     "smol-toml": "1.9.1",
     "undici": "8.14.1"
   },

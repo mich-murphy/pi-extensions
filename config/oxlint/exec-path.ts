@@ -1,4 +1,5 @@
 import type { RuleTester } from "oxlint/plugins-dev";
+import { isOneOf } from "../../packages/shared/is-one-of.ts";
 
 type Rule = Parameters<RuleTester["run"]>[1];
 type Visitor = ReturnType<NonNullable<Rule["create"]>>;
@@ -34,14 +35,14 @@ type DestructuringCheck = {
 
 const ALLOWED_RELATIVE_PATH = "packages/shared/node-runtime.ts";
 const ALLOWED_FUNCTION_NAME = "nodeEvenWhenPiIsBunCompiled";
-const WRAPPER_EXPRESSION_TYPES = new Set<string>([
+const WRAPPER_EXPRESSION_TYPES = new Set([
   "ChainExpression",
   "ParenthesizedExpression",
   "TSAsExpression",
   "TSNonNullExpression",
   "TSSatisfiesExpression",
   "TSTypeAssertion",
-]);
+] as const);
 
 const message =
   "process.execPath is the pi binary itself when pi is compiled with Bun, and it rejects Node flags such as --experimental-strip-types. Use an explicit Node executable instead.";
@@ -81,7 +82,7 @@ function isInsideAllowedHelperBody(node: ASTNode): boolean {
 }
 
 function isWrapperExpression(node: Expression | PropertyNode["key"]): node is WrapperExpression {
-  return WRAPPER_EXPRESSION_TYPES.has(node.type);
+  return isOneOf(WRAPPER_EXPRESSION_TYPES, node.type);
 }
 
 function unwrapExpression(node: Expression): Expression {

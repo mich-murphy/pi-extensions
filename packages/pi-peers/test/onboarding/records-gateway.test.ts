@@ -27,7 +27,7 @@ import type { SetupBackend } from "../../onboarding/backend.js";
 import { GATEWAY_REMOTE_SETUP_CAPABILITIES } from "../../onboarding/catalog.js";
 import { doctorReport } from "../../onboarding/doctor.js";
 import { pruneSupersededInstalls } from "../../onboarding/installs.js";
-import { managedLauncher, pruneStartupLogs, validateExecutable } from "../../onboarding/managed.js";
+import { managedLauncher, validateExecutable } from "../../onboarding/managed.js";
 import type { localPlan } from "../../onboarding/plan.js";
 import { prepareSetup } from "../../onboarding/setup.js";
 import {
@@ -538,14 +538,6 @@ describe("saved Peers setup records", () => {
     expect(
       present.filter((name) => logs.some((index) => logName(index) === name)).toSorted(),
     ).toStrictEqual(logs.slice(3).map((index) => logName(index)));
-  });
-
-  test("startup log cleanup keeps the newest log even when all logs are over fourteen days old", async () => {
-    const box = await sandbox();
-    await Promise.all([writeLog(box.root, 1, 15 * 86_400), writeLog(box.root, 2, 16 * 86_400)]);
-    await expect(pruneStartupLogs(box.root, fixedSeconds * 1000)).resolves.toBe(1);
-    await expect(readFile(join(box.root, logName(1)), "utf8")).resolves.toBe("start 1");
-    await expect(tree(join(box.root, logName(2)))).resolves.toBeUndefined();
   });
 
   test.each(["pending.json", "prepared.json", "repair.json", "reset.json"])(

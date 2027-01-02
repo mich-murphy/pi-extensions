@@ -1,9 +1,10 @@
 import { dirname } from "node:path";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
+import { isOneOf } from "../shared/is-one-of.ts";
 import type { ToolSource } from "./owner.ts";
 import { mentions } from "./path-start.ts";
 
-const READ_ONLY_BUILTINS: ReadonlySet<string> = new Set(["read", "ls", "grep", "find"]);
+const READ_ONLY_BUILTINS = new Set(["read", "ls", "grep", "find"] as const);
 const MISSING_PATH = /ENOENT|no such file|not found|does not exist|cannot find/iu;
 const ABSOLUTE_PATH = /(?<![\w/~.])\/[^\s'"`,;:()[\]{}<>]+/gu;
 const MIN_DIRECTORY_DEPTH = 2;
@@ -17,7 +18,7 @@ export function isReadOnlyTool(tool: ToolSource | undefined): boolean {
 
   return (
     tool.annotations?.readOnlyHint === true ||
-    (tool.sourceInfo.source === "builtin" && READ_ONLY_BUILTINS.has(tool.name))
+    (tool.sourceInfo.source === "builtin" && isOneOf(READ_ONLY_BUILTINS, tool.name))
   );
 }
 
