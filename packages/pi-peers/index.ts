@@ -12,6 +12,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { isOneOf } from "../shared/is-one-of.js";
+import { setThemedStatus } from "../shared/themed-status.js";
+import type { ThemedStatusUi } from "../shared/themed-status.js";
 import { loadConfiguration, visibleText } from "./adapter/config.js";
 import type { Configuration } from "./adapter/config.js";
 import { connectLabel } from "./adapter/label.js";
@@ -134,8 +136,7 @@ const CHECKING: SetupRoute = {
 
 export type PeersContext = MenuContext &
   Pick<ExtensionContext, "isIdle"> & {
-    readonly ui: MenuContext["ui"] &
-      Pick<ExtensionContext["ui"], "setStatus"> & { readonly theme?: FooterTheme };
+    readonly ui: MenuContext["ui"] & ThemedStatusUi & { readonly theme?: FooterTheme };
     readonly sessionManager: Pick<
       ExtensionContext["sessionManager"],
       "getCwd" | "getSessionId" | "getSessionName" | "getHeader"
@@ -322,7 +323,7 @@ export default function registerCommunication(
       }
 
       diagnostic = "configuration or startup failed";
-      ctx.ui.setStatus("peers", footerLine("setup_failed", ctx.ui.theme));
+      setThemedStatus(ctx.ui, "peers", (theme) => footerLine("setup_failed", theme));
     }
   });
   pi.on("session_shutdown", async (event, ctx) => {
@@ -334,7 +335,7 @@ export default function registerCommunication(
     current = undefined;
     try {
       if (event.reason === "reload") {
-        ctx.ui.setStatus("peers", undefined);
+        setThemedStatus(ctx.ui, "peers", () => undefined);
       }
     } finally {
       await previous?.dispose();
@@ -518,22 +519,18 @@ export default function registerCommunication(
   };
 
   const footer = (ctx: PeersContext, outcome: Outcome, kind: ActionKind, saved: boolean) => {
-    const live = footerStatus(owned?.session.status(), owned !== undefined, ctx.ui.theme);
+    const configured = owned !== undefined;
 
-    if (kind === "reconnect" && live === undefined) {
+    if (kind === "reconnect" && !configured) {
       return;
     }
 
-    if (live !== undefined || outcome.ok || kind !== "setup" || !saved) {
-      ctx.ui.setStatus("peers", live);
+    if (configured || outcome.ok || kind !== "setup" || !saved) {
+      const status = owned?.session.status();
+      setThemedStatus(ctx.ui, "peers", (theme) => footerStatus(status, configured, theme));
     } else {
-      ctx.ui.setStatus(
-        "peers",
-        footerLine(
-          outcome.headline.startsWith("!") ? "activation_pending" : "setup_failed",
-          ctx.ui.theme,
-        ),
-      );
+      const state = outcome.headline.startsWith("!") ? "activation_pending" : "setup_failed";
+      setThemedStatus(ctx.ui, "peers", (theme) => footerLine(state, theme));
     }
   };
 
@@ -649,7 +646,7 @@ export default function registerCommunication(
         reconnect: async () => reconnectOutcome(ctx),
         started: (kind, done) => {
           if (kind === "setup" && isOpen(opened)) {
-            ctx.ui.setStatus("peers", footerLine("setting_up", ctx.ui.theme));
+            setThemedStatus(ctx.ui, "peers", (theme) => footerLine("setting_up", theme));
           }
 
           track(done).catch(() => undefined);
