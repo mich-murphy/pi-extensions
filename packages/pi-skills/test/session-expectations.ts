@@ -1,8 +1,8 @@
 import { expect } from "vitest";
-import { ToggleStateUnavailable } from "../state.ts";
 import type { FakeHost } from "./support/host.ts";
+import { unavailableState } from "./support/state-errors.ts";
 
-export const loadFailure = new ToggleStateUnavailable("load", "/state.json", "EACCES", undefined);
+export const loadFailure = unavailableState("load", "/state.json", "EACCES", undefined);
 
 export const loadNotice = [
   "Could not load pi-skills state at /state.json: permission denied. Check the file and folder permissions.\nUntil the file is fixed, saved choices may not apply and reads of managed files may be blocked.",

@@ -8,7 +8,10 @@ import type { ToggleDialogFactory } from "../../index.ts";
 const themeKey = Symbol.for("@earendil-works/pi-coding-agent:theme");
 
 export type MenuSize = { columns: number; rows: number };
-export type MenuConfig = Partial<MenuSize> & { keybindings?: Parameters<ToggleDialogFactory>[2] };
+export type MenuConfig = Partial<MenuSize> & {
+  keybindings?: Parameters<ToggleDialogFactory>[2];
+  initiallyFocused?: boolean;
+};
 export type MenuView = {
   readonly component: Component;
   readonly closeCount: number;
@@ -70,7 +73,9 @@ export async function driveMenu(
       }
     });
   };
-  focus(true);
+  if (config.initiallyFocused !== false) {
+    focus(true);
+  }
   const render = (width = size.columns) => during(() => component.render(width));
   return {
     component,

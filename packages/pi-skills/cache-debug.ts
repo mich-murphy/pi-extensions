@@ -35,7 +35,7 @@ function debugPath(
   value: string | undefined,
   agentDir: () => string = getAgentDir,
 ): string | undefined {
-  if (value === undefined || value === "" || value === "0") {
+  if (value === "" || value === "0") {
     return undefined;
   }
 

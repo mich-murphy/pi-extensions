@@ -1,8 +1,29 @@
 import { symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import nativePath, { join, win32 } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parseResourcePath, pathIsInsideOrEqual, resourcePathId } from "../resource-path.ts";
 import { workspace, writeFile } from "./support/files.ts";
+
+function useWindowsPathSemantics(): Disposable {
+  const restore = {
+    relative: nativePath.relative,
+    isAbsolute: nativePath.isAbsolute,
+    sep: nativePath.sep,
+  };
+  Object.assign(nativePath, {
+    relative: win32.relative,
+    isAbsolute: win32.isAbsolute,
+    sep: win32.sep,
+  });
+  syncBuiltinESMExports();
+  return {
+    [Symbol.dispose]() {
+      Object.assign(nativePath, restore);
+      syncBuiltinESMExports();
+    },
+  };
+}
 
 describe("Lexical resource paths", () => {
   test.each([
@@ -28,6 +49,15 @@ describe("Lexical resource paths", () => {
     ["dot-dot traversal", "/a/b/../c", "/a/b"],
   ])("does not include a %s", (_case, path, parent) => {
     expect(pathIsInsideOrEqual(path, parent)).toBe(false);
+  });
+
+  test("refuses another Windows volume and accepts a same-volume descendant", () => {
+    using cleanup = new DisposableStack();
+    cleanup.use(useWindowsPathSemantics());
+    expect(pathIsInsideOrEqual(String.raw`D:\rules\AGENTS.md`, String.raw`C:\rules`)).toBe(false);
+    expect(pathIsInsideOrEqual(String.raw`C:\rules\sub\AGENTS.md`, String.raw`C:\rules`)).toBe(
+      true,
+    );
   });
 
   test.each([

@@ -107,6 +107,7 @@ describe("Process-wide session policies", () => {
     const policy = owner("owner-1");
     expect(registerSession("parent", policy)).toBe(false);
     expect(unregisterSession("parent", policy)).toBe(false);
+    expect(() => sessionPolicy("parent")).not.toThrow();
     expect(sessionPolicy("parent")).toBeUndefined();
     expect(Object.getOwnPropertyDescriptor(globalThis, key)?.value).toBe(map);
   });
@@ -120,6 +121,14 @@ describe("Process-wide session policies", () => {
     ["noncallable callbacks", { version: 1, match: "Known", desiredVisible: false }],
   ])("rejects a foreign policy with %s", (_case, policy) => {
     isolateRegistry(new Map([["parent", policy]]));
+    expect(sessionPolicy("parent")).toBeUndefined();
+  });
+
+  test("contains a read error from a replaced policy object", () => {
+    const unavailablePolicy = Object.defineProperty(owner("owner"), "version", {
+      get: unavailable,
+    });
+    isolateRegistry(new Map([["parent", unavailablePolicy]]));
     expect(sessionPolicy("parent")).toBeUndefined();
   });
 
@@ -153,6 +162,7 @@ describe("Process-wide session policies", () => {
     const policy = sessionPolicy("parent");
     expect(policy?.version).toBe(1);
     expect(policy?.match("/known")).toBe(expected);
+    expect(() => policy?.desiredVisible(resource)).not.toThrow();
     expect(policy?.desiredVisible(resource)).toBeUndefined();
   });
 });

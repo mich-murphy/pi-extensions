@@ -4,7 +4,6 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, test, vi } from "vitest";
 import { RepositoryLocator } from "../repository.ts";
 import type { ToggleValue } from "../resources.ts";
-import { ToggleStateUnavailable } from "../state.ts";
 import {
   linkedWorktree,
   mainCheckout,
@@ -15,6 +14,7 @@ import {
 } from "./support/files.ts";
 import { fakeHosts } from "./support/host.ts";
 import { skill } from "./support/inputs.ts";
+import { unavailableState } from "./support/state-errors.ts";
 import { MemoryStore, overrides } from "./support/store.ts";
 
 function refusal(name: string, prefix = "") {
@@ -212,7 +212,7 @@ describe("Guarded read hook", () => {
     await expect(host.read("README.md")).resolves.toBeUndefined();
     store.state = overrides([[item.filePath, "enabled"]]);
     await expect(host.read(item.filePath)).resolves.toBeUndefined();
-    store.loadError = new ToggleStateUnavailable("load", "/state.json", "EACCES", undefined);
+    store.loadError = unavailableState("load", "/state.json", "EACCES", undefined);
     await expect(host.read(item.filePath)).resolves.toStrictEqual(
       refusal(safe, "pi-skills could not read its settings. "),
     );

@@ -9,56 +9,44 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 
-function supplementalSkillDirectories(cwd: string): ReadonlyArray<string> {
-  return directoriesThroughGitRoot(cwd).flatMap((directory) => [
-    ...(directory === cwd ? [] : [join(directory, CONFIG_DIR_NAME, "skills")]),
-    join(directory, ".claude", "skills"),
-    join(directory, ".codex", "skills"),
-  ]);
+function mirrorDirectories(directory: string): ReadonlyArray<string> {
+  return [join(directory, ".claude", "skills"), join(directory, ".codex", "skills")];
 }
 
-type NativeSkillReservations = {
-  readonly collisionWinnerNames: ReadonlySet<string>;
-  readonly excludedSkillNames: ReadonlySet<string>;
-};
-
-function skillNamesAtPaths(
-  cwd: string,
-  agentDir: string,
-  skillPaths: Array<string>,
-): ReadonlySet<string> {
-  return new Set(
-    loadSkills({ cwd, agentDir, skillPaths, includeDefaults: false }).skills.map(
-      (skill) => skill.name,
-    ),
-  );
+function supplementalSkillDirectories(cwd: string): ReadonlyArray<string> {
+  return [
+    ...mirrorDirectories(cwd),
+    ...ancestorsThroughGitRoot(cwd).flatMap((directory) => [
+      join(directory, CONFIG_DIR_NAME, "skills"),
+      ...mirrorDirectories(directory),
+    ]),
+  ];
 }
 
 async function reservedNativeSkillNames(
   cwd: string,
   agentDir: string,
-): Promise<NativeSkillReservations> {
-  const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+): Promise<ReadonlySet<string>> {
+  const settingsManager = SettingsManager.create(cwd, agentDir);
   await settingsManager.reload();
   const packageManager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
   const resolved = await packageManager.resolve(async () => "skip");
 
-  return {
-    collisionWinnerNames: skillNamesAtPaths(
-      cwd,
-      agentDir,
-      resolved.skills.filter((resource) => resource.enabled).map((resource) => resource.path),
+  const byEnabled = Map.groupBy(resolved.skills, (resource) => resource.enabled);
+  return new Set(
+    [...byEnabled.values()].flatMap((skills) =>
+      loadSkills({
+        cwd,
+        agentDir,
+        skillPaths: skills.map(({ path }) => path),
+        includeDefaults: false,
+      }).skills.map(({ name }) => name),
     ),
-    excludedSkillNames: skillNamesAtPaths(
-      cwd,
-      agentDir,
-      resolved.skills.filter((resource) => !resource.enabled).map((resource) => resource.path),
-    ),
-  };
+  );
 }
 
 function validSupplementalPaths(dir: string): ReadonlyArray<string> {
-  const { diagnostics, skills } = loadSkillsFromDir({ dir, source: "path" });
+  const { diagnostics, skills } = loadSkillsFromDir({ dir, source: dir });
   const invalidPaths = new Set(diagnostics.map((diagnostic) => diagnostic.path));
 
   return skills.filter((skill) => !invalidPaths.has(skill.filePath)).map((skill) => skill.filePath);
@@ -84,29 +72,26 @@ export async function discoverProjectSkillPaths(
 
   const reservations = await reservedNativeSkillNames(cwd, agentDir);
 
-  const nativeNames = new Set([
-    ...reservations.collisionWinnerNames,
-    ...reservations.excludedSkillNames,
-    ...loadedNativeNames,
-  ]);
+  const nativeNames = new Set([...reservations, ...loadedNativeNames]);
 
   return result.skills
     .filter((skill) => !nativeNames.has(skill.name))
     .map((skill) => skill.filePath);
 }
 
-function directoriesThroughGitRoot(cwd: string): ReadonlyArray<string> {
+function ancestorsThroughGitRoot(cwd: string): ReadonlyArray<string> {
   const directories: Array<string> = [];
 
-  for (let directory = cwd; ; directory = dirname(directory)) {
-    directories.push(directory);
+  for (let directory = cwd; !existsSync(join(directory, ".git"));) {
+    const parent = dirname(directory);
 
-    if (existsSync(join(directory, ".git"))) {
-      return directories;
+    if (parent === directory) {
+      return [];
     }
 
-    if (dirname(directory) === directory) {
-      return [cwd];
-    }
+    directories.push(parent);
+    directory = parent;
   }
+
+  return directories;
 }

@@ -47,6 +47,10 @@ describe("Instruction heading metadata", () => {
     ["seven opening hashes", "####### Not a title\n# Visible", "Visible"],
     ["four spaces of code indentation", "    # Code\n# Visible", "Visible"],
     ["no whitespace after the hashes", "##Joined\n# Visible", "Visible"],
+    ["spaced multiple closing hashes", "# A title    ###  ", "A title"],
+    ["multiple spaces in the opener", "#   ##", "##"],
+    ["several hashes without an intervening space", "# C##", "C##"],
+    ["a hash in a final title word", "# Project#Notes#", "Project#Notes#"],
     ["hashes attached to the title", "# C#", "C#"],
     ["dash Setext underline", "Working Agreement\n-----------------\nBody", "Working Agreement"],
     ["CRLF and equals Setext underline", "Title\r\n=====\r\nBody", "Title"],
@@ -83,6 +87,19 @@ describe("Instruction heading metadata", () => {
   });
 
   test.each([
+    ["fence after prose", "Inline ``` prose\n# Visible", "Visible"],
+    ["mismatched long tilde fence", "~~~~~js\n~~~\n# Hidden\n~~~~~~\n# Visible", "Visible"],
+    ["indented fence", "   ```js\n# Hidden\n   ```\n# Visible", "Visible"],
+    ["noninitial BOM isn't removed", "\n\uFEFF# Not a heading\n# Visible", "Visible"],
+    ["frontmatter closer has no suffix", "---\n---suffix\n# Hidden\n...\n# Visible", "Visible"],
+    ["frontmatter closer has no prefix", "---\nprefix...\n# Hidden\n---\n# Visible", "Visible"],
+    ["empty frontmatter", "---\n---\n# Visible", "Visible"],
+    ["underlined equals signs at the start", "===\n---\n# Later", "==="],
+    [
+      "different fence characters of the same length",
+      "```\n~~~\n# Example\n```\n# Real heading",
+      "Real heading",
+    ],
     ["wrong fence character", "~~~~\n# Example\n```\n~~~~\n# Real heading", "Real heading"],
     ["too-short closing fence", "````\n```\n# Example\n`````\n# Real heading", "Real heading"],
     ["unclosed fence", "```\n# Not a heading", ""],

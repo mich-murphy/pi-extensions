@@ -1,4 +1,6 @@
-import { join } from "node:path";
+import fs, { renameSync, symlinkSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { isAbsolute, join } from "node:path";
 import {
   DefaultPackageManager,
   DefaultResourceLoader,
@@ -16,6 +18,27 @@ import { MemoryStore } from "./support/store.ts";
 
 function at(root: string, directory: string, name: string) {
   return join(root, directory, "skills", name, "SKILL.md");
+}
+
+function observeFileReads(scope: DisposableStack) {
+  const read = vi.spyOn(fs, "readFileSync");
+  scope.defer(() => {
+    read.mockRestore();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+  return read;
+}
+
+function linkAfterNativeResolution(target: string, alias: string, parked: string) {
+  const spy = vi.spyOn(DefaultPackageManager.prototype, "resolve");
+  return spy.mockImplementationOnce(async function (this: DefaultPackageManager, ...args) {
+    spy.mockRestore();
+    const result = await this.resolve(...args);
+    renameSync(alias, parked);
+    symlinkSync(target, alias);
+    return result;
+  });
 }
 
 function inventory(skills: ReadonlyArray<Skill>) {
@@ -139,7 +162,60 @@ describe("Supplemental skill discovery", () => {
     using w = workspace();
     writeSkill(at(w.cwd, ".pi", "local"));
     writeSkill(at(w.root, ".codex", "parent"));
-    await expect(discoverProjectSkillPaths(w.cwd)).resolves.toStrictEqual([]);
+    using resolve = vi.spyOn(DefaultPackageManager.prototype, "resolve");
+    using hosts = fakeHosts();
+    await expect(hosts.create(w.cwd).boot()).resolves.toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["outside a repository", () => undefined],
+    ["below a repository root", mainCheckout],
+  ])("checks only absolute supplemental paths %s", async (_case, prepare) => {
+    using w = workspace();
+    prepare(w.cwd);
+    using scope = new DisposableStack();
+    const probes = vi.spyOn(fs, "existsSync");
+    scope.defer(() => {
+      probes.mockRestore();
+      syncBuiltinESMExports();
+    });
+    syncBuiltinESMExports();
+    await expect(discoverProjectSkillPaths(join(w.cwd, "web"))).resolves.toStrictEqual([]);
+    expect(probes).toHaveBeenCalled();
+    for (const [path] of probes.mock.calls) {
+      expect(isAbsolute(String(path))).toBe(true);
+    }
+  });
+
+  test.each(["gitdir:   \n", "gitdir: ./pruned\n", "nothing here\n"])(
+    "stops at the nearest .git marker, as Pi does, when it holds %j",
+    async (marker) => {
+      using w = workspace();
+      mainCheckout(w.cwd);
+      const checkout = join(w.cwd, "nested");
+      const cwd = join(checkout, "web");
+      const local = writeSkill(at(cwd, ".claude", "local"));
+      const atMarker = writeSkill(at(checkout, ".codex", "at-marker"));
+      writeFile(join(checkout, ".git"), marker);
+      writeSkill(at(w.cwd, ".codex", "outer"));
+      await expect(discoverProjectSkillPaths(cwd)).resolves.toStrictEqual([
+        local.filePath,
+        atMarker.filePath,
+      ]);
+    },
+  );
+
+  test("does not contribute skills outside the named search roots or through broken links", async () => {
+    using w = workspace();
+    const cwd = join(w.cwd, "web");
+    mainCheckout(w.cwd);
+    writeSkill(join(w.cwd, ".pi/other/pi-decoy/SKILL.md"));
+    writeSkill(join(cwd, ".claude/private/claude-decoy/SKILL.md"));
+    writeSkill(join(cwd, ".codex/private/codex-decoy/SKILL.md"));
+    const inside = writeSkill(at(cwd, ".claude", "inside"));
+    symlinkSync("../../../../not-installed", join(cwd, ".claude/skills/broken"));
+    await expect(discoverProjectSkillPaths(cwd)).resolves.toStrictEqual([inside.filePath]);
   });
 
   test.each([
@@ -220,6 +296,16 @@ describe("Supplemental skill discovery", () => {
     ]);
   });
 
+  test("reads default skills only for native reservations, not for the supplemental catalog", async () => {
+    using w = workspace();
+    const native = writeSkill(at(w.agentDir, ".", "native"));
+    const extra = writeSkill(at(w.cwd, ".claude", "extra"));
+    using scope = new DisposableStack();
+    const reads = observeFileReads(scope);
+    await expect(discoverProjectSkillPaths(w.cwd)).resolves.toStrictEqual([extra.filePath]);
+    expect(reads.mock.calls.filter(([path]) => path === native.filePath)).toHaveLength(1);
+  });
+
   test("reserves both the native winner and the excluded native name without loading the excluded skill", async () => {
     using w = workspace();
     const cwd = join(w.cwd, "web");
@@ -243,6 +329,49 @@ describe("Supplemental skill discovery", () => {
       ["shared", shared],
       ["extra", extra],
     ]);
+  });
+
+  test("reserves separate fallback names when enabled and excluded paths refer to the same file", async () => {
+    using w = workspace();
+    const native = at(w.cwd, ".pi", "native");
+    const excluded = at(w.cwd, ".pi", "excluded");
+    const paths = [at(w.cwd, ".claude", "native"), at(w.cwd, ".claude", "excluded")];
+    writeFile(native, "---\ndescription: Native skill without explicit name\n---\n");
+    writeSkill(excluded);
+    for (const path of paths) {
+      writeSkill(path);
+    }
+    writeFile(join(w.cwd, ".pi/settings.json"), JSON.stringify({ skills: [`-${excluded}`] }));
+    using scope = new DisposableStack();
+    scope.use(
+      linkAfterNativeResolution(
+        "native",
+        join(w.cwd, ".pi/skills/excluded"),
+        join(w.root, "parked"),
+      ),
+    );
+    await expect(discoverProjectSkillPaths(w.cwd)).resolves.toStrictEqual([]);
+  });
+
+  test("allows a mirror when a configured native path is removed during discovery", async () => {
+    using w = workspace();
+    const native = writeSkill(at(w.cwd, ".pi", "native"));
+    writeSkill(at(w.cwd, ".claude", "mirror"), { name: "excluded" });
+    const excluded = writeSkill(join(w.cwd, "separate", "excluded", "SKILL.md"));
+    const create = SettingsManager.create.bind(SettingsManager);
+    using settings = vi.spyOn(SettingsManager, "create").mockImplementationOnce((...args) => {
+      const initial = create(...args);
+      writeFile(join(w.cwd, ".pi/settings.json"), JSON.stringify({ skills: [] }));
+      return initial;
+    });
+    writeFile(
+      join(w.cwd, ".pi/settings.json"),
+      JSON.stringify({ skills: [native.filePath, excluded.filePath] }),
+    );
+    await expect(discoverProjectSkillPaths(w.cwd)).resolves.toStrictEqual([
+      join(w.cwd, ".claude/skills/mirror/SKILL.md"),
+    ]);
+    expect(settings).toHaveBeenCalledOnce();
   });
 
   test("leaves global, configured and ancestor native winners with Pi", async () => {
@@ -281,14 +410,16 @@ describe("Supplemental skill discovery", () => {
     const winner = writeSkill(join(w.root, "explicit/winner/SKILL.md"), { name: "cli-collision" });
     writeSkill(at(w.cwd, ".claude", "duplicate"), { name: "cli-collision" });
     const extra = writeSkill(at(w.cwd, ".claude", "extra"));
+    const available = writeSkill(at(w.cwd, ".codex", "fallow"));
     const foreign = skill(join(w.cwd, "foreign/extra/SKILL.md"));
     host.loadedCommands = [
       skillCommand(winner),
       skillCommand(foreign, "extension"),
-      skillCommand(foreign, "skill", "extra"),
+      skillCommand(foreign, "skill", "otherextra"),
+      skillCommand(foreign, "extension", "skill:fallow"),
     ];
     const first = await host.boot();
-    expect(first).toStrictEqual({ skillPaths: [extra.filePath] });
+    expect(first).toStrictEqual({ skillPaths: [extra.filePath, available.filePath] });
     host.loadedCommands.push(
       skillCommand({
         ...extra,
@@ -296,12 +427,13 @@ describe("Supplemental skill discovery", () => {
       }),
     );
     const repeated = await host.discover("reload");
-    expect(repeated).toStrictEqual({ skillPaths: [extra.filePath] });
+    expect(repeated).toStrictEqual({ skillPaths: [extra.filePath, available.filePath] });
     await expect(
       piSkillInventory(w.cwd, w.agentDir, repeated?.skillPaths, [winner.filePath]),
     ).resolves.toStrictEqual([
       ["cli-collision", winner.filePath],
       ["extra", extra.filePath],
+      ["fallow", available.filePath],
     ]);
   });
 

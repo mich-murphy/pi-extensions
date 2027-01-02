@@ -1,6 +1,16 @@
-import { copyFileSync, linkSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
-import { expect, describe, test } from "vitest";
+import fs, {
+  closeSync,
+  copyFileSync,
+  fstatSync,
+  linkSync,
+  openSync,
+  realpathSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join, parse } from "node:path";
+import { expect, describe, test, vi } from "vitest";
 import { disabledResourceMatcher } from "../guard.ts";
 import { resourcePathId } from "../resource-path.ts";
 import { toggleResources } from "../resources.ts";
@@ -27,6 +37,59 @@ function row(path: string, label: string, kind: ToggleResource["kind"] = "skill"
     description: "",
     editability: "editable",
   };
+}
+
+function trackStats(
+  scope: DisposableStack,
+  identities: ReadonlyMap<fs.PathLike, bigint> = new Map(),
+) {
+  const stat = fs.statSync;
+  const probe = vi.spyOn(fs, "statSync").mockImplementation((path, options) => {
+    const stats = stat(path, options);
+    const identity = identities.get(path);
+    if (stats !== undefined && identity !== undefined) {
+      Object.defineProperty(stats, "ino", {
+        value: typeof stats.ino === "bigint" ? identity : Number(identity),
+      });
+    }
+    return stats;
+  });
+  scope.defer(() => {
+    probe.mockRestore();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+  return probe;
+}
+
+function simulateConcurrentUnlink(
+  scope: DisposableStack,
+  target: string,
+  unlinked: fs.BigIntStats,
+) {
+  const stat = fs.statSync;
+  const spy = vi.spyOn(fs, "statSync").mockImplementation((path, options) => {
+    if (path === target && options?.bigint === true) {
+      return unlinked;
+    }
+    return stat(path, options);
+  });
+  scope.defer(() => {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+  return spy;
+}
+
+function failRootRealpath(root: string) {
+  const native = realpathSync.native;
+  return vi.spyOn(realpathSync, "native").mockImplementation((candidate, options) => {
+    if (String(candidate) === root) {
+      throw new Error("unable to resolve the root");
+    }
+    return native(candidate, options);
+  });
 }
 
 describe("Disabled resource matching", () => {
@@ -178,6 +241,166 @@ describe("Disabled resource matching", () => {
       undefined,
     ]);
     expect(disabledResourceMatcher(resources, on, noManualSkills).match(notes)).toBeUndefined();
+  });
+
+  test("checks all aliases even when the first hard-link candidate is enabled", () => {
+    using w = workspace();
+    const enabled = row(writeFile(join(w.cwd, "a", "on.md"), "shared bytes"), "on");
+    const disabledPath = join(w.cwd, "b", "AGENTS.md");
+    writeFile(join(w.cwd, "b", "README.md"), "unrelated");
+    linkSync(enabled.id, disabledPath);
+    const alias = join(w.cwd, "alias.md");
+    linkSync(enabled.id, alias);
+    const match = disabledResourceMatcher(
+      [enabled],
+      overrides([
+        [enabled.id, "enabled"],
+        [disabledPath, "disabled"],
+      ]),
+      noManualSkills,
+    ).match;
+    expect(match(alias)).toBe(disabledPath);
+    expect(match(join(w.cwd, "b", "README.md"))).toBeUndefined();
+  });
+
+  test("refuses a disabled standalone skill but leaves its siblings unrestricted", () => {
+    using w = workspace();
+    const standalone = row(writeFile(join(w.cwd, "..not-parent-é.md"), "skill"), "standalone");
+    const neighbour = writeFile(join(w.cwd, "ordinary.md"), "not a skill");
+    const match = disabledResourceMatcher([standalone], overrides(), noManualSkills).match;
+    expect(match(`${w.cwd}/sub/../..not-parent-é.md`)).toBe('skill "standalone"');
+    expect(match(neighbour)).toBeUndefined();
+  });
+
+  test("resolves a symlinked parent when the read target no longer exists", () => {
+    using w = workspace();
+    const skillFile = row(writeFile(join(w.cwd, "private/SKILL.md"), "private"), "private");
+    const alias = join(w.cwd, "linked directory");
+    symlinkSync("private", alias);
+    const match = disabledResourceMatcher([skillFile], overrides(), noManualSkills).match;
+    using realpath = vi.spyOn(realpathSync, "native");
+    const missing = join(alias, "references", "missing.md");
+    expect(match(missing)).toBe('skill "private"');
+    expect(realpath.mock.calls.filter(([path]) => path === missing)).toStrictEqual([[missing]]);
+  });
+
+  test("keeps a disabled instruction inaccessible through a directory alias after it is removed", () => {
+    using w = workspace();
+    const target = row(writeFile(join(w.cwd, "rules/AGENTS.md"), "rules"), "rules", "instruction");
+    const alias = join(w.cwd, "alias");
+    symlinkSync("rules", alias);
+    const match = disabledResourceMatcher(
+      [target],
+      overrides([[target.id, "disabled"]]),
+      noManualSkills,
+    ).match;
+    unlinkSync(target.id);
+    expect(match(join(alias, "AGENTS.md"))).toBe(target.id);
+  });
+
+  test("keeps the exact disabled instruction when an enabled loaded alias has the same real path", () => {
+    using w = workspace();
+    const target = row(writeFile(join(w.cwd, "AGENTS.md"), "rules"), "disabled", "instruction");
+    const alias = row(join(w.cwd, "rules-symlink.md"), "enabled", "instruction");
+    symlinkSync(target.id, alias.id);
+    const store = overrides([
+      [target.id, "disabled"],
+      [alias.id, "enabled"],
+    ]);
+    const match = disabledResourceMatcher([alias, target], store, noManualSkills).match;
+    expect(match(target.id)).toBe(target.id);
+  });
+
+  test("names the lexical owner when a symlink inside a skill points to another primary skill file", () => {
+    using w = workspace();
+    const lexical = row(writeFile(join(w.cwd, "léxical/SKILL.md"), "local"), "lexical");
+    const target = row(writeFile(join(w.cwd, "target/SKILL.md"), "target"), "target");
+    const alias = join(w.cwd, "léxical", "..reference.md");
+    symlinkSync(target.id, alias);
+    const match = disabledResourceMatcher([lexical, target], overrides(), noManualSkills).match;
+    expect(match(alias)).toBe('skill "lexical"');
+  });
+
+  test("does not repeat an unchanged path's permission decision", () => {
+    using w = workspace();
+    const target = row(writeFile(join(w.cwd, "name-é.md"), "skill"), "name");
+    const allow = vi.fn<NonNullable<Parameters<typeof disabledResourceMatcher>[3]>>(() => false);
+    const match = disabledResourceMatcher([target], overrides(), noManualSkills, allow).match;
+    expect(match(target.id)).toBeUndefined();
+    expect(allow).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  test("does not confuse distinct hard links whose inode numbers round to the same JavaScript number", () => {
+    using w = workspace();
+    const target = row(writeFile(join(w.cwd, "AGENTS.md"), "rules"), "rules", "instruction");
+    const alias = join(w.cwd, "linked.md");
+    const publicFile = writeFile(join(w.cwd, "public.md"), "public");
+    const publicAlias = join(w.cwd, "public alias.md");
+    linkSync(target.id, alias);
+    linkSync(publicFile, publicAlias);
+    const wide = 2n ** 53n;
+    using scope = new DisposableStack();
+    trackStats(
+      scope,
+      new Map([
+        [target.id, wide],
+        [alias, wide],
+        [publicAlias, wide + 1n],
+      ]),
+    );
+    const match = disabledResourceMatcher(
+      [target],
+      overrides([[target.id, "disabled"]]),
+      noManualSkills,
+    ).match;
+    expect(match(alias)).toBe(target.id);
+    expect(match(publicAlias)).toBeUndefined();
+  });
+
+  test.each(["single file", "directory"] as const)(
+    "does not search hard-link candidates for an unrelated %s",
+    (kind) => {
+      using w = workspace();
+      const target = row(writeFile(join(w.cwd, "AGENTS.md"), "rules"), "rules", "instruction");
+      writeFile(join(w.cwd, "public", "index.md"), "unrelated");
+      const request = {
+        "single file": join(w.cwd, "public", "index.md"),
+        directory: join(w.cwd, "public"),
+      }[kind];
+      using scope = new DisposableStack();
+      const stats = trackStats(scope);
+      const match = disabledResourceMatcher([target], undefined, noManualSkills).match;
+      expect(match(request)).toBeUndefined();
+      expect(stats).not.toHaveBeenCalledWith(target.id, { bigint: true });
+    },
+  );
+
+  test("does not search hard-link candidates after an observed unlink drops the link count to zero", () => {
+    using w = workspace();
+    using scope = new DisposableStack();
+    const protectedFile = row(writeFile(join(w.cwd, "AGENTS.md"), "rules"), "rules", "instruction");
+    const removed = writeFile(join(w.cwd, "unlinked.md"), "not managed");
+    const fd = openSync(removed, "r");
+    scope.defer(() => {
+      closeSync(fd);
+    });
+    unlinkSync(removed);
+    const unlinked = fstatSync(fd, { bigint: true });
+    expect(unlinked.nlink).toBe(0n);
+    const stats = simulateConcurrentUnlink(scope, removed, unlinked);
+    expect(
+      disabledResourceMatcher([protectedFile], undefined, noManualSkills).match(removed),
+    ).toBeUndefined();
+    expect(stats).not.toHaveBeenCalledWith(protectedFile.id, { bigint: true });
+  });
+
+  test("terminates at the root even when the filesystem cannot resolve it", () => {
+    using w = workspace();
+    const root = parse(w.cwd).root;
+    using probe = failRootRealpath(root);
+    const match = disabledResourceMatcher([], undefined, noManualSkills).match;
+    expect(match(root)).toBeUndefined();
+    expect(probe).toHaveBeenCalledWith(root);
   });
 
   test("protects the real skill directory when the loaded path is a symlink", () => {

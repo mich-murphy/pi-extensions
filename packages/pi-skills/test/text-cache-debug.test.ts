@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stderr, stdout } from "node:process";
@@ -53,7 +54,7 @@ describe("Cache debug logging", () => {
     const append = vi.fn<(path: string, bytes: string) => void>();
     const sink = cacheDebugSink(undefined, append);
     expect(append).not.toHaveBeenCalled();
-    sink?.(discovery);
+    expect(sink?.(discovery)).toBe(true);
     expect(append.mock.calls).toStrictEqual([[path, expect.stringMatching(/\n$/u)]]);
   });
 
@@ -110,7 +111,7 @@ describe("Cache debug logging", () => {
       throw new Error("disk full");
     });
     const sink = cacheDebugSink("/tmp/x.jsonl", append);
-    expect(() => sink?.(discovery)).not.toThrow();
+    expect(sink?.(discovery)).toBe(false);
     expect(append).toHaveBeenCalledExactlyOnceWith("/tmp/x.jsonl", expect.stringMatching(/\n$/u));
     expect(output).not.toHaveBeenCalled();
     expect(errors).not.toHaveBeenCalled();
@@ -281,6 +282,12 @@ describe("Run diagnostics", () => {
       fingerprints([betaSkill], [{ ...rulesFile, content: "changed body" }]).contextFingerprint,
     ).not.toBe(baseline.contextFingerprint);
     const together = fingerprints([betaSkill, alphaSkill], [rulesFile, extraFile]);
+    expect(together.contextFingerprint).toBe(
+      createHash("sha256")
+        .update(`${rulesFile.path}\n${rulesFile.content}\0${extraFile.path}\n${extraFile.content}`)
+        .digest("hex")
+        .slice(0, 16),
+    );
     expect(
       fingerprints([alphaSkill, betaSkill], [extraFile, rulesFile]).skillsFingerprint,
     ).not.toBe(together.skillsFingerprint);

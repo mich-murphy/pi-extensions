@@ -18,6 +18,8 @@ import type {
   SettingItem,
   TUI,
 } from "@earendil-works/pi-tui";
+import { Option } from "effect";
+import { constVoid } from "effect/Function";
 import type { ResourcePolicy, ToggleResource, ToggleValue } from "./resources";
 
 export type MenuOptions = {
@@ -78,20 +80,22 @@ class ContextMenu implements Component, Focusable {
         currentValue: this.count(group, resources),
       };
 
-      if (resources.length > 0) {
-        item.submenu = (_value, back) => {
-          this.active = new ResourceList(options, group, resources, () => {
-            this.active = undefined;
-            back();
-            for (const entry of groups) {
-              this.root.updateValue(entry.group.title, this.count(entry.group, entry.resources));
-            }
-          });
-          this.active.setFocused(this.hasFocus);
-
-          return this.active;
-        };
+      if (resources.length === 0) {
+        return item;
       }
+
+      item.submenu = (_value, back) => {
+        this.active = new ResourceList(options, group, resources, () => {
+          this.active = undefined;
+          back();
+          for (const entry of groups) {
+            this.root.updateValue(entry.group.title, this.count(entry.group, entry.resources));
+          }
+        });
+        this.active.setFocused(this.hasFocus);
+
+        return this.active;
+      };
 
       return item;
     });
@@ -147,13 +151,10 @@ class ContextMenu implements Component, Focusable {
     ].map((line) => truncateToWidth(line, width));
   }
 
-  invalidate(): void {
-    this.root.invalidate();
-  }
+  readonly invalidate = constVoid;
 
   handleInput(data: string): void {
     this.root.handleInput(data);
-    this.invalidate();
     this.options.tui.requestRender();
   }
 
@@ -225,10 +226,7 @@ class ResourceList implements Component {
     ];
   }
 
-  invalidate(): void {
-    this.search.invalidate();
-    this.list.invalidate();
-  }
+  readonly invalidate = constVoid;
 
   handleInput(data: string): void {
     const keys = this.options.keybindings;
@@ -296,34 +294,27 @@ class ResourceList implements Component {
     );
     const stateWidth = Math.max(3, ...[...states.values()].map((value) => visibleWidth(value)));
 
-    const nameWidth = Math.max(
-      1,
-      Math.min(
-        Math.max(1, ...this.resources.map((r) => visibleWidth(r.label))),
-        this.width - stateWidth - 6,
-      ),
-    );
+    const nameWidth = Math.max(1, ...this.resources.map((r) => visibleWidth(r.label)));
 
     const primaryWidth = nameWidth + stateWidth + 4;
     const descriptionWidth = this.width - primaryWidth - 4;
     const { theme } = this.options;
 
     const items = resources.map<SelectItem>((r) => {
-      const quotation = sourceQuote(r.description, descriptionWidth);
-
       return {
         value: r.id,
         label: r.label,
-        description: quotation === "" ? "" : theme.fg("muted", quotation),
+        description: sourceQuote(r.description, descriptionWidth, theme),
       };
     });
 
+    const selectedText = (text: string) => theme.fg("accent", text);
     const list = new SelectList(
       items,
       this.maxRows(),
       {
-        selectedPrefix: (text) => theme.fg("accent", text),
-        selectedText: (text) => theme.fg("accent", text),
+        selectedPrefix: selectedText,
+        selectedText,
         description: (text) => text,
         scrollInfo: (text) => theme.fg("dim", text),
         noMatch: () => theme.fg("muted", "  No matches"),
@@ -332,7 +323,7 @@ class ResourceList implements Component {
         minPrimaryColumnWidth: primaryWidth,
         maxPrimaryColumnWidth: primaryWidth,
         truncatePrimary: ({ item, maxWidth, isSelected }) => {
-          const state = states.get(item.value) ?? "Off";
+          const state = Option.getOrThrow(Option.fromNullishOr(states.get(item.value)));
           const available = Math.max(0, maxWidth - stateWidth - 2);
           const name = truncateToWidth(item.label, available, "…");
           const padding = " ".repeat(Math.max(0, available - visibleWidth(name)));
@@ -384,10 +375,11 @@ class ResourceList implements Component {
   }
 }
 
-function sourceQuote(source: string, width: number): string {
-  const text = stripVTControlCharacters(source).replaceAll(/\s+/gu, " ").trim();
+function sourceQuote(source: string, width: number, theme: Theme): string {
+  const sourceText = stripVTControlCharacters(source).replaceAll(/\s+/gu, " ").trim();
+  const excerpt = truncateToWidth(sourceText, width - 2, "…");
 
-  return text === "" || width < 3 ? "" : `“${truncateToWidth(text, width - 2, "…")}”`;
+  return excerpt === "" ? excerpt : theme.fg("muted", `“${excerpt}”`);
 }
 
 function key(options: MenuOptions, action: "tui.select.confirm" | "tui.select.cancel"): string {
